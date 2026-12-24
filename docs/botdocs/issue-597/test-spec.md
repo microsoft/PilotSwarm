@@ -1,6 +1,6 @@
 # Tests: issue 597
 
-This issue is about tests only. There is no product fix, so the rule that a new test fails before the fix does not apply. Instead, the cause is forced on purpose. The old test then fails, and the new test passes. The results are in [implementation-report.md](implementation-report.md).
+This issue is about tests only. There is no product fix, so the rule that a new test fails before the fix does not apply. Instead, the cause is forced on purpose. The old test then fails, and the new test passes. The results are below.
 
 ## Commands
 
@@ -25,6 +25,59 @@ Set `DATABASE_URL` to a disposable PostgreSQL 16 server with `max_connections` o
 | Retention after the end of a test | The clean-up step starts one second late. | Fails | Passes |
 | Text rendered after the preview opens | The page handles the opened preview half a second late. | Fails | Passes |
 | Chat mounted again after a resize | The page handles a resize 10 to 60 milliseconds late. | Fails in some runs | Passes in all runs |
+
+### Results: refused model requests
+
+Each row is one run of each kind. "Old" is the test on `main`, and "new" is the test on this branch. The old test passed in every row when the server refused nothing. The new tests ask their own scripted model, so the refusing server gets no request from them. That is the fix.
+
+| File and case | Refused | Old | New |
+|---|---|---|---|
+| `fault-injection-live`, F2 | 6 | Fails: no response in 240 s | Passes |
+| `turn-control`, a Stop during a turn | 6 | Fails: `the turn was not retried: Expected 1 but got 2` | Passes |
+| `turn-control`, a Stop with a pending steer | 6 | Fails with the same text | Passes |
+| `durability`, timer states | 6 | Fails: `waiting` not reached in 30 s | Passes |
+| `durability`, memory over three turns | 18 | Fails: time limit | Passes |
+| `wait-interrupt` | 12 | Fails: `waiting` not reached, the status is `error` | Passes |
+| `cms-seq-nodemap`, turn events | 18 | Fails: time limit | Passes |
+| `wait-affinity`, both waits | 12, after the first turn | Fails: `waiting` not reached | Passes |
+| `tool-name-collisions` | 12 | Fails: time limit | Passes |
+| `reliability-crash`, the tool case | 18 | Fails: no response in 180 s | Passes |
+| `chaos`, the delete case | 18 | Fails: time limit | Passes |
+| `session-failures`, the lost session | 18 | Fails: time limit | Passes |
+| `turn-control-orchestration-live`, the Stop case | 18 | Fails: time limit | Passes |
+| `sub-agents/check-agents` | all | Fails with the text of the refusal. With 18 refused it passed. | Passes |
+| `sub-agents/child-metadata` | 18 | Fails: no child | Passes |
+| `sub-agents/custom-no-skill` | 18 | Fails: no child | Passes |
+| `sub-agents/keep-alive-after-task` | 6 | Fails: no child | Passes |
+| `model-selection`, same-provider switch | 18 | Fails: time limit | Passes |
+| `model-selection`, default model | all | Fails: the test times out after 180 s | Passes |
+| `session-policy-behavior`, title | all | Fails: no response in 180 s | Passes |
+
+### Results: the other causes
+
+| Cause | Old | New |
+|---|---|---|
+| `contracts`: the model leaves out one of the tool names | Fails: the lists differ | Passes |
+| `sweeper-final-check` beside index builds | 4 of 8 runs fail, both T4 cases | 0 of 8 runs fail |
+| The other files with the lock query, beside index builds | 0 of 2 runs fail | 0 of 2 runs fail |
+| `cms-event-type-filter` on a new database, beside schema drops that stay open for 300 ms | 8 of 8 runs fail: `could not open relation with OID` | 0 of 8 runs fail |
+| `workflow-definition-test`: the clean-up starts one second late | Fails: `expected 6 to be less than or equal to 5` | Passes |
+| `live-turn.spec.mjs`: the page handles the opened preview late | 3 of 3 runs fail | 3 of 3 pass |
+| `chat-calls.spec.mjs`: the page handles a resize 10 to 60 ms late | 15 of 64 runs fail | 64 of 64 pass |
+
+The other files with the lock query did not fail in two forced runs. They ask the same wrong question, so the reason to edit them is the code, not a seen failure.
+
+The `cms-event-type-filter` failure depends on the query plan. On a new database, PostgreSQL applied the schema name last, so the old query built the index definitions of every schema. On a database with more tables, it applied the schema name first. There the old test passed 25 of 25 runs beside index builds and quick drops, and 8 of 8 beside the slow drops.
+
+### Results: the real-model step
+
+| Check | Result |
+|---|---|
+| A listed file, and the provider refuses each request | The test fails: `MODEL REQUEST REFUSED (18 while this test ran). 429: forced: exceeded token rate limit` |
+| The same file, not in the list | The test fails: `MODEL REQUEST REFUSED (3 while this test ran)`. The message names the list and the scripted model. |
+| The first full run on this branch | 51 files in 30 minutes, no refused request. The other 456 files took 43 minutes. |
+
+That full run had 19 failures. Of these, 16 belong to issue 595 or need a Claude model. The other three were in `worker-provider-lifecycle`, and this change caused them. The new setup file used `fetch`, which left a timer in the test process, and that test counts timers. The setup file now uses a plain HTTP request, and the test passes in the suite's configuration. The three full runs of the acceptance come after the review, on the final commit.
 
 ## Each edited test
 

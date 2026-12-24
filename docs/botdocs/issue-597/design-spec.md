@@ -149,7 +149,7 @@ What changed for each cause:
 | Product | No file under `packages/*/src` changed. |
 | `npx vitest run <file>` | Works as before, with `vitest.config.js`. |
 | `run-tests.sh` | Same options and same result file. The real-model files run last. |
-| Run time | The second step runs after the first one. The report has the times. |
+| Run time | A full run takes longer: 43 minutes for the first step and 30 for the second in one run. Before, it was about 55 minutes. The second step used 2 workers. No run measured another worker count, so its effect on the time is not known. |
 | A new test that calls a model by accident | It fails with a message that names the list. |
 
 ## (i) Rules relaxed for this change
