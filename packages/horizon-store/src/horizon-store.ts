@@ -931,6 +931,12 @@ export class HorizonDBFactStore implements EnhancedFactStore {
         };
     }
 
+    /**
+     * Switch query search to `config`. Callers hold the embedder lock and
+     * call this once the durable vars are written (or, on boot, found to
+     * match), so overlapping calls leave search on the config written last
+     * and a call that fails before its write leaves search alone.
+     */
     private setEmbedConfig(config: EmbeddingEndpointConfig): void {
         this.embedConfig = config;
         this.embedConfigGeneration++;
@@ -1000,11 +1006,18 @@ export class HorizonDBFactStore implements EnhancedFactStore {
      * start a fresh pair. Callers hold the embedder lock. In-flight managed
      * ticks are superseded first: cancelling cannot stop a tick inside
      * ai.embed, and until the reset it would still match the old loops.
+     * With `config`, query search switches to it once the vars are written.
      */
-    private async restartLoops(vars: EmbedVars, reason: string, exec: any): Promise<EmbedderStatus> {
+    private async restartLoops(
+        vars: EmbedVars,
+        reason: string,
+        exec: any,
+        config?: EmbeddingEndpointConfig,
+    ): Promise<EmbedderStatus> {
         await this.supersedeLoops(exec);
         await this.cancelAllLoops(reason, exec);
         await this.writeVars(vars, exec);
+        if (config) this.setEmbedConfig(config);
         const fingerprint = await this.embedderFingerprint(vars, exec);
         await exec.query(`SELECT ${this.s}.embedder_state_reset($1, $2)`, [fingerprint, vars.model]);
         return this.startLoops(Number(vars.interval), Number(vars.batch), exec);
@@ -1046,19 +1059,19 @@ export class HorizonDBFactStore implements EnhancedFactStore {
     private async reconcileEmbedder(endpoint: EmbeddingEndpointConfig): Promise<EmbedderStatus> {
         const { vars: endpointVars, config } = this.endpointVars(endpoint);
         if (isManagedEmbeddingConfig(config)) await this.assertPhysicalColumnDim(config.dim);
-        this.setEmbedConfig(config);
         return this.withEmbedderLock(async (client) => {
             const vars: EmbedVars = { ...endpointVars, ...this.loopVars(await this.readEmbedVars(client)) };
             const st = await this.loopStatus(client);
             const { rows } = await client.query(`SELECT ${this.s}.embedder_state_fingerprint() AS fp`);
             if (st.running && rows[0]?.fp && rows[0].fp === (await this.embedderFingerprint(vars, client))) {
+                this.setEmbedConfig(config);
                 for (const loop of st.loops ?? []) {
                     await this.cancelRunningLabel(loop.label, "duplicate embedder loop", client, loop.instanceId);
                 }
                 await this.cancelRunningLabel(this.legacyEmbedderLabel, "superseded by two-loop embedder", client);
                 return st;
             }
-            const restarted = await this.restartLoops(vars, "reconciled", client);
+            const restarted = await this.restartLoops(vars, "reconciled", client, config);
             return this.withManagedCheck(restarted, config, false, client);
         });
     }
@@ -1070,7 +1083,6 @@ export class HorizonDBFactStore implements EnhancedFactStore {
         const restartIfRunning = opts.restartIfRunning ?? true;
         const { vars: endpointVars, config } = this.endpointVars(endpoint);
         if (isManagedEmbeddingConfig(config)) await this.assertPhysicalColumnDim(config.dim);
-        this.setEmbedConfig(config);
         return this.withEmbedderLock(async (client) => {
             const st = await this.loopStatus(client);
             const running = (st.loops ?? []).some((loop) => loop.running);
@@ -1083,10 +1095,11 @@ export class HorizonDBFactStore implements EnhancedFactStore {
                 // kept by restartIfRunning: false stay current.
                 if (!running) await this.supersedeLoops(client);
                 await this.writeVars(endpointVars, client);
+                this.setEmbedConfig(config);
                 return this.withManagedCheck(st, config, opts.verify === true, client);
             }
             const vars: EmbedVars = { ...endpointVars, ...this.loopVars(await this.readEmbedVars(client)) };
-            const restarted = await this.restartLoops(vars, "reconfigured", client);
+            const restarted = await this.restartLoops(vars, "reconfigured", client, config);
             return this.withManagedCheck(restarted, config, opts.verify === true, client);
         });
     }

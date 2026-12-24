@@ -356,6 +356,68 @@ test("a reconfigure that lands after the config is resolved does not cache the o
         "the query vectors carry that endpoint's model");
 });
 
+test("a configureEmbedder call that fails before it writes the config leaves query search on the previous one", async () => {
+    const other = { ...EMBED, url: "https://embed-2.example/v1/embeddings", model: "other-embedding-model" };
+    const failures = {
+        "the connection": (db) => { db.pool.connect = async () => { throw new Error("connection refused"); }; },
+        "the lock": (db) => { db.failOn = { pg_advisory_lock: new Error("lock timeout") }; },
+        "the config write": (db) => { db.failOn = { "df.setvar": new Error("write failed") }; },
+    };
+    for (const [name, fail] of Object.entries(failures)) {
+        const db = fakeDb({ vars: STORED_VARS, lexicalRows: [factRow("a", { rank: 0.5 })], semanticRows: [factRow("a", { sim: 0.8 })] });
+        const store = await storeWith(db);
+        const urls = [];
+        stubFetch((url) => { urls.push(String(url)); return vectorOf(DIM); });
+        await store.searchFacts("before", { mode: "semantic" });
+        const connect = db.pool.connect;
+        fail(db);
+        await assert.rejects(store.configureEmbedder(other), `${name}: configureEmbedder fails`);
+        db.pool.connect = connect;
+        db.failOn = {};
+        assert.equal(db.vars.url, EMBED.url, `${name}: the stored config is unchanged`);
+
+        await store.searchFacts("after", { mode: "semantic" });
+        assert.deepEqual(urls, [EMBED.url, EMBED.url], `${name}: search keeps the previous endpoint`);
+        assert.deepEqual(db.callsOf("facts_search_semantic").map((c) => c.params[1]), [EMBED.model, EMBED.model],
+            `${name}: and its model`);
+    }
+});
+
+test("overlapping configureEmbedder calls leave query search on the config written last", async () => {
+    const first = { ...EMBED, url: "https://embed-a.example/v1/embeddings", model: "model-a" };
+    const second = { ...EMBED, url: "https://embed-b.example/v1/embeddings", model: "model-b" };
+    const stopped = async () => {
+        const db = fakeDb({ vars: STORED_VARS });
+        return { db, store: await storeWith(db) };
+    };
+    for (const [name, make] of [["stopped", stopped], ["running", () => runningStore("0016:cof")]]) {
+        const { db, store } = await make();
+        db.lexicalRows = [factRow("a", { rank: 0.5 })];
+        db.semanticRows = [factRow("a", { sim: 0.8 })];
+        // The first call reaches the database lock after the second.
+        const lock = store.withEmbedderLock.bind(store);
+        let releaseFirst;
+        const firstWaits = new Promise((resolve) => { releaseFirst = resolve; });
+        let locks = 0;
+        store.withEmbedderLock = async (fn) => {
+            if (++locks === 1) await firstWaits;
+            return lock(fn);
+        };
+        const a = store.configureEmbedder(first);
+        await store.configureEmbedder(second);
+        releaseFirst();
+        await a;
+        assert.equal(db.vars.url, first.url, `${name}: the first call's config is written last`);
+
+        const urls = [];
+        stubFetch((url) => { urls.push(String(url)); return vectorOf(DIM); });
+        await store.searchFacts("q", { mode: "semantic" });
+        assert.deepEqual(urls, [first.url], `${name}: search uses the stored endpoint`);
+        assert.deepEqual(db.callsOf("facts_search_semantic").map((c) => c.params[1]), [first.model],
+            `${name}: and its model`);
+    }
+});
+
 test("a query embed waits at most 10 s, even when the endpoint allows longer", async () => {
     const db = fakeDb({ lexicalRows: [factRow("a", { rank: 0.5 })] });
     const store = await storeWith(db);
