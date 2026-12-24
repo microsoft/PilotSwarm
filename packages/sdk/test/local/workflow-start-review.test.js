@@ -20,6 +20,7 @@ import { useSuiteEnv } from "../helpers/local-env.js";
 import { PilotSwarmManagementClient } from "../helpers/local-workers.js";
 import { openWorkflowStore } from "../helpers/workflow-request-fixture.js";
 import { recordSessionRanATurn } from "../helpers/session-first-turn.mjs";
+import { WAITS_ON_LOCK_OF_1 } from "../helpers/lock-waits.mjs";
 import { saveSessionWorkflowDefinition, startSessionWorkflowDefinition } from "../../src/workflow/session-definitions.ts";
 import { workflowDefinitionFromTool } from "../../src/workflow/definition-tool.ts";
 import { WORKFLOW_CHILD_BUDGET_MAX } from "../../src/child-budget.ts";
@@ -187,7 +188,7 @@ describe("stage 2 review: a Start is receipt-first, and the budget of non-ended 
                     starting.catch(() => {});
                     const deadline = Date.now() + 30_000;
                     for (;;) {
-                        const { rows } = await direct.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", [pid]);
+                        const { rows } = await direct.query(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE ${WAITS_ON_LOCK_OF_1}`, [pid]);
                         if (rows[0].n > 0) break;
                         if (Date.now() > deadline) throw new Error("the Start never waited for the session's row");
                         await new Promise(resolve => setTimeout(resolve, 50));

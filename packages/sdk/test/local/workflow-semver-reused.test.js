@@ -10,6 +10,7 @@ import { describe, it, expect } from "vitest";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { useSuiteEnv } from "../helpers/local-env.js";
+import { WAITS_ON_LOCK_OF_1 } from "../helpers/lock-waits.mjs";
 import { PgSessionCatalog } from "../../src/cms.ts";
 import { createWorkflow, applyWorkflowUpdate } from "../../src/workflow/service.ts";
 
@@ -181,7 +182,7 @@ describe("workflow: one name and version is one definition among a session's Wor
                         const pid = (await client.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
                         const deadline = Date.now() + 15_000;
                         for (;;) {
-                            const { rows: blocked } = await observer.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", [pid]);
+                            const { rows: blocked } = await observer.query(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE ${WAITS_ON_LOCK_OF_1}`, [pid]);
                             if (blocked[0].n > 0) { round.waited = true; break; }
                             if (Date.now() > deadline) throw new Error("the second creation did not wait on the first's parent lock within 15 s: the two creations did not run at once");
                             await new Promise(resolve => setTimeout(resolve, 25));

@@ -132,6 +132,16 @@ async function harness(env, options = {}) {
     };
 }
 
+/** The definition's tests once retention has deleted those beyond the kept number (15 s at most, then the list as it is). */
+async function testsAfterRetention(h) {
+    const until = Date.now() + 15_000;
+    for (;;) {
+        const tests = await h.store.sessionDefinitions.listTests(h.session, h.saved.definitionId);
+        if (tests.length <= WORKFLOW_DEFINITION_TESTS_KEPT || Date.now() >= until) return tests;
+        await new Promise(resolve => setTimeout(resolve, 200));
+    }
+}
+
 describe("an agent's test of a revision, on request (stage 2.2)", () => {
     it("a mocked Decision test persists its admitted model and feeds the raw fixture through the production parser and policy without provider work", { timeout: TIMEOUT }, async () => {
         const name = "mocked-decision-admission";
@@ -534,8 +544,9 @@ describe("an agent's test of a revision, on request (stage 2.2)", () => {
             for (let index = 0; index < WORKFLOW_DEFINITION_TESTS_KEPT; index += 1) {
                 expect((await h.tool({ operation: "test", fixtures: FIXTURES })).status).toBe("passed");
             }
-            const tests = await h.store.sessionDefinitions.listTests(h.session, h.saved.definitionId);
-            // S2RT-F8: the newest five ended tests, no more (retention runs again when a test ends).
+            // S2RT-F8: the newest five ended tests, no more. Retention runs again when a test ends, in the controller, after
+            // the run has its result: the answer above can come first. Wait for that step, not for a time.
+            const tests = await testsAfterRetention(h);
             expect(tests.length).toBeLessThanOrEqual(WORKFLOW_DEFINITION_TESTS_KEPT);
             // A definition's tests are found by its id in the bench's creation config, whatever the id's form: an imported
             // stage 1 definition's id is not a uuid (migration 0107: 'imported-<md5>'), and listing its tests reads nothing
@@ -560,12 +571,7 @@ describe("an agent's test of a revision, on request (stage 2.2)", () => {
                 running.push(started.testId);
             }
             for (const testId of running) expect((await h.tool({ operation: "test", test_id: testId })).status).toBe("passed");
-            const until = Date.now() + 15_000;
-            let kept = await h.store.sessionDefinitions.listTests(h.session, h.saved.definitionId);
-            while (kept.length > WORKFLOW_DEFINITION_TESTS_KEPT && Date.now() < until) {
-                await new Promise(resolve => setTimeout(resolve, 200));
-                kept = await h.store.sessionDefinitions.listTests(h.session, h.saved.definitionId);
-            }
+            const kept = await testsAfterRetention(h);
             expect(kept.map(item => item.verdict)).toEqual(Array(WORKFLOW_DEFINITION_TESTS_KEPT).fill("passed"));
             expect(kept.map(item => item.testId)).not.toContain(running[0]);
         } finally {

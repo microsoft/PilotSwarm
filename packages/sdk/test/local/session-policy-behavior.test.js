@@ -14,6 +14,7 @@ import { withClient } from "../helpers/local-workers.js";
 import { assert, assertEqual, assertIncludes, assertNotNull } from "../helpers/assertions.js";
 import { createCatalog } from "../helpers/cms-helpers.js";
 import { ONEWORD_CONFIG } from "../helpers/fixtures.js";
+import { answersFor, startScriptedCatalog } from "../helpers/scripted-suite.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -537,7 +538,25 @@ async function testAppSystemAgentsCoexist(env) {
     });
 }
 
+// The title request goes to a scripted model: this case proves that the runtime puts the summary behind the agent's prefix.
+// With a real model, a rate limit on either turn ended the case before the summary.
 async function testNamedAgentTitleAfterSummarization(env) {
+    const summary = "Database Migration Strategies";
+    const scripted = await startScriptedCatalog("agent-title", {
+        respond: answersFor({
+            "Explain database migration strategies": [{ content: "Expand first, then contract." }],
+            "Thanks": [{ content: "You are welcome." }],
+        }),
+        respondAuxiliary: () => ({ content: summary }),
+    });
+    try {
+        await titleAfterSummarization(env, summary);
+    } finally {
+        await scripted.close();
+    }
+}
+
+async function titleAfterSummarization(env, summary) {
     await withClient(env, { worker: { pluginDirs: [POLICY_PLUGIN] } }, async (client, worker) => {
         const session = await client.createSessionForAgent("alpha");
         assertNotNull(session, "session created");
@@ -574,11 +593,8 @@ async function testNamedAgentTitleAfterSummarization(env) {
             assertNotNull(row, "CMS row exists");
             console.log(`  Title after summarization: "${row.title}"`);
 
-            // Title should still start with the agent prefix
-            assertIncludes(row.title, "Alpha:", "title still has agent prefix after summarization");
-
-            // The suffix should NOT be the shortId anymore (it should be the LLM summary)
-            assert(row.title !== initialTitle, "title was updated by summarization (not still shortId)");
+            // The agent prefix stays, and the suffix is the model's summary, not the shortId or the fallback title.
+            assertEqual(row.title, `Alpha: ${summary}`, "title is the agent prefix and the summary");
         } finally {
             await catalog.close();
         }
@@ -949,7 +965,7 @@ describe("Level 10b: Session Policy — Behavior", () => {
     it("App System Agents Coexist with Built-In", { timeout: TIMEOUT }, async () => {
         await testAppSystemAgentsCoexist(getEnv());
     });
-    it("Named Agent Title Preserved After Summarization", { timeout: TIMEOUT * 3, retry: 2 }, async () => {
+    it("Named Agent Title Preserved After Summarization", { timeout: TIMEOUT * 3 }, async () => {
         await testNamedAgentTitleAfterSummarization(getEnv());
     });
 });

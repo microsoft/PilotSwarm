@@ -1,7 +1,11 @@
 /**
  * LITERAL crash matrix (session lifecycle protocol §4.4) — real process
- * kills at exact protocol boundaries, real duroxide re-dispatch, real LLM
- * turns, shared filesystem snapshot store across separate worker processes.
+ * kills at exact protocol boundaries, real duroxide re-dispatch, real Copilot
+ * CLI turns, shared filesystem snapshot store across separate worker processes.
+ *
+ * The model is scripted. This matrix counts committed versions, and a turn
+ * whose model request fails commits its error too: with a real model, one rate
+ * limit added a version that no kill had caused.
  *
  * Each scenario:
  *   1. forks worker A with PILOTSWARM_FAULT_INJECT armed (exit(137) at a
@@ -33,12 +37,20 @@ import { FilesystemSessionStore } from "../../src/session-store.ts";
 import { readSnapshotMarker, readTurnSentinel } from "../../src/snapshot-protocol.ts";
 import { ONEWORD_CONFIG } from "../helpers/fixtures.js";
 import { assert, assertEqual } from "../helpers/assertions.js";
+import { answersFor, useScriptedModel } from "../helpers/scripted-suite.mjs";
 
 // Each scenario pays ~30-40s of duroxide session-lock reclaim after the
 // kill (work-item lock is tuned to 2s; the session lock is not exposed).
 const TIMEOUT = 420_000;
 const REPLY_TIMEOUT = 240_000;
 const getEnv = useSuiteEnv(import.meta.url);
+useScriptedModel(import.meta.url, {
+    respond: answersFor({
+        "What is 2+2?": [{ content: "4" }],
+        "What is 3+3?": [{ content: "6" }],
+        "What is 5+5?": [{ content: "10" }],
+    }),
+});
 
 beforeAll(async () => { await preflightChecks(); });
 
@@ -86,7 +98,7 @@ async function runKillScenario(env, { name, fault, turn2Mode }) {
 
         // Turn 1: healthy commit on A (fault fires on 2nd hit).
         const r1 = await session.sendAndWait("What is 2+2? Answer with just the number.", REPLY_TIMEOUT);
-        assert(r1 && r1.length > 0, `${name}: turn 1 should reply`);
+        assertEqual(r1, "4", `${name}: turn 1 should reply`);
         const v1 = await store.probeSnapshot(sessionId);
         assertEqual(v1.version, 1, `${name}: turn 1 must commit v1`);
 
@@ -100,7 +112,7 @@ async function runKillScenario(env, { name, fault, turn2Mode }) {
         await workerB.ready;
 
         const r2 = await session.wait(REPLY_TIMEOUT);
-        assert(r2 && r2.length > 0, `${name}: recovered turn 2 should reply (got: ${r2})`);
+        assertEqual(r2, "6", `${name}: recovered turn 2 should reply with its own answer`);
 
         // Version-chain oracle: v2 exactly — never v3 (a post-CAS kill that
         // re-committed would double-apply the turn), never v1 (a pre-CAS
@@ -139,7 +151,7 @@ async function runKillScenario(env, { name, fault, turn2Mode }) {
 
         // Convergence: turn 3 runs normally on B and extends the chain.
         const r3 = await session.sendAndWait("What is 5+5? Answer with just the number.", REPLY_TIMEOUT);
-        assert(r3 && r3.length > 0, `${name}: turn 3 should reply`);
+        assertEqual(r3, "10", `${name}: turn 3 should reply`);
         const v3 = await store.probeSnapshot(sessionId);
         assertEqual(v3.version, 3, `${name}: turn 3 must commit v3`);
     } finally {
@@ -204,7 +216,7 @@ describe("Literal fault injection: real kills at protocol boundaries", () => {
             const session = await client.createSession(ONEWORD_CONFIG);
             sessionId = session.sessionId;
             const r1 = await session.sendAndWait("What is 2+2? Answer with just the number.", REPLY_TIMEOUT);
-            assert(r1 && r1.length > 0, "f6: turn 1 should reply");
+            assertEqual(r1, "4", "f6: turn 1 should reply");
             await workerA.killHard();
 
             // Phase 2: worker B armed to die mid-hydrate swap on its first
@@ -225,7 +237,7 @@ describe("Literal fault injection: real kills at protocol boundaries", () => {
             liveWorkers.push(workerC);
             await workerC.ready;
             const r2 = await session.wait(REPLY_TIMEOUT);
-            assert(r2 && r2.length > 0, `f6: recovered turn 2 should reply (got: ${r2})`);
+            assertEqual(r2, "6", "f6: recovered turn 2 should reply with its own answer");
             const probe = await store.probeSnapshot(sessionId);
             assertEqual(probe.version, 2, "f6: turn 2 must commit v2 exactly once");
             const cDir = join(workerC.stateDir, sessionId);

@@ -4,6 +4,12 @@
  * Covers: creating sessions with specific GitHub models,
  * verifying model is recorded in CMS, and model persists across turns.
  *
+ * The model-switch scenarios and the default-model case use a scripted model
+ * with two providers: they prove what the runtime does with a switch, so the
+ * model only has to call the tool. "Model Recorded in CMS After Turn",
+ * "Different Models on Same Worker" and "Mid-Session Model Switch" prove with
+ * real models which model served a turn.
+ *
  * Run: npx vitest run test/local/model-selection.test.js
  */
 
@@ -20,6 +26,7 @@ import { detectFailedModelSwitch } from "../../src/orchestration/turn.ts";
 import { handleTurnResult, processPrompt } from "../../src/orchestration/turn.ts";
 import { handleCommand } from "../../src/orchestration/lifecycle.ts";
 import { emptyIntakeState } from "../../src/orchestration/intake-state.ts";
+import { answersFor, startScriptedCatalog, SCRIPTED_MODEL_REF } from "../helpers/scripted-suite.mjs";
 import { findConfiguredModel, findSameProviderModel, matchesModel, isCompletedTurnOnModelAfter, assertRootTurnModel } from "../helpers/model-selection.mjs";
 
 const TIMEOUT = 180_000;
@@ -182,8 +189,30 @@ async function testMidSessionModelSwitch(env) {
  *   - no lossy handoff and a one-shot runtime-model notice injected next prompt
  */
 async function runModelSwitchScenario(env, { initiator, relationship }) {
+    const scripted = await startScriptedCatalog("model-switch", {
+        extraModels: ["scripted-model-two"],
+        providers: ["scripted-other"],
+        respond: answersFor({
+            "Say hello": [{ content: "Hello" }],
+            "Call the set_session_model tool exactly once": [
+                (_body, position) => ({ tools: [{ name: "set_session_model", args: { model: /exact model `([^`]+)`/.exec(position.lastUserText)[1] } }] }),
+                { content: "Switched." },
+            ],
+            "Reply with exactly: READY": [{ content: "READY" }],
+            // The runtime's own prompt after an accepted switch.
+            "Continue": [{ content: "Continuing." }],
+        }),
+    });
+    try {
+        await switchModel(env, scripted, { initiator, relationship });
+    } finally {
+        await scripted.close();
+    }
+}
+
+async function switchModel(env, { modelProvidersPath, model: endpoint }, { initiator, relationship }) {
     await withClient(env, {}, async (client) => {
-        const fromModel = TEST_GPT_MODEL;
+        const fromModel = SCRIPTED_MODEL_REF;
         const session = await client.createSession({ model: fromModel });
         await session.sendAndWait("Say hello", TIMEOUT);
 
@@ -192,7 +221,7 @@ async function runModelSwitchScenario(env, { initiator, relationship }) {
             duroxideSchema: env.duroxideSchema,
             cmsSchema: env.cmsSchema,
             factsSchema: env.factsSchema,
-            modelProvidersPath: env.modelProvidersPath,
+            modelProvidersPath,
         });
         await mgmt.start();
         const catalog = await createCatalog(env);
@@ -203,11 +232,7 @@ async function runModelSwitchScenario(env, { initiator, relationship }) {
             const target = relationship === "same"
                 ? findSameProviderModel(models, from)
                 : models.find((model) => model.providerId && model.providerId !== from.providerId);
-            if (!target) {
-                console.warn(`  ⚠️  SKIP ${initiator}/${relationship}: no ${relationship}-provider target configured for ${from.qualifiedName}. ` +
-                    `Configure a second provider in .model_providers.json to exercise this case end-to-end.`);
-                return;
-            }
+            assertNotNull(target, `${relationship}-provider target for ${from.qualifiedName}`);
             const fromQ = from.qualifiedName;
             const targetQ = target.qualifiedName;
             const crossProvider = from.providerId !== target.providerId;
@@ -240,7 +265,9 @@ async function runModelSwitchScenario(env, { initiator, relationship }) {
             );
 
             const postResp = await session.sendAndWait("Reply with exactly: READY", TIMEOUT);
-            assertNotNull(postResp, "post-switch turn returned");
+            assertEqual(postResp, "READY", "post-switch turn returned");
+            const [postRequest] = endpoint.sessionRequests().filter((request) => request.position.lastUserText.includes("Reply with exactly: READY"));
+            assertEqual(postRequest.body.model, target.modelName, "the post-switch request names the target model");
 
             const row = await catalog.getSession(session.sessionId);
             assertEqual(matchesModel(row.model, target), true, `CMS model switched to ${targetShort} (got ${row.model})`);
@@ -303,8 +330,17 @@ async function runModelSwitchScenario(env, { initiator, relationship }) {
 }
 
 async function runControlPlaneModelSwitchFailureScenario(env) {
+    const scripted = await startScriptedCatalog("model-switch-failure", { respond: answersFor({ "Say hello": [{ content: "Hello" }] }) });
+    try {
+        await refuseUnknownModel(env, scripted.modelProvidersPath);
+    } finally {
+        await scripted.close();
+    }
+}
+
+async function refuseUnknownModel(env, modelProvidersPath) {
     await withClient(env, {}, async (client) => {
-        const session = await client.createSession({ model: TEST_GPT_MODEL });
+        const session = await client.createSession({ model: SCRIPTED_MODEL_REF });
         await session.sendAndWait("Say hello", TIMEOUT);
 
         const mgmt = new PilotSwarmManagementClient({
@@ -312,7 +348,7 @@ async function runControlPlaneModelSwitchFailureScenario(env) {
             duroxideSchema: env.duroxideSchema,
             cmsSchema: env.cmsSchema,
             factsSchema: env.factsSchema,
-            modelProvidersPath: env.modelProvidersPath,
+            modelProvidersPath,
         });
         await mgmt.start();
         const catalog = await createCatalog(env);
@@ -327,7 +363,7 @@ async function runControlPlaneModelSwitchFailureScenario(env) {
                 "control-plane invalid model rejected",
             );
             const row = await catalog.getSession(session.sessionId);
-            assertEqual(row.model.includes(TEST_GPT_MODEL), true, `CMS model unchanged after failed CP switch (got ${row.model})`);
+            assertEqual(row.model, SCRIPTED_MODEL_REF, `CMS model unchanged after failed CP switch (got ${row.model})`);
             const after = (await catalog.getSessionEvents(session.sessionId)).filter((e) => e.seq > boundarySeq);
             assertEqual(after.some((e) => e.eventType === "session.model_changed"), false, "failed CP switch should not emit model_changed");
             assertEqual(
@@ -727,6 +763,15 @@ async function testDifferentModelSameWorker(env) {
 }
 
 async function testDefaultModelRecorded(env) {
+    const scripted = await startScriptedCatalog("default-model", { respond: answersFor({ "Say hello": [{ content: "Hello" }] }) });
+    try {
+        await defaultModelRecorded(env, scripted.model);
+    } finally {
+        await scripted.close();
+    }
+}
+
+async function defaultModelRecorded(env, endpoint) {
     await withClient(env, {}, async (client, worker) => {
         // No explicit model — should use the worker's default
         const session = await client.createSession();
@@ -752,11 +797,15 @@ async function testDefaultModelRecorded(env) {
 
         console.log("  Sending prompt with default model...");
         const response = await session.sendAndWait("Say hello", TIMEOUT);
-        assertNotNull(response, "got response");
+        assertEqual(response, "Hello", "got response");
+        assertEqual(
+            `scripted:${endpoint.sessionRequests()[0].body.model}`,
+            worker.modelProviders?.defaultModel,
+            "the model request names the default model",
+        );
 
         const info = await session.getInfo();
         console.log(`  Session info model: "${info?.model}"`);
-        // Default model should be set (either from worker config or SDK default)
     });
 }
 
@@ -1076,10 +1125,10 @@ describeModelSelection("Model Selection", () => {
     it("Model Switch — Control Plane, Same Provider", { timeout: TIMEOUT }, async () => {
         await runModelSwitchScenario(getEnv(), { initiator: "cp", relationship: "same" });
     });
-    it("Model Switch — LLM Tool, Same Provider", { timeout: TIMEOUT, retry: 2 }, async () => {
+    it("Model Switch — LLM Tool, Same Provider", { timeout: TIMEOUT }, async () => {
         await runModelSwitchScenario(getEnv(), { initiator: "llm", relationship: "same" });
     });
-    it("Model Switch — Control Plane, Cross Provider", { timeout: TIMEOUT, retry: 2 }, async () => {
+    it("Model Switch — Control Plane, Cross Provider", { timeout: TIMEOUT }, async () => {
         await runModelSwitchScenario(getEnv(), { initiator: "cp", relationship: "cross" });
     });
     it("Model Switch — LLM Tool, Cross Provider", { timeout: TIMEOUT }, async () => {
@@ -1088,7 +1137,7 @@ describeModelSelection("Model Selection", () => {
     it("Model Switch Failure — Control Plane Invalid Model", { timeout: TIMEOUT }, async () => {
         await runControlPlaneModelSwitchFailureScenario(getEnv());
     });
-    it("Default Model Recorded", { timeout: TIMEOUT, retry: 2 }, async () => {
+    it("Default Model Recorded", { timeout: TIMEOUT }, async () => {
         await testDefaultModelRecorded(getEnv());
     });
     it("Invalid Configured Default Fails Fast", async () => {
@@ -1103,7 +1152,7 @@ describeModelSelection("Model Selection", () => {
     it("Reasoning Effort Metadata", async () => {
         await testReasoningEffortMetadata();
     });
-    it("Management List Models Includes Reasoning Metadata", { retry: 2 }, async () => {
+    it("Management List Models Includes Reasoning Metadata", async () => {
         await testManagementListModelsReasoningMetadata(getEnv());
     });
 });

@@ -14,6 +14,7 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { useSuiteEnv, testTime } from "../helpers/local-env.js";
 import { checkpoint, reachedDuring, observeBlocked } from "../helpers/workflow-request-fixture.js";
+import { WAITS_ON_LOCK_OF_1 } from "../helpers/lock-waits.mjs";
 import { startSessionWorkflowDefinition } from "../../src/workflow/session-definitions.ts";
 import { startSessionWorkflowTest } from "../../src/workflow/definition-test.ts";
 import {
@@ -32,7 +33,7 @@ async function blockedBy(h, holderPid, work, label) {
     const deadline = Date.now() + testTime.ms(20_000);
     while (Date.now() < deadline) {
         if (done) throw new Error(`The operation never reached ${label}: it ended without waiting for the completion's lock.`);
-        const rows = await h.q("SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", [holderPid]);
+        const rows = await h.q(`SELECT pid FROM pg_stat_activity WHERE ${WAITS_ON_LOCK_OF_1}`, [holderPid]);
         if (rows[0]) return rows[0].pid;
         await new Promise(resolve => setTimeout(resolve, 20));
     }

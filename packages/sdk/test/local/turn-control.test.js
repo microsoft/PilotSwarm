@@ -1,6 +1,10 @@
 /**
  * Session turn control, phase A5: Stop and Steer through the real Copilot
- * CLI and the default model (design 7.3; Spec US-1, US-2, US-3, US-7).
+ * CLI (design 7.3; Spec US-1, US-2, US-3, US-7). The model is scripted: these
+ * cases prove what the runtime does with a control, so the model only takes
+ * the next step. A real model's rate limit started the turn again, and the
+ * cases that count turns then failed. runtime-paths-real-model.test.js proves
+ * that a real model reads a steer.
  *
  * Controls enter through `catalog.turnControlAdd`, as the API does (the
  * client surfaces are workstream C's). The window cases use the
@@ -26,10 +30,12 @@ import { readTurnCommitFile } from "../../src/snapshot-protocol.ts";
 import { TURN_CONTROL_EVENT_TYPES as EV } from "../../src/turn-control-contract.ts";
 import { TURN_CONTROL_ORCHESTRATION, until, outcomesOf, awaitOutcome } from "../helpers/turn-control-harness.mjs";
 import { createNativeToolWorkload } from "../helpers/native-tool-workload.mjs";
+import { answersFor, useScriptedModel } from "../helpers/scripted-suite.mjs";
 
 const TIMEOUT = 300_000;
 const REPLY_TIMEOUT = 180_000;
 const getEnv = useSuiteEnv(import.meta.url);
+const model = useScriptedModel(import.meta.url);
 
 const releaseDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-tc-release-"));
 const savedReleaseDir = process.env.PILOTSWARM_FAULT_RELEASE_DIR;
@@ -55,7 +61,7 @@ const steer = (catalog, sessionId, text) => catalog.turnControlAdd(sessionId, "s
 const stop = (catalog, sessionId) => catalog.turnControlAdd(sessionId, "stop", "Stopped by user", randomUUID(), actor);
 const events = (catalog, sessionId, type) => catalog.getSessionEvents(sessionId).then((all) => all.filter((e) => e.eventType === type));
 
-/** A session on one in-process worker with the default model, plus a catalog. */
+/** A session on one in-process worker with the scripted model, plus a catalog. */
 async function withTurnControl(fn) {
     const env = getEnv();
     await withClient(env, {}, async (client, worker) => {
@@ -82,6 +88,25 @@ async function withTurnControl(fn) {
 /** The backend pid of the worker's LISTEN connection (test-only look inside the worker). */
 const listenerPid = (worker) => worker._turnControlHub?.listener?.processID ?? null;
 
+/** One bash call of the scripted model, in the foreground unless `args` says otherwise. */
+const bash = (command, args = {}) => ({ tools: [{ name: "bash", args: { command, description: "Run the test command", initial_wait: 120, ...args } }] });
+const ALPHA_BETA = answersFor({ "word BETA": [{ content: "BETA" }], "word ALPHA": [{ content: "ALPHA" }] });
+const STEER_ANSWER = [{ content: "Finished, and here is the word KIWI." }];
+/** The model answers a steer (the last user message of the request carries it) with the word it asks for. */
+const steerAnswered = async (catalog, sid) => {
+    const requests = model().sessionRequests().filter((request) => request.position.lastUserText.includes("KIWI"));
+    assert(requests.length > 0, "a model request carries the steer");
+    const answers = await events(catalog, sid, "assistant.message");
+    assert(answers.some((a) => String(a.data?.content ?? "").includes("KIWI")), "the model's answer to the steer is in the transcript");
+};
+/** The model runs the four commands in order, with or without a steer among them, and then answers what it was asked last. */
+const multiTool = (tag, command) => {
+    const calls = [bash(`${command} && echo ${tag}-1`), bash(`echo ${tag}-2`), bash(`echo ${tag}-3`), bash(`echo ${tag}-4`)];
+    return (body, position) => {
+        const called = body.messages.filter((message) => message.role === "assistant" && message.tool_calls?.length).length;
+        return calls[called] ?? (position.lastUserText.includes("KIWI") ? STEER_ANSWER[0] : { content: "All four commands ran." });
+    };
+};
 const MULTI_TOOL = (tag, command) => `Use the bash tool four separate times, one call each: run \`${command} && echo ${tag}-1\`, then \`echo ${tag}-2\`, then \`echo ${tag}-3\`, then \`echo ${tag}-4\`. After the last call, reply with one short sentence.`;
 
 describe.skipIf(!TURN_CONTROL_ORCHESTRATION)("turn control with the real CLI (design 7.3)", () => {
@@ -90,6 +115,7 @@ describe.skipIf(!TURN_CONTROL_ORCHESTRATION)("turn control with the real CLI (de
             const workload = await startWorkload();
             const session = await client.createSession();
             const sid = session.sessionId;
+            model().setResponder(multiTool("mt", workload.command));
             await session.send(MULTI_TOOL("mt", workload.command));
             await waitForEventCount(catalog, sid, "tool.execution_start", 1, REPLY_TIMEOUT);
             await until(workload.hasRequest, "the native request reached the test service", REPLY_TIMEOUT);
@@ -102,6 +128,7 @@ describe.skipIf(!TURN_CONTROL_ORCHESTRATION)("turn control with the real CLI (de
             const answers = await events(catalog, sid, "assistant.message");
             assert(answers.some((a) => a.seq > confirmed.seq), "a model call followed the confirmation");
             assertEqual((await events(catalog, sid, EV.steer)).length, 1, "the steer is in the transcript once");
+            await steerAnswered(catalog, sid);
         });
     });
 
@@ -110,6 +137,11 @@ describe.skipIf(!TURN_CONTROL_ORCHESTRATION)("turn control with the real CLI (de
             const workload = await startWorkload();
             const session = await client.createSession();
             const sid = session.sessionId;
+            model().setResponder(answersFor({
+                "KIWI": STEER_ANSWER,
+                "Use the bash tool once": [bash(workload.command), { content: "The request finished." }],
+                "word NEXT": [{ content: "NEXT" }],
+            }));
             await session.send(`Use the bash tool once, in the foreground, to fetch the result of this test service request: \`${workload.command}\`. Then reply with one short sentence.`);
             await waitForEventCount(catalog, sid, "tool.execution_start", 1, REPLY_TIMEOUT);
             await until(workload.hasRequest, "the native request reached the test service", REPLY_TIMEOUT);
@@ -120,6 +152,7 @@ describe.skipIf(!TURN_CONTROL_ORCHESTRATION)("turn control with the real CLI (de
             const [confirmed] = (await events(catalog, sid, EV.steerConfirmed)).filter((e) => e.data.seq === added.seq);
             const [toolEnd] = await events(catalog, sid, "tool.execution_complete");
             assert(confirmed && toolEnd && confirmed.seq > toolEnd.seq, "confirmed after the tool ended");
+            await steerAnswered(catalog, sid);
         });
     });
 
@@ -128,6 +161,7 @@ describe.skipIf(!TURN_CONTROL_ORCHESTRATION)("turn control with the real CLI (de
             const session = await client.createSession();
             const sid = session.sessionId;
             armFaultHold("turn.control.before-writeback", sid);
+            model().setResponder(ALPHA_BETA);
             await session.send("Reply with the single word ALPHA.");
             await waitForEventCount(catalog, sid, "assistant.message", 1, REPLY_TIMEOUT);
             await waitForHold("turn.control.before-writeback", sid);
@@ -151,6 +185,11 @@ describe.skipIf(!TURN_CONTROL_ORCHESTRATION)("turn control with the real CLI (de
             const workload = await startWorkload();
             const session = await client.createSession();
             const sid = session.sessionId;
+            model().setResponder(answersFor({
+                "KIWI": STEER_ANSWER,
+                "Use the bash tool once": [bash(workload.command), { content: "The request finished." }],
+                "word NEXT": [{ content: "NEXT" }],
+            }));
             await session.send(`Use the bash tool once, in the foreground, to fetch the result of this test service request: \`${workload.command}\`. Then reply with one short sentence.`);
             await waitForEventCount(catalog, sid, "tool.execution_start", 1, REPLY_TIMEOUT);
             await until(workload.hasRequest, "the native request reached the test service", REPLY_TIMEOUT);
@@ -160,7 +199,7 @@ describe.skipIf(!TURN_CONTROL_ORCHESTRATION)("turn control with the real CLI (de
             await until(async () => (await catalog.getSession(sid))?.state === "idle", "the session is idle", REPLY_TIMEOUT);
             assertEqual((await events(catalog, sid, "session.turn_started")).length, 1, "the turn was not retried");
             const next = await session.sendAndWait("Reply with the single word NEXT.", REPLY_TIMEOUT);
-            assert(typeof next === "string" && next.length > 0, "the session takes the next prompt");
+            assertEqual(next, "NEXT", "the session takes the next prompt");
         });
     });
 
@@ -169,6 +208,11 @@ describe.skipIf(!TURN_CONTROL_ORCHESTRATION)("turn control with the real CLI (de
             const workload = await startWorkload();
             const session = await client.createSession();
             const sid = session.sessionId;
+            model().setResponder(answersFor({
+                "KIWI": STEER_ANSWER,
+                "Use the bash tool once": [bash(workload.command), { content: "The request finished." }],
+                "word NEXT": [{ content: "NEXT" }],
+            }));
             await session.send(`Use the bash tool once, in the foreground, to fetch the result of this test service request: \`${workload.command}\`. Then reply with one short sentence.`);
             await waitForEventCount(catalog, sid, "tool.execution_start", 1, REPLY_TIMEOUT);
             await until(workload.hasRequest, "the native request reached the test service", REPLY_TIMEOUT);
@@ -189,6 +233,11 @@ describe.skipIf(!TURN_CONTROL_ORCHESTRATION)("turn control with the real CLI (de
             const alive = workload.alive;
             const session = await client.createSession();
             const sid = session.sessionId;
+            model().setResponder(answersFor({
+                "KIWI": STEER_ANSWER,
+                "Use the bash tool once": [bash(workload.command), { content: "The request finished." }],
+                "word NEXT": [{ content: "NEXT" }],
+            }));
             await session.send(`Use the bash tool once, in the foreground (not in the background), to fetch the result of this test service request: \`${workload.command}\`. Then reply with one short sentence.`);
             await waitForEventCount(catalog, sid, "tool.execution_start", 1, REPLY_TIMEOUT);
             await until(workload.hasRequest, "the native request reached the test service", REPLY_TIMEOUT);
@@ -215,8 +264,7 @@ describe.skipIf(!TURN_CONTROL_ORCHESTRATION)("turn control with the real CLI (de
             await until(async () => (await catalog.getSession(sid))?.state === "idle", "the session is idle", REPLY_TIMEOUT);
             const hydratedBefore = (await events(catalog, sid, "session.hydrated")).length;
             const next = await session.sendAndWait("Reply with the single word NEXT.", REPLY_TIMEOUT);
-            assert(typeof next === "string" && next.trim().length > 0, `the next turn answered (${next})`);
-            assert(!/busy|already processing/i.test(next), `no busy error (${next})`);
+            assertEqual(next, "NEXT", "the next turn answered, without a busy error");
             assertEqual((await events(catalog, sid, "session.hydrated")).length, hydratedBefore, "no extra hydrate");
             assertEqual((await catalog.getSession(sid))?.state, "idle", "the session is idle after the next turn");
         });
@@ -228,6 +276,11 @@ describe.skipIf(!TURN_CONTROL_ORCHESTRATION)("turn control with the real CLI (de
             const current = await startWorkload();
             const session = await client.createSession();
             const sid = session.sessionId;
+            model().setResponder(answersFor({
+                "KIWI": STEER_ANSWER,
+                "Call the bash tool exactly once": [bash(earlier.command, { mode: "async", detach: true }), { content: "STARTED" }],
+                "Use the bash tool once": [bash(current.command), { content: "The request finished." }],
+            }));
             await session.sendAndWait(`Call the bash tool exactly once with mode "async" and detach true to fetch this test service result: \`${earlier.command}\`. Do not wait for it. Then reply with the single word STARTED.`, REPLY_TIMEOUT);
             await until(() => earlier.hasRequest() && earlier.alive(), "turn 1 left a background command running", 15_000);
 
@@ -251,6 +304,7 @@ describe.skipIf(!TURN_CONTROL_ORCHESTRATION)("turn control with the real CLI (de
             const session = await client.createSession();
             const sid = session.sessionId;
             armFaultHold("turn.control.before-send", sid);
+            model().setResponder(ALPHA_BETA);
             await session.send("Reply with the single word ALPHA.");
             await waitForHold("turn.control.before-send", sid);
             await until(async () => (await catalog.getSession(sid))?.turnHigh >= 0, "turn start ran");
@@ -269,6 +323,7 @@ describe.skipIf(!TURN_CONTROL_ORCHESTRATION)("turn control with the real CLI (de
             const session = await client.createSession();
             const sid = session.sessionId;
             armFaultHold("turn.control.before-send", sid);
+            model().setResponder(multiTool("held", workload.command));
             await session.send(MULTI_TOOL("held", workload.command));
             await waitForHold("turn.control.before-send", sid);
             await until(async () => (await catalog.getSession(sid))?.turnHigh >= 0, "turn start ran");
@@ -278,6 +333,7 @@ describe.skipIf(!TURN_CONTROL_ORCHESTRATION)("turn control with the real CLI (de
             await workload.close();
             await session.wait(REPLY_TIMEOUT);
             assertEqual(await awaitOutcome(catalog, sid, added.seq, "held steer"), "delivered");
+            await steerAnswered(catalog, sid);
         });
     });
 
@@ -287,6 +343,7 @@ describe.skipIf(!TURN_CONTROL_ORCHESTRATION)("turn control with the real CLI (de
                 const session = await client.createSession();
                 const sid = session.sessionId;
                 armFaultHold(point, sid);
+                model().setResponder(ALPHA_BETA);
                 await session.send("Reply with the single word ALPHA.");
                 await waitForEventCount(catalog, sid, "assistant.message", 1, REPLY_TIMEOUT);
                 await waitForHold(point, sid);
@@ -313,6 +370,7 @@ describe.skipIf(!TURN_CONTROL_ORCHESTRATION)("turn control with the real CLI (de
             const session = await client.createSession();
             const sid = session.sessionId;
             armFaultHold("turn.control.before-writeback", sid);
+            model().setResponder(ALPHA_BETA);
             await session.send("Reply with the single word ALPHA.");
             await waitForEventCount(catalog, sid, "assistant.message", 1, REPLY_TIMEOUT);
             await waitForHold("turn.control.before-writeback", sid);
@@ -328,6 +386,7 @@ describe.skipIf(!TURN_CONTROL_ORCHESTRATION)("turn control with the real CLI (de
         await withTurnControl(async ({ env, client, catalog }) => {
             const session = await client.createSession();
             const sid = session.sessionId;
+            model().setResponder(ALPHA_BETA);
             await session.sendAndWait("Reply with the single word ALPHA.", REPLY_TIMEOUT);
             assertEqual((await events(catalog, sid, EV.outcome)).length, 0);
             const commit = readTurnCommitFile(path.join(env.sessionStateDir, sid));
@@ -344,6 +403,7 @@ describe.skipIf(!TURN_CONTROL_ORCHESTRATION)("turn control with the real CLI (de
             try {
                 const session = await client.createSession();
                 const sid = session.sessionId;
+                model().setResponder(multiTool("lost", workload.command));
                 await session.send(MULTI_TOOL("lost", workload.command));
                 await waitForEventCount(catalog, sid, "tool.execution_start", 1, REPLY_TIMEOUT);
                 await until(workload.hasRequest, "the native request reached the test service", REPLY_TIMEOUT);
