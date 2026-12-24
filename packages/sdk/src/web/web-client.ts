@@ -295,6 +295,7 @@ export class WebPilotSwarmSession {
     ): Promise<string | undefined> {
         const deadline = timeout > 0 ? Date.now() + timeout : Infinity;
         const label = `WebPilotSwarmSession wait aborted (${this.sessionId})`;
+        let pendingReply: SessionResponsePayload | undefined;
 
         while (Date.now() < deadline) {
             throwIfAborted(signal, label);
@@ -366,7 +367,15 @@ export class WebPilotSwarmSession {
                 }
 
                 const responseVersion = Number(customStatus.responseVersion) || 0;
+                const finished = customStatus.status === "idle" || customStatus.status === "completed";
+                // The response fetch can race ahead of the running status snapshot.
+                // Reuse that reply only when the terminal snapshot confirms its version.
+                if (finished && pendingReply && pendingReply.version === responseVersion) {
+                    this.pendingTurn = false;
+                    return pendingReply.content;
+                }
                 if (responseVersion > this.lastSeenResponseVersion) {
+                    pendingReply = undefined;
                     const response: SessionResponsePayload | null = await this.api.call("getLatestResponse", {
                         sessionId: this.sessionId,
                     });
@@ -374,10 +383,11 @@ export class WebPilotSwarmSession {
 
                     if (response?.type === "completed" && response.content) {
                         if (onIntermediateContent) onIntermediateContent(response.content);
-                        if (customStatus.status === "idle" || customStatus.status === "completed") {
+                        if (finished) {
                             this.pendingTurn = false;
                             return response.content;
                         }
+                        pendingReply = response;
                     }
                     if (response?.type === "error" && response.content) {
                         this.pendingTurn = false;
