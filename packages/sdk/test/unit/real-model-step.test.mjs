@@ -323,7 +323,7 @@ test("a request waits until the provider has room, and requests under way count"
     const first = enter("first", 200_000);
     assert.deepEqual(await at(0), ["first sent"], "nothing is known yet");
     first.answered(headers(50_000));
-    first.spent();
+    first.spent(150_000);
     const second = enter("second", 40_000);
     const third = enter("third", 40_000);
     assert.deepEqual(await at(1_000), ["first sent", "second sent"], "the second request is still under way");
@@ -380,7 +380,7 @@ test("the minute of a request starts at its answer, because the provider can cou
     const old = enter("old", 90_000);
     await at(2_000);
     old.answered(headers(210_000));
-    old.spent();
+    old.spent(70_000);
     await at(50_000);
     enter("new", 100_000).answered(headers(10_000));
     const next = enter("next", 60_000);
@@ -399,19 +399,24 @@ test("the minute of a request starts at its answer, because the provider can cou
 
 test("tokens come back only for a request that the provider surely counted", async () => {
     // The first request reserved 90,000 tokens. At 30 seconds, the provider reports 50,000 left.
-    const secondAt = async (firstEnds) => {
+    const secondAt = async (firstEnds, second = 90_000) => {
         const { enter, at } = clockedQueue();
         firstEnds(enter("first", 90_000));
         await at(30_000);
         enter("report", 1).answered(headers(50_000));
-        enter("second", 90_000);
+        enter("second", second);
         assert.equal((await at(59_999)).length, 2);
         if ((await at(60_000)).length === 3) return 60;
         assert.equal((await at(89_999)).length, 2);
         assert.equal((await at(90_000)).length, 3, "the whole limit is free a minute after the last answer");
         return 90;
     };
-    assert.equal(await secondAt(first => { first.answered(headers(210_000)); first.spent(); }), 60, "its whole answer arrived");
+    const uses = tokens => first => { first.answered(headers(210_000)); first.spent(tokens); };
+    assert.equal(await secondAt(uses(70_000)), 60, "50,000 and 60,000, which is what it surely used");
+    assert.equal(await secondAt(uses(40_000)), 60, "50,000 and 40,000 are just enough");
+    assert.equal(await secondAt(uses(39_999)), 90, "not more than the provider named");
+    assert.equal(await secondAt(uses(93)), 90);
+    assert.equal(await secondAt(uses(75_000), 115_000), 90, "not more than the estimate, because the provider can count less than it names");
     assert.equal(await secondAt(first => first.answered()), 90, "it was closed before an answer");
     assert.equal(await secondAt(first => first.answered(headers(300_000))), 90, "it was refused, it failed, or its answer broke off");
 });
@@ -420,10 +425,10 @@ const event = data => `data: ${JSON.stringify(data)}\n\n`;
 /** Answers that prove that the provider ran the model, and answers that do not. */
 const COMPLETED = { type: "response.completed", response: { error: null, usage: { input_tokens: 90, output_tokens: 3, total_tokens: 93 } } };
 const RAN_MODEL = {
-    "a JSON answer": { body: { output: "hi", usage: { total_tokens: 12 } } },
-    "OpenAI Responses": { body: event({ type: "response.created", response: { usage: null } }) + event(COMPLETED) },
-    "OpenAI Chat Completions": { body: `${event({ choices: [], usage: { prompt_tokens: 9, completion_tokens: 3, total_tokens: 12 } })}data: [DONE]\n\n` },
-    "Anthropic": { body: `event: message_start\n${event({ type: "message_start", message: { usage: { input_tokens: 9 } } })}` },
+    "a JSON answer": [{ body: { output: "hi", usage: { total_tokens: 12 } } }, 12],
+    "OpenAI Responses": [{ body: event({ type: "response.created", response: { usage: null } }) + event(COMPLETED) }, 90],
+    "OpenAI Chat Completions": [{ body: `${event({ choices: [], usage: { prompt_tokens: 9, completion_tokens: 3, total_tokens: 12 } })}data: [DONE]\n\n` }, 9],
+    "Anthropic": [{ body: `event: message_start\n${event({ type: "message_start", message: { usage: { input_tokens: 9 } } })}event: message_delta\n${event({ type: "message_delta", usage: { output_tokens: 3 } })}` }, 9],
 };
 const DID_NOT_PROVE_IT = {
     "a refusal": { status: 429, body: REFUSAL },
@@ -442,7 +447,7 @@ const DID_NOT_PROVE_IT = {
 test("the gateway calls a request spent only when its answer proves that the provider ran the model", async t => {
     const calls = [];
     const createQueue = () => ({
-        enter: () => ({ outcome: Promise.resolve("sent"), cancel() {}, answered: () => calls.push("answered"), spent: () => calls.push("spent") }),
+        enter: () => ({ outcome: Promise.resolve("sent"), cancel() {}, answered: () => calls.push("answered"), spent: used => calls.push(used) }),
         tick() {},
     });
     let reply;
@@ -454,12 +459,14 @@ test("the gateway calls a request spent only when its answer proves that the pro
         await new Promise(resolve => setImmediate(resolve));
         return [...new Set(calls.splice(0))];
     };
-    for (const [answersOf, expected] of [[RAN_MODEL, ["answered", "spent"]], [DID_NOT_PROVE_IT, ["answered"]]]) {
-        for (const [name, answer] of Object.entries(answersOf)) {
-            reply = () => answer;
-            await (await send()).text();
-            assert.deepEqual(await told(2), expected, name);
-        }
+    const cases = [
+        ...Object.entries(RAN_MODEL).map(([name, [answer, used]]) => [name, answer, ["answered", used]]),
+        ...Object.entries(DID_NOT_PROVE_IT).map(([name, answer]) => [name, answer, ["answered"]]),
+    ];
+    for (const [name, answer, expected] of cases) {
+        reply = () => answer;
+        await (await send()).text();
+        assert.deepEqual(await told(2), expected, name);
     }
 
     // The client leaves before the provider answers.
@@ -477,7 +484,7 @@ test("the gateway calls a request spent only when its answer proves that the pro
     assert.deepEqual(await told(2), ["answered"], "closed in the middle");
 });
 
-test("a request that failed at the provider brings no tokens back to the line", async t => {
+test("a request brings back what the provider says it used, and nothing when it failed", async t => {
     /** The first request reserves 90,000 tokens and gets `answer`. At 30 seconds the provider reports 50,000 left. When does another one of 90,000 go? */
     const sentAt = async (answer) => {
         const clock = { now: 0 };
@@ -515,7 +522,8 @@ test("a request that failed at the provider brings no tokens back to the line", 
         }
         return null;
     };
-    assert.equal(await sentAt(RAN_MODEL["OpenAI Responses"]), 60);
+    assert.equal(await sentAt({ body: event({ type: "response.completed", response: { usage: { input_tokens: 75_000 } } }) }), 60);
+    assert.equal(await sentAt(RAN_MODEL["OpenAI Responses"][0]), 90, "it used 90 tokens, not 60,000");
     for (const name of ["a proxy that failed", "a request that is not valid", "an error event that is no refusal"]) {
         assert.equal(await sentAt(DID_NOT_PROVE_IT[name]), 90, name);
     }
@@ -590,7 +598,7 @@ async function simulatedProvider(seed) {
             if (now >= request.answersAt) {
                 answers += 1;
                 request.place.answered(request.uncounted === "closed" || (answers > 1 && random() < 0.1) ? {} : headers(request.report));
-                if (request.uncounted === null) request.place.spent();
+                if (request.uncounted === null) request.place.spent(request.tokens);
             }
         }
         underway = underway.filter(({ answersAt }) => answersAt > now);

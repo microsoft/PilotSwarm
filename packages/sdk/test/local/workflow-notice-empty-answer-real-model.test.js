@@ -25,6 +25,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { createTestEnv } from "../helpers/local-env.js";
 import { withClient } from "../helpers/local-workers.js";
+import { quietRepeats } from "../helpers/tool-results.mjs";
 import { realModelPlan } from "../helpers/workflow-real-model.mjs";
 import { loadModelProviders } from "../../src/index.ts";
 import { workflowRuntimeSender } from "../../src/workflow/parent-messages.ts";
@@ -79,7 +80,7 @@ describe("a workflow notice that needs no answer, on a real model (owner No resp
                     const turns = (await events(["session.turn_completed"])).slice(before);
                     const quiet = (await events(["session.empty_answer"])).filter(event => event.data?.kind === "workflow_notice").length;
                     receipt.notices.push({ poll, repeat: poll > 1, turns: turns.map(turn => turn.data?.resultType ?? null), quietSoFar: quiet });
-                    if (poll > 1 && quiet > 0) break;
+                    if (quietRepeats(receipt.notices) > 0) break;
                 }
                 const errors = (await events(["session.error"])).map(event => String(event.data?.message ?? ""));
                 const quiet = (await events(["session.empty_answer"])).filter(event => event.data?.kind === "workflow_notice");
@@ -91,11 +92,11 @@ describe("a workflow notice that needs no answer, on a real model (owner No resp
                 receipt.state = (await client._catalog.getSession(session.sessionId))?.state ?? null;
                 receipt.verdict = errors.some(text => /No response was returned/.test(text)) ? "FAIL: an empty answer was an error"
                     : receipt.notices.some(item => item.turns.length !== 1 || item.turns[0] !== "completed") ? "FAIL: a notice turn failed or was retried"
-                        : quiet.length === 0 ? "NOT EXERCISED: the model answered every repeat with text or a tool call" : "PASS";
+                        : quietRepeats(receipt.notices) === 0 ? "NOT EXERCISED: the model answered every repeat with text or a tool call" : "PASS";
                 expect(errors.filter(text => /No response was returned/.test(text)), JSON.stringify(receipt)).toEqual([]);
                 for (const item of receipt.notices) expect(item.turns, `notice ${item.poll}: ${JSON.stringify(receipt)}`).toEqual(["completed"]);
                 expect(receipt.state).toBe("idle");
-                expect(quiet.length, `NOT EXERCISED: the model answered every repeat with text or a tool call: ${JSON.stringify({ answers: receipt.answers, tools: receipt.tools })}`).toBeGreaterThan(0);
+                expect(quietRepeats(receipt.notices), `NOT EXERCISED: the model answered every repeat with text or a tool call: ${JSON.stringify({ answers: receipt.answers, tools: receipt.tools })}`).toBeGreaterThan(0);
             });
         } finally {
             receipt.endedAt = new Date().toISOString();

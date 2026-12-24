@@ -1,7 +1,7 @@
 /** helpers/tool-results.mjs: a reply with the right word is no proof that the tool worked. */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { childStatusReport, factReadBack, replyAfter, replyDuringTimer, runtimeTimer } from "../helpers/tool-results.mjs";
+import { childStatusReport, factReadBack, quietRepeats, replyAfter, replyDuringTimer, runtimeTimer } from "../helpers/tool-results.mjs";
 
 const complete = (seq, toolName, content, { success = true, args = {} } = {}) => ({
     seq, eventType: "tool.execution_complete", data: { toolName, success, arguments: args, result: { content } },
@@ -78,4 +78,14 @@ test("only the model's own reply during the timer answers the person", () => {
         "the runtime started no timer": [requested, asked, own, completed, ended],
     })) assert.equal(answered(events), null, name);
     assert.equal(replyAfter([synthetic], 0, () => true), null);
+});
+
+test("a quiet first notice is not a quiet repeat", () => {
+    const quietIn = (...counts) => quietRepeats(counts.map((quietSoFar, index) => ({ poll: index + 1, repeat: index > 0, quietSoFar })));
+    assert.equal(quietIn(1, 1), 0, "only the first notice was quiet");
+    assert.equal(quietIn(1, 1, 1, 1), 0);
+    assert.equal(quietIn(0, 0, 0, 0), 0);
+    assert.equal(quietIn(0, 1), 1);
+    assert.equal(quietIn(1, 2), 1);
+    assert.equal(quietIn(1, 1, 2), 1);
 });

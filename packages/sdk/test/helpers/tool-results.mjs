@@ -34,6 +34,11 @@ export function childStatusReport(events, childSessionId) {
         .some((entry) => entry.startsWith(`session-${childSessionId}`) && /^\s*Status: \w+/m.test(entry))) ?? null;
 }
 
+/** How many repeats of a notice the model answered with nothing. `quietSoFar` counts the session's quiet answers after each notice, so a quiet first notice is none. */
+export function quietRepeats(notices) {
+    return notices.filter(({ repeat, quietSoFar }, index) => repeat && quietSoFar > (notices[index - 1]?.quietSoFar ?? 0)).length;
+}
+
 /** The first reply of the model after `seq` that `matches`. A text that the runtime wrote for a silent model has the mark `synthetic`. */
 export function replyAfter(events, seq, matches) {
     return events.find((event) => event.eventType === "assistant.message" && event.seq > seq && event.data?.synthetic !== true

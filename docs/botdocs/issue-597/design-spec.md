@@ -148,11 +148,12 @@ Product code, SDK exports, events, stored columns, product settings and feature 
 | `helpers/model-access.global.mjs`, `helpers/model-access.setup.mjs` | Start the gateway for each step, and connect each test file to it |
 | `helpers/scripted-suite.mjs` | `useScriptedModel`, `startScriptedCatalog`, `answersFor`, `providerOfRequest`, `withoutCliNotices`, `scriptedModelOfFile`, `SCRIPTED_PROVIDER`, `SCRIPTED_MODEL`, `SCRIPTED_MODEL_REF` |
 | `helpers/lock-waits.mjs` | `WAITS_ON_LOCK_OF_1` |
-| `helpers/tool-results.mjs` | `successfulCalls`, `factReadBack`, `childStatusReport`, `replyAfter`, `runtimeTimer`, `replyDuringTimer`: what stored events prove about a tool call, a timer and a reply |
+| `helpers/tool-results.mjs` | `successfulCalls`, `factReadBack`, `childStatusReport`, `replyAfter`, `runtimeTimer`, `replyDuringTimer`, `quietRepeats`: what stored events prove about a tool call, a timer, a reply and a quiet answer |
 | `helpers/model-selection.mjs`, an existing helper | `findSwitchTarget`. Its other functions did not change. |
 | Local HTTP | One gateway for each step, on a free port of `127.0.0.1`. After each test, the setup file reads a report from it: the refusals of its file, and its longest wait. |
 | New reads in existing tests | See the next table. |
-| New tests | `runtime-paths-real-model.test.js` (6 cases), `lock-waits.test.js` (1), `scripted-suite.test.js` (2), `real-model-step.test.mjs` (34), `tool-results.test.mjs` (5) and `switch-target.test.mjs` (2). One case each in `model-selection` and `session-policy-behavior`. |
+| New tests | `runtime-paths-real-model.test.js` (6 cases), `lock-waits.test.js` (1), `scripted-suite.test.js` (2), `real-model-step.test.mjs` (34), `tool-results.test.mjs` (6) and `switch-target.test.mjs` (2). One case each in `model-selection` and `session-policy-behavior`. |
+| Receipt of `workflow-notice-empty-answer-real-model` | A new field `tools`: the names of the tools that the model called in the session, in order. The test prints the receipt in each run, and writes it to the file that `PS_WORKFLOW_REAL_MODEL_RECEIPT` names. |
 | Moved variable | `PS_INTERRUPT_TEST_MODEL` now selects the model of the timer case in `runtime-paths-real-model`. Before, `wait-interrupt` read it. |
 
 An edited test reads something new only where this table says so:
@@ -164,7 +165,7 @@ An edited test reads something new only where this table says so:
 | `turn-control`, three steer cases | The transcript, until the record of the confirmed steer is there. The case with a Stop also reads it until the reply to the steer is there. |
 | `turn-control`, each case that checks the reply to a steer | The transcript, and the record of the requests |
 | `contracts` "Model Request Carries Exact Always-On Toolset" and "Mode Replace Keeps Base Prompt", `tool-name-collisions` session case | The record of the requests |
-| `workflow-notice-empty-answer-real-model` | The names of the tools that the model called, for the failure message |
+| `workflow-notice-empty-answer-real-model` | The names of the tools that the model called, for the receipt and the failure message |
 | `sub-agents/check-agents` | The transcript and the record of the requests, until the reply is there |
 | `workflow-definition-test`, the retention case that read the list once | The list of test runs, until the clean-up is done, for 15 seconds at most |
 | `workflow-join-robust`, JK-10 | `pg_backend_pid()` of the lock holder |
@@ -254,7 +255,7 @@ The approval names what may be edited. That is the files of the issue, the two f
 | `model-selection` "Management List Models Includes Reasoning Metadata" | The model list has the reasoning data. Up to three attempts. | Same checks, one attempt. It calls no model, so a refused request cannot fail it, and nothing in it varies between attempts. | None |
 | `session-policy-behavior`, title | The title starts with `Alpha:` and is not the first one. Up to three attempts. | Scripted. The title is `Alpha: Database Migration Strategies`. One attempt. The new real-model case keeps the old checks and also refuses the fallback title. | 1 |
 | `wait-content-leak`, three cases | Text before and after the wait. Up to three attempts. | Same checks, one attempt | 2 |
-| `workflow-notice-empty-answer-real-model` | The person's instruction asks for silence on a repeat. No error, one completed turn for each notice, the session idle, and one quiet answer. | The instruction also says to call no tool. All checks are the same. The failure message names the tools that were called. | 3 |
+| `workflow-notice-empty-answer-real-model` | The person's instruction asks for silence on a repeat. No error, one completed turn for each notice, the session idle, and one quiet answer to any notice. | The instruction also says to call no tool. Same checks, and the quiet answer must be to a repeat. The failure message names the tools that were called. | 3 |
 | `contracts` "LLM Sees Exact Always-On Toolset" | A model's list of names equals the session's metadata, on two turns | The list in the model request equals the metadata, on two turns. New name: "Model Request Carries Exact Always-On Toolset". | 3 |
 | `contracts` "Registry + Per-Session Tools" | Both tools were called | Scripted. Same, and each result reached the model. | 1 |
 | `contracts` "Mode Replace Keeps Base Prompt" | None | Scripted. The reply is `Wait done`. The request holds the caller's message and the base prompt. | 1 |

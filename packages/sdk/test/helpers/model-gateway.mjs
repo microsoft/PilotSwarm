@@ -64,24 +64,24 @@ function isExpectedNo({ file, route, integrationId, status, text }) {
 }
 
 /**
- * What one event of a stream, or a whole JSON answer, says about its request: { error, refusal, usage }.
+ * What one event of a stream, or a whole JSON answer, says about its request: { error, refusal, used }.
  *   - `error`: it has an error object. Text that a model wrote is a string in an event, so a quoted error is none.
  *   - `refusal`: the error is a refusal, with its message.
- *   - `usage`: the provider names the tokens that it used, so it ran the model.
+ *   - `used`: the input tokens that the provider names, so it ran the model.
  */
 function readEvent(event) {
     const lines = event.split(/\r\n|\r|\n/);
     const field = name => lines.filter(line => line.startsWith(`${name}:`)).map(line => line.slice(name.length + 1).trim()).join("\n");
     let payload;
     try { payload = JSON.parse(field("data") || event); } catch { return {}; }
-    const { total_tokens: total, input_tokens: input, prompt_tokens: prompt } = payload?.usage ?? payload?.response?.usage ?? payload?.message?.usage ?? {};
-    const usage = (total ?? input ?? prompt) > 0;
+    const { input_tokens: input, prompt_tokens: prompt, total_tokens: total } = payload?.usage ?? payload?.response?.usage ?? payload?.message?.usage ?? {};
+    const used = Number(input ?? prompt ?? total) || 0;
     const isError = field("event") === "error" || payload?.type === "error";
     const error = payload?.error ?? payload?.response?.error ?? (isError ? payload : null);
-    if (!error) return { error: false, usage };
+    if (!error) return { error: false, used };
     const names = typeof error === "string" ? [error] : [error.code, error.type, error.status];
-    if (!names.some(name => REFUSED_STATUS.has(Number(name)) || REFUSAL_NAME.test(String(name ?? "")))) return { error: true, usage };
-    return { error: true, usage, refusal: { message: typeof error === "string" ? error : error.message ?? "the provider gave no reason" } };
+    if (!names.some(name => REFUSED_STATUS.has(Number(name)) || REFUSAL_NAME.test(String(name ?? "")))) return { error: true, used };
+    return { error: true, used, refusal: { message: typeof error === "string" ? error : error.message ?? "the provider gave no reason" } };
 }
 
 /** The address of `upstream` behind the gateway. It keeps the path and the query, because the registry reads them. */
@@ -115,7 +115,7 @@ export function catalogBehindGateway(catalog, { url, file, forward }) {
  * The provider counts a request at some time between its send and its answer, so
  * its minute starts at the answer. Then its tokens are free again, but only if
  * the provider surely counted them: its whole answer arrived, without an error,
- * and named the tokens that it used.
+ * and named the tokens that it used. No more than that number comes back.
  * While the first request waits, no later one is sent, so it waits a minute
  * after the last answer at most.
  */
@@ -123,7 +123,7 @@ export function createTokenQueue({ now = Date.now, maxWaitMs = MAX_WAIT_MS } = {
     let limit = null;
     /** Counts sends and answers, to tell which came first. */
     let step = 0;
-    /** Own requests until two minutes after their answer: { at, tokens, sentStep, answeredAt, answeredStep, left, spent }. */
+    /** Own requests until two minutes after their answer: { at, tokens, sentStep, answeredAt, answeredStep, left, used }. */
     let own = [];
     const waiting = [];
 
@@ -140,9 +140,9 @@ export function createTokenQueue({ now = Date.now, maxWaitMs = MAX_WAIT_MS } = {
         for (const request of own) {
             if (!isOver(request)) {
                 if (request.left === null && !contained(request)) left -= request.tokens;
-            } else if (request.spent && contained(request) && request.at > lastAnswerAt - WINDOW_MS) {
+            } else if (contained(request) && request.at > lastAnswerAt - WINDOW_MS) {
                 // Its minute ended after the last report, so no report has these tokens yet.
-                left += request.tokens * USED_AT_LEAST;
+                left += Math.min(request.used, request.tokens * USED_AT_LEAST);
             }
         }
         return Math.min(left, limit);
@@ -154,7 +154,7 @@ export function createTokenQueue({ now = Date.now, maxWaitMs = MAX_WAIT_MS } = {
         if (at < 0) return;
         waiting.splice(at, 1);
         if (outcome === "sent") {
-            entry.request = { at: now(), tokens: entry.tokens, sentStep: ++step, answeredAt: null, answeredStep: null, left: null, spent: false };
+            entry.request = { at: now(), tokens: entry.tokens, sentStep: ++step, answeredAt: null, answeredStep: null, left: null, used: 0 };
             own = [...own.filter(({ answeredAt }) => answeredAt === null || answeredAt > now() - 2 * WINDOW_MS), entry.request];
         }
         entry.resolve(outcome);
@@ -166,8 +166,8 @@ export function createTokenQueue({ now = Date.now, maxWaitMs = MAX_WAIT_MS } = {
     return {
         /**
          * `outcome` resolves to "sent", "expired" or, after `cancel`, "cancelled". After "sent", call `answered` with the
-         * headers, or without any when the request ended without an answer. Only the first call counts. Call `spent` when
-         * the answer proves that the provider ran the model.
+         * headers, or without any when the request ended without an answer. Only the first call counts. Call `spent` with
+         * the input tokens that the provider named, when the answer proves that it ran the model.
          */
         enter(tokens) {
             const entry = { tokens, since: now(), request: null };
@@ -189,8 +189,8 @@ export function createTokenQueue({ now = Date.now, maxWaitMs = MAX_WAIT_MS } = {
                     Object.assign(entry.request, { answeredAt: now(), answeredStep: ++step, left: reported ? left : null });
                     advance();
                 },
-                spent() {
-                    entry.request.spent = true;
+                spent(used) {
+                    entry.request.used = used;
                     advance();
                 },
             };
@@ -210,7 +210,7 @@ function watchForRefusal(status, { record, forget, isExpected }) {
     let text = "";
     let refusal = null;
     let failed = !(status >= 200 && status < 300);
-    let usage = false;
+    let used = 0;
     const found = (message) => {
         if (!refusal) {
             refusal = { status, message: "the provider gave no reason" };
@@ -222,7 +222,7 @@ function watchForRefusal(status, { record, forget, isExpected }) {
         const said = readEvent(event);
         if (said.refusal) found(said.refusal.message);
         if (said.error) failed = true;
-        if (said.usage) usage = true;
+        used = Math.max(used, said.used ?? 0);
     };
     if (refused) found();
     return {
@@ -238,10 +238,10 @@ function watchForRefusal(status, { record, forget, isExpected }) {
             text = events.pop();
             for (const event of events) look(event);
         },
-        /** The answer ended. Its last event may have no blank line after it. Returns whether the answer proves that the provider ran the model. */
+        /** The answer ended. Its last event may have no blank line after it. Returns the input tokens that it used, or 0 when the answer does not prove that the provider ran the model. */
         close() {
             if (!refused) look(text);
-            return usage && !failed;
+            return failed ? 0 : used;
         },
     };
 }
@@ -353,8 +353,8 @@ export async function startModelGateway({ upstreams, forward, createQueue = crea
             response.on("end", () => res.end());
             response.on("error", () => res.destroy());
             response.on("close", () => {
-                const ranModel = watch?.close();
-                if (response.complete && ranModel) place?.spent();
+                const used = watch?.close();
+                if (response.complete && used > 0) place?.spent(used);
             });
         });
         upstream.on("close", () => place?.answered());
