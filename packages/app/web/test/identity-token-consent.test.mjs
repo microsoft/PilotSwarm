@@ -343,6 +343,8 @@ test("P02 token routes answer only fixed allowlisted bodies on /api/v1 and /api/
 
 test("P02b a selector or owner key on a token route gets the common refusal body on /api/v1 and /api/rpc; nothing is written", async () => {
     state.store = memoryStore();
+    await state.store.createRequest({ requestId: "r-1", sessionId: "ida", rootSessionId: "ida", resource: KEY, owner: { ...ALICE },
+        requestedScope: RESOURCES[KEY].scope, targetBinding: identityTokenTargetBinding(RESOURCES[KEY]), action: "act", agent: "a", kind: "approval", expiresAt: Date.now() + 60_000 });
     const token = await mint();
     const params = { requestId: "r-1", action: "act", token };
     for (const [extra, status, code] of [[{ identity: "default" }, 409, "IDENTITY_BINDING_IMMUTABLE"], [{ subject: "mallory" }, 400, "IDENTITY_SELECTOR_INVALID"]]) {
@@ -356,6 +358,8 @@ test("P02b a selector or owner key on a token route gets the common refusal body
         assert.deepEqual(answers[0].body, answers[1].body);
     }
     assert.equal(state.store.handoffs.size, 0);
+    assert.equal((await v1("submit", params, { token })).status, 200, "the request is still pending: the same call without the extra key is accepted");
+    assert.equal(state.store.handoffs.size, 1);
 });
 
 // ── end-to-end canary ───────────────────────────────────────────────────

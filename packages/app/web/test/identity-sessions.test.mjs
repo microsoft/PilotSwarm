@@ -1019,7 +1019,7 @@ test("R8-6 the legacy /api/rpc dispatch (runtime.call, raw params) refuses by ra
     assert.equal(titles.get("ida"), "rpc-renamed");
 });
 
-test("R8-9 the token routes answer the same fixed refusals for a selector (409) or an owner key (400); no upstream text passes", async (t) => {
+test("R8-13 the token routes answer the same fixed refusals for a selector (409) or an owner key (400); no upstream text passes", async (t) => {
     const { runtime } = row8Fixture();
     const call = await row8Http(t, runtime);
     const routes = [
