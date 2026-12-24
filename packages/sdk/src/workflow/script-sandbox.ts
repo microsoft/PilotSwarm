@@ -90,6 +90,12 @@ export type ScriptIdentityClass =
     | { kind: "user" }
     | { kind: "refused"; message: string };
 
+/** The refusal of a script run whose session identity could not be established. */
+export function scriptIdentityLookupFailedMessage(workflowSessionId: string, why = "the identity lookup failed"): string {
+    return `${IDENTITY_SCRIPT_SANDBOX_UNAVAILABLE}: ${IDENTITY_LOOKUP_FAILED}: the identity of session ${workflowSessionId} could not be `
+        + `established (${why}), so this script run was refused; it never runs with the worker's credentials.`;
+}
+
 /**
  * How a script of `workflowSessionId` runs. Most restrictive wins: only an explicit, successful { mode: "default" } answer
  * runs as always; "user" (an identity tree) runs scrubbed; anything else (no lookup, a lookup that throws, null/undefined
@@ -98,9 +104,7 @@ export type ScriptIdentityClass =
  * an identity tree, flag on or off; it answers null only for a missing or deleted session.
  */
 export async function classifyScriptIdentity(catalog: ScriptIdentityCatalog | null | undefined, workflowSessionId: string): Promise<ScriptIdentityClass> {
-    const refused = (why: string): ScriptIdentityClass => ({ kind: "refused", message: `${IDENTITY_SCRIPT_SANDBOX_UNAVAILABLE}: `
-        + `${IDENTITY_LOOKUP_FAILED}: the identity of session ${workflowSessionId} could not be established (${why}), so this script `
-        + "run was refused; it never runs with the worker's credentials." });
+    const refused = (why: string): ScriptIdentityClass => ({ kind: "refused", message: scriptIdentityLookupFailedMessage(workflowSessionId, why) });
     let lookup: ScriptIdentityCatalog["getSessionIdentity"];
     try { lookup = catalog?.getSessionIdentity; } catch { return refused("the catalog could not be read"); }
     // Neither this process's identity setting nor a store's schema proves what a persisted session is: only the lookup's

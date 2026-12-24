@@ -76,8 +76,8 @@ import { workflowErrorWords } from "./error-words.js";
 import { isWorkflowTestBench } from "./test-bench.js";
 import { WORKFLOW_SCRIPTS_DISABLED_MESSAGE } from "./scripts-gate.js";
 import {
-    classifyScriptIdentity, CREDENTIAL_REQUEST_UNSUPPORTED_MESSAGE, IDENTITY_USER_AUTH_UNAVAILABLE_MESSAGE, identityToolDeniedMessage,
-    looksLikeCredentialTool, SCRIPT_CREDENTIAL_TOOL, ScriptSandboxUnavailableError, scriptToolError,
+    classifyScriptIdentity, CREDENTIAL_REQUEST_UNSUPPORTED_MESSAGE, IDENTITY_LOOKUP_FAILED, IDENTITY_USER_AUTH_UNAVAILABLE_MESSAGE, identityToolDeniedMessage,
+    looksLikeCredentialTool, SCRIPT_CREDENTIAL_TOOL, scriptIdentityLookupFailedMessage, ScriptSandboxUnavailableError, scriptToolError,
 } from "./script-sandbox.js";
 import { TYPED_INPUT_REFUSALS } from "./authority.js";
 import {
@@ -2421,6 +2421,22 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
             + "recorded; this step was not started.", { code: IDENTITY_STEP_MISMATCH });
     };
 
+    /**
+     * The identity checks at an effect's entry. The effect runs once and stores what its activity threw, so a failed lookup
+     * is answered here with a fixed text (unavailable, IDENTITY_LOOKUP_FAILED); the lookup's own error, which can name
+     * hosts, goes to the worker's log only. State admission calls stepKindRefusalOf itself: a throw there is retried.
+     */
+    const effectIdentityRefusalOf = async (run: WorkflowRunRow, node: { id: string; type: string }): Promise<NodeResultInput | null> => {
+        try {
+            return await stepKindRefusalOf(run, node) ?? (node.type === "spawn" ? null : await runBindingRefusalOf(run));
+        } catch (error) {
+            console.warn(`[workflow] run=${run.runId} state=${node.id}: the identity lookup failed; the step was refused: ${workflowErrorMessage(error)}`);
+            return runtimeError("unavailable", node.type === "script" ? scriptIdentityLookupFailedMessage(run.workflowSessionId)
+                : `${IDENTITY_LOOKUP_FAILED}: the identity of session ${run.workflowSessionId} could not be established, so this step was not started.`,
+            { code: IDENTITY_LOOKUP_FAILED, state: node.id });
+        }
+    };
+
     const enterNodeActivity = async (actx: ActivityContext, rawInput: unknown, approvalEntry: boolean) => {
         const input = record(rawInput, "enter input");
         const runId = text(input.runId, "runId");
@@ -3468,10 +3484,8 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         if (node.type !== "decision") throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `${executed.nodeId} is not a Decision state.`);
         // The current step-kind policy is checked again at the effect's entry, and on each retry, so a step
         // admitted under an older policy (before a restart, a worker roll or a changed setting) never starts its effect.
-        const kindRefusal = await stepKindRefusalOf(run, node);
-        if (kindRefusal) return { kind: "result", result: kindRefusal };
-        const bindingRefusal = await runBindingRefusalOf(run);
-        if (bindingRefusal) return { kind: "result", result: bindingRefusal };
+        const identityRefusal = await effectIdentityRefusalOf(run, node);
+        if (identityRefusal) return { kind: "result", result: identityRefusal };
         if (run.mode === "test") {
             throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `Decision state ${executed.nodeExecutionId} of a test run must be intercepted.`);
         }
@@ -3568,10 +3582,8 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         if (!deps.enabled()) return { kind: "result", result: runtimeError("unavailable", WORKFLOW_SCRIPTS_DISABLED_MESSAGE) };
         // The current step-kind policy is checked again at the effect's entry, and on each retry, so a step
         // admitted under an older policy (before a restart, a worker roll or a changed setting) never starts its effect.
-        const kindRefusal = await stepKindRefusalOf(run, node);
-        if (kindRefusal) return { kind: "result", result: kindRefusal };
-        const bindingRefusal = await runBindingRefusalOf(run);
-        if (bindingRefusal) return { kind: "result", result: bindingRefusal };
+        const identityRefusal = await effectIdentityRefusalOf(run, node);
+        if (identityRefusal) return { kind: "result", result: identityRefusal };
         // Scripts run in identity session trees too, but never with the worker's credentials. Each
         // run (however it was started, resumed, woken or recovered) is classified here, before its tool grant is read, its
         // entry is stored or any process starts: an explicit "default" answer, as always; "user" (an identity tree), credential-
@@ -3859,8 +3871,8 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         if (node.type !== "spawn") throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `${executed.nodeId} is not a spawn state.`);
         // The current step-kind policy is checked again at the effect's entry, and on each retry, so a step
         // admitted under an older policy (before a restart, a worker roll or a changed setting) never starts its effect.
-        const kindRefusal = await stepKindRefusalOf(run, node);
-        if (kindRefusal) return { kind: "result", result: kindRefusal };
+        const identityRefusal = await effectIdentityRefusalOf(run, node);
+        if (identityRefusal) return { kind: "result", result: identityRefusal };
         if (run.mode === "test") {
             throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `Spawn state ${executed.nodeExecutionId} of a test run must be intercepted.`);
         }
