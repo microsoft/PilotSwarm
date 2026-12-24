@@ -43,6 +43,9 @@ function makeHarness(options = {}) {
         }),
         upsertSessionMetricSummary: vi.fn(async () => {}),
         updateSession: vi.fn(async () => {}),
+        // Every turn reads the session's lineage and identity first: an ordinary default root.
+        getSession: vi.fn(async (sessionId) => ({ sessionId, parentSessionId: null, rootSessionId: sessionId, owner: null })),
+        getSessionIdentity: vi.fn(async (sessionId) => ({ mode: "default", provider: null, subject: null, rootSessionId: sessionId, identity: "default", binding: "ambient" })),
     };
 
     const sessionStore = options.sessionStore ?? null;
