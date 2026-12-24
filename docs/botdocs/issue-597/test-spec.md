@@ -104,17 +104,17 @@ Then 4 of 60 copies failed in the check of the stored order, which is the same a
 |---|---|---|---|---|
 | `workflow-release-features-real-model` | 58 of 94 | 5 of 5 | 0 | 0 of 5 |
 | `workflow-definition-delete-real-model` | 32 of 45 | 3 of 3 | 0 | 0 of 3 |
-| `workflow-notice-empty-answer-real-model` | 27 of 32 | 1 of 1 | 0 | 1 of 1, from cause 3 |
+| `workflow-notice-empty-answer-real-model` | 27 of 32 | 1 of 1 | 0 | 0 of 1 |
 | `workflow-default-worker-agent-real-model` | 43 of 91 | 1 of 8 | 0 | 0 of 8 |
 | `workflow-session-definitions-real-model` | 11 of 15 | 1 of 1 | 0 | 0 of 1 |
 | `session-regen` | 16 of 20 | 1 of 1 | 0 | 0 of 1 |
 | `token-manager-new-sessions` | 34 of 43 | 1 of 1 | 0 | 0 of 1 |
 | `wait-content-leak` | 42 of 57 | 1 of 3, with up to three attempts | 0 | 0 of 3, with one attempt |
-| All | 263 of 397 | 14 of 23 | 0 of 182 | 1 of 23 |
+| All | 263 of 397 | 14 of 23 | 0 of 170 | 0 of 23 |
 
-The old run took 18 minutes, and the new one 24.
+The old run took 18 minutes, and the new one 21.
 
-**The one failed case.** No request of it was refused. Each of the three repeats took two model requests and gave no text, which is what a tool call does. That run did not record the names of the tools. So the old instruction ran 12 more times. The model kept the list as a fact in three of these runs, and looked it up on a repeat in one. The new instruction rules this out, and the test then passed 24 of 24 times. In two runs before this one, with earlier versions of the gateway, all 23 cases passed.
+**One failed case in the run before this one.** In that run, `workflow-notice-empty-answer-real-model` failed. None of the 182 requests was refused. Each of the three repeats took two model requests and gave no text, which is what a tool call does. That run did not record the names of the tools. So the old instruction ran 12 more times. The model kept the list as a fact in three of these runs, and looked it up on a repeat in one. The new instruction rules this out, and the test then passed 24 of 24 times.
 
 **Refusals or another answer?** Some old reports say that the model answered differently, or that no Workflow started. Two cases of `workflow-definition-delete-real-model` failed in the old run because no Workflow had started. Requests of that file were refused in the same run. Without refusals, all three cases passed. One run cannot exclude that a model sometimes answers differently.
 
