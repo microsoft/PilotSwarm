@@ -43,7 +43,7 @@ export async function driveSession(script, options = {}) {
     const queue = [...script];
     const kv = options.kv ?? new Map();
     const log = {
-        turns: [], answers: [], childCommands: [], inputs: [], events: [], notices: [], taken: [], deleted: [],
+        turns: [], answers: [], childCommands: [], inputs: [], events: [], notices: [], taken: [], deleted: [], stopped: [],
         end: null, error: null, input: null, nowMs: options.nowMs ?? 1_800_000_000_000, kv,
     };
     const startedAt = log.nowMs;
@@ -78,6 +78,8 @@ export async function driveSession(script, options = {}) {
         if (name === "getOrchestrationStats") return { historySizeBytes: 0 };
         if (name === "getDescendantSessionIds") return children.map((child) => child.sessionId);
         if (name === "deleteSession") log.deleted.push(payload.sessionId);
+        // These two requests cancel the orchestration of the session they name, and so its running turn.
+        if (name === "cancelSession" || (name === "deleteSession" && !payload.skipOrchestrationCancel)) log.stopped.push(payload.sessionId);
         return null;
     };
 

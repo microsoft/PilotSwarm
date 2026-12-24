@@ -14,6 +14,7 @@ SEEDS=4000 node --test test/unit/orchestration-ending-session.test.mjs   # a lon
 | Tests | What they check |
 |---|---|
 | 12 | done, cancel and delete, each with a prompt and with an answer, each with a sub-agent that ends and with one that never ends. The message is reported once, no turn runs, the command gets one answer, and the session ends as asked. |
+| 1 | A sub-agent that is busy at the deadline: `done` and `cancel` leave its turn alone, `delete` stops and deletes it. |
 | 1 | The command is found right before a turn starts, with a message behind it. |
 | 2 | Work from before the command: two prompts that would both fail, an owed retry, a schedule that comes due. |
 | 5 | The poll goes on during a model switch, a context regeneration, and a store write that fails again and again. It also does during 12 slow model switches in a row, across the deadline. A full queue gets no poll, and no lost timer is reported. |
@@ -23,7 +24,7 @@ SEEDS=4000 node --test test/unit/orchestration-ending-session.test.mjs   # a lon
 | 2 | A session from 1.0.88: an interrupted shutdown goes on and sends its owed retry first, a live one ends. |
 | 3 | Controls without a command, and random sessions with and without commands. |
 
-Before the fix 29 of the 32 fail. The three that pass are controls: the command after another command, the sessions without a command, and the random sessions without commands.
+Before the fix 30 of the 33 fail. The three that pass are controls: the command after another command, the sessions without a command, and the random sessions without commands.
 
 One test is added to `packages/app/ui/core/test/fifo-overflow.test.mjs`. It runs a real shutdown with a message. Then it gives the event that the session recorded to the portal's controller. The outbox and the transcript show the message as not delivered. Before the fix the session records no such event, and the test fails.
 
@@ -39,8 +40,10 @@ node --env-file=../../.env ../../node_modules/vitest/vitest.mjs run \
   test/local/child-update-batching.test.js test/local/child-cleanup.test.js test/local/fifo-queue-drain.test.js \
   test/local/fifo-late-cancel-1-0-83.test.js test/local/turn-control-orchestration test/local/orchestration- \
   test/local/session-regen-orchestration.test.js test/local/workflow-agent-turn-failure-orchestration.test.js \
-  test/local/workflow-intake-orchestration.test.js test/local/commands-
+  test/local/workflow-intake-orchestration.test.js test/local/commands- test/local/session-delete-failure.test.js
 ```
+
+`session-delete-failure.test.js` holds the other half of the `delete` case: the real delete step cancels the orchestration of the session that it names.
 
 One test of `child-update-batching.test.js` changes. The design spec, part (i), lists each line.
 

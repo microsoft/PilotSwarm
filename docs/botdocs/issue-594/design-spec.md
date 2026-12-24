@@ -65,7 +65,8 @@ The other parts of the rule:
 |---|---|
 | All sub-agents ended before the deadline | The session ends as asked, as before. |
 | `cancel` or `delete` at the deadline | The session ends cancelled, or it is deleted with its descendants. |
-| A sub-agent is busy at the deadline | It keeps the command in its queue and ends after its turn. |
+| A sub-agent is busy at the deadline of `done` or `cancel` | It keeps the command in its queue and ends after its turn. |
+| A sub-agent is busy at the deadline of `delete` | It is stopped in its turn and deleted. This follows from the rule that `delete` deletes the session and its descendants. The delete step is the existing one. |
 | Prompts, schedules or an owed retry from before the command | They do not run. They end with the session. |
 | Model switches, or a context regeneration, during the wait | A due poll runs before the next message is read, so no number of switches holds the deadline back. The regeneration stops. |
 | A session from release 0.8.27 that a message interrupted | People have used it since. The flag is cleared, the owed retry runs first, and the session goes on. |
@@ -102,7 +103,7 @@ $ git show origin/main:packages/sdk/src/orchestration-version.ts | grep LATEST  
 
 A development server that already runs sessions on an earlier 1.0.89 must restart them. No frozen version changed.
 
-Callers see one changed result: at 60 seconds the command succeeds, where it returned an error before. The check for two owed retries in `versionedContinueAsNew` is as before.
+Callers see one changed result: at 60 seconds the command succeeds, where it returned an error before. For `delete` this also means that busy sub-agents are stopped at 60 seconds. Before, it failed then and deleted nothing. The check for two owed retries in `versionedContinueAsNew` is as before.
 
 ### What this adds
 

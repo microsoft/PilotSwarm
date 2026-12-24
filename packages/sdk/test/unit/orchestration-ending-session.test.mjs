@@ -72,6 +72,16 @@ for (const [cmd, { child }] of Object.entries(ENDS)) {
     }
 }
 
+test("a sub-agent that is busy at the deadline: done and cancel leave its turn alone, delete stops and deletes it", async () => {
+    for (const [cmd, stopped] of [["done", []], ["cancel", []], ["delete", ["child-a"]]]) {
+        const run = await driveSession([prompt("open"), command(cmd), elapse(300_000)], { start: withChild() });
+        assert.ok(assertEnded(run, cmd).atMs >= 60_000);
+        // The command waits in the sub-agent's own queue. Only delete also cancels the sub-agent's orchestration.
+        assert.deepEqual(run.childCommands.map((sent) => [sent.sessionId, sent.cmd]), [["child-a", ENDS[cmd].child]]);
+        assert.deepEqual(run.stopped, stopped, cmd);
+    }
+});
+
 test("a command that the pre-dispatch sweep finds holds the prompt about to start, and a message behind it is dropped there", async () => {
     // The queue is empty at the end of the drain. The command is there when the sweep right before the turn looks again.
     for (const [kind, newer] of [["prompt", prompt("newer")], ["answer", answer]]) {
