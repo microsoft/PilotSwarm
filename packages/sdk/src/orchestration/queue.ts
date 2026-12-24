@@ -873,16 +873,14 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
             if (state.orchestrationResult !== null) return;
         }
 
+        // Issue 594: the shutdown's poll is due, or a model switch cleared its timer. Decide polls before another message is
+        // taken, so no stream of commands can hold back the deadline.
+        // TLA+: docs/formal/session-orchestration/OwnedRetry.tla ShutdownPoll
+        if (state.pendingShutdown && state.activeTimer?.type !== "agent-poll") break;
+
         if (state.legacyPendingMessage !== undefined) {
             msg = state.legacyPendingMessage;
             state.legacyPendingMessage = undefined;
-
-        } else if (state.pendingShutdown && state.activeTimer?.type !== "agent-poll") {
-            // Issue 594: the shutdown's poll is due, or a model switch cleared its timer. Collect what is queued; decide polls next.
-            // TLA+: docs/formal/session-orchestration/OwnedRetry.tla ShutdownPoll
-            const pollSweep: any = yield ctx.race(ctx.dequeueEvent("messages"), ctx.scheduleTimer(NON_BLOCKING_TIMER_MS));
-            if (pollSweep.index === 1) break;
-            msg = typeof pollSweep.value === "string" ? JSON.parse(pollSweep.value) : pollSweep.value;
 
         } else if (state.regen && !state.pendingShutdown) {
             // Session regeneration: while a pipeline is pending, drain does a
@@ -988,7 +986,8 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
                             continue;
                         }
                     } else {
-                        stash.push({ kind: "timer", timer: { ...candidate.timer }, firedAtMs: now });
+                        // Issue 594: decide runs a shutdown's poll itself, so it is not queued (here and below).
+                        if (!state.pendingShutdown) stash.push({ kind: "timer", timer: { ...candidate.timer }, firedAtMs: now });
                         state.activeTimer = null;
                         continue;
                     }
@@ -1006,7 +1005,7 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
                 if (race.index === 1) {
                     if (candidate.kind === "active" && candidate.timer) {
                         const firedAt: number = yield ctx.utcNow();
-                        stash.push({ kind: "timer", timer: { ...candidate.timer }, firedAtMs: firedAt });
+                        if (!state.pendingShutdown) stash.push({ kind: "timer", timer: { ...candidate.timer }, firedAtMs: firedAt });
                         state.activeTimer = null;
                     } else if (state.pendingChildDigest && state.pendingChildDigest.updates.length > 0) {
                         state.pendingChildDigest.ready = true;

@@ -67,13 +67,14 @@ The other parts of the rule:
 | `cancel` or `delete` at the deadline | The session ends cancelled, or it is deleted with its descendants. |
 | A sub-agent is busy at the deadline | It keeps the command in its queue and ends after its turn. |
 | Prompts, schedules or an owed retry from before the command | They do not run. They end with the session. |
-| A model switch, or a context regeneration, during the wait | The poll goes on. The regeneration stops. |
+| Model switches, or a context regeneration, during the wait | A due poll runs before the next message is read, so no number of switches holds the deadline back. The regeneration stops. |
 | A session from release 0.8.27 that a message interrupted | People have used it since. The flag is cleared, the owed retry runs first, and the session goes on. |
 
 ## (f) What the fix does not cover
 
 | Case | Example |
 |---|---|
+| A command that is running at the deadline is finished first | A model switch that takes 20 seconds and starts at second 59 ends the session at second 79. |
 | A running turn is not stopped | `done` during a 10-minute turn is read after that turn. Pressing Stop for these commands is a separate change. |
 | A second command does not replace the first | `delete` during a pending `done` is answered "already in progress", and the session ends completed. This is as before. |
 | Messages from before the command are not reported | A prompt that was queued before `done` ends with the session, with no "Not delivered". This is as before. |
@@ -108,6 +109,9 @@ Callers see one changed result: at 60 seconds the command succeeds, where it ret
 | Kind | Addition |
 |---|---|
 | Event value | The reason `session-ending` in `reasons` of the existing event `session.fifo_overflow` |
+| Status reads: the poll | It reads the status of each sub-agent that has not ended. Before, only its 5-second timer started it. Now it also runs right after a model switch, or at the start of an execution without that timer. So there is at most one extra poll for each of these. |
+| Status reads: put-off lookups | A sub-agent's report that came behind queued prompts has its status read after their turn. During a shutdown it is read at once, because that turn never comes. One read for each such sub-agent, and only once. |
+| Queue reads | None. In a shutdown, a due poll now ends the pass, where the session looked at the queue again before. |
 | Fields, flags, settings, exports, events, stored columns | None |
 
 `failPendingShutdown` has no caller in the product now. The existing test `turn-control-orchestration.test.js` calls it, so it stays.

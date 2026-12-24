@@ -265,6 +265,7 @@ fault.or-poll-needs-timer	fault.or-poll-needs-timer.cfg	OwnedRetry
 fault.or-drop-unreported	fault.or-drop-unreported.cfg	OwnedRetry
 fault.or-deadline-fails	fault.or-deadline-fails.cfg	OwnedRetry
 fault.or-stale-kept	fault.or-stale-kept.cfg	OwnedRetry
+fault.or-switch-before-poll	fault.or-switch-before-poll.cfg	OwnedRetry
 fault.or-pass-goes-on	fault.or-pass-goes-on.cfg	OwnedRetry
 wit.or-end-with-retry	wit.or-end-with-retry.cfg	OwnedRetry
 wit.or-stale-retry-sent	wit.or-stale-retry-sent.cfg	OwnedRetry

@@ -113,6 +113,34 @@ test("a model switch during the wait: the poll goes on, no turn runs, and the se
     }
 });
 
+test("back-to-back model switches do not hold the shutdown's poll back: the session ends at its deadline", async () => {
+    // Each switch takes 20 s and is queued behind the one before. All are there before the deadline.
+    const switches = Array.from({ length: 12 }, (_, index) => atOnce({ ...setModel, id: `model-${index}` }));
+    const run = await driveSession([prompt("open"), command("done"), elapse(2_000), ...switches, elapse(300_000)], {
+        start: withChild(), activityMs: (name) => (name === "updateSessionModel" ? 20_000 : 0),
+    });
+    // One switch can be running when the deadline passes. No second one starts before the session ends.
+    const { atMs } = assertEnded(run, "done");
+    assert.ok(atMs >= 60_000 && atMs < 86_000, `ended at ${atMs} ms`);
+    assert.ok(run.answers.filter((entry) => entry.cmd === "set_model").length <= 4, `${run.answers.length} answers`);
+    assert.deepEqual(run.turns.map(label), ["open#0"]);
+});
+
+test("a full queue and a busy sub-agent: the polls are not queued, and no lost timer is reported", async () => {
+    // Twenty prompts, too large for two to share a bucket, fill the queue.
+    const full = Array.from({ length: 20 }, (_, index) => atOnce(prompt(`${index} ${"x".repeat(15 * 1024)}`)));
+    // The report of the second case takes 7 s, so the poll is overdue when the session looks at its timer again.
+    for (const late of [[], [elapse(2_000), prompt("hello")]]) {
+        const run = await driveSession([...full, atOnce(command("done")), ...late, elapse(300_000)], {
+            start: withChild(), activityMs: (name, input) => (input?.events?.[0]?.eventType === "session.fifo_overflow" ? 7_000 : 0),
+        });
+        assertEnded(run, "done");
+        assert.deepEqual(dropped(run).map(([kinds]) => kinds), late.length > 0 ? [["prompt"]] : []);
+        const queued = [...run.kv].filter(([key]) => key.startsWith("fifo.")).flatMap(([, value]) => JSON.parse(value ?? "[]"));
+        assert.deepEqual([queued.length, queued.filter((item) => item.kind === "timer").length], [20, 0]);
+    }
+});
+
 test("a regeneration that runs when the command comes does not hold the shutdown's poll back", async () => {
     const regenerate = { type: "cmd", cmd: "regenerate", id: "regen", args: { source: "operator", force: true } };
     const run = await driveSession([prompt("open"), regenerate, atOnce(command("done"), 5), elapse(900_000)], {
@@ -226,7 +254,8 @@ test("a live shutdown from 1.0.88 goes on under the rule: a message is dropped, 
         const run = await driveSession([atOnce(prompt("hello")), elapse(300_000)], { ...live, childStatus: endsAt(childEndsMs) });
         assertEnded(run, "done");
         assert.deepEqual(run.turns, []);
-        assert.deepEqual(dropped(run), [[["prompt"], ["session-ending"], ["id-hello"]]]);
+        // With its child ended already, the session ends at its first poll, before it reads the message.
+        assert.deepEqual(dropped(run), childEndsMs === 0 ? [] : [[["prompt"], ["session-ending"], ["id-hello"]]]);
     }
 });
 
@@ -272,6 +301,7 @@ async function randomSession(seed, withCommands) {
     const childEndsAfter = pick([3_000, 30_000, Infinity]);
     let commandAt = null;
     const failed = [];
+    const late = [];
     const run = await driveSession([...script, elapse(600_000)], {
         start: withChild(), eager: rand() < 0.5, maxExecutions: 400,
         childStatus: (nowMs, log) => {
@@ -279,7 +309,8 @@ async function randomSession(seed, withCommands) {
             return commandAt !== null && nowMs - commandAt >= childEndsAfter ? "completed" : "running";
         },
         turn: (input, log) => {
-            assert.ok(!log.events.some((event) => event.eventType === "session.command_received" && commands.has(event.data.id)), "no turn starts after a command");
+            // Kept for the caller: an assertion that throws here would look like a failed turn, which the session tries again.
+            if (log.events.some((event) => event.eventType === "session.command_received" && commands.has(event.data.id))) late.push(input.prompt);
             const outcome = pick(["ok", "ok", "throws", "returns", "wait", "cron", "question", "agents"]);
             failed.push(outcome === "throws" || outcome === "returns");
             if (outcome === "throws") throw enoent();
@@ -289,7 +320,7 @@ async function randomSession(seed, withCommands) {
             }[outcome];
         },
     });
-    return { run, commands, failed };
+    return { run, commands, failed, late };
 }
 
 for (const withCommands of [false, true]) {
@@ -298,9 +329,10 @@ for (const withCommands of [false, true]) {
         let drops = 0;
         let retries = 0;
         for (let seed = 1; seed <= Number(process.env.SEEDS ?? 400); seed += 1) {
-            const { run, commands, failed } = await randomSession(seed, withCommands);
+            const { run, commands, failed, late } = await randomSession(seed, withCommands);
             const where = `seed ${seed}`;
             assert.equal(run.error, null, `${where}: ${run.error?.stack}`);
+            assert.deepEqual(late, [], `${where}: a turn started after a command`);
             ends[run.end] = (ends[run.end] ?? 0) + 1;
             const received = run.events.filter((event) => event.eventType === "session.command_received" && commands.has(event.data.id)).map((event) => event.data.id);
             assert.equal(run.end, received.length > 0 ? ENDS[commands.get(received[0])].end : "waiting", where);

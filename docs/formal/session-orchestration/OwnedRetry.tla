@@ -55,7 +55,7 @@ CONSTANTS
                     \* "stale-blocked-after-success", "drop-blocked-at-can", "notify-parent-early",
                     \* "omit-parent-notice", "omit-durable-event", "omit-latest-response",
                     \* es1: "turn-in-shutdown", "poll-needs-timer", "drop-unreported", "deadline-fails",
-                    \* "stale-kept", "pass-goes-on"
+                    \* "stale-kept", "pass-goes-on", "switch-before-poll"
     AllowExhaust,   \* tf1/ex1: the retry may fail with its retries spent (a terminal failure)
     Report,         \* tf1: "none" (no report) or "fix" (a terminal failure of a Workflow visit's turn is reported)
     AllowLaterSuccess, \* tf1/ex1: a later turn succeeds after exhaustion
@@ -72,7 +72,7 @@ ASSUME Fault \in {"none", "other-first", "drop-at-can", "agent-released", "fresh
                   "stale-blocked-after-success", "drop-blocked-at-can", "notify-parent-early",
                   "omit-parent-notice", "omit-durable-event", "omit-latest-response",
                   "turn-in-shutdown", "poll-needs-timer", "drop-unreported", "deadline-fails",
-                  "stale-kept", "pass-goes-on"}
+                  "stale-kept", "pass-goes-on", "switch-before-poll"}
 ASSUME AllowExhaust \in BOOLEAN /\ Report \in {"none", "fix"} /\ AllowLaterSuccess \in BOOLEAN
 ASSUME ExhaustMode \in {"legacy", "fix"} /\ HasParent \in BOOLEAN
 ASSUME ShutdownRule \in {"before", "end"} /\ OtherMayFail \in BOOLEAN /\ Start \in {"fresh", "stale"}
@@ -102,16 +102,17 @@ VARIABLES
     kids,         \* es1: a child still runs
     poll,         \* es1: the shutdown's poll timer: "none" (not armed), "armed", "due"
     late,         \* es1: the shutdown's deadline has passed
-    switched,     \* es1: a model switch came during the shutdown (once)
+    switched,     \* es1: a model switch was taken during the shutdown
+    stream,       \* es1: another model switch is queued, any number of times
     dropped,      \* es1: a message that came during the shutdown: "none", "reported", "silent"
     otherFailed,  \* es1: another turn has failed (once)
     lost,         \* es1: the session failed: two retries were owed at a continue-as-new
     gh
 vars == <<owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, terminal, rep, repCount,
           blockedError, customStatus, cmsState, durableEvent, latestResp, parentNotified, parentCount, parked, recovered,
-          kids, poll, late, switched, dropped, otherFailed, lost, gh>>
+          kids, poll, late, switched, stream, dropped, otherFailed, lost, gh>>
 
-esVars == <<kids, poll, late, switched, dropped, otherFailed, lost>>
+esVars == <<kids, poll, late, switched, stream, dropped, otherFailed, lost>>
 exVars == <<blockedError, customStatus, cmsState, durableEvent, latestResp, parentNotified, parentCount, parked, recovered>>
 
 InitFresh ==
@@ -130,7 +131,7 @@ Init ==
     /\ blockedError = FALSE /\ customStatus = "running" /\ cmsState = "running"
     /\ durableEvent = FALSE /\ latestResp = "none"
     /\ parentNotified = FALSE /\ parentCount = 0 /\ parked = FALSE /\ recovered = FALSE
-    /\ kids = TRUE /\ poll = "none" /\ late = FALSE /\ switched = FALSE
+    /\ kids = TRUE /\ poll = "none" /\ late = FALSE /\ switched = FALSE /\ stream = FALSE
     /\ dropped = "none" /\ otherFailed = FALSE /\ lost = FALSE
 
 (* es1: the session has not ended, and no turn starts in a shutdown.       *)
@@ -169,7 +170,7 @@ PromptArrives ==
     /\ poll' = IF shutdown = "pending" THEN "none" ELSE poll
     /\ gh' = gh \cup (IF shutdown = "pending" THEN {"interrupted"} ELSE {})
     /\ UNCHANGED <<owed, key, turn, timer, failed, cans, owedCount, dispatched, terminal, rep, repCount, exVars,
-                   kids, late, switched, dropped, otherFailed, lost>>
+                   kids, late, switched, stream, dropped, otherFailed, lost>>
 
 (* Continue-as-new between turns carries the owned retry, owed report,     *)
 (* and blockedError (lifecycle.ts 626).                                    *)
@@ -190,32 +191,43 @@ BeginShutdown ==
     /\ shutdown' = IF kids THEN "pending" ELSE "ended"
     /\ poll' = IF kids THEN "armed" ELSE "none"
     /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, owedCount, dispatched, gh, terminal, rep, repCount, exVars,
-                   kids, late, switched, dropped, otherFailed, lost>>
+                   kids, late, switched, stream, dropped, otherFailed, lost>>
+
+(* es1: drain takes a message only while the poll's timer runs; a due or a   *)
+(* cleared poll goes first. Before the fix, and in the fault, not so.      *)
+TakesMessage == /\ shutdown = "pending" /\ turn = "none"
+                /\ poll = "armed" \/ ShutdownRule = "before" \/ Fault = "switch-before-poll"
 
 (* es1: a message that comes during the shutdown is dropped, and the        *)
 (* sender's report says so (queue.ts, drain and the pre-dispatch sweep).   *)
 MessageDropped ==
-    /\ ShutdownRule = "end" /\ shutdown = "pending" /\ dropped = "none"
+    /\ ShutdownRule = "end" /\ TakesMessage /\ dropped = "none"
     /\ dropped' = IF Fault = "drop-unreported" THEN "silent" ELSE "reported"
     /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount, exVars,
-                   kids, poll, late, switched, otherFailed, lost>>
+                   kids, poll, late, switched, stream, otherFailed, lost>>
 
 (* es1, environment: the child ends, or never; the poll's timer fires; the  *)
-(* deadline passes; a model switch clears the poll's timer.                *)
+(* deadline passes. A model switch clears the poll's timer and continues as *)
+(* new; the next one can be there already, so their number has no bound.   *)
 KidsEnd ==
     /\ kids /\ kids' = FALSE
     /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount, exVars,
-                   poll, late, switched, dropped, otherFailed, lost>>
+                   poll, late, switched, stream, dropped, otherFailed, lost>>
 PollFires ==
     /\ shutdown = "pending" /\ poll = "armed" /\ poll' = "due"
     /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount, exVars,
-                   kids, late, switched, dropped, otherFailed, lost>>
+                   kids, late, switched, stream, dropped, otherFailed, lost>>
 DeadlinePasses ==
     /\ shutdown = "pending" /\ ~late /\ late' = TRUE
     /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount, exVars,
-                   kids, poll, switched, dropped, otherFailed, lost>>
+                   kids, poll, switched, stream, dropped, otherFailed, lost>>
+SwitchQueued ==
+    /\ shutdown = "pending" /\ ~stream /\ stream' = TRUE
+    /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount, exVars,
+                   kids, poll, late, switched, dropped, otherFailed, lost>>
 ModelSwitch ==
-    /\ shutdown = "pending" /\ ~switched /\ switched' = TRUE /\ poll' = "none"
+    /\ TakesMessage /\ stream /\ switched' = TRUE /\ poll' = "none"
+    /\ stream' \in BOOLEAN
     /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount, exVars,
                    kids, late, dropped, otherFailed, lost>>
 
@@ -224,18 +236,19 @@ ModelSwitch ==
 (* the poll's own timer started it.                                        *)
 PollRuns == /\ shutdown = "pending" /\ turn = "none"
             /\ poll = "due" \/ (poll = "none" /\ ShutdownRule = "end" /\ Fault # "poll-needs-timer")
+            /\ Fault = "switch-before-poll" => ~stream
 ShutdownPoll ==
     /\ PollRuns
     /\ \/ ~kids /\ shutdown' = "ended" /\ poll' = "none"
        \/ ~late /\ shutdown' = shutdown /\ poll' = "armed"
     /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, owedCount, dispatched, gh, terminal, rep, repCount, exVars,
-                   kids, late, switched, dropped, otherFailed, lost>>
+                   kids, late, switched, stream, dropped, otherFailed, lost>>
 ShutdownDeadline ==
     /\ PollRuns /\ late
     /\ shutdown' = IF ShutdownRule = "before" \/ Fault = "deadline-fails" THEN "failed" ELSE "ended"
     /\ poll' = "none"
     /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, owedCount, dispatched, gh, terminal, rep, repCount, exVars,
-                   kids, late, switched, dropped, otherFailed, lost>>
+                   kids, late, switched, stream, dropped, otherFailed, lost>>
 
 (* es1: the child's last update ends the session inside drain or the sweep. *)
 (* Before the fix the pass went on: a model switch behind the update        *)
@@ -247,7 +260,7 @@ LastUpdate ==
           /\ shutdown' = "none" /\ gh' = gh \cup {"revived"}
     /\ poll' = "none"
     /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, owedCount, dispatched, terminal, rep, repCount, exVars,
-                   kids, late, switched, dropped, otherFailed, lost>>
+                   kids, late, switched, stream, dropped, otherFailed, lost>>
 
 (* es1: runLoop forgets a shutdown that 1.0.88 let a message interrupt.    *)
 StaleStart ==
@@ -267,7 +280,7 @@ OtherFails ==
     /\ customStatus' = "error" /\ parked' = FALSE
     /\ UNCHANGED <<prompt, timer, failed, cans, shutdown, dispatched, gh, terminal, rep, repCount,
                    blockedError, cmsState, durableEvent, latestResp, parentNotified, parentCount, recovered,
-                   kids, poll, late, switched, dropped>>
+                   kids, poll, late, switched, stream, dropped>>
 
 (* drain while a retry is owed: an armed wait is released for it; an agent *)
 (* wait is kept and its poll queued after the retry.                      *)
@@ -402,20 +415,20 @@ Done == /\ \/ ~Alive
 Step == TurnFails \/ FirstSucceeds \/ PromptArrives \/ ContinueAsNew \/ BeginShutdown \/ DrainForRetry
         \/ DispatchRetry \/ DispatchRetry82 \/ DispatchOther \/ FinishTurn \/ TimerFires
         \/ RetryExhausted \/ Park \/ StatusRead \/ ReportSend \/ LaterSuccess
-        \/ MessageDropped \/ KidsEnd \/ PollFires \/ DeadlinePasses \/ ModelSwitch \/ ShutdownPoll \/ ShutdownDeadline
+        \/ MessageDropped \/ KidsEnd \/ PollFires \/ DeadlinePasses \/ SwitchQueued \/ ModelSwitch \/ ShutdownPoll \/ ShutdownDeadline
         \/ LastUpdate \/ StaleStart \/ OtherFails
 Next == (Alive /\ Step) \/ Done
 Spec == Init /\ [][Next]_vars
 Fairness == WF_vars(Alive /\ (TurnFails \/ FirstSucceeds)) /\ WF_vars(Alive /\ DrainForRetry) /\ WF_vars(Alive /\ DispatchRetry) /\ WF_vars(Alive /\ DispatchRetry82)
             /\ WF_vars(Alive /\ DispatchOther) /\ WF_vars(Alive /\ (FinishTurn \/ RetryExhausted \/ OtherFails)) /\ WF_vars(Alive /\ Park) /\ WF_vars(Alive /\ TimerFires) /\ WF_vars(Alive /\ ReportSend)
-            /\ WF_vars(Alive /\ PollFires) /\ WF_vars(Alive /\ DeadlinePasses) /\ WF_vars(Alive /\ ShutdownPoll) /\ WF_vars(Alive /\ ShutdownDeadline) /\ WF_vars(Alive /\ StaleStart)
+            /\ WF_vars(Alive /\ PollFires) /\ WF_vars(Alive /\ DeadlinePasses) /\ WF_vars(Alive /\ ShutdownPoll) /\ WF_vars(Alive /\ ShutdownDeadline) /\ WF_vars(Alive /\ StaleStart) /\ WF_vars(Alive /\ ModelSwitch)
 LiveSpec == Spec /\ Fairness
 
 -----------------------------------------------------------------------------
 TypeOK == /\ owed \in {"none", "fail", "fresh"} /\ turn \in {"none", "first", "retry", "other"}
           /\ timer \in {"none", "armed", "released", "pollAfter", "fired", "lost"}
           /\ shutdown \in {"none", "pending", "interrupted", "ended", "failed"} /\ poll \in {"none", "armed", "due"}
-          /\ {kids, late, switched, otherFailed, lost} \subseteq BOOLEAN /\ dropped \in {"none", "reported", "silent"}
+          /\ {kids, late, switched, stream, otherFailed, lost} \subseteq BOOLEAN /\ dropped \in {"none", "reported", "silent"}
           /\ {key, prompt, failed, terminal, blockedError, durableEvent, parentNotified, parked, recovered} \subseteq BOOLEAN
           /\ cans \in 0..1
           /\ rep \in {"none", "owed", "sent", "dropped"} /\ repCount \in 0..2

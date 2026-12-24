@@ -10603,6 +10603,51 @@
   }
  },
  {
+  "id": "fault.or-switch-before-poll",
+  "module": "OwnedRetry",
+  "config": "fault.or-switch-before-poll.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "LiveSpec",
+  "expected": "liveness",
+  "invariants": [
+   "TypeOK"
+  ],
+  "properties": [
+   "Prop_ShutdownEnds"
+  ],
+  "deadlock": false,
+  "rows": "es1",
+  "note": "A queued model switch goes before a due or cleared poll: a stream of switches holds the deadline back for good.",
+  "batch": "es1",
+  "tlc": {
+   "comment": "fault.or-switch-before-poll (es1; expected liveness): A queued model switch goes before a due or cleared poll: a stream of switches holds the deadline back for good.",
+   "spec": "LiveSpec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "FALSE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"switch-before-poll\"",
+    "AllowExhaust": "FALSE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "TRUE",
+    "Start": "\"fresh\""
+   },
+   "invariants": [
+    "TypeOK"
+   ],
+   "properties": [
+    "Prop_ShutdownEnds"
+   ],
+   "deadlock": false
+  }
+ },
+ {
   "id": "fault.or-pass-goes-on",
   "module": "OwnedRetry",
   "config": "fault.or-pass-goes-on.cfg",

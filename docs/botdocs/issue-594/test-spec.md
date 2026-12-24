@@ -16,16 +16,16 @@ SEEDS=4000 node --test test/unit/orchestration-ending-session.test.mjs   # a lon
 | 12 | done, cancel and delete, each with a prompt and with an answer, each with a sub-agent that ends and with one that never ends. The message is reported once, no turn runs, the command gets one answer, and the session ends as asked. |
 | 1 | The command is found right before a turn starts, with a message behind it. |
 | 2 | Work from before the command: two prompts that would both fail, an owed retry, a schedule that comes due. |
-| 3 | The poll goes on: a model switch, a context regeneration, a store write that fails again and again. |
+| 5 | The poll goes on during a model switch, a context regeneration, and a store write that fails again and again. It also does during 12 slow model switches in a row, across the deadline. A full queue gets no poll, and no lost timer is reported. |
 | 4 | A command after another command. A last report and a later command, or a model switch, in one pass. |
 | 1 | Only an undelivered message is reported: a withdrawn message and a second copy are not. |
 | 2 | The issue's sequence, with a returned and with a thrown error. |
 | 2 | A session from 1.0.88: an interrupted shutdown goes on and sends its owed retry first, a live one ends. |
 | 3 | Controls without a command, and random sessions with and without commands. |
 
-Before the fix 27 of the 30 fail. The three that pass are controls: the command after another command, the sessions without a command, and the random sessions without commands.
+Before the fix 29 of the 32 fail. The three that pass are controls: the command after another command, the sessions without a command, and the random sessions without commands.
 
-One test is added to `packages/app/ui/core/test/fifo-overflow.test.mjs`: the outbox and the transcript show the reason `session-ending` as not delivered. It passes before the fix too, because the portal shows any reason.
+One test is added to `packages/app/ui/core/test/fifo-overflow.test.mjs`. It runs a real shutdown with a message. Then it gives the event that the session recorded to the portal's controller. The outbox and the transcript show the message as not delivered. Before the fix the session records no such event, and the test fails.
 
 ```bash
 cd packages/app && node --test ui/core/test/fifo-overflow.test.mjs
