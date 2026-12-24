@@ -417,7 +417,7 @@ export class WebhookStore {
     }
 
     /**
-     * Signals, signal endpoints and webhook bindings never target an owner-bound (Run-as-me) session, or one whose stored
+     * Signals, signal endpoints and webhook bindings never target an owner-bound session, or one whose stored
      * identity cannot be read (IDENTITY_SESSION_DENIED, 403; identity-sessions.ts signalTargetRefusal). A session with no
      * row is left to the caller's not-found answer.
      */

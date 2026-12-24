@@ -37,15 +37,15 @@ export interface AuthoritySession {
     parentSessionId: string | null;
     owner: { provider?: string | null; subject?: string | null } | null;
     /**
-     * Identity sessions: the session's identity mode as stored. "default" is a regular session, "user" a
-     * Run-as-me session; null or absent is unknown and permits nothing.
+     * Identity sessions: the session's identity mode as stored. "default" is a regular session, "user" an
+     * owner-bound session; null or absent is unknown and permits nothing.
      */
     identityMode?: "default" | "user" | null;
     /** The stored identity name (CMS 0114), when the row carries one. */
     identityId?: string | null;
     /** The tree's provider pin (CMS 0114), resolved with identityId. */
     binding?: string | null;
-    /** The identity a Run-as-me session is bound to; null for a managed session or when unknown. */
+    /** The identity an owner-bound session is bound to; null for a managed session or when unknown. */
     identity?: { provider?: string | null; subject?: string | null } | null;
     /** The session's tree root (itself for a root); null when unknown. */
     rootSessionId?: string | null;

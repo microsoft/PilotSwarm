@@ -150,7 +150,7 @@ function assertSafeIdParams(op, params) {
 // A caller is privileged (admin) when the validated token carries the admin
 // role, OR the deployment is no-auth (role "anonymous" — no-auth means a
 // trusted/private deployment with full access, consistent with the rest of
-// the API's binary admission model). Exception: the Run-as-me emergency stop
+// the API's binary admission model). Exception: the owner-bound emergency stop
 // (getIdentityTokenStop / setIdentityTokenStop) needs a SIGNED-IN admin; that
 // is checked in the runtime handler both this router and /api/rpc reach.
 function isAdminAuth(auth) {

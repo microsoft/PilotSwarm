@@ -641,7 +641,7 @@ export interface WorkflowRuntimeDeps {
     openToolExecutor: (sessionId: string, binding: WorkflowToolBinding, step: number,
         options?: { signal?: AbortSignal; invocation?: WorkflowScriptInvocation }) => Promise<WorkflowToolExecutor>;
     /**
-     * Owner-token tools for scripts in a Run-as-me tree (identity-script-tools.ts). Without it such a
+     * Owner-token tools for scripts in an owner-bound tree (identity-script-tools.ts). Without it such a
      * script's tool calls are refused as before.
      */
     identityScriptTools?: IdentityScriptToolsDeps;

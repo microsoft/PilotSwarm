@@ -3641,7 +3641,7 @@ export function registerActivities(
         // version's turn included (a session of the previous release, until its continue-as-new): the workflow tools take
         // request, agent and parallel states and the stop and test operations, and a publication pins its named agents: package agents at the registry's
         // exact revision, this worker's deployment and system agents by name (agent-resolver.ts).
-        // Run-as-me: the Workflow bridge reaches only Workflows of this session's own tree (fail closed). A regular session is
+        // Owner-bound sessions: the Workflow bridge reaches only Workflows of this session's own tree (fail closed). A regular session is
         // not checked here; its Workflow access rules are unchanged.
         const identityWorkflowTreeCheck = async (workflowId: unknown): Promise<void> => {
             if (session?.identityRestricted !== true) return;
@@ -4164,7 +4164,7 @@ export function registerActivities(
                     let host: Awaited<ReturnType<typeof workflowBridgeHost>>;
                     try { host = await workflowBridgeHost(); } catch (error) { return workflowRespondFailure(error); }
                     if (session?.identityRestricted === true) {
-                        // Run-as-me: only a request of a Workflow in this session's own tree (an unreadable request is refused).
+                        // Owner-bound sessions: only a request of a Workflow in this session's own tree (an unreadable request is refused).
                         try {
                             const requestId = typeof args.request_id === "string" ? args.request_id : "";
                             const request = requestId ? await (host.store as any).readRequest?.(requestId) : null;
@@ -4521,7 +4521,7 @@ export function registerActivities(
                     if (agentDef?.rootOnly === true) {
                         return `[SYSTEM: spawn_agent failed — AGENT_ROOT_ONLY: the agent ${resolvedAgentName} runs only as a top-level session. No child was created.]`;
                     }
-                    // A named child in a Run-as-me tree inherits Run-as-me: the same eligibility check as a root create.
+                    // A named child in an owner-bound tree inherits owner-bound sessions: the same eligibility check as a root create.
                     if (agentDef) {
                         try {
                             await sessionManager.assertRunAsMeChildAgent(input.sessionId, agentDef);
@@ -6875,7 +6875,7 @@ export function registerActivities(
         } catch (err: any) {
             // A transient lineage read failure (before any effect) is thrown, so the orchestration retries it.
             if (err instanceof IdentitySessionError && err.retryable) throw err;
-            // A Run-as-me refusal does not change on retry: the parent gets the message as a failed child update.
+            // An owner-bound refusal does not change on retry: the parent gets the message as a failed child update.
             // So does a step-kind refusal of a queued agent-step turn.
             const stepKindRefused = err instanceof WorkflowStoreError && err.code === WORKFLOW_STEP_KIND_NOT_ALLOWED;
             if (err instanceof PackageToolBindingError || err instanceof BoundAgentPackageUnavailableError || err instanceof IdentitySessionError || stepKindRefused) {

@@ -1035,7 +1035,7 @@ export class ManagedSession {
     readonly sessionId: string;
     private copilotSession: CopilotSession;
     private config: ManagedSessionConfig;
-    /** @internal A Run-as-me session: its Workflow bridge reaches only Workflows of its own tree. */
+    /** @internal An owner-bound session: its Workflow bridge reaches only Workflows of its own tree. */
     get identityRestricted(): boolean { return this.config.identityRestricted === true; }
     /** Skills the `load_skill` tool may return, by reference from the worker. */
     private skillCatalog: Array<{ name: string; description: string; prompt: string; dir?: string; hasSupportingFiles?: boolean }> = [];

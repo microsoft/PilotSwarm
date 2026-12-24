@@ -1726,7 +1726,7 @@ export class PilotSwarmManagementClient {
     }
 
     /**
-     * Run-as-me emergency stop: the operator flag (migration 0115). Throws when the catalog has no token store or the
+     * Owner-bound emergency stop: the operator flag (migration 0115). Throws when the catalog has no token store or the
      * flag cannot be read, so callers fail closed.
      */
     async getIdentityTokenStopState(): Promise<IdentityTokenStopState> {
@@ -1734,7 +1734,7 @@ export class PilotSwarmManagementClient {
     }
 
     /**
-     * Run-as-me emergency stop: set (`stopped: true`) or clear it. `by` is the signed-in admin, stamped by the caller
+     * Owner-bound emergency stop: set (`stopped: true`) or clear it. `by` is the signed-in admin, stamped by the caller
      * from its own authentication. Stored tokens are neither deleted nor revoked. Answers the new state.
      */
     async setIdentityTokenStopState(input: { stopped: boolean; reason?: string | null; by?: { provider: string; subject: string } | null }): Promise<IdentityTokenStopState> {
@@ -1763,7 +1763,7 @@ export class PilotSwarmManagementClient {
      * `principal` must come from authenticated ingress, never from a request.
      */
     async listBindableIdentities(principal?: IdentityBindPrincipal | null, ctx?: { surface?: IdentityBindContext["surface"] }): Promise<ListBindableIdentitiesResult> {
-        // REQ16: a direct-store caller is no signed-in person, so As Me is never offered here (discoveryContext).
+        // REQ16: a direct-store caller is no signed-in person, so an owner-bound identity is never offered here (discoveryContext).
         return identityRegistry().listBindable(principal ?? null, discoveryContext(ctx?.surface ?? "sdk", false));
     }
 
@@ -5753,7 +5753,7 @@ export class PilotSwarmManagementClient {
     }
 
     /**
-     * A Run-as-me tree's facts stay inside the tree: an operator read over the API never returns them. A failed
+     * An owner-bound tree's facts stay inside the tree: an operator read over the API never returns them. A failed
      * identity lookup refuses the read.
      */
     private async _withoutIdentityFacts<T extends { facts?: any[]; results?: any[]; count?: number }>(result: T): Promise<T> {
@@ -5773,7 +5773,7 @@ export class PilotSwarmManagementClient {
     }
 
     /**
-     * Refuse a fact read, write or delete that targets a Run-as-me session while facts are off in its tree
+     * Refuse a fact read, write or delete that targets an owner-bound session while facts are off in its tree
      * (its bound identity's declared policy.features.facts). Every target must be a session the catalog knows (deleted sessions
      * included), and managed unless facts are on; an unknown target, a catalog without identity lookup or a failed
      * lookup refuses.
@@ -7296,7 +7296,7 @@ export class PilotSwarmManagementClient {
     }
 
     /**
-     * The Run-as-me eligibility snapshot the workers published (migration 0116), or null when there is none or the
+     * The owner-bound eligibility snapshot the workers published (migration 0116), or null when there is none or the
      * catalog cannot hold one. Callers read it with runAsMeEligibilityFromSnapshot, which fails closed.
      */
     async readRunAsMeEligibility(): Promise<unknown | null> {

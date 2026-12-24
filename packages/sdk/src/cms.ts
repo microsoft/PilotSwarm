@@ -1329,7 +1329,7 @@ export interface SessionCatalog {
         workflowStep?: boolean;
         /**
          * Identity sessions (migration 0114): "user" creates a ROOT bound to `owner`'s identity (only when
-         * the sealed identity registry lists Run-as-me). Children never pass it: they inherit their parent's identity.
+         * the sealed identity registry lists an owner-bound identity). Children never pass it: they inherit their parent's identity.
          */
         identityMode?: SessionIdentityMode;
         /** The registered identity a new ROOT binds to (migration 0114), already bind-checked; children inherit. */
@@ -1357,14 +1357,14 @@ export interface SessionCatalog {
     getSessionIdentity?(sessionId: string): Promise<SessionIdentity | null>;
     /**
      * Identities of the given live sessions (missing/deleted ids are absent from the map). includeDeleted also
-     * answers for soft-deleted sessions, so a deleted Run-as-me session's facts stay private.
+     * answers for soft-deleted sessions, so a deleted owner-bound session's facts stay private.
      */
     getSessionIdentities?(sessionIds: string[], opts?: { includeDeleted?: boolean }): Promise<Map<string, SessionIdentity>>;
     /** Identity sessions (migration 0115): the token approval/handoff/cache store. Optional for other stores. */
     identityTokenStore?(): IdentityTokenStore;
     /** The audit of every tool call made as the user (migration 0115). */
     identityToolCallStore?(): IdentityToolCallStore;
-    /** The published Run-as-me eligibility of named agents (migration 0116). Optional for other stores. */
+    /** The published owner-bound eligibility of named agents (migration 0116). Optional for other stores. */
     runAsMeEligibilityStore?(): RunAsMeEligibilityStore;
     /** S2RT-F3: the parent's running children as the shared budget counts them (child-budget.ts). */
     countBudgetChildren?(parentSessionId: string, excluding?: string): Promise<number>;
@@ -1937,7 +1937,7 @@ export class PgSessionCatalog implements SessionCatalog {
 
     private _runAsMeEligibilityStore: RunAsMeEligibilityStore | null = null;
 
-    /** The published Run-as-me eligibility of named agents (migration 0116). */
+    /** The published owner-bound eligibility of named agents (migration 0116). */
     runAsMeEligibilityStore(): RunAsMeEligibilityStore {
         this._runAsMeEligibilityStore ??= createPgRunAsMeEligibilityStore({ pool: this.pool, schema: this.sql.schema });
         return this._runAsMeEligibilityStore;
@@ -1970,7 +1970,7 @@ export class PgSessionCatalog implements SessionCatalog {
         // query deadlines. Abandoning pool.connect() alone leaves a pending
         // physical connection that can prevent pool.end() during shutdown.
         poolConfig.connectionTimeoutMillis = 10_000;
-        // Migration 0115: Run-as-me token rows are served only to connections that carry this release's epoch. The pool
+        // Migration 0115: owner-bound token rows are served only to connections that carry this release's epoch. The pool
         // sets it before it hands a new connection out; a connection on which it fails is closed, never used.
         (poolConfig as Record<string, unknown>).onConnect = (client: { query(sql: string): Promise<unknown> }) =>
             client.query(`SELECT set_config('${IDENTITY_TOKEN_RELEASE_SETTING}', '${IDENTITY_TOKEN_RELEASE_EPOCH}', false)`);

@@ -1,5 +1,5 @@
 /**
- * All-or-nothing identity rule: a tool call made in a Run-as-me tree never acquires a stamp (cluster) credential.
+ * All-or-nothing identity rule: a tool call made in an owner-bound tree never acquires a stamp (cluster) credential.
  *
  * Tool handlers of an identity tree run inside runInIdentityTree(). Every stamp credential source in the SDK
  * (DefaultAzureCredential for Foundry, the Anthropic workload-identity token, any provider bearer-token reader)
@@ -55,7 +55,7 @@ export class IdentityStampCredentialError extends Error {
     }
 }
 
-/** Throws when called from a tool call in a Run-as-me tree. `source` names the credential, never a value. */
+/** Throws when called from a tool call in an owner-bound tree. `source` names the credential, never a value. */
 export function assertNoStampCredentialInIdentityTree(source: string): void {
     if (isInIdentityTree()) throw new IdentityStampCredentialError(source);
 }

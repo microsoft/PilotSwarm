@@ -132,7 +132,7 @@ export class HttpApiTransport {
         return this.getWorkflowCapabilities();
     }
 
-    /** What Run as me sessions may use, as the server advertised it in its bootstrap (`userSessions`), or null. */
+    /** What owner-bound sessions may use, as the server advertised it in its bootstrap (`userSessions`), or null. */
     getUserSessionCapabilities() {
         const value = this.bootstrap?.userSessions;
         return value && typeof value === "object" && !Array.isArray(value) ? value : null;
@@ -446,12 +446,12 @@ export class HttpApiTransport {
         return this.api.call("getIdentityTokenRevokeStatus", {});
     }
 
-    /** Run-as-me emergency stop (admin): whether user tokens and calls made as users are stopped. */
+    /** Owner-bound emergency stop (admin): whether user tokens and calls made as users are stopped. */
     async getIdentityTokenStop() {
         return this.api.call("getIdentityTokenStop", {});
     }
 
-    /** Run-as-me emergency stop (admin): stop (true) or resume (false), with an optional reason of at most 200 characters. */
+    /** Owner-bound emergency stop (admin): stop (true) or resume (false), with an optional reason of at most 200 characters. */
     async setIdentityTokenStop({ stopped, reason } = {}) {
         return this.api.call("setIdentityTokenStop", { stopped, ...(reason !== undefined ? { reason } : {}) });
     }

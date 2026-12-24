@@ -2228,7 +2228,7 @@ function Runs({ runs, theme }) {
                 return React.createElement("span", { key: index, className: "ps-identity-badge is-waiting", style, title: "Waiting on your approval. Open the session and click Retry and ask me, or send it any message." }, String(run.text || "").trim());
             }
             if (run?.role === "identityBadge") {
-                // An identity ("Run as me") session, beside its title.
+                // An identity (owner-bound) session, beside its title.
                 return React.createElement("span", { key: index, className: "ps-identity-badge", title: "Uses your sign-in. Private, no sharing." }, String(run.text || "").trim());
             }
             if (run?.role === "sessionKind") {
@@ -4197,7 +4197,7 @@ function HtmlArtifactPreviewPanel({
                         src: frameUrl,
                         title: filename || "HTML artifact",
                         // No allow-same-origin — see the block comment above.
-                        // A rendered policy carries its sandbox: scripted, or static (no script) for a Run as me page.
+                        // A rendered policy carries its sandbox: scripted, or static (no script) for an owner-bound page.
                         sandbox: framePolicy.sandbox,
                         // Opaque origin ≠ "self", so the autoplay policy would
                         // silently mute an interactive artifact (same fix the
@@ -7751,7 +7751,7 @@ function FilesGlyph() {
 // a cell-signal meter instead: monotonically ascending heights, round caps, and
 // nothing anchoring the bars. So these are solid square-shouldered rects with
 // the middle bar tallest, sitting on a rule.
-// A person: the "As you" tab of a Run as me session.
+// A person: the "As you" tab of an owner-bound session.
 function AsYouGlyph() {
     return React.createElement(Glyph, null,
     React.createElement("circle", { cx: "12", cy: "8", r: "3.6" }),

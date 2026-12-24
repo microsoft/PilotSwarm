@@ -1,5 +1,5 @@
 /**
- * The retired Run-as-me settings, and the session-interaction helper an interaction rule may use.
+ * The retired owner-bound settings, and the session-interaction helper an interaction rule may use.
  *
  * What a session may use (Workflows, canvases, canvas scripts, canvas KV, canvas apps, the fact store) is declared per
  * identity in its registration (`policy.features`, identity-registry.ts), never by a process-wide setting. The

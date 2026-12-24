@@ -31,7 +31,7 @@ import { identityRouteRefusal } from "./identity-tool-policy.js";
 import { sessionIdentityFeatures } from "./identity-features.js";
 import type { IdentityFeatures } from "./identity-registry.js";
 
-/** A Run-as-me canvas call outside the tree, or not display-only. */
+/** An owner-bound canvas call outside the tree, or not display-only. */
 const IDENTITY_CANVAS_FORBIDDEN = "FORBIDDEN";
 
 export interface CanvasOperationDeps {
@@ -219,7 +219,7 @@ function workflowHasNoCanvas(sessionId: string): string {
  */
 /**
  * Identity protection is active when the catalog can read session identities
- * or the sealed registry lists Run-as-me. Then every lineage link and identity
+ * or the sealed registry lists an owner-bound identity. Then every lineage link and identity
  * must be known: a missing one refuses instead of passing as default.
  */
 export function canvasIdentityProtectionActive(catalog: unknown): boolean {
@@ -429,7 +429,7 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
             };
         }
     };
-    // Run-as-me canvas (display-only, inside the tree). The writer's identity is fixed at create, so it is read once.
+    // Owner-bound canvas (display-only, inside the tree). The writer's identity is fixed at create, so it is read once.
     let writerIdentityLookup: Promise<{ provider: string; subject: string; treeRoot: string; features: IdentityFeatures } | null> | undefined;
     const protectionActive = canvasIdentityProtectionActive(catalog);
     const lookupWriterIdentity = async () => {
@@ -490,9 +490,9 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
         }
     };
     /**
-     * The tree rule on a resolved target, after resolveCanvasTarget and before any read or write. A Run-as-me writer
-     * reaches only a user-mode session of the same provider, subject and tree root; a managed writer never reaches a
-     * Run-as-me session's canvas. A failed lookup refuses; with identity protection active, so do a missing lookup
+     * The tree rule on a resolved target, after resolveCanvasTarget and before any read or write. An owner-bound writer
+     * reaches only a user-mode session of the same provider, subject and tree root; a managed writer never reaches an
+     * owner-bound session's canvas. A failed lookup refuses; with identity protection active, so do a missing lookup
      * and a missing target identity. The writer's own canvas gets the same check (no self short-circuit).
      */
     const targetRefusal = async (writer: { provider: string; subject: string; treeRoot: string } | null, target: string, action: string, tail?: string) => {
@@ -529,7 +529,7 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
         return null;
     };
     /**
-     * The policy's refusal for a Run-as-me writer whose identity does not declare the feature (canvasKv or canvasApps):
+     * The policy's refusal for an owner-bound writer whose identity does not declare the feature (canvasKv or canvasApps):
      * one text for the tool layer and this layer.
      */
     const notSupported = (action: "canvas_kv" | "publish_canvas_app") => {
@@ -931,7 +931,7 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
             if (typeof (catalog as any).canvasKvWrite !== "function") return { error: "this deployment's catalog predates the canvas KV store (migration 0064)" };
             const writer = await writerIdentity("canvas_kv");
             if ("refusal" in writer) return writer.refusal;
-            // A Run-as-me writer uses canvas KV only when its bound identity declares canvasKv; the tree rule below still applies.
+            // An owner-bound writer uses canvas KV only when its bound identity declares canvasKv; the tree rule below still applies.
             if (writer.identity && writer.identity.features.canvasKv !== true) return notSupported("canvas_kv");
             const slot = normalizeCanvasSlot(args.slot);
             if (slot === null) return { error: CANVAS_SLOT_ERROR };
@@ -994,14 +994,14 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
         publishCanvasApp: async (args: { name?: string; description?: string; tags?: string[]; slot?: number; session_id?: string }) => {
             const slot = normalizeCanvasSlot(args.slot);
             if (slot === null) return { error: CANVAS_SLOT_ERROR };
-            // Identity sessions: publishing writes a shared catalog fact and a public app. A Run-as-me writer publishes
+            // Identity sessions: publishing writes a shared catalog fact and a public app. An owner-bound writer publishes
             // only when its bound identity declares canvasApps, and only a canvas of its own tree. A failed lookup refuses.
             const writer = await writerIdentity("publish_canvas_app");
             if ("refusal" in writer) return writer.refusal;
             if (writer.identity && writer.identity.features.canvasApps !== true) return notSupported("publish_canvas_app");
             const resolved = await resolveCanvasTarget(deps, args.session_id);
             if ("error" in resolved) return { error: resolved.error };
-            // A managed writer never publishes a Run-as-me session's canvas; a Run-as-me writer only its own tree's.
+            // A managed writer never publishes an owner-bound session's canvas; an owner-bound writer only its own tree's.
             const refused = await targetRefusal(writer.identity, resolved.target, "publish_canvas_app", "Nothing was published.");
             if (refused) return refused;
             return publishCanvasApp(

@@ -11,8 +11,8 @@
  * Startup only: once any of the three sites has obtained its credential, configureServiceCredential() throws
  * SERVICE_CREDENTIAL_SEALED, so no site can run on a credential other than the one the others use. It may be called once.
  *
- * Every read goes through serviceCredential(), which runs the user-tree guard first: a read from a tool call in a
- * Run-as-me tree throws IDENTITY_STAMP_CREDENTIAL_REFUSED. The pg pool and Foundry also run the guard before each token
+ * Every read goes through serviceCredential(), which runs the user-tree guard first: a read from a tool call in an
+ * owner-bound tree throws IDENTITY_STAMP_CREDENTIAL_REFUSED. The pg pool and Foundry also run the guard before each token
  * request.
  */
 import { DefaultAzureCredential, type TokenCredential } from "@azure/identity";

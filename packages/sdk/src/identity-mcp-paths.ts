@@ -1,13 +1,13 @@
 /**
- * Which Run-as-me paths can reach a deployment MCP server for one exact identity. Pure: it reads a catalog and agent
+ * Which owner-bound paths can reach a deployment MCP server for one exact identity. Pure: it reads a catalog and agent
  * declarations the caller supplies and applies the same rules the worker and session manager apply, so an application
  * can test that every server it serves to that identity is reachable, and see which guard blocks one that is not.
  *
  * Paths:
- *   root-generic  a Generic Run-as-me root: the server is in the base map (a base agent declares it, or it is a default
+ *   root-generic  a Generic owner-bound root: the server is in the base map (a base agent declares it, or it is a default
  *                 server a base agent inherits) and carries no allowedAgents (a Generic session has no bound agent).
- *   root-named    a Run-as-me root bound to a named agent that may run as you (runAsMeEligibility).
- *   child         the same agent spawned inside a Run-as-me tree: it inherits Run-as-me and passes the same check.
+ *   root-named    an owner-bound root bound to a named agent that may run as you (runAsMeEligibility).
+ *   child         the same agent spawned inside an owner-bound tree: it inherits owner-bound identities and passes the same check.
  * A named path also needs the agent to declare the server and allowedAgents to admit it.
  *
  * Every path also needs the exact identity id in identityContexts. Attachment with use_package depends on the live
@@ -38,7 +38,7 @@ export interface RunAsMeAgent extends McpAllowlistAgent {
     inheritDefaultMcpServers?: boolean;
     /** A base (default) agent: its declarations form the map every session starts from. */
     base?: boolean;
-    /** A system agent never runs in a Run-as-me tree. */
+    /** A system agent never runs in an owner-bound tree. */
     system?: boolean;
     /** Whether the agent may run as you (from runAsMeEligibility). Absent or false: it may not. */
     eligible?: boolean;

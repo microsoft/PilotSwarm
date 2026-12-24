@@ -74,7 +74,7 @@ function errorExtras(error) {
  * the global environment unless injected (`fetchImpl` / `WebSocketImpl`).
  */
 /**
- * REQ16: a static or shared connection asks the portal to treat it as no signed-in person (As Me neither listed nor
+ * REQ16: a static or shared connection asks the portal to treat it as no signed-in person (an owner-bound identity neither listed nor
  * created, no root marked personal). The portal honours it only in that restrictive direction.
  */
 export const NON_PERSONAL_HEADER = "x-pilotswarm-non-personal";

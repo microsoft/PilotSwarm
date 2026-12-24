@@ -1,5 +1,5 @@
 /**
- * Run-as-me emergency stop (migration 0115).
+ * Owner-bound emergency stop (migration 0115).
  *
  * One operator flag, read from the catalog, closes user-token intake and ends calls made as users without a restart:
  * - every gate reads it and fails closed: the broker at the start of getToken and on every poll of a wait for the
@@ -29,7 +29,7 @@ export const IDENTITY_TOKEN_STOP_UNAVAILABLE = "IDENTITY_TOKEN_STOP_UNAVAILABLE"
 export const IDENTITY_TOKEN_STOP_POLL_MS_ENV = "PILOTSWARM_IDENTITY_TOKEN_STOP_POLL_MS";
 export const IDENTITY_TOKEN_STOP_POLL_DEFAULT_MS = 15_000;
 export const IDENTITY_TOKEN_STOP_POLL_MIN_MS = 1_000;
-/** How long a worker's active as-me work may go on without a successful read of the flag (default: three polls). */
+/** How long a worker's active owner-token work may go on without a successful read of the flag (default: three polls). */
 export const IDENTITY_TOKEN_STOP_UNVERIFIED_MS_ENV = "PILOTSWARM_IDENTITY_TOKEN_STOP_UNVERIFIED_MS";
 export const IDENTITY_TOKEN_STOP_UNVERIFIED_POLLS = 3;
 /** Each read of the flag by the watcher gives up after the poll interval, and never later than this. */
@@ -72,7 +72,7 @@ export function identityTokenStopReadable(store: unknown): store is Pick<Identit
 
 /**
  * The worker's decision: user-token delegation is kept only when the catalog's token store can read the operator's
- * stop. Otherwise the stop could not be checked, so the delegation is dropped (fail closed: as-me tools refuse as they do
+ * stop. Otherwise the stop could not be checked, so the delegation is dropped (fail closed: owner-token tools refuse as they do
  * without delegation, and no MCP relay or stop watcher starts) and one fixed line is logged. Answers the delegation to
  * use and the store the stop watcher reads (both null when refused or when delegation is not configured).
  */

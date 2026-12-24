@@ -80,7 +80,7 @@ export interface CreateGraphToolsOptions {
     recordEvent?: (sessionId: string, eventType: string, data: unknown) => Promise<void>;
     /** Identity session tree with facts off (the identity's declared policy.features.facts). Every tool is built but refuses with IDENTITY_FACTS_DISABLED. */
     factsDisabled?: boolean;
-    /** Session identity lookup: the crawl queue never returns a Run-as-me session's facts. */
+    /** Session identity lookup: the crawl queue never returns an owner-bound session's facts. */
     catalog?: SessionIdentityCatalog | null;
 }
 

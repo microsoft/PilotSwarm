@@ -233,8 +233,8 @@ export function installIdentityRedaction(): () => void {
 }
 
 /**
- * Install process-level redaction only when this process's identity registry lists Run-as-me (registered by the
- * deployment before startup). `env` is no longer read: no setting turns Run-as-me on or off.
+ * Install process-level redaction only when this process's identity registry lists an owner-bound identity (registered by the
+ * deployment before startup). `env` is no longer read: no setting turns an owner-bound identity on or off.
  */
 export function maybeInstallIdentityRedaction(_env: Record<string, string | undefined> = process.env): (() => void) | null {
     return runAsMeConfigured() ? installIdentityRedaction() : null;

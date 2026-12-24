@@ -2,7 +2,7 @@
 import { IDENTITY_TOOL_CALLS_LOAD_FAILED, IDENTITY_TOOL_CALLS_TAB_LABEL } from "./identity-ui.js";
 import { formatLocalTime } from "./formatting.js";
 
-/** Plain text for the "As you" tab of a Run as me session. */
+/** Plain text for the "As you" tab of an owner-bound session. */
 export const IDENTITY_TOOL_CALLS_TEXT = Object.freeze({
     title: IDENTITY_TOOL_CALLS_TAB_LABEL,
     intro: "Each call a tool made with your sign-in in this session and its sub-sessions, newest first: when, which tool, the host and service it reached, and how it ended. Never its arguments, its result or the full address.",

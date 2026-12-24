@@ -106,7 +106,7 @@ export function FeatureFlagsPanel(props) {
     );
 }
 
-// Run-as-me only: the owner's connected sessions list loads when Settings opens it.
+// Owner-bound sessions only: the owner's connected sessions list loads when Settings opens it.
 export function ConnectedSessionsPane(props) {
     return React.createElement(
         LazySurfaceErrorBoundary,
@@ -115,7 +115,7 @@ export function ConnectedSessionsPane(props) {
     );
 }
 
-// Run-as-me only: the calls made as the owner load when the Inspector's "As you" tab opens.
+// Owner-bound sessions only: the calls made as the owner load when the Inspector's "As you" tab opens.
 export function IdentityToolCallsPane(props) {
     return React.createElement(
         LazySurfaceErrorBoundary,

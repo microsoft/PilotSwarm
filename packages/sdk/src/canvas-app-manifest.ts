@@ -335,7 +335,7 @@ export function extractCanvasAppManifest(html: string): { manifest: CanvasAppMan
     if (workspace.error) return { manifest: null, error: `CANVAS-APP-MANIFEST workspace: ${workspace.error}` };
     if (workspace.workspace) manifest.workspace = workspace.workspace;
     // The keys that ask for more than display, present in the JSON whether or not they normalize: a display-only
-    // caller (a Run-as-me session) refuses on these rather than on what survived normalization.
+    // caller (an owner-bound session) refuses on these rather than on what survived normalization.
     const interactiveKeys = ["responseContract", "kv", "workspace"].filter((key) => raw[key] !== undefined);
     return interactiveKeys.length ? { manifest, interactiveKeys } : { manifest };
 }

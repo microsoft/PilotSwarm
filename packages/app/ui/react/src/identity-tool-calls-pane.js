@@ -2,7 +2,7 @@ import React from "react";
 import { IDENTITY_TOOL_CALLS_TEXT, identityToolCallsView } from "../../core/src/identity-tool-calls.js";
 import { useControllerSelector } from "./use-controller-state.js";
 
-// Inspector → As you: the calls made as the owner in a Run as me session's
+// Inspector → As you: the calls made as the owner in an owner-bound session's
 // tree. Display fields only; never arguments, results or the full address.
 export function IdentityToolCallsPane({ controller, sessionId, mobile = false }) {
     const state = useControllerSelector(controller, (s) => (sessionId ? s.identityToolCalls?.bySessionId?.[sessionId] ?? null : null));

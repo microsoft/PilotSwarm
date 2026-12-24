@@ -11,7 +11,7 @@
  * (WORKFLOW_STEP_KINDS_INVALID): a malformed policy never falls back to allowing everything. The retired mode names
  * managed and user are such values: they are refused, never read as `default`.
  *
- * Whether an owner-bound (Run-as-me) tree runs Workflows at all is its bound identity's declared policy.features.workflows
+ * Whether an owner-bound tree runs Workflows at all is its bound identity's declared policy.features.workflows
  * (identity-registry.ts; an identity that does not resolve declares nothing): when it is false, no governed step of such a
  * tree runs, whatever its kind. It is the same for every kind.
  *
@@ -165,7 +165,7 @@ function workflowsOff(identity: unknown): boolean {
 }
 
 /**
- * Whether `sessionId` is an owner-bound (Run-as-me) session whose identity does not declare Workflows: a catalog without
+ * Whether `sessionId` is an owner-bound session whose identity does not declare Workflows: a catalog without
  * identity bindings, or a Workflow created with no parent (null), has none. An identity that does not resolve declares
  * nothing.
  */

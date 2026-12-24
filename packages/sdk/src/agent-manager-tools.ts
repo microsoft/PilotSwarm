@@ -283,7 +283,7 @@ function createAgentManagerToolsUnscoped(opts: CreateAgentManagerToolsOptions): 
     };
 
     /**
-     * Run-as-me (M5-04): no package is staged, proposed, published, imported or changed from a Run-as-me session. Each
+     * Owner-bound (M5-04): no package is staged, proposed, published, imported or changed from an owner-bound session. Each
      * such handler asks here first, before it reads or writes anything, and returns the deny-list refusal
      * (IDENTITY_TOOL_NOT_SUPPORTED). The turn's identity guard refuses the same tools before their handlers; this is the
      * handler's own check. A session's identity is fixed at create, so one answered lookup is kept. A failed lookup

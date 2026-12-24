@@ -510,7 +510,7 @@ export function createInitialState({ mode = "local", branding = null, docs = nul
             // Review SF-D5: whether the server says workflow test mode is on (its bootstrap's workflows.testMode); only
             // then does a session show a stored "Workflow · test waiting" card. Off until the server says so.
             workflowTestMode: false,
-            // The identities whose Run as me canvas pages run their scripts (bootstrap userSessions.canvasScriptIdentities:
+            // The identities whose owner-bound canvas pages run their scripts (bootstrap userSessions.canvasScriptIdentities:
             // each declares canvasScripts: true). Empty until the server says so: such a page is shown as source text, with
             // no frame.
             canvasScriptIdentities: [],
@@ -879,7 +879,7 @@ export function createInitialState({ mode = "local", branding = null, docs = nul
         // The identities a new session may bind, as last read from the server (normalized, default first). The
         // picker reads them on every open; bound sessions read their labels from here. error: the last read's failure.
         bindableIdentities: { items: null, error: null, fetchedAt: 0 },
-        // Inspector "As you": per Run as me session, the calls made as the owner. Display fields only.
+        // Inspector "As you": per owner-bound session, the calls made as the owner. Display fields only.
         identityToolCalls: { bySessionId: {} },
         admin: {
             // Whether the Admin Console is taking over the workspace and
@@ -887,7 +887,7 @@ export function createInitialState({ mode = "local", branding = null, docs = nul
             visible: false,
             loading: false,
             loadError: null,
-            // Settings "Connected sessions": the owner's Run as me session trees
+            // Settings "Connected sessions": the owner's owner-bound session trees
             // holding their token. Display fields only, never a token.
             connectedSessions: { available: false, rows: [], loading: false, error: null, busy: false, fetchedAt: 0 },
             // Public profile snapshot from the management API. Never holds

@@ -4854,7 +4854,7 @@ export class PilotSwarmUiController {
         }
     }
 
-    /** Inspector "As you": load the calls made as the owner in a Run as me session's tree. Display fields only. */
+    /** Inspector "As you": load the calls made as the owner in an owner-bound session's tree. Display fields only. */
     async refreshIdentityToolCalls(sessionId = this.getState().sessions.activeSessionId) {
         const id = String(sessionId ?? "");
         if (!id || !identityToolCallsTabVisible(this.getState().sessions.byId?.[id], this.transport, defaultBindableIdentityId(this.getState()))) return;
@@ -13921,7 +13921,7 @@ export class PilotSwarmUiController {
 
     async selectInspectorTab(inspectorTab) {
         if (!INSPECTOR_TABS.includes(inspectorTab)) {
-            // "As you" is a tab of a Run as me session only.
+            // "As you" is a tab of an owner-bound session only.
             const { activeSessionId, byId } = this.getState().sessions;
             if (inspectorTab !== IDENTITY_TOOL_CALLS_TAB
                 || !identityToolCallsTabVisible(byId?.[activeSessionId], this.transport, defaultBindableIdentityId(this.getState()))) return;

@@ -1,10 +1,10 @@
 /**
- * The user-token transport for application tools in a Run-as-me session.
+ * The user-token transport for application tools in an owner-bound session.
  *
- * A tool that declares `identityCredential: "user"` runs, in a Run-as-me session, inside an identity tool context whose
+ * A tool that declares `identityCredential: "user"` runs, in an owner-bound session, inside an identity tool context whose
  * `userFetch` is its only way to act as the signed-in user. `userFetch` asks the broker for the session owner's token
  * for one configured audience, attaches it as a bearer header, sends exactly one request and returns the Response.
- * The token never reaches the tool, its result or a log, and there is never a fallback to the cluster identity.
+ * The token never reaches the tool, its result or a log, and there is never a fallback to the deployment's own credentials.
  *
  * The SDK applies only transport hygiene: https only, no userinfo, no redirects (the token is never forwarded), a
  * response size cap and a timeout. Which hosts, paths, methods and parameters a tool may use is the application's
@@ -169,13 +169,13 @@ export interface IdentityUserAccessToken {
 
 /**
  * The owner's bearer token for one configured resource, after every check userFetch makes before it sends: the session is
- * the owner's own Run-as-me session, the identity is still registered, the broker's dispatch check passes. The tool sends
+ * the owner's own owner-bound session, the identity is still registered, the broker's dispatch check passes. The tool sends
  * the request itself. Throws a coded IdentityUserFetchError; never falls back to another identity.
  */
 export type IdentityUserGetToken = (request: IdentityUserFetchRequest, options?: IdentityUserGetTokenOptions) => Promise<IdentityUserAccessToken>;
 
 /**
- * What a tool handler sees while it runs in a Run-as-me session. Shared through a process-wide symbol so an
+ * What a tool handler sees while it runs in an owner-bound session. Shared through a process-wide symbol so an
  * application can read it without importing the SDK.
  */
 export interface IdentityToolContext {
@@ -782,7 +782,7 @@ export interface IdentityUserDelegation {
 /**
  * The worker's user-token delegation. Every setting must be present: the identity flag, a catalog with the token
  * store, valid token resources and an admitted key provider. Anything missing or refused answers null (the refusal is
- * logged by code), and a Run-as-me session then refuses every user-credential tool; there is never a cluster-identity path.
+ * logged by code), and an owner-bound session then refuses every user-credential tool; there is never a cluster-identity path.
  */
 export function createIdentityUserDelegation(options: {
     catalog: IdentityTokenToolsCatalog | null | undefined;
@@ -875,7 +875,7 @@ export function createIdentityUserDelegation(options: {
 /**
  * Attach the delegation to the statically registered tools that declare `identityCredential: "user"` (a tool that
  * declares "stamp" is recorded as a stamp tool). Such a tool
- * becomes an owner-token tool even on a worker without a delegation, so a Run-as-me session offers it and refuses it
+ * becomes an owner-token tool even on a worker without a delegation, so an owner-bound session offers it and refuses it
  * with a clear message. A tool without the declaration gets nothing. A second tool with the same name in one batch
  * gets nothing, and a name that already has another credential class never becomes a user tool.
  */

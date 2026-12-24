@@ -1,5 +1,5 @@
 /**
- * A Workflow script step in a Run-as-me tree calls an owner-token tool (a tool that
+ * A Workflow script step in an owner-bound tree calls an owner-token tool (a tool that
  * declares `identityCredential: "user"`).
  *
  * The call runs on the host, through openIdentityOwnerTokenTool, the one entry point agent steps use too; the script
@@ -9,7 +9,7 @@
  *      inside the tree and display-only; it holds no credential, so it writes no audit row. Every other tool is refused
  *      with the policy's coded text (a stamp tool: IDENTITY_USER_AUTH_UNAVAILABLE; a canvas KV, canvas app or facts tool:
  *      its setting's code while the setting is off, IDENTITY_TOOL_DENIED while it is on);
- *   2. identity: the Workflow session and its parent are Run-as-me sessions of one identity and one root
+ *   2. identity: the Workflow session and its parent are owner-bound sessions of one identity and one root
  *      (ownerTokenPathPermits, rule F3: an owner's token never leaves its identity and tree, whatever the pair rule), and both match what the first call bound; anything else, or an as-cluster session on
  *      either side, fails closed (IDENTITY_TREE_MISMATCH) before any executor or tool binding is opened;
  *   3. consent: the same one approval agent tools use. The token broker serves this tree's cached token for the
@@ -109,7 +109,7 @@ export function createIdentityScriptToolCaller(deps: IdentityScriptToolsDeps, ct
         rootSessionId: who?.rootSessionId ?? null, sessionId: ctx.workflowSessionId, ...workflow,
         tool: name, resource: identityScriptToolResource(name),
     }, code);
-    /** A display-only canvas call: the Workflow and its parent must be Run-as-me sessions of one tree; the canvas
+    /** A display-only canvas call: the Workflow and its parent must be owner-bound sessions of one tree; the canvas
      * handlers then check the target (own tree, display-only). No credential is used, so no audit row is written. */
     const callCanvas = async (name: string, args: unknown): Promise<unknown> => {
         if (ctx.signal?.aborted) {

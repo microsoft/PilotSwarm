@@ -1,7 +1,7 @@
 /**
  * Identity sessions: the error type, the mode names and the platform refusal. A leaf module (no imports), so the identity
  * registry and every tool module can use it without an import cycle; identity-sessions.ts re-exports it. Whether
- * Run-as-me sessions exist is the sealed identity registry's answer (identity-registry.ts), never a setting.
+ * Owner-bound sessions exist is the sealed identity registry's answer (identity-registry.ts), never a setting.
  */
 export const IDENTITY_SESSION_DENIED = "IDENTITY_SESSION_DENIED";
 export const IDENTITY_SESSIONS_DISABLED = "IDENTITY_SESSIONS_DISABLED";
@@ -10,7 +10,7 @@ export const IDENTITY_FACTS_DISABLED = "IDENTITY_FACTS_DISABLED";
 
 /** The mode of a session that runs as the deployment's default identity (the worker's own credentials). */
 export const DEFAULT_IDENTITY_MODE = "default" as const;
-/** "default": runs as the deployment's default identity. "user": a Run-as-me session, bound to its owner for good. */
+/** "default": runs as the deployment's default identity. "user": an owner-bound session, bound to its owner for good. */
 export type SessionIdentityMode = typeof DEFAULT_IDENTITY_MODE | "user";
 
 export class IdentitySessionError extends Error {

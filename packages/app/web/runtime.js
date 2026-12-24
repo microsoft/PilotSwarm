@@ -43,7 +43,7 @@ function packageSelectorParams(params, opts = {}) {
     return Object.keys(selector).length > 0 ? selector : null;
 }
 
-// Run-as-me canvases: canvas KV follows PILOTSWARM_USER_SESSION_CANVAS_KV; canvas files are always off.
+// Owner-bound canvases: canvas KV follows PILOTSWARM_USER_SESSION_CANVAS_KV; canvas files are always off.
 /**
  * An identity-by-identity answer for a creatable row, or nothing when one answer is right for every non-default identity
  * (only one is registered and it is owner-bound) or no viewer is known. It names only the identities this viewer may
@@ -1133,7 +1133,7 @@ export class PortalRuntime {
     }
 
     /**
-     * Run-as-me emergency stop, before a submit reads the request, seals or writes: refused with IDENTITY_TOKEN_STOPPED
+     * Owner-bound emergency stop, before a submit reads the request, seals or writes: refused with IDENTITY_TOKEN_STOPPED
      * while the stop is on, and with IDENTITY_TOKEN_STOP_UNAVAILABLE when the flag cannot be read (fail closed). Stop
      * support is mandatory: a transport without the stop reader cannot check it, so it takes no token either.
      */
@@ -1151,7 +1151,7 @@ export class PortalRuntime {
     }
 
     /**
-     * Run-as-me emergency stop, the operator's view and switch. Only a signed-in admin reads or changes it, whatever the
+     * Owner-bound emergency stop, the operator's view and switch. Only a signed-in admin reads or changes it, whatever the
      * ownership enforcement says: _authorizeCall refuses and audits a signed-in non-admin (fleet:admin), and this
      * handler, which /api/v1 and /api/rpc both reach through runtime.call, refuses and audits every caller who is not
      * a signed-in admin, a portal without sign-in ("anonymous") included. setIdentityTokenStop takes stopped (boolean)
@@ -1547,7 +1547,7 @@ export class PortalRuntime {
     }
 
     /** A creator-supplied groupId is an initial placement: it must be one of the caller's groups. */
-    /** The workers' published Run-as-me eligibility snapshot, or null when there is none or it cannot be read. */
+    /** The workers' published owner-bound eligibility snapshot, or null when there is none or it cannot be read. */
     async _readRunAsMeEligibility() {
         if (typeof this.transport.readRunAsMeEligibility !== "function") return null;
         try {
@@ -1666,7 +1666,7 @@ export class PortalRuntime {
 
     /**
      * The identity checks of a generic or named-agent create, in order: the legacy selector's syntax and, for a legacy
-     * Run-as-me request, its existing refusals first; then the resolved identity (default included); then, for an
+     * Owner-bound request, its existing refusals first; then the resolved identity (default included); then, for an
      * owner-bound one, a signed-in non-anonymous owner and the worker fence.
      */
     async _prepareIdentityCreate(params, owner, role, ctx) {
@@ -1677,7 +1677,7 @@ export class PortalRuntime {
         const prepared = this._resolveIdentitySelection(params, owner, ctx);
         if (prepared.mode === "user") {
             requireOwner();
-            // No Run-as-me session while a worker without the check serves. A generic create asks only a transport that
+            // No owner-bound session while a worker without the check serves. A generic create asks only a transport that
             // reports workers; a named-agent create always asks (a transport with no fence refuses it).
             if (ctx.route === "agent" || ctx.route === "workflow" || typeof this.transport.runAsMeWorkerFence === "function") {
                 const fence = await this._runAsMeWorkerFence();
@@ -1833,7 +1833,7 @@ export class PortalRuntime {
             ...(identitySessionsEnabled(process.env) ? {
                 identitySessions: "available",
                 // The identities whose canvas pages and HTML previews run scripts (an explicit canvasScripts: true); the
-                // client shows every other Run-as-me session's HTML as source text.
+                // client shows every other owner-bound session's HTML as source text.
                 userSessions: { canvasScriptIdentities: canvasScriptIdentityIds() },
             } : {}),
             signals: {
@@ -1898,7 +1898,7 @@ export class PortalRuntime {
         const isAdmin = role === "admin" || role === "anonymous";
         // From the verified token only (auth/client-restriction.js); forwarded to every identity decision and create.
         const restrictedClient = isRestrictedClient(authContext);
-        // REQ16 (team/owner/req/asme-visibility-rule): As Me shows only where a person signed in, from the verified
+        // REQ16 (team/owner/req/asme-visibility-rule): an owner-bound identity shows only where a person signed in, from the verified
         // credential only. Discovery uses it; every create stamps it for the root's stored record (migration 0120).
         const person = personSignedIn(authContext);
         // R-Q1: a caller who is no signed-in person (an app-only service token) cannot create an owner-bound root either.
@@ -2369,7 +2369,7 @@ export class PortalRuntime {
                 const named = method === "createSessionForAgentWithIdentity";
                 const selection = readCreateInput(method, params);
                 const safeParams = withSelection(params, selection);
-                // Run as me for a named agent only when the workers' published snapshot finds it eligible. This check
+                // Owner-bound for a named agent only when the workers' published snapshot finds it eligible. This check
                 // decides; the worker checks again when it binds the agent. Every create resolves its identity here, the
                 // default included; the selectors go to the writer unchanged.
                 const prepared = await this._prepareIdentityCreate(safeParams, owner, role, { route: "agent", agentName: safeParams.agentName, ...restriction });

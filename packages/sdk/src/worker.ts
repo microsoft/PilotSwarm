@@ -172,7 +172,7 @@ export function resolveWorkflowScriptSettings(
 
 /**
  * @internal Step-kind policy, one list for every identity: the explicit option > deployment env
- * (PILOTSWARM_WORKFLOW_STEP_KINDS) > every kind; whether Run-as-me trees run Workflows at all follows the user-session
+ * (PILOTSWARM_WORKFLOW_STEP_KINDS) > every kind; whether owner-bound trees run Workflows at all follows the user-session
  * settings. A malformed value throws (WORKFLOW_STEP_KINDS_INVALID), so the worker does not start rather than run without it.
  */
 export function resolveWorkflowStepKindPolicy(
@@ -396,7 +396,7 @@ export class PilotSwarmWorker {
     private _identityMcpRelay: IdentityMcpRelayHost | null = null;
     /** The relay host, created only once the stop watcher has its baseline; null before (no relay opens). */
     private _identityMcpRelayWhenReady: () => IdentityMcpRelayHost | null = () => null;
-    /** Run-as-me: polls the operator's stop and aborts this worker's calls made as users (only with user-token delegation). */
+    /** Owner-bound sessions: polls the operator's stop and aborts this worker's calls made as users (only with user-token delegation). */
     private _identityTokenStopWatcher: IdentityTokenStopWatcher | null = null;
     /**
      * Server names defined by the DEPLOYMENT (plugin dirs + direct config),
@@ -768,7 +768,7 @@ export class PilotSwarmWorker {
         for (const tool of tools) {
             this.toolRegistry.set((tool as any).name, tool);
         }
-        // A statically registered tool that declares identityCredential "user" acts as the owner in a Run-as-me session.
+        // A statically registered tool that declares identityCredential "user" acts as the owner in an owner-bound session.
         attachIdentityToolDelegates(tools, this._identityUserDelegation);
         this._pushMergedToolRegistry();
     }
@@ -1394,7 +1394,7 @@ export class PilotSwarmWorker {
                 stepKinds: () => workflowStepKinds,
                 resolveToolBinding: resolveWorkflowToolBinding,
                 openToolExecutor: (sessionId, binding, step, options) => this.sessionManager.openWorkflowToolExecutor(sessionId, binding, step, options),
-                // A Run-as-me script's owner-token tool runs here, through the same entry point agent steps use.
+                // An owner-bound script's owner-token tool runs here, through the same entry point agent steps use.
                 // Its audit row is written by the delegation's one audit writer, only when the setting is on.
                 identityScriptTools: (() => {
                     const worker = this;
@@ -1527,7 +1527,7 @@ export class PilotSwarmWorker {
         });
         this.registerTools([listAgentsTool]);
         // The owner-token path for tools that act as the user, only when the flag, token store, token resources and key
-        // provider all admit it. Without it a Run-as-me session refuses those tools (never the cluster identity).
+        // provider all admit it. Without it an owner-bound session refuses those tools (never the deployment's own credentials).
         // An expired sign-in with no open tab pauses the session's turn rather than only failing the tool.
         registerBuiltinDelegatedCredentialProvidersForStartup();
         const identityUserDelegation = createIdentityUserDelegation({
@@ -1539,10 +1539,10 @@ export class PilotSwarmWorker {
             },
         });
         // The operator's stop is mandatory: a token store that cannot read it gets no delegation (logged once), so the
-        // as-me tools refuse as they do without delegation, and no MCP relay or stop watcher starts.
+        // owner-token tools refuse as they do without delegation, and no MCP relay or stop watcher starts.
         const stopSupport = identityDelegationStopSupport(identityUserDelegation, this._catalog as any);
         // The stop baseline comes before any admission: the watcher starts and its first read is awaited (one read,
-        // bounded by the read timeout, at most 10 s) before the delegation is set. Until a read succeeds, every as-me
+        // bounded by the read timeout, at most 10 s) before the delegation is set. Until a read succeeds, every owner-token
         // call is refused (IDENTITY_TOKEN_STOP_UNAVAILABLE) and no MCP relay opens, so no call predates the baseline.
         if (stopSupport.delegation && stopSupport.stopStore && !this._identityTokenStopWatcher) {
             this._identityTokenStopWatcher = startIdentityTokenStopWatcher({
@@ -2304,7 +2304,7 @@ export class PilotSwarmWorker {
             Object.fromEntries(ownerBoundIdentityIds().map((id) => [id, this._runAsMeEligibilityOptions(id)])));
     }
 
-    /** Publish this worker's eligibility snapshot (Run-as-me registered only). Never throws. */
+    /** Publish this worker's eligibility snapshot (only with an owner-bound identity registered). Never throws. */
     private async _publishRunAsMeEligibility(): Promise<void> {
         if (!runAsMeRegistered()) return;
         const store = (this._catalog as any)?.runAsMeEligibilityStore?.();
@@ -2326,7 +2326,7 @@ export class PilotSwarmWorker {
         } catch { /* packed layouts without a reachable package.json */ }
         this._registrarInfo = {
             sdkVersion,
-            // This worker runs the Run-as-me agent check at bind and spawn (the portal's rollout fence reads it).
+            // This worker runs the owner-bound agent check at bind and spawn (the portal's rollout fence reads it).
             runAsMeAgentCheck: RUN_AS_ME_WORKER_CHECK,
             authz: { adminScope: loadAdminScope(), policyVersion: ADMIN_SCOPE_POLICY_VERSION },
             orchestrationVersions: DURABLE_SESSION_ORCHESTRATION_REGISTRY.map((r) => r.version),

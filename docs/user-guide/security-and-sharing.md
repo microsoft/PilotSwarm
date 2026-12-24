@@ -217,7 +217,7 @@ Operators control the posture with these environment variables:
 | `SESSIONS_SYSTEM_VISIBILITY` | `read` / `admin` | Whether users can see system sessions at all. |
 | `PILOTSWARM_USER_SESSION_*` | retired | Any such variable stops startup (`USER_SESSION_SETTINGS_RETIRED`, by name). What a session may use is declared by its identity's registration. |
 
-What a Run-as-me session may use (Workflows, canvases, canvas page scripts,
+What an owner-bound session may use (Workflows, canvases, canvas page scripts,
 canvas KV, canvas apps, and facts, graph and skill search) is declared per
 identity in its registration, `policy.features`; see
 [Identity feature policy](../developer/reference/configuration.md#identity-feature-policy).
@@ -238,7 +238,7 @@ deployment-wide. Warnings:
 - `canvasApps: true`: finding app templates is safe, but publishing a live
   canvas is not. The one feature turns on both.
 
-To keep Run-as-me sessions isolated, register an interaction rule that refuses
+To keep owner-bound sessions isolated, register an interaction rule that refuses
 other trees, and declare on the owner-bound identity:
 
 ```js
@@ -252,9 +252,9 @@ existing collaborative stamp, explicitly share/update the session trees that
 should remain collaborative, or leave enforcement disabled while owners make
 that transition.
 
-## Audit of calls made as you (Run-as-me)
+## Audit of calls made as you
 
-In a Run-as-me session, a tool that acts as you (one that declares
+In an owner-bound session, a tool that acts as you (one that declares
 `identityCredential: "user"`) sends your delegated token to the service. The deployment decides whether
 PilotSwarm also keeps its own record of each such call, with the worker setting
 `PILOTSWARM_IDENTITY_TOOL_AUDIT`:
@@ -292,7 +292,7 @@ reads only that owner's rows.
 
 ### Seeing the calls made as you
 
-In the portal, a Run-as-me session's Inspector has an **As you** tab. It lists
+In the portal, an owner-bound session's Inspector has an **As you** tab. It lists
 the calls made as you anywhere in that session's tree (the session, its agent
 steps and its Workflow script steps), newest first, at most 200. Each line shows:
 
@@ -313,9 +313,9 @@ fields with the same rules.
 With `PILOTSWARM_IDENTITY_TOOL_AUDIT` unset or `off`, no row is written, so the
 list stays empty: "No calls made as you in this session yet."
 
-## Delegated tools and credentials (Run-as-me)
+## Delegated tools and credentials
 
-A Run-as-me tree never mixes identities. Every outbound authenticated call uses
+An owner-bound tree never mixes identities. Every outbound authenticated call uses
 your token, through the token broker. A tool with no user-token path is refused
 with `IDENTITY_USER_AUTH_UNAVAILABLE`. Tree-local tools (canvas, tree facts,
 Workflows, spawn, messaging inside the tree) make no authenticated outbound call,
@@ -324,7 +324,7 @@ credential sources (`DefaultAzureCredential`, workload-identity token reads)
 throw `IDENTITY_STAMP_CREDENTIAL_REFUSED`.
 
 **Models.** Your identity does not change which models or model providers you
-can use. A Run-as-me session lists, picks and switches models, starts sub-agents
+can use. An owner-bound session lists, picks and switches models, starts sub-agents
 and Workflows, and regenerates its context with the same models and providers
 as a regular session of yours: the providers you may use. The `decide` tool and
 the regeneration distiller call the provider through its own inference boundary:
@@ -357,7 +357,7 @@ Fresh reads can show a later approval. Revocation does not recall credentials al
 **How a tool declares its credential.** Each tool the application registers
 declares one of:
 
-| `identityCredential` | In a Run-as-me session |
+| `identityCredential` | In an owner-bound session |
 |---|---|
 | `"user"` | Acts as you. Its handler gets `ctx.userFetch` and calls the service only through it. |
 | `"stamp"` | Uses the deployment's own credential, so it is refused with `IDENTITY_USER_AUTH_UNAVAILABLE`. |
@@ -367,7 +367,7 @@ Regular sessions are unchanged. A tool cannot claim `"user"` through its
 description, and a platform or stamp tool never becomes a user tool.
 
 **Agent packages.** No agent package is published, imported or changed
-from a Run-as-me session. The package tools (`stage_agent_package_edit`,
+from an owner-bound session. The package tools (`stage_agent_package_edit`,
 `propose_agent_patch`, `publish_agent_package`, `import_agent_package`,
 `set_agent_package_enabled`, `pin_agent_package_version`) are not offered, and
 each handler refuses a call with `IDENTITY_TOOL_NOT_SUPPORTED` before it reads
@@ -377,8 +377,8 @@ session's. Use a regular session or the portal to publish.
 
 **Canvas apps.** `publish_canvas_app` and `find_canvas_app` follow the
 identity's `policy.features.canvasApps` (default `true`). Off, each refuses with
-`IDENTITY_TOOL_NOT_SUPPORTED` before it reads or writes anything. On, a
-Run-as-me session may find app templates and publish a canvas of its own tree.
+`IDENTITY_TOOL_NOT_SUPPORTED` before it reads or writes anything. On, an
+owner-bound session may find app templates and publish a canvas of its own tree.
 A published app is visible to the whole deployment.
 
 **`ctx.userFetch({ audience, describe }, url, init)`.** `audience` must be the

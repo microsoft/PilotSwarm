@@ -1,4 +1,4 @@
-/** Shared identity-session helpers (the Identity picker, bound identities, "Run as me") for the portal and the host. */
+/** Shared identity-session helpers (the Identity picker, bound identities, the owner-bound label) for the portal and the host. */
 // Plain status text for identity refusals. The code stays on ui.statusCode.
 export const IDENTITY_CREATE_OPTION_REFUSED = "Sessions with this identity cannot use this create option. The session was not created.";
 export const IDENTITY_SHARE_REFUSED = "This session cannot be shared.";
@@ -137,7 +137,7 @@ export function identitySelectable(identity, selectedItem, identityId) {
 }
 
 /**
- * Whether a session is bound to an identity other than the default (cluster) identity: a Run as me session, or one
+ * Whether a session is bound to an identity other than the default (cluster) identity: an owner-bound session, or one
  * whose identityId names a known non-default identity. A legacy managed row never is; with no default known, only the
  * user mode and the legacy user sentinel decide.
  */
@@ -212,7 +212,7 @@ export function pickConnectedSessionRow(row) {
     return Object.fromEntries(keep.map((k) => [k, row?.[k] ?? null]));
 }
 
-/** The Inspector tab of a Run as me session that lists the calls made as its owner; its text and rows are in identity-tool-calls.js. */
+/** The Inspector tab of an owner-bound session that lists the calls made as its owner; its text and rows are in identity-tool-calls.js. */
 export const IDENTITY_TOOL_CALLS_TAB = "asYou";
 export const IDENTITY_TOOL_CALLS_TAB_LABEL = "Your sign-in";
 export const IDENTITY_TOOL_CALLS_LOAD_FAILED = "Could not load the calls made with your sign-in. Try again.";

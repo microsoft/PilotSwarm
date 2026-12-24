@@ -14,7 +14,7 @@
  *
  * Before each read it also checks that the caller is the distiller the worker assigned to that archive (its id is
  * derived from the served session, the epoch and the attempt: distillerSessionIdFor), and, when either session is in an
- * owner-bound (Run-as-me) tree, that both are in the same persisted tree. A failed lookup refuses. Every identity runs the
+ * owner-bound tree, that both are in the same persisted tree. A failed lookup refuses. Every identity runs the
  * same pager under the same checks.
  *
  * @internal

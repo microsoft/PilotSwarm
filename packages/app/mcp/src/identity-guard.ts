@@ -59,7 +59,7 @@ export function guardIdentityContact(
     const mgmt = ctx.mgmt as any;
     const getSession = mgmt.getSession.bind(mgmt);
     // REQ16 section M, guard lift (a): a personal pilotswarm auth login in Web API mode, confirmed by the portal's
-    // /auth/me personSignedIn, reaches its OWN As Me sessions. Nothing else changes: another person's As Me session,
+    // /auth/me personSignedIn, reaches its OWN owner-bound sessions. Nothing else changes: another person's owner-bound session,
     // any other identity and every non-personal connection stay unreachable here (the portal also checks each call).
     // Finding 1: the caller is decided per request (currentPersonalCaller): only while the credential is still on the
     // account /auth/me confirmed. Any change, absence or error drops the lift for that request.
@@ -79,7 +79,7 @@ export function guardIdentityContact(
             return true;
         }
         if (!view) return !ref.loose || SESSION_ID_SHAPE.test(ref.id);
-        // "user", or any identity mode this server does not know (fail closed), except the personal caller's own As Me.
+        // "user", or any identity mode this server does not know (fail closed), except the personal caller's own owner-bound sessions.
         return !visibleRow(view, caller);
     };
 

@@ -190,8 +190,8 @@ export function buildPgPoolConfig(opts: PgPoolFactoryOptions): PoolConfig {
         database: parsed.database,
         user,
         password: async () => {
-            // The user-tree guard runs before every token request. It throws only inside a Run-as-me tool call: the
-            // worker's own connections never run there, and a Run-as-me session cannot start on managed-identity
+            // The user-tree guard runs before every token request. It throws only inside an owner-bound tool call: the
+            // worker's own connections never run there, and an owner-bound session cannot start on managed-identity
             // database auth (identityPlatformRefusal), so no legitimate connection reaches this refusal.
             assertNoStampCredentialInIdentityTree("PostgreSQL AAD service credential");
             const token = await credential.getToken(POSTGRES_AAD_SCOPE);

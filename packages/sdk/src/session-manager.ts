@@ -561,7 +561,7 @@ export interface WorkerDefaults {
     mcpUserSend?: () => McpHttpGateUserSend | null;
     /**
      * Whether a named agent copy may run as you, computed by the worker now (null: the worker does not have it).
-     * Without it, no named agent starts in a Run-as-me tree.
+     * Without it, no named agent starts in an owner-bound tree.
      */
     runAsMeAgentEligibility?: (agent: { name: string; packageId?: string | null; identityId?: string | null }) => RunAsMeEligibility | null;
     /** Every server name the deployment defines — a package may not redefine one. Held BY REFERENCE. */
@@ -1427,7 +1427,7 @@ export function pinWorkflowWorkspaceConfig(
 }
 
 /**
- * Whether a Run-as-me session bound to `identityId` may use `server` from `sourceId`: a static (deployment) source
+ * Whether an owner-bound session bound to `identityId` may use `server` from `sourceId`: a static (deployment) source
  * exports it, no other capability source exports the same name, and the server's identityContexts lists that exact
  * identity. The worker keeps one identityContexts entry per name, so an approval is bound to a definition only when the
  * name has exactly one.
@@ -1440,7 +1440,7 @@ export function identityMcpServerAdmitted(sources: CapabilitySource[], sourceId:
 }
 
 /**
- * The selections a Run-as-me session may bind: per selection, only the MCP servers identityMcpServerAdmitted allows and
+ * The selections an owner-bound session may bind: per selection, only the MCP servers identityMcpServerAdmitted allows and
  * the tools `toolAdmitted` admits (the manifest rule for the caller, ASME-ATTACH; none without it). A selection left
  * with neither is dropped.
  */
@@ -3202,7 +3202,7 @@ export class SessionManager {
             }
             : (row?.isSystem ? SYSTEM_USER_PRINCIPAL : null);
         if (!principal) {
-            // A Run-as-me session always has an owner: without one it never runs on the worker's default token.
+            // An owner-bound session always has an owner: without one it never runs on the worker's default token.
             if (lineage?.identityRestricted) {
                 throw new IdentitySessionError(`Session ${sessionId}: its owner could not be established, so it cannot run with this identity; nothing was run.`,
                     IDENTITY_LOOKUP_UNAVAILABLE, 503);
@@ -3714,7 +3714,7 @@ export class SessionManager {
      * null with no catalog, no row or an unknown mode. A failed lookup throws, so
      * the turn fails closed. A catalog that cannot report identity is accepted
      * only while the sealed registry is { default } (every session is then
-     * default); with Run-as-me registered it refuses the turn. Only an
+     * default); with an owner-bound identity registered it refuses the turn. Only an
      * authoritative answer is remembered (the catalog's own "default" or
      * "user", a catalog without the identity schema, or the sealed registry's
      * answer for a catalog without a lookup): an unknown, missing or unreadable
@@ -3986,14 +3986,14 @@ export class SessionManager {
     /**
      * Whether a failed disconnect may resume the session with the stock worker tools and approval handler. This needs
      * positive evidence of a default session: the catalog's stored identity for this session says "default", or the
-     * catalog reports it has no identity schema (so it holds no Run-as-me session). A worker with no catalog and a
-     * { default } registry keeps the retry, as before. A restricted config, a Run-as-me or unknown row, a catalog that
+     * catalog reports it has no identity schema (so it holds no owner-bound session). A worker with no catalog and a
+     * { default } registry keeps the retry, as before. A restricted config, an owner-bound or unknown row, a catalog that
      * cannot report identity, or a failed lookup is never resumed that way; an inferred or cached "default" is not
      * evidence (TEARDOWN-01).
      */
     private async _teardownResumeAllowed(sessionId: string): Promise<boolean> {
         const warmConfig = this.sessionConfigs.get(sessionId);
-        // 3a-2: a Run-as-me session takes the retry only when its bound identity declares teardownResume (frozen at seal).
+        // 3a-2: an owner-bound session takes the retry only when its bound identity declares teardownResume (frozen at seal).
         const identityResume = warmConfig?.identityRestricted === true && warmConfig.identitySessionPolicy?.teardownResume === true;
         if (warmConfig?.identityRestricted === true && !identityResume) return false;
         if (warmConfig && warmConfig.identitySessionPolicy?.teardownResume === false) return false;
@@ -4042,7 +4042,7 @@ export class SessionManager {
     }
 
     /**
-     * Identity sessions: with no Run-as-me identity in the sealed registry, an
+     * Identity sessions: with no owner-bound identity in the sealed registry, an
      * existing identity session does not run. Nor does it run when the
      * platform uses managed identity (Entra) database auth (env, or as the
      * catalog reports it).
@@ -4050,7 +4050,7 @@ export class SessionManager {
      * tool allowlist).
      */
     /**
-     * 3a-2: the frozen `policy.session` of a session's bound identity (sealed registry). A restricted (Run-as-me) session
+     * 3a-2: the frozen `policy.session` of a session's bound identity (sealed registry). A restricted (owner-bound identities) session
      * whose identity cannot be read again gets today's restrictions (fail closed); any other session gets the regular
      * session unless its bound identity declares a block. Read only when some registration declares one.
      */
@@ -4099,10 +4099,10 @@ export class SessionManager {
     }
 
     /**
-     * Identity sessions: whether a Workflow agent step runs as Run-as-me. Fail closed: the step's own identity and its
+     * Identity sessions: whether a Workflow agent step runs as owner-bound identities. Fail closed: the step's own identity and its
      * Workflow session's identity must both be known ("default" or "user"); a lookup that fails, returns nothing or an
-     * unknown mode refuses the step (IDENTITY_LOOKUP_UNAVAILABLE), and either one being "user" makes it Run-as-me. A step
-     * whose Workflow runs as the user but which is itself recorded as managed is refused: it never runs as the cluster identity.
+     * unknown mode refuses the step (IDENTITY_LOOKUP_UNAVAILABLE), and either one being "user" makes it owner-bound identities. A step
+     * whose Workflow runs as the user but which is itself recorded as managed is refused: it never runs as the deployment itself.
      */
     private async _workflowStepIdentityRestricted(sessionId: string, workflowSessionId: string): Promise<boolean> {
         const refuse = (why: string) => new IdentitySessionError(
@@ -4185,10 +4185,10 @@ export class SessionManager {
                 : await this._identityRestrictedSession(sessionId)
             : false;
         // What the session's bound identity declares it may use (policy.features); an identity that does not resolve gets
-        // nothing. Only a restricted (Run-as-me) tree is gated by it.
+        // nothing. Only a restricted (owner-bound identities) tree is gated by it.
         const identityFeatures = identityRestricted ? await catalogSessionFeatures(this.sessionCatalog as any, sessionId) : RESTRICTIVE_IDENTITY_FEATURES;
-        // A Run-as-me tree runs its own Workflows when its identity declares them, the catalog reports identities (each
-        // Workflow tool checks the tree) and it keeps a Workflow store. Its agent steps inherit Run-as-me; its script steps
+        // An owner-bound tree runs its own Workflows when its identity declares them, the catalog reports identities (each
+        // Workflow tool checks the tree) and it keeps a Workflow store. Its agent steps inherit owner-bound identities; its script steps
         // run sandboxed with no credentials.
         const identityTreeWorkflows = identityRestricted && identityFeatures.workflows && typeof (this.sessionCatalog as any)?.getSessionIdentity === "function"
             && typeof (this.sessionCatalog as any)?.workflowStore === "function";
@@ -4200,7 +4200,7 @@ export class SessionManager {
         // that carries the spawn binding; it is dropped, and the child's tools follow the identity allowlist.
         const droppedSpawnBinding = bindingRestricted && storedBinding?.agentStepStateId === "spawn"
             && !options?.workflowTools && !options?.workflowAgentTools;
-        // A Run-as-me tree's own agent step runs (identityTreeWorkflows); a script tool session or any other binding does not.
+        // An owner-bound tree's own agent step runs (identityTreeWorkflows); a script tool session or any other binding does not.
         const identityAgentStep = identityTreeWorkflows && Boolean(options?.workflowAgentTools) && !options?.workflowTools
             && storedBinding?.agentStepStateId !== "spawn";
         if (bindingRestricted && !droppedSpawnBinding && !identityAgentStep
@@ -4344,7 +4344,7 @@ export class SessionManager {
                 // It cannot borrow a shared/private package's exported handlers.
                 effectiveSerializableConfig = { ...effectiveSerializableConfig, detachedPackageToolPolicy: "reject" };
             }
-            // A step's admitted tools arrive through its capability attachment, so they are not resolved twice. A Run-as-me
+            // A step's admitted tools arrive through its capability attachment, so they are not resolved twice. An owner-bound
             // session gets no attachment (below): it resolves them here, and the identity guard and allowlist decide them.
             const admittedCapabilities = agentBinding?.agentStepStateId && !identityRestricted
                 ? new Set(agentBinding.tools.map(tool => tool.name)) : null;
@@ -4699,7 +4699,7 @@ export class SessionManager {
             : { revision: 0, selections: [] });
         const desiredCapabilities = agentBinding ? { ...ownCapabilities, selections: agentBinding.capabilities.selections } : ownCapabilities;
         const workflowFlags = {
-            // A Run-as-me session gets no Workflow tools, guidance, skills or scheduling hint, unless its tree runs its own Workflows.
+            // An owner-bound session gets no Workflow tools, guidance, skills or scheduling hint, unless its tree runs its own Workflows.
             restricted: isTunerSession || effectiveSerializableConfig.agentIdentity === "regen-distiller",
             manager: holdsManagerBundle(effectiveSerializableConfig.agentIdentity),
             workflowTools: Boolean(options?.workflowTools),
@@ -4964,7 +4964,7 @@ export class SessionManager {
         // A feature flag left unset on the config is off (identityTreeSettingFlags).
         const identityFlags = { canvas: config.identityTreeCanvas === true, ...identityTreeSettingFlags(config),
             workflows: config.identityTreeWorkflows === true, delegatedApp: true };
-        // ASME-ATTACH: a capability tool (deployment or package) is decided for a Run-as-me session by the same manifest
+        // ASME-ATTACH: a capability tool (deployment or package) is decided for an owner-bound session by the same manifest
         // rule as its offers and calls. Discovery shows a tool only when the caller's row admits it and it is not denied;
         // use_package and the binding of stored selections also need a route that runs it as the caller. Anything else
         // (no such tool included, so a hidden tool cannot be told from a missing one) is TOOL_CALLER_DENIED.
@@ -5063,7 +5063,7 @@ export class SessionManager {
         }
         const selections = agentBinding ? workflowAgentSelections(agentBinding, getSources(), originalTools, originalMcp, capabilityAgent,
             config.workflowToolLimit, agentGranted) : workflowBinding ? workflowSelections(workflowBinding) : desiredCapabilities.selections;
-        // A Run-as-me session binds only its own selections' MCP servers that a static (deployment) source serves to the
+        // An owner-bound session binds only its own selections' MCP servers that a static (deployment) source serves to the
         // "user" context (never a cluster-only server or a published package's server), and the selected tools the manifest
         // lets its caller run (ASME-ATTACH). Its Workflow and agent-step bindings attach nothing, as before.
         const identityOwnSelections = identityRestricted && !agentBinding && !workflowBinding;
@@ -5217,7 +5217,7 @@ export class SessionManager {
             },
             use: async args => {
                 if (isServiceSession || isTunerSession) throw new Error("Package activation is unavailable in this restricted session");
-                // ASME-ATTACH: in a Run-as-me session (a child included) each named tool is decided first, by the manifest rule.
+                // ASME-ATTACH: in an owner-bound session (a child included) each named tool is decided first, by the manifest rule.
                 const toolRefusal = identityRestricted ? identityUsePackageRefusal(args, getSources(), capabilityToolDecision) : null;
                 if (toolRefusal) throw new Error(`${toolRefusal.code}: ${toolRefusal.message}`);
                 if (catalogRow?.parentSessionId) throw new Error("Package activation is available only to the parent session"
@@ -5406,7 +5406,7 @@ export class SessionManager {
         const v2InventoryFingerprint = v2Inventory ? capabilityHash(v2Inventory) : undefined;
         // FU-17: an agent state that limits its tools offers this session only those (the state's own session also keeps
         // complete_workflow_node, how it finishes the state).
-        // A Run-as-me session is offered what a regular session in the same context is offered, minus the identity deny
+        // An owner-bound session is offered what a regular session in the same context is offered, minus the identity deny
         // list (identityToolPolicy): its PilotSwarm tools, and the CLI shell and file tools its identity sees (no
         // identity-only shell exclusion). The other CLI built-ins are stamp tools and are not offered.
         const workflowToolAllowlist = workflowAgentToolAllowlist(config);
@@ -5534,7 +5534,7 @@ export class SessionManager {
         const resumeSession = async () => { await withLiveRelays(); return this._resumeCopilotSession(client, sessionId, sessionConfig, sdkVersion); };
 
         const subagentOnlySet = computedSubagentOnlyTools.size > 0 ? computedSubagentOnlyTools : undefined;
-        // A Run-as-me session declares no cluster, managed or workload identity wording; user-delegated tools name the signed-in user.
+        // An owner-bound session declares no cluster, managed or workload identity wording; user-delegated tools name the signed-in user.
         // IDENT-MANIFEST: a hidden tool is not declared either (the CLI's availableTools does not cut SDK tools, FU-17).
         const identityHiddenSet = new Set(identityHiddenTools);
         const rawSessionTools = pinToolsNeverDefer((() => {
@@ -7265,7 +7265,7 @@ export class SessionManager {
     }
 
     /**
-     * The refusal for starting `name` in a Run-as-me tree, or null when the worker finds that copy eligible. Every path
+     * The refusal for starting `name` in an owner-bound tree, or null when the worker finds that copy eligible. Every path
      * (portal create, named spawn, bind) uses this one check and this one error.
      */
     private _runAsMeAgentRefusal(name: string, packageId: string | null, identityId: string | null): IdentitySessionError | null {
@@ -7292,7 +7292,7 @@ export class SessionManager {
         }
     }
 
-    /** Refuse a named child in a Run-as-me tree that may not run as you, before the child exists. Unnamed children pass. */
+    /** Refuse a named child in an owner-bound tree that may not run as you, before the child exists. Unnamed children pass. */
     async assertRunAsMeChildAgent(parentSessionId: string, agent: { name?: string | null; packageId?: string | null } | null): Promise<void> {
         if (!agent?.name) return;
         const restricted = await this._identityRestrictedSession(parentSessionId);
@@ -7763,9 +7763,9 @@ export class SessionManager {
     }
 
     /**
-     * A Run-as-me Workflow script's display-only canvas call (draw/update/read/show_canvas), run host-side with the
+     * An owner-bound Workflow script's display-only canvas call (draw/update/read/show_canvas), run host-side with the
      * Workflow session as the writer through the same canvas operations agent steps use: the target must be named (D1),
-     * must be in the writer's own Run-as-me tree, and the canvas stays display-only. No credential is used.
+     * must be in the writer's own owner-bound tree, and the canvas stays display-only. No credential is used.
      * Returns the canvas result object, or `{ error, code? }`.
      */
     async runIdentityScriptCanvasTool(workflowSessionId: string, name: string, rawArgs: unknown): Promise<Record<string, unknown>> {
@@ -8964,7 +8964,7 @@ export class SessionManager {
         const workflowText = baseWorkflowText && workflowContext === "on" && config.workflowInsideWorkflow === true
             ? `${baseWorkflowText}\n${WORKFLOW_INSIDE_LIMITS_GUIDANCE}`
             : baseWorkflowText;
-        // A Run-as-me session has no Workflow tools, and facts and display-only canvases only inside its tree: its base drops those sections and says so plainly.
+        // An owner-bound session has no Workflow tools, and facts and display-only canvases only inside its tree: its base drops those sections and says so plainly.
         const frameworkBase = config.identityRestricted === true
             ? identitySessionBasePrompt([base, workflowText].filter(Boolean).join("\n\n"), config.identityPrincipal,
                 { canvas: config.identityTreeCanvas === true, workflows: config.identityTreeWorkflows === true,

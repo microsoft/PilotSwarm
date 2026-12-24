@@ -1,11 +1,11 @@
 /**
- * Whether an agent may run as you (a Run-as-me session bound to it). An agent is eligible only if every tool and MCP
+ * Whether an agent may run as you (an owner-bound session bound to it). An agent is eligible only if every tool and MCP
  * server it declares is supported as you; the blockers name each one that is not, with the reason. Generic (no agent)
  * is always eligible, and an agent with no tool list declares no tools: like Generic, its offered tools are filtered
  * per call at run time.
  *
  * "Supported as you" has one replaceable source (RunAsMeSupportSource). The static source answers from the identity
- * tool route (the route the Run-as-me guard applies to every call) and the deployment MCP catalog (identityContexts,
+ * tool route (the route the owner-bound guard applies to every call) and the deployment MCP catalog (identityContexts,
  * allowedAgents, credentialTarget). A later source can answer from the user's own permissions without changing callers.
  *
  * Pure: no I/O. The tool classes come from identity-tool-policy (the worker registers its delegated and stamp tools).
@@ -78,7 +78,7 @@ export interface RunAsMeEligibilityOptions {
     context?: Exclude<IdentityToolPolicyContext, "script-step">;
     /**
      * The exact identities the answer is for: an MCP server is supported only when it serves every one of them. Absent:
-     * the registry's owner-token-broker identities (the identities Run-as-me sessions bind). Per target: commit 7.
+     * the registry's owner-token-broker identities (the identities owner-bound sessions bind). Per target: commit 7.
      */
     identityIds?: readonly string[];
     /** Replaces the static answer (for example with the user's own permissions). */
@@ -294,7 +294,7 @@ export interface RunAsMeWorkerFence {
 }
 
 /**
- * Whether every live worker runs the Run-as-me agent check. A worker that is draining, or has not reported for
+ * Whether every live worker runs the owner-bound agent check. A worker that is draining, or has not reported for
  * `staleMs`, does not count. No live worker, or any live worker without the check, closes the fence.
  */
 export function runAsMeWorkerFence(

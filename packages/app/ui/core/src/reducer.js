@@ -4786,7 +4786,7 @@ function baseReducer(state, action) {
             return state.ui.workflowTestMode === on ? state : { ...state, ui: { ...state.ui, workflowTestMode: on } };
         }
 
-        // The server's word on which identities run Run as me canvas scripts (bootstrap userSessions.canvasScriptIdentities):
+        // The server's word on which identities run owner-bound canvas scripts (bootstrap userSessions.canvasScriptIdentities):
         // only non-empty string ids count; anything else is none.
         case "ui/canvasScriptIdentities": {
             const ids = Array.isArray(action.ids)

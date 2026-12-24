@@ -1052,7 +1052,7 @@ new workers start keeps replaying on the frozen 1.0.89: its regeneration complet
 model), and the session moves to 1.0.90 at that regeneration's flip or its next turn. No drain step is needed, except
 for an environment that ran a PR 457 build (below).
 
-### Environments that ran a PR 457 (Run as me) build before the merge with main's signals release
+### Environments that ran a PR 457 (owner-bound identities) build before the merge with main's signals release
 
 The merged build renumbers two things that a PR 457 build already wrote, so such an environment must be drained and
 reset before it runs the merged build. An environment that ran only main's releases needs nothing extra.

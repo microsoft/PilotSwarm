@@ -237,7 +237,7 @@ export interface PilotSwarmToolInvocationContext {
     /** The calling PilotSwarm session (the SDK's `sessionId` is its internal session id). */
     durableSessionId: string;
     /**
-     * Host-bound user identity for a delegated Run-as-me tool call. The SDK overwrites any caller value.
+     * Host-bound user identity for a delegated owner-bound tool call. The SDK overwrites any caller value.
      * Credential and target declarations stay on their separate tool surfaces.
      */
     readonly identity?: Readonly<{
@@ -986,19 +986,19 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
     resolveLogicalIdentityCatalog?: () => Promise<import("./logical-identity-catalog.js").LogicalIdentityCatalog>;
     /** Runtime-only: the tools a session bound to an agent with a tool ceiling is offered; every other handler refuses. */
     agentToolCeilingAllowlist?: string[];
-    /** Runtime-only: the signed-in user a Run-as-me session acts as (display name and UPN only), for its session notice. */
+    /** Runtime-only: the signed-in user an owner-bound session acts as (display name and UPN only), for its session notice. */
     identityPrincipal?: { displayName?: string | null; email?: string | null };
-    /** @internal Run-as-me tree with display-only canvases on its own sessions: draw, update, read and show canvas. */
+    /** @internal owner-bound tree with display-only canvases on its own sessions: draw, update, read and show canvas. */
     identityTreeCanvas?: boolean;
-    /** @internal Run-as-me tree that runs its own Workflows: agent steps inherit Run-as-me, script steps run sandboxed with no credentials. */
+    /** @internal owner-bound tree that runs its own Workflows: agent steps inherit owner-bound identities, script steps run sandboxed with no credentials. */
     identityTreeWorkflows?: boolean;
-    /** @internal Run-as-me tree whose facts, graph and skill-search tools run (the identity's policy.features.facts). Unset: off (identityTreeSettingFlags). */
+    /** @internal owner-bound tree whose facts, graph and skill-search tools run (the identity's policy.features.facts). Unset: off (identityTreeSettingFlags). */
     identityTreeFacts?: boolean;
     /** @internal Owner-bound tree whose canvases take page actions (the identity's policy.features.canvasActions). Unset: off. */
     identityTreeCanvasActions?: boolean;
-    /** @internal Run-as-me tree whose canvas_kv runs (the identity's policy.features.canvasKv). Unset: off. */
+    /** @internal owner-bound tree whose canvas_kv runs (the identity's policy.features.canvasKv). Unset: off. */
     identityTreeCanvasKv?: boolean;
-    /** @internal Run-as-me tree whose publish_canvas_app and find_canvas_app run (the identity's policy.features.canvasApps). Unset: off. */
+    /** @internal owner-bound tree whose publish_canvas_app and find_canvas_app run (the identity's policy.features.canvasApps). Unset: off. */
     identityTreeCanvasApps?: boolean;
     /** Runtime-only exact native child capability map. */
     nativeTaskAccess?: import("./native-task-policy.js").NativeTaskAccess;
@@ -1759,12 +1759,12 @@ export interface PilotSwarmWorkerOptions {
      * Which Workflow step kinds every session may run, whatever its identity,
      * in the PILOTSWARM_WORKFLOW_STEP_KINDS format (`default=agent,script`;
      * step-kind-policy.ts). Overrides that variable; null is no limit. Whether
-     * Run-as-me trees run Workflows at all follows the identity's policy.features.workflows.
+     * Owner-bound trees run Workflows at all follows the identity's policy.features.workflows.
      * A malformed value (or a retired mode name) stops the worker at start.
      */
     workflowStepKinds?: string | null;
     /**
-     * Whether every tool call made as a Run-as-me session's owner is recorded in identity_tool_calls, in the
+     * Whether every tool call made as an owner-bound session's owner is recorded in identity_tool_calls, in the
      * PILOTSWARM_IDENTITY_TOOL_AUDIT format (`off` or `on`). Overrides that variable; unset is off. A malformed value
      * stops the worker at start. Off writes no rows; the `[identity] ...` log line is written either way.
      */

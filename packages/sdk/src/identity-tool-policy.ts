@@ -1,7 +1,7 @@
 /**
- * The one tool policy of a Run-as-me (identity) session.
+ * The one tool policy of an owner-bound (identity) session.
  *
- * A Run-as-me session is offered the same tools as a regular session, in every context. Identity code changes only two
+ * An owner-bound session is offered the same tools as a regular session, in every context. Identity code changes only two
  * things, both decided here:
  *   1. the credential: toolCredentialClass(tool) says how a call runs —
  *        delegated:  through the token broker, as the signed-in user;
@@ -31,7 +31,7 @@ export type IdentityToolPolicyContext = "root" | "sub-agent" | "workflow-agent-s
 export const IDENTITY_TOOL_CONTEXTS: readonly IdentityToolPolicyContext[] = Object.freeze(["root", "sub-agent", "workflow-agent-step", "script-step"]);
 
 /**
- * The tree settings of one Run-as-me session. A flag never changes which tools are offered; it changes only how a call runs.
+ * The tree settings of one owner-bound session. A flag never changes which tools are offered; it changes only how a call runs.
  * facts, canvasKv and canvasApps come from the session's bound identity's declared policy (IdentitySettingFlag). They are
  * required, so every typed caller states them; a caller that leaves one out anyway (untyped code) gets off
  * (identitySettingFlag).
@@ -73,7 +73,7 @@ export const IDENTITY_POLICY_CODES = Object.freeze({
 });
 
 /**
- * Policy denials: tools that are not yet safe in a Run-as-me session even though they hold no stamp credential, whatever
+ * Policy denials: tools that are not yet safe in an owner-bound session even though they hold no stamp credential, whatever
  * the deployment's settings. Not offered in any context; a call anyway refuses with IDENTITY_TOOL_NOT_SUPPORTED. Exit
  * criterion for removal: the tool keeps its state and its audience inside the signed-in user's own tree. Canvas KV,
  * canvas apps and facts are not here: they are deployment settings (class "setting", SETTING_TOOL_FLAG).
@@ -144,7 +144,7 @@ const SETTING_TOOL_FLAG: ReadonlyMap<string, "canvasKv" | "canvasApps" | "facts"
 ]);
 
 /**
- * The Copilot CLI shell and file tools: ordinary built-ins in every session, Run-as-me included (no identity-only shell
+ * The Copilot CLI shell and file tools: ordinary built-ins in every session, owner-bound sessions included (no identity-only shell
  * exclusion; sandboxes will contain them). Their row's visibleTo still decides who sees and calls them. Being offered a
  * shell grants no credential: the service-credential refusal below still covers every other tool.
  */
@@ -206,7 +206,7 @@ export function explicitToolCredentialClass(name: unknown): IdentityToolCredenti
     return null;
 }
 
-/** How a call to this tool runs in a Run-as-me session. A tool with no explicit class is stamp (fail closed). */
+/** How a call to this tool runs in an owner-bound session. A tool with no explicit class is stamp (fail closed). */
 export function toolCredentialClass(name: unknown): IdentityToolCredentialClass {
     return explicitToolCredentialClass(name) ?? "stamp";
 }
@@ -224,8 +224,8 @@ export function registerDelegatedTool(name: string): boolean {
 }
 
 /**
- * A worker registers a tool that declares `identityCredential: "stamp"`: it uses the deployment's own credential, so a
- * Run-as-me session refuses it. Refused for a name that is already delegated or tree-local.
+ * A worker registers a tool that declares `identityCredential: "stamp"`: it uses the deployment's own credential, so an
+ * owner-bound session refuses it. Refused for a name that is already delegated or tree-local.
  */
 export function registerStampTool(name: string): boolean {
     const current = explicitToolCredentialClass(name);
@@ -241,14 +241,14 @@ export function delegatedToolNames(): string[] {
 }
 
 /**
- * The manifest decision for one capability tool in a Run-as-me session (ASME-ATTACH): the tool object a source exports
+ * The manifest decision for one capability tool in an owner-bound session (ASME-ATTACH): the tool object a source exports
  * under `name` (undefined when it exports none) is admitted, or refused with its code and standard text. The session
  * manager supplies it from the same evaluator as offers and calls, plus identityToolRunnable for attaching.
  */
 export type IdentityCapabilityToolDecision = (name: string, tool: unknown) => { ok: true } | { ok: false; code: string; message: string };
 
 /**
- * Whether a tool the caller's row admits also runs in this Run-as-me context: its route runs it as the caller (tree-local,
+ * Whether a tool the caller's row admits also runs in this owner-bound context: its route runs it as the caller (tree-local,
  * setting or inference handler, or the delegated owner token). A stamp tool, a denied tool or a tool whose setting is
  * off is not runnable, so it is never attached.
  */
@@ -258,13 +258,13 @@ export function identityToolRunnable(name: unknown, context: IdentityToolPolicyC
     return route === "run" || route === "delegated";
 }
 
-/** Whether a tool the caller's row admits is offered (and so discoverable) in a Run-as-me session: not on the deny list. */
+/** Whether a tool the caller's row admits is offered (and so discoverable) in an owner-bound session: not on the deny list. */
 export function identityToolOffered(name: unknown): boolean {
     return !isIdentityDeniedTool(name);
 }
 
 /**
- * The tool check of use_package in a Run-as-me session (ASME-ATTACH): each named tool of the request's source is decided
+ * The tool check of use_package in an owner-bound session (ASME-ATTACH): each named tool of the request's source is decided
  * by `decide`; the first refusal is returned and nothing is attached. A request without tools, a removal, or a malformed
  * request (refused later by the request validation) passes here. Which servers may be attached (deployment servers that
  * serve the "user" context) is decided where the deployment's server contexts are known, in the session manager.
@@ -288,7 +288,7 @@ export function identityUsePackageRefusal(args: unknown, sources: readonly Capab
 }
 
 /**
- * A Run-as-me session's view of the capability sources (ASME-ATTACH): each source keeps only the tools `visible` admits
+ * An owner-bound session's view of the capability sources (ASME-ATTACH): each source keeps only the tools `visible` admits
  * (the same manifest decision as offers), its tool artifacts follow, and an agent artifact's tool list drops every tool a
  * source hides. Ids and revisions are unchanged, so a source_ref from discovery still resolves.
  */
@@ -311,7 +311,7 @@ export function identityDiscoverySources(sources: readonly CapabilitySource[], v
     }));
 }
 
-/** A Run-as-me session's list of its own selections: a selected tool the caller may not see is not named. */
+/** An owner-bound session's list of its own selections: a selected tool the caller may not see is not named. */
 export function identityVisibleSelections<T extends { sourceId: string; tools: string[] }>(selections: readonly T[],
     sources: readonly CapabilitySource[], visible: (tool: unknown) => boolean): T[] {
     return selections.map(selection => {
@@ -397,7 +397,7 @@ export function identityToolRoute(name: unknown, context: IdentityToolPolicyCont
 }
 
 /**
- * The tools a Run-as-me session is offered in this context: exactly what a regular session is offered (normalTools),
+ * The tools an owner-bound session is offered in this context: exactly what a regular session is offered (normalTools),
  * minus the caller's policy denials (a legacy-restricted identity: its frozen denied names; a declared identity: none,
  * its rows decide). The flags and the context change only the route of each call.
  */

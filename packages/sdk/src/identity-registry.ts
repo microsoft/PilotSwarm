@@ -6,9 +6,9 @@
  * registerInteractionPolicy() or declareNoInteractionPolicy(). The worker, the portal and the MCP server seal the
  * registry before they load anything else; a registration after that throws. A deployment that registers nothing gets
  * exactly one identity: the implicit "default", on the worker's own credentials. Only "default" is implicit: every other
- * id, "user" included, exists only when the deployment registers it. A deployment that enables Run-as-me registers its
+ * id, "user" included, exists only when the deployment registers it. A deployment that wants owner-bound sessions registers its
  * owner-bound identity on the owner-token broker with registerIdentity(), next to its own default and interaction rule.
- * The registry is the only switch: no setting turns Run-as-me on or off.
+ * The registry is the only switch: no setting turns an owner-bound identity on or off.
  *
  * In this version identities are declarations: the registry decides which identity a new root binds to (discovery and
  * create), whether its tree may be shared, and whether two sessions may interact. Credential dispatch is unchanged: an
@@ -195,7 +195,7 @@ export function ambientProvider(): IdentityTokenProvider {
     return AMBIENT_PROVIDER;
 }
 
-/** The owner-token broker that today's Run-as-me sessions use (delegated, owner-bound). Exact object, as above. */
+/** The owner-token broker that today's owner-bound sessions use (delegated, owner-bound). Exact object, as above. */
 export function ownerTokenBrokerProvider(): IdentityTokenProvider {
     return OWNER_TOKEN_BROKER_PROVIDER;
 }
@@ -234,7 +234,7 @@ export interface IdentityBindContext {
 }
 
 /**
- * REQ16: the one picker context, for every picker and for list_logical_identities. As Me (any owner-bound identity) is
+ * REQ16: the one picker context, for every picker and for list_logical_identities. an owner-bound identity (any owner-bound identity) is
  * shown only where a person signed in: anything but a signed-in person is a restricted caller here.
  */
 export function discoveryContext(surface: IdentityBindContext["surface"], personSignedIn: unknown): IdentityBindContext {
@@ -1151,7 +1151,7 @@ export function identityRegistrySealed(): boolean {
 }
 
 /**
- * True when this process's sealed registry lists an owner-bound identity on the owner-token broker: Run-as-me sessions
+ * True when this process's sealed registry lists an owner-bound identity on the owner-token broker: Owner-bound sessions
  * exist only then. The registry decides; no setting does. The first read seals the registry.
  */
 export function runAsMeRegistered(registry: SealedIdentityRegistry = identityRegistry()): boolean {
@@ -1159,7 +1159,7 @@ export function runAsMeRegistered(registry: SealedIdentityRegistry = identityReg
 }
 
 /**
- * @internal Startup only (worker, portal, telemetry, redaction): whether this process's registry lists Run-as-me, read
+ * @internal Startup only (worker, portal, telemetry, redaction): whether this process's registry lists an owner-bound identity, read
  * without sealing it. Sealed: the sealed answer. Not yet sealed: whether a pending registration adds an owner-token-broker
  * identity (registerIdentity()). It decides nothing the sealed registry does not decide again.
  */
@@ -1170,7 +1170,7 @@ export function runAsMeConfigured(): boolean {
 
 /**
  * Null when identity sessions may be created/started; otherwise the refusal, always containing "identity sessions are
- * disabled": the sealed registry lists no Run-as-me identity, or the platform cannot keep its tokens apart.
+ * disabled": the sealed registry lists no owner-bound identity, or the platform cannot keep its tokens apart.
  */
 export function identitySessionsDisabledReason(
     env: Record<string, string | undefined> = process.env,
@@ -1182,7 +1182,7 @@ export function identitySessionsDisabledReason(
 }
 
 /**
- * True when creating identity sessions is enabled: the sealed registry lists a Run-as-me identity AND the platform (per
+ * True when creating identity sessions is enabled: the sealed registry lists an owner-bound identity AND the platform (per
  * `env`) allows identity mode (no managed-identity database auth).
  */
 export function identitySessionsEnabled(env: Record<string, string | undefined> = process.env): boolean {

@@ -124,7 +124,7 @@ interface ServerContextBase {
     /** True when running over the Web API (`--api-url`); false in direct mode. */
     webMode: boolean;
     /**
-     * REQ16 section M: the verified caller whose own As Me sessions this server may reach, or null (MCP's As Me
+     * REQ16 section M: the verified caller whose own owner-bound sessions this server may reach, or null (MCP's owner-bound
      * restriction stays). Set only for a personal `pilotswarm auth login` in Web API mode over stdio, confirmed by the
      * portal's /auth/me personSignedIn (mcpPersonalMode).
      */

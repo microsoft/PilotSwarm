@@ -43,7 +43,7 @@ export async function catalogSessionFeatures(
 
 /**
  * The features every owner-bound identity of this process's registry allows (each key the most restrictive value among
- * them), for a deployment-level view such as Run-as-me eligibility. Restrictive when none is registered.
+ * them), for a deployment-level view such as owner-bound eligibility. Restrictive when none is registered.
  */
 export function ownerBoundIdentitiesFeatures(): IdentityFeatures {
     const registry = identityRegistry();

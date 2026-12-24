@@ -1292,12 +1292,12 @@ export class NodeSdkTransport {
         return this.mgmt.listOwnerIdentityToolCalls(input);
     }
 
-    /** Run-as-me emergency stop: the operator flag. Throws when it cannot be read (callers fail closed). */
+    /** Owner-bound emergency stop: the operator flag. Throws when it cannot be read (callers fail closed). */
     async getIdentityTokenStopState() {
         return this.mgmt.getIdentityTokenStopState();
     }
 
-    /** Run-as-me emergency stop: set or clear it; `by` is the signed-in admin, stamped by the portal. */
+    /** Owner-bound emergency stop: set or clear it; `by` is the signed-in admin, stamped by the portal. */
     async setIdentityTokenStopState(input) {
         return this.mgmt.setIdentityTokenStopState(input);
     }
@@ -1508,7 +1508,7 @@ export class NodeSdkTransport {
     }
 
     /**
-     * What Run-as-me sessions may use here, for the UI: the same fields as the portal bootstrap's userSessions (the
+     * What owner-bound sessions may use here, for the UI: the same fields as the portal bootstrap's userSessions (the
      * identities whose canvas pages and HTML previews run scripts).
      */
     getUserSessionCapabilities() {
@@ -1857,7 +1857,7 @@ export class NodeSdkTransport {
         return match?.packageId ? runAsMeCopyKey({ name: match.name, packageId: match.packageId }) : null;
     }
 
-    /** Whether every live worker runs the Run-as-me agent check (fails closed when the registry cannot be read). */
+    /** Whether every live worker runs the owner-bound agent check (fails closed when the registry cannot be read). */
     async runAsMeWorkerFence() {
         try {
             return runAsMeWorkerFence(await this.mgmt.listWorkers(), { now: new Date() });
@@ -1867,7 +1867,7 @@ export class NodeSdkTransport {
         }
     }
 
-    /** The Run-as-me eligibility snapshot the workers published, or null (read it fail-closed). */
+    /** The owner-bound eligibility snapshot the workers published, or null (read it fail-closed). */
     async readRunAsMeEligibility() {
         if (typeof this.mgmt?.readRunAsMeEligibility !== "function") return null;
         return this.mgmt.readRunAsMeEligibility();

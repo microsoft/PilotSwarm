@@ -2,7 +2,7 @@ import React from "react";
 import { CONNECTED_SESSIONS_TEXT, connectedSessionsView } from "../../core/src/identity-connected-sessions.js";
 import { useControllerSelector } from "./use-controller-state.js";
 
-// Settings → Connected sessions: the owner's Run as me session trees that hold
+// Settings → Connected sessions: the owner's owner-bound session trees that hold
 // their sign-in token. Display fields only; a token never reaches the page.
 export function ConnectedSessionsPane({ controller, mobile = false, buildSessionLink = () => "" }) {
     const state = useControllerSelector(controller, (s) => s.admin.connectedSessions);

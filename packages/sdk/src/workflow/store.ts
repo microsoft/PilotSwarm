@@ -7098,7 +7098,7 @@ export class WorkflowStore {
         return this.transaction<WorkflowIntakeClaimResult>(async client => {
             const locked = await this.lockIntakeExchange(client, envelope.exchangeId, recipientSessionId);
             if (!locked) return { result: "unverified", reason: "the exchange has no message to this session" };
-            // A message crosses a Run-as-me tree only when the deployment opens interaction (user-session-settings.ts), checked whenever it was written; else nothing is claimed or written.
+            // A message crosses an owner-bound tree only when the deployment opens interaction (user-session-settings.ts), checked whenever it was written; else nothing is claimed or written.
             if (!locked.sender || !locked.recipient || !interactionAllowed(locked.sender, locked.recipient, "send")) {
                 return { result: "unverified", reason: "the exchange's sender and this session are not in the same identity tree" };
             }

@@ -1,4 +1,4 @@
-// Run-as-me (owner-bound identities) and the calling client. The portal and other bearer clients (the MCP server, a
+// Owner-bound (owner-bound identities) and the calling client. The portal and other bearer clients (the MCP server, a
 // CLI) can hold tokens for the same Entra audience and user, so the user alone does not tell them apart. The verified
 // token's client (azp, else appid) does: a client named in PORTAL_AUTH_RESTRICTED_CLIENT_IDS, or a token whose client
 // cannot be established, never sees, binds or creates an owner-bound identity. The decision is made here from the

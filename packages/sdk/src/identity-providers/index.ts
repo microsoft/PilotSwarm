@@ -38,7 +38,7 @@ export function registerBuiltinDelegatedCredentialProviders(
     return registry;
 }
 
-/** Startup parses provider selection only when the sealed registry lists Run-as-me (the deployment registered it). */
+/** Startup parses provider selection only when the sealed registry lists an owner-bound identity (the deployment registered it). */
 export function registerBuiltinDelegatedCredentialProvidersForStartup(
     registry: DelegatedCredentialRegistry = delegatedCredentialProviders,
     env: Record<string, string | undefined> = process.env,

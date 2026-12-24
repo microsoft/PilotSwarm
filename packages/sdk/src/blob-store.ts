@@ -1267,7 +1267,7 @@ export interface SessionBlobStoreEnv {
  *      `DefaultAzureCredential`, which picks up the workload-identity
  *      token in AKS or `az login` / env-var creds locally. The user-tree
  *      guard runs when the factory obtains the credential: building the
- *      store from a Run-as-me tool call throws
+ *      store from an owner-bound tool call throws
  *      IDENTITY_STAMP_CREDENTIAL_REFUSED. Token requests made later by the
  *      storage pipeline are platform artifact I/O and are not re-guarded
  *      (see identity-stamp-guard.ts). SAS URL minting will throw —
