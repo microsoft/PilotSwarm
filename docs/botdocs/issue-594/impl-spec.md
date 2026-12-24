@@ -13,7 +13,7 @@ All code is in `packages/sdk/src/orchestration/`. "In a shutdown" means that `pe
 | 7 | `queue.ts`, `drain`, and `runtime.ts`, `runLoop` | In a shutdown, do not advance a context regeneration. |
 | 8 | `turn.ts`, `processTimer`, case `agent-poll` | At the deadline call `finalizePendingShutdown`, not `failPendingShutdown`. |
 | 9 | `runtime.ts`, `runLoop` | Before the loop, clear a `pendingShutdown` that has no agent wait. |
-| 10 | `docs/formal/session-orchestration/OwnedRetry.tla` and its case files | Add the shutdown, its end and the start states of 1.0.88. Add `TLA+:` comments at steps 2, 3, 4, 8 and 9. |
+| 10 | `docs/formal/session-orchestration/OwnedRetry.tla` and its case files | Add the shutdown, its end and the start states of 1.0.88. Add `TLA+:` comments at steps 2, 3, 4, 6, 8 and 9. |
 | 11 | `docs/architecture/orchestration/design.md` | Sections 4, 5, 6 and 8. |
 
 Not changed: `versionedContinueAsNew`, the archive code, every frozen version, and `beginGracefulShutdown`.
