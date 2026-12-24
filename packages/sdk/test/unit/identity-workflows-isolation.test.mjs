@@ -30,6 +30,10 @@ import path from "node:path";
 import { compileWorkflow } from "../../dist/workflow/compiler.js";
 import { applyWorkflowUpdate, startWorkflowTest, controlWorkflowRun, recoverWorkflowRun } from "../../dist/workflow/service.js";
 import { registerWorkflow, ROOT_SCOPE, WORKFLOW_ACTIVITIES, WORKFLOW_CONTROLLER_VERSION } from "../../dist/workflow/runtime.js";
+import { registerRunAsMeIdentities } from "../helpers/identity-registry.mjs";
+
+// These trees are bound to identities the deployment lists; an unlisted one is refused before any script runs.
+registerRunAsMeIdentities();
 
 // Loaded on use, so the behavior tests below fail on behavior (not on a missing module) where the module does not exist.
 const sandboxModule = () => import("../../dist/workflow/script-sandbox.js");
@@ -411,8 +415,8 @@ test("fail closed for one run: no namespace, or no identity, refuses that run; t
     let lookupFails = true;
     const flaky = { getSessionIdentity: async () => { if (lookupFails) throw new Error("catalog down"); return USER; } };
     const second = scriptActivity({ source: OBSERVE, catalog: flaky });
-    const refused = runtimeErrorOf(await second.runScript(), "lookup throws");
-    assert.match(refused.message, SANDBOX_UNAVAILABLE);
+    // The registry check before every step reads the identity first; its failure fails this attempt, which is retried.
+    await assert.rejects(second.runScript(), /catalog down/, "lookup throws");
     assert.deepEqual(second.reached, [], "nothing past the identity check was reached");
     lookupFails = false;
     assertScrubbed(succeeded(await second.runScript(), "lookup recovers"), "lookup recovers");

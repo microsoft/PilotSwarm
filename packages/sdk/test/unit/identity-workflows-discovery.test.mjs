@@ -27,6 +27,10 @@ import path from "node:path";
 import { compileWorkflow } from "../../dist/workflow/compiler.js";
 import { applyWorkflowUpdate, controlWorkflowRun, recoverWorkflowRun } from "../../dist/workflow/service.js";
 import { registerWorkflow, ROOT_SCOPE, WORKFLOW_ACTIVITIES, WORKFLOW_CONTROLLER_VERSION } from "../../dist/workflow/runtime.js";
+import { registerRunAsMeIdentities } from "../helpers/identity-registry.mjs";
+
+// These trees are bound to identities the deployment lists; an unlisted one is refused before any script runs.
+registerRunAsMeIdentities();
 
 // Loaded on use, so the behavior tests below fail on behavior (not on a missing export) where the code does not exist yet.
 const sandboxModule = () => import("../../dist/workflow/script-sandbox.js");
@@ -187,16 +191,15 @@ test("a missing identity (lookup answers undefined or null) refuses the run; no 
     }
 });
 
-test("a failed identity lookup (throws, or no lookup at all) refuses the run with IDENTITY_LOOKUP_FAILED; no script is spawned", async () => {
+test("a failed identity lookup never runs the script: a throwing lookup fails the attempt (retried), no lookup at all is IDENTITY_LOOKUP_FAILED", async () => {
     for (const [label, catalog] of [
         ["throws", { getSessionIdentity: async () => { throw new Error("catalog down"); } }],
         ["throws synchronously", { getSessionIdentity: () => { throw new Error("catalog down"); } }],
         ["no lookup", {}],
     ]) {
         const { runScript, reached } = scriptActivity({ source: OBSERVE, catalog, workflowSessionId: "wf-failed" });
-        const refused = runtimeErrorOf(await runScript(), label);
-        assert.match(refused.message, LOOKUP_FAILED, label);
-        assert.ok(!/catalog down/.test(refused.message), `${label}: the lookup's own error is not echoed`);
+        if (label === "no lookup") assert.match(runtimeErrorOf(await runScript(), label).message, LOOKUP_FAILED, label);
+        else await assert.rejects(runScript(), /catalog down/, label);
         assert.deepEqual(reached, [], `${label}: no tool grant was read and no script was entered or spawned`);
     }
 });
