@@ -903,7 +903,7 @@ export interface ManagementOps {
     getIdentityTokenRevokeStatus(params?: Record<string, never>): Promise<any>;
 
     /**
-     * Run-as-me emergency stop: whether user tokens and calls made as users are stopped (stopped, generation, changedAtUtc, changedBy, reason). Admin only; identity sessions must be on. [admin]
+     * Owner sign-in emergency stop: whether user tokens and calls made as users are stopped (stopped, generation, changedAtUtc, changedBy, reason). Admin only; identity sessions must be on. [admin]
      * @remarks `GET /identity-sessions/stop` — access: `fleet:admin` (admin)
      */
     getIdentityTokenStop(params?: Record<string, never>): Promise<any>;
@@ -2022,7 +2022,7 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * Run-as-me emergency stop: stopped true closes user-token intake (the portal accepts no token, the broker releases none and refuses late approvals) and makes every worker abort its calls made as users within its stop poll (PILOTSWARM_IDENTITY_TOKEN_STOP_POLL_MS, default 15 s), with no restart; false resumes. reason: at most 200 characters. Stored tokens are neither deleted nor revoked. The changer is the signed-in admin. Audited as identity_token_stop. While stopped, calls answer IDENTITY_TOKEN_STOPPED (503). [admin]
+     * Owner sign-in emergency stop: stopped true closes user-token intake (the portal accepts no token, the broker releases none and refuses late approvals) and makes every worker abort its calls made as users within its stop poll (PILOTSWARM_IDENTITY_TOKEN_STOP_POLL_MS, default 15 s), with no restart; false resumes. reason: at most 200 characters. Stored tokens are neither deleted nor revoked. The changer is the signed-in admin. Audited as identity_token_stop. While stopped, calls answer IDENTITY_TOKEN_STOPPED (503). [admin]
      * @remarks `PUT /identity-sessions/stop` — access: `fleet:admin` (admin)
      */
     setIdentityTokenStop(params: {
