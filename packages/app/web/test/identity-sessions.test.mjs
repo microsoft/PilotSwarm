@@ -1019,6 +1019,27 @@ test("R8-6 the legacy /api/rpc dispatch (runtime.call, raw params) refuses by ra
     assert.equal(titles.get("ida"), "rpc-renamed");
 });
 
+test("R8-8 the token routes answer the same fixed refusals for a selector (409) or an owner key (400); no upstream text passes", async (t) => {
+    const { runtime } = row8Fixture();
+    const call = await row8Http(t, runtime);
+    const routes = [
+        ["submit", { requestId: "r", action: "a", token: "secret-token" }],
+        ["deny", { requestId: "r", action: "a" }],
+        ["revoke", { resource: "ado" }],
+    ];
+    for (const [route, body] of routes) {
+        const path = `/sessions/ida/identity-token/${route}`;
+        assert.deepEqual(await call("alice", "POST", path, { ...body, identity: "default" }), { status: 409, body: IMMUTABLE_BODY }, route);
+        assert.deepEqual(await call("alice", "POST", path, { ...body, subject: "mallory" }), { status: 400, body: OWNER_BODY }, route);
+        const stranger = await call("bob", "POST", path, { ...body, identity: "default" });
+        assert.deepEqual([stranger.status, stranger.body?.error?.code], [404, "NOT_FOUND"], route);
+    }
+    const { identityTokenRouteError } = await import("../identity-token-route-errors.js");
+    const mapped = identityTokenRouteError(Object.assign(new Error("secret-token"), { code: "IDENTITY_BINDING_IMMUTABLE", reason: "secret-token" }));
+    assert.equal(mapped.status, 409);
+    assert.doesNotMatch(JSON.stringify([mapped.message, mapped, mapped.reason ?? null]), /secret-token/);
+});
+
 test("R8-7 the create operations still take identityMode and identityId", async (t) => {
     const { runtime, called } = row8Fixture();
     const call = await row8Http(t, runtime);
