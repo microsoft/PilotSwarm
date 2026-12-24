@@ -13,7 +13,7 @@ import { createRuntime } from "../../src/orchestration/runtime.ts";
 import { continueInput, versionedContinueAsNew } from "../../src/orchestration/lifecycle.ts";
 import { processPrompt } from "../../src/orchestration/turn.ts";
 import { handleSubAgentAction } from "../../src/orchestration/agents.ts";
-import { TOOL_COMPOSITION_CAPABILITY } from "../../src/activity-routing.ts";
+import { SIGNALS_CAPABILITY } from "../../src/activity-routing.ts";
 import { writeTurnSentinel } from "../../src/snapshot-protocol.ts";
 import { createNativeCopilotProvider } from "../helpers/native-copilot-provider.mjs";
 import { copilotRuntimeChildPids } from "../helpers/kill-harness.js";
@@ -498,8 +498,8 @@ describe("1.0.84 composition after rebuilding a session", () => {
             for (let steps = 0; steps < 40 && !next.done; steps++) {
                 const effect = next.value;
                 if (/^runTurn/.test(effect.name)) {
-                    expect(effect.name).toBe("runTurnV6");
-                    expect(effect.tag).toBe(TOOL_COMPOSITION_CAPABILITY);
+                    expect(effect.name).toBe("runTurnV7");
+                    expect(effect.tag).toBe(SIGNALS_CAPABILITY);
                     break;
                 }
                 if (effect.name === "newGuid") next = prompt.next("resumed-affinity");

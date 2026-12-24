@@ -76,6 +76,14 @@ vi.mock("../../../app/web/runtime.js", () => ({
             this.started = false;
         }
 
+        getWebhookConfig() {
+            return { enabled: false };
+        }
+
+        getWebhookRuntime() {
+            return null;
+        }
+
         async getBootstrap() {
             return mockState.bootstrap;
         }
