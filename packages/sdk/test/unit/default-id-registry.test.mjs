@@ -435,7 +435,7 @@ async function admittedEffect(yaml, activity, identity, { stepKinds: policy }) {
     registerWorkflow({ registerActivity: (name, fn) => activities.set(name, fn), registerOrchestrationVersioned: () => {} }, {
         store, catalog: { getSession: async () => { reached.push("catalog.getSession"); return null; }, getSessionEvents: async () => [],
             getSessionCreationConfig: async () => { reached.push("catalog.getSessionCreationConfig"); return null; },
-            getSessionIdentity: async () => identity },
+            getSessionIdentity: async () => (typeof identity === "function" ? identity() : identity) },
         enabled: () => true, stepKinds: () => policy,
         resolveToolBinding: async () => { reached.push("resolveToolBinding"); return null; },
         openToolExecutor: async () => { reached.push("openToolExecutor"); throw new Error("no tools"); },
@@ -449,8 +449,21 @@ async function admittedEffect(yaml, activity, identity, { stepKinds: policy }) {
     try { value = await activities.get(WORKFLOW_ACTIVITIES[activity])(actx, { runId: "run-1", nodeExecutionId: "nx-1", controllerInstanceId: "ctl-1" }); }
     catch { /* an effect host that throws: reached says how far it got */ }
     const details = value?.kind === "result" ? JSON.parse(value.result.valueText).details ?? null : null;
-    return { reached, details };
+    return { reached, details, text: value?.result?.valueText ?? null };
 }
+
+test("DID-14b a failed identity lookup refuses a Decision or spawn with a fixed text; nothing is reached and the lookup's own error is not shown", async (t) => {
+    fresh(t);
+    sealIdentityRegistry();
+    for (const [yaml, activity] of [[DECISION_YAML, "runDecision"], [SPAWN_YAML, "spawnChild"]]) {
+        const down = () => { throw new Error("getaddrinfo ENOTFOUND db-7.internal"); };
+        const refused = await admittedEffect(yaml, activity, down, { stepKinds: null });
+        assert.deepEqual(refused.reached, [], activity);
+        assert.equal(refused.details?.code, "IDENTITY_LOOKUP_FAILED", activity);
+        assert.match(refused.text, /IDENTITY_LOOKUP_FAILED/, activity);
+        assert.doesNotMatch(refused.text, /db-7/, activity);
+    }
+});
 
 test("DID-14 workflowStepKindRefusal: an admitted Decision or spawn of a session bound to an unlisted identity never reaches its effect", async (t) => {
     fresh(t);

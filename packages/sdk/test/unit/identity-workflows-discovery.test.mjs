@@ -191,15 +191,16 @@ test("a missing identity (lookup answers undefined or null) refuses the run; no 
     }
 });
 
-test("a failed identity lookup never runs the script: a throwing lookup fails the attempt (retried), no lookup at all is IDENTITY_LOOKUP_FAILED", async () => {
+test("a failed identity lookup (throws, or no lookup at all) refuses the run with IDENTITY_LOOKUP_FAILED; no script is spawned", async () => {
     for (const [label, catalog] of [
         ["throws", { getSessionIdentity: async () => { throw new Error("catalog down"); } }],
         ["throws synchronously", { getSessionIdentity: () => { throw new Error("catalog down"); } }],
         ["no lookup", {}],
     ]) {
         const { runScript, reached } = scriptActivity({ source: OBSERVE, catalog, workflowSessionId: "wf-failed" });
-        if (label === "no lookup") assert.match(runtimeErrorOf(await runScript(), label).message, LOOKUP_FAILED, label);
-        else await assert.rejects(runScript(), /catalog down/, label);
+        const refused = runtimeErrorOf(await runScript(), label);
+        assert.match(refused.message, LOOKUP_FAILED, label);
+        assert.ok(!/catalog down/.test(refused.message), `${label}: the lookup's own error is not echoed`);
         assert.deepEqual(reached, [], `${label}: no tool grant was read and no script was entered or spawned`);
     }
 });

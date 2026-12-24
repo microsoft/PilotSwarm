@@ -415,19 +415,20 @@ test("fail closed for one run: no namespace, or no identity, refuses that run; t
     let lookupFails = true;
     const flaky = { getSessionIdentity: async () => { if (lookupFails) throw new Error("catalog down"); return USER; } };
     const second = scriptActivity({ source: OBSERVE, catalog: flaky });
-    // The registry check before every step reads the identity first; its failure fails this attempt, which is retried.
-    await assert.rejects(second.runScript(), /catalog down/, "lookup throws");
+    const refused = runtimeErrorOf(await second.runScript(), "lookup throws");
+    assert.match(refused.message, SANDBOX_UNAVAILABLE);
     assert.deepEqual(second.reached, [], "nothing past the identity check was reached");
     lookupFails = false;
     assertScrubbed(succeeded(await second.runScript(), "lookup recovers"), "lookup recovers");
 
-    for (const [label, catalog] of [
-        ["no getSessionIdentity", {}],
-        ["unknown mode", { getSessionIdentity: async () => ({ mode: "service" }) }],
+    for (const [label, catalog, expected] of [
+        ["no getSessionIdentity", {}, SANDBOX_UNAVAILABLE],
+        ["unknown mode", { getSessionIdentity: async () => ({ mode: "service" }) }, /identity registry does not list/],
+        ["unlisted identity", { getSessionIdentity: async () => ({ ...USER, identity: "ghost" }) }, /identity registry does not list/],
     ]) {
         const third = scriptActivity({ source: OBSERVE, catalog });
         const answer = runtimeErrorOf(await third.runScript(), label);
-        assert.match(answer.message, SANDBOX_UNAVAILABLE, label);
+        assert.match(answer.message, expected, label);
         assert.deepEqual(third.reached, [], label);
     }
 });
