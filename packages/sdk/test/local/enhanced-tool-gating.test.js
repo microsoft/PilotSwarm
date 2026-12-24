@@ -98,7 +98,7 @@ function noopCatalog() {
     return {
         async initialize() {}, async createSession() {}, async updateSession() {},
         async softDeleteSession() {}, async listSessions() { return []; },
-        async getSessionIdentity() { return null; },
+        async getSessionIdentity(sessionId) { return { mode: "default", provider: null, subject: null, rootSessionId: sessionId, identity: "default", binding: "ambient" }; },
         async getSession() { return null; }, async getDescendantSessionIds() { return []; },
         async getLastSessionId() { return null; }, async recordEvents() {},
         async getSessionEvents() { return []; }, async getSessionEventsBefore() { return []; },

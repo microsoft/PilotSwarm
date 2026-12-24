@@ -15,6 +15,7 @@ import pg from "pg";
 import { randomBytes } from "node:crypto";
 import { runCmsMigrations } from "../../src/cms-migrator.ts";
 import { CMS_MIGRATIONS } from "../../src/cms-migrations.ts";
+import { defaultRootIdentity } from "../helpers/root-identity-sql.mjs";
 
 const DATABASE_URL = process.env.PS_TEST_DATABASE_URL
     || process.env.TEST_DATABASE_URL
@@ -64,7 +65,7 @@ async function makeUser(subject) {
 
 async function makeSession(sessionId, { model = null, userId = null, isSystem = false } = {}) {
     await sql(`INSERT INTO @sessions (session_id, model, is_system, state)
-               VALUES ($1, $2, $3, 'idle')
+               SELECT $1, $2, $3, 'idle' FROM ${defaultRootIdentity("$1")}
                ON CONFLICT (session_id) DO UPDATE SET model = EXCLUDED.model`,
         [sessionId, model, isSystem]);
     if (userId !== null) {
@@ -952,7 +953,7 @@ describe("deleting a provider while other transactions run", () => {
         await other.query(qualify(`DELETE FROM @provider_instances WHERE name = 'p'`));
         await other.query(qualify(
             `SELECT * FROM @cms_provider_create('p','azure','shared',NULL,'{"apiKey":"k"}'::jsonb,NULL,NULL,TRUE)`));
-        await other.query(qualify(`INSERT INTO @sessions (session_id, model, is_system, state) VALUES ('bobs', 'p:gpt', FALSE, 'idle')`));
+        await other.query(qualify(`INSERT INTO @sessions (session_id, model, is_system, state) SELECT 'bobs', 'p:gpt', FALSE, 'idle' FROM ${defaultRootIdentity("'bobs'")}`));
         await other.query(qualify(`INSERT INTO @session_owners (session_id, user_id) VALUES ('bobs', $1)`), [bob]);
         await other.query("COMMIT");
 

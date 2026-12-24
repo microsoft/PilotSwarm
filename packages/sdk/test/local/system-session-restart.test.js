@@ -83,7 +83,7 @@ function createRestartHarness() {
             claimSystemRestart: async () => "claimed",
             finishSystemRestart: async () => true,
         },
-        async getSessionIdentity() { return null; },
+        async getSessionIdentity(sessionId) { return { mode: "default", provider: null, subject: null, rootSessionId: sessionId, identity: "default", binding: "ambient" }; },
         async getSession(id) {
             const row = rows.get(id);
             return row && !row.deletedAt ? row : null;
