@@ -48,8 +48,15 @@ const REFUSED_STATUS = new Set([401, 403, 429, 503, 529]);
 /** A provider can refuse a request inside a stream that began with status 200. */
 const STREAM_REFUSAL = /"(?:code|type)":\s*"(rate_limit_exceeded|too_many_requests|overloaded_error|insufficient_quota)"/;
 const REASON = /"message":\s*"((?:[^"\\]|\\.)*)"/;
-/** GitHub Copilot does not offer this model to this client. That answers the request, and a live test asks for it. */
+/**
+ * Two opt-in live files ask GitHub Copilot for a model without the integration id that the model needs, and check that
+ * Copilot says no. Only that request, with only that answer, is no refusal. The other requests of these files carry the id.
+ */
+const ASKS_WITHOUT_ID = new Set(["copilot-chat-completions-live", "copilot-integration-id-live"]);
+const INTEGRATION_ID = process.env.PILOTSWARM_COPILOT_INTEGRATION_ID || "copilot-developer-cli";
 const NOT_OFFERED = /not available for integrator/i;
+const isExpectedNo = ({ file, native, integrationId, status, text }) => ASKS_WITHOUT_ID.has(file) && native
+    && integrationId !== INTEGRATION_ID && status === 403 && NOT_OFFERED.test(text);
 
 /** The address of `upstream` behind the gateway. It keeps the path and the query, because the registry reads them. */
 export function behindGateway(gatewayUrl, file, route, upstream) {
@@ -72,38 +79,55 @@ export function catalogBehindGateway(catalog, { url, file, forward }) {
 /**
  * The line of requests for one model, first come, first served.
  *
- * The budget is what the headers of the last answer left, less the requests on
- * their way. The provider counts all its callers, so this sees other users of
- * the same provider too. It counts a request for a minute, so the tokens of an
- * own request are free again a minute after it was sent, and the whole limit is
- * free a minute after the last answer. While the first request waits, no later
- * one is sent, so it waits a minute after the last answer at most.
+ * The provider counts a request for a minute and reports in its headers what is
+ * left. It counts all its callers, so this sees other users of the same
+ * provider too. A report is trusted as far as it goes:
+ *   - Answers of requests that overlapped can arrive in any order, so the lowest
+ *     of their reports counts. A request sent after an answer replaces it.
+ *   - An own request is taken off until a report surely contains it, or until its
+ *     minute is over. So one without an answer or without headers stays off.
+ * The provider counts a request at some time between its send and its answer, so
+ * its minute starts at the answer. Then its tokens are free again, unless the
+ * provider refused it and never counted it. While the first request waits, no
+ * later one is sent, so it waits a minute after the last answer at most.
  */
 export function createTokenQueue({ now = Date.now, maxWaitMs = MAX_WAIT_MS } = {}) {
     let limit = null;
-    let remaining = 0;
-    let seenAt = 0;
-    let underway = 0;
-    /** The own requests that `remaining` counts, oldest first. */
-    let counted = [];
-    /** The own requests of the last minute. */
-    let sent = [];
+    /** Counts sends and answers, to tell which came first. */
+    let step = 0;
+    /** Own requests until two minutes after their answer: { at, tokens, sentStep, answeredAt, answeredStep, left, refused }. */
+    let own = [];
     const waiting = [];
-    /** A request larger than the limit goes alone. */
-    const fits = (tokens) => {
-        if (limit === null) return true;
-        const old = now() - WINDOW_MS;
-        const freed = counted.filter(({ at }) => at <= old).reduce((sum, request) => sum + request.tokens * USED_AT_LEAST, 0);
-        const left = seenAt <= old ? limit : Math.min(limit, remaining + freed);
-        return left - underway >= Math.min(tokens, limit);
+
+    const room = () => {
+        const minuteAgo = now() - WINDOW_MS;
+        const isOver = request => request.answeredAt !== null && request.answeredAt <= minuteAgo;
+        const reports = own.filter(request => request.left !== null && !isOver(request));
+        // Any of these can be the one that the provider counted last. That one contains all the others.
+        const current = reports.filter(report => !reports.some(later => later.sentStep > report.answeredStep));
+        const lastSent = Math.max(0, ...current.map(({ sentStep }) => sentStep));
+        const lastAnswerAt = Math.max(...current.map(({ answeredAt }) => answeredAt));
+        const contained = request => request.answeredStep !== null && request.answeredStep < lastSent;
+        let left = Math.min(limit, ...current.map(report => report.left));
+        for (const request of own) {
+            if (!isOver(request)) {
+                if (request.left === null && !contained(request)) left -= request.tokens;
+            } else if (!request.refused && contained(request) && request.at > lastAnswerAt - WINDOW_MS) {
+                // Its minute ended after the last report, so no report has these tokens yet.
+                left += request.tokens * USED_AT_LEAST;
+            }
+        }
+        return Math.min(left, limit);
     };
+    /** A request larger than the limit goes alone. */
+    const fits = tokens => limit === null || room() >= Math.min(tokens, limit);
     const leave = (entry, outcome) => {
         const at = waiting.indexOf(entry);
         if (at < 0) return;
         waiting.splice(at, 1);
         if (outcome === "sent") {
-            underway += entry.tokens;
-            sent = [...sent.filter(({ at }) => at > now() - WINDOW_MS), { at: now(), tokens: entry.tokens }];
+            entry.request = { at: now(), tokens: entry.tokens, sentStep: ++step, answeredAt: null, answeredStep: null, left: null, refused: false };
+            own = [...own.filter(({ answeredAt }) => answeredAt === null || answeredAt > now() - 2 * WINDOW_MS), entry.request];
         }
         entry.resolve(outcome);
     };
@@ -112,24 +136,31 @@ export function createTokenQueue({ now = Date.now, maxWaitMs = MAX_WAIT_MS } = {
         while (waiting.length > 0 && fits(waiting[0].tokens)) leave(waiting[0], "sent");
     };
     return {
-        /** `outcome` resolves to "sent" (call `end` later), "expired" or, after `cancel`, "cancelled". */
+        /**
+         * `outcome` resolves to "sent", "expired" or, after `cancel`, "cancelled". After "sent", call `answered` with the
+         * headers, or without any when the request ended without an answer. Only the first call counts.
+         */
         enter(tokens) {
-            const entry = { tokens, since: now() };
+            const entry = { tokens, since: now(), request: null };
             const outcome = new Promise(resolve => { entry.resolve = resolve; });
             waiting.push(entry);
             advance();
-            return { outcome, cancel() { leave(entry, "cancelled"); advance(); } };
-        },
-        end(tokens) { underway -= tokens; advance(); },
-        observe(headers) {
-            const max = Number(headers["x-ratelimit-limit-tokens"] ?? headers["anthropic-ratelimit-tokens-limit"]);
-            const left = Number(headers["x-ratelimit-remaining-tokens"] ?? headers["anthropic-ratelimit-tokens-remaining"]);
-            if (!(max > 0) || !Number.isFinite(left)) return;
-            limit = max;
-            remaining = left;
-            seenAt = now();
-            counted = sent.filter(({ at }) => at > seenAt - WINDOW_MS);
-            advance();
+            return {
+                outcome,
+                cancel() {
+                    leave(entry, "cancelled");
+                    advance();
+                },
+                answered(headers = {}, { refused = false } = {}) {
+                    if (entry.request.answeredAt !== null) return;
+                    const max = Number(headers["x-ratelimit-limit-tokens"] ?? headers["anthropic-ratelimit-tokens-limit"]);
+                    const left = Number(headers["x-ratelimit-remaining-tokens"] ?? headers["anthropic-ratelimit-tokens-remaining"]);
+                    const reported = max > 0 && Number.isFinite(left);
+                    if (reported) limit = max;
+                    Object.assign(entry.request, { answeredAt: now(), answeredStep: ++step, left: reported ? left : null, refused });
+                    advance();
+                },
+            };
         },
         /** Look at the clock: the window ends, and a wait expires, without another request. */
         tick: advance,
@@ -140,7 +171,7 @@ export function createTokenQueue({ now = Date.now, maxWaitMs = MAX_WAIT_MS } = {
  * Reads one answer as it arrives. A refusal counts when its status or its error
  * event arrives: a client may never read the rest. The reason is added later.
  */
-function watchForRefusal(status, { record, forget }) {
+function watchForRefusal(status, { record, forget, isExpected }) {
     const refused = REFUSED_STATUS.has(status);
     const decoder = new StringDecoder("utf8");
     let text = "";
@@ -151,7 +182,7 @@ function watchForRefusal(status, { record, forget }) {
             record(refusal);
         }
         refusal.message = REASON.exec(part)?.[1] ?? refusal.message;
-        if (NOT_OFFERED.test(part)) forget(refusal);
+        if (isExpected(part)) forget(refusal);
     };
     if (refused) found("");
     return {
@@ -241,11 +272,8 @@ export async function startModelGateway({ upstreams, forward, createQueue = crea
             return;
         }
 
-        let settled = () => {};
-        const queue = usesModel ? queueOf(route, body) : null;
-        if (queue) {
-            const tokens = Math.ceil(body.length / BYTES_PER_TOKEN);
-            const place = queue.enter(tokens);
+        const place = usesModel ? queueOf(route, body).enter(Math.ceil(body.length / BYTES_PER_TOKEN)) : null;
+        if (place) {
             res.on("close", place.cancel);
             const wait = { at: Date.now() };
             waitsOf(file).since.add(wait);
@@ -258,15 +286,6 @@ export async function startModelGateway({ upstreams, forward, createQueue = crea
                 reject(res, message);
             }
             if (outcome !== "sent") return;
-            let underway = true;
-            settled = () => {
-                if (underway) queue.end(tokens);
-                underway = false;
-            };
-            if (res.destroyed) {
-                settled();
-                return;
-            }
         }
 
         // Without accept-encoding the answer is plain text, so a refusal in it can be read.
@@ -274,12 +293,14 @@ export async function startModelGateway({ upstreams, forward, createQueue = crea
         const upstream = (target.protocol === "https:" ? httpsRequest : httpRequest)(target, {
             method: req.method, headers: { ...headers, host: target.host },
         }, response => {
-            // The headers already count this request.
-            queue?.observe(response.headers);
-            settled();
-            const watch = usesModel
-                ? watchForRefusal(response.statusCode, { record: refusal => record(file, refusal), forget: refusal => forget(file, refusal) })
-                : null;
+            place?.answered(response.headers, { refused: REFUSED_STATUS.has(response.statusCode) });
+            const watch = usesModel ? watchForRefusal(response.statusCode, {
+                record: refusal => record(file, refusal),
+                forget: refusal => forget(file, refusal),
+                isExpected: text => isExpectedNo({
+                    file, native: Object.values(NATIVE_ROUTES).includes(route), integrationId: req.headers["copilot-integration-id"], status: response.statusCode, text,
+                }),
+            }) : null;
             res.writeHead(response.statusCode, response.headers);
             response.on("data", chunk => {
                 watch?.data(chunk);
@@ -289,13 +310,14 @@ export async function startModelGateway({ upstreams, forward, createQueue = crea
             response.on("error", () => res.destroy());
             response.on("close", () => watch?.close());
         });
-        upstream.on("close", settled);
+        upstream.on("close", () => place?.answered());
         upstream.on("error", error => {
             if (res.destroyed || res.headersSent) return;
             if (usesModel) record(file, { status: null, message: `the provider did not answer: ${error.code ?? error.message}` });
             res.destroy();
         });
         res.on("close", () => { if (!res.writableFinished) upstream.destroy(); });
+        if (res.destroyed) upstream.destroy();
         upstream.end(body);
     };
     const server = createServer((req, res) => {

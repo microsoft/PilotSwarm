@@ -23,7 +23,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll } from "vitest";
-import { startScriptedModel } from "./scripted-model.mjs";
+import { messageText, requestPosition, startScriptedModel } from "./scripted-model.mjs";
 
 export const SCRIPTED_PROVIDER = "scripted";
 export const SCRIPTED_MODEL = "scripted-model";
@@ -84,6 +84,23 @@ export async function startScriptedCatalog(label, { respond = unscripted, respon
 }
 
 /**
+ * What useScriptedModel does before, between and after the tests of a file. The
+ * requests stay recorded between tests: only the responder starts again.
+ */
+export function scriptedModelOfFile(label, opts = {}) {
+    let scripted = null;
+    return {
+        async start() { scripted = await startScriptedCatalog(label, opts); },
+        afterTest() { scripted?.model.setResponder(opts.respond ?? unscripted); },
+        async stop() { await scripted?.close(); },
+        model() {
+            if (!scripted) throw new Error(`Scripted model not started for ${label}`);
+            return scripted.model;
+        },
+    };
+}
+
+/**
  * startScriptedCatalog for every test of a file. Call it at the top level,
  * before any other hook, so that a preflight check already sees the catalog.
  *
@@ -96,18 +113,27 @@ export async function startScriptedCatalog(label, { respond = unscripted, respon
  * @returns {() => Awaited<ReturnType<typeof startScriptedModel>>}
  */
 export function useScriptedModel(moduleUrl, opts = {}) {
-    const label = path.basename(fileURLToPath(moduleUrl)).replace(/\.test\.js$/, "");
-    let scripted = null;
+    const file = scriptedModelOfFile(path.basename(fileURLToPath(moduleUrl)).replace(/\.test\.js$/, ""), opts);
+    beforeAll(file.start);
+    afterEach(file.afterTest);
+    afterAll(file.stop);
+    return file.model;
+}
 
-    beforeAll(async () => { scripted = await startScriptedCatalog(label, opts); });
-    afterEach(() => {
-        scripted?.model.setResponder(opts.respond ?? unscripted);
-    });
-    afterAll(async () => { await scripted?.close(); });
-
-    return () => {
-        if (!scripted) throw new Error(`Scripted model not started for ${label}`);
-        return scripted.model;
+/**
+ * The request as the scripted model should read it: without what the Copilot
+ * CLI adds by itself. When a background shell ends, the CLI writes a notice and
+ * a call of its own that reads the shell. They can come after a person's prompt,
+ * at any time, and the model still has to answer that prompt.
+ */
+export function withoutCliNotices(body) {
+    const isNotice = (message) => message?.role === "user" && /^\s*<system_notification>[\s\S]*<\/system_notification>\s*$/.test(messageText(message));
+    // The ids of the scripted model's own calls start with "fixture-".
+    const ownCalls = new Set((body?.messages ?? []).flatMap((message) => message?.tool_calls ?? []).map((call) => call.id).filter((id) => !String(id).startsWith("fixture-")));
+    const isOwn = (message) => message?.tool_calls?.length > 0 && message.tool_calls.every((call) => ownCalls.has(call.id));
+    return {
+        ...body,
+        messages: (body?.messages ?? []).filter((message) => !isNotice(message) && !isOwn(message) && !(message?.role === "tool" && ownCalls.has(message.tool_call_id))),
     };
 }
 
@@ -116,7 +142,8 @@ export function useScriptedModel(moduleUrl, opts = {}) {
  * that prompt to the turn's steps, in the order the model takes them. The first
  * entry whose text the prompt contains answers. A step is a scripted-model.mjs
  * step ({ content }, { tools: [{ name, args }] } or a function of the request).
- * A prompt or a step without an entry fails the turn.
+ * A prompt or a step without an entry fails the turn. Notices of the Copilot CLI
+ * are no prompts (withoutCliNotices).
  *
  *   answersFor({ "What is 2+2?": [{ content: "4" }] })
  *
@@ -124,7 +151,8 @@ export function useScriptedModel(moduleUrl, opts = {}) {
  */
 export function answersFor(script) {
     const entries = Object.entries(script);
-    return (body, position) => {
+    return (body) => {
+        const position = requestPosition(withoutCliNotices(body));
         const steps = entries.find(([text]) => position.lastUserText.includes(text))?.[1];
         const step = steps?.[position.step];
         if (!step) return unscripted(body, position);

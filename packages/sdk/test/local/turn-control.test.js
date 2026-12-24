@@ -30,7 +30,8 @@ import { readTurnCommitFile } from "../../src/snapshot-protocol.ts";
 import { TURN_CONTROL_EVENT_TYPES as EV } from "../../src/turn-control-contract.ts";
 import { TURN_CONTROL_ORCHESTRATION, until, outcomesOf, awaitOutcome } from "../helpers/turn-control-harness.mjs";
 import { createNativeToolWorkload } from "../helpers/native-tool-workload.mjs";
-import { answersFor, useScriptedModel } from "../helpers/scripted-suite.mjs";
+import { messageText, requestPosition } from "../helpers/scripted-model.mjs";
+import { answersFor, useScriptedModel, withoutCliNotices } from "../helpers/scripted-suite.mjs";
 
 const TIMEOUT = 300_000;
 const REPLY_TIMEOUT = 180_000;
@@ -92,19 +93,27 @@ const listenerPid = (worker) => worker._turnControlHub?.listener?.processID ?? n
 const bash = (command, args = {}) => ({ tools: [{ name: "bash", args: { command, description: "Run the test command", initial_wait: 120, ...args } }] });
 const ALPHA_BETA = answersFor({ "word BETA": [{ content: "BETA" }], "word ALPHA": [{ content: "ALPHA" }] });
 const STEER_ANSWER = [{ content: "Finished, and here is the word KIWI." }];
-/** The model answers a steer (the last user message of the request carries it) with the word it asks for. */
+const isSteer = (message) => message.role === "user" && messageText(message).includes("KIWI");
+/**
+ * The session's transcript has the word that the steer asks for, and the model request that this answers carried the
+ * steer. Returns the messages of that request. They show what came first: the worker stores its record of a confirmed
+ * steer apart from the CLI's events, so the order of the stored events does not.
+ */
 const steerAnswered = async (catalog, sid) => {
-    const requests = model().sessionRequests().filter((request) => request.position.lastUserText.includes("KIWI"));
-    assert(requests.length > 0, "a model request carries the steer");
-    const answers = await events(catalog, sid, "assistant.message");
-    assert(answers.some((a) => String(a.data?.content ?? "").includes("KIWI")), "the model's answer to the steer is in the transcript");
+    const answer = (await events(catalog, sid, "assistant.message")).find((a) => String(a.data?.content ?? "").includes("KIWI"));
+    assert(answer, "the model's answer to the steer is in the transcript");
+    const request = model().requests.find(({ index }) => answer.data.apiCallId === `fixture-${index}`);
+    assert(request?.body.messages.some(isSteer), "that model request carries the steer");
+    return request.body.messages;
 };
+const steerConfirmed = (catalog, sid, seq) => until(async () => (await events(catalog, sid, EV.steerConfirmed)).find((e) => e.data.seq === seq), "the run confirmed the steer", REPLY_TIMEOUT);
 /** The model runs the four commands in order, with or without a steer among them, and then answers what it was asked last. */
 const multiTool = (tag, command) => {
     const calls = [bash(`${command} && echo ${tag}-1`), bash(`echo ${tag}-2`), bash(`echo ${tag}-3`), bash(`echo ${tag}-4`)];
-    return (body, position) => {
+    return (request) => {
+        const body = withoutCliNotices(request);
         const called = body.messages.filter((message) => message.role === "assistant" && message.tool_calls?.length).length;
-        return calls[called] ?? (position.lastUserText.includes("KIWI") ? STEER_ANSWER[0] : { content: "All four commands ran." });
+        return calls[called] ?? (requestPosition(body).lastUserText.includes("KIWI") ? STEER_ANSWER[0] : { content: "All four commands ran." });
     };
 };
 const MULTI_TOOL = (tag, command) => `Use the bash tool four separate times, one call each: run \`${command} && echo ${tag}-1\`, then \`echo ${tag}-2\`, then \`echo ${tag}-3\`, then \`echo ${tag}-4\`. After the last call, reply with one short sentence.`;
@@ -123,10 +132,7 @@ describe.skipIf(!TURN_CONTROL_ORCHESTRATION)("turn control with the real CLI (de
             await workload.close();
             await session.wait(REPLY_TIMEOUT);
             assertEqual(await awaitOutcome(catalog, sid, added.seq, "multi-tool"), "delivered");
-            const [confirmed] = (await events(catalog, sid, EV.steerConfirmed)).filter((e) => e.data.seq === added.seq);
-            assert(confirmed, "the run confirmed the steer");
-            const answers = await events(catalog, sid, "assistant.message");
-            assert(answers.some((a) => a.seq > confirmed.seq), "a model call followed the confirmation");
+            await steerConfirmed(catalog, sid, added.seq);
             assertEqual((await events(catalog, sid, EV.steer)).length, 1, "the steer is in the transcript once");
             await steerAnswered(catalog, sid);
         });
@@ -149,10 +155,11 @@ describe.skipIf(!TURN_CONTROL_ORCHESTRATION)("turn control with the real CLI (de
             await workload.close();
             await session.wait(REPLY_TIMEOUT);
             assertEqual(await awaitOutcome(catalog, sid, added.seq, "long tool"), "delivered");
-            const [confirmed] = (await events(catalog, sid, EV.steerConfirmed)).filter((e) => e.data.seq === added.seq);
-            const [toolEnd] = await events(catalog, sid, "tool.execution_complete");
-            assert(confirmed && toolEnd && confirmed.seq > toolEnd.seq, "confirmed after the tool ended");
-            await steerAnswered(catalog, sid);
+            await steerConfirmed(catalog, sid, added.seq);
+            assert((await events(catalog, sid, "tool.execution_complete")).length > 0, "the tool ended");
+            const messages = await steerAnswered(catalog, sid);
+            const toolResultAt = messages.findIndex((message) => message.role === "tool");
+            assert(toolResultAt >= 0 && messages.findIndex(isSteer) > toolResultAt, "the model got the steer after the result of the tool");
         });
     });
 
@@ -245,9 +252,9 @@ describe.skipIf(!TURN_CONTROL_ORCHESTRATION)("turn control with the real CLI (de
             // The CLI takes an immediate message during a sync shell by moving
             // the shell to the background; the model then answers while the
             // shell keeps running and the turn stays open.
-            await until(async () => (await events(catalog, sid, EV.steerConfirmed)).some((e) => e.data.seq === steered.seq), "the steer was confirmed", REPLY_TIMEOUT);
-            const confirmedAt = Math.max(...(await events(catalog, sid, EV.steerConfirmed)).map((e) => e.seq));
-            await until(async () => (await events(catalog, sid, "assistant.message")).some((e) => e.seq > confirmedAt), "the model answered after the steer", REPLY_TIMEOUT);
+            await steerConfirmed(catalog, sid, steered.seq);
+            await until(async () => (await events(catalog, sid, "assistant.message")).some((e) => String(e.data?.content ?? "").includes("KIWI")), "the model answered the steer", REPLY_TIMEOUT);
+            await steerAnswered(catalog, sid);
             assert(alive(), "the backgrounded shell is still running");
             assertEqual((await catalog.getSession(sid))?.state, "running", "the turn is still open");
 

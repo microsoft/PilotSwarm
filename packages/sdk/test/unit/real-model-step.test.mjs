@@ -33,7 +33,7 @@ async function withGateway(t, answer, { forward = true, createQueue } = {}) {
     });
     await new Promise(resolve => provider.listen(0, "127.0.0.1", resolve));
     const origin = `http://127.0.0.1:${provider.address().port}`;
-    const upstreams = { 0: `${origin}/openai/v1`, copilot: origin };
+    const upstreams = { 0: `${origin}/openai/v1`, copilot: origin, "copilot-chat": origin };
     const gateway = await startModelGateway({ upstreams, forward, ...(createQueue ? { createQueue } : {}) });
     t.after(async () => { await gateway.close(); provider.closeAllConnections(); provider.close(); });
     const post = (file, body = { model: "m", input: "hello" }, route = "0") => fetch(`${behindGateway(gateway.url, file, route, upstreams[route])}/responses?x=1`, {
@@ -173,14 +173,31 @@ test("the text of an answer that quotes a refusal is not a refusal", async t => 
     assert.deepEqual(await refusals("a"), []);
 });
 
-test("GitHub Copilot's answer that it does not offer a model to this client is not a refusal", async t => {
-    const { post, refusals } = await withGateway(t, () => ({ status: 403, body: { error: { message: 'The requested model is not available for integrator "x".' } } }));
-    assert.equal((await post("a")).status, 403);
-    await until(async () => (await refusals("a")).length === 0);
+test("only the request that a live test sends without the integration id may be refused", async t => {
+    const NOT_OFFERED = { error: { message: 'The requested model is not available for integrator "x".' } };
+    let status = 403;
+    const { gateway, origin, refusals } = await withGateway(t, () => ({ status, body: NOT_OFFERED }));
+    /** Reads the whole answer, so the gateway has seen it too, and then the file's first report. */
+    const refusedFor = async (file, route, id) => {
+        const upstream = route === "0" ? `${origin}/openai/v1` : origin;
+        const response = await fetch(`${behindGateway(gateway.url, file, route, upstream)}/chat/completions`, {
+            method: "POST", headers: id ? { "copilot-integration-id": id } : {}, body: "{}",
+        });
+        await response.text();
+        return (await refusals(file)).map(refusal => refusal.status);
+    };
+    const live = "copilot-chat-completions-live";
+    assert.deepEqual(await refusedFor(live, "copilot-chat"), [], "the request that the test wants refused");
+    assert.deepEqual(await refusedFor("copilot-integration-id-live", "copilot", "copilot-sdk"), []);
+    assert.deepEqual(await refusedFor(live, "copilot-chat", "copilot-developer-cli"), [403], "its request with the id");
+    assert.deepEqual(await refusedFor(live, "0"), [403], "another provider");
+    assert.deepEqual(await refusedFor("live-plane", "copilot"), [403], "another file");
+    status = 429;
+    assert.deepEqual(await refusedFor(live, "copilot-chat"), [429], "a rate limit with the same text");
 });
 
 test("each provider of a catalog still loads and gets its requests at its own address", async t => {
-    const { seen, gateway, origin } = await withGateway(t, () => ({ body: {} }));
+    const { seen, origin } = await withGateway(t, () => ({ status: 429, body: REFUSAL }));
     const provider = (id, type, baseUrl) => ({ id, type, baseUrl, apiKey: "k", models: ["demo"] });
     const catalog = { providers: [
         provider("root", "azure", `${origin}/openai`),
@@ -194,14 +211,21 @@ test("each provider of a catalog still loads and gets its requests at its own ad
     t.after(() => own.close());
     const before = new ModelProviderRegistry(catalog);
     const behind = new ModelProviderRegistry(catalogBehindGateway(catalog, { url: own.url, file: "a", forward: true }));
-    assert.ok(gateway.url !== own.url);
-    for (const id of ["root", "deployed", "plain"]) {
-        const direct = before.resolve(`${id}:demo`).sdkProvider.baseUrl;
+    const expected = {
+        root: "/openai/deployments/demo/chat/completions",
+        deployed: "/openai/deployments/demo/chat/completions?tier=a",
+        plain: "/openai/v1/chat/completions",
+    };
+    for (const [id, path] of Object.entries(expected)) {
         seen.length = 0;
-        for (const base of [direct, behind.resolve(`${id}:demo`).sdkProvider.baseUrl]) {
-            await fetch(`${base}/chat/completions`, { method: "POST", body: "{}" });
+        for (const registry of [before, behind]) {
+            const url = new URL(registry.resolve(`${id}:demo`).sdkProvider.baseUrl);
+            url.pathname += "/chat/completions";
+            await (await fetch(url, { method: "POST", body: "{}" })).text();
         }
-        assert.equal(seen[1].url, seen[0].url, `${id} gets the request at the same path`);
+        assert.deepEqual(seen.map(({ url }) => url), [path, path], `${id}: directly and through the gateway`);
+        const { refusals } = await (await fetch(`${own.url}/report/a`)).json();
+        assert.deepEqual(refusals.map(({ status }) => status), [429], `${id}: the gateway knows it as a model request`);
     }
     assert.equal(before.resolve("deployed:demo").sdkProvider.baseUrl.match(/deployments/g).length, 1);
     assert.deepEqual(catalogBehindGateway(catalog, { url: own.url, file: "a", forward: true }).providers.slice(3), catalog.providers.slice(3));
@@ -230,67 +254,187 @@ function clockedQueue(opts) {
         return place;
     };
     const at = async (ms) => { clock.now = ms; queue.tick(); await new Promise(resolve => setImmediate(resolve)); return log; };
-    return { queue, enter, at };
+    return { enter, at };
 }
 
 test("a request waits until the provider has room, and requests under way count", async () => {
-    const { queue, enter, at } = clockedQueue();
-    enter("first", 200_000);
+    const { enter, at } = clockedQueue();
+    const first = enter("first", 200_000);
     assert.deepEqual(await at(0), ["first sent"], "nothing is known yet");
-    queue.observe(headers(50_000));
-    queue.end(200_000);
-    enter("second", 40_000);
-    enter("third", 40_000);
+    first.answered(headers(50_000));
+    const second = enter("second", 40_000);
+    const third = enter("third", 40_000);
     assert.deepEqual(await at(1_000), ["first sent", "second sent"], "the second request is still under way");
-    queue.observe(headers(12_000));
-    queue.end(40_000);
+    second.answered(headers(12_000));
     assert.equal((await at(59_999)).length, 2, "the answer says that the budget is used");
     assert.deepEqual((await at(60_000)).slice(2), ["third sent"], "the first request is a minute old");
-    queue.end(40_000);
-    enter("above the limit", 900_000);
-    assert.deepEqual((await at(61_001)).slice(3), ["above the limit sent"], "it goes alone");
+    third.answered(headers(150_000));
+    const above = enter("above the limit", 900_000);
     enter("last", 1);
-    assert.equal((await at(61_002)).length, 4);
+    assert.equal((await at(119_999)).length, 3);
+    assert.deepEqual((await at(120_000)).slice(3), ["above the limit sent"], "it goes alone, when the whole limit is free");
+    above.answered({});
+    assert.equal((await at(179_999)).length, 4);
+    assert.deepEqual((await at(180_000)).slice(4), ["last sent"], "and the next one a minute after its answer");
 });
 
-test("the tokens of an own request are free a minute after it was sent, also when later answers arrive", async () => {
-    const { queue, enter, at } = clockedQueue();
-    enter("old", 90_000);
-    queue.observe(headers(210_000));
-    queue.end(90_000);
+test("answers that arrive in the other order do not bring spent tokens back", async () => {
+    const { enter, at } = clockedQueue();
+    enter("warm", 1).answered(headers(300_000));
+    const a = enter("a", 100_000);
+    const b = enter("b", 100_000);
+    const large = 150_000;
+    enter("large", large);
+    enter("small", 10_000);
+    await at(1_000);
+    // The provider counted a, then b. The answer of b, with 100,000 left, arrives first.
+    b.answered(headers(100_000));
+    assert.equal((await at(1_001)).length, 3, "a has no answer yet");
+    a.answered(headers(200_000));
+    assert.deepEqual(await at(60_999), ["warm sent", "a sent", "b sent"], "100,000 are left, not 200,000");
+    assert.deepEqual((await at(61_000)).slice(3), ["large sent", "small sent"], "the minute of b is over, so 200,000 are left");
+});
+
+test("a request whose answer has no headers stays off the budget until a later report or a minute passed", async () => {
+    const { enter, at } = clockedQueue();
+    enter("first", 1).answered(headers(50_000));
+    enter("second", 40_000).answered({});
+    const third = enter("third", 40_000);
+    assert.deepEqual(await at(59_999), ["first sent", "second sent"], "10,000 are left");
+    assert.deepEqual(await at(60_000), ["first sent", "second sent", "third sent"]);
+    third.answered({});
+
+    const other = clockedQueue();
+    other.enter("first", 1).answered(headers(50_000));
+    other.enter("second", 20_000).answered({});
+    // This request was sent after the second answer, so its report contains the second request.
+    other.enter("third", 20_000).answered(headers(45_000));
+    other.enter("fourth", 45_000);
+    assert.deepEqual((await other.at(1)).slice(3), ["fourth sent"]);
+});
+
+test("the minute of a request starts at its answer, because the provider can count it until then", async () => {
+    const { enter, at } = clockedQueue({ maxWaitMs: 300_000 });
+    const old = enter("old", 90_000);
+    await at(2_000);
+    old.answered(headers(210_000));
     await at(50_000);
-    enter("new", 100_000);
-    queue.observe(headers(10_000));
-    queue.end(100_000);
-    enter("next", 60_000);
-    assert.deepEqual(await at(59_999), ["old sent", "new sent"]);
-    assert.deepEqual(await at(60_000), ["old sent", "new sent", "next sent"], "the old request used 60,000 tokens at least");
+    enter("new", 100_000).answered(headers(10_000));
+    const next = enter("next", 60_000);
+    assert.equal((await at(60_000)).length, 2, "a minute after it was sent, the provider may still count the old request");
+    assert.equal((await at(61_999)).length, 2);
+    assert.deepEqual((await at(62_000)).slice(2), ["next sent"], "it used 60,000 tokens at least");
+
+    // Without an answer the request stays off the budget. It ends when its connection closes.
+    enter("last", 250_000);
+    assert.equal((await at(200_000)).length, 3);
+    next.answered();
+    next.answered(headers(300_000));
+    assert.equal((await at(259_999)).length, 3, "only the first call counts");
+    assert.deepEqual((await at(260_000)).slice(3), ["last sent"]);
+});
+
+test("a refused request used nothing, so nothing comes back for it", async () => {
+    const { enter, at } = clockedQueue();
+    enter("first", 1).answered(headers(20_000));
+    enter("refused", 20_000).answered(headers(20_000), { refused: true });
+    await at(30_000);
+    enter("later", 10_000).answered(headers(10_000));
+    enter("next", 20_000);
+    assert.equal((await at(60_000)).length, 3);
+    assert.equal((await at(89_999)).length, 3, "only the refused request is a minute old");
+    assert.deepEqual((await at(90_000)).slice(3), ["next sent"]);
 });
 
 test("a large request is not overtaken: it waits a minute after the last answer at most", async () => {
-    const { queue, enter, at } = clockedQueue();
-    enter("warm", 1);
-    enter("slow", 10_000);
-    queue.observe(headers(50_000));
-    queue.end(1);
+    const { enter, at } = clockedQueue();
+    const warm = enter("warm", 1);
+    const slow = enter("slow", 10_000);
+    warm.answered(headers(50_000));
     enter("large", 80_000);
     // Small requests arrive all the time, and each would fit. One answer is still on its way and refreshes the headers.
     for (let second = 1; second <= 20; second++) {
         enter(`small ${second}`, 5_000);
         await at(second * 1_000);
     }
-    queue.observe(headers(60_000));
-    queue.end(10_000);
+    slow.answered(headers(60_000));
     for (let second = 21; second < 80; second++) assert.deepEqual(await at(second * 1_000), ["warm sent", "slow sent"], `at ${second} s`);
     const log = await at(80_000);
     assert.equal(log[2], "large sent", "a minute after the last answer");
     assert.equal(log[3], "small 1 sent", "then the others, in their order");
 });
 
+/** Repeatable random numbers from 0 to 1. */
+function randomFrom(seed) {
+    let state = seed;
+    return () => {
+        state = (state + 0x6D2B79F5) | 0;
+        let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+        mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+        return ((mixed ^ (mixed >>> 14)) >>> 0) / 4_294_967_296;
+    };
+}
+
+/**
+ * Ten minutes of random requests against a provider that counts each one for a minute, at any time between its send and
+ * its answer, and reports what was left then. Answers overlap, and some have no headers.
+ */
+async function simulatedProvider(seed) {
+    const random = randomFrom(seed);
+    const limit = 300_000;
+    let now = 0;
+    const queue = createTokenQueue({ now: () => now });
+    const counted = [];
+    const left = () => limit - counted.reduce((sum, { at, tokens }) => (at > now - 60_000 ? sum + tokens : sum), 0);
+    let inLine = 0;
+    let answers = 0;
+    let underway = [];
+    const result = { sent: 0, refused: 0, expired: 0 };
+    for (; now < 600_000; now += 100) {
+        if (inLine < 4 && random() < 0.02) {
+            const bytes = 40_000 + random() * 220_000;
+            const place = queue.enter(Math.ceil(bytes / 4));
+            inLine += 1;
+            place.outcome.then(outcome => {
+                inLine -= 1;
+                result[outcome] += 1;
+                const lasts = 300 + random() * 6_000;
+                if (outcome === "sent") underway.push({ place, tokens: bytes / (4.6 + random() * 1.2), countsAt: now + random() * lasts, answersAt: now + lasts });
+            });
+        }
+        queue.tick();
+        await null;
+        for (const request of underway) {
+            if (request.report === undefined && now >= request.countsAt) {
+                request.refused = request.tokens > left();
+                if (request.refused) result.refused += 1;
+                else counted.push({ at: now, tokens: request.tokens });
+                request.report = Math.floor(left());
+            }
+            if (now >= request.answersAt) {
+                answers += 1;
+                request.place.answered(answers > 1 && random() < 0.1 ? {} : headers(request.report), { refused: request.refused });
+            }
+        }
+        underway = underway.filter(({ answersAt }) => answersAt > now);
+    }
+    return result;
+}
+
+test("no order of answers makes the queue send more than the provider has left, and the line goes on", async () => {
+    const total = { sent: 0, refused: 0, expired: 0 };
+    for (let seed = 1; seed <= 500; seed++) {
+        const result = await simulatedProvider(seed);
+        for (const key of Object.keys(total)) total[key] += result[key];
+        assert.equal(result.refused, 0, `seed ${seed}`);
+    }
+    assert.equal(total.expired, 0, "no request waited too long");
+    assert.ok(total.sent > 500 * 60, `the provider had work all the time (${total.sent} requests)`);
+});
+
 test("a request without room in the time limit ends by name and is not sent", async t => {
-    const { queue, enter, at } = clockedQueue({ maxWaitMs: 5_000 });
-    enter("one", 1);
-    queue.observe(headers(0));
+    const { enter, at } = clockedQueue({ maxWaitMs: 5_000 });
+    enter("one", 1).answered(headers(0));
     enter("two", 10);
     const three = enter("three", 10);
     await at(4_999);

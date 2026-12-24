@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { ModelProviderRegistry } from "../../dist/model-providers.js";
-import { findConfiguredModel, findSameProviderModel, matchesModel, isCompletedTurnOnModelAfter, assertRootTurnModel, selectFixtureModel } from "../helpers/model-selection.mjs";
+import { findConfiguredModel, findSameProviderModel, findSwitchTarget, matchesModel, isCompletedTurnOnModelAfter, assertRootTurnModel, selectFixtureModel } from "../helpers/model-selection.mjs";
 
 const registry = new ModelProviderRegistry({
     providers: [
@@ -46,6 +46,20 @@ test("same-provider discovery does not skip a valid medium to high switch", () =
     assert.equal(findSameProviderModel(models, medium), high);
     assert.equal(findSameProviderModel(models, high), medium);
     assert.equal(findSameProviderModel([medium, registry.getDescriptor("other:high")], medium), undefined);
+});
+
+test("a live switch needs two usable models, not two of one provider", () => {
+    const key = "synthetic";
+    const { allModels } = new ModelProviderRegistry({ providers: [
+        { id: "one", type: "openai", baseUrl: "https://one.example/v1", apiKey: key, models: ["gpt-a"] },
+        { id: "copilot", type: "github", models: ["gpt-b"] },
+        { id: "two", type: "anthropic", baseUrl: "https://two.example", apiKey: key, models: ["claude-a"] },
+    ] });
+    const [gpt, copilot, claude] = allModels;
+    assert.equal(findSwitchTarget(allModels, gpt), claude, "GitHub Copilot needs a token");
+    assert.equal(findSwitchTarget(allModels, gpt, { githubToken: "token" }), copilot);
+    assert.equal(findSwitchTarget([gpt], gpt, { githubToken: "token" }), undefined);
+    assert.equal(findSwitchTarget([registry.getDescriptor("other:high"), medium, high], medium, { githubToken: "token" }), high, "the same provider first");
 });
 
 test("two models sharing medium reasoning effort cannot match the wrong identity", () => {

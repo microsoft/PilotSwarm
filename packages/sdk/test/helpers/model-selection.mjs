@@ -9,6 +9,12 @@ export function findSameProviderModel(models, fromModel) {
         && model.modelName !== fromModel.modelName);
 }
 
+/** Another model that a live test can switch to: of the same provider when there is one, else of any provider with a credential. */
+export function findSwitchTarget(models, fromModel, { githubToken } = {}) {
+    return findSameProviderModel(models, fromModel)
+        ?? models.find((model) => model.providerId !== fromModel.providerId && (model.providerType !== "github" || Boolean(githubToken)));
+}
+
 export function matchesModel(actual, expected) {
     // CMS, turn metrics and model_changed keep reasoning effort separate
     // from identity, unlike token-bucket labels and runtime notice text.

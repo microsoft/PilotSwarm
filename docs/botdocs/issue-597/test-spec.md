@@ -8,7 +8,7 @@ Set `DATABASE_URL` to a disposable PostgreSQL 16 server with `max_connections` o
 
 | What | Command |
 |---|---|
-| Unit tests of the real-model step | `node --test packages/sdk/test/unit/real-model-step.test.mjs` |
+| Unit tests of the real-model step and of the helpers for live tests | `node --test packages/sdk/test/unit/real-model-step.test.mjs packages/sdk/test/unit/tool-results.test.mjs packages/sdk/test/unit/model-selection-readiness.test.mjs` |
 | Tests of the two helpers | `cd packages/sdk && npx vitest run test/local/lock-waits.test.js test/local/scripted-suite.test.js` |
 | All unit tests | `npm run test:unit --workspace=pilotswarm-sdk` |
 | The tests that moved to the scripted model | `cd packages/sdk && npx vitest run test/local/fault-injection-live.test.js test/local/turn-control.test.js test/local/durability.test.js`, and the other "Scripted" files of `design-spec.md`, section (i) |
@@ -26,6 +26,7 @@ Set `DATABASE_URL` to a disposable PostgreSQL 16 server with `max_connections` o
 | Lock waits of other files, the eight others | An index build waits for the transaction that the test holds. The statement that the test expects to wait comes later. | The probe says yes too early | The probe says yes only for the test's own statement |
 | Too many requests at once | A local token budget stands in front of the provider and refuses what is above it. The eight live files of the issue run together. | Fails, or passes only after a retry | Passes, and nothing is refused |
 | Retention after the end of a test | The clean-up step starts one second late. | Fails | Passes |
+| Record of a confirmed steer | The worker stores the record two seconds late. | The three steer cases fail | Pass |
 | Text rendered after the preview opens | The page handles the opened preview half a second late. | Fails | Passes |
 | Chat mounted again after a resize | The page handles a resize 10 to 60 milliseconds late. | Fails in some runs | Passes in all runs |
 
@@ -64,6 +65,9 @@ Each row is one run of each kind. "Old" is the test on `main`, and "new" is the 
 | `sweeper-final-check` beside index builds | 4 of 8 runs fail, both T4 cases | 0 of 8 runs fail |
 | `cms-event-type-filter` on a new database, beside schema drops that stay open for 300 ms | 8 of 8 runs fail: `could not open relation with OID` | 0 of 8 runs fail |
 | `workflow-definition-test`: the clean-up starts one second late | Fails: `expected 6 to be less than or equal to 5` | Passes |
+| `turn-control`, steer during a multi-tool turn: the record is late | Fails: `the run confirmed the steer` | Passes |
+| `turn-control`, steer during a long tool call: the record is late | Fails: `confirmed after the tool ended` | Passes |
+| `turn-control`, Stop after a steer: the record is late | Fails: `the model answered after the steer: not reached within 180000 ms` | Passes |
 | `live-turn.spec.mjs`: the page handles the opened preview late | 3 of 3 runs fail | 3 of 3 pass |
 | `chat-calls.spec.mjs`: the page handles a resize 10 to 60 ms late | 15 of 64 runs fail | 64 of 64 pass |
 
@@ -86,6 +90,10 @@ An index build waits only for a transaction that uses a snapshot when the build 
 
 The `cms-event-type-filter` failure depends on the query plan. On a new database, PostgreSQL applied the schema name last, so the old query built the index definitions of every schema. On a database with more tables, it applied the schema name first. There the old test passed 25 of 25 runs beside index builds and quick drops, and 8 of 8 beside the slow drops.
 
+**A flaw in this change, found by its own regression run.** One run of the edited files failed in the `turn-control` case with a steer during a long tool call. With ten copies of that case at a time, 6 of 50 failed. After a steer, the CLI moves the running shell to the background. When the shell ends at once, the CLI adds its own notice after the steer. The script then answered the notice. It now looks for the last prompt of a person.
+
+Then 4 of 60 copies failed in the check of the stored order, which is the same as on `main`. That check is the first new row of `turn-control` in cause 5. With both fixes, 120 copies of the whole file passed, ten at a time.
+
 ### Results: the real-model step
 
 **Contention.** The eight live files of the issue ran together, behind a local budget of 300,000 tokens in a minute. That is the limit of the test account. The local budget counts a little more than the account does, so the account itself refused nothing. "Old" is `main` with eight files at a time. "New" is this branch with its real-model step.
@@ -100,13 +108,15 @@ The `cms-event-type-filter` failure depends on the query plan. On a new database
 | `session-regen` | 16 of 20 | 1 of 1 | 0 | 0 of 1 |
 | `token-manager-new-sessions` | 34 of 43 | 1 of 1 | 0 | 0 of 1 |
 | `wait-content-leak` | 42 of 57 | 1 of 3, with up to three attempts | 0 | 0 of 3, with one attempt |
-| All | 263 of 397 | 14 of 23 | 0 of 177 | 0 of 23 |
+| All | 263 of 397 | 14 of 23 | 0 of 173 | 0 of 23 |
 
 The old run took 18 minutes, and the new one 22.
 
 **Refusals or another answer?** Some old reports say that the model answered differently, or that no Workflow started. Two cases of `workflow-definition-delete-real-model` failed in the old run because no Workflow had started. Requests of that file were refused in the same run. Without refusals, all three cases passed. One run cannot exclude that a model sometimes answers differently.
 
-**A tighter budget.** An earlier version of the gateway ran with a budget of 200,000 tokens. Nothing was refused, but two cases reached their own time limit of 240 seconds while requests waited. The run was stopped after that. The gateway now sends sooner, and such a failure names the wait. The rule stays: when the provider gives much less than the tests need, they fail.
+**Earlier versions of the gateway.** The table shows the final one. A version before it had one refused request in 172, and `session-regen` failed with `MODEL REQUEST REFUSED (1 while this test ran)`. The gateway had counted the minute of a request from its send, and the provider counts it later. The simulated provider in `real-model-step.test.mjs` now guards this.
+
+**A tighter budget.** The first version ran with a budget of 200,000 tokens. Nothing was refused, but two cases reached their own time limit of 240 seconds while requests waited. The run was stopped after that. The gateway now sends sooner, and such a failure names the wait. The rule stays: when the provider gives much less than the tests need, they fail.
 
 **Refusals and the list.**
 
@@ -122,6 +132,8 @@ A local server stood in for GitHub Copilot in the two rows of the native path.
 
 **The new real-model cases.** Each one ran three times and passed three times: six in `runtime-paths-real-model`, one in `model-selection` and one in `session-policy-behavior`. The case for the same worker failed at first, because the check read the wrong field of the event. The check is corrected.
 
+The checks of three cases then became stricter, and each passed three times again. The fact check needs the result of the read. The sub-agent check needs the report. The switch check needs the model name in the API usage after the switch. The switch case also passed with two providers that have one model each.
+
 **The first full run on this branch**, before the review: 51 files of the second step in 30 minutes, with no refused request. The other 456 files took 43 minutes. It had 19 failures. Of these, 16 belong to issue 595 or need a Claude model.
 
 The other three were in `worker-provider-lifecycle`, and this change caused them. The setup file used `fetch`, which left a timer in the test process, and that test counts timers. The setup file now uses a plain HTTP request, and the test passes in the suite's configuration. The three full runs of the acceptance come after the review, on the final commit.
@@ -132,7 +144,13 @@ The other three were in `worker-provider-lifecycle`, and this change caused them
 |---|---|---|
 | After a switch to another provider, the worker keeps the credential of the first one | Both "Cross Provider" cases pass | Both fail: `Expected "scripted-other:scripted-model" but got "scripted:scripted-model"` |
 | One test ends between the request of another one and its check | The request is gone | `scripted-suite.test.js` passes |
+| Two answers arrive in the other order, with 100,000 tokens left | A request of 150,000 goes out | It waits until the minute is over |
+| An answer has no rate headers, with 10,000 tokens left | A request of 40,000 goes out | It waits until the minute is over |
+| The provider counts a request some time after it was sent | The simulated provider refuses a request in schedule 1 | No refusal in 500 schedules |
+| Tokens that came free are already in a later report | The simulated provider refuses a request in schedule 236 | No refusal in 500 schedules |
 | The turn that starts a child ends between the client's look at the last reply and its next send | `check-agents` fails: it reads `Started.` | `check-agents` passes |
+
+The model-switch cases now wait for the end of the automatic continuation before they send the next prompt. With the continuation 8 seconds late, the earlier version passed too, because the call before it already waited. So this wait is a clearer check, not the fix of a seen failure.
 
 ## Each edited test
 
@@ -146,11 +164,14 @@ The other three were in `worker-provider-lifecycle`, and this change caused them
 | `model-selection` "A Real Model Calls the Tool" | A real model calls `set_session_model` with the exact id, and the next turn runs on that model. |
 | `session-policy-behavior` "Named Agent Title Comes From a Real Model" | A real model writes the title. The fallback title does not count. |
 | `lock-waits.test.js` | An index build that waits for the test's transaction does not count. The statement that needs the row does. |
-| `scripted-suite.test.js` | A test keeps its requests while another test of the file ends. |
+| `scripted-suite.test.js` | A test keeps its requests when another test of the file ends. The script answers a steer also when the CLI adds a notice about a shell after it. |
+| `tool-results.test.mjs` | A fact counts as read back only when a later read returned the stored value. A child counts as checked only when a report has its id and status. The right word in the reply is not enough. |
+| `model-selection-readiness.test.mjs`, one new case | A live switch works with two providers that have one model each. |
 | `real-model-step.test.mjs`, the list | Every listed file exists. The two steps cover all files once. Each `*-real-model` file and each opt-in live file is in the list. |
-| `real-model-step.test.mjs`, refusals | A refusal counts once, also when a later request succeeds, when the answer breaks off, and inside a stream. A quoted refusal does not count. |
+| `real-model-step.test.mjs`, refusals | A refusal counts once, also when a later request succeeds, when the answer breaks off, and inside a stream. A quoted refusal does not count. The expected answer to a request without the integration id does not count, and the same text on any other request does. |
 | `real-model-step.test.mjs`, addresses | Azure addresses with and without a deployment reach the same path as before. A catalog with a decision provider still loads. A catalog that cannot be read stops the run. |
-| `real-model-step.test.mjs`, the line | The clock is controlled. A request waits for room. Small requests do not overtake a large one. A wait that is too long ends by name. |
+| `real-model-step.test.mjs`, the line | The clock is controlled. A request waits for room. Small requests do not overtake a large one. A wait that is too long ends by name. Answers in another order, answers without headers and refused requests do not bring spent tokens back. The line goes on when the minute is over. |
+| `real-model-step.test.mjs`, a simulated provider | 500 schedules of ten minutes with random sizes, times and missing headers. The queue never sends more than the provider has left, and no request waits too long. |
 
 ## Three more files to watch
 

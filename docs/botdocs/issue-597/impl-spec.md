@@ -9,8 +9,11 @@ New file: `packages/sdk/test/helpers/scripted-suite.mjs`. It uses `startScripted
 | Export | What it does |
 |---|---|
 | `startScriptedCatalog(label, opts)` | Starts the server and writes a model catalog that names it. The catalog is the process's catalog until `close()`. |
-| `useScriptedModel(import.meta.url, opts)` | The same for each test of a file. After each test it restores the first responder and forgets the requests. |
+| `useScriptedModel(import.meta.url, opts)` | The same for each test of a file. After each test it restores the first responder. The requests stay recorded until the file ends, so a test selects its own by prompt. |
+| `scriptedModelOfFile(label, opts)` | The steps of `useScriptedModel` without the Vitest hooks, for the test of the helper. |
+| `providerOfRequest(record)` | The provider whose credential a recorded request carried. |
 | `answersFor({ "part of the prompt": [step, step] })` | A responder. The first entry whose text is in the prompt answers. |
+| `withoutCliNotices(body)` | The request without what the Copilot CLI adds by itself: a notice that a background shell ended, and its own call to read that shell. `answersFor` uses it, so a notice after a steer does not hide the steer. |
 | `SCRIPTED_MODEL_REF` | The model's name, `scripted:scripted-model`. |
 
 A prompt or step without an entry gets HTTP status 400 with a message, so the turn fails. It never gets a default answer.
@@ -21,7 +24,7 @@ A worker process that a test forks inherits the catalog, because it is an enviro
 
 Each file calls `useScriptedModel` and gives its answers. The test bodies stay as they were, except for the checks that are now exact. `design-spec.md`, section (i), lists each test.
 
-The requests of a file stay recorded until the file ends, because tests of a `describe.concurrent` file share one scripted model. A test selects its requests by prompt. `sub-agents/check-agents` waits for the reply to the request that carries the result of `check_agents`, not for the next reply.
+Tests of a `describe.concurrent` file share one scripted model. That is why its requests stay recorded. `sub-agents/check-agents` waits for the reply to the request that carries the result of `check_agents`, not for the next reply.
 
 `model-selection` and `session-policy-behavior` mix both kinds. Only the scenarios that do not need the model call `startScriptedCatalog`. The model-switch scenarios get two scripted providers with different credentials, so a request shows which provider the worker used. Before, the cross-provider scenarios returned early when the catalog had one provider.
 
@@ -47,6 +50,7 @@ A statement that needs a row or a table of the test waits with the event `transa
 
 | File | Event |
 |---|---|
+| `turn-control.test.js`, three steer cases | The record of the confirmed steer. The order comes from the messages of the model request, because the worker stores that record without waiting for it. |
 | `workflow-definition-test.test.js` | The list of tests is at most as long as the kept number. Two cases share the function `testsAfterRetention`. |
 | `live-turn.spec.mjs` | The last line of the preview is on the page. |
 | `chat-calls.spec.mjs` | Both calls are visible in the new layout, after the closed groups are opened again. |
@@ -73,9 +77,16 @@ What the gateway does with a request:
 | `real-model` | No room in 150 seconds | Does not send the request. Answers with status 400 and records that reason for the file. |
 | `real-model` | The provider answers 401, 403, 429, 503 or 529, or a stream has a rate-limit error | Records a refusal for the file when the status or the event arrives. Passes the answer on. |
 | both | A request that uses no model, for example a model list | Passes it on. |
-| both | GitHub Copilot answers that it does not offer the model to this client | Passes the answer on. It is no refusal: a live test asks for it. |
+| `real-model` | GitHub Copilot answers 403 that it does not offer the model to this client | A refusal, with one exception. Two opt-in live files send one request without the integration id, to see this answer. Only that request, in these files, on the native path, is no refusal. |
 
-The budget is the number that the provider's last answer reported as left, less the size of the requests on their way. The tokens of an own request are free again a minute after it was sent. The whole limit is free a minute after the last answer. Each model has its own budget.
+Each model has its own budget. It starts from what the provider reported as left:
+
+| Case | Rule |
+|---|---|
+| Answers of requests that overlapped arrive in any order | Any of them can be the one that the provider counted last, so the lowest report counts. A request that was sent after an answer replaces the report of that answer. |
+| An own request has no answer yet, or its answer has no rate headers | Its tokens stay off the budget until a report surely contains it, or until a minute after its answer. |
+| A minute after the answer of an own request | Its tokens are free again, unless the provider refused it. The provider can count a request at any time until it answers. They are added only when no report can have them yet. |
+| The last report is a minute old | The whole limit is free, less the own requests that no report contains and whose minute is not over. |
 
 Sizes are estimates. In 525 measured requests, a token had 4.6 to 5.8 bytes. The gateway counts four bytes for a token that it needs, and six for one that comes free.
 

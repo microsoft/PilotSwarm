@@ -114,7 +114,7 @@ describe("FB-028: a typed input that loses a deadlock is retried, not failed bac
             // released it early, the blocker took the parent row first, and acceptInput then waited on the parent
             // with no cycle at all until its 10 s lock_timeout fired. pg_blocking_pids asks the only question that
             // matters here - is someone waiting for a row MY blocker holds. (Its raw answer also names another file's CREATE
-            // INDEX CONCURRENTLY, which waits for every open transaction: see lock-waits.mjs.)
+            // INDEX CONCURRENTLY, if that started while a statement of the blocker ran: see lock-waits.mjs.)
             const blockedNow = async () => (await pool.query(
                 `SELECT count(*)::int AS n FROM pg_stat_activity WHERE ${WAITS_ON_LOCK_OF_1}`, [blockerPid]
             )).rows[0].n;

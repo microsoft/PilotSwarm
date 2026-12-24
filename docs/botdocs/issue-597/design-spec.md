@@ -52,7 +52,7 @@ Six causes explain every file in the issue but one. That file is `workflow-sean-
 | 2 | The test proves something about a model, but too many of them run at once. | The `*-real-model` files, `session-regen`, `token-manager-new-sessions`, `wait-content-leak` |
 | 3 | The test wants one exact answer from a model. | `contracts` |
 | 4 | The test reads the state of the whole server. | `sweeper-final-check`, `cms-event-type-filter`, and eight files with the same query |
-| 5 | The test does not wait for the event it needs. | `workflow-definition-test`, `live-turn.spec.mjs`, `chat-calls.spec.mjs` |
+| 5 | The test does not wait for the event it needs, or relies on an order that nothing guarantees. | `workflow-definition-test`, `live-turn.spec.mjs`, `chat-calls.spec.mjs`, three steer cases of `turn-control` |
 | 6 | The remote test database was blocked. | `workflow-approval-agent`, `workflow-carry` |
 
 The repro shows cause 1. This is what happens in the others:
@@ -65,6 +65,7 @@ The repro shows cause 1. This is what happens in the others:
 | 5 | The controller deletes old test runs after it reports the end of one. The test read the list between the two. |
 | 5 | The browser opens a preview first, and the page renders its text after that. The test measured the empty box. |
 | 5 | A resize mounts the chat again with its groups closed. The test opened the groups once, sometimes before that. |
+| 5 | The worker stores its record of a confirmed steer apart from the other events, and does not wait for it. The test compared the stored order of the two, or read the record once. |
 
 ## (e) The fix
 
@@ -86,7 +87,7 @@ The second path is a test that does need the model:
 | 1 | All other files are done. Two files of the real-model step run. |
 | 2 | A request of 30,000 tokens arrives. The provider's last answer said that 12,000 are left in this minute. |
 | 3 | The request waits. A smaller request that comes later waits behind it. |
-| 4 | The provider counts a request for a minute. When enough earlier requests are a minute old, this one goes to the provider, once. |
+| 4 | The provider counts a request for a minute. When the minute of enough earlier requests is over, this one goes to the provider, once. |
 | 5 | The provider answers, and the test goes on. |
 | 5b | If the provider refuses the request, the test fails: `MODEL REQUEST REFUSED ... exceeded token rate limit`. This also holds when a later request succeeds. |
 | 5c | If there is no room in 150 seconds, the request is not sent. The test fails with that reason. |
@@ -100,7 +101,7 @@ What changed for each cause:
 | 2 | `vitest.suite.config.js` has two steps, and `test/real-model-files.json` lists the files of the second one. A small gateway makes requests wait in line for room, reports refusals, and refuses a file that is not in the list. Providers with a base URL and the native GitHub Copilot path both pass through it. |
 | 3 | The test compares the tool list in the request with the tool list of the session. |
 | 4 | The tests count only a wait for a row or table lock. PostgreSQL reports the wait of a `CREATE INDEX CONCURRENTLY` as another kind. `cms-event-type-filter` looks up its own table first. |
-| 5 | The tests wait for the clean-up step, for the rendered text, and for the layout after a resize. |
+| 5 | The tests wait for the clean-up step, for the rendered text, and for the layout after a resize. The steer cases read the order from the request that the model got. |
 | 6 | No change. See (f). |
 
 ### What still proves the real-model path
@@ -144,11 +145,13 @@ Product code, SDK exports, events, stored columns, product settings and feature 
 | Shell variable | `SDK_SUITE_CONFIG` in `scripts/run-tests.sh` |
 | `helpers/model-gateway.mjs` | `startModelGateway`, `createTokenQueue`, `behindGateway`, `catalogBehindGateway`, `UNLISTED_FILE`, `UNLISTED_DECISION_URL`, `NATIVE_ROUTES`, `NATIVE_UPSTREAM`, `MAX_WAIT_MS` |
 | `helpers/model-access.global.mjs`, `helpers/model-access.setup.mjs` | Start the gateway for each step, and connect each test file to it |
-| `helpers/scripted-suite.mjs` | `useScriptedModel`, `startScriptedCatalog`, `answersFor`, `providerOfRequest`, `SCRIPTED_PROVIDER`, `SCRIPTED_MODEL`, `SCRIPTED_MODEL_REF` |
+| `helpers/scripted-suite.mjs` | `useScriptedModel`, `startScriptedCatalog`, `answersFor`, `providerOfRequest`, `withoutCliNotices`, `scriptedModelOfFile`, `SCRIPTED_PROVIDER`, `SCRIPTED_MODEL`, `SCRIPTED_MODEL_REF` |
 | `helpers/lock-waits.mjs` | `WAITS_ON_LOCK_OF_1` |
+| `helpers/tool-results.mjs` | `successfulCalls`, `factReadBack`, `childStatusReport`, `replyAfter`: what stored events prove about a tool call |
+| `helpers/model-selection.mjs`, an existing helper | `findSwitchTarget`. Its other functions did not change. |
 | Local HTTP | One gateway for each step, on a free port of `127.0.0.1`. After each test, the setup file reads a report from it: the refusals of its file, and its longest wait. |
 | New reads in existing tests | `workflow-join-robust` asks `pg_backend_pid()` for the lock holder. `sub-agents/check-agents` reads the transcript until the reply is there. `workflow-definition-test` reads the list of test runs until the clean-up is done. |
-| New tests | `runtime-paths-real-model.test.js` (6 cases), `lock-waits.test.js` (1), `scripted-suite.test.js` (2), `real-model-step.test.mjs` (19), and one case each in `model-selection` and `session-policy-behavior` |
+| New tests | `runtime-paths-real-model.test.js` (6 cases), `lock-waits.test.js` (1), `scripted-suite.test.js` (2), `real-model-step.test.mjs` (23) and `tool-results.test.mjs` (3). One case each in `model-selection`, `session-policy-behavior` and `model-selection-readiness.test.mjs`. |
 | Moved variable | `PS_INTERRUPT_TEST_MODEL` now selects the model of the timer case in `runtime-paths-real-model`. Before, `wait-interrupt` read it. |
 
 ## (f) What the fix does not cover
@@ -197,11 +200,11 @@ The approval names what may be edited. That is the files of the issue, the two f
 |---|---|---|---|
 | `fault-injection-live`, five kill cases (F2, F3, F4, F5, F6b) | Replies 1, 2 and 3 are not empty | Scripted. Replies are `4`, `6` and `10`. Versions as before. | 1 |
 | `fault-injection-live`, F6 | Replies 1 and 2 are not empty | Scripted. Replies are `4` and `6`. | 1 |
-| `turn-control`, steer during a multi-tool turn | Outcome, order and one steer in the transcript | Scripted. Same, and a model request carries the steer, and its answer is in the transcript. | 1 |
-| `turn-control`, steer during a long tool call | Outcome and order | Scripted. Same, with the same two additions. | 1 |
-| `turn-control`, steer held before the first send | Outcome `delivered` | Scripted. Same, with the same two additions. | 1 |
+| `turn-control`, steer during a multi-tool turn | Outcome, and one steer in the transcript. A reply is stored after the record of the confirmation, which is read once. | Scripted. Same outcome and count. The record is waited for. The reply answers the steer, and the model request of that reply carries the steer. | 1, 5 |
+| `turn-control`, steer during a long tool call | Outcome. The record of the confirmation is stored after the end of the tool. | Scripted. Same outcome. The tool ended. In the request of the reply, the steer comes after the result of the tool. | 1, 5 |
+| `turn-control`, steer held before the first send | Outcome `delivered` | Scripted. Same. The reply answers the steer, and its request carries the steer. | 1 |
 | `turn-control`, Stop during a turn | The next reply is not empty | Scripted. The next reply is `NEXT`. | 1 |
-| `turn-control`, Stop after a steer moved a shell to the background | The next reply is not empty and holds no busy error | Scripted. The next reply is `NEXT`. | 1 |
+| `turn-control`, Stop after a steer moved a shell to the background | Before the Stop, any reply is stored after the record of the confirmation. The next reply is not empty and holds no busy error. | Scripted. Before the Stop, the reply answers the steer, and its request carries the steer. The next reply is `NEXT`. | 1, 5 |
 | `turn-control`, late steer and steers that race the end of a turn. Stop with a pending steer, with earlier commands, before the send, and too late. No controls. Lost notification. | Outcomes, events and counts | Scripted. Same checks. | 1 |
 | `durability` "Short Wait" and "Durable Timer" | The reply contains `10` or `Berlin` | Scripted. Same checks. | 1 |
 | `durability` "Durable Timer CMS States" | States | Scripted. Same, and the reply is `done`. | 1 |
@@ -224,10 +227,13 @@ The approval names what may be edited. That is the files of the issue, the two f
 | `sub-agents/check-agents` | At least one child. No check of the report. | Scripted. One child. The report in the model request has its id and status, and the reply to that request is in the transcript. | 1 |
 | `sub-agents/child-metadata`, `sub-agents/custom-no-skill` | The child's row | Scripted. Same checks. | 1 |
 | `sub-agents/keep-alive-after-task` | At least two replies | Scripted. Same, and they are `ECHO: ALPHA` and `ECHO: BETA`. | 1 |
-| `model-selection`, "Same Provider" switches, by the control plane and by the tool | A reply exists. State, events and turn records. Up to three attempts. | Scripted. The reply is `READY`. The first request, the continuation and the follow-up each carry the right model and the credential of the right provider. One attempt. | 1 |
-| `model-selection`, "Cross Provider" switches, by the control plane and by the tool | The same, but the test returned early with one provider. Up to three attempts. | Scripted with two providers that have different credentials. Same new checks, and it always runs. One attempt. | 1 |
+| `model-selection` "Control Plane, Same Provider" | A reply exists. State, events and turn records. It returned early, as a pass, when the catalog had no such target. One attempt. | Scripted with two providers that have different credentials, so it always runs. The reply is `READY`. The first request, the continuation and the follow-up each carry the right model and the credential of the right provider. The follow-up is sent only after the end of the continuation. One attempt. | 1 |
+| `model-selection` "LLM Tool, Same Provider" | The same old check. Up to three attempts. | The same new check. One attempt. | 1 |
+| `model-selection` "Control Plane, Cross Provider" | The same old check. Up to three attempts. | The same new check. One attempt. | 1 |
+| `model-selection` "LLM Tool, Cross Provider" | The same old check. One attempt. | The same new check. One attempt. | 1 |
 | `model-selection`, refused switch | The model and the events do not change | Scripted. Same checks. | 1 |
-| `model-selection`, default model | A reply exists | Scripted. The reply is `Hello`, and the request names the default model. | 1 |
+| `model-selection` "Default Model Recorded" | The default model is stored. A reply exists. Up to three attempts. | Scripted. Same, and the reply is `Hello`, and the request names the default model. One attempt. | 1 |
+| `model-selection` "Management List Models Includes Reasoning Metadata" | The model list has the reasoning data. Up to three attempts. | Same checks, one attempt. It calls no model, so a refused request cannot fail it, and nothing in it varies between attempts. | None |
 | `session-policy-behavior`, title | The title starts with `Alpha:` and is not the first one. Up to three attempts. | Scripted. The title is `Alpha: Database Migration Strategies`. One attempt. The new real-model case keeps the old checks and also refuses the fallback title. | 1 |
 | `wait-content-leak`, three cases | Text before and after the wait. Up to three attempts. | Same checks, one attempt | 2 |
 | `contracts` "LLM Sees Exact Always-On Toolset" | A model's list of names equals the session's metadata, on two turns | The list in the model request equals the metadata, on two turns. New name: "Model Request Carries Exact Always-On Toolset". | 3 |
@@ -248,7 +254,7 @@ The approval names what may be edited. That is the files of the issue, the two f
 | `live-turn.spec.mjs`, preview | Sizes, read once the box is visible | Same, read once the last line is in the box | 5 |
 | `chat-calls.spec.mjs`, layout at each width | The groups are opened once, then 5 seconds of layout checks | The closed groups are opened before each look. Same checks, same 5 seconds. | 5 |
 
-`scripts/run-tests.sh` now passes the suite configuration to Vitest. No existing test helper changed.
+`scripts/run-tests.sh` now passes the suite configuration to Vitest. In the existing helpers, `model-selection.mjs` has one new function, and nothing else changed.
 
 ## Source references
 

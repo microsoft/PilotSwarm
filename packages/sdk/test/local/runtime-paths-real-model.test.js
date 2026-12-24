@@ -22,6 +22,7 @@ import { preflightChecks, useSuiteEnv } from "../helpers/local-env.js";
 import { withClient } from "../helpers/local-workers.js";
 import { createCatalog } from "../helpers/cms-helpers.js";
 import { createNativeToolWorkload } from "../helpers/native-tool-workload.mjs";
+import { childStatusReport, factReadBack, replyAfter } from "../helpers/tool-results.mjs";
 import { awaitOutcome, until } from "../helpers/turn-control-harness.mjs";
 
 const TIMEOUT = 300_000;
@@ -49,13 +50,14 @@ describe("runtime paths on a real model", () => {
         await withCatalog(getEnv(), {}, async (client, catalog, worker) => {
             // The provider checks the schema of each tool before the model runs.
             const session = await client.createSession({ toolNames: [...worker.toolRegistry.keys()] });
-            const answer = await session.sendAndWait(
+            await session.sendAndWait(
                 "Store one durable fact with the key probe/color and the value teal. Read it back, then reply with only the value that you read.",
                 TURN_TIMEOUT,
             );
-            const called = (await eventsOf(catalog, session.sessionId, "tool.execution_start")).map((event) => event.data?.toolName);
-            expect(called).toEqual(expect.arrayContaining(["store_fact", "read_facts"]));
-            expect(answer.toLowerCase()).toContain("teal");
+            const events = await catalog.getSessionEvents(session.sessionId);
+            const read = factReadBack(events, { key: "probe/color", value: "teal" });
+            expect(read, "store_fact stored the value, and a later read_facts returned it").not.toBeNull();
+            expect(replyAfter(events, read.seq, (text) => /teal/i.test(text)), "the reply comes after the read").not.toBeNull();
         });
     });
 
@@ -107,10 +109,11 @@ describe("runtime paths on a real model", () => {
                 + "2. Call check_agents once. 3. Reply with one line: CHILD-ID followed by the full id of the sub-agent that check_agents reported.",
             );
             const child = await until(async () => (await catalog.listSessions()).find((row) => row.parentSessionId === session.sessionId), "the child session", TURN_TIMEOUT);
-            await until(async () => (await answersOf(catalog, session.sessionId)).some((answer) => answer.text.includes("CHILD-ID") && answer.text.includes(child.sessionId)),
-                "the reply with the child's id", TURN_TIMEOUT);
-            const called = (await eventsOf(catalog, session.sessionId, "tool.execution_start")).map((event) => event.data?.toolName);
-            expect(called).toEqual(expect.arrayContaining(["spawn_agent", "check_agents"]));
+            const report = await until(async () => childStatusReport(await catalog.getSessionEvents(session.sessionId), child.sessionId),
+                "a check_agents result with the child's id and status", TURN_TIMEOUT);
+            // spawn_agent gives the id too, so only a reply after the report counts.
+            await until(async () => replyAfter(await catalog.getSessionEvents(session.sessionId), report.seq,
+                (text) => text.includes("CHILD-ID") && text.includes(child.sessionId)), "the reply with the child's id, after the report", TURN_TIMEOUT);
         });
     });
 

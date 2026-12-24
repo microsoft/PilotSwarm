@@ -27,7 +27,7 @@ import { handleTurnResult, processPrompt } from "../../src/orchestration/turn.ts
 import { handleCommand } from "../../src/orchestration/lifecycle.ts";
 import { emptyIntakeState } from "../../src/orchestration/intake-state.ts";
 import { answersFor, providerOfRequest, startScriptedCatalog, SCRIPTED_MODEL_REF } from "../helpers/scripted-suite.mjs";
-import { findConfiguredModel, findSameProviderModel, matchesModel, isCompletedTurnOnModelAfter, assertRootTurnModel } from "../helpers/model-selection.mjs";
+import { findConfiguredModel, findSameProviderModel, findSwitchTarget, matchesModel, isCompletedTurnOnModelAfter, assertRootTurnModel } from "../helpers/model-selection.mjs";
 
 const TIMEOUT = 180_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -257,6 +257,12 @@ async function switchModel(env, { modelProvidersPath, model: endpoint }, { initi
 
             const targetShort = target.modelName;
             const fromShort = from.modelName;
+            // Both providers have a model of the same name, so the metric of the turn that asked for the switch matches the
+            // target too. The answer to the runtime's own prompt shows that the continuation ran. Then wait for its end.
+            const { event: continued } = await pollForEvent(catalog, session.sessionId,
+                (event) => event.seq > boundarySeq && event.eventType === "assistant.message" && event.data?.content === "Continuing.", "the automatic continuation's answer");
+            await pollForEvent(catalog, session.sessionId,
+                (event) => event.seq > continued.seq && event.eventType === "session.turn_completed", "the end of the automatic continuation");
             await pollForTurnMetric(
                 catalog,
                 session.sessionId,
@@ -340,8 +346,8 @@ async function testRealModelSwitchesItself(env) {
         const models = worker.modelProviders.allModels;
         const from = findConfiguredModel(models, TEST_GPT_MODEL);
         assertNotNull(from, `configured model for ${TEST_GPT_MODEL}`);
-        const target = findSameProviderModel(models, from);
-        assertNotNull(target, `a second model of provider ${from.providerId}`);
+        const target = findSwitchTarget(models, from, { githubToken: process.env.GITHUB_TOKEN });
+        assertNotNull(target, `a second usable model in the catalog, besides ${from.qualifiedName}`);
         const session = await client.createSession({ model: from.qualifiedName });
         const catalog = await createCatalog(env);
         try {
@@ -349,13 +355,17 @@ async function testRealModelSwitchesItself(env) {
                 `Call the set_session_model tool exactly once to switch this session to the exact model \`${target.qualifiedName}\`. ` +
                 `Use that literal qualified id. Do not ask for confirmation.`,
             );
-            const { turn } = await pollForTurnMetric(catalog, session.sessionId,
-                (candidate) => isCompletedTurnOnModelAfter(candidate, target, 0), `a turn on ${target.qualifiedName}`);
-            const { event } = await pollForEvent(catalog, session.sessionId,
-                (candidate) => candidate.eventType === "session.model_changed", "session.model_changed");
-            assertEqual(matchesModel(event.data?.newModel, target), true, `the model named ${target.qualifiedName} (got ${event.data?.newModel})`);
-            assertEqual(event.data?.source, "tool", "the model asked for the switch");
-            console.log(`  Turn ${turn.turnIndex} ran on ${turn.model}`);
+            const { event: changed } = await pollForEvent(catalog, session.sessionId,
+                (event) => event.eventType === "session.model_changed", "session.model_changed");
+            const { events } = await pollForEvent(catalog, session.sessionId,
+                (event) => event.seq > changed.seq && event.eventType === "session.turn_completed", "the end of the turn after the switch");
+            const asked = events.filter((event) => event.eventType === "tool.execution_start" && event.data?.toolName === "set_session_model")
+                .map((event) => event.data?.arguments?.model);
+            assertEqual(asked.join(), target.qualifiedName, "the model called set_session_model once, with the exact id");
+            assertEqual(changed.data?.source, "tool", "the model asked for the switch");
+            assertEqual(matchesModel(changed.data?.newModel, target), true, `the session switched to ${target.qualifiedName} (got ${changed.data?.newModel})`);
+            const served = assertRootTurnModel(events.filter((event) => event.seq > changed.seq), target);
+            console.log(`  After the switch, API usage names ${[...new Set(served)].join(", ")}`);
         } finally {
             await catalog.close();
         }
