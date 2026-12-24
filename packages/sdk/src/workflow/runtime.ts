@@ -2422,13 +2422,13 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
     };
 
     /**
-     * The identity checks at an effect's entry. The effect runs once and stores what its activity threw, so a failed lookup
+     * The identity checks at a script or Decision effect's entry. These effects run once and store what their activity threw, so a failed lookup
      * is answered here with a fixed text (unavailable, IDENTITY_LOOKUP_FAILED); the lookup's own error, which can name
-     * hosts, goes to the worker's log only. State admission calls stepKindRefusalOf itself: a throw there is retried.
+     * hosts, goes to the worker's log only. Admission, spawn and agent steps call stepKindRefusalOf themselves: a throw there is retried.
      */
     const effectIdentityRefusalOf = async (run: WorkflowRunRow, node: { id: string; type: string }): Promise<NodeResultInput | null> => {
         try {
-            return await stepKindRefusalOf(run, node) ?? (node.type === "spawn" ? null : await runBindingRefusalOf(run));
+            return await stepKindRefusalOf(run, node) ?? await runBindingRefusalOf(run);
         } catch (error) {
             console.warn(`[workflow] run=${run.runId} state=${node.id}: the identity lookup failed; the step was refused: ${workflowErrorMessage(error)}`);
             return runtimeError("unavailable", node.type === "script" ? scriptIdentityLookupFailedMessage(run.workflowSessionId)
@@ -3871,8 +3871,8 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         if (node.type !== "spawn") throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `${executed.nodeId} is not a spawn state.`);
         // The current step-kind policy is checked again at the effect's entry, and on each retry, so a step
         // admitted under an older policy (before a restart, a worker roll or a changed setting) never starts its effect.
-        const identityRefusal = await effectIdentityRefusalOf(run, node);
-        if (identityRefusal) return { kind: "result", result: identityRefusal };
+        const kindRefusal = await stepKindRefusalOf(run, node);
+        if (kindRefusal) return { kind: "result", result: kindRefusal };
         if (run.mode === "test") {
             throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `Spawn state ${executed.nodeExecutionId} of a test run must be intercepted.`);
         }

@@ -452,17 +452,15 @@ async function admittedEffect(yaml, activity, identity, { stepKinds: policy }) {
     return { reached, details, text: value?.result?.valueText ?? null };
 }
 
-test("DID-14b a failed identity lookup refuses a Decision or spawn with a fixed text; nothing is reached and the lookup's own error is not shown", async (t) => {
+test("DID-14b a failed identity lookup refuses a Decision, which runs once, with a fixed text; nothing is reached and the lookup's own error is not shown", async (t) => {
     fresh(t);
     sealIdentityRegistry();
-    for (const [yaml, activity] of [[DECISION_YAML, "runDecision"], [SPAWN_YAML, "spawnChild"]]) {
-        const down = () => { throw new Error("getaddrinfo ENOTFOUND db-7.internal"); };
-        const refused = await admittedEffect(yaml, activity, down, { stepKinds: null });
-        assert.deepEqual(refused.reached, [], activity);
-        assert.equal(refused.details?.code, "IDENTITY_LOOKUP_FAILED", activity);
-        assert.match(refused.text, /IDENTITY_LOOKUP_FAILED/, activity);
-        assert.doesNotMatch(refused.text, /db-7/, activity);
-    }
+    const down = () => { throw new Error("getaddrinfo ENOTFOUND db-7.internal"); };
+    const refused = await admittedEffect(DECISION_YAML, "runDecision", down, { stepKinds: null });
+    assert.deepEqual(refused.reached, []);
+    assert.equal(refused.details?.code, "IDENTITY_LOOKUP_FAILED");
+    assert.match(refused.text, /IDENTITY_LOOKUP_FAILED/);
+    assert.doesNotMatch(refused.text, /db-7/);
 });
 
 test("DID-14 workflowStepKindRefusal: an admitted Decision or spawn of a session bound to an unlisted identity never reaches its effect", async (t) => {
