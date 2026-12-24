@@ -1,0 +1,19 @@
+# Implementation spec: a session that was told to end, ends (issue \#594)
+
+All code is in `packages/sdk/src/orchestration/`. "In a shutdown" means that `pendingShutdown` is set.
+
+| Step | File, function | Change |
+|---|---|---|
+| 1 | `queue.ts`, `FifoRefusalReason`, `reportUnstoredItems` | Add the reason `session-ending`, and name it in the error trace. |
+| 2 | `queue.ts`, `drain` and `sweepMessagesBeforePromptDispatch` | In a shutdown, a prompt or an answer takes the path of a message that is too large: report it, store nothing. The checks for a withdrawn message and for a second copy stay before it. |
+| 3 | `queue.ts`, `decide` | In a shutdown, start no turn. Run the poll when no poll timer is armed. Do the same when the pre-dispatch sweep found the command. |
+| 4 | `queue.ts`, `drain` | In a shutdown with no armed poll timer, look at the queue once and return to `decide`. |
+| 5 | `queue.ts`, `drain` | In a shutdown, look up deferred sub-agent statuses at once. The queued work that they waited for does not run any more. |
+| 6 | `queue.ts`, `drain` and the sweep | Return at once when a sub-agent's report ended the session. |
+| 7 | `queue.ts`, `drain`, and `runtime.ts`, `runLoop` | In a shutdown, do not advance a context regeneration. |
+| 8 | `turn.ts`, `processTimer`, case `agent-poll` | At the deadline call `finalizePendingShutdown`, not `failPendingShutdown`. |
+| 9 | `runtime.ts`, `runLoop` | Before the loop, clear a `pendingShutdown` that has no agent wait. |
+| 10 | `docs/formal/session-orchestration/OwnedRetry.tla` and its case files | Add the shutdown, its end and the start states of 1.0.88. Add `TLA+:` comments at steps 2, 3, 4, 8 and 9. |
+| 11 | `docs/architecture/orchestration/design.md` | Sections 4, 5, 6 and 8. |
+
+Not changed: `versionedContinueAsNew`, the archive code, every frozen version, and `beginGracefulShutdown`.
