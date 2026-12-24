@@ -1019,7 +1019,7 @@ test("R8-6 the legacy /api/rpc dispatch (runtime.call, raw params) refuses by ra
     assert.equal(titles.get("ida"), "rpc-renamed");
 });
 
-test("R8-8 the token routes answer the same fixed refusals for a selector (409) or an owner key (400); no upstream text passes", async (t) => {
+test("R8-9 the token routes answer the same fixed refusals for a selector (409) or an owner key (400); no upstream text passes", async (t) => {
     const { runtime } = row8Fixture();
     const call = await row8Http(t, runtime);
     const routes = [
@@ -1035,9 +1035,12 @@ test("R8-8 the token routes answer the same fixed refusals for a selector (409) 
         assert.deepEqual([stranger.status, stranger.body?.error?.code], [404, "NOT_FOUND"], route);
     }
     const { identityTokenRouteError } = await import("../identity-token-route-errors.js");
-    const mapped = identityTokenRouteError(Object.assign(new Error("secret-token"), { code: "IDENTITY_BINDING_IMMUTABLE", reason: "secret-token" }));
-    assert.equal(mapped.status, 409);
-    assert.doesNotMatch(JSON.stringify([mapped.message, mapped, mapped.reason ?? null]), /secret-token/);
+    for (const [code, variant, status] of [["IDENTITY_BINDING_IMMUTABLE", undefined, 409], ["IDENTITY_SELECTOR_INVALID", "owner-override", 400]]) {
+        const hostile = Object.assign(new Error("secret-token"), { code, variant, reason: "secret-token", fix: "secret-token", status: 200 });
+        const mapped = identityTokenRouteError(identityTokenRouteError(hostile));
+        assert.equal(mapped.status, status, code);
+        assert.doesNotMatch(JSON.stringify([mapped.message, mapped, mapped.reason ?? null]), /secret-token/, code);
+    }
 });
 
 test("R8-7 the create operations still take identityMode and identityId", async (t) => {

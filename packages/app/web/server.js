@@ -13,7 +13,7 @@ import { authenticateRequest, getAuthConfig, getAuthProvider } from "./auth.js";
 import { assertClientRestrictionConfigured } from "./auth/client-restriction.js";
 import { getPublicAuthContext } from "./auth/authz/engine.js";
 import { PortalRuntime, portalRuntimeOptions } from "./runtime.js";
-import { identityTokenRouteError, IDENTITY_TOKEN_ROUTE_METHODS } from "./identity-token-route-errors.js";
+import { identityTokenErrorResponse, IDENTITY_TOKEN_ROUTE_METHODS } from "./identity-token-route-errors.js";
 import { createApiRouter } from "./api/router.js";
 import { createRequireAuth, installCredentialIngressErrorBoundary, installPreRouteErrorBoundary } from "./pre-route-boundary.js";
 import { createWebhookRouter } from "./api/webhooks.js";
@@ -388,8 +388,8 @@ export async function startServer(opts = {}) {
         } catch (error) {
             if (identityEnabled && IDENTITY_TOKEN_ROUTE_METHODS.has(method)) {
                 // The token routes answer only their fixed allowlisted code and message.
-                const mapped = identityTokenRouteError(error);
-                res.status(mapped.status).json({ ok: false, error: { code: mapped.code, message: mapped.message } });
+                const answer = identityTokenErrorResponse(error);
+                res.status(answer.status).json(answer.body);
                 return;
             }
             const status = /Unsupported portal RPC method/i.test(String(error?.message || ""))

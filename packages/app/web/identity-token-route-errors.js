@@ -5,6 +5,7 @@
  * setIdentityTokenStop) on /api/v1, /api/rpc and runtime.call.
  * Kept apart from runtime.js so both transports apply it without loading the runtime.
  */
+import { identityBindErrorBody } from "./identity-bind-errors.js";
 import { identityBindError, IdentitySessionError, IDENTITY_BINDING_IMMUTABLE, IDENTITY_OWNER_OVERRIDE, IDENTITY_SELECTOR_INVALID } from "pilotswarm-sdk";
 
 /** The only codes and messages the token routes return, besides the two fixed rebind refusals. Anything else is INTERNAL_ERROR. */
@@ -57,4 +58,11 @@ export function identityTokenRouteError(error) {
     const clean = new IdentitySessionError(entry.message, code, entry.status);
     if (entry.status >= 500) clean.expose = true;
     return clean;
+}
+
+/** The status and body a token route answers, on /api/v1 and /api/rpc alike: a rebind refusal has the same body as on every other operation. */
+export function identityTokenErrorResponse(error) {
+    const mapped = identityTokenRouteError(error);
+    return identityBindErrorBody(mapped)
+        ?? { status: mapped.status, body: { ok: false, error: { code: mapped.code, message: mapped.message } } };
 }

@@ -341,6 +341,23 @@ test("P02 token routes answer only fixed allowlisted bodies on /api/v1 and /api/
     assert.equal(state.store.handoffs.size, 0, "no case wrote a handoff");
 });
 
+test("P02b a selector or owner key on a token route gets the common refusal body on /api/v1 and /api/rpc; nothing is written", async () => {
+    state.store = memoryStore();
+    const token = await mint();
+    const params = { requestId: "r-1", action: "act", token };
+    for (const [extra, status, code] of [[{ identity: "default" }, 409, "IDENTITY_BINDING_IMMUTABLE"], [{ subject: "mallory" }, 400, "IDENTITY_SELECTOR_INVALID"]]) {
+        const answers = [await v1("submit", { ...params, ...extra }, { token }), await rpc("submitIdentityToken", { ...params, ...extra }, { token })];
+        for (const r of answers) {
+            assert.equal(r.status, status, r.text);
+            assert.deepEqual(Object.keys(r.body).sort(), ["code", "error", "fix", "ok"]);
+            assert.equal(r.body.code, code);
+            assert.equal(r.text.includes(token), false);
+        }
+        assert.deepEqual(answers[0].body, answers[1].body);
+    }
+    assert.equal(state.store.handoffs.size, 0);
+});
+
 // ── end-to-end canary ───────────────────────────────────────────────────
 
 test("P03 end-to-end canary through real HTTP, the broker and the tool: success and every failure path leave no token or data key in any sink", async () => {

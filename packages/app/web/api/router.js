@@ -5,7 +5,7 @@ import { isCreateOperation, readRouteCreateInput } from "../identity-create-inpu
 import { getAuthConfig } from "../auth.js";
 import { getPublicAuthContext } from "../auth/authz/engine.js";
 import { errorDetail } from "./error-detail.js";
-import { identityTokenRouteError, IDENTITY_TOKEN_ROUTE_METHODS } from "../identity-token-route-errors.js";
+import { identityTokenErrorResponse, IDENTITY_TOKEN_ROUTE_METHODS } from "../identity-token-route-errors.js";
 import { identityBindErrorBody, sharingDisabledErrorBody } from "../identity-bind-errors.js";
 import { IDENTITY_REBIND_CONTAINERS, IDENTITY_REBIND_KEYS, sessionUpdateOperation } from "../identity-rebind-guard.js";
 
@@ -281,8 +281,8 @@ export function createApiRouter({ runtime, requireAuth }) {
                     const result = await runtime.call(op.name, params, req.auth);
                     res.json({ ok: true, result: result === undefined ? null : result });
                 } catch (error) {
-                    const mapped = identityTokenRouteError(error);
-                    res.status(mapped.status).json({ ok: false, error: { code: mapped.code, message: mapped.message } });
+                    const answer = identityTokenErrorResponse(error);
+                    res.status(answer.status).json(answer.body);
                 }
                 return;
             }
