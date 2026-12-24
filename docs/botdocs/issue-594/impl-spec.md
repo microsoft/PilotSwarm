@@ -7,7 +7,7 @@ All code is in `packages/sdk/src/orchestration/`. "In a shutdown" means that `pe
 | 1 | `queue.ts`, `FifoRefusalReason`, `reportUnstoredItems` | Add the reason `session-ending`, and name it in the error trace. |
 | 2 | `queue.ts`, `drain` and `sweepMessagesBeforePromptDispatch` | In a shutdown, a prompt or an answer takes the path of a message that is too large: report it, store nothing. The checks for a withdrawn message and for a second copy stay before it. |
 | 3 | `queue.ts`, `decide` | In a shutdown, start no turn. Run the poll when no poll timer is armed. Do the same when the pre-dispatch sweep found the command. |
-| 4 | `queue.ts`, `drain` | In a shutdown with no armed poll timer, end the pass before another message is read, so that `decide` polls. Do not put a fired poll in the queue: `decide` runs it itself. |
+| 4 | `queue.ts`, `shutdownPollGoesFirst` (new), called in `drain` and in the sweep before each message | In a shutdown, end the pass when the poll is due or has no timer, so that `decide` polls first. Do not put a fired poll in the queue: `decide` runs it itself. |
 | 5 | `queue.ts`, `drain` | In a shutdown, look up deferred sub-agent statuses at once. The queued work that they waited for does not run any more. |
 | 6 | `queue.ts`, `drain` and the sweep | Return at once when a sub-agent's report ended the session. |
 | 7 | `queue.ts`, `drain`, and `runtime.ts`, `runLoop` | In a shutdown, do not advance a context regeneration. |

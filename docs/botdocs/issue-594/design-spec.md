@@ -68,7 +68,7 @@ The other parts of the rule:
 | A sub-agent is busy at the deadline of `done` or `cancel` | It keeps the command in its queue and ends after its turn. |
 | A sub-agent is busy at the deadline of `delete` | It is stopped in its turn and deleted. This follows from the rule that `delete` deletes the session and its descendants. The delete step is the existing one. |
 | Prompts, schedules or an owed retry from before the command | They do not run. They end with the session. |
-| Model switches, or a context regeneration, during the wait | A due poll runs before the next message is read, so no number of switches holds the deadline back. The regeneration stops. |
+| Many messages or model switches, or a context regeneration, during the wait | A due poll runs before the next message is read, so no number of messages holds the deadline back. The regeneration stops. |
 | A session from release 0.8.27 that a message interrupted | People have used it since. The flag is cleared, the owed retry runs first, and the session goes on. |
 
 ## (f) What the fix does not cover
@@ -112,6 +112,7 @@ Callers see one changed result: at 60 seconds the command succeeds, where it ret
 | Event value | The reason `session-ending` in `reasons` of the existing event `session.fifo_overflow` |
 | Status reads: the poll | It reads the status of each sub-agent that has not ended. Before, only its 5-second timer started it. Now it also runs right after a model switch, or at the start of an execution without that timer. So there is at most one extra poll for each of these. |
 | Status reads: put-off lookups | A sub-agent's report that came behind queued prompts has its status read after their turn. During a shutdown it is read at once, because that turn never comes. One read for each such sub-agent, and only once. |
+| Clock reads | One before each message that the session takes during a shutdown, to see whether the poll is due. |
 | Queue reads | None. In a shutdown, a due poll now ends the pass, where the session looked at the queue again before. |
 | Fields, flags, settings, exports, events, stored columns | None |
 

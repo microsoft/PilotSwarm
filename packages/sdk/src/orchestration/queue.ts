@@ -835,6 +835,22 @@ export function settleQueuedWorkAfterDecide(runtime: DurableSessionRuntime, turn
     ctx.traceInfo(`[orch] no turn ran for the queued work; the ${released.timer.type} timer is armed again`);
 }
 
+/**
+ * Issue 594: whether decide must run a shutdown's poll before another message is taken: the poll is due, or a model switch
+ * cleared its timer. So neither a stream of messages nor an earlier intake write can hold the deadline back.
+ */
+// TLA+: docs/formal/session-orchestration/OwnedRetry.tla TakesMessage, ShutdownPoll
+function* shutdownPollGoesFirst(runtime: DurableSessionRuntime): Generator<any, boolean, any> {
+    const { state } = runtime;
+    if (!state.pendingShutdown) return false;
+    if (state.activeTimer?.type === "agent-poll") {
+        const now: number = yield runtime.ctx.utcNow();
+        if (now < state.activeTimer.deadlineMs) return false;
+        state.activeTimer = null;
+    }
+    return true;
+}
+
 export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any> {
     const { ctx, state } = runtime;
     const stash: any[] = [];
@@ -873,10 +889,7 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
             if (state.orchestrationResult !== null) return;
         }
 
-        // Issue 594: the shutdown's poll is due, or a model switch cleared its timer. Decide polls before another message is
-        // taken, so no stream of commands can hold back the deadline.
-        // TLA+: docs/formal/session-orchestration/OwnedRetry.tla ShutdownPoll
-        if (state.pendingShutdown && state.activeTimer?.type !== "agent-poll") break;
+        if (yield* shutdownPollGoesFirst(runtime)) break;
 
         if (state.legacyPendingMessage !== undefined) {
             msg = state.legacyPendingMessage;
@@ -1440,6 +1453,8 @@ function* sweepMessagesBeforePromptDispatch(runtime: DurableSessionRuntime): Gen
     const pendingClientMessageIds = new Set<string>();
 
     for (let i = 0; i < MAX_PREDISPATCH_SWEEP; i++) {
+        // The command can come in this sweep.
+        if (yield* shutdownPollGoesFirst(runtime)) break;
         const msgTask = ctx.dequeueEvent("messages");
         const timerTask = ctx.scheduleTimer(PREDISPATCH_CANCEL_SWEEP_MS);
         const race: any = yield ctx.race(msgTask, timerTask);

@@ -55,7 +55,7 @@ CONSTANTS
                     \* "stale-blocked-after-success", "drop-blocked-at-can", "notify-parent-early",
                     \* "omit-parent-notice", "omit-durable-event", "omit-latest-response",
                     \* es1: "turn-in-shutdown", "poll-needs-timer", "drop-unreported", "deadline-fails",
-                    \* "stale-kept", "pass-goes-on", "switch-before-poll"
+                    \* "stale-kept", "pass-goes-on", "switch-before-poll", "message-before-due-poll"
     AllowExhaust,   \* tf1/ex1: the retry may fail with its retries spent (a terminal failure)
     Report,         \* tf1: "none" (no report) or "fix" (a terminal failure of a Workflow visit's turn is reported)
     AllowLaterSuccess, \* tf1/ex1: a later turn succeeds after exhaustion
@@ -72,7 +72,7 @@ ASSUME Fault \in {"none", "other-first", "drop-at-can", "agent-released", "fresh
                   "stale-blocked-after-success", "drop-blocked-at-can", "notify-parent-early",
                   "omit-parent-notice", "omit-durable-event", "omit-latest-response",
                   "turn-in-shutdown", "poll-needs-timer", "drop-unreported", "deadline-fails",
-                  "stale-kept", "pass-goes-on", "switch-before-poll"}
+                  "stale-kept", "pass-goes-on", "switch-before-poll", "message-before-due-poll"}
 ASSUME AllowExhaust \in BOOLEAN /\ Report \in {"none", "fix"} /\ AllowLaterSuccess \in BOOLEAN
 ASSUME ExhaustMode \in {"legacy", "fix"} /\ HasParent \in BOOLEAN
 ASSUME ShutdownRule \in {"before", "end"} /\ OtherMayFail \in BOOLEAN /\ Start \in {"fresh", "stale"}
@@ -103,7 +103,7 @@ VARIABLES
     poll,         \* es1: the shutdown's poll timer: "none" (not armed), "armed", "due"
     late,         \* es1: the shutdown's deadline has passed
     switched,     \* es1: a model switch was taken during the shutdown
-    stream,       \* es1: another model switch is queued, any number of times
+    stream,       \* es1: another message is queued, a prompt or a model switch, any number of times
     dropped,      \* es1: a message that came during the shutdown: "none", "reported", "silent"
     otherFailed,  \* es1: another turn has failed (once)
     lost,         \* es1: the session failed: two retries were owed at a continue-as-new
@@ -193,22 +193,24 @@ BeginShutdown ==
     /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, owedCount, dispatched, gh, terminal, rep, repCount, exVars,
                    kids, late, switched, stream, dropped, otherFailed, lost>>
 
-(* es1: drain takes a message only while the poll's timer runs; a due or a   *)
-(* cleared poll goes first. Before the fix, and in the fault, not so.      *)
+(* es1: drain and the pre-dispatch sweep take a message only while the poll's *)
+(* timer still runs; a due or a cleared poll goes first (queue.ts,         *)
+(* shutdownPollGoesFirst). Before the fix, and in the two faults, not so.  *)
 TakesMessage == /\ shutdown = "pending" /\ turn = "none"
                 /\ poll = "armed" \/ ShutdownRule = "before" \/ Fault = "switch-before-poll"
+                   \/ (Fault = "message-before-due-poll" /\ poll = "due")
 
 (* es1: a message that comes during the shutdown is dropped, and the        *)
 (* sender's report says so (queue.ts, drain and the pre-dispatch sweep).   *)
 MessageDropped ==
-    /\ ShutdownRule = "end" /\ TakesMessage /\ dropped = "none"
+    /\ ShutdownRule = "end" /\ TakesMessage /\ stream /\ stream' \in BOOLEAN
     /\ dropped' = IF Fault = "drop-unreported" THEN "silent" ELSE "reported"
     /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount, exVars,
-                   kids, poll, late, switched, stream, otherFailed, lost>>
+                   kids, poll, late, switched, otherFailed, lost>>
 
 (* es1, environment: the child ends, or never; the poll's timer fires; the  *)
 (* deadline passes. A model switch clears the poll's timer and continues as *)
-(* new; the next one can be there already, so their number has no bound.   *)
+(* new. The next message can be there already: their number has no bound.  *)
 KidsEnd ==
     /\ kids /\ kids' = FALSE
     /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount, exVars,
@@ -221,7 +223,7 @@ DeadlinePasses ==
     /\ shutdown = "pending" /\ ~late /\ late' = TRUE
     /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount, exVars,
                    kids, poll, switched, stream, dropped, otherFailed, lost>>
-SwitchQueued ==
+MessageQueued ==
     /\ shutdown = "pending" /\ ~stream /\ stream' = TRUE
     /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount, exVars,
                    kids, poll, late, switched, dropped, otherFailed, lost>>
@@ -237,6 +239,7 @@ ModelSwitch ==
 PollRuns == /\ shutdown = "pending" /\ turn = "none"
             /\ poll = "due" \/ (poll = "none" /\ ShutdownRule = "end" /\ Fault # "poll-needs-timer")
             /\ Fault = "switch-before-poll" => ~stream
+            /\ (Fault = "message-before-due-poll" /\ poll = "due") => ~stream
 ShutdownPoll ==
     /\ PollRuns
     /\ \/ ~kids /\ shutdown' = "ended" /\ poll' = "none"
@@ -415,13 +418,13 @@ Done == /\ \/ ~Alive
 Step == TurnFails \/ FirstSucceeds \/ PromptArrives \/ ContinueAsNew \/ BeginShutdown \/ DrainForRetry
         \/ DispatchRetry \/ DispatchRetry82 \/ DispatchOther \/ FinishTurn \/ TimerFires
         \/ RetryExhausted \/ Park \/ StatusRead \/ ReportSend \/ LaterSuccess
-        \/ MessageDropped \/ KidsEnd \/ PollFires \/ DeadlinePasses \/ SwitchQueued \/ ModelSwitch \/ ShutdownPoll \/ ShutdownDeadline
+        \/ MessageDropped \/ KidsEnd \/ PollFires \/ DeadlinePasses \/ MessageQueued \/ ModelSwitch \/ ShutdownPoll \/ ShutdownDeadline
         \/ LastUpdate \/ StaleStart \/ OtherFails
 Next == (Alive /\ Step) \/ Done
 Spec == Init /\ [][Next]_vars
 Fairness == WF_vars(Alive /\ (TurnFails \/ FirstSucceeds)) /\ WF_vars(Alive /\ DrainForRetry) /\ WF_vars(Alive /\ DispatchRetry) /\ WF_vars(Alive /\ DispatchRetry82)
             /\ WF_vars(Alive /\ DispatchOther) /\ WF_vars(Alive /\ (FinishTurn \/ RetryExhausted \/ OtherFails)) /\ WF_vars(Alive /\ Park) /\ WF_vars(Alive /\ TimerFires) /\ WF_vars(Alive /\ ReportSend)
-            /\ WF_vars(Alive /\ PollFires) /\ WF_vars(Alive /\ DeadlinePasses) /\ WF_vars(Alive /\ ShutdownPoll) /\ WF_vars(Alive /\ ShutdownDeadline) /\ WF_vars(Alive /\ StaleStart) /\ WF_vars(Alive /\ ModelSwitch)
+            /\ WF_vars(Alive /\ PollFires) /\ WF_vars(Alive /\ DeadlinePasses) /\ WF_vars(Alive /\ ShutdownPoll) /\ WF_vars(Alive /\ ShutdownDeadline) /\ WF_vars(Alive /\ StaleStart) /\ WF_vars(Alive /\ (ModelSwitch \/ MessageDropped))
 LiveSpec == Spec /\ Fairness
 
 -----------------------------------------------------------------------------

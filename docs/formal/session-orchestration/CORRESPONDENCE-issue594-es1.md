@@ -16,13 +16,13 @@ Code is in `packages/sdk/src/orchestration/`. The table names functions, because
 |---|---|---|
 | `BeginShutdown` | `agents.ts` `beginGracefulShutdown`: the poll replaces the armed timer; with no live child the session ends at once | none (not changed) |
 | `MessageDropped` | `queue.ts` `drain` and `sweepMessagesBeforePromptDispatch`: `reportUnstoredItems` with the reason `session-ending` | at the four calls |
-| `TakesMessage` | `queue.ts` `drain`: with no armed poll timer the pass ends before the next dequeue | `drain` (as `ShutdownPoll`) |
-| `ShutdownPoll` | `queue.ts` `drain` (the same place), `decide`, and `turn.ts` `processTimer`, case `agent-poll`: the session ends, or the next poll is armed | `drain`, `decide` |
+| `TakesMessage` | `queue.ts` `shutdownPollGoesFirst`, before each dequeue of `drain` and of the sweep: with a due poll, or with no poll timer, the pass ends | `shutdownPollGoesFirst` |
+| `ShutdownPoll` | `queue.ts` `shutdownPollGoesFirst`, `decide`, and `turn.ts` `processTimer`, case `agent-poll`: the session ends, or the next poll is armed | `drain`, `decide` |
 | `ShutdownDeadline` | `turn.ts` `processTimer`: `finalizePendingShutdown` at the deadline | `processTimer` |
 | `LastUpdate` | `queue.ts` `drain` and the sweep: `maybeResolveAgentWaitCompletion` ends the session, and the pass returns | at both returns |
 | `StaleStart` | `runtime.ts` `runLoop`, before the loop | `runLoop` |
 | `TurnMayStart` | `queue.ts` `decide`: the return while `pendingShutdown` is set, also after the pre-dispatch sweep | `decide` (as `ShutdownPoll`) |
-| `SwitchQueued`, `ModelSwitch` | Any number of queued switches. `lifecycle.ts` `captureModelSwitchInterruptedTimer`, case `agent-poll`: the timer goes, the wait stays | none (not changed) |
+| `MessageQueued`, `ModelSwitch` | Any number of queued messages and switches. `lifecycle.ts` `captureModelSwitchInterruptedTimer`, case `agent-poll`: the timer goes, the wait stays | none (not changed) |
 | `PollFires`, `DeadlinePasses`, `KidsEnd` | The poll's timer, the clock, a child session | none (environment) |
 | `OtherFails` | `turn.ts` `handleGenericRetry`; `lost` is the `IntakeInvariantError` of `versionedContinueAsNew` | none (not changed) |
 | `PromptArrives`, `ShutdownRule = "before"` | `drain` at `30def7c3` and in `orchestration_1_0_88/`: the agent wait ends, the flag stays | none (earlier code) |
@@ -43,7 +43,7 @@ Code is in `packages/sdk/src/orchestration/`. The table names functions, because
 ## Result
 
 SANY and TLC 2.19 (`tla2tools.jar` v1.7.4, OpenJDK 21, `-workers 2`, `-Xmx2g`) on 2026-12-24.
-All 57 `OwnedRetry` cases ran, because each case has the new constants: 57 of 57 as expected.
+All 58 `OwnedRetry` cases ran, because each case has the new constants: 58 of 58 as expected.
 No other module of the folder changed, and none models the changed code, so its cases did not run.
 
 | Group | Cases | Result |
@@ -53,7 +53,7 @@ No other module of the folder changed, and none models the changed code, so its 
 | `comparison.or-594-two-retries` | 1 | Safety, the issue's sequence: a turn fails, the command comes, a message interrupts, another turn runs and fails, the session is lost |
 | `comparison.or-594-two-retries-queued`, `-deadline-fails`, `-revived` | 3 | Safety: the same loss from a prompt queued before the command; a failed end; a session that goes on after its end |
 | `comparison.or-594-stranded`, `-unsettled`, `-stale` | 3 | Liveness: the retry is never sent; the shutdown never ends; the same from a start state of 1.0.88 |
-| `fault.or-*` of this batch | 7 | Each breaks its own promise. `fault.or-switch-before-poll` is the first version of this fix: a stream of model switches holds the deadline back |
+| `fault.or-*` of this batch | 8 | Each breaks its own promise. `fault.or-switch-before-poll` and `fault.or-message-before-due-poll` are earlier versions of this fix: a stream of model switches, or of any messages, holds the deadline back |
 | `wit.or-end-with-retry` | 1 | The session ends at its deadline with a retry owed, a prompt queued, a message dropped, a model switch, and a child that still runs |
 | `wit.or-stale-retry-sent`, `wit.or-live-start-ends` | 2 | Both start states of 1.0.88 reach their end |
 
@@ -63,6 +63,6 @@ The 35 earlier cases use the fixed rule, but for the two that compare with 1.0.8
 
 - Time. The model says that the deadline comes, not when. A regression test checks 60 to 66 seconds.
 - A second command, its answer, and the text of any answer. Regression tests check them.
-- The regeneration pipeline, and a failing Workflow intake write, that could hold the poll back. Regression tests check them.
+- The regeneration pipeline, and the timer of a failing Workflow intake write. Regression tests check that they do not hold the poll back. The model has the messages that are taken while such a write waits.
 - The delete of the session and its descendants. As in batch `ex1`, no model covers `cancelSession`.
-- More than two failed turns, or more than one dropped message, in one run.
+- More than two failed turns in one run.

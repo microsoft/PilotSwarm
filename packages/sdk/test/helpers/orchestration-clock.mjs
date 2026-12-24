@@ -36,14 +36,14 @@ export const elapse = (ms) => ({ elapseMs: ms });
  *     childStatus?: (nowMs: number, log: object) => string, eager?: boolean, maxExecutions?: number, nowMs?: number, kv?: Map<string, any>,
  *     activityMs?: (name: string, input: object) => number, activity?: (name: string, input: object) => any }} [options]
  *   `turn` gives a turn's result, or throws; `stopAt` ends the run at the first continue-as-new to that version. `activityMs` is
- *   how long an activity takes, zero by default; `activity` answers other activities first, or throws.
+ *   how long an activity takes and `clockReadMs` how long a clock read takes, zero by default; `activity` answers other activities first, or throws.
  */
 export async function driveSession(script, options = {}) {
-    const { start = {}, version = LATEST, stopAt, turn = () => undefined, childStatus = () => "running", eager = false, maxExecutions = 60, activityMs = () => 0, activity: answer = () => undefined } = options;
+    const { start = {}, version = LATEST, stopAt, turn = () => undefined, childStatus = () => "running", eager = false, maxExecutions = 60, clockReadMs = 0, activityMs = () => 0, activity: answer = () => undefined } = options;
     const queue = [...script];
     const kv = options.kv ?? new Map();
     const log = {
-        turns: [], answers: [], childCommands: [], inputs: [], events: [], notices: [], taken: [], deleted: [], stopped: [],
+        turns: [], answers: [], childCommands: [], inputs: [], events: [], notices: [], taken: [], takenAtMs: [], deleted: [], stopped: [],
         end: null, error: null, input: null, nowMs: options.nowMs ?? 1_800_000_000_000, kv,
     };
     const startedAt = log.nowMs;
@@ -133,7 +133,10 @@ export async function driveSession(script, options = {}) {
             if (effect.next) break;
             let value;
             let thrown = null;
-            if (effect.now) value = log.nowMs;
+            if (effect.now) {
+                value = log.nowMs;
+                log.nowMs += clockReadMs;
+            }
             else if (effect.guid) value = `00000000-0000-4000-8000-${String(++guid).padStart(12, "0")}`;
             else if (effect.activity) { try { value = activity(effect.activity, effect.payload); } catch (error) { thrown = error; } }
             else if (effect.timer !== undefined) log.nowMs += effect.timer;
@@ -144,7 +147,10 @@ export async function driveSession(script, options = {}) {
                 const timerAt = log.nowMs + ms;
                 const message = messageBefore(ms);
                 if (message === undefined) return Object.assign(log, { end: "waiting", input, waitMs: ms });
-                if (message !== null) log.taken.push(message);
+                if (message !== null) {
+                    log.taken.push(message);
+                    log.takenAtMs.push(log.nowMs - startedAt);
+                }
                 if (message === null) {
                     log.nowMs = timerAt;
                     value = { index: timerSide };

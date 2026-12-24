@@ -10648,6 +10648,51 @@
   }
  },
  {
+  "id": "fault.or-message-before-due-poll",
+  "module": "OwnedRetry",
+  "config": "fault.or-message-before-due-poll.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "LiveSpec",
+  "expected": "liveness",
+  "invariants": [
+   "TypeOK"
+  ],
+  "properties": [
+   "Prop_ShutdownEnds"
+  ],
+  "deadlock": false,
+  "rows": "es1",
+  "note": "Messages are taken while the poll is due: a stream of them holds the deadline back for good.",
+  "batch": "es1",
+  "tlc": {
+   "comment": "fault.or-message-before-due-poll (es1; expected liveness): Messages are taken while the poll is due: a stream of them holds the deadline back for good.",
+   "spec": "LiveSpec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "FALSE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"message-before-due-poll\"",
+    "AllowExhaust": "FALSE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "TRUE",
+    "Start": "\"fresh\""
+   },
+   "invariants": [
+    "TypeOK"
+   ],
+   "properties": [
+    "Prop_ShutdownEnds"
+   ],
+   "deadlock": false
+  }
+ },
+ {
   "id": "fault.or-pass-goes-on",
   "module": "OwnedRetry",
   "config": "fault.or-pass-goes-on.cfg",

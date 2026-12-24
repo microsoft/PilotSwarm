@@ -37,6 +37,28 @@ const label = (turn) => `${turn.cycleOrigin === "cron" ? "cron" : turn.prompt.sp
 const answersTo = (run, id) => run.answers.filter((entry) => entry.id === id);
 const dropped = (run) => run.events.filter((event) => event.eventType === "session.fifo_overflow").map(({ data }) => [data.kinds, data.reasons, data.clientMessageIds]);
 
+/** A typed Workflow message for the session with this id. `storeDown` makes its claim fail, again and again. */
+const INTAKE_SESSION = "44444444-4444-4444-8444-444444444444";
+const hex = (text) => createHash("sha256").update(text).digest("hex");
+const intake = {
+    prompt: "legacy text", clientMessageIds: ["plain"],
+    workflowIntake: {
+        v: 1, exchangeId: `nx-${hex("exchange").slice(0, 40)}`, workflowSessionId: "11111111-1111-4111-8111-111111111111", runId: "22222222-2222-4222-8222-222222222222",
+        recipientSessionId: INTAKE_SESSION, contract: "Note@1", payloadSha256: hex("payload"), envelopeSha256: hex("envelope"),
+    },
+};
+const storeDown = (name) => { if (name === WORKFLOW_INTAKE_ACTIVITIES.claim) throw new Error("the store is unavailable"); };
+
+/** How long a report of a dropped message and a model switch take, for a session whose store is slow. */
+const slow = (ms) => (name, input) => (name === "updateSessionModel" || input?.events?.[0]?.eventType === "session.fifo_overflow" ? ms : 0);
+
+/** The 60 s are over at this time, and the session takes no message after it. */
+function assertTakesNothingLate(run, where) {
+    if (run.childCommands.length === 0) return;
+    const deadlineMs = run.childCommands[0].atMs + 60_000;
+    assert.deepEqual(run.takenAtMs.filter((atMs) => atMs >= deadlineMs), [], `${where ?? ""} deadline ${deadlineMs}`);
+}
+
 /** Every prompt that holds FAIL fails its first attempt. */
 const failsOnce = (returned = false) => (input) => {
     if (input.retryCount || !input.prompt.includes("FAIL")) return undefined;
@@ -45,12 +67,12 @@ const failsOnce = (returned = false) => (input) => {
 };
 
 /** The session ended as `cmd` asks, and the command got one answer that says so. Gives that answer. */
-function assertEnded(run, cmd, id = "stop") {
+function assertEnded(run, cmd, id = "stop", sessionId = "session-under-test") {
     const { end, message, deleted } = ENDS[cmd];
     assert.equal(run.error, null, run.error?.stack);
     assert.equal(run.end, end);
     assert.deepEqual(answersTo(run, id).map((entry) => [entry.cmd, entry.result, entry.error]), [[cmd, { ok: true, message }, undefined]]);
-    assert.deepEqual(run.deleted, deleted);
+    assert.deepEqual(run.deleted, deleted.map((name) => (name === "session-under-test" ? sessionId : name)));
     return answersTo(run, id)[0];
 }
 
@@ -130,6 +152,7 @@ test("back-to-back model switches do not hold the shutdown's poll back: the sess
         start: withChild(), activityMs: (name) => (name === "updateSessionModel" ? 20_000 : 0),
     });
     // One switch can be running when the deadline passes. No second one starts before the session ends.
+    assertTakesNothingLate(run);
     const { atMs } = assertEnded(run, "done");
     assert.ok(atMs >= 60_000 && atMs < 86_000, `ended at ${atMs} ms`);
     assert.ok(run.answers.filter((entry) => entry.cmd === "set_model").length <= 4, `${run.answers.length} answers`);
@@ -140,9 +163,11 @@ test("a full queue and a busy sub-agent: the polls are not queued, and no lost t
     // Twenty prompts, too large for two to share a bucket, fill the queue.
     const full = Array.from({ length: 20 }, (_, index) => atOnce(prompt(`${index} ${"x".repeat(15 * 1024)}`)));
     // The report of the second case takes 7 s, so the poll is overdue when the session looks at its timer again.
-    for (const late of [[], [elapse(2_000), prompt("hello")]]) {
+    // In the last cases a message comes just before a poll, and the poll comes due between two reads of the clock.
+    const message = (ms) => [elapse(ms), prompt("hello")];
+    for (const [late, clockReadMs, reportMs] of [[[], 0, 0], [message(2_000), 0, 7_000], ...Array.from({ length: 20 }, (_, index) => [message(3_000 + index * 200), 300, 0])]) {
         const run = await driveSession([...full, atOnce(command("done")), ...late, elapse(300_000)], {
-            start: withChild(), activityMs: (name, input) => (input?.events?.[0]?.eventType === "session.fifo_overflow" ? 7_000 : 0),
+            start: withChild(), clockReadMs, activityMs: slow(reportMs),
         });
         assertEnded(run, "done");
         assert.deepEqual(dropped(run).map(([kinds]) => kinds), late.length > 0 ? [["prompt"]] : []);
@@ -168,24 +193,30 @@ test("a regeneration that runs when the command comes does not hold the shutdown
 });
 
 test("a Workflow intake write that fails again and again does not hold the shutdown's poll back", async () => {
-    const hex = (text) => createHash("sha256").update(text).digest("hex");
-    const sessionId = "44444444-4444-4444-8444-444444444444";
-    const intake = {
-        prompt: "legacy text", clientMessageIds: ["plain"],
-        workflowIntake: {
-            v: 1, exchangeId: `nx-${hex("exchange").slice(0, 40)}`, workflowSessionId: "11111111-1111-4111-8111-111111111111", runId: "22222222-2222-4222-8222-222222222222",
-            recipientSessionId: sessionId, contract: "Note@1", payloadSha256: hex("payload"), envelopeSha256: hex("envelope"),
-        },
-    };
     let claims = 0;
     const run = await driveSession([prompt("open"), command("done"), elapse(1_000), intake, elapse(400_000)], {
-        start: withChild({ sessionId }),
-        activity: (name) => { if (name === WORKFLOW_INTAKE_ACTIVITIES.claim) { claims += 1; throw new Error("the store is unavailable"); } },
+        start: withChild({ sessionId: INTAKE_SESSION }), activity: (name) => { if (name === WORKFLOW_INTAKE_ACTIVITIES.claim) claims += 1; return storeDown(name); },
     });
     assert.ok(claims >= 2, `${claims} claims failed`);
-    assert.ok(assertEnded(run, "done").atMs < 66_000);
+    assert.ok(assertEnded(run, "done", "stop", INTAKE_SESSION).atMs < 66_000);
     assert.deepEqual(run.turns.map(label), ["open#0"]);
 });
+
+// Each report of a dropped message takes 7 s, and the next message is there already.
+const twelve = Array.from({ length: 12 }, (_, index) => atOnce(prompt(`more ${index}`)));
+for (const [where, script, options] of [
+    ["while an earlier intake write waits for its next try", [prompt("open"), command("done"), elapse(1_000), intake, elapse(29_900), ...twelve], { start: withChild({ sessionId: INTAKE_SESSION }), activity: storeDown }],
+    ["in the pre-dispatch sweep that found the command", [prompt("held"), atOnce(command("done"), 1), ...twelve], { start: withChild() }],
+]) {
+    test(`a stream of messages ${where} does not hold the deadline back`, async () => {
+        const run = await driveSession([...script, elapse(300_000)], { ...options, activityMs: slow(7_000) });
+        assertTakesNothingLate(run);
+        // Only the report that was running at the deadline is finished first.
+        const { atMs } = assertEnded(run, "done", "stop", run.input.sessionId);
+        assert.ok(atMs - run.childCommands[0].atMs < 68_000, `ended at ${atMs} ms`);
+        assert.ok(dropped(run).length > 0 && dropped(run).length < 12, `${dropped(run).length} messages were taken`);
+    });
+}
 
 test("a command after another command: each gets one answer, and the session ends as the first one asked", async () => {
     const run = await driveSession([prompt("open"), command("cancel", "first"), elapse(2_000), command("done", "second"), elapse(300_000)], { start: withChild(), childStatus: endsAt(9_000) });
@@ -305,15 +336,17 @@ async function randomSession(seed, withCommands) {
         () => ({ prompt: "[CHILD_UPDATE from=child-a type=completed iter=1]\nfinished", sender: { kind: "agent", sessionId: "child-a" } }),
         () => FIRE, () => FIRE, () => elapse(7_000), () => ({ ...setModel, id: `model-${++n}`, args: { model: `test:m${n}` } }),
         () => ({ cancelPending: [`id-message-${Math.max(1, n)}`] }), () => answer, () => ({ prompt: `queued ${++n}`, bootstrap: true }),
-        ...(withCommands ? [() => { const cmd = pick(Object.keys(ENDS)); commands.set(`stop-${++n}`, cmd); return command(cmd, `stop-${n}`); }] : []),
+        ...(withCommands ? [() => { const cmd = pick(Object.keys(ENDS)); commands.set(`stop-${++n}`, cmd); return command(cmd, `stop-${n}`); }, () => intake, () => atOnce(prompt(`message ${++n}`))] : []),
     ];
     const script = Array.from({ length: 25 }, () => pick(makers)());
     const childEndsAfter = pick([3_000, 30_000, Infinity]);
+    // With commands, the store can be slow or refuse every intake write.
+    const activityMs = slow(withCommands ? pick([0, 7_000, 20_000]) : 0);
     let commandAt = null;
     const failed = [];
     const late = [];
     const run = await driveSession([...script, elapse(600_000)], {
-        start: withChild(), eager: rand() < 0.5, maxExecutions: 400,
+        start: withChild({ sessionId: INTAKE_SESSION }), eager: rand() < 0.5, maxExecutions: 400, activityMs, activity: storeDown,
         childStatus: (nowMs, log) => {
             if (log.childCommands.length > 0) commandAt ??= nowMs;
             return commandAt !== null && nowMs - commandAt >= childEndsAfter ? "completed" : "running";
@@ -343,12 +376,13 @@ for (const withCommands of [false, true]) {
             const where = `seed ${seed}`;
             assert.equal(run.error, null, `${where}: ${run.error?.stack}`);
             assert.deepEqual(late, [], `${where}: a turn started after a command`);
+            assertTakesNothingLate(run, where);
             ends[run.end] = (ends[run.end] ?? 0) + 1;
             const received = run.events.filter((event) => event.eventType === "session.command_received" && commands.has(event.data.id)).map((event) => event.data.id);
             assert.equal(run.end, received.length > 0 ? ENDS[commands.get(received[0])].end : "waiting", where);
             for (const id of commands.keys()) assert.equal(answersTo(run, id).length, received.includes(id) ? 1 : 0, `${where}: ${id}`);
             // Each message taken after the command is reported once, but for one that was withdrawn before it came.
-            const later = received.length === 0 ? [] : run.taken.slice(run.taken.findIndex((message) => message.id === received[0])).filter((message) => message.answer !== undefined || (message.prompt && !message.prompt.startsWith("[CHILD_UPDATE")));
+            const later = received.length === 0 ? [] : run.taken.slice(run.taken.findIndex((message) => message.id === received[0])).filter((message) => message.answer !== undefined || (message.prompt && !message.workflowIntake && !message.prompt.startsWith("[CHILD_UPDATE")));
             const withdrawn = later.filter((message) => run.taken.slice(0, run.taken.indexOf(message)).some((other) => other.cancelPending?.includes(message.clientMessageIds?.[0])));
             assert.equal(dropped(run).filter(([, reasons]) => reasons[0] === "session-ending").length, later.length - withdrawn.length, where);
             drops += later.length;
