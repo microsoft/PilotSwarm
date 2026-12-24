@@ -45,8 +45,8 @@ it("answers a steer also when the CLI adds a notice about a shell after it", () 
     // What Copilot CLI 1.0.112 sends when the shell ends before the next model request.
     const notice = [
         { role: "user", content: '<system_notification>\nShell command "x" (shellId: 0) has completed successfully.\n</system_notification>' },
-        call("0ae47de6-28bc-40cd-bb25-f86144733036", "read_bash"),
-        { role: "tool", tool_call_id: "0ae47de6-28bc-40cd-bb25-f86144733036", content: "done" },
+        call("call-of-the-cli", "read_bash"),
+        { role: "tool", tool_call_id: "call-of-the-cli", content: "done" },
     ];
     const respond = answersFor({ "KIWI": [{ content: "KIWI" }], "Use the bash tool once": [{ content: "first" }, { content: "second" }] });
     expect(respond({ messages: conversation })).toEqual({ content: "KIWI" });

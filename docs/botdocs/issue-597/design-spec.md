@@ -254,7 +254,7 @@ The approval names what may be edited. That is the files of the issue, the two f
 | `live-turn.spec.mjs`, preview | Sizes, read once the box is visible | Same, read once the last line is in the box | 5 |
 | `chat-calls.spec.mjs`, layout at each width | The groups are opened once, then 5 seconds of layout checks | The closed groups are opened before each look. Same checks, same 5 seconds. | 5 |
 
-`scripts/run-tests.sh` now passes the suite configuration to Vitest. In the existing helpers, `model-selection.mjs` has one new function, and nothing else changed.
+`scripts/run-tests.sh` now passes the suite configuration to Vitest. In the existing helpers, `model-selection.mjs` has one new function, and nothing else changed. The existing unit test `model-selection-readiness.test.mjs` has one new case and one more name in its import. No check in it changed.
 
 ## Source references
 
