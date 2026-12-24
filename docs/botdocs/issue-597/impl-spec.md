@@ -88,10 +88,11 @@ Each model has its own budget. It starts from what the provider reported as left
 |---|---|
 | Answers of requests that overlapped arrive in any order | Any of them can be the one that the provider counted last, so the lowest report counts. A request that was sent after an answer replaces the report of that answer. |
 | An own request has no answer yet, or its answer has no rate headers | Its tokens stay off the budget until a report surely contains it, or until a minute after its answer. |
-| A minute after the answer of an own request | Its tokens are free again, because the provider can count a request at any time until it answers. They are added only when no report can have them yet, and only when the provider surely counted them. That means a success status, a whole answer without an error, and a number of used tokens in it. No more than that number of input tokens comes back. A request that was closed, was refused or failed gives nothing back. |
-| The last report is a minute old | The whole limit is free, less the own requests that no report contains and whose minute is not over. |
+| Time passes after a report | The provider also reports in how many seconds all tokens are free. The gateway adds the missing tokens evenly over that time, and never faster than the limit in a minute. |
+| The report has no number of seconds | Nothing comes back until the report is a minute old. |
+| The report is a minute old | The whole limit is free, less the own requests that no report contains and whose minute is not over. |
 
-Sizes are estimates. In 525 measured requests, a token had 4.6 to 5.8 bytes. The gateway counts four bytes for a token that it needs, and six for one that comes free.
+Sizes are estimates. In 525 measured requests, a token had 4.6 to 5.8 bytes. The gateway counts four bytes for a token. The test provider takes less than that off its balance, because it counts repeated text only in part.
 
 ## Step 7: the six retries
 

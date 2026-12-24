@@ -302,7 +302,12 @@ test("the setup stops when the configured catalog cannot be read", async () => {
     await assert.rejects(modelAccessSetup(project("README.md")), /cannot be read .*README\.md/);
 });
 
-const headers = remaining => ({ "x-ratelimit-limit-tokens": "300000", "x-ratelimit-remaining-tokens": String(remaining) });
+/** The headers of a provider whose 300,000 tokens come back evenly in a minute. `reset: null` leaves the seconds out. */
+const headers = (remaining, reset = Math.floor((300_000 - remaining) / 5_000)) => ({
+    "x-ratelimit-limit-tokens": "300000", "x-ratelimit-remaining-tokens": String(remaining), ...(reset === null ? {} : { "x-ratelimit-reset-tokens": String(reset) }),
+});
+/** The same without the seconds until all tokens are free. */
+const balance = remaining => headers(remaining, null);
 
 /** A queue with its own clock, and the order in which requests were sent or expired. */
 function clockedQueue(opts) {
@@ -323,224 +328,146 @@ test("a request waits until the provider has room, and requests under way count"
     const first = enter("first", 200_000);
     assert.deepEqual(await at(0), ["first sent"], "nothing is known yet");
     first.answered(headers(50_000));
-    first.spent(150_000);
     const second = enter("second", 40_000);
-    const third = enter("third", 40_000);
+    enter("third", 40_000);
     assert.deepEqual(await at(1_000), ["first sent", "second sent"], "the second request is still under way");
-    second.answered(headers(12_000));
-    assert.equal((await at(59_999)).length, 2, "the answer says that the budget is used");
-    assert.deepEqual((await at(60_000)).slice(2), ["third sent"], "the first request is a minute old");
-    third.answered(headers(150_000));
-    const above = enter("above the limit", 900_000);
-    enter("last", 1);
-    assert.equal((await at(119_999)).length, 3);
-    assert.deepEqual((await at(120_000)).slice(3), ["above the limit sent"], "it goes alone, when the whole limit is free");
-    above.answered({});
-    assert.equal((await at(179_999)).length, 4);
-    assert.deepEqual((await at(180_000)).slice(4), ["last sent"], "and the next one a minute after its answer");
+    second.answered(headers(15_000));
+    // 285,000 in 57 to 58 seconds: 4,914 in a second.
+    assert.equal((await at(6_000)).length, 2, "15,000 and 24,569 are left");
+    assert.deepEqual((await at(6_100)).slice(2), ["third sent"]);
+});
+
+test("a request goes only when its tokens are back, as the provider reported them", async () => {
+    // Seen with a real provider: requests of a minute ago had brought back more than they had cost.
+    const { enter, at } = clockedQueue();
+    for (const [name, left] of [["a", 283_396], ["b", 279_736], ["c", 270_642]]) enter(name, 40_000).answered(headers(left));
+    await at(55_000);
+    enter("d", 35_000).answered(headers(6_939));
+    enter("large", 60_953);
+    assert.equal((await at(60_001)).length, 4, "the first three are a minute old, and that changes nothing");
+    assert.equal((await at(65_800)).length, 4);
+    assert.deepEqual((await at(65_900)).slice(4), ["large sent"], "10.9 seconds after the report");
+});
+
+test("a balance below nothing comes back too, and a request larger than the limit goes alone", async () => {
+    const { enter, at } = clockedQueue();
+    enter("first", 1).answered(headers(-10_516));
+    enter("small", 1_000);
+    assert.equal((await at(2_300)).length, 1);
+    assert.equal((await at(2_400)).length, 2);
+    const other = clockedQueue();
+    other.enter("first", 1).answered(headers(150_000));
+    const above = other.enter("above the limit", 900_000);
+    other.enter("last", 1);
+    assert.equal((await other.at(30_900)).length, 1);
+    assert.deepEqual((await other.at(31_100)).slice(1), ["above the limit sent"], "when the whole limit is free");
+    above.answered();
+    assert.equal((await other.at(91_099)).length, 2);
+    assert.deepEqual((await other.at(91_100)).slice(2), ["last sent"], "a minute after its answer");
+});
+
+test("the seconds until all tokens are free can have the form of each provider", async () => {
+    /** When a request of 100,000 goes, after a report of 50,000 left with this header at 1,000,000 ms. */
+    const wait = async (extra) => {
+        const { enter, at } = clockedQueue();
+        await at(1_000_000);
+        enter("first", 1).answered({ ...balance(50_000), ...extra });
+        enter("next", 100_000);
+        for (let seconds = 1; seconds <= 60; seconds++) if ((await at(1_000_000 + seconds * 1_000)).length === 2) return seconds;
+        return null;
+    };
+    const reset = value => ({ "x-ratelimit-reset-tokens": value });
+    for (const value of ["50", "50s", "0m50s", "50000ms", new Date(1_050_000).toISOString()]) assert.equal(await wait(reset(value)), 11, value);
+    assert.equal(await wait(reset("6m0s")), 60, "a provider that needs longer: only a minute frees the limit");
+    assert.equal(await wait(reset("1")), 10, "never faster than the limit in a minute");
+    for (const value of [undefined, "", "soon"]) assert.equal(await wait(reset(value)), 60, `without a number: ${value}`);
+
+    const { enter, at } = clockedQueue();
+    enter("first", 1).answered({ "anthropic-ratelimit-tokens-limit": "300000", "anthropic-ratelimit-tokens-remaining": "50000", "anthropic-ratelimit-tokens-reset": new Date(50_000).toISOString() });
+    enter("next", 100_000);
+    assert.equal((await at(10_100)).length, 1);
+    assert.equal((await at(10_300)).length, 2, "Anthropic");
 });
 
 test("answers that arrive in the other order do not bring spent tokens back", async () => {
     const { enter, at } = clockedQueue();
-    enter("warm", 1).answered(headers(300_000));
+    enter("warm", 1).answered(balance(300_000));
     const a = enter("a", 100_000);
     const b = enter("b", 100_000);
-    const large = 150_000;
-    enter("large", large);
+    enter("large", 150_000);
     enter("small", 10_000);
     await at(1_000);
     // The provider counted a, then b. The answer of b, with 100,000 left, arrives first.
-    b.answered(headers(100_000));
+    b.answered(balance(100_000));
     assert.equal((await at(1_001)).length, 3, "a has no answer yet");
-    a.answered(headers(200_000));
+    a.answered(balance(200_000));
     assert.deepEqual(await at(60_999), ["warm sent", "a sent", "b sent"], "100,000 are left, not 200,000");
-    assert.deepEqual((await at(61_000)).slice(3), ["large sent", "small sent"], "the minute of b is over, so 200,000 are left");
+    assert.deepEqual((await at(61_000)).slice(3), ["large sent", "small sent"], "the report of b is a minute old, so 200,000 are left");
 });
 
 test("a request whose answer has no headers stays off the budget until a later report or a minute passed", async () => {
     const { enter, at } = clockedQueue();
-    enter("first", 1).answered(headers(50_000));
+    enter("first", 1).answered(balance(50_000));
     enter("second", 40_000).answered({});
-    const third = enter("third", 40_000);
+    enter("third", 40_000);
     assert.deepEqual(await at(59_999), ["first sent", "second sent"], "10,000 are left");
     assert.deepEqual(await at(60_000), ["first sent", "second sent", "third sent"]);
-    third.answered({});
 
     const other = clockedQueue();
-    other.enter("first", 1).answered(headers(50_000));
+    other.enter("first", 1).answered(balance(50_000));
     other.enter("second", 20_000).answered({});
     // This request was sent after the second answer, so its report contains the second request.
-    other.enter("third", 20_000).answered(headers(45_000));
+    other.enter("third", 20_000).answered(balance(45_000));
     other.enter("fourth", 45_000);
     assert.deepEqual((await other.at(1)).slice(3), ["fourth sent"]);
 });
 
-test("the minute of a request starts at its answer, because the provider can count it until then", async () => {
+test("a request without an answer stays off the budget until a minute after its connection closed", async () => {
     const { enter, at } = clockedQueue({ maxWaitMs: 300_000 });
-    const old = enter("old", 90_000);
-    await at(2_000);
-    old.answered(headers(210_000));
-    old.spent(70_000);
-    await at(50_000);
-    enter("new", 100_000).answered(headers(10_000));
-    const next = enter("next", 60_000);
-    assert.equal((await at(60_000)).length, 2, "a minute after it was sent, the provider may still count the old request");
-    assert.equal((await at(61_999)).length, 2);
-    assert.deepEqual((await at(62_000)).slice(2), ["next sent"], "it used 60,000 tokens at least");
-
-    // Without an answer the request stays off the budget. It ends when its connection closes.
-    enter("last", 250_000);
-    assert.equal((await at(200_000)).length, 3);
-    next.answered();
-    next.answered(headers(300_000));
-    assert.equal((await at(259_999)).length, 3, "only the first call counts");
-    assert.deepEqual((await at(260_000)).slice(3), ["last sent"]);
+    enter("first", 1).answered(headers(300_000));
+    const open = enter("open", 60_000);
+    enter("next", 250_000);
+    assert.equal((await at(200_000)).length, 2, "no answer yet");
+    open.answered();
+    open.answered(headers(300_000));
+    assert.equal((await at(259_999)).length, 2, "only the first call counts");
+    assert.deepEqual((await at(260_000)).slice(2), ["next sent"]);
 });
 
-test("tokens come back only for a request that the provider surely counted", async () => {
-    // The first request reserved 90,000 tokens. At 30 seconds, the provider reports 50,000 left.
-    const secondAt = async (firstEnds, second = 90_000) => {
-        const { enter, at } = clockedQueue();
-        firstEnds(enter("first", 90_000));
-        await at(30_000);
-        enter("report", 1).answered(headers(50_000));
-        enter("second", second);
-        assert.equal((await at(59_999)).length, 2);
-        if ((await at(60_000)).length === 3) return 60;
-        assert.equal((await at(89_999)).length, 2);
-        assert.equal((await at(90_000)).length, 3, "the whole limit is free a minute after the last answer");
-        return 90;
-    };
-    const uses = tokens => first => { first.answered(headers(210_000)); first.spent(tokens); };
-    assert.equal(await secondAt(uses(70_000)), 60, "50,000 and 60,000, which is what it surely used");
-    assert.equal(await secondAt(uses(40_000)), 60, "50,000 and 40,000 are just enough");
-    assert.equal(await secondAt(uses(39_999)), 90, "not more than the provider named");
-    assert.equal(await secondAt(uses(93)), 90);
-    assert.equal(await secondAt(uses(75_000), 115_000), 90, "not more than the estimate, because the provider can count less than it names");
-    assert.equal(await secondAt(first => first.answered()), 90, "it was closed before an answer");
-    assert.equal(await secondAt(first => first.answered(headers(300_000))), 90, "it was refused, it failed, or its answer broke off");
-});
-
-const event = data => `data: ${JSON.stringify(data)}\n\n`;
-/** Answers that prove that the provider ran the model, and answers that do not. */
-const COMPLETED = { type: "response.completed", response: { error: null, usage: { input_tokens: 90, output_tokens: 3, total_tokens: 93 } } };
-const RAN_MODEL = {
-    "a JSON answer": [{ body: { output: "hi", usage: { total_tokens: 12 } } }, 12],
-    "OpenAI Responses": [{ body: event({ type: "response.created", response: { usage: null } }) + event(COMPLETED) }, 90],
-    "OpenAI Chat Completions": [{ body: `${event({ choices: [], usage: { prompt_tokens: 9, completion_tokens: 3, total_tokens: 12 } })}data: [DONE]\n\n` }, 9],
-    "Anthropic": [{ body: `event: message_start\n${event({ type: "message_start", message: { usage: { input_tokens: 9 } } })}event: message_delta\n${event({ type: "message_delta", usage: { output_tokens: 3 } })}` }, 9],
-};
-const DID_NOT_PROVE_IT = {
-    "a refusal": { status: 429, body: REFUSAL },
-    "a refusal inside the stream": { body: `event: error\n${event(REFUSAL)}` },
-    "a proxy that failed": { status: 502, body: "<html>Bad Gateway</html>" },
-    "a request that is not valid": { status: 400, body: { error: { type: "invalid_request_error", message: "no" } } },
-    "a failed status with a usage": { status: 500, body: { usage: { total_tokens: 12 } } },
-    "an error event that is no refusal": { body: `event: error\n${event({ type: "error", error: { type: "invalid_request_error", message: "no" } })}` },
-    "an error event after a usage": { body: event(COMPLETED) + event({ type: "error", error: { type: "api_error", message: "no" } }) },
-    "a response that failed": { body: event({ type: "response.failed", response: { error: { code: "server_error", message: "no" }, usage: null } }) },
-    "an answer without a usage": { body: { output: "hi" } },
-    "a usage of nothing": { body: { output: "", usage: { total_tokens: 0 } } },
-    "a usage that the model quotes": { body: event({ delta: JSON.stringify(COMPLETED) }) },
-};
-
-test("the gateway calls a request spent only when its answer proves that the provider ran the model", async t => {
+test("the gateway gives the line the headers of an answer, and none when the request ended without one", async t => {
     const calls = [];
     const createQueue = () => ({
-        enter: () => ({ outcome: Promise.resolve("sent"), cancel() {}, answered: () => calls.push("answered"), spent: used => calls.push(used) }),
+        enter: () => ({ outcome: Promise.resolve("sent"), cancel() {}, answered: (given = {}) => calls.push(given["x-ratelimit-reset-tokens"] ?? null) }),
         tick() {},
     });
     let reply;
-    const { gateway, origin } = await withGateway(t, (_count, res) => reply(res), { createQueue });
+    const { gateway, origin } = await withGateway(t, () => reply(), { createQueue });
     const send = signal => fetch(`${behindGateway(gateway.url, "a", "copilot", origin)}/responses`, { method: "POST", body: "{}", signal });
-    /** What the gateway told the queue once the connection to the provider has ended, which is the last of `answers` calls of `answered`. */
-    const told = async (answers) => {
-        await until(() => calls.filter(call => call === "answered").length >= answers);
-        await new Promise(resolve => setImmediate(resolve));
-        return [...new Set(calls.splice(0))];
-    };
-    const cases = [
-        ...Object.entries(RAN_MODEL).map(([name, [answer, used]]) => [name, answer, ["answered", used]]),
-        ...Object.entries(DID_NOT_PROVE_IT).map(([name, answer]) => [name, answer, ["answered"]]),
-    ];
-    for (const [name, answer, expected] of cases) {
-        reply = () => answer;
+    for (const status of [200, 429]) {
+        reply = () => ({ status, headers: headers(50_000), body: {} });
         await (await send()).text();
-        assert.deepEqual(await told(2), expected, name);
+        await until(() => calls.length === 2);
+        assert.deepEqual(calls.splice(0), ["50", null], `status ${status}: the headers first, then the end of the connection`);
     }
-
-    // The client leaves before the provider answers.
     const early = new AbortController();
     reply = () => { early.abort(); return null; };
     await assert.rejects(send(early.signal));
-    assert.deepEqual(await told(1), ["answered"], "closed before the headers");
-
-    // The client has the headers and the first part, with a usage in it. The provider keeps the answer open.
-    const late = new AbortController();
-    reply = res => { res.writeHead(200, { "content-type": "text/event-stream" }); res.write(event(COMPLETED)); return null; };
-    const response = await send(late.signal);
-    assert.match(new TextDecoder().decode((await response.body.getReader().read()).value), /response\.completed/);
-    late.abort();
-    assert.deepEqual(await told(2), ["answered"], "closed in the middle");
-});
-
-test("a request brings back what the provider says it used, and nothing when it failed", async t => {
-    /** The first request reserves 90,000 tokens and gets `answer`. At 30 seconds the provider reports 50,000 left. When does another one of 90,000 go? */
-    const sentAt = async (answer) => {
-        const clock = { now: 0 };
-        const queue = createTokenQueue({ now: () => clock.now });
-        const places = [];
-        const createQueue = () => ({
-            ...queue,
-            enter(tokens) {
-                const place = { ...queue.enter(tokens), tokens, sent: false, ended: 0 };
-                place.outcome.then(outcome => { place.sent = outcome === "sent"; });
-                const { answered } = place;
-                place.answered = (...args) => { answered(...args); place.ended += 1; };
-                places.push(place);
-                return place;
-            },
-        });
-        const { gateway, origin } = await withGateway(t, count => [answer, { headers: headers(50_000), body: {} }, { body: {} }][count - 1], { createQueue });
-        const send = async tokens => (await fetch(`${behindGateway(gateway.url, "a", "copilot", origin)}/responses`, { method: "POST", body: "x".repeat(tokens * 4) })).text();
-        for (const [now, tokens] of [[0, 90_000], [30_000, 1]]) {
-            clock.now = now;
-            await send(tokens);
-            await until(() => places.at(-1).ended === 2);
-            await new Promise(resolve => setImmediate(resolve));
-        }
-        const last = send(90_000);
-        await until(() => places.length === 3);
-        for (const seconds of [59, 60, 89, 90]) {
-            clock.now = seconds * 1_000;
-            queue.tick();
-            await new Promise(resolve => setImmediate(resolve));
-            if (places[2].sent) {
-                await last;
-                return seconds;
-            }
-        }
-        return null;
-    };
-    assert.equal(await sentAt({ body: event({ type: "response.completed", response: { usage: { input_tokens: 75_000 } } }) }), 60);
-    assert.equal(await sentAt(RAN_MODEL["OpenAI Responses"][0]), 90, "it used 90 tokens, not 60,000");
-    for (const name of ["a proxy that failed", "a request that is not valid", "an error event that is no refusal"]) {
-        assert.equal(await sentAt(DID_NOT_PROVE_IT[name]), 90, name);
-    }
+    await until(() => calls.length === 1);
+    assert.deepEqual(calls, [null], "the client left before the answer");
 });
 
 test("a large request is not overtaken: it waits a minute after the last answer at most", async () => {
     const { enter, at } = clockedQueue();
     const warm = enter("warm", 1);
     const slow = enter("slow", 10_000);
-    warm.answered(headers(50_000));
+    warm.answered(balance(50_000));
     enter("large", 80_000);
     // Small requests arrive all the time, and each would fit. One answer is still on its way and refreshes the headers.
     for (let second = 1; second <= 20; second++) {
         enter(`small ${second}`, 5_000);
         await at(second * 1_000);
     }
-    slow.answered(headers(60_000));
+    slow.answered(balance(60_000));
     for (let second = 21; second < 80; second++) assert.deepEqual(await at(second * 1_000), ["warm sent", "slow sent"], `at ${second} s`);
     const log = await at(80_000);
     assert.equal(log[2], "large sent", "a minute after the last answer");
@@ -559,17 +486,32 @@ function randomFrom(seed) {
 }
 
 /**
- * Ten minutes of random requests against a provider that counts each one for a minute, at any time between its send and
- * its answer, and reports what was left then. Answers overlap, and some have no headers. Some requests are closed before
- * the provider counts them, and some fail inside the answer without being counted.
+ * Two kinds of provider with 300,000 tokens. `even`: they come back evenly, and the headers say when all are free.
+ * `window`: a request counts for a minute, and the headers have no seconds.
  */
-async function simulatedProvider(seed) {
+const PROVIDERS = {
+    even: () => {
+        let left = 300_000;
+        return { pass: ms => { left = Math.min(300_000, left + ms * 5); }, left: () => left, take: tokens => { left -= tokens; }, report: () => headers(Math.floor(left)) };
+    },
+    window: () => {
+        let now = 0;
+        const counted = [];
+        const left = () => 300_000 - counted.reduce((sum, { at, tokens }) => (at > now - 60_000 ? sum + tokens : sum), 0);
+        return { pass: ms => { now += ms; }, left, take: tokens => counted.push({ at: now, tokens }), report: () => balance(Math.floor(left())) };
+    },
+};
+
+/**
+ * Ten minutes of random requests. The provider counts each one at some time between its send and its answer, and reports
+ * what was left then. Answers overlap, and some have no headers. Some requests are closed before the provider counts
+ * them, or fail without being counted.
+ */
+async function simulated(kind, seed) {
     const random = randomFrom(seed);
-    const limit = 300_000;
+    const provider = PROVIDERS[kind]();
     let now = 0;
     const queue = createTokenQueue({ now: () => now });
-    const counted = [];
-    const left = () => limit - counted.reduce((sum, { at, tokens }) => (at > now - 60_000 ? sum + tokens : sum), 0);
     let inLine = 0;
     let answers = 0;
     let underway = [];
@@ -584,42 +526,44 @@ async function simulatedProvider(seed) {
                 result[outcome] += 1;
                 const lasts = 300 + random() * 6_000;
                 const uncounted = random() < 0.1 ? (random() < 0.5 ? "closed" : "failed") : null;
-                if (outcome === "sent") underway.push({ place, uncounted, tokens: bytes / (4.6 + random() * 1.2), countsAt: now + random() * lasts, answersAt: now + lasts });
+                if (outcome === "sent") underway.push({ place, uncounted, tokens: bytes / (4.6 + random() * 5), countsAt: now + random() * lasts, answersAt: now + lasts });
             });
         }
         queue.tick();
         await null;
         for (const request of underway) {
             if (request.report === undefined && now >= request.countsAt) {
-                if (request.uncounted === null && request.tokens > left()) result.refused += 1;
-                else if (request.uncounted === null) counted.push({ at: now, tokens: request.tokens });
-                request.report = Math.floor(left());
+                if (request.uncounted === null && request.tokens > provider.left()) result.refused += 1;
+                else if (request.uncounted === null) provider.take(request.tokens);
+                request.report = provider.report();
             }
             if (now >= request.answersAt) {
                 answers += 1;
-                request.place.answered(request.uncounted === "closed" || (answers > 1 && random() < 0.1) ? {} : headers(request.report));
-                if (request.uncounted === null) request.place.spent(request.tokens);
+                request.place.answered(request.uncounted === "closed" || (answers > 1 && random() < 0.1) ? {} : request.report);
             }
         }
         underway = underway.filter(({ answersAt }) => answersAt > now);
+        provider.pass(100);
     }
     return result;
 }
 
-test("no order of answers makes the queue send more than the provider has left, and the line goes on", async () => {
-    const total = { sent: 0, refused: 0, expired: 0 };
-    for (let seed = 1; seed <= 500; seed++) {
-        const result = await simulatedProvider(seed);
-        for (const key of Object.keys(total)) total[key] += result[key];
-        assert.equal(result.refused, 0, `seed ${seed}`);
-    }
-    assert.equal(total.expired, 0, "no request waited too long");
-    assert.ok(total.sent > 500 * 60, `the provider had work all the time (${total.sent} requests)`);
-});
+for (const kind of Object.keys(PROVIDERS)) {
+    test(`no order of answers makes the queue send more than the provider has left, and the line goes on (${kind})`, async () => {
+        const total = { sent: 0, refused: 0, expired: 0 };
+        for (let seed = 1; seed <= 500; seed++) {
+            const result = await simulated(kind, seed);
+            for (const key of Object.keys(total)) total[key] += result[key];
+            assert.equal(result.refused, 0, `seed ${seed}`);
+        }
+        assert.equal(total.expired, 0, "no request waited too long");
+        assert.ok(total.sent > 500 * 40, `the provider had work all the time (${total.sent} requests)`);
+    });
+}
 
 test("a request without room in the time limit ends by name and is not sent", async t => {
     const { enter, at } = clockedQueue({ maxWaitMs: 5_000 });
-    enter("one", 1).answered(headers(0));
+    enter("one", 1).answered(balance(0));
     enter("two", 10);
     const three = enter("three", 10);
     await at(4_999);
@@ -627,7 +571,7 @@ test("a request without room in the time limit ends by name and is not sent", as
     assert.deepEqual(await at(4_999), ["one sent", "three cancelled"]);
     assert.deepEqual(await at(5_000), ["one sent", "three cancelled", "two expired"]);
 
-    const { seen, post, report } = await withGateway(t, () => ({ headers: headers(0), body: {} }), { createQueue: () => createTokenQueue({ maxWaitMs: 50 }) });
+    const { seen, post, report } = await withGateway(t, () => ({ headers: balance(0), body: {} }), { createQueue: () => createTokenQueue({ maxWaitMs: 50 }) });
     assert.equal((await post("a")).status, 200);
     const response = await post("a");
     assert.equal(response.status, 400);

@@ -88,7 +88,7 @@ The second path is a test that does need the model:
 | 1 | All other files are done. Two files of the real-model step run. |
 | 2 | A request of 30,000 tokens arrives. The provider's last answer said that 12,000 are left in this minute. |
 | 3 | The request waits. A smaller request that comes later waits behind it. |
-| 4 | The provider counts a request for a minute. When the minute of enough earlier requests is over, this one goes to the provider, once. |
+| 4 | The provider also said that all 300,000 are free in 57 seconds. So about 5,000 come back in a second. After 4 seconds there is room, and the request goes to the provider, once. |
 | 5 | The provider answers, and the test goes on. |
 | 5b | If the provider refuses the request, the test fails: `MODEL REQUEST REFUSED ... exceeded token rate limit`. This also holds when a later request succeeds. |
 | 5c | If there is no room in 150 seconds, the request is not sent. The test fails with that reason. |
@@ -152,7 +152,7 @@ Product code, SDK exports, events, stored columns, product settings and feature 
 | `helpers/model-selection.mjs`, an existing helper | `findSwitchTarget`. Its other functions did not change. |
 | Local HTTP | One gateway for each step, on a free port of `127.0.0.1`. After each test, the setup file reads a report from it: the refusals of its file, and its longest wait. |
 | New reads in existing tests | See the next table. |
-| New tests | `runtime-paths-real-model.test.js` (6 cases), `lock-waits.test.js` (1), `scripted-suite.test.js` (2), `real-model-step.test.mjs` (34), `tool-results.test.mjs` (6) and `switch-target.test.mjs` (2). One case each in `model-selection` and `session-policy-behavior`. |
+| New tests | `runtime-paths-real-model.test.js` (6 cases), `lock-waits.test.js` (1), `scripted-suite.test.js` (2), `real-model-step.test.mjs` (36), `tool-results.test.mjs` (6) and `switch-target.test.mjs` (2). One case each in `model-selection` and `session-policy-behavior`. |
 | Receipt of `workflow-notice-empty-answer-real-model` | A new field `tools`: the names of the tools that the model called in the session, in order. The test prints the receipt in each run, and writes it to the file that `PS_WORKFLOW_REAL_MODEL_RECEIPT` names. |
 | Moved variable | `PS_INTERRUPT_TEST_MODEL` now selects the model of the timer case in `runtime-paths-real-model`. Before, `wait-interrupt` read it. |
 
@@ -181,7 +181,7 @@ An edited test reads something new only where this table says so:
 | `workflow-sean-scenario` | One case waited 30 seconds for a scripted answer, once, in one full run. | The cause is not known, and the test is unchanged. It calls no real model. It did not fail in more than 430 runs of its cases, with up to 12 copies at a time. The report has the details. |
 | The live GitHub Copilot service | The native path was tested with a local stand-in for the service: one refusal and then a success, and a file outside the list. | The test environment has no GitHub token. |
 | A `typesafe` decision provider | Its address must be HTTPS and end in `/v1`, so the gateway cannot stand in for it. In the first step it gets an address that does not resolve and says why. In the second step its requests go out directly. | No test file calls one today. |
-| Another user of the same provider account | Two full runs on two machines share one limit. | The gateway sees the other user in the provider's headers and waits. If that is not enough, the test fails, and the failure names the refusal or the wait. |
+| Another user of the same provider account | Two full runs on two machines share one limit. | The gateway sees the other user in the provider's headers and waits. Two runs of the second step at the same time still had refused requests, because each has its own line. If the wait is not enough, the test fails, and the failure names the refusal or the wait. |
 | A model that does not do what it was asked | One sample of a real model can still fail. | That is what these tests are for. |
 | Files that are not in the issue | `concurrent-sessions-repro` calls a real model without need. | The approval covers the files of the issue. The other files run in the bounded step, unchanged. |
 
@@ -202,7 +202,7 @@ An edited test reads something new only where this table says so:
 | Product | No file under `packages/*/src` changed. |
 | `npx vitest run <file>` | Works as before, with `vitest.config.js`. |
 | `run-tests.sh` | Same options and same result file. The real-model files run last. |
-| Run time | A full run takes longer: 43 minutes for the first step and 30 for the second in one run. Before, it was about 55 minutes. The second step used 2 workers. No run measured another worker count, so its effect on the time is not known. |
+| Run time | A full run takes longer: 43 minutes for the first step and 28 for the second. Before, it was about 55 minutes. The second step used 2 workers. No run measured another worker count, so its effect on the time is not known. |
 | A new test that calls a model by accident | It fails with a message that names the list. |
 
 ## (i) Rules relaxed for this change

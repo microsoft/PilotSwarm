@@ -40,8 +40,6 @@ const WINDOW_MS = 60_000;
 export const MAX_WAIT_MS = 150_000;
 /** An upper estimate. In 525 requests of the Copilot CLI, a token had 4.6 to 5.8 bytes. */
 const BYTES_PER_TOKEN = 4;
-/** The part of that estimate that a request used at least. */
-const USED_AT_LEAST = 2 / 3;
 /** Requests that use tokens. The others (a model list, for example) pass in both steps. */
 const MODEL_PATH = /\/(?:completions|responses|messages|embeddings)(?:[/?]|$)/;
 const REFUSED_STATUS = new Set([401, 403, 429, 503, 529]);
@@ -64,24 +62,20 @@ function isExpectedNo({ file, route, integrationId, status, text }) {
 }
 
 /**
- * What one event of a stream, or a whole JSON answer, says about its request: { error, refusal, used }.
- *   - `error`: it has an error object. Text that a model wrote is a string in an event, so a quoted error is none.
- *   - `refusal`: the error is a refusal, with its message.
- *   - `used`: the input tokens that the provider names, so it ran the model.
+ * The refusal in one event of a stream that began with status 200, or in a whole JSON answer. A provider names it in the
+ * event's error object. Text that a model wrote is a string there, so an answer that quotes an error is none.
  */
-function readEvent(event) {
+function refusalIn(event) {
     const lines = event.split(/\r\n|\r|\n/);
     const field = name => lines.filter(line => line.startsWith(`${name}:`)).map(line => line.slice(name.length + 1).trim()).join("\n");
     let payload;
-    try { payload = JSON.parse(field("data") || event); } catch { return {}; }
-    const { input_tokens: input, prompt_tokens: prompt, total_tokens: total } = payload?.usage ?? payload?.response?.usage ?? payload?.message?.usage ?? {};
-    const used = Number(input ?? prompt ?? total) || 0;
+    try { payload = JSON.parse(field("data") || event); } catch { return null; }
     const isError = field("event") === "error" || payload?.type === "error";
     const error = payload?.error ?? payload?.response?.error ?? (isError ? payload : null);
-    if (!error) return { error: false, used };
+    if (!error) return null;
     const names = typeof error === "string" ? [error] : [error.code, error.type, error.status];
-    if (!names.some(name => REFUSED_STATUS.has(Number(name)) || REFUSAL_NAME.test(String(name ?? "")))) return { error: true, used };
-    return { error: true, used, refusal: { message: typeof error === "string" ? error : error.message ?? "the provider gave no reason" } };
+    if (!names.some(name => REFUSED_STATUS.has(Number(name)) || REFUSAL_NAME.test(String(name ?? "")))) return null;
+    return { message: typeof error === "string" ? error : error.message ?? "the provider gave no reason" };
 }
 
 /** The address of `upstream` behind the gateway. It keeps the path and the query, because the registry reads them. */
@@ -102,20 +96,43 @@ export function catalogBehindGateway(catalog, { url, file, forward }) {
     };
 }
 
+/** Seconds until the whole limit is free: "48", "6m0s", "120ms" or a date. Null when the provider does not say. */
+function secondsUntilFull(reset, now) {
+    if (reset === undefined || reset === "") return null;
+    if (Number.isFinite(Number(reset))) return Number(reset);
+    const parts = [...String(reset).matchAll(/([\d.]+)(ms|h|m|s)/g)];
+    if (parts.length > 0 && parts.map(([part]) => part).join("") === reset) {
+        return parts.reduce((sum, [, amount, unit]) => sum + Number(amount) * { h: 3600, m: 60, s: 1, ms: 0.001 }[unit], 0);
+    }
+    const date = Date.parse(reset);
+    return Number.isNaN(date) ? null : Math.max(0, (date - now) / 1000);
+}
+
+/** What the headers of an answer say: { limit, left, refill }, with the tokens that come back in a second. Null without a balance. */
+function reportIn(headers, now) {
+    const of = (openai, anthropic) => headers[`x-ratelimit-${openai}`] ?? headers[`anthropic-ratelimit-${anthropic}`];
+    const limit = Number(of("limit-tokens", "tokens-limit"));
+    const left = Number(of("remaining-tokens", "tokens-remaining"));
+    if (!(limit > 0) || !Number.isFinite(left)) return null;
+    const seconds = secondsUntilFull(of("reset-tokens", "tokens-reset"), now);
+    // A provider may drop the part of a second, so one is added. No more than the limit comes back in a minute.
+    return { limit, left, refill: seconds === null ? 0 : Math.min((limit - left) / (seconds + 1), limit * 1_000 / WINDOW_MS) };
+}
+
 /**
  * The line of requests for one model, first come, first served.
  *
- * The provider counts a request for a minute and reports in its headers what is
- * left. It counts all its callers, so this sees other users of the same
- * provider too. A report is trusted as far as it goes:
+ * The provider reports in its headers how many tokens are left, and in how many
+ * seconds all of them are free. They come back evenly: 50,000 of 300,000 left
+ * and 50 seconds mean 5,000 more in each second. The report counts all callers,
+ * so this sees other users of the same provider too. It is trusted as far as it
+ * goes:
  *   - Answers of requests that overlapped can arrive in any order, so the lowest
  *     of their reports counts. A request sent after an answer replaces it.
- *   - An own request is taken off until a report surely contains it, or until its
- *     minute is over. So one without an answer or without headers stays off.
- * The provider counts a request at some time between its send and its answer, so
- * its minute starts at the answer. Then its tokens are free again, but only if
- * the provider surely counted them: its whole answer arrived, without an error,
- * and named the tokens that it used. No more than that number comes back.
+ *   - An own request is taken off until a report surely contains it, or until a
+ *     minute after its answer. So one without an answer or without headers stays off.
+ *   - Without the number of seconds, nothing comes back before a minute has
+ *     passed since the report.
  * While the first request waits, no later one is sent, so it waits a minute
  * after the last answer at most.
  */
@@ -123,29 +140,20 @@ export function createTokenQueue({ now = Date.now, maxWaitMs = MAX_WAIT_MS } = {
     let limit = null;
     /** Counts sends and answers, to tell which came first. */
     let step = 0;
-    /** Own requests until two minutes after their answer: { at, tokens, sentStep, answeredAt, answeredStep, left, used }. */
+    /** Own requests until a minute after their answer: { at, tokens, sentStep, answeredAt, answeredStep, report }. */
     let own = [];
     const waiting = [];
 
     const room = () => {
-        const minuteAgo = now() - WINDOW_MS;
-        const isOver = request => request.answeredAt !== null && request.answeredAt <= minuteAgo;
-        const reports = own.filter(request => request.left !== null && !isOver(request));
+        const isOver = request => request.answeredAt !== null && request.answeredAt <= now() - WINDOW_MS;
+        const recent = own.filter(request => !isOver(request));
+        const reports = recent.filter(({ report }) => report !== null);
         // Any of these can be the one that the provider counted last. That one contains all the others.
-        const current = reports.filter(report => !reports.some(later => later.sentStep > report.answeredStep));
+        const current = reports.filter(({ answeredStep }) => !reports.some(({ sentStep }) => sentStep > answeredStep));
         const lastSent = Math.max(0, ...current.map(({ sentStep }) => sentStep));
-        const lastAnswerAt = Math.max(...current.map(({ answeredAt }) => answeredAt));
-        const contained = request => request.answeredStep !== null && request.answeredStep < lastSent;
-        let left = Math.min(limit, ...current.map(report => report.left));
-        for (const request of own) {
-            if (!isOver(request)) {
-                if (request.left === null && !contained(request)) left -= request.tokens;
-            } else if (contained(request) && request.at > lastAnswerAt - WINDOW_MS) {
-                // Its minute ended after the last report, so no report has these tokens yet.
-                left += Math.min(request.used, request.tokens * USED_AT_LEAST);
-            }
-        }
-        return Math.min(left, limit);
+        const isContained = ({ answeredStep }) => answeredStep !== null && answeredStep < lastSent;
+        const left = Math.min(limit, ...current.map(({ report, answeredAt }) => report.left + report.refill * (now() - answeredAt) / 1_000));
+        return recent.filter(request => request.report === null && !isContained(request)).reduce((sum, { tokens }) => sum - tokens, left);
     };
     /** A request larger than the limit goes alone. */
     const fits = tokens => limit === null || room() >= Math.min(tokens, limit);
@@ -154,8 +162,8 @@ export function createTokenQueue({ now = Date.now, maxWaitMs = MAX_WAIT_MS } = {
         if (at < 0) return;
         waiting.splice(at, 1);
         if (outcome === "sent") {
-            entry.request = { at: now(), tokens: entry.tokens, sentStep: ++step, answeredAt: null, answeredStep: null, left: null, used: 0 };
-            own = [...own.filter(({ answeredAt }) => answeredAt === null || answeredAt > now() - 2 * WINDOW_MS), entry.request];
+            entry.request = { tokens: entry.tokens, sentStep: ++step, answeredAt: null, answeredStep: null, report: null };
+            own = [...own.filter(({ answeredAt }) => answeredAt === null || answeredAt > now() - WINDOW_MS), entry.request];
         }
         entry.resolve(outcome);
     };
@@ -166,8 +174,7 @@ export function createTokenQueue({ now = Date.now, maxWaitMs = MAX_WAIT_MS } = {
     return {
         /**
          * `outcome` resolves to "sent", "expired" or, after `cancel`, "cancelled". After "sent", call `answered` with the
-         * headers, or without any when the request ended without an answer. Only the first call counts. Call `spent` with
-         * the input tokens that the provider named, when the answer proves that it ran the model.
+         * headers, or without any when the request ended without an answer. Only the first call counts.
          */
         enter(tokens) {
             const entry = { tokens, since: now(), request: null };
@@ -182,15 +189,9 @@ export function createTokenQueue({ now = Date.now, maxWaitMs = MAX_WAIT_MS } = {
                 },
                 answered(headers = {}) {
                     if (entry.request.answeredAt !== null) return;
-                    const max = Number(headers["x-ratelimit-limit-tokens"] ?? headers["anthropic-ratelimit-tokens-limit"]);
-                    const left = Number(headers["x-ratelimit-remaining-tokens"] ?? headers["anthropic-ratelimit-tokens-remaining"]);
-                    const reported = max > 0 && Number.isFinite(left);
-                    if (reported) limit = max;
-                    Object.assign(entry.request, { answeredAt: now(), answeredStep: ++step, left: reported ? left : null });
-                    advance();
-                },
-                spent(used) {
-                    entry.request.used = used;
+                    const report = reportIn(headers, now());
+                    if (report) limit = report.limit;
+                    Object.assign(entry.request, { answeredAt: now(), answeredStep: ++step, report });
                     advance();
                 },
             };
@@ -209,8 +210,6 @@ function watchForRefusal(status, { record, forget, isExpected }) {
     const decoder = new StringDecoder("utf8");
     let text = "";
     let refusal = null;
-    let failed = !(status >= 200 && status < 300);
-    let used = 0;
     const found = (message) => {
         if (!refusal) {
             refusal = { status, message: "the provider gave no reason" };
@@ -219,10 +218,8 @@ function watchForRefusal(status, { record, forget, isExpected }) {
         refusal.message = message ?? refusal.message;
     };
     const look = (event) => {
-        const said = readEvent(event);
-        if (said.refusal) found(said.refusal.message);
-        if (said.error) failed = true;
-        used = Math.max(used, said.used ?? 0);
+        const inEvent = refusalIn(event);
+        if (inEvent) found(inEvent.message);
     };
     if (refused) found();
     return {
@@ -238,11 +235,8 @@ function watchForRefusal(status, { record, forget, isExpected }) {
             text = events.pop();
             for (const event of events) look(event);
         },
-        /** The answer ended. Its last event may have no blank line after it. Returns the input tokens that it used, or 0 when the answer does not prove that the provider ran the model. */
-        close() {
-            if (!refused) look(text);
-            return failed ? 0 : used;
-        },
+        /** The last event may have no blank line after it. */
+        close() { if (!refused) look(text); },
     };
 }
 
@@ -352,10 +346,7 @@ export async function startModelGateway({ upstreams, forward, createQueue = crea
             });
             response.on("end", () => res.end());
             response.on("error", () => res.destroy());
-            response.on("close", () => {
-                const used = watch?.close();
-                if (response.complete && used > 0) place?.spent(used);
-            });
+            response.on("close", () => watch?.close());
         });
         upstream.on("close", () => place?.answered());
         upstream.on("error", error => {

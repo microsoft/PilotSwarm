@@ -98,27 +98,36 @@ Then 4 of 60 copies failed in the check of the stored order, which is the same a
 
 ### Results: the real-model step
 
-**Contention.** The eight live files of the issue ran together, behind a local budget of 300,000 tokens in a minute. That is the limit of the test account. The local budget counts a little more than the account does, so the account itself refused nothing. "Old" is `main` with eight files at a time. "New" is this branch with its real-model step.
+**Contention.** The eight live files of the issue ran together, behind a local budget of 300,000 tokens in a minute. They come back evenly, and the headers say when all are free, as with the test account. The local budget counts a little more than the account does, so the account itself refused nothing. "Old" is `main` with eight files at a time. "New" is this branch with its real-model step.
 
 | File | Old: refused requests | Old: failed cases | New: refused requests | New: failed cases |
 |---|---|---|---|---|
-| `workflow-release-features-real-model` | 58 of 94 | 5 of 5 | 0 | 0 of 5 |
-| `workflow-definition-delete-real-model` | 32 of 45 | 3 of 3 | 0 | 0 of 3 |
-| `workflow-notice-empty-answer-real-model` | 27 of 32 | 1 of 1 | 0 | 0 of 1 |
-| `workflow-default-worker-agent-real-model` | 43 of 91 | 1 of 8 | 0 | 0 of 8 |
-| `workflow-session-definitions-real-model` | 11 of 15 | 1 of 1 | 0 | 0 of 1 |
-| `session-regen` | 16 of 20 | 1 of 1 | 0 | 0 of 1 |
-| `token-manager-new-sessions` | 34 of 43 | 1 of 1 | 0 | 0 of 1 |
-| `wait-content-leak` | 42 of 57 | 1 of 3, with up to three attempts | 0 | 0 of 3, with one attempt |
-| All | 263 of 397 | 14 of 23 | 0 of 170 | 0 of 23 |
+| `workflow-release-features-real-model` | 64 of 97 | 4 of 5 | 0 | 0 of 5 |
+| `workflow-definition-delete-real-model` | 48 of 71 | 1 of 3 | 0 | 0 of 3 |
+| `workflow-notice-empty-answer-real-model` | 20 of 25 | 1 of 1 | 0 | 0 of 1 |
+| `workflow-default-worker-agent-real-model` | 29 of 76 | 2 of 8 | 0 | 0 of 8 |
+| `workflow-session-definitions-real-model` | 15 of 19 | 1 of 1 | 0 | 0 of 1 |
+| `session-regen` | 20 of 30 | 0 of 1 | 0 | 0 of 1 |
+| `token-manager-new-sessions` | 35 of 44 | 1 of 1 | 0 | 0 of 1 |
+| `wait-content-leak` | 12 of 22 | 0 of 3, with up to three attempts | 0 | 0 of 3, with one attempt |
+| All | 243 of 384 | 10 of 23 | 0 of 177 | 0 of 23 |
 
-The old run took 18 minutes, and the new one 21.
+The old run took 19 minutes, and the new one 20.
 
-**One failed case in the run before this one.** In that run, `workflow-notice-empty-answer-real-model` failed. None of the 182 requests was refused. Each of the three repeats took two model requests and gave no text, which is what a tool call does. That run did not record the names of the tools. So the old instruction ran 12 more times. The model kept the list as a fact in three of these runs, and looked it up on a repeat in one. The new instruction rules this out, and the test then passed 24 of 24 times.
+**A failed case without a refusal.** In an earlier run, `workflow-notice-empty-answer-real-model` failed, and none of the 182 requests was refused. Each of the three repeats took two model requests and gave no text, which is what a tool call does. That run did not record the names of the tools. So the old instruction ran 12 more times. The model kept the list as a fact in three of these runs, and looked it up on a repeat in one. The new instruction rules this out, and the test then passed 24 of 24 times.
 
-**Refusals or another answer?** Some old reports say that the model answered differently, or that no Workflow started. Two cases of `workflow-definition-delete-real-model` failed in the old run because no Workflow had started. Requests of that file were refused in the same run. Without refusals, all three cases passed. One run cannot exclude that a model sometimes answers differently.
+**Refusals or another answer?** Some old reports say that the model answered differently, or that no Workflow started. In the old run above, a case of `workflow-default-worker-agent-real-model` failed because no Workflow had started. Requests of that file were refused in the same run. Without refusals, all of its cases passed. One run cannot exclude that a model sometimes answers differently.
 
-**Earlier versions of the gateway.** The table shows the final one. A version before it had one refused request in 172, and `session-regen` failed with `MODEL REQUEST REFUSED (1 while this test ran)`. The gateway had counted the minute of a request from its send, and the provider counts it later. The simulated provider in `real-model-step.test.mjs` now guards this.
+**Earlier versions of the gateway.** Two versions before the final one still had a refused request. The second case came in a full run: one request of `workflow-release-features-real-model` was refused. A log between the gateway and the provider then showed the reason. The provider gives its tokens back evenly, about 5,000 in a second. The gateway gave them back per request, a minute later, and more than the provider had taken. The table compares both versions in the whole second step, with the same log.
+
+| | Version before | Final version |
+|---|---|---|
+| Requests to the model | 375 | 457 |
+| Sent when the provider had less room than the request's size | 42 | 0 |
+| Lowest balance that the provider reported | -10,863 tokens | 5,803 tokens |
+| Refused requests | 1 | 0 |
+
+The log of the version before stops after 24 minutes of its run. In all 156 reports of the first ten minutes, the seconds until all tokens are free fit an even return.
 
 **A tighter budget.** The first version ran with a budget of 200,000 tokens. Nothing was refused, but two cases reached their own time limit of 240 seconds while requests waited. The run was stopped after that. The gateway now sends sooner, and such a failure names the wait. The rule stays: when the provider gives much less than the tests need, they fail.
 
@@ -150,10 +159,8 @@ The other three were in `worker-provider-lifecycle`, and this change caused them
 | One test ends between the request of another one and its check | The request is gone | `scripted-suite.test.js` passes |
 | Two answers arrive in the other order, with 100,000 tokens left | A request of 150,000 goes out | It waits until the minute is over |
 | An answer has no rate headers, with 10,000 tokens left | A request of 40,000 goes out | It waits until the minute is over |
-| The provider counts a request some time after it was sent | The simulated provider refuses a request in schedule 1 | No refusal in 500 schedules |
-| A request is closed before the provider counts it, and its minute ends | Its tokens are added, and a request of 90,000 goes out with 50,000 left | It waits until the last report is a minute old |
-| A proxy answers 502, or the provider answers 400 or sends an error that is no refusal. The minute of that request ends. | Its tokens are added, and a request of 90,000 goes out at 60 seconds with 50,000 left | It goes out at 90 seconds, when the last report is a minute old |
-| A request reserves 90,000 tokens, and the provider names 90 used ones. Its minute ends. | 60,000 tokens are added, and a request of 90,000 goes out with 50,000 left | It goes out at 90 seconds |
+| Three requests of 40,000 tokens are a minute old, and the provider reports 6,939 left | A request of 60,953 goes out at once | It goes out 10.9 seconds after the report |
+| Requests on their way are not taken off the balance | The simulated providers refuse a request in schedules 2 and 17 | No refusal in 500 schedules for each of the two |
 | The model is quiet on the first notice, and not on a repeat | The notice test passes | It fails |
 | A stream with status 200 has the rate-limit error of another provider, and the next request succeeds | Four of nine forms leave the report empty | All nine are in the report |
 | `PILOTSWARM_COPILOT_INTEGRATION_ID` has another value, and Copilot refuses a request that must work | The refusal is not in the report | It is in the report |
@@ -161,7 +168,6 @@ The other three were in `worker-provider-lifecycle`, and this change caused them
 | The model asks for a timer, and the runtime never starts it | The live same-worker case can pass | It fails |
 | Copilot has a token only in the model catalog | The live switch case finds no second model | It finds the Copilot model |
 | Other transactions hold 30 older snapshots | `lock-waits.test.js` reaches its limit of 60 seconds | It passes, 3 of 3 |
-| Tokens that came free are already in a later report | The simulated provider refuses a request in schedule 1 | No refusal in 500 schedules |
 | The turn that starts a child ends between the client's look at the last reply and its next send | `check-agents` fails: it reads `Started.` | `check-agents` passes |
 
 The four rows about a live case were forced in unit tests of its check, with the events or the catalog of that situation.
@@ -186,8 +192,8 @@ The model-switch cases now wait for the end of the automatic continuation before
 | `real-model-step.test.mjs`, the list | Every listed file exists. The two steps cover all files once. Each `*-real-model` file and each opt-in live file is in the list. |
 | `real-model-step.test.mjs`, refusals | A refusal counts once, also when a later request succeeds, when the answer breaks off, and inside a stream. The error forms of OpenAI, Azure and Anthropic count. A quoted refusal does not count. The expected answer to a request without the integration id does not count, and the same text on any other request does. |
 | `real-model-step.test.mjs`, addresses | Azure addresses with and without a deployment reach the same path as before. A catalog with a decision provider still loads. A catalog that cannot be read stops the run. |
-| `real-model-step.test.mjs`, the line | The clock is controlled. A request waits for room. Small requests do not overtake a large one. A wait that is too long ends by name. Answers in another order, answers without headers, and requests that were refused, failed or closed do not bring tokens back. Only an answer that names its used tokens does, and not more than it names. The line goes on when the minute is over. |
-| `real-model-step.test.mjs`, a simulated provider | 500 schedules of ten minutes with random sizes and times, missing headers, closed requests and failed requests. The queue never sends more than the provider has left, and no request waits too long. |
+| `real-model-step.test.mjs`, the line | The clock is controlled. A request waits for room. Small requests do not overtake a large one. A wait that is too long ends by name. Tokens come back as the provider reported it, in the header forms of OpenAI, Azure and Anthropic. Answers in another order, answers without headers and closed requests do not bring tokens back. The line goes on when the minute is over. |
+| `real-model-step.test.mjs`, two simulated providers | One gives its tokens back evenly, and the other counts a request for a minute. Each runs 500 schedules of ten minutes with random sizes and times, missing headers, closed requests and failed requests. The queue never sends more than the provider has left, and no request waits too long. |
 
 ## Three more files to watch
 
