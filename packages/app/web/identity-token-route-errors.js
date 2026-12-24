@@ -5,9 +5,9 @@
  * setIdentityTokenStop) on /api/v1, /api/rpc and runtime.call.
  * Kept apart from runtime.js so both transports apply it without loading the runtime.
  */
-import { IdentitySessionError } from "pilotswarm-sdk";
+import { identityBindError, IdentitySessionError, IDENTITY_BINDING_IMMUTABLE, IDENTITY_OWNER_OVERRIDE, IDENTITY_SELECTOR_INVALID } from "pilotswarm-sdk";
 
-/** The only codes and messages the token routes return. Anything else is INTERNAL_ERROR. */
+/** The only codes and messages the token routes return, besides the two fixed rebind refusals. Anything else is INTERNAL_ERROR. */
 const INTERNAL_ERROR_MESSAGE = "Internal server error";
 const IDENTITY_TOKEN_ROUTE_ERRORS = Object.freeze({
     NOT_FOUND: { status: 404, message: "Session not found." },
@@ -49,6 +49,9 @@ export const IDENTITY_TOKEN_ROUTE_METHODS = Object.freeze(new Set(["submitIdenti
  */
 export function identityTokenRouteError(error) {
     const code = typeof error?.code === "string" ? error.code : "";
+    // The rebind refusals (identity-rebind-guard.js) are rebuilt from their code only, so every update op answers alike.
+    if (code === IDENTITY_BINDING_IMMUTABLE) return identityBindError(code);
+    if (code === IDENTITY_SELECTOR_INVALID && error.variant === IDENTITY_OWNER_OVERRIDE) return identityBindError(code, IDENTITY_OWNER_OVERRIDE);
     const entry = Object.prototype.hasOwnProperty.call(IDENTITY_TOKEN_ROUTE_ERRORS, code) ? IDENTITY_TOKEN_ROUTE_ERRORS[code] : null;
     if (!entry) return Object.assign(new Error(INTERNAL_ERROR_MESSAGE), { code: "INTERNAL_ERROR", status: 500 });
     const clean = new IdentitySessionError(entry.message, code, entry.status);
