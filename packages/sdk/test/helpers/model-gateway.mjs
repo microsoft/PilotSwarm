@@ -66,7 +66,7 @@ function isExpectedNo({ file, route, integrationId, status, text }) {
  * event's error object. Text that a model wrote is a string there, so an answer that quotes an error is none.
  */
 function refusalIn(event) {
-    const lines = event.split(/\r\n|\r|\n/);
+    const lines = event.split("\n");
     const field = name => lines.filter(line => line.startsWith(`${name}:`)).map(line => line.slice(name.length + 1).trim()).join("\n");
     let payload;
     try { payload = JSON.parse(field("data") || event); } catch { return null; }
@@ -108,15 +108,23 @@ function secondsUntilFull(reset, now) {
     return Number.isNaN(date) ? null : Math.max(0, (date - now) / 1000);
 }
 
-/** What the headers of an answer say: { limit, left, refill }, with the tokens that come back in a second. Null without a balance. */
+/**
+ * What the headers of an answer say, or null without a balance: { limit, left, refill, fullAfterMs, periodMs }.
+ *   - `refill`: the tokens that come back in a second.
+ *   - `fullAfterMs`: until then the report counts, unless a later one replaces it.
+ *   - `periodMs`: the time in which a whole limit comes back.
+ */
 function reportIn(headers, now) {
     const of = (openai, anthropic) => headers[`x-ratelimit-${openai}`] ?? headers[`anthropic-ratelimit-${anthropic}`];
     const limit = Number(of("limit-tokens", "tokens-limit"));
     const left = Number(of("remaining-tokens", "tokens-remaining"));
     if (!(limit > 0) || !Number.isFinite(left)) return null;
     const seconds = secondsUntilFull(of("reset-tokens", "tokens-reset"), now);
+    const missing = limit - left;
+    if (seconds === null || missing <= 0) return { limit, left, refill: 0, fullAfterMs: WINDOW_MS, periodMs: WINDOW_MS };
     // A provider may drop the part of a second, so one is added. No more than the limit comes back in a minute.
-    return { limit, left, refill: seconds === null ? 0 : Math.min((limit - left) / (seconds + 1), limit * 1_000 / WINDOW_MS) };
+    const refill = Math.min(missing / (seconds + 1), limit * 1_000 / WINDOW_MS);
+    return { limit, left, refill, fullAfterMs: Math.max(WINDOW_MS, missing / refill * 1_000), periodMs: Math.max(WINDOW_MS, seconds * 1_000 * limit / missing) };
 }
 
 /**
@@ -129,23 +137,25 @@ function reportIn(headers, now) {
  * goes:
  *   - Answers of requests that overlapped can arrive in any order, so the lowest
  *     of their reports counts. A request sent after an answer replaces it.
- *   - An own request is taken off until a report surely contains it, or until a
- *     minute after its answer. So one without an answer or without headers stays off.
+ *   - An own request is taken off until a report surely contains it, or until the
+ *     provider had the time to give a whole limit back: a minute, or more when its
+ *     reports say so. So one without an answer or without headers stays off.
  *   - Without the number of seconds, nothing comes back before a minute has
  *     passed since the report.
- * While the first request waits, no later one is sent, so it waits a minute
- * after the last answer at most.
+ * While the first request waits, no later one is sent. So the balance only
+ * grows, and the first request goes as soon as it fits.
  */
 export function createTokenQueue({ now = Date.now, maxWaitMs = MAX_WAIT_MS } = {}) {
     let limit = null;
+    let periodMs = WINDOW_MS;
     /** Counts sends and answers, to tell which came first. */
     let step = 0;
-    /** Own requests until a minute after their answer: { at, tokens, sentStep, answeredAt, answeredStep, report }. */
+    /** Own requests until they are over: { tokens, sentStep, answeredAt, answeredStep, report }. */
     let own = [];
     const waiting = [];
 
+    const isOver = ({ answeredAt, report }) => answeredAt !== null && now() - answeredAt >= (report?.fullAfterMs ?? periodMs);
     const room = () => {
-        const isOver = request => request.answeredAt !== null && request.answeredAt <= now() - WINDOW_MS;
         const recent = own.filter(request => !isOver(request));
         const reports = recent.filter(({ report }) => report !== null);
         // Any of these can be the one that the provider counted last. That one contains all the others.
@@ -163,7 +173,7 @@ export function createTokenQueue({ now = Date.now, maxWaitMs = MAX_WAIT_MS } = {
         waiting.splice(at, 1);
         if (outcome === "sent") {
             entry.request = { tokens: entry.tokens, sentStep: ++step, answeredAt: null, answeredStep: null, report: null };
-            own = [...own.filter(({ answeredAt }) => answeredAt === null || answeredAt > now() - WINDOW_MS), entry.request];
+            own = [...own.filter(request => !isOver(request)), entry.request];
         }
         entry.resolve(outcome);
     };
@@ -190,7 +200,7 @@ export function createTokenQueue({ now = Date.now, maxWaitMs = MAX_WAIT_MS } = {
                 answered(headers = {}) {
                     if (entry.request.answeredAt !== null) return;
                     const report = reportIn(headers, now());
-                    if (report) limit = report.limit;
+                    if (report) ({ limit, periodMs } = report);
                     Object.assign(entry.request, { answeredAt: now(), answeredStep: ++step, report });
                     advance();
                 },
@@ -204,11 +214,13 @@ export function createTokenQueue({ now = Date.now, maxWaitMs = MAX_WAIT_MS } = {
 /**
  * Reads one answer as it arrives. A refusal counts when its status or its error
  * event arrives: a client may never read the rest. The reason is added later.
+ * An answer that is no event stream is read as a whole, at its end.
  */
-function watchForRefusal(status, { record, forget, isExpected }) {
+function watchForRefusal(status, isStream, { record, forget, isExpected }) {
     const refused = REFUSED_STATUS.has(status);
     const decoder = new StringDecoder("utf8");
     let text = "";
+    let endedInCr = false;
     let refusal = null;
     const found = (message) => {
         if (!refusal) {
@@ -224,18 +236,24 @@ function watchForRefusal(status, { record, forget, isExpected }) {
     if (refused) found();
     return {
         data(chunk) {
-            text += decoder.write(chunk);
+            const part = decoder.write(chunk);
             if (refused) {
+                text += part;
                 text = text.slice(0, 64_000);
                 found(REASON.exec(text)?.[1]);
                 if (isExpected(text)) forget(refusal);
                 return;
             }
-            const events = text.split(/\r?\n\r?\n/);
+            if (part === "") return;
+            // A line of a stream ends in LF, CR LF or CR. The CR and the LF of one end can come in two chunks.
+            text += (endedInCr && part[0] === "\n" ? part.slice(1) : part).replace(/\r\n?/g, "\n");
+            endedInCr = part.endsWith("\r");
+            if (!isStream) return;
+            const events = text.split("\n\n");
             text = events.pop();
             for (const event of events) look(event);
         },
-        /** The last event may have no blank line after it. */
+        /** The end of the answer: the last event may have no blank line after it. */
         close() { if (!refused) look(text); },
     };
 }
@@ -332,7 +350,7 @@ export async function startModelGateway({ upstreams, forward, createQueue = crea
             method: req.method, headers: { ...headers, host: target.host },
         }, response => {
             place?.answered(response.headers);
-            const watch = usesModel ? watchForRefusal(response.statusCode, {
+            const watch = usesModel ? watchForRefusal(response.statusCode, /event-stream/i.test(response.headers["content-type"] ?? ""), {
                 record: refusal => record(file, refusal),
                 forget: refusal => forget(file, refusal),
                 isExpected: text => isExpectedNo({
@@ -344,7 +362,11 @@ export async function startModelGateway({ upstreams, forward, createQueue = crea
                 watch?.data(chunk);
                 res.write(chunk);
             });
-            response.on("end", () => res.end());
+            response.on("end", () => {
+                // Before the client has its whole answer, and can ask for the report.
+                watch?.close();
+                res.end();
+            });
             response.on("error", () => res.destroy());
             response.on("close", () => watch?.close());
         });

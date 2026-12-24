@@ -74,11 +74,11 @@ What the gateway does with a request:
 |---|---|---|
 | `local` | any | Answers a model request with status 400 and the name of the list. The test fails. |
 | `real-model` | The budget has room, or is not known yet | Sends the request once. |
-| `real-model` | The budget has no room, or another request waits | Waits in line, first come, first served. While the first one waits, no later one goes. It goes a minute after the last answer at the latest. |
+| `real-model` | The budget has no room, or another request waits | Waits in line, first come, first served. While the first one waits, no later one goes, so the balance only grows. |
 | `real-model` | The test fails, and one of its requests waited 10 seconds or more | Adds `MODEL REQUEST WAITED` and the number of seconds to the failure. A test that passes is not changed. |
 | `real-model` | No room in 150 seconds | Does not send the request. Answers with status 400 and records that reason for the file. |
 | `real-model` | The provider answers 401, 403, 429, 503 or 529 | Records a refusal for the file when the status arrives. Passes the answer on. |
-| `real-model` | The answer has status 200, and an event in it has an error object. The error names a rate, a quota, missing capacity or a refused credential. | The same, when the event arrives. The gateway parses the event. Text of the model that quotes an error is a string there, so it does not count. |
+| `real-model` | The answer has status 200, and an event in it has an error object. The error names a rate, a quota, missing capacity or a refused credential. | The same, when the event arrives. The gateway parses each event, and its lines can end in LF, CR LF or CR. An answer that is no event stream is parsed as a whole. Text of the model that quotes an error is a string there, so it does not count. |
 | both | A request that uses no model, for example a model list | Passes it on. |
 | `real-model` | GitHub Copilot answers 403 that it does not offer the model to this client | A refusal, with one exception. Two opt-in live files send one request without the integration id, to see this answer. Only that request is no refusal. Each file has its own path and its own usual id, and `PILOTSWARM_COPILOT_INTEGRATION_ID` changes the id of `copilot-integration-id-live` only. |
 
@@ -87,10 +87,10 @@ Each model has its own budget. It starts from what the provider reported as left
 | Case | Rule |
 |---|---|
 | Answers of requests that overlapped arrive in any order | Any of them can be the one that the provider counted last, so the lowest report counts. A request that was sent after an answer replaces the report of that answer. |
-| An own request has no answer yet, or its answer has no rate headers | Its tokens stay off the budget until a report surely contains it, or until a minute after its answer. |
+| An own request has no answer yet, or its answer has no rate headers | Its tokens stay off the budget until a report surely contains it, or until a minute after its answer. The time is longer when the provider reports that a whole limit needs longer. |
 | Time passes after a report | The provider also reports in how many seconds all tokens are free. The gateway adds the missing tokens evenly over that time, and never faster than the limit in a minute. |
 | The report has no number of seconds | Nothing comes back until the report is a minute old. |
-| The report is a minute old | The whole limit is free, less the own requests that no report contains and whose minute is not over. |
+| The report is a minute old, or older when the provider needs longer to give all tokens back | The whole limit is free, less the own requests that still count. |
 
 Sizes are estimates. In 525 measured requests, a token had 4.6 to 5.8 bytes. The gateway counts four bytes for a token. The test provider takes less than that off its balance, because it counts repeated text only in part.
 

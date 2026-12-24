@@ -176,13 +176,17 @@ const STREAMED_REFUSALS = {
     "OpenAI Responses, error event": 'event: error\ndata: {"type":"error","code":"server_is_overloaded","message":"no"}\n\n',
     "Azure, a number as the code": 'data: {"error":{"code":"429","message":"no"}}\n\n',
     "lines that end in CR LF, data in two lines": 'event: error\r\ndata: {"type":"error",\r\ndata: "error":{"type":"insufficient_quota","message":"no"}}\r\n\r\n',
+    "lines that end in CR": 'data: {"type":"response.in_progress"}\r\rdata: {"error":{"code":"rate_limit_exceeded","message":"no"}}\r\r',
     "no blank line at the end": 'data: {"error":{"code":"insufficient_quota","message":"no"}}',
-    "a JSON answer without a stream": '{"status":"failed","error":{"code":"rate_limit_exceeded","message":"no"}}',
+};
+const JSON_REFUSALS = {
+    "in one line": '{"status":"failed","error":{"code":"rate_limit_exceeded","message":"no"}}',
+    "with blank lines": '{\n\n"error":{"code":"rate_limit_exceeded","message":"no"}\r\n\r\n}',
 };
 for (const [name, text] of Object.entries(STREAMED_REFUSALS)) {
     test(`a refusal inside an answer with status 200 stays recorded when the next request succeeds: ${name}`, async t => {
         const { post, refusals } = await withGateway(t, (count, res) => {
-            if (count > 1) return { body: 'data: {"type":"response.completed","response":{"error":null}}\n\n' };
+            if (count > 1) return { headers: { "content-type": "text/event-stream" }, body: 'data: {"type":"response.completed","response":{"error":null}}\n\n' };
             res.writeHead(200, { "content-type": "text/event-stream" });
             res.write(`data: {"type":"response.created"}\n\n${text.slice(0, 30)}`);
             setTimeout(() => res.end(text.slice(30)), 20);
@@ -193,10 +197,39 @@ for (const [name, text] of Object.entries(STREAMED_REFUSALS)) {
         assert.deepEqual(await refusals("a"), [{ status: 200, message: "no" }]);
     });
 }
+for (const [name, text] of Object.entries(JSON_REFUSALS)) {
+    test(`a refusal in a whole JSON answer with status 200 stays recorded when the next request succeeds: ${name}`, async t => {
+        const { post, refusals } = await withGateway(t, count => ({ headers: { "content-type": "application/json" }, body: count === 1 ? text : { output: "hi" } }));
+        await (await post("a")).text();
+        await (await post("a")).text();
+        assert.deepEqual(await refusals("a"), [{ status: 200, message: "no" }]);
+    });
+}
+
+test("the end of a line counts at once, also when its CR and LF come in two chunks", async t => {
+    for (const [end, chunks] of Object.entries({
+        CR: ['data: {"type":"response.created"}\r\rdata: {"error":{"code":"rate_limit_exceeded","message":"no"}}\r\r'],
+        "CR LF, split": ['data: {"type":"response.created"}\r', '\n\r', '\ndata: {"type":"error",\r', '\ndata: "error":{"type":"rate_limit_error","message":"no"}}\r', "\n\r", "\n"],
+    })) {
+        const { post, refusals } = await withGateway(t, (count, res) => {
+            if (count > 1) return { headers: { "content-type": "text/event-stream" }, body: 'data: {"type":"response.completed"}\n\n' };
+            res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
+            // The provider keeps this answer open.
+            (async () => { for (const chunk of chunks) { res.write(chunk); await new Promise(resolve => setTimeout(resolve, 10)); } })();
+            return null;
+        });
+        const open = await post("a");
+        const found = await until(async () => { const list = await refusals("a"); return list.length ? list : null; });
+        assert.deepEqual(found, [{ status: 200, message: "no" }], end);
+        await (await post("a")).text();
+        await open.body.cancel();
+        assert.deepEqual(await refusals("a"), [], `${end}: once`);
+    }
+});
 
 test("an error that is no refusal, and text that quotes a refusal, are not refusals", async t => {
     const quoted = JSON.stringify(REFUSAL);
-    const { post, refusals } = await withGateway(t, () => ({ body: [
+    const { post, refusals } = await withGateway(t, () => ({ headers: { "content-type": "text/event-stream" }, body: [
         { delta: quoted },
         { type: "response.output_text.delta", delta: `event: error\ndata: ${quoted}\n\n` },
         { choices: [{ delta: { tool_calls: [{ function: { arguments: quoted } }] } }] },
@@ -367,18 +400,22 @@ test("a balance below nothing comes back too, and a request larger than the limi
 });
 
 test("the seconds until all tokens are free can have the form of each provider", async () => {
-    /** When a request of 100,000 goes, after a report of 50,000 left with this header at 1,000,000 ms. */
-    const wait = async (extra) => {
+    /** After how many seconds a request goes, after a report of 50,000 left with this header at 1,000,000 ms. */
+    const wait = async (extra, tokens = 100_000) => {
         const { enter, at } = clockedQueue();
         await at(1_000_000);
         enter("first", 1).answered({ ...balance(50_000), ...extra });
-        enter("next", 100_000);
-        for (let seconds = 1; seconds <= 60; seconds++) if ((await at(1_000_000 + seconds * 1_000)).length === 2) return seconds;
+        enter("next", tokens);
+        for (let seconds = 1; seconds <= 150; seconds++) {
+            const log = await at(1_000_000 + seconds * 1_000);
+            if (log.length === 2) return log[1] === "next sent" ? seconds : `${log[1]} after ${seconds}`;
+        }
         return null;
     };
     const reset = value => ({ "x-ratelimit-reset-tokens": value });
     for (const value of ["50", "50s", "0m50s", "50000ms", new Date(1_050_000).toISOString()]) assert.equal(await wait(reset(value)), 11, value);
-    assert.equal(await wait(reset("6m0s")), 60, "a provider that needs longer: only a minute frees the limit");
+    assert.equal(await wait(reset("6m0s")), 73, "a provider that needs six minutes: 693 tokens in a second");
+    assert.equal(await wait(reset("6m0s"), 200_000), "next expired after 150", "154,000 are left then");
     assert.equal(await wait(reset("1")), 10, "never faster than the limit in a minute");
     for (const value of [undefined, "", "soon"]) assert.equal(await wait(reset(value)), 60, `without a number: ${value}`);
 
@@ -434,6 +471,16 @@ test("a request without an answer stays off the budget until a minute after its 
     assert.deepEqual((await at(260_000)).slice(2), ["next sent"]);
 });
 
+test("a provider that gives its tokens back slowly keeps requests without an answer off the budget for longer", async () => {
+    // 50,000 of 300,000 left, and 250,000 in six minutes: a whole limit needs 432 seconds.
+    const { enter, at } = clockedQueue({ maxWaitMs: 900_000 });
+    enter("first", 1).answered(headers(50_000, 360));
+    enter("closed", 40_000).answered();
+    enter("next", 100_000);
+    assert.equal((await at(129_000)).length, 2, "139,000 less 40,000");
+    assert.equal((await at(131_000)).length, 3);
+});
+
 test("the gateway gives the line the headers of an answer, and none when the request ended without one", async t => {
     const calls = [];
     const createQueue = () => ({
@@ -456,7 +503,7 @@ test("the gateway gives the line the headers of an answer, and none when the req
     assert.deepEqual(calls, [null], "the client left before the answer");
 });
 
-test("a large request is not overtaken: it waits a minute after the last answer at most", async () => {
+test("a large request is not overtaken: without a reported time it waits a minute after the last answer", async () => {
     const { enter, at } = clockedQueue();
     const warm = enter("warm", 1);
     const slow = enter("slow", 10_000);
@@ -486,13 +533,18 @@ function randomFrom(seed) {
 }
 
 /**
- * Two kinds of provider with 300,000 tokens. `even`: they come back evenly, and the headers say when all are free.
+ * Three kinds of provider with 300,000 tokens. `even`: they come back evenly, and the headers say when all are free.
+ * `slow`: the same, but in two minutes.
  * `window`: a request counts for a minute, and the headers have no seconds.
  */
 const PROVIDERS = {
     even: () => {
         let left = 300_000;
         return { pass: ms => { left = Math.min(300_000, left + ms * 5); }, left: () => left, take: tokens => { left -= tokens; }, report: () => headers(Math.floor(left)) };
+    },
+    slow: () => {
+        let left = 300_000;
+        return { pass: ms => { left = Math.min(300_000, left + ms * 2.5); }, left: () => left, take: tokens => { left -= tokens; }, report: () => headers(Math.floor(left), Math.floor((300_000 - left) / 2_500)) };
     },
     window: () => {
         let now = 0;
@@ -556,8 +608,8 @@ for (const kind of Object.keys(PROVIDERS)) {
             for (const key of Object.keys(total)) total[key] += result[key];
             assert.equal(result.refused, 0, `seed ${seed}`);
         }
-        assert.equal(total.expired, 0, "no request waited too long");
-        assert.ok(total.sent > 500 * 40, `the provider had work all the time (${total.sent} requests)`);
+        if (kind !== "slow") assert.equal(total.expired, 0, "no request waited too long");
+        assert.ok(total.sent > 500 * (kind === "slow" ? 20 : 40), `the provider had work all the time (${total.sent} requests)`);
     });
 }
 

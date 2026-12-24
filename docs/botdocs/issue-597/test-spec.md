@@ -160,9 +160,11 @@ The other three were in `worker-provider-lifecycle`, and this change caused them
 | Two answers arrive in the other order, with 100,000 tokens left | A request of 150,000 goes out | It waits until the minute is over |
 | An answer has no rate headers, with 10,000 tokens left | A request of 40,000 goes out | It waits until the minute is over |
 | Three requests of 40,000 tokens are a minute old, and the provider reports 6,939 left | A request of 60,953 goes out at once | It goes out 10.9 seconds after the report |
-| Requests on their way are not taken off the balance | The simulated providers refuse a request in schedules 2 and 17 | No refusal in 500 schedules for each of the two |
+| The provider needs six minutes to give all tokens back, with 50,000 left | A request of 100,000 goes out after 60 seconds, with 91,551 back | It goes out after 73 seconds. A request of 200,000 is not sent, and its wait ends at 150 seconds. |
+| A stream ends its lines in CR, or a JSON answer has blank lines, and the next request succeeds | The refusal is not in the report | It is in the report. In a stream, that is so while the stream is still open. |
+| Requests on their way are not taken off the balance | The simulated providers refuse a request in schedules 2 and 17 | No refusal in 500 schedules for each provider |
 | The model is quiet on the first notice, and not on a repeat | The notice test passes | It fails |
-| A stream with status 200 has the rate-limit error of another provider, and the next request succeeds | Four of nine forms leave the report empty | All nine are in the report |
+| A stream with status 200 has the rate-limit error of another provider, and the next request succeeds | Four of nine forms leave the report empty | All of them are in the report |
 | `PILOTSWARM_COPILOT_INTEGRATION_ID` has another value, and Copilot refuses a request that must work | The refusal is not in the report | It is in the report |
 | The model gives no reply to the message that interrupts its timer, and the runtime writes one | The live timer case passes | It fails |
 | The model asks for a timer, and the runtime never starts it | The live same-worker case can pass | It fails |
@@ -193,7 +195,7 @@ The model-switch cases now wait for the end of the automatic continuation before
 | `real-model-step.test.mjs`, refusals | A refusal counts once, also when a later request succeeds, when the answer breaks off, and inside a stream. The error forms of OpenAI, Azure and Anthropic count. A quoted refusal does not count. The expected answer to a request without the integration id does not count, and the same text on any other request does. |
 | `real-model-step.test.mjs`, addresses | Azure addresses with and without a deployment reach the same path as before. A catalog with a decision provider still loads. A catalog that cannot be read stops the run. |
 | `real-model-step.test.mjs`, the line | The clock is controlled. A request waits for room. Small requests do not overtake a large one. A wait that is too long ends by name. Tokens come back as the provider reported it, in the header forms of OpenAI, Azure and Anthropic. Answers in another order, answers without headers and closed requests do not bring tokens back. The line goes on when the minute is over. |
-| `real-model-step.test.mjs`, two simulated providers | One gives its tokens back evenly, and the other counts a request for a minute. Each runs 500 schedules of ten minutes with random sizes and times, missing headers, closed requests and failed requests. The queue never sends more than the provider has left, and no request waits too long. |
+| `real-model-step.test.mjs`, three simulated providers | One gives its tokens back evenly in a minute, one in two minutes, and one counts a request for a minute. Each runs 500 schedules of ten minutes with random sizes and times, missing headers, closed requests and failed requests. The queue never sends more than the provider has left, and no request waits too long. |
 
 ## Three more files to watch
 
