@@ -248,7 +248,7 @@ states:
 `;
 const COMPILED = compileWorkflow(SCRIPT_YAML);
 const ACTOR = { kind: "system", name: "identity-sandbox" };
-const USER = { mode: "user", provider: "test", subject: "ada", rootSessionId: "chat-user" };
+const USER = { mode: "user", provider: "test", subject: "ada", rootSessionId: "chat-user", identity: "user", binding: "owner-token-broker" };
 const userTree = () => ({ getSessionIdentity: async id => ({ "wf-user": USER, "chat-user": USER })[id] ?? null });
 
 function recordingClient(status = "Running") {
