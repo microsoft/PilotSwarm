@@ -50,7 +50,7 @@ Six causes explain every file in the issue but one. That file is `workflow-sean-
 |---|---|---|
 | 1 | The model is not what the test proves, but the test calls a real one. | `fault-injection-live`, `wait-interrupt`, `turn-control`, `durability`, `cms-seq-nodemap`, `wait-affinity`, `tool-name-collisions`, `reliability-crash`, `chaos`, `session-failures`, `turn-control-orchestration-live`, four `sub-agents` files, parts of `model-selection` and `session-policy-behavior` |
 | 2 | The test proves something about a model, but too many of them run at once. | The `*-real-model` files, `session-regen`, `token-manager-new-sessions`, `wait-content-leak` |
-| 3 | The test wants one exact answer from a model. | `contracts` |
+| 3 | The test needs one exact behavior from a model, and the model may do something else. | `contracts`, `workflow-notice-empty-answer-real-model` (cause 2 too) |
 | 4 | The test reads the state of the whole server. | `sweeper-final-check`, `cms-event-type-filter`, and eight files with the same query |
 | 5 | The test does not wait for the event it needs, or relies on an order that nothing guarantees. | `workflow-definition-test`, `live-turn.spec.mjs`, `chat-calls.spec.mjs`, three steer cases of `turn-control` |
 | 6 | The remote test database was blocked. | `workflow-approval-agent`, `workflow-carry` |
@@ -60,6 +60,7 @@ The repro shows cause 1. This is what happens in the others:
 | Cause | What happens |
 |---|---|
 | 3 | The model must repeat 78 tool names. Each run sent the same 78 tools, and the model's list differed. |
+| 3 | The model is told to say nothing when a notice repeats. The test needs one repeat without text and without a tool call. The model may keep the list as a fact and look it up on each repeat before it stays silent. |
 | 4 | `CREATE INDEX CONCURRENTLY` in any file waits for the transactions that use a snapshot at that moment, until they end. A test's transaction uses one while it runs a statement. `pg_blocking_pids` then names that transaction, and the test takes the index build for its own waiting statement. |
 | 4 | The view `pg_indexes` covers the whole database. It opens another file's table while that file drops it. |
 | 5 | The controller deletes old test runs after it reports the end of one. The test read the list between the two. |
@@ -99,7 +100,7 @@ What changed for each cause:
 |---|---|
 | 1 | The tests use the scripted model. They now check the exact answer too. |
 | 2 | `vitest.suite.config.js` has two steps, and `test/real-model-files.json` lists the files of the second one. A small gateway makes requests wait in line for room, reports refusals, and refuses a file that is not in the list. Providers with a base URL and the native GitHub Copilot path both pass through it. |
-| 3 | The test compares the tool list in the request with the tool list of the session. |
+| 3 | `contracts` compares the tool list in the request with the tool list of the session. In the notice test, the person's instruction now also says to compare with the conversation and to call no tool. |
 | 4 | The tests count only a wait for a row or table lock. PostgreSQL reports the wait of a `CREATE INDEX CONCURRENTLY` as another kind. `cms-event-type-filter` looks up its own table first. |
 | 5 | The tests wait for the clean-up step, for the rendered text, and for the layout after a resize. The steer cases read the order from the request that the model got. |
 | 6 | No change. See (f). |
@@ -151,7 +152,7 @@ Product code, SDK exports, events, stored columns, product settings and feature 
 | `helpers/model-selection.mjs`, an existing helper | `findSwitchTarget`. Its other functions did not change. |
 | Local HTTP | One gateway for each step, on a free port of `127.0.0.1`. After each test, the setup file reads a report from it: the refusals of its file, and its longest wait. |
 | New reads in existing tests | See the next table. |
-| New tests | `runtime-paths-real-model.test.js` (6 cases), `lock-waits.test.js` (1), `scripted-suite.test.js` (2), `real-model-step.test.mjs` (33), `tool-results.test.mjs` (5) and `switch-target.test.mjs` (2). One case each in `model-selection` and `session-policy-behavior`. |
+| New tests | `runtime-paths-real-model.test.js` (6 cases), `lock-waits.test.js` (1), `scripted-suite.test.js` (2), `real-model-step.test.mjs` (34), `tool-results.test.mjs` (5) and `switch-target.test.mjs` (2). One case each in `model-selection` and `session-policy-behavior`. |
 | Moved variable | `PS_INTERRUPT_TEST_MODEL` now selects the model of the timer case in `runtime-paths-real-model`. Before, `wait-interrupt` read it. |
 
 An edited test reads something new only where this table says so:
@@ -163,6 +164,7 @@ An edited test reads something new only where this table says so:
 | `turn-control`, three steer cases | The transcript, until the record of the confirmed steer is there. The case with a Stop also reads it until the reply to the steer is there. |
 | `turn-control`, each case that checks the reply to a steer | The transcript, and the record of the requests |
 | `contracts` "Model Request Carries Exact Always-On Toolset" and "Mode Replace Keeps Base Prompt", `tool-name-collisions` session case | The record of the requests |
+| `workflow-notice-empty-answer-real-model` | The names of the tools that the model called, for the failure message |
 | `sub-agents/check-agents` | The transcript and the record of the requests, until the reply is there |
 | `workflow-definition-test`, the retention case that read the list once | The list of test runs, until the clean-up is done, for 15 seconds at most |
 | `workflow-join-robust`, JK-10 | `pg_backend_pid()` of the lock holder |
@@ -252,6 +254,7 @@ The approval names what may be edited. That is the files of the issue, the two f
 | `model-selection` "Management List Models Includes Reasoning Metadata" | The model list has the reasoning data. Up to three attempts. | Same checks, one attempt. It calls no model, so a refused request cannot fail it, and nothing in it varies between attempts. | None |
 | `session-policy-behavior`, title | The title starts with `Alpha:` and is not the first one. Up to three attempts. | Scripted. The title is `Alpha: Database Migration Strategies`. One attempt. The new real-model case keeps the old checks and also refuses the fallback title. | 1 |
 | `wait-content-leak`, three cases | Text before and after the wait. Up to three attempts. | Same checks, one attempt | 2 |
+| `workflow-notice-empty-answer-real-model` | The person's instruction asks for silence on a repeat. No error, one completed turn for each notice, the session idle, and one quiet answer. | The instruction also says to call no tool. All checks are the same. The failure message names the tools that were called. | 3 |
 | `contracts` "LLM Sees Exact Always-On Toolset" | A model's list of names equals the session's metadata, on two turns | The list in the model request equals the metadata, on two turns. New name: "Model Request Carries Exact Always-On Toolset". | 3 |
 | `contracts` "Registry + Per-Session Tools" | Both tools were called | Scripted. Same, and each result reached the model. | 1 |
 | `contracts` "Mode Replace Keeps Base Prompt" | None | Scripted. The reply is `Wait done`. The request holds the caller's message and the base prompt. | 1 |

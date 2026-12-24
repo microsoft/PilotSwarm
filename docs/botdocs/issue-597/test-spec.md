@@ -22,6 +22,7 @@ Set `DATABASE_URL` to a disposable PostgreSQL 16 server with `max_connections` o
 |---|---|---|---|
 | Refused model request | A local server refuses the first 6, 12 or 18 requests with status 429. Then it gives the answers that the test needs. No request goes to a real provider. | Fails. It passes with the same server when nothing is refused. | Passes |
 | Another answer from the model | The same server leaves one tool name out of the list. | Fails | Passes |
+| The model looks up its notes before it stays silent | The instruction tells the model to keep the list as a fact and to compare each notice with it. | Fails | With the new instruction, passes and calls no tool |
 | Lock waits of other files, `sweeper-final-check` | Four connections build and drop schemas with `CREATE INDEX CONCURRENTLY` without a pause. | Fails in some runs | Passes in all runs |
 | Lock waits of other files, the eight others | An index build waits for the transaction that the test holds. The statement that the test expects to wait comes later. | The probe says yes too early | The probe says yes only for the test's own statement |
 | Too many requests at once | A local token budget stands in front of the provider and refuses what is above it. The eight live files of the issue run together. | Fails, or passes only after a retry | Passes, and nothing is refused |
@@ -62,6 +63,7 @@ Each row is one run of each kind. "Old" is the test on `main`, and "new" is the 
 | Cause | Old | New |
 |---|---|---|
 | `contracts`: the model leaves out one of the tool names | Fails: the lists differ | Passes |
+| `workflow-notice-empty-answer-real-model`: the model looks up its notes on each repeat | 3 of 3 runs fail: `NOT EXERCISED` | 24 of 24 runs pass, each at the first repeat and without a tool call |
 | `sweeper-final-check` beside index builds | 4 of 8 runs fail, both T4 cases | 0 of 8 runs fail |
 | `cms-event-type-filter` on a new database, beside schema drops that stay open for 300 ms | 8 of 8 runs fail: `could not open relation with OID` | 0 of 8 runs fail |
 | `workflow-definition-test`: the clean-up starts one second late | Fails: `expected 6 to be less than or equal to 5` | Passes |
@@ -102,15 +104,17 @@ Then 4 of 60 copies failed in the check of the stored order, which is the same a
 |---|---|---|---|---|
 | `workflow-release-features-real-model` | 58 of 94 | 5 of 5 | 0 | 0 of 5 |
 | `workflow-definition-delete-real-model` | 32 of 45 | 3 of 3 | 0 | 0 of 3 |
-| `workflow-notice-empty-answer-real-model` | 27 of 32 | 1 of 1 | 0 | 0 of 1 |
+| `workflow-notice-empty-answer-real-model` | 27 of 32 | 1 of 1 | 0 | 1 of 1, from cause 3 |
 | `workflow-default-worker-agent-real-model` | 43 of 91 | 1 of 8 | 0 | 0 of 8 |
 | `workflow-session-definitions-real-model` | 11 of 15 | 1 of 1 | 0 | 0 of 1 |
 | `session-regen` | 16 of 20 | 1 of 1 | 0 | 0 of 1 |
 | `token-manager-new-sessions` | 34 of 43 | 1 of 1 | 0 | 0 of 1 |
 | `wait-content-leak` | 42 of 57 | 1 of 3, with up to three attempts | 0 | 0 of 3, with one attempt |
-| All | 263 of 397 | 14 of 23 | 0 of 178 | 0 of 23 |
+| All | 263 of 397 | 14 of 23 | 0 of 182 | 1 of 23 |
 
-The old run took 18 minutes, and the new one 22.
+The old run took 18 minutes, and the new one 24.
+
+**The one failed case.** No request of it was refused. Each of the three repeats took two model requests and gave no text, which is what a tool call does. That run did not record the names of the tools. So the old instruction ran 12 more times. The model kept the list as a fact in three of these runs, and looked it up on a repeat in one. The new instruction rules this out, and the test then passed 24 of 24 times. In two runs before this one, with earlier versions of the gateway, all 23 cases passed.
 
 **Refusals or another answer?** Some old reports say that the model answered differently, or that no Workflow started. Two cases of `workflow-definition-delete-real-model` failed in the old run because no Workflow had started. Requests of that file were refused in the same run. Without refusals, all three cases passed. One run cannot exclude that a model sometimes answers differently.
 
@@ -148,6 +152,7 @@ The other three were in `worker-provider-lifecycle`, and this change caused them
 | An answer has no rate headers, with 10,000 tokens left | A request of 40,000 goes out | It waits until the minute is over |
 | The provider counts a request some time after it was sent | The simulated provider refuses a request in schedule 1 | No refusal in 500 schedules |
 | A request is closed before the provider counts it, and its minute ends | Its tokens are added, and a request of 90,000 goes out with 50,000 left | It waits until the last report is a minute old |
+| A proxy answers 502, or the provider answers 400 or sends an error that is no refusal. The minute of that request ends. | Its tokens are added, and a request of 90,000 goes out at 60 seconds with 50,000 left | It goes out at 90 seconds, when the last report is a minute old |
 | A stream with status 200 has the rate-limit error of another provider, and the next request succeeds | Four of nine forms leave the report empty | All nine are in the report |
 | `PILOTSWARM_COPILOT_INTEGRATION_ID` has another value, and Copilot refuses a request that must work | The refusal is not in the report | It is in the report |
 | The model gives no reply to the message that interrupts its timer, and the runtime writes one | The live timer case passes | It fails |
@@ -179,8 +184,8 @@ The model-switch cases now wait for the end of the automatic continuation before
 | `real-model-step.test.mjs`, the list | Every listed file exists. The two steps cover all files once. Each `*-real-model` file and each opt-in live file is in the list. |
 | `real-model-step.test.mjs`, refusals | A refusal counts once, also when a later request succeeds, when the answer breaks off, and inside a stream. The error forms of OpenAI, Azure and Anthropic count. A quoted refusal does not count. The expected answer to a request without the integration id does not count, and the same text on any other request does. |
 | `real-model-step.test.mjs`, addresses | Azure addresses with and without a deployment reach the same path as before. A catalog with a decision provider still loads. A catalog that cannot be read stops the run. |
-| `real-model-step.test.mjs`, the line | The clock is controlled. A request waits for room. Small requests do not overtake a large one. A wait that is too long ends by name. Answers in another order, answers without headers, and requests that were refused or closed do not bring tokens back. The line goes on when the minute is over. |
-| `real-model-step.test.mjs`, a simulated provider | 500 schedules of ten minutes with random sizes and times, missing headers, closed requests and refusals. The queue never sends more than the provider has left, and no request waits too long. |
+| `real-model-step.test.mjs`, the line | The clock is controlled. A request waits for room. Small requests do not overtake a large one. A wait that is too long ends by name. Answers in another order, answers without headers, and requests that were refused, failed or closed do not bring tokens back. Only an answer that names its used tokens does. The line goes on when the minute is over. |
+| `real-model-step.test.mjs`, a simulated provider | 500 schedules of ten minutes with random sizes and times, missing headers, closed requests and failed requests. The queue never sends more than the provider has left, and no request waits too long. |
 
 ## Three more files to watch
 

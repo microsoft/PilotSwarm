@@ -32,6 +32,8 @@ Tests of a `describe.concurrent` file share one scripted model. That is why its 
 
 `contracts.test.js`: the case "LLM Sees Exact Always-On Toolset" becomes "Model Request Carries Exact Always-On Toolset". It compares the tools of the recorded request with the session's tool metadata, on two turns.
 
+`workflow-notice-empty-answer-real-model.test.js`: the instruction to the model gets one more sentence. It says: "Compare it with the list earlier in this conversation, and call no tool." The checks do not change. The receipt and the failure message also name the tools that the model called.
+
 ## Step 4: waits of the test's own
 
 New file: `packages/sdk/test/helpers/lock-waits.mjs`, with one SQL condition:
@@ -86,7 +88,7 @@ Each model has its own budget. It starts from what the provider reported as left
 |---|---|
 | Answers of requests that overlapped arrive in any order | Any of them can be the one that the provider counted last, so the lowest report counts. A request that was sent after an answer replaces the report of that answer. |
 | An own request has no answer yet, or its answer has no rate headers | Its tokens stay off the budget until a report surely contains it, or until a minute after its answer. |
-| A minute after the answer of an own request | Its tokens are free again, because the provider can count a request at any time until it answers. They are added only when no report can have them yet, and only when the provider surely counted them. That means that the whole answer arrived and was no refusal. A request that was closed or refused gives nothing back. |
+| A minute after the answer of an own request | Its tokens are free again, because the provider can count a request at any time until it answers. They are added only when no report can have them yet, and only when the provider surely counted them. That means a success status, a whole answer without an error, and a number of used tokens in it. A request that was closed, was refused or failed gives nothing back. |
 | The last report is a minute old | The whole limit is free, less the own requests that no report contains and whose minute is not over. |
 
 Sizes are estimates. In 525 measured requests, a token had 4.6 to 5.8 bytes. The gateway counts four bytes for a token that it needs, and six for one that comes free.

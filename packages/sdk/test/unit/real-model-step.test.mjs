@@ -413,10 +413,33 @@ test("tokens come back only for a request that the provider surely counted", asy
     };
     assert.equal(await secondAt(first => { first.answered(headers(210_000)); first.spent(); }), 60, "its whole answer arrived");
     assert.equal(await secondAt(first => first.answered()), 90, "it was closed before an answer");
-    assert.equal(await secondAt(first => first.answered(headers(300_000))), 90, "the provider refused it, or its answer broke off");
+    assert.equal(await secondAt(first => first.answered(headers(300_000))), 90, "it was refused, it failed, or its answer broke off");
 });
 
-test("the gateway calls a request spent only when its whole answer arrived and was no refusal", async t => {
+const event = data => `data: ${JSON.stringify(data)}\n\n`;
+/** Answers that prove that the provider ran the model, and answers that do not. */
+const COMPLETED = { type: "response.completed", response: { error: null, usage: { input_tokens: 90, output_tokens: 3, total_tokens: 93 } } };
+const RAN_MODEL = {
+    "a JSON answer": { body: { output: "hi", usage: { total_tokens: 12 } } },
+    "OpenAI Responses": { body: event({ type: "response.created", response: { usage: null } }) + event(COMPLETED) },
+    "OpenAI Chat Completions": { body: `${event({ choices: [], usage: { prompt_tokens: 9, completion_tokens: 3, total_tokens: 12 } })}data: [DONE]\n\n` },
+    "Anthropic": { body: `event: message_start\n${event({ type: "message_start", message: { usage: { input_tokens: 9 } } })}` },
+};
+const DID_NOT_PROVE_IT = {
+    "a refusal": { status: 429, body: REFUSAL },
+    "a refusal inside the stream": { body: `event: error\n${event(REFUSAL)}` },
+    "a proxy that failed": { status: 502, body: "<html>Bad Gateway</html>" },
+    "a request that is not valid": { status: 400, body: { error: { type: "invalid_request_error", message: "no" } } },
+    "a failed status with a usage": { status: 500, body: { usage: { total_tokens: 12 } } },
+    "an error event that is no refusal": { body: `event: error\n${event({ type: "error", error: { type: "invalid_request_error", message: "no" } })}` },
+    "an error event after a usage": { body: event(COMPLETED) + event({ type: "error", error: { type: "api_error", message: "no" } }) },
+    "a response that failed": { body: event({ type: "response.failed", response: { error: { code: "server_error", message: "no" }, usage: null } }) },
+    "an answer without a usage": { body: { output: "hi" } },
+    "a usage of nothing": { body: { output: "", usage: { total_tokens: 0 } } },
+    "a usage that the model quotes": { body: event({ delta: JSON.stringify(COMPLETED) }) },
+};
+
+test("the gateway calls a request spent only when its answer proves that the provider ran the model", async t => {
     const calls = [];
     const createQueue = () => ({
         enter: () => ({ outcome: Promise.resolve("sent"), cancel() {}, answered: () => calls.push("answered"), spent: () => calls.push("spent") }),
@@ -424,33 +447,78 @@ test("the gateway calls a request spent only when its whole answer arrived and w
     });
     let reply;
     const { gateway, origin } = await withGateway(t, (_count, res) => reply(res), { createQueue });
-    /** Sends one request and returns what the gateway told the queue about it. `closeAfter` waits for the time when the client leaves. */
-    const told = async (answer, closeAfter) => {
-        calls.length = 0;
-        reply = answer;
-        const leave = new AbortController();
-        const done = fetch(`${behindGateway(gateway.url, "a", "copilot", origin)}/responses`, { method: "POST", body: "{}", signal: leave.signal })
-            .then(response => response.text()).catch(() => null);
-        if (closeAfter) {
-            await closeAfter;
-            leave.abort();
-        }
-        await done;
-        // The connection to the provider ends in each case, and that is the last call.
-        await until(() => calls.filter(call => call === "answered").length >= (closeAfter?.beforeHeaders ? 1 : 2));
-        return [...new Set(calls)];
+    const send = signal => fetch(`${behindGateway(gateway.url, "a", "copilot", origin)}/responses`, { method: "POST", body: "{}", signal });
+    /** What the gateway told the queue once the connection to the provider has ended, which is the last of `answers` calls of `answered`. */
+    const told = async (answers) => {
+        await until(() => calls.filter(call => call === "answered").length >= answers);
+        await new Promise(resolve => setImmediate(resolve));
+        return [...new Set(calls.splice(0))];
     };
-    const stream = (res, text) => { res.writeHead(200, { "content-type": "text/event-stream" }); res.write(text); };
-    assert.deepEqual(await told(() => ({ body: { output: "hi" } })), ["answered", "spent"]);
-    assert.deepEqual(await told(() => ({ status: 429, body: REFUSAL })), ["answered"], "refused");
-    assert.deepEqual(await told(() => ({ body: `event: error\ndata: ${JSON.stringify(REFUSAL)}\n\n` })), ["answered"], "refused inside the stream");
+    for (const [answersOf, expected] of [[RAN_MODEL, ["answered", "spent"]], [DID_NOT_PROVE_IT, ["answered"]]]) {
+        for (const [name, answer] of Object.entries(answersOf)) {
+            reply = () => answer;
+            await (await send()).text();
+            assert.deepEqual(await told(2), expected, name);
+        }
+    }
 
-    let arrived;
-    const beforeHeaders = Object.assign(new Promise(resolve => { arrived = resolve; }), { beforeHeaders: true });
-    assert.deepEqual(await told(() => { arrived(); return null; }, beforeHeaders), ["answered"], "closed before the headers");
-    let started;
-    const midway = new Promise(resolve => { started = resolve; });
-    assert.deepEqual(await told(res => { stream(res, "data: {}\n\n"); setTimeout(started, 50); return null; }, midway), ["answered"], "closed in the middle");
+    // The client leaves before the provider answers.
+    const early = new AbortController();
+    reply = () => { early.abort(); return null; };
+    await assert.rejects(send(early.signal));
+    assert.deepEqual(await told(1), ["answered"], "closed before the headers");
+
+    // The client has the headers and the first part, with a usage in it. The provider keeps the answer open.
+    const late = new AbortController();
+    reply = res => { res.writeHead(200, { "content-type": "text/event-stream" }); res.write(event(COMPLETED)); return null; };
+    const response = await send(late.signal);
+    assert.match(new TextDecoder().decode((await response.body.getReader().read()).value), /response\.completed/);
+    late.abort();
+    assert.deepEqual(await told(2), ["answered"], "closed in the middle");
+});
+
+test("a request that failed at the provider brings no tokens back to the line", async t => {
+    /** The first request reserves 90,000 tokens and gets `answer`. At 30 seconds the provider reports 50,000 left. When does another one of 90,000 go? */
+    const sentAt = async (answer) => {
+        const clock = { now: 0 };
+        const queue = createTokenQueue({ now: () => clock.now });
+        const places = [];
+        const createQueue = () => ({
+            ...queue,
+            enter(tokens) {
+                const place = { ...queue.enter(tokens), tokens, sent: false, ended: 0 };
+                place.outcome.then(outcome => { place.sent = outcome === "sent"; });
+                const { answered } = place;
+                place.answered = (...args) => { answered(...args); place.ended += 1; };
+                places.push(place);
+                return place;
+            },
+        });
+        const { gateway, origin } = await withGateway(t, count => [answer, { headers: headers(50_000), body: {} }, { body: {} }][count - 1], { createQueue });
+        const send = async tokens => (await fetch(`${behindGateway(gateway.url, "a", "copilot", origin)}/responses`, { method: "POST", body: "x".repeat(tokens * 4) })).text();
+        for (const [now, tokens] of [[0, 90_000], [30_000, 1]]) {
+            clock.now = now;
+            await send(tokens);
+            await until(() => places.at(-1).ended === 2);
+            await new Promise(resolve => setImmediate(resolve));
+        }
+        const last = send(90_000);
+        await until(() => places.length === 3);
+        for (const seconds of [59, 60, 89, 90]) {
+            clock.now = seconds * 1_000;
+            queue.tick();
+            await new Promise(resolve => setImmediate(resolve));
+            if (places[2].sent) {
+                await last;
+                return seconds;
+            }
+        }
+        return null;
+    };
+    assert.equal(await sentAt(RAN_MODEL["OpenAI Responses"]), 60);
+    for (const name of ["a proxy that failed", "a request that is not valid", "an error event that is no refusal"]) {
+        assert.equal(await sentAt(DID_NOT_PROVE_IT[name]), 90, name);
+    }
 });
 
 test("a large request is not overtaken: it waits a minute after the last answer at most", async () => {
@@ -485,7 +553,7 @@ function randomFrom(seed) {
 /**
  * Ten minutes of random requests against a provider that counts each one for a minute, at any time between its send and
  * its answer, and reports what was left then. Answers overlap, and some have no headers. Some requests are closed before
- * the provider counts them, and some are refused inside the answer without being counted.
+ * the provider counts them, and some fail inside the answer without being counted.
  */
 async function simulatedProvider(seed) {
     const random = randomFrom(seed);
@@ -507,7 +575,7 @@ async function simulatedProvider(seed) {
                 inLine -= 1;
                 result[outcome] += 1;
                 const lasts = 300 + random() * 6_000;
-                const uncounted = random() < 0.1 ? (random() < 0.5 ? "closed" : "refused in the answer") : null;
+                const uncounted = random() < 0.1 ? (random() < 0.5 ? "closed" : "failed") : null;
                 if (outcome === "sent") underway.push({ place, uncounted, tokens: bytes / (4.6 + random() * 1.2), countsAt: now + random() * lasts, answersAt: now + lasts });
             });
         }
