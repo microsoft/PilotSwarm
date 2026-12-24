@@ -41,6 +41,7 @@ import { WORKFLOW_AGENT_REPLY_SETTLE } from "../../src/workflow/agent-node-servi
 import { readWorkflowView } from "../../src/workflow/tools.ts";
 import { FilesystemSessionStore } from "../../src/session-store.ts";
 import { rootBinding } from "../helpers/identity-root-src.js";
+import { declareToolRows } from "../helpers/tool-rows-src.js";
 
 const TIMEOUT = 300_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -49,6 +50,8 @@ const ACTOR = { kind: "system", name: "workflow-agent-memory-worker-test" };
 const ENDED = ["completed", "failed", "cancelled", "stopped"];
 const MEMO = "MEMO-1: the secret word is zebra-42.";
 const PROBE = "memory_probe";
+// IDENT-MANIFEST: a tool or MCP method without an identity row is offered to nobody. Declare the rows a deployment declares.
+declareToolRows(PROBE);
 /** The later cycle's prompt says the earlier cycles are in the session; with one lost, it says that one is not available. */
 const ABOVE = "what you did in earlier cycles is above";
 const LOST_CYCLE_1 = "The conversation of cycle 1 is not available";

@@ -21,11 +21,18 @@ import { createManagementClient } from "../helpers/local-workers.js";
 import { waitForSessionState } from "../helpers/cms-helpers.js";
 import { createWorkflow } from "../../src/workflow/service.ts";
 import { rootBinding } from "../helpers/identity-root-src.js";
+import { markPackageTool } from "../../src/identity-registry.ts";
+import { bindPackageSources, bindToolInventory, declarePackageToolRows, declareToolRows } from "../helpers/tool-rows-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TOOL = "fb020_fixture_lookup";
 const OWN_TOOL = "fb020_agent_owned_lookup";
 const SIBLING_TOOL = "fb032_sibling_lookup";
+// IDENT-MANIFEST: a tool or MCP method without an identity row is offered to nobody. Declare the rows a deployment declares.
+declarePackageToolRows("fb020-fixture-package", TOOL);
+declarePackageToolRows("fb032-sibling-package", SIBLING_TOOL);
+declarePackageToolRows("fb020-fixture-agents", OWN_TOOL);
+declareToolRows("fb020_hold_turn");
 const OWNER = { provider: "test", subject: "fb020-fixture-owner", email: null, displayName: null };
 const YAML = `
 apiVersion: pilotswarm.dev/v1
@@ -60,11 +67,11 @@ describe("FB-020: new Workflow agent steps receive captured parent selections", 
     const exercise = async ({ requireParentTool = false, states = ["plain", "named"], lifecycle = null, sibling = false } = {}) => {
         const h = await openWorkflowStore(getEnv());
         const dir = mkdtempSync(join(tmpdir(), "ps-fb020-"));
-        const packageTool = {
+        const packageTool = markPackageTool({
             name: TOOL, description: "Return harmless stand-in data.",
             parameters: { type: "object", properties: {}, additionalProperties: false },
             handler: vi.fn(async () => ({ marker: "fb020-fixture-only" })),
-        };
+        }, "fb020-fixture-package");
         const source = {
             id: "fb020-fixture-package", name: "fixture-tools", source: "published",
             revision: "fixture-revision-1", scope: "user", owner: OWNER, packageId: "fb020-fixture-package",
@@ -73,9 +80,9 @@ describe("FB-020: new Workflow agent steps receive captured parent selections", 
         };
         const capturedSource = { ...source };
         const siblingSource = { ...source, id: "fb032-sibling-package", packageId: "fb032-sibling-package",
-            name: "fixture-sibling", tools: new Map([[SIBLING_TOOL, {
+            name: "fixture-sibling", tools: new Map([[SIBLING_TOOL, markPackageTool({
                 ...packageTool, name: SIBLING_TOOL, handler: vi.fn(async () => "sibling-remains"),
-            }]]) };
+            }, "fb032-sibling-package")]]) };
         let packageDeleted = false;
         const pinnedCatalog = {
             listAgentPackages: async () => [...(packageDeleted ? [] : [source]), ...(sibling ? [siblingSource] : [])]
@@ -87,11 +94,11 @@ describe("FB-020: new Workflow agent steps receive captured parent selections", 
                 versions: [{ semver: "1.0.0", sha256: capturedSource.revision }],
             }),
         };
-        const agentTool = {
+        const agentTool = markPackageTool({
             name: OWN_TOOL, description: "Return the named agent's own harmless data.",
             parameters: { type: "object", properties: {}, additionalProperties: false },
             handler: vi.fn(async () => ({ marker: "fb020-agent-owned" })),
-        };
+        }, "fb020-fixture-agents");
         const lookup = {
             fixture_agent: {
                 prompt: "Fixture agent.", kind: "app-agent", toolNames: [OWN_TOOL],
@@ -116,6 +123,8 @@ describe("FB-020: new Workflow agent steps receive captured parent selections", 
             staticNames: new Set(),
         });
 
+        bindToolInventory({ packageTools: { "fb020-fixture-package": [TOOL], "fb032-sibling-package": [SIBLING_TOOL],
+            "fb020-fixture-agents": [OWN_TOOL] } });
         manager.setSessionCatalog(h.catalog);
         manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }) });
         const opened = new Map();
@@ -470,6 +479,7 @@ describe("FB-020: new Workflow agent steps receive captured parent selections", 
                     tools: new Map([[TOOL, { name: TOOL, description: "Return harmless stand-in data.",
                         parameters: { type: "object", properties: {}, additionalProperties: false }, handler: packageHandler }]]),
                 };
+                bindPackageSources(worker, source);
                 manager.workerDefaults.getCapabilitySources = () => [...deploymentSources, source];
                 manager.workerDefaults.getWorkflowCapabilitySnapshot = (binding, retained) =>
                     resolveWorkflowCapabilitySnapshot(binding, retained, {

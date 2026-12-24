@@ -26,6 +26,10 @@ import { SummaryTitleSchema } from "../../src/session-proxy.ts";
 import { appendSystemContextBlock } from "../../src/prompt-system-context.ts";
 import { createNativeCopilotProvider } from "../helpers/native-copilot-provider.mjs";
 import { createCopilotProviderServer } from "../helpers/copilot-provider-server.mjs";
+import { declareToolRows } from "../helpers/tool-rows-src.js";
+
+// IDENT-MANIFEST: a tool or MCP method without an identity row is offered to nobody. Declare the rows a deployment declares.
+declareToolRows("toggle_probe", "secret_subagent_tool", "failing_probe");
 
 const MODEL = "gpt-5.6-terra";
 const ALICE = { provider: "test", subject: "alice" };

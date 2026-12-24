@@ -18,6 +18,10 @@ import { useSuiteEnv } from "../helpers/local-env.js";
 import { createCatalog, waitForEventCount, waitForSessionState } from "../helpers/cms-helpers.js";
 import { withScriptedModel } from "../helpers/scripted-workers.js";
 import { defineTool } from "../helpers/local-workers.js";
+import { declareToolRows } from "../helpers/tool-rows-src.js";
+
+// A deployment tool without an identity row is offered to nobody; the worker binds this row at start.
+declareToolRows("tc_w_block");
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 300_000;

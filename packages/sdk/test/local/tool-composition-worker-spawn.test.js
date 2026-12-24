@@ -4,6 +4,7 @@ import { useSuiteEnv } from "../helpers/local-env.js";
 import { withScriptedModel } from "../helpers/scripted-workers.js";
 import { capabilityRef } from "../../src/capability-catalog.ts";
 import { resolveWorkflowCapabilitySnapshot } from "../../src/workflow/package-pins.ts";
+import { bindPackageSources } from "../helpers/tool-rows-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const OWNER = { provider: "test", subject: "composition-spawn-fixture" };
@@ -48,6 +49,7 @@ describe("ordinary spawn grants on the real worker", () => {
                     args: [new URL("../helpers/native-task-mcp.mjs", import.meta.url).pathname,
                         join(env.baseDir, "composition-spawn-mcp-proof.txt")], tools: ["read_note"] } },
             };
+            bindPackageSources(worker, source);
             const pkg = { packageId: source.id, name: source.name, scope: source.scope, owner: OWNER,
                 enabled: true, active: { sha256: source.revision, semver: "1.0.0" } };
             manager.workerDefaults.getCapabilitySources = () => [source];

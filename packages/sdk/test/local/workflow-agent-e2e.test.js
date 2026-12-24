@@ -17,6 +17,10 @@ import { useSuiteEnv } from "../helpers/local-env.js";
 import { createManagementClient } from "../helpers/local-workers.js";
 import { withScriptedModel } from "../helpers/scripted-workers.js";
 import { turnWorkflowsOn } from "../helpers/workflows-on.js";
+import { declareToolRows } from "../helpers/tool-rows-src.js";
+
+// IDENT-MANIFEST: a tool or MCP method without an identity row is offered to nobody. Declare the rows a deployment declares.
+declareToolRows("query_snapshot");
 
 const TIMEOUT = 240_000;
 const OWNER = { provider: "test", subject: "workflow-owner" };

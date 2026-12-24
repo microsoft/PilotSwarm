@@ -23,6 +23,10 @@ import { FIXTURE_PROVIDER, withScriptedModel } from "../helpers/scripted-workers
 import { sessionOrchestrationVersion } from "../helpers/pinned-start.mjs";
 import { DURABLE_SESSION_LATEST_VERSION } from "../../src/index.ts";
 import { RESPONSE_LATEST_KEY } from "../../src/types.ts";
+import { declareToolRows } from "../helpers/tool-rows-src.js";
+
+// IDENT-MANIFEST: a tool or MCP method without an identity row is offered to nobody. Declare the rows a deployment declares.
+declareToolRows("record_compat_marker");
 
 const TIMEOUT = testTime.ms(300_000);
 const TURN_TIMEOUT = testTime.ms(120_000);

@@ -411,7 +411,8 @@ describe("FU-9: a person's words and a non-person prompt run as two turns", () =
     it("F-FU9-1: a queued person's prompt then a send_session_message prompt (its real payload) give two turns", async () => {
         resetSessionMessageRateLimitsForTests();
         const [message] = await enqueuedBy(client => sendInternalSessionMessage({
-            catalog: { getSession: async id => ({ sessionId: id, title: id === "peer" ? "Peer session" : "This session", state: "running" }) },
+            catalog: { getSession: async id => ({ sessionId: id, title: id === "peer" ? "Peer session" : "This session", state: "running" }),
+                getSessionIdentity: async id => ({ mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" }) },
             duroxideClient: client,
         }, { fromSessionId: "peer", toSessionId: "this", subject: "ping", body: "SESSION-MESSAGE-BODY" }));
         const h = harness();

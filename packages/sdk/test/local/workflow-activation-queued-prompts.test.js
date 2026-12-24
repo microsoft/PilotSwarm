@@ -123,6 +123,9 @@ function durableContext() {
             }
             case "manager.listChildSessions": return JSON.stringify([]);
             case "manager.getDescendantSessionIds": return [];
+            // 1.0.90: a queued session message is rechecked at arrival and release; both parties are default sessions.
+            case "manager.recheckSessionMessage": return { allow: true };
+            case "manager.releaseSessionMessages": return { decisions: (effect.args?.[0]?.items ?? []).map(() => ({ allow: true })) };
             case "manager.getWorkerSessionPolicy": return { policy: null, allowedAgentNames: [] };
             case "manager.resolveAgentConfig": return null;
             case "manager.getOrchestrationStats": return { historySizeBytes: 0 };
@@ -171,8 +174,10 @@ describe("enable_workflows with prompts that arrive during activation (review co
         resetSessionMessageRateLimitsForTests();
         const agentMessages = [];
         await sendInternalSessionMessage({
-            catalog: { getSession: async id => ({ sessionId: id, title: id === "peer" ? "Peer session" : "This session", state: "running" }) },
-            duroxideClient: { enqueueEvent: async (_i, _q, payload) => { agentMessages.push(JSON.parse(payload)); }, getStatus: async () => ({ status: "Running" }) },
+            catalog: { getSession: async id => ({ sessionId: id, title: id === "peer" ? "Peer session" : "This session", state: "running" }),
+                getSessionIdentity: async id => ({ mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" }) },
+            duroxideClient: { enqueueEvent: async (_i, _q, payload) => { agentMessages.push(JSON.parse(payload)); }, getStatus: async () => ({ status: "Running" }),
+                getInstanceInfo: async () => ({ orchestrationVersion: "1.0.90" }) },
         }, { fromSessionId: "peer", toSessionId: "activation-owner", subject: "status", body: "AGENT-WORDS from the peer session" });
         expect(agentMessages).toHaveLength(1);
 

@@ -5,6 +5,10 @@ import { withScriptedModel } from "../helpers/scripted-workers.js";
 import { capabilityRef } from "../../src/capability-catalog.ts";
 import { resolveWorkflowCapabilitySnapshot } from "../../src/workflow/package-pins.ts";
 import { createWorkflow } from "../../src/workflow/service.ts";
+import { bindPackageSources, declareToolRows } from "../helpers/tool-rows-src.js";
+
+// IDENT-MANIFEST: a tool or MCP method without an identity row is offered to nobody. Declare the rows a deployment declares.
+declareToolRows("dep_tool_x");
 
 const getEnv = useSuiteEnv(import.meta.url);
 const OWNER = { provider: "test", subject: "composition-workflow-fixture" };
@@ -66,6 +70,7 @@ describe("Workflow composition through real worker child turns", () => {
                     const before = manager.workerDefaults.getAgentPackagesEpoch();
                     const epoch = await catalog.fleetDirectiveBump("agent-packages", { updatedBy: "composition-fixture" });
                     await worker.refreshAgentPackages({ force: true });
+                    bindPackageSources(worker, source, late);
                     expect(epoch).toBeGreaterThan(before);
                     expect(manager.workerDefaults.getAgentPackagesEpoch()).toBe(epoch);
                 };
@@ -83,6 +88,7 @@ describe("Workflow composition through real worker child turns", () => {
                 const late = { ...source, id: "late-source", name: "late-source", packageId: "late-source", tools: new Map([
                     ["pkg_tool_late", { ...source.tools.get("pkg_tool_a"), name: "pkg_tool_late" }],
                 ]), artifacts: [{ kind: "tool", name: "pkg_tool_late" }] };
+                bindPackageSources(worker, source, late);
                 let sources = [source];
                 manager.workerDefaults.getCapabilitySources = () => [...deploymentSources, ...sources];
                 const packageOf = item => ({ packageId: item.id, name: item.name, scope: item.scope, owner: OWNER,

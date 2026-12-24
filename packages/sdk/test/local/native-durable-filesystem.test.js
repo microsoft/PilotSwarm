@@ -1,7 +1,19 @@
 import fs from "node:fs";
 import path from "node:path";
-import { describe, it, expect } from "vitest";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
+import { SessionManager } from "../../src/session-manager.ts";
 import { runDurableFilesystemBoundary } from "../helpers/durable-filesystem-boundary.mjs";
+
+// The artifact tools are PilotSwarm built-ins, which a worker registers; a session's own tool of a built-in's name is
+// left out. The fixture gives them only as session tools, so register the same objects first, as the worker does.
+beforeEach(() => {
+    const setConfig = SessionManager.prototype.setConfig;
+    vi.spyOn(SessionManager.prototype, "setConfig").mockImplementation(function (sessionId, config) {
+        this.setToolRegistry(new Map(config.tools.map(tool => [tool.name, tool])), { staticNames: new Set(config.tools.map(tool => tool.name)) });
+        return setConfig.call(this, sessionId, config);
+    });
+});
+afterEach(() => vi.restoreAllMocks());
 
 const parentRequest = body => body.tools.some(t => t.function?.name === "read_artifact");
 function scripted({ assumeShared = false, fakeChecksum = false } = {}) {

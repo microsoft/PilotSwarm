@@ -262,7 +262,7 @@ describe("admin-scope catalog and portal integration", () => {
         }
     });
 
-    it("ordinary and recurring admin agents receive the same restrictions, with one batch list check", async () => {
+    it("ordinary and recurring admin agents receive the same restrictions, with constant batch list checks", async () => {
         const viewer = { ...ADMIN, isAdmin: true, isSystemPrincipal: false, adminScope: "cluster" };
         const tools = createInspectTools({ catalog, sessionId: "own", agentIdentity: "agent-manager", resolveViewer: () => viewer });
         expect(await tools.find((t) => t.name === "read_session_info").handler({ session_id: "foreign" })).toHaveProperty("error");
@@ -271,11 +271,13 @@ describe("admin-scope catalog and portal integration", () => {
         catalog.pool.query = (...args) => { calls++; return original(...args); };
         try {
             expect((await catalog.filterVisibleSessionIds(["foreign", "child", "own", "shared", "system"], ADMIN, true)).sort()).toEqual(["own", "shared", "system"]);
-            expect(calls).toBe(1);
+            // One batch for visibility and one that hides private identities' sessions: never one per row.
+            expect(calls).toBe(2);
             calls = 0;
             const listed = await tools.find((t) => t.name === "list_all_sessions").handler({});
             expect(listed.sessions.map((s) => s.sessionId).sort()).toEqual(["own", "shared", "system"]);
-            expect(calls).toBe(1, "authorized paged listing has no per-row authorization queries");
+            // The page, then the two constant checks above, whatever the number of rows.
+            expect(calls).toBe(3, "authorized paged listing has no per-row authorization queries");
         } finally { catalog.pool.query = original; }
         const packages = createAgentManagerTools({ catalog, sessionId: "own", resolveViewer: async () => viewer });
         expect(JSON.stringify(await packages.find((t) => t.name === "list_agent_packages").handler({}))).not.toContain("private-kit");

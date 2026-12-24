@@ -8,9 +8,18 @@ const updatedAt = Date.parse("2026-09-17T09:32:04.000Z");
 const row = (id, extra = {}) => ({
     sessionId: id, title: id, status: "idle", iterations: 4,
     owner: { provider: "entra", subject: "alice", displayName: "Alice" },
+    identityId: "default", identityBinding: "ambient",
     createdAt, updatedAt, ...extra,
 });
-const ctx = { traceInfo() {}, isCancelled: () => false };
+const ctx = { traceInfo() {}, isCancelled: () => false, instanceId: "session-current" };
+// The caller's lineage and identity reads: every session is an ordinary default root.
+const catalog = {
+    getSession: async id => ({ sessionId: id, parentSessionId: null, rootSessionId: id, owner: null }),
+    getSessionIdentity: async id => ({ mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" }),
+    recordEvents: async () => {},
+    upsertSessionMetricSummary: async () => {},
+    updateSession: async () => {},
+};
 
 function harness(rows) {
     vi.spyOn(PilotSwarmClient.prototype, "listSessions").mockResolvedValue(rows);
@@ -33,7 +42,7 @@ function harness(rows) {
             getWorkspaceProvider: () => null,
             resetSessionState: async () => {},
         },
-        null, undefined, undefined, undefined, "sqlite::memory:",
+        null, undefined, catalog, undefined, "sqlite::memory:",
     );
     return {
         activity: (args = {}) => handlers.listSessions(ctx, args),
@@ -64,7 +73,7 @@ function runFallback(handler, rows, filters = {}) {
 
 beforeEach(() => {
     // Exercise the real activity/bridge formatting without a database or LLM.
-    vi.spyOn(PilotSwarmClient.prototype, "start").mockResolvedValue(undefined);
+    vi.spyOn(PilotSwarmClient.prototype, "start").mockImplementation(async function () { this._catalog = catalog; });
     vi.spyOn(PilotSwarmClient.prototype, "stop").mockResolvedValue(undefined);
 });
 afterEach(() => vi.restoreAllMocks());

@@ -19,6 +19,10 @@ import { withScriptedModel } from "../helpers/scripted-workers.js";
 import { messageText } from "../helpers/scripted-model.mjs";
 import { createManagementClient, defineTool } from "../helpers/local-workers.js";
 import { pinSessionStartVersion } from "../helpers/pinned-start.mjs";
+import { declareToolRows } from "../helpers/tool-rows-src.js";
+
+// A deployment tool without an identity row is offered to nobody; the worker binds this row at start.
+declareToolRows("tc_s_block");
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 240_000;

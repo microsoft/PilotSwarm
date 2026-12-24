@@ -5,6 +5,7 @@ import pg from "pg";
 import { PgSessionCatalog } from "../../src/cms.ts";
 import { MotdStore } from "../../src/motd-store.ts";
 import { CMS_MIGRATIONS } from "../../src/cms-migrations.ts";
+import { runCmsMigrations } from "../../src/cms-migrator.ts";
 import { runMigrations } from "../../src/pg-migrator.ts";
 
 const url = process.env.PS_TEST_DATABASE_URL;
@@ -49,7 +50,8 @@ describe.skipIf(!url)("MoTD through the complete CMS migration chain", () => {
             await expect(store.list(reader)).rejects.toMatchObject({ status: 403 });
             await expect(store.image(reader, message.motdId)).rejects.toMatchObject({ status: 404 });
             const before = (await pool.query(`SELECT * FROM "${schema}".schema_migrations WHERE version = '0084'`)).rows;
-            await ensureTestCatalogSchema(schema, { store: url });
+            // A runtime start never migrates: the explicit migration, binding any earlier session to the default identity.
+            await runCmsMigrations(pool, schema, { identityUpgrade: { identity: "default" } });
             catalog = await PgSessionCatalog.create(url, schema);
             await catalog.initialize();
             const rows = await catalog.motds.list(reader);
