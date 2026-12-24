@@ -1415,6 +1415,10 @@ export interface SessionCatalog {
     updateSession(sessionId: string, updates: SessionRowUpdates): Promise<void>;
     /** Write a summary only to a live, non-system, unlocked row. False means no change; errors propagate. */
     updateSessionTitleIfUnlocked(sessionId: string, title: string): Promise<boolean>;
+    /** Whether a session row exists, a deleted one included. Absent: an older catalog, whose callers assume it does. */
+    hasSessionRow?(sessionId: string): Promise<boolean>;
+    /** Make a system session whose parent row never existed a root. A live or deleted parent, or another session, is left alone. */
+    detachSystemSessionFromAbsentParent?(sessionId: string): Promise<void>;
     /** Publish the in-flight turn index (stop-turn targeting). */
     setActiveTurnIndex(sessionId: string, turnIndex: number): Promise<void>;
 
@@ -2709,6 +2713,20 @@ export class PgSessionCatalog implements SessionCatalog {
             `SELECT ${this.sql.fn.updateSession}($1, $2)`,
             [sessionId, JSON.stringify(jsonUpdates)],
         );
+    }
+
+    async hasSessionRow(sessionId: string): Promise<boolean> {
+        const { rows } = await this.pool.query(`SELECT 1 FROM "${this.sql.schema}".sessions WHERE session_id = $1`, [sessionId]);
+        return rows.length > 0;
+    }
+
+    async detachSystemSessionFromAbsentParent(sessionId: string): Promise<void> {
+        await this.pool.query(
+            `UPDATE "${this.sql.schema}".sessions c SET parent_session_id = NULL, root_session_id = NULL
+              WHERE c.session_id = $1 AND c.is_system AND c.deleted_at IS NULL
+                AND c.parent_session_id IS NOT NULL AND c.identity_provider IS NULL
+                AND NOT EXISTS (SELECT 1 FROM "${this.sql.schema}".sessions p WHERE p.session_id = c.parent_session_id)`,
+            [sessionId]);
     }
 
     async updateSessionTitleIfUnlocked(sessionId: string, title: string): Promise<boolean> {

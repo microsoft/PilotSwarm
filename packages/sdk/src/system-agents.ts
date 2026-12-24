@@ -199,7 +199,7 @@ function filterPlansForTarget(plans: SystemAgentSessionPlan[], agentId?: string)
 }
 
 export async function startSystemAgents(opts: {
-    catalog: Pick<SessionCatalog, "getSession" | "createSession" | "updateSession">;
+    catalog: Pick<SessionCatalog, "getSession" | "createSession" | "updateSession" | "hasSessionRow" | "detachSystemSessionFromAbsentParent">;
     duroxideClient: any;
     agents: AgentConfig[];
     defaultModel: string;
@@ -225,10 +225,18 @@ export async function startSystemAgents(opts: {
     const results: SystemAgentStartResult[] = [];
 
     for (const plan of plans) {
-        const { agent, sessionId, parentSessionId } = plan;
+        const { agent, sessionId } = plan;
+        let { parentSessionId } = plan;
         const orchestrationId = `session-${sessionId}`;
         try {
             const existingRow = await opts.catalog.getSession(sessionId).catch(() => null);
+            // An agent may name a parent that this deployment does not run (parent: pilotswarm with disableManagementAgents).
+            // No session runs under a parent that never existed, so the agent is a root; a deleted parent still refuses.
+            if (parentSessionId && !opts.agents.some((candidate) => candidate.id === agent.parent)
+                && await opts.catalog.hasSessionRow?.(parentSessionId) === false) {
+                parentSessionId = undefined;
+                if (existingRow?.parentSessionId) await opts.catalog.detachSystemSessionFromAbsentParent?.(sessionId);
+            }
             const needsOrchestrationStart = Boolean(existingRow)
                 && (!existingRow!.orchestrationId || existingRow!.state === "pending");
             if (existingRow && !needsOrchestrationStart) {
