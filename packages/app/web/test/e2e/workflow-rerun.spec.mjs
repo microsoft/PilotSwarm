@@ -30,7 +30,7 @@ const DESKTOP = { width: 1280, height: 800 };
 const PHONE = { width: 390, height: 844 };
 const now = Date.now();
 const iso = (offsetMs) => new Date(now + offsetMs).toISOString();
-const SESSION = { sessionId: AGENT_ID, title: "Cluster provisioner", status: "idle", model: "test:test-model", createdAt: now - 900_000, updatedAt: now - 60_000 };
+const SESSION = { sessionId: AGENT_ID, title: "Cluster provisioner", status: "idle", model: "test:test-model", sharing: { allowed: true }, createdAt: now - 900_000, updatedAt: now - 60_000 };
 const SESSION_ACTOR = { kind: "session", sessionId: AGENT_ID };
 const PERSON_ACTOR = { kind: "user", provider: "dev", subject: "affan", display: "Affan Dar" };
 
