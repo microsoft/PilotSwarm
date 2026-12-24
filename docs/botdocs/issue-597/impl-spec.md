@@ -19,9 +19,11 @@ A worker process that a test forks inherits the catalog, because it is an enviro
 
 ## Step 2: tests that do not prove anything about a model
 
-Each file calls `useScriptedModel` and gives its answers. The test bodies stay as they were, except for the checks that are now exact. `test-spec.md` lists each file.
+Each file calls `useScriptedModel` and gives its answers. The test bodies stay as they were, except for the checks that are now exact. `design-spec.md`, section (i), lists each test.
 
-`model-selection` and `session-policy-behavior` mix both kinds. Only the scenarios that do not need the model call `startScriptedCatalog`. The model-switch scenarios get two scripted providers. Before, the cross-provider scenarios returned early when the catalog had one provider.
+The requests of a file stay recorded until the file ends, because tests of a `describe.concurrent` file share one scripted model. A test selects its requests by prompt. `sub-agents/check-agents` waits for the reply to the request that carries the result of `check_agents`, not for the next reply.
+
+`model-selection` and `session-policy-behavior` mix both kinds. Only the scenarios that do not need the model call `startScriptedCatalog`. The model-switch scenarios get two scripted providers with different credentials, so a request shows which provider the worker used. Before, the cross-provider scenarios returned early when the catalog had one provider.
 
 ## Step 3: the tool list
 
@@ -55,21 +57,27 @@ A statement that needs a row or a table of the test waits with the event `transa
 |---|---|
 | `packages/sdk/test/real-model-files.json` | The files that call a real model. |
 | `packages/sdk/vitest.suite.config.js` | Two Vitest projects. `local` runs all other files with the usual number of workers. `real-model` runs after it, with at most two workers. |
-| `packages/sdk/test/helpers/model-gateway.mjs` | An HTTP server between the test files and the providers that have a base URL. |
-| `packages/sdk/test/helpers/model-access.global.mjs` | Starts one gateway for each project. |
-| `packages/sdk/test/helpers/model-access.setup.mjs` | Puts the gateway in the file's model catalog. After each test it asks for refusals and fails the test if there is one. |
+| `packages/sdk/test/helpers/model-gateway.mjs` | An HTTP server between the test files and the providers. It keeps the path and the query of each provider's address, because the registry reads them. |
+| `packages/sdk/test/helpers/model-access.global.mjs` | Starts one gateway for each project. A model catalog that cannot be read stops the run. |
+| `packages/sdk/test/helpers/model-access.setup.mjs` | Puts the gateway in the file's model catalog, and in `COPILOT_API_URL` for the native GitHub Copilot path. After each test it asks for a report and fails the test if a request was refused. |
 | `scripts/run-tests.sh` | Passes `--config vitest.suite.config.js` for the SDK phase. |
 
 What the gateway does with a request:
 
 | Project | State | Action |
 |---|---|---|
-| `local` | any | Answers with status 400 and the name of the list. The test fails. |
+| `local` | any | Answers a model request with status 400 and the name of the list. The test fails. |
 | `real-model` | The budget has room, or is not known yet | Sends the request once. |
-| `real-model` | The budget has no room | Waits, at most until the provider's minute is over. Then sends it once. |
-| `real-model` | The provider answers 401, 403, 429, 503 or 529, or a stream has a rate-limit error | Passes the answer on, and records a refusal for the file. |
+| `real-model` | The budget has no room, or another request waits | Waits in line, first come, first served. While the first one waits, no later one goes. It goes a minute after the last answer at the latest. |
+| `real-model` | The test fails, and one of its requests waited 10 seconds or more | Adds `MODEL REQUEST WAITED` and the number of seconds to the failure. A test that passes is not changed. |
+| `real-model` | No room in 150 seconds | Does not send the request. Answers with status 400 and records that reason for the file. |
+| `real-model` | The provider answers 401, 403, 429, 503 or 529, or a stream has a rate-limit error | Records a refusal for the file when the status or the event arrives. Passes the answer on. |
+| both | A request that uses no model, for example a model list | Passes it on. |
+| both | GitHub Copilot answers that it does not offer the model to this client | Passes the answer on. It is no refusal: a live test asks for it. |
 
-The budget is the number that the provider's last answer reported as left, less the size of the requests on their way. Each model has its own budget.
+The budget is the number that the provider's last answer reported as left, less the size of the requests on their way. The tokens of an own request are free again a minute after it was sent. The whole limit is free a minute after the last answer. Each model has its own budget.
+
+Sizes are estimates. In 525 measured requests, a token had 4.6 to 5.8 bytes. The gateway counts four bytes for a token that it needs, and six for one that comes free.
 
 ## Step 7: the six retries
 

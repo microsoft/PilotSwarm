@@ -60,7 +60,7 @@ The repro shows cause 1. This is what happens in the others:
 | Cause | What happens |
 |---|---|
 | 3 | The model must repeat 78 tool names. Each run sent the same 78 tools, and the model's list differed. |
-| 4 | `CREATE INDEX CONCURRENTLY` in any file waits for every open transaction on the server. `pg_blocking_pids` then names the transaction that the Sweeper test holds open. The test takes that for its own wait. |
+| 4 | `CREATE INDEX CONCURRENTLY` in any file waits for the transactions that use a snapshot at that moment, until they end. A test's transaction uses one while it runs a statement. `pg_blocking_pids` then names that transaction, and the test takes the index build for its own waiting statement. |
 | 4 | The view `pg_indexes` covers the whole database. It opens another file's table while that file drops it. |
 | 5 | The controller deletes old test runs after it reports the end of one. The test read the list between the two. |
 | 5 | The browser opens a preview first, and the page renders its text after that. The test measured the empty box. |
@@ -85,41 +85,71 @@ The second path is a test that does need the model:
 |---|---|
 | 1 | All other files are done. Two files of the real-model step run. |
 | 2 | A request of 30,000 tokens arrives. The provider's last answer said that 12,000 are left in this minute. |
-| 3 | The request waits until the minute is over. Then it goes to the provider, once. |
-| 4 | The provider answers, and the test goes on. |
-| 4b | If the provider refuses the request, the test fails: `MODEL REQUEST REFUSED ... exceeded token rate limit`. |
+| 3 | The request waits. A smaller request that comes later waits behind it. |
+| 4 | The provider counts a request for a minute. When enough earlier requests are a minute old, this one goes to the provider, once. |
+| 5 | The provider answers, and the test goes on. |
+| 5b | If the provider refuses the request, the test fails: `MODEL REQUEST REFUSED ... exceeded token rate limit`. This also holds when a later request succeeds. |
+| 5c | If there is no room in 150 seconds, the request is not sent. The test fails with that reason. |
+| 5d | If the test reaches its own time limit while a request waits, its failure also says `MODEL REQUEST WAITED` and for how long. |
 
 What changed for each cause:
 
 | # | Change |
 |---|---|
 | 1 | The tests use the scripted model. They now check the exact answer too. |
-| 2 | `vitest.suite.config.js` has two steps, and `test/real-model-files.json` lists the files of the second one. A small gateway makes a request wait for room, reports refusals, and refuses a file that is not in the list. |
+| 2 | `vitest.suite.config.js` has two steps, and `test/real-model-files.json` lists the files of the second one. A small gateway makes requests wait in line for room, reports refusals, and refuses a file that is not in the list. Providers with a base URL and the native GitHub Copilot path both pass through it. |
 | 3 | The test compares the tool list in the request with the tool list of the session. |
-| 4 | The tests count only a wait for a row or table lock. A `CREATE INDEX CONCURRENTLY` waits for a transaction to end, which PostgreSQL reports as another kind of wait. `cms-event-type-filter` looks up its own table first. |
+| 4 | The tests count only a wait for a row or table lock. PostgreSQL reports the wait of a `CREATE INDEX CONCURRENTLY` as another kind. `cms-event-type-filter` looks up its own table first. |
 | 5 | The tests wait for the clean-up step, for the rendered text, and for the layout after a resize. |
 | 6 | No change. See (f). |
 
 ### What still proves the real-model path
 
-| Path that moved to the scripted model | Real-model test that stays |
-|---|---|
-| A question and an answer, memory, a tool call | `smoke-basic`, `smoke-api`, `cms-state` |
-| A session that continues on another worker | `multi-worker`, `reliability-multi-crash` |
-| Sub-agents | `spawn-custom`, `multiple-agents`, `parent-child-roundtrip`, `allow-duplicate-named-agents` in `sub-agents/` |
-| A wait and its resume | `wait-content-leak` |
-| A Stop during a turn | `stop-turn-live` |
-| Which model served a turn | `model-selection`: "Model Recorded in CMS After Turn" and "Mid-Session Model Switch" |
-| The model finds an always-on tool, an interrupted timer, a question to the user, a steer | New: `runtime-paths-real-model`, four cases |
+Each row names what the model did in the tests that moved, and a test in which a real model still does it. A new test has the mark **New**.
+
+| What the model did | Tests that moved | Real-model test |
+|---|---|---|
+| Answer a question | `fault-injection-live`, `cms-seq-nodemap`, `chaos`, two `reliability-crash` cases | `smoke-basic` "Simple Q&A", `cms-events` |
+| Answer after its worker died | `fault-injection-live`, `reliability-crash` | `reliability-multi-crash`, three cases |
+| Use its memory of earlier turns | `durability` "Continue-as-new After Idle", `session-failures` | `smoke-basic` "Multi-turn Conversation" |
+| Call a tool that the test registered, and use the result | `reliability-crash` "Tool Works On Replacement Worker", three `contracts` cases | `smoke-basic` "Tool Calling" |
+| Call tools as a named agent | `contracts` "Top-Level Named Agent Tool Merging" | `sub-agents/parent-child-roundtrip` |
+| Find an always-on tool in the list | `contracts`, exact tool list | **New:** `runtime-paths-real-model` "gets every worker tool, finds an always-on one and uses it" |
+| Accept the schema of every worker tool | `tool-name-collisions` | **New:** the same case |
+| Call `wait`, and go on after it | `durability` timers, `contracts` "Mode Replace Keeps Base Prompt", `wait-affinity` default case | `wait-content-leak`, and **New:** `runtime-paths-real-model` "answers a message that interrupts its timer" |
+| Answer a message during a timer | `wait-interrupt` | **New:** the same case |
+| Choose the wait that keeps the worker | `wait-affinity` "long wait preserves affinity when requested" | **New:** `runtime-paths-real-model` "asks for a wait on the same worker" |
+| Ask the user | `durability` "User Input" | **New:** `runtime-paths-real-model` "asks the user and uses the answer" |
+| Read a steer during a `bash` call | `turn-control` steer cases | **New:** `runtime-paths-real-model` "reads a steer that arrives during its tool call" |
+| Be stopped during a turn | `turn-control` Stop cases, `turn-control-orchestration-live` | `stop-turn-live` |
+| Start a sub-agent with a task | `sub-agents/child-metadata`, `sub-agents/custom-no-skill` | `sub-agents/spawn-custom` |
+| Start a named sub-agent, which then answers a message | `sub-agents/keep-alive-after-task` | `sub-agents/parent-child-roundtrip` |
+| Call `check_agents` and read the report | `sub-agents/check-agents` | **New:** `runtime-paths-real-model` "starts a sub-agent and checks on it" |
+| Call `set_session_model` with the exact id | `model-selection`, two "LLM Tool" cases | **New:** `model-selection` "A Real Model Calls the Tool" |
+| Serve a turn after a switch | `model-selection`, two "Control Plane" cases | `model-selection` "Mid-Session Model Switch", and the new case above |
+| Serve the default model | `model-selection`, default model | `smoke-basic`, all cases |
+| Write a session title | `session-policy-behavior`, title case | **New:** `session-policy-behavior` "Named Agent Title Comes From a Real Model" |
 
 ### What this adds
 
+Product code, SDK exports, events, stored columns, product settings and feature flags: **none**. All additions are in the tests.
+
 | Kind | Addition |
 |---|---|
-| Product code, exports, events, stored columns, settings, flags | None |
-| Test helpers | `scripted-suite.mjs`, `lock-waits.mjs`, `model-gateway.mjs`, `model-access.global.mjs`, `model-access.setup.mjs` |
-| Test configuration | `packages/sdk/vitest.suite.config.js`, `packages/sdk/test/real-model-files.json` |
-| Tests | `runtime-paths-real-model.test.js` (4 cases), `real-model-step.test.mjs` (unit) |
+| Test configuration | `packages/sdk/vitest.suite.config.js`. It exports `REAL_MODEL_WORKERS` (2) and `realModelFiles`. |
+| List | `packages/sdk/test/real-model-files.json`, 54 files. Three of them are the opt-in live files that run with `PILOTSWARM_LIVE_MODEL_TESTS=1`. |
+| Variable of the two steps | `PS_TEST_REAL_MODEL_STEP`, `0` or `1`. Only the configuration sets it. |
+| Variables that the setup file sets in each test process | `PS_MODEL_PROVIDERS_PATH`, `MODEL_PROVIDERS_PATH`, `COPILOT_API_URL` and `PILOTSWARM_COPILOT_API_URL` lead to the gateway. A value of the last two that the caller set becomes the gateway's target. |
+| Value that Vitest passes to test files | `modelGateway`: `url`, `catalog`, `forward`, `upstreams` |
+| Shell variable | `SDK_SUITE_CONFIG` in `scripts/run-tests.sh` |
+| `helpers/model-gateway.mjs` | `startModelGateway`, `createTokenQueue`, `behindGateway`, `catalogBehindGateway`, `UNLISTED_FILE`, `UNLISTED_DECISION_URL`, `NATIVE_ROUTES`, `NATIVE_UPSTREAM`, `MAX_WAIT_MS` |
+| `helpers/model-access.global.mjs`, `helpers/model-access.setup.mjs` | Start the gateway for each step, and connect each test file to it |
+| `helpers/scripted-suite.mjs` | `useScriptedModel`, `startScriptedCatalog`, `answersFor`, `providerOfRequest`, `SCRIPTED_PROVIDER`, `SCRIPTED_MODEL`, `SCRIPTED_MODEL_REF` |
+| `helpers/lock-waits.mjs` | `WAITS_ON_LOCK_OF_1` |
+| Local HTTP | One gateway for each step, on a free port of `127.0.0.1`. After each test, the setup file reads a report from it: the refusals of its file, and its longest wait. |
+| New reads in existing tests | `workflow-join-robust` asks `pg_backend_pid()` for the lock holder. `sub-agents/check-agents` reads the transcript until the reply is there. `workflow-definition-test` reads the list of test runs until the clean-up is done. |
+| New tests | `runtime-paths-real-model.test.js` (6 cases), `lock-waits.test.js` (1), `scripted-suite.test.js` (2), `real-model-step.test.mjs` (19), and one case each in `model-selection` and `session-policy-behavior` |
+| Moved variable | `PS_INTERRUPT_TEST_MODEL` now selects the model of the timer case in `runtime-paths-real-model`. Before, `wait-interrupt` read it. |
 
 ## (f) What the fix does not cover
 
@@ -127,8 +157,9 @@ What changed for each cause:
 |---|---|---|
 | A blocked HorizonDB test cluster | `workflow-approval-agent` and `workflow-carry` failed at 120 seconds, on HorizonDB only. A case takes 5 to 9 seconds there on a healthy cluster. | The issue excludes slow or blocked test servers. A longer limit would hide the block. |
 | `workflow-sean-scenario` | One case waited 30 seconds for a scripted answer, once, in one full run. | The cause is not known, and the test is unchanged. It calls no real model. It did not fail in more than 430 runs of its cases, with up to 12 copies at a time. The report has the details. |
-| A native GitHub Copilot provider | It has no base URL, so its requests do not pass the gateway. | Its files still run two at a time. A refusal shows as the CLI's own error. |
-| Another user of the same provider account | Two full runs on two machines share one limit. | The gateway sees the other user in the provider's headers and waits. If that is not enough, the test fails with the name of the refusal. |
+| The live GitHub Copilot service | The native path was tested with a local stand-in for the service: one refusal and then a success, and a file outside the list. | The test environment has no GitHub token. |
+| A `typesafe` decision provider | Its address must be HTTPS and end in `/v1`, so the gateway cannot stand in for it. In the first step it gets an address that does not resolve and says why. In the second step its requests go out directly. | No test file calls one today. |
+| Another user of the same provider account | Two full runs on two machines share one limit. | The gateway sees the other user in the provider's headers and waits. If that is not enough, the test fails, and the failure names the refusal or the wait. |
 | A model that does not do what it was asked | One sample of a real model can still fail. | That is what these tests are for. |
 | Files that are not in the issue | `concurrent-sessions-repro` calls a real model without need. | The approval covers the files of the issue. The other files run in the bounded step, unchanged. |
 
@@ -158,7 +189,66 @@ One rule is relaxed: `existing-test-edit`. The owner, @affandar, approved it on 
 
 A flaky test cannot be fixed without an edit of it.
 
-The table "Each edited test" in [test-spec.md](test-spec.md) lists every edited file with the old check, the new check and the reason.
+The approval names what may be edited. That is the files of the issue, the two files with `retry: 2`, and files that read server-wide state in the same way. It also names the two browser cases, and the helpers and configuration of the real-model step. No other existing test changed.
+
+"Scripted" means that the test now uses the scripted model. The worker, PostgreSQL, Duroxide and the Copilot CLI stay real. A check that is not named here is unchanged. The numbers in the last column are the causes in section (d).
+
+| File and test | Old check | New check | Cause |
+|---|---|---|---|
+| `fault-injection-live`, five kill cases (F2, F3, F4, F5, F6b) | Replies 1, 2 and 3 are not empty | Scripted. Replies are `4`, `6` and `10`. Versions as before. | 1 |
+| `fault-injection-live`, F6 | Replies 1 and 2 are not empty | Scripted. Replies are `4` and `6`. | 1 |
+| `turn-control`, steer during a multi-tool turn | Outcome, order and one steer in the transcript | Scripted. Same, and a model request carries the steer, and its answer is in the transcript. | 1 |
+| `turn-control`, steer during a long tool call | Outcome and order | Scripted. Same, with the same two additions. | 1 |
+| `turn-control`, steer held before the first send | Outcome `delivered` | Scripted. Same, with the same two additions. | 1 |
+| `turn-control`, Stop during a turn | The next reply is not empty | Scripted. The next reply is `NEXT`. | 1 |
+| `turn-control`, Stop after a steer moved a shell to the background | The next reply is not empty and holds no busy error | Scripted. The next reply is `NEXT`. | 1 |
+| `turn-control`, late steer and steers that race the end of a turn. Stop with a pending steer, with earlier commands, before the send, and too late. No controls. Lost notification. | Outcomes, events and counts | Scripted. Same checks. | 1 |
+| `durability` "Short Wait" and "Durable Timer" | The reply contains `10` or `Berlin` | Scripted. Same checks. | 1 |
+| `durability` "Durable Timer CMS States" | States | Scripted. Same, and the reply is `done`. | 1 |
+| `durability` "User Input" | A question came. The reply contains `Tokyo` or `million`. | Scripted. The question is `Which city?`. The reply is `Tokyo: 14 million`, with the city from the user's answer. | 1 |
+| `durability` "Continue-as-new After Idle" | The third reply contains `4` or `four` | Scripted. The reply is `4`, and only if the request holds the first answer. | 1 |
+| `durability` "Multiple Iterations" | Count of iterations | Scripted. Same checks. | 1 |
+| `cms-seq-nodemap`, four cases | A reply exists | Scripted. The reply is `4`, `Hello`, `Paris` or `6`. | 1 |
+| `cms-seq-nodemap` "Event seq ordering" | `assistant.message` comes before the end of the turn, if there is one | It must exist, and it comes before the end | 1 |
+| `wait-interrupt` | The reply is not empty, in the transcript and in the latest response | Scripted. Both are `Yes, I am here.` | 1 |
+| `wait-affinity`, two long-wait cases | Replies contain `ready` and `done` | Scripted. Replies are `ready` and `done`. | 1 |
+| `tool-name-collisions`, session case | The reply has no collision error | Scripted. The reply is `hello`, and the request carries every worker tool. | 1 |
+| `reliability-crash`, survival and consistency cases | A reply exists | Scripted. The reply is `6` or `Tokyo`. | 1 |
+| `reliability-crash`, tool case | Replies contain `30` and `300` | Scripted. Replies are `30` and `300`, read from the tool's result. | 1 |
+| `chaos`, long wait and full restart | The reply is not empty | Scripted. The reply is `Paris` or `Tokyo`. | 1 |
+| `chaos`, fast restarts | The reply contains `6` or `six` | Scripted. The reply is `6`. | 1 |
+| `chaos`, delete and concurrent sessions | States and counts | Scripted. Same checks. | 1 |
+| `session-failures`, lossy replay and later messages | Replies are not empty | Scripted. Each reply is the exact text for its prompt. | 1 |
+| `session-failures`, lost live session | The reply contains `RECOVER91` | Scripted. The reply is `RECOVER91`, read from the conversation in the request. | 1 |
+| `turn-control-orchestration-live`, CMS Stop | Events and state | Scripted. Same checks. The name no longer says "real model". | 1 |
+| `sub-agents/check-agents` | At least one child. No check of the report. | Scripted. One child. The report in the model request has its id and status, and the reply to that request is in the transcript. | 1 |
+| `sub-agents/child-metadata`, `sub-agents/custom-no-skill` | The child's row | Scripted. Same checks. | 1 |
+| `sub-agents/keep-alive-after-task` | At least two replies | Scripted. Same, and they are `ECHO: ALPHA` and `ECHO: BETA`. | 1 |
+| `model-selection`, "Same Provider" switches, by the control plane and by the tool | A reply exists. State, events and turn records. Up to three attempts. | Scripted. The reply is `READY`. The first request, the continuation and the follow-up each carry the right model and the credential of the right provider. One attempt. | 1 |
+| `model-selection`, "Cross Provider" switches, by the control plane and by the tool | The same, but the test returned early with one provider. Up to three attempts. | Scripted with two providers that have different credentials. Same new checks, and it always runs. One attempt. | 1 |
+| `model-selection`, refused switch | The model and the events do not change | Scripted. Same checks. | 1 |
+| `model-selection`, default model | A reply exists | Scripted. The reply is `Hello`, and the request names the default model. | 1 |
+| `session-policy-behavior`, title | The title starts with `Alpha:` and is not the first one. Up to three attempts. | Scripted. The title is `Alpha: Database Migration Strategies`. One attempt. The new real-model case keeps the old checks and also refuses the fallback title. | 1 |
+| `wait-content-leak`, three cases | Text before and after the wait. Up to three attempts. | Same checks, one attempt | 2 |
+| `contracts` "LLM Sees Exact Always-On Toolset" | A model's list of names equals the session's metadata, on two turns | The list in the model request equals the metadata, on two turns. New name: "Model Request Carries Exact Always-On Toolset". | 3 |
+| `contracts` "Registry + Per-Session Tools" | Both tools were called | Scripted. Same, and each result reached the model. | 1 |
+| `contracts` "Mode Replace Keeps Base Prompt" | None | Scripted. The reply is `Wait done`. The request holds the caller's message and the base prompt. | 1 |
+| `contracts` "Worker-Registered Tool By Name", "Tool Update After Eviction", "Top-Level Named Agent Tool Merging" | A tool was called, and the reply holds its result | Scripted. Same checks. | 1 |
+| `sweeper-final-check`, each case with `untilLockWait` in "blocker" mode | Whether someone waits for the holder's transaction | Whether someone waits for a lock that the holder has | 4 |
+| `workflow-input-deadlock-retry` | Someone waits for the holder's transaction | Someone waits for a lock that the holder has | 4 |
+| `workflow-session-pair-lock-order` | The same old check | The same new check | 4 |
+| `workflow-semver-reused`, two creations at once | The same old check | The same new check | 4 |
+| `workflow-start-review`, a Start behind the session's deletion or end | The same old check | The same new check | 4 |
+| `workflow-wait`, seconds counted after a lock wait | The same old check | The same new check | 4 |
+| `workflow-owner-complete-race`, the cases with `blockedBy` | The same old check | The same new check | 4 |
+| `workflow-rerun-start`, input accepted while the end waits | The same old check | The same new check | 4 |
+| `workflow-join-robust`, JK-10 | Any connection of the database waits for a lock | Someone waits for a lock that the holder has | 4 |
+| `cms-event-type-filter`, index case | One row of `pg_indexes` | One row of `pg_index` for the test's own table | 4 |
+| `workflow-definition-test`, retention | The list, read once, has at most five entries | The list has at most five entries within 15 seconds, as in the case after it | 5 |
+| `live-turn.spec.mjs`, preview | Sizes, read once the box is visible | Same, read once the last line is in the box | 5 |
+| `chat-calls.spec.mjs`, layout at each width | The groups are opened once, then 5 seconds of layout checks | The closed groups are opened before each look. Same checks, same 5 seconds. | 5 |
+
+`scripts/run-tests.sh` now passes the suite configuration to Vitest. No existing test helper changed.
 
 ## Source references
 

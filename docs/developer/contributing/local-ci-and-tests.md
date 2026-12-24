@@ -115,12 +115,13 @@ step, two at a time, after all other files:
 
 | Rule | Why |
 |---|---|
-| A file that is not in the list cannot reach a provider that has a base URL. Its request fails and names this rule. | One more test that calls a model by accident uses the token limit of all others. |
-| Two files run at a time, and a request waits until the provider's rate headers show room for it. | With eight files at a time, a full run asked for more than the provider's limit in most minutes. |
-| A request that the provider refuses fails its test with `MODEL REQUEST REFUSED` and the provider's reason. It is never a pass or a skip. | Nobody takes the failure for a regression. |
+| A file that is not in the list cannot reach a real model, through a provider with a base URL or through GitHub Copilot itself. Its request fails and names this rule. | One more test that calls a model by accident uses the token limit of all others. |
+| Two files run at a time, and requests wait in line until the provider's rate headers show room for the first one. One that finds no room in 150 seconds fails its test and says so. A test that fails after a long wait says `MODEL REQUEST WAITED`. | With eight files at a time, a full run asked for more than the provider's limit in most minutes. |
+| A request that the provider refuses fails its test with `MODEL REQUEST REFUSED` and the provider's reason, also when a later try succeeds. It is never a pass or a skip. | Nobody takes the failure for a regression. |
 
-A native GitHub Copilot provider has no base URL. Its files run two at a time
-too, but its requests do not pass the check, the wait or the report.
+GitHub Copilot sends no token headers, so its requests do not wait; the other
+rules hold for it too. A `typesafe` decision provider must keep its own HTTPS
+address: outside the real-model step it gets one that does not resolve.
 
 To add a test for a real model, put its file in the list, take one sample of
 each behavior, and check stored events and rows, not the model's exact words.
