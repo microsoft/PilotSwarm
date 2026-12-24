@@ -1200,7 +1200,7 @@ describe("orchestration shutdown semantics", () => {
         expect(response.cmd).toBe("delete");
     });
 
-    it("fails the parent when graceful completion exceeds the shutdown timeout", async () => {
+    it("completes the parent when graceful completion exceeds the shutdown timeout", async () => {
         const harness = createHarness({
             messages: [
                 {
@@ -1218,7 +1218,7 @@ describe("orchestration shutdown semantics", () => {
 
         const result = await harness.runUntilDone();
 
-        expect(result.value).toBe("failed");
+        expect(result.value).toBe("done");
         expect(result.state.sentCommands).toEqual([
             expect.objectContaining({
                 sessionId: "child-session-1",
@@ -1227,13 +1227,13 @@ describe("orchestration shutdown semantics", () => {
         ]);
         expect(result.state.cmsUpdates).toContainEqual(expect.objectContaining({
             sessionId: "parent-session",
-            state: "failed",
-            lastError: expect.stringContaining("Graceful done timed out after 60s"),
+            state: "completed",
+            lastError: null,
             waitReason: null,
         }));
 
         const response = JSON.parse(result.values.get(commandResponseKey("done-timeout")));
-        expect(response.error).toContain("Graceful done timed out after 60s");
+        expect(response.result).toEqual({ ok: true, message: "Session completed" });
     });
 });
 

@@ -472,3 +472,16 @@ test("11. portal SSR renders the fifo-overflow system notice and undelivered out
     assert.match(html, /data-testid="dismiss-undelivered"/);
     assert.match(html, /Not delivered/);
 });
+
+test("a message that an ending session dropped (reason session-ending, issue #594) is not delivered in the outbox and in the transcript", () => {
+    const { controller, store, outbox } = makeControllerHarness();
+    const item = controller.buildOutboxItem("one more thing", "queued");
+    controller.setSessionOutboxItems(SID, [item]);
+    const event = evt(10, "session.fifo_overflow", { lostCount: 1, clientMessageIds: item.clientMessageIds, kinds: ["prompt"], reasons: ["session-ending"], maxItemBytes: 61440 });
+    controller.mergeSessionEvent(SID, event);
+    assert.equal(outbox()[0].phase, "undelivered");
+    const [block] = selectOutboxOverlayBlocks(store.getState(), 100).blocks;
+    assert.equal(block.phaseLabel, "Not delivered");
+    assert.match(block.notice, /session-ending/);
+    assert.match(flattenChatLines(buildHistoryModel([event])), /1 message refused by the session queue \(session-ending\)/);
+});
