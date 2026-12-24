@@ -44,7 +44,7 @@ The author sees `Expected 1 but got 2` in a crash test. The change under test di
 | Minutes with a refused request | 37 of the 40 minutes with requests |
 | Failed tests | 37. Of these, 16 belong to issue 595 or need a Claude model. |
 
-Six causes explain every file in the issue.
+Six causes explain every file in the issue but one. That file is `workflow-sean-scenario`, in section (f).
 
 | # | Cause | Files of the issue |
 |---|---|---|
@@ -65,8 +65,6 @@ The repro shows cause 1. This is what happens in the others:
 | 5 | The controller deletes old test runs after it reports the end of one. The test read the list between the two. |
 | 5 | The browser opens a preview first, and the page renders its text after that. The test measured the empty box. |
 | 5 | A resize mounts the chat again with its groups closed. The test opened the groups once, sometimes before that. |
-
-`workflow-sean-scenario` is in section (f).
 
 ## (e) The fix
 
@@ -127,8 +125,8 @@ What changed for each cause:
 
 | Case | Example | Why |
 |---|---|---|
-| A blocked HorizonDB test cluster | `workflow-approval-agent` and `workflow-carry` failed at 120 seconds, on HorizonDB only. A case takes about 9 seconds there on a healthy cluster. | The issue excludes slow or blocked test servers. A longer limit would hide the block. |
-| `workflow-sean-scenario` | SEAN_PLACEHOLDER | SEAN_REASON |
+| A blocked HorizonDB test cluster | `workflow-approval-agent` and `workflow-carry` failed at 120 seconds, on HorizonDB only. A case takes 5 to 9 seconds there on a healthy cluster. | The issue excludes slow or blocked test servers. A longer limit would hide the block. |
+| `workflow-sean-scenario` | One case waited 30 seconds for a scripted answer, once, in one full run. | The cause is not known, and the test is unchanged. It calls no real model. It did not fail in more than 430 runs of its cases, with up to 12 copies at a time. The report has the details. |
 | A native GitHub Copilot provider | It has no base URL, so its requests do not pass the gateway. | Its files still run two at a time. A refusal shows as the CLI's own error. |
 | Another user of the same provider account | Two full runs on two machines share one limit. | The gateway sees the other user in the provider's headers and waits. If that is not enough, the test fails with the name of the refusal. |
 | A model that does not do what it was asked | One sample of a real model can still fail. | That is what these tests are for. |
