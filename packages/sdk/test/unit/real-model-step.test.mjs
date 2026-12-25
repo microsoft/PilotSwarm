@@ -4,7 +4,7 @@
  */
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
-import { createServer } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -662,9 +662,12 @@ test("a request without room in the time limit ends by name and is not sent", as
  * provider, at an address that has the form of the gateway's.
  */
 async function withRecorder(t, { line }, run) {
-    const replies = [];
+    const replies = [], arrivedAt = [];
     const createQueue = () => ({ enter: () => ({ outcome: line, cancel() {}, answered() {} }), tick() {} });
-    const { seen, headersSeen, gateway, origin } = await withGateway(t, (_count, res) => { replies.push(res); }, { createQueue });
+    const { seen, headersSeen, gateway, origin } = await withGateway(t, (_count, res) => {
+        replies.push(res);
+        arrivedAt.push(performance.now());
+    }, { createQueue });
     process.env.PS_TEST_MODEL_GATEWAY_URL = gateway.url;
     const baseDir = mkdtempSync(join(tmpdir(), "model-recorder-line-"));
     t.after(() => {
@@ -678,7 +681,7 @@ async function withRecorder(t, { line }, run) {
         /** One request, and its answer: null when the connection was closed. */
         const ask = () => fetch(`${recorded}/responses`, { method: "POST", body: JSON.stringify({ model: "m", input: "hello" }) })
             .then(async response => ({ status: response.status, body: await response.text() })).catch(() => null);
-        await run({ seen, headersSeen, replies, recorder, ask });
+        await run({ seen, headersSeen, replies, arrivedAt, recorder, ask });
     });
 }
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -705,7 +708,7 @@ test("a real-model test that ends while its request waits in the line gets the a
 
 test("a request that left the line and gets no answer is an error after three seconds", { timeout: 20_000 }, async t => {
     const line = Promise.withResolvers();
-    await withRecorder(t, { line: line.promise }, async ({ seen, recorder, ask }) => {
+    await withRecorder(t, { line: line.promise }, async ({ seen, arrivedAt, recorder, ask }) => {
         const answer = ask();
         await until(() => recorder.requests.length === 1);
         const flushed = recorder.flush();
@@ -713,10 +716,8 @@ test("a request that left the line and gets no answer is an error after three se
         assert.equal(seen.length, 0, "the provider has no request yet");
         assert.deepEqual(recorder.errors, [], "the wait in the line is no error");
         line.resolve("sent");
-        await until(() => seen.length === 1);
-        const sentAt = performance.now();
         await flushed;
-        const waited = performance.now() - sentAt;
+        const waited = performance.now() - arrivedAt[0];
         assert.ok(waited > 2_500 && waited < 5_000, `three seconds, with room for a busy machine (${Math.round(waited)} ms)`);
         assert.deepEqual(recorder.errors, ["MODEL_FLUSH_TIMEOUT"]);
         assert.equal(await answer, null, "the client's connection is closed");
@@ -733,12 +734,12 @@ for (const [name, line] of [["a provider without the gateway, at an address of t
             const flushed = recorder.flush();
             const second = ask();
             await until(() => replies.length === 2);
-            await pause(2_300);
+            await pause(1_500 - (performance.now() - startedAt));
             replies[0].end("ok");
             assert.deepEqual(await first, { status: 200, body: "ok" });
             await flushed;
             const waited = performance.now() - startedAt;
-            assert.ok(waited > 2_900 && waited < 5_000, `three seconds, with room for a busy machine (${Math.round(waited)} ms)`);
+            assert.ok(waited > 2_900 && waited < 4_000, `three seconds, and not three more after the first answer (${Math.round(waited)} ms)`);
             assert.deepEqual(recorder.errors, ["MODEL_FLUSH_TIMEOUT"]);
             assert.equal(await second, null);
             assert.equal(seen.length, 2);
@@ -746,3 +747,31 @@ for (const [name, line] of [["a provider without the gateway, at an address of t
         });
     });
 }
+
+test("the gateway tells the begin and the end of a wait in the line, and nothing when there is room", async t => {
+    const line = Promise.withResolvers();
+    const outcomes = [Promise.resolve("sent"), line.promise, line.promise];
+    const createQueue = () => ({ enter: () => ({ outcome: outcomes.shift(), cancel() {}, answered() {} }), tick() {} });
+    const { seen, gateway, origin } = await withGateway(t, () => ({ body: "ok" }), { createQueue });
+    const ask = (headers) => {
+        const notices = [];
+        const answered = new Promise((resolve, reject) => {
+            const request = httpRequest(`${behindGateway(gateway.url, "a", 0, origin)}/responses`, { method: "POST", headers }, response => {
+                response.resume();
+                response.once("end", () => resolve(notices));
+            });
+            request.on("information", ({ statusCode }) => notices.push([statusCode, seen.length]));
+            request.once("error", reject);
+            request.end("{}");
+        });
+        return { notices, answered };
+    };
+    assert.deepEqual(await ask({ [TELL_WHEN_SENT]: "1" }).answered, [], "it did not wait");
+    const waits = ask({ [TELL_WHEN_SENT]: "1" });
+    await until(() => waits.notices.length === 1);
+    assert.deepEqual(waits.notices, [[102, 1]], "before the provider has it");
+    const quiet = ask({});
+    line.resolve("sent");
+    assert.deepEqual((await waits.answered).map(([status]) => status), [102, 102]);
+    assert.deepEqual(await quiet.answered, [], "without the header");
+});

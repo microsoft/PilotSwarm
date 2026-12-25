@@ -86,13 +86,14 @@ disposable database with `docker stop pilotswarm-test-postgres` when finished.
 
 ### When a test may call a real model
 
-A test calls a real model only when the model's own behavior is part of what it
-proves: that a model follows a prompt, a skill or a tool description, or which
+Let a test call a real model only when the model's own behavior is part of what
+it proves: that a model follows a prompt, a skill or a tool description, or which
 model served a turn. A scripted answer there would let a broken prompt pass.
 
-Every other test uses the scripted model. Crash recovery, timers, turn control,
-event order, stored state and the content of a model request do not depend on
-what a model answers. The worker, PostgreSQL, Duroxide and the Copilot CLI stay
+Write every other test with the scripted model. (Some older files still call a
+real model without need.) Crash recovery, timers, turn control, event order,
+stored state and the content of a model request do not depend on what a model
+answers. The worker, PostgreSQL, Duroxide and the Copilot CLI stay
 real; only the answers come from the test:
 
 ```javascript

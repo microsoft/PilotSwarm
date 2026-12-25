@@ -81,7 +81,7 @@ What the gateway does with a request:
 | `real-model` | The provider answers 401, 403, 429, 503 or 529 | Records a refusal for the file when the status arrives. Passes the answer on. |
 | `real-model` | The answer has status 200, and an event in it has an error object. The error names a rate, a quota, missing capacity or a refused credential. | The same, when the event arrives. The gateway parses each event, and its lines can end in LF, CR LF or CR. A byte order mark at the start is skipped. An answer that is no event stream is parsed as a whole. Text of the model that quotes an error is a string there, so it does not count. |
 | both | A request that uses no model, for example a model list | Passes it on. |
-| both | The request has the header `x-tell-when-sent`. Only the recorder sends it. | Answers with the interim status 102 when the request goes to the provider. Removes the header. |
+| both | The request has the header `x-tell-when-sent`. Only the recorder sends it. | Answers with the interim status 102 when the request has to wait in the line, and again when it goes to the provider. A request that does not wait gets none. Removes the header. |
 | `real-model` | GitHub Copilot answers 403 that it does not offer the model to this client | A refusal, with one exception. Two opt-in live files send one request without the integration id, to see this answer. Only that request is no refusal. Each file has its own path and its own usual id, and `PILOTSWARM_COPILOT_INTEGRATION_ID` changes the id of `copilot-integration-id-live` only. |
 
 Each model has its own budget. It starts from what the provider reported as left:

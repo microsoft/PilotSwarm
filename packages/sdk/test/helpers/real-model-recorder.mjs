@@ -87,7 +87,7 @@ export async function withRealModelRecorder(env, registry, plan, fn) {
     // model-access.setup.mjs names the gateway. Without it, the provider gets each request at once.
     const gatewayUrl = process.env.PS_TEST_MODEL_GATEWAY_URL;
     const isBehindGateway = Boolean(gatewayUrl) && provider.baseUrl.startsWith(`${gatewayUrl}/`);
-    /** The open requests: { enteredAt, sentAt, giveUp }. `sentAt` is null while a request waits in the gateway's line. */
+    /** The open requests: { waitsFrom, sentAt, giveUp }. The two times are set only when a request waits in the gateway's line. */
     const pendingTransports = new Set();
     let nextChange = Promise.withResolvers();
     const changed = () => {
@@ -121,9 +121,8 @@ export async function withRealModelRecorder(env, registry, plan, fn) {
             target.search = route.search || base.search;
             const headers = { ...incoming.headers, host: target.host, ...(isBehindGateway ? { [TELL_WHEN_SENT]: "1" } : {}) };
             let locallyCancelled = false, upstreamFailed = false, responseStarted = false, flushTimedOut = false;
-            const enteredAt = performance.now();
             const transport = {
-                enteredAt, sentAt: isBehindGateway ? null : enteredAt,
+                waitsFrom: null, sentAt: null,
                 giveUp() {
                     flushTimedOut = true;
                     upstreamFailed = true;
@@ -133,8 +132,10 @@ export async function withRealModelRecorder(env, registry, plan, fn) {
                     settled();
                 },
             };
-            const sent = () => {
-                transport.sentAt ??= performance.now();
+            /** The gateway tells the begin and the end of a wait. An answer ends it too. */
+            const lineChanged = (isAnswer) => {
+                if (transport.waitsFrom !== null) transport.sentAt ??= performance.now();
+                else if (!isAnswer) transport.waitsFrom = performance.now();
                 changed();
             };
             const settled = () => {
@@ -150,7 +151,7 @@ export async function withRealModelRecorder(env, registry, plan, fn) {
                 method: incoming.method, headers,
             }, response => {
                 responseStarted = true;
-                sent();
+                lineChanged(true);
                 response.once("close", settled);
                 if (recorded) recorded.status = response.statusCode;
                 if (response.statusCode >= 400) {
@@ -164,7 +165,7 @@ export async function withRealModelRecorder(env, registry, plan, fn) {
                 });
                 response.pipe(outgoing);
             });
-            upstream.on("information", ({ statusCode }) => { if (statusCode === 102) sent(); });
+            upstream.on("information", ({ statusCode }) => { if (statusCode === 102) lineChanged(false); });
             pendingTransports.add(transport);
             changed();
             upstream.on("error", error => {
@@ -197,8 +198,10 @@ export async function withRealModelRecorder(env, registry, plan, fn) {
      */
     const flushTransports = async () => {
         const startedAt = performance.now();
-        const endOf = ({ enteredAt, sentAt }) => (sentAt === null ? Infinity
-            : startedAt + FLUSH_MS + Math.max(0, sentAt - Math.max(startedAt, enteredAt)));
+        const endOf = ({ waitsFrom, sentAt }) => {
+            if (waitsFrom === null) return startedAt + FLUSH_MS;
+            return sentAt === null ? Infinity : startedAt + FLUSH_MS + Math.max(0, sentAt - Math.max(startedAt, waitsFrom));
+        };
         while (pendingTransports.size) {
             const next = Math.min(...[...pendingTransports].map(endOf));
             const timer = new AbortController();

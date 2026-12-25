@@ -35,7 +35,10 @@ export const NATIVE_UPSTREAM = "https://api.githubcopilot.com";
  */
 export const UNLISTED_DECISION_URL = "https://not-in-real-model-files.invalid/v1";
 
-/** A client that sends this header gets status 102 (Processing) when its request leaves the line and goes to the provider. */
+/**
+ * A client that sends this header gets status 102 (Processing) twice when its request waits in the line: at the begin of
+ * the wait, and when the request goes to the provider.
+ */
 export const TELL_WHEN_SENT = "x-tell-when-sent";
 
 const WINDOW_MS = 60_000;
@@ -335,11 +338,15 @@ export async function startModelGateway({ upstreams, forward, createQueue = crea
             return;
         }
 
+        const tells = Boolean(req.headers[TELL_WHEN_SENT]);
         const place = usesModel ? queueOf(route, body).enter(Math.ceil(body.length / BYTES_PER_TOKEN)) : null;
         if (place) {
             res.on("close", place.cancel);
             const wait = { at: Date.now() };
             waitsOf(file).since.add(wait);
+            // Status 102 tells the recorder when a wait in the line begins, and below when it ends. Without a wait there is none.
+            const inLine = await Promise.race([place.outcome.then(() => false), new Promise(resolve => setImmediate(resolve, true))]);
+            if (inLine && tells) res.writeProcessing();
             const outcome = await place.outcome;
             waitsOf(file).since.delete(wait);
             waitsOf(file).longest = Math.max(waitsOf(file).longest, Date.now() - wait.at);
@@ -349,8 +356,8 @@ export async function startModelGateway({ upstreams, forward, createQueue = crea
                 reject(res, message);
             }
             if (outcome !== "sent") return;
+            if (inLine && tells) res.writeProcessing();
         }
-        if (req.headers[TELL_WHEN_SENT]) res.writeProcessing();
 
         // Without accept-encoding the answer is plain text, so a refusal in it can be read.
         const { [TELL_WHEN_SENT]: _tell, "accept-encoding": _encoding, connection: _connection, upgrade: _upgrade, ...headers } = req.headers;
