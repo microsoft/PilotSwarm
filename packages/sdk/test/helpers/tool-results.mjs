@@ -40,7 +40,7 @@ export function childStatusReport(events, childSessionId) {
  */
 export function listedToolNames(answer) {
     try {
-        const names = JSON.parse(answer.trim().replace(/^```(?:json)?\n([^]*)\n```$/, "$1"));
+        const names = JSON.parse(answer.trim().replace(/^```(?:json)?\r?\n([^]*)\r?\n```$/, "$1"));
         return [...new Set(names.map((name) => name.replace(/^functions\./, "")))].filter((name) => !/^(multi_tool_use\.)?parallel$/.test(name)).sort();
     } catch {
         return null;

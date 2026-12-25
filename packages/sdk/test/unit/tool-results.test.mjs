@@ -93,6 +93,8 @@ test("a quiet first notice is not a quiet repeat", () => {
 test("a list of tool names is read with or without the provider's namespace, and nothing else is a list", () => {
     assert.deepEqual(listedToolNames('["wait", "functions.bash", "multi_tool_use.parallel"]'), ["bash", "wait"]);
     assert.deepEqual(listedToolNames('```json\n["wait"]\n```'), ["wait"]);
+    assert.deepEqual(listedToolNames('```json\r\n["wait"]\r\n```'), ["wait"]);
+    assert.equal(listedToolNames('My tools:\r\n```json\r\n["wait"]\r\n```'), null);
     assert.deepEqual(listedToolNames("[]"), []);
     assert.equal(listedToolNames("I can't provide that."), null);
     assert.equal(listedToolNames("[1]"), null);
