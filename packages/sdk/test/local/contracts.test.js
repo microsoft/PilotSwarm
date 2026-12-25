@@ -27,14 +27,17 @@ import { SessionManager } from "../../src/session-manager.ts";
 import { assert, assertEqual, assertIncludes, assertGreaterOrEqual, assertNotNull } from "../helpers/assertions.js";
 import { validateSessionAfterTurn } from "../helpers/cms-helpers.js";
 import { createAddTool, createMultiplyTool } from "../helpers/fixtures.js";
-import { answersFor, useScriptedModel } from "../helpers/scripted-suite.mjs";
+import { answersFor, SCRIPTED_MODEL, SCRIPTED_PROVIDER, useScriptedModel } from "../helpers/scripted-suite.mjs";
 import { systemText } from "../helpers/scripted-model.mjs";
 
 const TIMEOUT = 180_000;
 const getEnv = useSuiteEnv(import.meta.url);
+/** The Copilot CLI picks its own tools by the model's name, so the scripted endpoint also serves this one. */
+const GPT_MODEL = "gpt-5.6-terra";
 /** The model calls one tool, then answers with what the tool returned. */
 const callAndRepeat = (name, args) => [{ tools: [{ name, args }] }, (_body, position) => ({ content: position.toolResults.join("\n") })];
 const model = useScriptedModel(import.meta.url, {
+    extraModels: [GPT_MODEL],
     respond: answersFor({
         "What is 100 + 200?": callAndRepeat("test_add", { a: 100, b: 200 }),
         "Add 10 and 20": callAndRepeat("test_add", { a: 10, b: 20 }),
@@ -729,13 +732,20 @@ const WORKFLOW_TOOL_NAMES_ABSENT_WHILE_OFF = [
     "complete_workflow_node",
 ];
 
-async function testModelRequestCarriesExactAlwaysOnTools(env) {
+/** The CLI's own editing and search tools for each kind of model. */
+const CLI_TOOLS_BY_MODEL = [
+    { kind: "GPT", modelName: GPT_MODEL, present: ["apply_patch", "rg"], absent: ["create", "edit", "grep"] },
+    { kind: "Other", modelName: SCRIPTED_MODEL, present: ["create", "edit", "grep"], absent: ["apply_patch", "rg"] },
+];
+
+async function testModelRequestCarriesExactAlwaysOnTools(env, { modelName, present, absent }) {
     await withClient(env, {
         worker: { pluginDirs: [NO_TOOLS_AGENT_PLUGIN_DIR] },
     }, async (client, worker) => {
         // The request is what the model sees. Asking a model to repeat its tool
         // names measures its memory: the same request gave different lists.
         const session = await client.createSession({
+            model: `${SCRIPTED_PROVIDER}:${modelName}`,
             agentId: "coordinator",
             excludedTools: ["mcp:*"],
             systemMessage: {
@@ -749,9 +759,10 @@ async function testModelRequestCarriesExactAlwaysOnTools(env) {
         });
         /** The tools that the one model request of a turn declares. */
         const declaredTools = (prompt) => {
-            const requests = model().sessionRequests().filter((request) => request.position.lastUserText.includes(prompt));
+            const requests = model().sessionRequests().filter((request) => request.body.model === modelName && request.position.lastUserText.includes(prompt));
             assertEqual(requests.length, 1, `one model request for: ${prompt}`);
-            return canonicalizeToolNames(requests[0].body.tools.map((tool) => tool.function.name));
+            // apply_patch is a "custom" tool; all others are functions.
+            return canonicalizeToolNames(requests[0].body.tools.map((tool) => tool.function?.name ?? tool.custom?.name));
         };
 
         assertEqual(await session.sendAndWait("First turn of the tool list check.", TIMEOUT), "first", "turn 1 answered");
@@ -767,6 +778,8 @@ async function testModelRequestCarriesExactAlwaysOnTools(env) {
                 `required PilotSwarm tool should remain model-visible: ${toolName}`,
             );
         }
+        for (const toolName of present) assert(metadata1.includes(toolName), `the CLI should declare ${toolName} for ${modelName}`);
+        for (const toolName of absent) assert(!metadata1.includes(toolName), `the CLI should not declare ${toolName} for ${modelName}`);
         for (const toolName of EXPECTED_WORKFLOWS_OFF_TOOL_NAMES) {
             assert(metadata1.includes(toolName), `a new session with Workflows off should be declared ${toolName}`);
         }
@@ -1034,7 +1047,9 @@ describe("Level 8: Contract Tests", () => {
     it("Replace Mode Still Layers Base Prompt", { timeout: TIMEOUT }, async () => {
         await testReplaceSystemMessageKeepsLayering(getEnv());
     });
-    it("Model Request Carries Exact Always-On Toolset", { timeout: TIMEOUT }, async () => {
-        await testModelRequestCarriesExactAlwaysOnTools(getEnv());
-    });
+    for (const expected of CLI_TOOLS_BY_MODEL) {
+        it(`Model Request Carries Exact Always-On Toolset (${expected.kind} model)`, { timeout: TIMEOUT }, async () => {
+            await testModelRequestCarriesExactAlwaysOnTools(getEnv(), expected);
+        });
+    }
 });
