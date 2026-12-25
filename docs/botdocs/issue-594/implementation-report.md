@@ -1,15 +1,15 @@
 # Implementation report: a session that was told to end, ends (issue \#594)
 
-Base `30def7c3e`. Code tested at `3f82f88f0`. Owner: @affandar.
+Base `30def7c3e`. Owner: @affandar.
 
 ## Open points
 
-The first two came after review round 3. The pull request text gives the result of the round that covers them.
+The pull request text gives the result of the last review and of the full suite on the final commit. Both come after this report.
 
 | Point | State |
 |---|---|
-| Finding of review round 3: a slow continue-as-new could move the 60-second limit | Fixed in `4987b1252`, with a test that failed first. |
-| Messages that waited in the queue when the command was read | Changed in `3f82f88f0`. The fix had dropped them without a report, where `main` runs them. An earlier text of the specs said "as before", which was wrong. |
+| The four findings of review round 4 | Fixed. See "Review rounds". |
+| Messages that waited in the queue when the command was read | They are reported now. The fix had dropped them without a report, where `main` runs them. An earlier text of the specs said "as before", which was wrong. |
 | A `delete` at 60 seconds now stops busy sub-agents | A result of the rule, for the owner to confirm. Before, the `delete` failed then and deleted nothing. |
 
 ## What changed
@@ -33,25 +33,22 @@ None. The specs were corrected with the code in each review round.
 
 | Command | Result |
 |---|---|
-| `node --test test/unit/orchestration-ending-session.test.mjs` | 42 pass. On `30def7c3e`, 39 of the 42 fail. |
+| `node --test test/unit/orchestration-ending-session.test.mjs` | 45 pass. On `30def7c3e`, 42 of the 45 fail. |
 | The same with `SEEDS=4000` | Every session that took a command ended as asked. With a live sub-agent, every message with an id ran, was withdrawn, or was reported once. |
-| Mutation checks: 21 single changes of the compiled fix | All 21 make a test fail. |
+| Mutation checks: 26 single changes of the compiled fix | 25 make a test fail. The other one also removes queued timer items. That changes nothing that a person sees, because they end with the session. The model covers it. |
 | `node --test ui/core/test/fifo-overflow.test.mjs` in `packages/app` | 12 pass, 1 of them new |
-| `node --test test/unit/*.test.mjs` | 3,526 tests, 0 fail |
+| `node --test test/unit/*.test.mjs` | 3,529 tests, 0 fail |
 | The local files of the test spec, 33 files | 626 pass, 10 fail. The same 10 fail on `30def7c3e`. |
 | `npm run lint` | Pass |
-| TLC, all `OwnedRetry` cases | 60 of 60 as expected |
-| `./scripts/run-tests.sh` | 5,203 tests in 506 files: 5,145 pass, 23 fail, 4 expected fail, 31 skipped. The unit, API, app and MCP parts have 0 fail. |
+| TLC, all `OwnedRetry` and `TurnLoop` cases | 60 of 60 and 12 of 12 as expected |
+| `./scripts/run-tests.sh` on `e8df38737`, before the changes of round 4 | 5,203 tests in 506 files: 5,132 pass, 36 fail, 4 expected fail, 31 skipped. The unit, API, app and MCP parts have 0 fail. |
 
-### The 23 failures of the full suite
+### The 36 failures of that run
 
 | Tests | Files | Cause |
 |---|---|---|
-| 17 | `model-selection` (8), `portal-artifacts-binary` (3), `bound-agent-backfill` (2), `model-catalog-truth`, `orchestration-composition-rebuild`, `orchestration-workspace-compat`, `durability` (1 each) | The same tests fail on `30def7c3e`. |
-| 5 | `fault-injection-live` (2), `cms-seq-nodemap`, `workflow-definition-delete-real-model`, `workflow-definition-test-real-model` (1 each) | They use a live model, and their result changes from run to run. Tests of these files also failed in full suites of earlier, unrelated changes. |
-| 1 | `sub-agents/check-agents` | It uses a live model. The session still ran when the test read its status. |
-
-No test in the last two rows sends done, cancel or delete. The pull request text gives their result in the second full run, on the final commit.
+| 16 | `model-selection` (8), `portal-artifacts-binary` (3), `bound-agent-backfill` (2), `model-catalog-truth`, `orchestration-composition-rebuild`, `orchestration-workspace-compat` (1 each) | They fail with the same message on `30def7c3e`. |
+| 20 | 15 files that use a live model, such as `fault-injection-live` (4), `cms-seq-nodemap` (2) and `workflow-release-features-real-model` (2) | The test model was overloaded and answered slowly. Each file passes alone on the same commit. |
 
 ## Review rounds
 
@@ -60,6 +57,7 @@ No test in the last two rows sends done, cancel or delete. The pull request text
 | 1 | 6 | 5 fixed. One is the `delete` of a busy sub-agent, which stays as the rule says. |
 | 2 | 2: messages taken after the deadline, by an intake retry and by the pre-dispatch sweep | Fixed |
 | 3 | 1: a slow continue-as-new moved the deadline | Fixed |
+| 4 | 4: one write for each withdrawn prompt held the first poll back; the reason `shutdown-queue` and the queue scans were missing in "What this adds"; the queue model did not have the drop | Fixed: one scan and one record, both listed, and `TurnLoop.tla` with 7 cases. A test with twelve withdrawn prompts failed first (84 seconds). |
 
 ## Compatibility
 
@@ -74,18 +72,18 @@ git diff --stat 30def7c3e -- 'packages/sdk/src/orchestration_1_0_*'   # no outpu
 ```
 
 - At 60 seconds the command succeeds, where it returned an error before.
-- `session.fifo_overflow` has one new reason, `session-ending`. There is no new event, field, setting, export or stored column.
+- `session.fifo_overflow` has one new reason, `session-ending`, and `pending_messages.cancelled` has one, `shutdown-queue`. There is no new event, field, setting, export or stored column.
 - A development server with sessions on an earlier 1.0.89 must restart them.
 
 ## Gates
 
 | Gate | Evidence |
 |---|---|
-| F1 Full local suite | See "Tests". It ran on `3f82f88f0`. Only this report came after it. A second run on the final commit is in the pull request text. |
+| F1 Full local suite | It ran before the changes of round 4: see "Tests". The run on the final commit is in the pull request text. |
 | F2 Existing tests | One edited, with the owner's approval. None deleted. |
 | F3 No workaround | The end uses the existing end of a session. No check was removed: a second owed retry still fails the session. |
-| F4 Component model | `OwnedRetry.tla` has the shutdown, its deadline and the start states of 0.8.27. 25 new cases, 10 of them faults. The covered code has `TLA+:` comments. |
-| F5 Independent review | Three rounds, and one more for the last two code commits. The pull request text gives its result. |
+| F4 Component model | `OwnedRetry.tla` has the shutdown, its deadline and the start states of 0.8.27. `TurnLoop.tla` has the drop of the queue. 32 new cases, 14 of them faults. The covered code has `TLA+:` comments. |
+| F5 Independent review | Four rounds, and one more for the changes of round 4. The pull request text gives its result. |
 | F6 What this adds | Design spec, part (h) |
 | F7 No email address | The change adds none. |
 

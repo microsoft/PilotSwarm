@@ -113,12 +113,14 @@ Callers see one changed result: at 60 seconds the command succeeds, where it ret
 
 | Kind | Addition |
 |---|---|
-| Event value | The reason `session-ending` in `reasons` of the existing event `session.fifo_overflow` |
+| Event value | The reason `session-ending` in `reasons` of the existing event `session.fifo_overflow`. It is there for each message that a session drops because it was told to end. |
+| Event value | The reason `shutdown-queue` in `reason` of the existing event `pending_messages.cancelled`. It is there when the sender withdrew a message and the command found that message still in the queue. |
 | Status reads: the poll | It reads the status of each sub-agent that has not ended. Before, only its 5-second timer started it. Now it also runs right after a model switch, or at the start of an execution without that timer. So there is at most one extra poll for each of these. |
 | Status reads: put-off lookups | A sub-agent's report that came behind queued prompts has its status read after their turn. During a shutdown those prompts leave the queue, so it is read at once. One read for each such sub-agent, and only once. |
-| Event writes | One report for the messages that were queued when the command was read, and one for each message that comes later. |
+| Event writes | For the messages that were queued when the command was read: one report, and one record that names all withdrawn ones. For each message that comes later: one report. |
 | Clock reads | One before each message that the session takes during a shutdown, to see whether the poll is due. |
-| Queue reads | None. In a shutdown, a due poll now ends the pass, where the session looked at the queue again before. |
+| Reads of the incoming message queue | None. In a shutdown, a due poll now ends the pass, where the session looked at that queue again before. |
+| Reads and writes of the session's own stored queue | During a shutdown, one scan of its 20 buckets at the start of each pass and one after each command. These are local reads, not calls to a store. A bucket is written only when it holds a dropped message, so once. |
 | Fields, flags, settings, exports, events, stored columns | None |
 
 `failPendingShutdown` has no caller in the product now. The existing test `turn-control-orchestration.test.js` calls it, so it stays.
