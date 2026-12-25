@@ -35,12 +35,12 @@ export function childStatusReport(events, childSessionId) {
 }
 
 /**
- * The tool names of an answer that lists them as a JSON array, sorted; null when it is no such list. A model may write the
- * namespace that its provider puts before a name. The parallel wrapper is not a tool of the session.
+ * The tool names of an answer that is one JSON array of them, also in a code fence, sorted; null for any other answer. A
+ * model may write the namespace that its provider puts before a name. The parallel wrapper is not a tool of the session.
  */
 export function listedToolNames(answer) {
     try {
-        const names = JSON.parse(answer.slice(answer.indexOf("["), answer.lastIndexOf("]") + 1));
+        const names = JSON.parse(answer.trim().replace(/^```(?:json)?\n([^]*)\n```$/, "$1"));
         return [...new Set(names.map((name) => name.replace(/^functions\./, "")))].filter((name) => !/^(multi_tool_use\.)?parallel$/.test(name)).sort();
     } catch {
         return null;

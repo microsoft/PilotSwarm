@@ -116,6 +116,14 @@ const EXPECTED_ALWAYS_ON_TOOL_NAMES = [
     "publish_canvas_app",
     "find_canvas_app",
     "load_skill",
+    // Every session can switch its model, renew its context, and find and attach capabilities.
+    "set_session_model",
+    "regenerate_context",
+    "regenerate_agent",
+    "search_capabilities",
+    "load_agent_guidelines",
+    "list_session_capabilities",
+    "use_package",
 ];
 const EXPECTED_FRAMEWORK_DEFAULT_TOOL_NAMES = [
     ...EXPECTED_FRAMEWORK_ARTIFACT_TOOL_NAMES,

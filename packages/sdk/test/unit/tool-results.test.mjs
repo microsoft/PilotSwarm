@@ -96,4 +96,6 @@ test("a list of tool names is read with or without the provider's namespace, and
     assert.deepEqual(listedToolNames("[]"), []);
     assert.equal(listedToolNames("I can't provide that."), null);
     assert.equal(listedToolNames("[1]"), null);
+    assert.equal(listedToolNames('I cannot call any of these: ["wait"]'), null);
+    assert.equal(listedToolNames('{"unavailable":["wait"]}'), null);
 });

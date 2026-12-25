@@ -41,7 +41,9 @@ The case runs twice, because the Copilot CLI picks its own editing and search to
 
 The scripted endpoint serves both names. `apply_patch` has the type `custom` in the request, and all other tools have the type `function`. The test reads both.
 
-`runtime-paths-real-model.test.js`: the new case "repeats every tool that the session gave it" asks a real model for the list. The request check shows what leaves the worker. This case shows that the tools reach the model through its provider. `listedToolNames` in `helpers/tool-results.mjs` reads the answer. It accepts the prefix `functions.` and ignores the wrapper `parallel`.
+The list of tools that every session must have gets seven more names, such as `set_session_model` and `use_package`. Before, such a tool could be missing in both the metadata and the request, and the test passed.
+
+`runtime-paths-real-model.test.js`: the new case "repeats every tool that the session gave it" asks a real model for the list. The request check shows what leaves the worker. This case shows that the tools reach the model through its provider. `listedToolNames` in `helpers/tool-results.mjs` reads the answer. The whole answer must be one JSON array, also in a code fence. It accepts the prefix `functions.` and ignores the wrapper `parallel`.
 
 `workflow-notice-empty-answer-real-model.test.js`: the instruction to the model gets one more sentence. It says: "Compare it with the list earlier in this conversation, and call no tool." The quiet answer must now be to a repeat. Before, a quiet answer to the first notice was enough. The other checks do not change. The receipt and the failure message also name the tools that the model called.
 
@@ -120,7 +122,7 @@ Sizes are estimates. In 525 measured requests, a token had 4.6 to 5.8 bytes. The
 
 ## Step 8: the second model of three tests
 
-`helpers/fixtures.js`: `TEST_CLAUDE_MODEL` becomes `TEST_SECOND_MODEL`. It takes `PS_TEST_SECOND_MODEL`, or else `claude-sonnet-5` as before. `PS_TEST_FORCE_MODEL` still wins over both.
+`helpers/fixtures.js`: `TEST_CLAUDE_MODEL` becomes `TEST_SECOND_MODEL`. It takes `PS_TEST_SECOND_MODEL`, or else chooses as before: `claude-sonnet-5`, or another Claude model of the catalog. `PS_TEST_FORCE_MODEL` still wins over both.
 
 `scripts/test-model-summary.mjs` stops a run when the catalog does not have the named model. `scripts/run-local-test-baseline.mjs` records the setting with the others.
 

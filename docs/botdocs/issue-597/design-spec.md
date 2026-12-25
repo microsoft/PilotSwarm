@@ -119,7 +119,7 @@ Each row names what the model did in the tests that moved, and a test in which a
 | Call tools as a named agent | `contracts` "Top-Level Named Agent Tool Merging" | `sub-agents/parent-child-roundtrip` |
 | Find an always-on tool in the list | `contracts`, exact tool list | **New:** `runtime-paths-real-model` "gets every worker tool, finds an always-on one and uses it" |
 | Repeat the names of all its tools | `contracts`, exact tool list | **New:** `runtime-paths-real-model` "repeats every tool that the session gave it" |
-| Accept the schema of every worker tool | `tool-name-collisions` | **New:** the same case |
+| Accept the schema of every worker tool | `tool-name-collisions` | **New:** `runtime-paths-real-model` "gets every worker tool, finds an always-on one and uses it" |
 | Call `wait`, and go on after it | `durability` timers, `contracts` "Mode Replace Keeps Base Prompt", `wait-affinity` default case | `wait-content-leak`, and **New:** `runtime-paths-real-model` "answers a message that interrupts its timer" |
 | Answer a message during a timer | `wait-interrupt` | **New:** the same case |
 | Choose the wait that keeps the worker | `wait-affinity` "long wait preserves affinity when requested" | **New:** `runtime-paths-real-model` "asks for a wait on the same worker" |
@@ -158,7 +158,7 @@ Product code, SDK exports, events, stored columns, product settings and feature 
 | New reads in existing tests | See the next table. |
 | New tests | `runtime-paths-real-model.test.js` (7 cases), `lock-waits.test.js` (1), `scripted-suite.test.js` (2), `real-model-step.test.mjs` (48), `tool-results.test.mjs` (7) and `switch-target.test.mjs` (2). One case each in `model-selection` and `session-policy-behavior`. The tool list case of `contracts` runs twice. |
 | Receipt of `workflow-notice-empty-answer-real-model` | A new field `tools`: the names of the tools that the model called in the session, in order. The test prints the receipt in each run, and writes it to the file that `PS_WORKFLOW_REAL_MODEL_RECEIPT` names. |
-| Setting for a second model | `PS_TEST_SECOND_MODEL` names the second model of three tests. Without it, that is `claude-sonnet-5`, as before. The check before a run stops when the catalog does not have the named model. The constant `TEST_CLAUDE_MODEL` in `helpers/fixtures.js` is now `TEST_SECOND_MODEL`. |
+| Setting for a second model | `PS_TEST_SECOND_MODEL` names the second model of three tests. Without it, the choice is as before: `claude-sonnet-5`, or else another Claude model of the catalog. The check before a run stops when the catalog does not have the named model. The constant `TEST_CLAUDE_MODEL` in `helpers/fixtures.js` is now `TEST_SECOND_MODEL`. |
 | Moved variable | `PS_INTERRUPT_TEST_MODEL` now selects the model of the timer case in `runtime-paths-real-model`. Before, `wait-interrupt` read it. |
 
 An edited test reads something new only where this table says so:
@@ -205,7 +205,8 @@ A fault that needs a provider with other limits or other headers is a known limi
 |---|---|---|
 | A real model can still repeat its tools wrongly | `gpt-5.6-terra` left out two names in 5 of 40 answers, also with the new prompt. | The new case uses `gpt-5.6-sol`, or else `gpt-6.1-sol`. They were right in 30 of 30 and 60 of 60 answers. It fails by name when the catalog has neither. |
 | The new case on GitHub Copilot's own service | It ran with a provider that has a base URL only. | The test environment has no GitHub token. |
-| `PS_TEST_SECOND_MODEL` names another GPT model | The three tests pass, but no session goes from a GPT model to a Claude model. | Only a run without the setting shows that. The GitHub Tests workflow leaves it out. |
+| `PS_TEST_SECOND_MODEL` names another GPT model | The three tests pass, but no session goes from a GPT model to a Claude model. | Only a run with a Claude model as the second one shows that. The GitHub Tests workflow leaves the setting out and has `claude-sonnet-5`. |
+| The separate script that compares models, `eval-model-failure-rates.mjs` | It runs this file for each model. The new case still uses `gpt-5.6-sol` or `gpt-6.1-sol`, so its result says nothing about the compared model. | The script is not part of a test run. |
 
 ## (g) Rejected alternatives
 

@@ -1,9 +1,9 @@
 /**
  * What only a real model can show about the runtime paths that the scripted
  * tests cover: that its provider accepts every worker tool, that each tool of
- * the session reaches it, and that it finds an always-on tool in its tool list, starts and survives an interrupted timer,
- * asks for a wait on the same worker, asks the user, reads a steer, and checks
- * on a sub-agent.
+ * the session reaches it, and that it finds an always-on tool in its tool list,
+ * starts and survives an interrupted timer, asks for a wait on the same worker,
+ * asks the user, reads a steer, and checks on a sub-agent.
  *
  * The rules of each path are proven with a scripted model: contracts,
  * tool-name-collisions, wait-interrupt, wait-affinity, durability, turn-control
@@ -11,7 +11,9 @@
  * model. The file runs in the suite's real-model step
  * (test/real-model-files.json).
  *
- * PS_INTERRUPT_TEST_MODEL selects another model for the timer case.
+ * Two cases can use another model: PS_INTERRUPT_TEST_MODEL selects the one of
+ * the timer case, and the case that repeats the tool list takes one of
+ * LIST_MODELS.
  *
  * Run: npx vitest run test/local/runtime-paths-real-model.test.js
  */
@@ -28,7 +30,7 @@ import { awaitOutcome, until } from "../helpers/turn-control-harness.mjs";
 const TIMEOUT = 300_000;
 const TURN_TIMEOUT = 180_000;
 const INTERRUPT_MODEL = process.env.PS_INTERRUPT_TEST_MODEL || "";
-/** Models that repeat a long list in full, by preference. In 40 answers, gpt-5.6-terra left out a name five times. */
+/** Models that repeat a long list in full, by preference. In 5 of 40 answers, gpt-5.6-terra left out two names. */
 const LIST_MODELS = ["gpt-5.6-sol", "gpt-6.1-sol"];
 const getEnv = useSuiteEnv(import.meta.url);
 
@@ -61,7 +63,7 @@ describe("runtime paths on a real model", () => {
 
     it("repeats every tool that the session gave it", { timeout: TIMEOUT }, async () => {
         await withCatalog(getEnv(), {}, async (client, _catalog, worker) => {
-            const model = LIST_MODELS.find((name) => worker.modelProviders.normalize(name));
+            const model = LIST_MODELS.map((name) => worker.modelProviders.normalize(name)).find(Boolean);
             expect(model, `this case needs one of these models in the catalog: ${LIST_MODELS.join(", ")}`).toBeDefined();
             const session = await client.createSession({
                 model,
@@ -82,6 +84,7 @@ describe("runtime paths on a real model", () => {
             );
             const { tools } = await worker.sessionManager.get(session.sessionId).getCopilotSession().rpc.tools.getCurrentMetadata();
             const given = listedToolNames(JSON.stringify(tools.map((tool) => tool.name)));
+            expect(given, "the session has its always-on tools").toEqual(expect.arrayContaining(["bash", "store_fact", "wait"]));
             const listed = listedToolNames(answer);
             expect(listed, `no list of tool names: ${answer}`).not.toBeNull();
             expect({

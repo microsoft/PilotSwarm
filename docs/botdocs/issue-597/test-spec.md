@@ -178,7 +178,7 @@ The log of the version before stops after 24 minutes of its run. In all 156 repo
 
 A local server stood in for GitHub Copilot in the two rows of the native path.
 
-**The new real-model cases.** Each one ran three times and passed three times: six in `runtime-paths-real-model`, one in `model-selection` and one in `session-policy-behavior`. The case for the same worker failed at first, because the check read the wrong field of the event. The check is corrected.
+**The first eight new real-model cases.** Each one ran three times and passed three times: six in `runtime-paths-real-model`, one in `model-selection` and one in `session-policy-behavior`. The case for the same worker failed at first, because the check read the wrong field of the event. The check is corrected.
 
 The checks of five cases then became stricter, and each passed three times again. The fact check needs the result of the read. The sub-agent check needs the report. The switch check needs the model name in the API usage after the switch. The interrupt check needs a reply that the model itself wrote during the timer. The same-worker check needs the timer that the runtime started, its end, and the answer after that. The switch case also passed with two providers that have one model each.
 
@@ -265,7 +265,7 @@ The model-switch cases now wait for the end of the automatic continuation before
 
 ## Three more files to watch
 
-Three files that the issue does not list have failed before with eight workers. This change does not edit them, because they are outside the approved list. Each of the three full runs reports whether each file passed.
+Three files that the issue does not list have failed before with eight workers. This change does not edit them, because they are outside the approved list. Each full run for the acceptance reports whether each file passed.
 
 | File in `packages/sdk/test/local` | Earlier symptom | Step of the suite |
 |---|---|---|
