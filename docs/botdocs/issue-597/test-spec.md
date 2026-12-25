@@ -147,6 +147,32 @@ A local server stood in for GitHub Copilot in the two rows of the native path.
 
 The checks of five cases then became stricter, and each passed three times again. The fact check needs the result of the read. The sub-agent check needs the report. The switch check needs the model name in the API usage after the switch. The interrupt check needs a reply that the model itself wrote during the timer. The same-worker check needs the timer that the runtime started, its end, and the answer after that. The switch case also passed with two providers that have one model each.
 
+**A request that still waits when its test ends.** A full run on `2145b9537` had one failure that `main` does not have. `workflow-release-features-real-model` "a live model builds approval and only the owner can answer through the person path" failed with `MODEL_FLUSH_TIMEOUT`. Its Workflow had succeeded.
+
+The recorder of that test gives open requests three seconds at the end. One request had no status, and the log at the provider's side had no line for it. So it still waited in the line of the gateway, and the recorder took it for a stuck call. The line is new in this change, so the failure was too.
+
+| Forced: the line holds a request for 3.5 seconds while the recorder waits | Recorder before | Recorder now |
+|---|---|---|
+| The provider answers when it gets the request | `MODEL_FLUSH_TIMEOUT` | The answer arrives, and there is no error |
+| The provider never answers | `MODEL_FLUSH_TIMEOUT` before the request was sent | `MODEL_FLUSH_TIMEOUT`, three seconds after the request was sent |
+
+The three seconds did not change. The existing unit test of a stuck request passes without an edit. One thing differs: a request that starts while the recorder waits has its own three seconds, not the rest of the first ones.
+
+**Other limits that a wait can use up.** A request waits 150 seconds at most. These limits are shorter, and a model must answer within them:
+
+| Limit | Where | If a wait uses it up |
+|---|---|---|
+| 40 seconds | `session-policy-behavior`, both title cases: the new title | The test fails |
+| 60 seconds | The product's request for a title | The product uses its fallback title. The real-model title case then fails. |
+| 60 seconds | `allow-duplicate-named-agents`: the first reply of each child | The test fails |
+| 90 seconds | `session-regen`: the product's request for the summary | The product then writes the summary without a model. The test may fail. |
+| 120 seconds | One turn in `live-plane`, `session-regen`, `turn-control-management` and `wait-content-leak`. The first tool call in `stop-turn-live`. | The test fails |
+| 60 seconds | Three Workflow files: the end of the child session. `workflow-default-worker-agent-real-model`: a started Workflow. | No failure. The test reads the row again, or only reports it. |
+
+All other limits for a turn are 180 seconds or longer. The remaining short limits start after the model's answer, or need no model.
+
+These limits did not change. In that full run, the first request in the line waited 17.8 seconds at most, and 95 of 100 waited 8 seconds or less. If one of these tests fails and its request waited 10 seconds or more, the failure says so.
+
 **The first full run on this branch**, before the review: 51 files of the second step in 30 minutes, with no refused request. The other 456 files took 43 minutes. It had 19 failures. Of these, 16 belong to issue 595 or need a Claude model.
 
 The other three were in `worker-provider-lifecycle`, and this change caused them. The setup file used `fetch`, which left a timer in the test process, and that test counts timers. The setup file now uses a plain HTTP request, and the test passes in the suite's configuration. The three full runs of the acceptance come after the review, on the final commit.
@@ -193,8 +219,9 @@ The model-switch cases now wait for the end of the automatic continuation before
 | `switch-target.test.mjs` | A live switch works with two providers that have one model each. A GitHub Copilot model counts when its catalog entry or the worker has a token. |
 | `real-model-step.test.mjs`, the list | Every listed file exists. The two steps cover all files once. Each `*-real-model` file and each opt-in live file is in the list. |
 | `real-model-step.test.mjs`, refusals | A refusal counts once, also when a later request succeeds, when the answer breaks off, and inside a stream. The error forms of OpenAI, Azure and Anthropic count. A quoted refusal does not count. The expected answer to a request without the integration id does not count, and the same text on any other request does. |
+| `real-model-step.test.mjs`, the recorder | A request that waits in the line when its test ends gets its answer, without an error. A request that was sent and gets no answer is an error after three seconds. No provider gets the header. |
 | `real-model-step.test.mjs`, addresses | Azure addresses with and without a deployment reach the same path as before. A catalog with a decision provider still loads. A catalog that cannot be read stops the run. |
-| `real-model-step.test.mjs`, the line | The clock is controlled. A request waits for room. Small requests do not overtake a large one. A wait that is too long ends by name. Tokens come back as the provider reported it, in the header forms of OpenAI, Azure and Anthropic. Answers in another order, answers without headers and closed requests do not bring tokens back. The line goes on when the minute is over. |
+| `real-model-step.test.mjs`, the line | The clock is controlled. A request waits for room. Small requests do not overtake a large one. A wait that is too long ends by name. Tokens come back as the provider reported it, in the header forms of OpenAI, Azure and Anthropic. Answers in another order, answers without headers and closed requests do not bring tokens back. When the provider gives no time for the return, the line goes on when the report is a minute old. |
 | `real-model-step.test.mjs`, three simulated providers | One gives its tokens back evenly in a minute, one in two minutes, and one counts a request for a minute. Each runs 500 schedules of ten minutes with random sizes and times, missing headers, closed requests and failed requests. The queue never sends more than the provider has left. With the two providers that need one minute, no request waits too long. |
 
 ## Three more files to watch

@@ -3,6 +3,10 @@ import { request as httpsRequest } from "node:https";
 import { once } from "node:events";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { setTimeout } from "node:timers/promises";
+import { isBehindGateway, TELL_WHEN_SENT } from "./model-gateway.mjs";
+
+const FLUSH_MS = 3_000;
 
 /** Read session-fixed CLI tools at each usage event; never replace a native model's transport or tools. */
 export function observeNativeModelRequests(manager, requests, errors) {
@@ -80,6 +84,7 @@ export async function withRealModelRecorder(env, registry, plan, fn) {
     }
     if (!provider.baseUrl) throw new Error("BLOCKED: no usable model: the HTTP provider has no base URL.");
     const base = new URL(provider.baseUrl);
+    const inLine = isBehindGateway(provider.baseUrl);
     const pendingTransports = new Map();
     const server = createServer(async (incoming, outgoing) => {
         try {
@@ -106,7 +111,9 @@ export async function withRealModelRecorder(env, registry, plan, fn) {
             const route = new URL(incoming.url, "http://127.0.0.1");
             target.pathname = route.pathname;
             target.search = route.search || base.search;
-            const headers = { ...incoming.headers, host: target.host };
+            const headers = { ...incoming.headers, host: target.host, ...(inLine ? { [TELL_WHEN_SENT]: "1" } : {}) };
+            const sent = Promise.withResolvers();
+            if (!inLine) sent.resolve();
             let locallyCancelled = false, upstreamFailed = false, responseStarted = false, flushTimedOut = false;
             const transport = Promise.withResolvers();
             const settled = () => {
@@ -135,13 +142,17 @@ export async function withRealModelRecorder(env, registry, plan, fn) {
                 });
                 response.pipe(outgoing);
             });
-            pendingTransports.set(transport.promise, () => {
-                flushTimedOut = true;
-                upstreamFailed = true;
-                errors.push("MODEL_FLUSH_TIMEOUT");
-                upstream.destroy();
-                outgoing.destroy();
-                settled();
+            upstream.once("information", sent.resolve);
+            pendingTransports.set(transport.promise, {
+                sent: sent.promise,
+                giveUp() {
+                    flushTimedOut = true;
+                    upstreamFailed = true;
+                    errors.push("MODEL_FLUSH_TIMEOUT");
+                    upstream.destroy();
+                    outgoing.destroy();
+                    settled();
+                },
             });
             upstream.on("error", error => {
                 failed(error, "MODEL_TRANSPORT_FAILED");
@@ -166,6 +177,17 @@ export async function withRealModelRecorder(env, registry, plan, fn) {
             outgoing.end();
         }
     });
+    /**
+     * The provider has three seconds to end its answer. A request that waits in the gateway's line is not with the
+     * provider yet, so its three seconds start when it is sent. The gateway ends a wait that is too long.
+     */
+    const waitForAnswer = async ([closed, { sent, giveUp }]) => {
+        await Promise.race([closed, sent]);
+        const timer = new AbortController();
+        const answered = await Promise.race([closed.then(() => true), setTimeout(FLUSH_MS, false, timer)]);
+        timer.abort();
+        if (!answered && pendingTransports.has(closed)) giveUp();
+    };
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     try {
@@ -181,21 +203,7 @@ export async function withRealModelRecorder(env, registry, plan, fn) {
             observe(manager) { observers.push(observeNativeModelRequests(manager, cliMetadata, errors)); },
             async flush() {
                 for (const observer of observers) await observer.flush();
-                if (!pendingTransports.size) return;
-                const deadline = AbortSignal.timeout(3_000);
-                let onDeadline;
-                const timedOut = new Promise(resolve => {
-                    onDeadline = resolve;
-                    deadline.addEventListener("abort", onDeadline, { once: true });
-                });
-                try {
-                    while (pendingTransports.size && !deadline.aborted) {
-                        await Promise.race([Promise.all([...pendingTransports.keys()]), timedOut]);
-                    }
-                    for (const timeout of [...pendingTransports.values()]) timeout();
-                } finally {
-                    deadline.removeEventListener("abort", onDeadline);
-                }
+                while (pendingTransports.size) await Promise.all([...pendingTransports].map(waitForAnswer));
             },
         };
         try {

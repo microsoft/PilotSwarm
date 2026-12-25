@@ -35,6 +35,9 @@ export const NATIVE_UPSTREAM = "https://api.githubcopilot.com";
  */
 export const UNLISTED_DECISION_URL = "https://not-in-real-model-files.invalid/v1";
 
+/** A client that sends this header gets status 102 (Processing) when its request leaves the line and goes to the provider. */
+export const TELL_WHEN_SENT = "x-tell-when-sent";
+
 const WINDOW_MS = 60_000;
 /** A request that finds no room in this time fails with that reason, before the time limit of its test. */
 export const MAX_WAIT_MS = 150_000;
@@ -83,6 +86,9 @@ export function behindGateway(gatewayUrl, file, route, upstream) {
     const { pathname, search } = new URL(upstream);
     return `${gatewayUrl}/m/${file}/${route}${pathname === "/" ? "" : pathname}${search}`;
 }
+
+/** True for an address that `behindGateway` made. */
+export const isBehindGateway = (address) => /^http:\/\/127\.0\.0\.1:\d+\/m\/[\w-]+\/[\w-]+(?:[/?]|$)/.test(address);
 
 /** The catalog of one test file: each provider with a base URL gets its address behind the gateway. */
 export function catalogBehindGateway(catalog, { url, file, forward }) {
@@ -142,8 +148,8 @@ function reportIn(headers, now) {
  *     reports say so. So one without an answer or without headers stays off.
  *   - Without the number of seconds, nothing comes back before a minute has
  *     passed since the report.
- * While the first request waits, no later one is sent. So the balance only
- * grows, and the first request goes as soon as it fits.
+ * No later request overtakes the first one. While it waits, a late answer to an
+ * earlier request can move the estimate of the room up or down.
  */
 export function createTokenQueue({ now = Date.now, maxWaitMs = MAX_WAIT_MS } = {}) {
     let limit = null;
@@ -343,9 +349,10 @@ export async function startModelGateway({ upstreams, forward, createQueue = crea
             }
             if (outcome !== "sent") return;
         }
+        if (req.headers[TELL_WHEN_SENT]) res.writeProcessing();
 
         // Without accept-encoding the answer is plain text, so a refusal in it can be read.
-        const { "accept-encoding": _encoding, connection: _connection, upgrade: _upgrade, ...headers } = req.headers;
+        const { [TELL_WHEN_SENT]: _tell, "accept-encoding": _encoding, connection: _connection, upgrade: _upgrade, ...headers } = req.headers;
         const upstream = (target.protocol === "https:" ? httpsRequest : httpRequest)(target, {
             method: req.method, headers: { ...headers, host: target.host },
         }, response => {

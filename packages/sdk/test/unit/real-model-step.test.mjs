@@ -3,15 +3,18 @@
  * the gateway does with a request. The provider here is a local server, so a refusal can be made on purpose.
  */
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { ModelProviderRegistry } from "../../dist/model-providers.js";
 import modelAccessSetup from "../helpers/model-access.global.mjs";
 import {
-    behindGateway, catalogBehindGateway, createTokenQueue, startModelGateway, UNLISTED_DECISION_URL, UNLISTED_FILE,
+    behindGateway, catalogBehindGateway, createTokenQueue, startModelGateway, TELL_WHEN_SENT, UNLISTED_DECISION_URL, UNLISTED_FILE,
 } from "../helpers/model-gateway.mjs";
+import { withRealModelRecorder } from "../helpers/real-model-recorder.mjs";
 import suite, { REAL_MODEL_WORKERS, realModelFiles } from "../../vitest.suite.config.js";
 import base from "../../vitest.config.js";
 
@@ -21,10 +24,12 @@ const REFUSAL = { error: { message: "exceeded token rate limit", type: "too_many
 /** A local provider that answers each request with `answer(count, res)`, and a gateway in front of it. */
 async function withGateway(t, answer, { forward = true, createQueue } = {}) {
     const seen = [];
+    const headersSeen = [];
     const provider = createServer(async (req, res) => {
         const chunks = [];
         for await (const chunk of req) chunks.push(chunk);
         seen.push({ method: req.method, url: req.url, auth: req.headers.authorization, body: Buffer.concat(chunks).toString() });
+        headersSeen.push(Object.keys(req.headers));
         const reply = answer(seen.length, res);
         if (!reply) return;
         const { status = 200, headers = {}, body } = reply;
@@ -41,7 +46,7 @@ async function withGateway(t, answer, { forward = true, createQueue } = {}) {
     });
     const report = async file => (await fetch(`${gateway.url}/report/${file}`)).json();
     const refusals = async file => (await report(file)).refusals;
-    return { seen, post, report, refusals, gateway, origin };
+    return { seen, headersSeen, post, report, refusals, gateway, origin };
 }
 
 const until = async (check) => {
@@ -633,4 +638,52 @@ test("a request without room in the time limit ends by name and is not sent", as
     assert.match(refusals[0].message, /no room for this request/);
     assert.ok(longestWaitMs >= 50, `the wait is in the report (${longestWaitMs} ms)`);
     assert.deepEqual(await report("a"), { refusals: [], longestWaitMs: 0 }, "each report starts again");
+});
+
+/** The recorder of a real-model test, with the gateway as its provider. The line is held until `release`. */
+async function withRecorderInLine(t, answer, run) {
+    const line = Promise.withResolvers();
+    const createQueue = () => ({ enter: () => ({ outcome: line.promise, cancel() {}, answered() {} }), tick() {} });
+    const { seen, headersSeen, gateway, origin } = await withGateway(t, answer, { createQueue });
+    const baseDir = mkdtempSync(join(tmpdir(), "model-recorder-line-"));
+    t.after(() => rmSync(baseDir, { recursive: true }));
+    const provider = { id: "p", type: "openai", baseUrl: behindGateway(gateway.url, "a", 0, `${origin}/openai/v1`), models: [{ name: "m" }] };
+    await withRealModelRecorder({ baseDir }, { allProviders: [provider] }, { model: { provider: "p", ref: "p:m" } }, async recorder => {
+        const { baseUrl } = JSON.parse(readFileSync(recorder.modelProvidersPath, "utf8")).providers[0];
+        const answered = fetch(`${baseUrl}/responses`, { method: "POST", body: JSON.stringify({ model: "m", input: "hello" }) })
+            .then(async response => ({ status: response.status, body: await response.json() }), () => null);
+        await until(() => recorder.requests.length === 1);
+        await run({ seen, headersSeen, recorder, answered, release: () => line.resolve("sent") });
+    });
+}
+
+test("a real-model test that ends while its request waits in the line gets the answer, and no error", async t => {
+    await withRecorderInLine(t, () => ({ body: { ok: true } }), async ({ seen, headersSeen, recorder, answered, release }) => {
+        const flushed = recorder.flush();
+        await new Promise(resolve => setTimeout(resolve, 3_500));
+        assert.equal(seen.length, 0, "the provider has no request yet");
+        release();
+        await flushed;
+        assert.deepEqual(recorder.errors, []);
+        assert.deepEqual(await answered, { status: 200, body: { ok: true } });
+        assert.equal(recorder.requests[0].status, 200);
+        assert.equal(seen.length, 1);
+        assert.ok(!headersSeen[0].includes(TELL_WHEN_SENT), "the header is only for the gateway");
+    });
+});
+
+test("a request that left the line and gets no answer is an error after three seconds", async t => {
+    await withRecorderInLine(t, () => null, async ({ seen, recorder, answered, release }) => {
+        const flushed = recorder.flush();
+        await new Promise(resolve => setTimeout(resolve, 500));
+        release();
+        await until(() => seen.length === 1);
+        const sentAt = performance.now();
+        await flushed;
+        const waited = performance.now() - sentAt;
+        assert.ok(waited > 2_500 && waited < 5_000, `three seconds, with room for a busy machine (${Math.round(waited)} ms)`);
+        assert.deepEqual(recorder.errors, ["MODEL_FLUSH_TIMEOUT"]);
+        assert.equal(await answered, null, "the client's connection is closed");
+        assert.equal(seen.length, 1, "not sent again");
+    });
 });

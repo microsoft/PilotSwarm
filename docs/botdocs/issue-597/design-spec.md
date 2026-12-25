@@ -93,6 +93,7 @@ The second path is a test that does need the model:
 | 5b | If the provider refuses the request, the test fails: `MODEL REQUEST REFUSED ... exceeded token rate limit`. This also holds when a later request succeeds. |
 | 5c | If there is no room in 150 seconds, the request is not sent. The test fails with that reason. |
 | 5d | If the test reaches its own time limit while a request waits, its failure also says `MODEL REQUEST WAITED` and for how long. |
+| 5e | If the test is over while a request waits, the recorder of the test waits for its answer too. The provider still has three seconds to answer, from the moment it gets the request. |
 
 What changed for each cause:
 
@@ -144,15 +145,17 @@ Product code, SDK exports, events, stored columns, product settings and feature 
 | Variables that the setup file sets in each test process | `PS_MODEL_PROVIDERS_PATH`, `MODEL_PROVIDERS_PATH`, `COPILOT_API_URL` and `PILOTSWARM_COPILOT_API_URL` lead to the gateway. A value of the last two that the caller set becomes the gateway's target. |
 | Value that Vitest passes to test files | `modelGateway`: `url`, `catalog`, `forward`, `upstreams` |
 | Shell variable | `SDK_SUITE_CONFIG` in `scripts/run-tests.sh` |
-| `helpers/model-gateway.mjs` | `startModelGateway`, `createTokenQueue`, `behindGateway`, `catalogBehindGateway`, `UNLISTED_FILE`, `UNLISTED_DECISION_URL`, `NATIVE_ROUTES`, `NATIVE_UPSTREAM`, `MAX_WAIT_MS` |
+| `helpers/model-gateway.mjs` | `startModelGateway`, `createTokenQueue`, `behindGateway`, `catalogBehindGateway`, `UNLISTED_FILE`, `UNLISTED_DECISION_URL`, `NATIVE_ROUTES`, `NATIVE_UPSTREAM`, `MAX_WAIT_MS`, `isBehindGateway`, `TELL_WHEN_SENT` |
 | `helpers/model-access.global.mjs`, `helpers/model-access.setup.mjs` | Start the gateway for each step, and connect each test file to it |
 | `helpers/scripted-suite.mjs` | `useScriptedModel`, `startScriptedCatalog`, `answersFor`, `providerOfRequest`, `withoutCliNotices`, `scriptedModelOfFile`, `SCRIPTED_PROVIDER`, `SCRIPTED_MODEL`, `SCRIPTED_MODEL_REF` |
 | `helpers/lock-waits.mjs` | `WAITS_ON_LOCK_OF_1` |
 | `helpers/tool-results.mjs` | `successfulCalls`, `factReadBack`, `childStatusReport`, `replyAfter`, `runtimeTimer`, `replyDuringTimer`, `quietRepeats`: what stored events prove about a tool call, a timer, a reply and a quiet answer |
 | `helpers/model-selection.mjs`, an existing helper | `findSwitchTarget`. Its other functions did not change. |
+| `helpers/real-model-recorder.mjs`, an existing helper | No new export. Behind the gateway, its three seconds for an answer start when the request goes to the provider. |
+| Between that recorder and the gateway | The request header `x-tell-when-sent`, and the interim status 102 as the answer to it. The gateway removes the header, so no provider gets it. |
 | Local HTTP | One gateway for each step, on a free port of `127.0.0.1`. After each test, the setup file reads a report from it: the refusals of its file, and its longest wait. |
 | New reads in existing tests | See the next table. |
-| New tests | `runtime-paths-real-model.test.js` (6 cases), `lock-waits.test.js` (1), `scripted-suite.test.js` (2), `real-model-step.test.mjs` (41), `tool-results.test.mjs` (6) and `switch-target.test.mjs` (2). One case each in `model-selection` and `session-policy-behavior`. |
+| New tests | `runtime-paths-real-model.test.js` (6 cases), `lock-waits.test.js` (1), `scripted-suite.test.js` (2), `real-model-step.test.mjs` (43), `tool-results.test.mjs` (6) and `switch-target.test.mjs` (2). One case each in `model-selection` and `session-policy-behavior`. |
 | Receipt of `workflow-notice-empty-answer-real-model` | A new field `tools`: the names of the tools that the model called in the session, in order. The test prints the receipt in each run, and writes it to the file that `PS_WORKFLOW_REAL_MODEL_RECEIPT` names. |
 | Moved variable | `PS_INTERRUPT_TEST_MODEL` now selects the model of the timer case in `runtime-paths-real-model`. Before, `wait-interrupt` read it. |
 
@@ -182,6 +185,7 @@ An edited test reads something new only where this table says so:
 | The live GitHub Copilot service | The native path was tested with a local stand-in for the service: one refusal and then a success, and a file outside the list. | The test environment has no GitHub token. |
 | A `typesafe` decision provider | Its address must be HTTPS and end in `/v1`, so the gateway cannot stand in for it. In the first step it gets an address that does not resolve and says why. In the second step its requests go out directly. | No test file calls one today. |
 | Another user of the same provider account | Two full runs on two machines share one limit. | The gateway sees the other user in the provider's headers and waits. Two runs of the second step at the same time still had refused requests, because each has its own line. If the wait is not enough, the test fails, and the failure names the refusal or the wait. |
+| A short limit of a test, while its request waits | `session-policy-behavior` gives the new title 40 seconds. `test-spec.md` lists all such limits. | A request waits at most 150 seconds, and some limits are shorter. In a measured run, the first request in the line waited 17.8 seconds at most. The limits stay as they are. |
 | A model that does not do what it was asked | One sample of a real model can still fail. | That is what these tests are for. |
 | Files that are not in the issue | `concurrent-sessions-repro` calls a real model without need. | The approval covers the files of the issue. The other files run in the bounded step, unchanged. |
 
@@ -274,7 +278,7 @@ The approval names what may be edited. That is the files of the issue, the two f
 | `live-turn.spec.mjs`, preview | Sizes, read once the box is visible | Same, read once the last line is in the box | 5 |
 | `chat-calls.spec.mjs`, layout at each width | The groups are opened once, then 5 seconds of layout checks | The closed groups are opened before each look. Same checks, same 5 seconds. | 5 |
 
-`scripts/run-tests.sh` now passes the suite configuration to Vitest. In the existing helpers, `model-selection.mjs` has one new function, and nothing else changed. No existing unit test changed.
+`scripts/run-tests.sh` now passes the suite configuration to Vitest. Two existing helpers changed. `model-selection.mjs` has one new function. `real-model-recorder.mjs` starts its three seconds when the provider has the request. Both belong to the real-model step. No existing unit test changed.
 
 ## Source references
 
