@@ -3,13 +3,6 @@ loop.bootstrap	loop.bootstrap.cfg	TurnLoop
 loop.capacity	loop.capacity.cfg	TurnLoop
 fault.drop-stash	fault.drop-stash.cfg	TurnLoop
 fault.drop-can	fault.drop-can.cfg	TurnLoop
-loop.end-mixed	loop.end-mixed.cfg	TurnLoop
-loop.end-bootstrap	loop.end-bootstrap.cfg	TurnLoop
-fault.end-lost	fault.end-lost.cfg	TurnLoop
-fault.end-twice	fault.end-twice.cfg	TurnLoop
-fault.end-timer	fault.end-timer.cfg	TurnLoop
-fault.end-kept	fault.end-kept.cfg	TurnLoop
-wit.end-mixed	wit.end-mixed.cfg	TurnLoop
 timer.handoff	timer.handoff.cfg	TimerHandoff
 fault.no-timer-restore	fault.no-timer-restore.cfg	TimerHandoff
 timer.wait-near-deadline	timer.wait-near-deadline.cfg	TimerInterrupt
@@ -275,7 +268,6 @@ fault.or-stale-kept	fault.or-stale-kept.cfg	OwnedRetry
 fault.or-switch-before-poll	fault.or-switch-before-poll.cfg	OwnedRetry
 fault.or-message-before-due-poll	fault.or-message-before-due-poll.cfg	OwnedRetry
 fault.or-poll-after-deadline	fault.or-poll-after-deadline.cfg	OwnedRetry
-fault.or-queued-lost	fault.or-queued-lost.cfg	OwnedRetry
 fault.or-pass-goes-on	fault.or-pass-goes-on.cfg	OwnedRetry
 wit.or-end-with-retry	wit.or-end-with-retry.cfg	OwnedRetry
 wit.or-stale-retry-sent	wit.or-stale-retry-sent.cfg	OwnedRetry

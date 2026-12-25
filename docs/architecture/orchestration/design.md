@@ -685,8 +685,7 @@ parsed, before anything can be dequeued, the orchestration adds them to
 reason `converted_to_steer` (one `recordSessionEvent` yield, only when the
 list is not empty). The existing drop paths then drop the message wherever it
 waits: the duroxide queue (`drain-incoming`, `predispatch-incoming`), a drain
-stash or the FIFO (`decide-fifo`, `decide-merge`, and `shutdown-queue` when
-the session was told to end, 1.0.89). The give-up state writes
+stash or the FIFO (`decide-fifo`, `decide-merge`). The give-up state writes
 (`updateCmsState` with `closeControls`) return the same list for the given-up
 turn, and the orchestration applies it the same way.
 
@@ -842,8 +841,7 @@ A session that has read the command ends; nothing takes it back (1.0.89, issue \
 | While the shutdown is pending | What happens |
 |---|---|
 | A prompt or an answer arrives, in `drain` or in the pre-dispatch sweep | It is dropped and reported in `session.fifo_overflow` with the reason `session-ending`. The portal shows it as not delivered. |
-| Prompts and answers are queued when the command is read | `dropQueuedMessages` takes them out of the FIFO in one scan and reports them in one event, with the same reason. One `pending_messages.cancelled` event with the reason `shutdown-queue` names all withdrawn ones. With no live child the session ends at once and reports nothing. |
-| `decide` | It starts no turn: no queued prompt, timer, tool action, follow-up or owed retry. Only the poll runs. |
+| `decide` | It starts no turn: no queued prompt, timer, tool action, follow-up or owed retry. Only the poll runs. A message that was queued before the command stays in the FIFO and ends with the session. Nothing reports it. |
 | The last child update ends the session | The pass returns at once, so no later command of the pass runs. |
 | An execution starts with a live shutdown | Its poll is restored no later than the shutdown's deadline, so a slow continue-as-new does not move the deadline. |
 | The deadline passes with a child still running | The session ends as asked: completed, cancelled, or deleted with its descendants. After `done` or `cancel`, the child has the command in its queue and ends after its turn. `delete` cancels the child's orchestration, and so its turn, and deletes it. |

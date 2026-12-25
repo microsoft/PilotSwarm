@@ -8,8 +8,7 @@ The pull request text gives the result of the last review and of the full suite 
 
 | Point | State |
 |---|---|
-| The four findings of review round 4 | Fixed. See "Review rounds". |
-| Messages that waited in the queue when the command was read | They are reported now. The fix had dropped them without a report, where `main` runs them. An earlier text of the specs said "as before", which was wrong. |
+| Known limit: messages from before the command | A message that is queued before done, cancel or delete never runs, and nothing reports it. When no sub-agent is live, main does the same. When a sub-agent is live, main runs the message about 5 seconds later. |
 | A `delete` at 60 seconds now stops busy sub-agents | A result of the rule, for the owner to confirm. Before, the `delete` failed then and deleted nothing. |
 
 ## What changed
@@ -18,7 +17,7 @@ A session that has read done, cancel or delete always ends as asked: when its su
 
 | Part | Change |
 |---|---|
-| Messages | A prompt or an answer that arrives during the wait is dropped and reported, and so is one that waited in the queue. The portal shows "Not delivered". |
+| Messages | A prompt or an answer that arrives during the wait is dropped and reported. The portal shows "Not delivered". |
 | Turns | None starts: no prompt, timer, schedule, follow-up or owed retry. |
 | Deadline | The session ends completed, cancelled or deleted. Before, it was marked failed. |
 | Poll | It runs after a model switch, during a regeneration, behind a stream of messages and after a slow continue-as-new. |
@@ -27,21 +26,21 @@ A session that has read done, cancel or delete always ends as asked: when its su
 
 ## Deviations from the specs
 
-None. The specs were corrected with the code in each review round.
+None. The specs were corrected with the code in each review round. A report for the messages from before the command was built, reviewed in round 4 and taken out again, because it grew too large for this change.
 
 ## Tests
 
 | Command | Result |
 |---|---|
-| `node --test test/unit/orchestration-ending-session.test.mjs` | 45 pass. On `30def7c3e`, 42 of the 45 fail. |
-| The same with `SEEDS=4000` | Every session that took a command ended as asked. With a live sub-agent, every message with an id ran, was withdrawn, or was reported once. |
-| Mutation checks: 26 single changes of the compiled fix | 25 make a test fail. The other one also removes queued timer items. That changes nothing that a person sees, because they end with the session. The model covers it. |
+| `node --test test/unit/orchestration-ending-session.test.mjs` | 39 pass. On `30def7c3e`, 36 of the 39 fail. |
+| The same with `SEEDS=4000` | 4,000 random sessions with commands: 3,262 took a command and all ended as asked, 738 took none and went on. Every message that came after a command was reported once, unless it was withdrawn. |
+| Mutation checks: 17 single changes of the compiled fix | All 17 make a test fail. |
 | `node --test ui/core/test/fifo-overflow.test.mjs` in `packages/app` | 12 pass, 1 of them new |
-| `node --test test/unit/*.test.mjs` | 3,529 tests, 0 fail |
-| The local files of the test spec, 33 files | 626 pass, 10 fail. The same 10 fail on `30def7c3e`. |
+| `node --test test/unit/*.test.mjs` | 3,523 tests, 0 fail |
+| The local files of the test spec, 30 of 33 files | 596 pass, 2 fail. The same 2 fail on `30def7c3e`. The other 3 files use a live model and run in the full suite. |
 | `npm run lint` | Pass |
-| TLC, all `OwnedRetry` and `TurnLoop` cases | 60 of 60 and 12 of 12 as expected |
-| `./scripts/run-tests.sh` on `e8df38737`, before the changes of round 4 | 5,203 tests in 506 files: 5,132 pass, 36 fail, 4 expected fail, 31 skipped. The unit, API, app and MCP parts have 0 fail. |
+| TLC, all `OwnedRetry` cases | 59 of 59 as expected |
+| `./scripts/run-tests.sh` on `e8df38737`, an earlier version of this change | 5,203 tests in 506 files: 5,132 pass, 36 fail, 4 expected fail, 31 skipped. The unit, API, app and MCP parts have 0 fail. |
 
 ### The 36 failures of that run
 
@@ -57,7 +56,7 @@ None. The specs were corrected with the code in each review round.
 | 1 | 6 | 5 fixed. One is the `delete` of a busy sub-agent, which stays as the rule says. |
 | 2 | 2: messages taken after the deadline, by an intake retry and by the pre-dispatch sweep | Fixed |
 | 3 | 1: a slow continue-as-new moved the deadline | Fixed |
-| 4 | 4: one write for each withdrawn prompt held the first poll back; the reason `shutdown-queue` and the queue scans were missing in "What this adds"; the queue model did not have the drop | Fixed: one scan and one record, both listed, and `TurnLoop.tla` with 7 cases. A test with twelve withdrawn prompts failed first (84 seconds). |
+| 4 | 4: one write for each withdrawn prompt held the first poll back; the reason `shutdown-queue` and the queue scans were missing in "What this adds"; the queue model did not have the drop | All four were about the report for messages from before the command. That part is removed, and the limit is listed under "Open points". |
 
 ## Compatibility
 
@@ -72,24 +71,24 @@ git diff --stat 30def7c3e -- 'packages/sdk/src/orchestration_1_0_*'   # no outpu
 ```
 
 - At 60 seconds the command succeeds, where it returned an error before.
-- `session.fifo_overflow` has one new reason, `session-ending`, and `pending_messages.cancelled` has one, `shutdown-queue`. There is no new event, field, setting, export or stored column.
+- `session.fifo_overflow` has one new reason, `session-ending`. There is no new event, field, setting, export or stored column.
 - A development server with sessions on an earlier 1.0.89 must restart them.
 
 ## Gates
 
 | Gate | Evidence |
 |---|---|
-| F1 Full local suite | It ran before the changes of round 4: see "Tests". The run on the final commit is in the pull request text. |
+| F1 Full local suite | It ran on an earlier version: see "Tests". The run on the final commit is in the pull request text. |
 | F2 Existing tests | One edited, with the owner's approval. None deleted. |
 | F3 No workaround | The end uses the existing end of a session. No check was removed: a second owed retry still fails the session. |
-| F4 Component model | `OwnedRetry.tla` has the shutdown, its deadline and the start states of 0.8.27. `TurnLoop.tla` has the drop of the queue. 32 new cases, 14 of them faults. The covered code has `TLA+:` comments. |
-| F5 Independent review | Four rounds, and one more for the changes of round 4. The pull request text gives its result. |
+| F4 Component model | `OwnedRetry.tla` has the shutdown, its deadline and the start states of 0.8.27. 24 new cases, 9 of them faults. The covered code has `TLA+:` comments. |
+| F5 Independent review | Four rounds, and one more for the version without that report. The pull request text gives its result. |
 | F6 What this adds | Design spec, part (h) |
 | F7 No email address | The change adds none. |
 
 ## Changelog entry
 
-- **A session that was told to end always ends.** After done, cancel or delete, a session that waits for its sub-agents ends as asked within about 60 seconds. A message during that wait is not delivered, and the portal says so. Before, a message kept the session open, the command got no answer, and later errors could break the session. At 60 seconds the session was marked failed, and `delete` deleted nothing. (\#594)
+- **A session that was told to end always ends.** After done, cancel or delete, a session that waits for its sub-agents ends as asked within about 60 seconds. A message that arrives during that wait is not delivered, and the portal says so. A message that still waited in the queue when the command came does not run. Before, a message kept the session open, the command got no answer, and later errors could break the session. At 60 seconds the session was marked failed, and `delete` deleted nothing. (\#594)
 
 ## Follow-ups
 
@@ -99,5 +98,5 @@ git diff --stat 30def7c3e -- 'packages/sdk/src/orchestration_1_0_*'   # no outpu
 | The portal's advice | "Send the message again when ready" does not fit a session that ends. |
 | `failPendingShutdown` | No product code calls it. Remove it with its test. |
 | A second command | `delete` during a pending `done` is answered "already in progress". |
-| Messages that are not reported | With no live sub-agent the session ends at once and does not report its queue. A message right behind the last report is not reported either. |
+| Report the messages from before the command | A finished version exists, with tests and a model. A message right behind the last sub-agent report is not reported either. |
 | Pull request \#589 | It changes the same code. A trial merge resolves the conflicts and passes its tests. |

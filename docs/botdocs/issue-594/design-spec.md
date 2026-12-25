@@ -49,7 +49,7 @@ The Source References table at the end gives the code lines.
 
 ## (e) The fix
 
-A session that has read done, cancel or delete ends. No turn starts. A new prompt or answer is dropped and reported, and so is one that still waited in the queue. It ends when its sub-agents have ended, or at 60 seconds.
+A session that has read done, cancel or delete ends. No turn starts, and a new prompt or answer is dropped and reported. It ends when its sub-agents have ended, or at 60 seconds.
 
 The same repro with the fix. Bold marks each step that differs.
 
@@ -67,8 +67,7 @@ The other parts of the rule:
 | `cancel` or `delete` at the deadline | The session ends cancelled, or it is deleted with its descendants. |
 | A sub-agent is busy at the deadline of `done` or `cancel` | It keeps the command in its queue and ends after its turn. |
 | A sub-agent is busy at the deadline of `delete` | It is stopped in its turn and deleted. This follows from the rule that `delete` deletes the session and its descendants. The delete step is the existing one. |
-| Prompts and answers that waited in the queue when the command was read | They leave the queue and are reported as not delivered, once each. Before, the session ran them during the wait. |
-| Schedules, follow-ups or an owed retry from before the command | They do not run. They end with the session. |
+| Prompts, answers, schedules, follow-ups or an owed retry from before the command | They do not run. They end with the session. Nothing reports them: see (f). |
 | The session restarts its program during the wait, and that takes long | The time between counts. The next poll is at the 60-second limit at the latest. |
 | Many messages or model switches, or a context regeneration, during the wait | A due poll runs before the next message is read, so no number of messages holds the deadline back. The regeneration stops. |
 | A session from release 0.8.27 that a message interrupted | People have used it since. The flag is cleared, the owed retry runs first, and the session goes on. |
@@ -80,7 +79,7 @@ The other parts of the rule:
 | A command that is running at the deadline is finished first | A model switch that takes 20 seconds and starts at second 59 ends the session at second 79. |
 | A running turn is not stopped | `done` during a 10-minute turn is read after that turn. Pressing Stop for these commands is a separate change. |
 | A second command does not replace the first | `delete` during a pending `done` is answered "already in progress", and the session ends completed. This is as before. |
-| Queued messages of a session with no live sub-agent are not reported | A prompt waits in the queue when `done` is read, and the session ends at once. The prompt never runs, and the portal does not show "Not delivered". This is as before. |
+| Messages from before the command | A message that is queued before done, cancel or delete never runs, and nothing reports it. When no sub-agent is live, main does the same. When a sub-agent is live, main runs the message about 5 seconds later. |
 | An owed retry is not reported | A turn failed and waits for its next try when `done` is read. Its message was shown to the agent once, and it is in the transcript. |
 | A message that a budget or folder limit holds is not reported | The limit refused its turn before `done` was read. It is in the transcript, but no agent answered it. |
 | A message right behind the last report | The session has ended when it would be read. Nothing reports it. This is as before. |
@@ -93,6 +92,7 @@ The other parts of the rule:
 |---|---|
 | A message cancels the shutdown | The owner decided that nothing takes the command back. It also needs code that gives back timers, waits and reports. |
 | Room for two owed retries | It hides the cause. The command still gets no answer. |
+| Report the messages from before the command too | It was built and tested. It scans the stored queue and adds a second event reason and a second model, which is more than this change should hold. See the follow-ups. |
 | A new event for the dropped message | The existing event has a list of reasons, and the portal already shows it. |
 
 ## (h) Compatibility and risks
@@ -113,14 +113,11 @@ Callers see one changed result: at 60 seconds the command succeeds, where it ret
 
 | Kind | Addition |
 |---|---|
-| Event value | The reason `session-ending` in `reasons` of the existing event `session.fifo_overflow`. It is there for each message that a session drops because it was told to end. |
-| Event value | The reason `shutdown-queue` in `reason` of the existing event `pending_messages.cancelled`. It is there when the sender withdrew a message and the command found that message still in the queue. |
+| Event value | The reason `session-ending` in `reasons` of the existing event `session.fifo_overflow` |
 | Status reads: the poll | It reads the status of each sub-agent that has not ended. Before, only its 5-second timer started it. Now it also runs right after a model switch, or at the start of an execution without that timer. So there is at most one extra poll for each of these. |
-| Status reads: put-off lookups | A sub-agent's report that came behind queued prompts has its status read after their turn. During a shutdown those prompts leave the queue, so it is read at once. One read for each such sub-agent, and only once. |
-| Event writes | For the messages that were queued when the command was read: one report, and one record that names all withdrawn ones. For each message that comes later: one report. |
+| Status reads: put-off lookups | A sub-agent's report that came behind queued prompts has its status read after their turn. During a shutdown it is read at once, because that turn never comes. One read for each such sub-agent, and only once. |
 | Clock reads | One before each message that the session takes during a shutdown, to see whether the poll is due. |
-| Reads of the incoming message queue | None. In a shutdown, a due poll now ends the pass, where the session looked at that queue again before. |
-| Reads and writes of the session's own stored queue | During a shutdown, one scan of its 20 buckets at the start of each pass and one after each command. These are local reads, not calls to a store. A bucket is written only when it holds a dropped message, so once. |
+| Queue reads | None. In a shutdown, a due poll now ends the pass, where the session looked at the queue again before. |
 | Fields, flags, settings, exports, events, stored columns | None |
 
 `failPendingShutdown` has no caller in the product now. The existing test `turn-control-orchestration.test.js` calls it, so it stays.
