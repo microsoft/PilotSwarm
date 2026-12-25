@@ -1,10 +1,10 @@
 # Implementation report: issue 597
 
-**Branch base:** `main` at `30def7c3e` · **Last change of code:** `58a5f9730` · **Date:** 2026-12-24
+**Branch base:** `main` at `30def7c3e` · **Last change of code:** `9e47ee6d3` · **Date:** 2026-12-24
 
 ## Open points
 
-**No full run on the final commit yet.** Four full runs on `2145b9537` led to one more fix. The review of the last changes is open too.
+**No full run on the final commit yet.** Four full runs on `2145b9537` led to one more fix.
 
 ## Review findings
 
@@ -27,9 +27,11 @@ Review round 8 read `9e28b5b10`. It found that the fix for the rounded seconds d
 
 | Finding | What was wrong | Now |
 |---|---|---|
-| A request without a wait could get extra time | The recorder took the delivery of the notice from the gateway for a wait in the line | The gateway sends a notice at the begin and at the end of a real wait only |
+| A request without a wait could get extra time | The recorder took the delivery of the notice from the gateway for a wait in the line | The gateway sends a notice when a real wait begins, and one when the request goes to the provider |
 | The proposed changelog text and the contributor guide said that every test that checks no model is scripted | `concurrent-sessions-repro` is not | The text names the affected tests. The guide gives a rule for new tests. |
-| Two timing tests of the recorder could fail on a busy machine | They measured from the moment when the test looked | They measure from the arrival at the provider |
+| Two timing tests of the recorder could fail on a busy machine | They measured from the moment when the test looked | One measures from the arrival at the provider, the other from the start of the three seconds |
+
+Round 9 read only the changes since round 8, at `fe671a3ff`. It confirmed that the old formula is back. It found that a wait which ended within one turn of the event loop had no notice; that is fixed in `9e47ee6d3`. It also found that a busy test process measures a wait a little too short or too long. That is a known limit. Its other points were three wrong sentences and two small gaps in tests, all corrected.
 
 The two changes of round 6:
 
@@ -48,7 +50,8 @@ The full runs then found one more fault of this change. See "Faults that the ful
 |---|---|---|
 | A report ends its time, and an older report or a closed request that it replaced still counts | The old one counts again. A request can wait too long and fail by name. | Low. It needs a provider that is slower than a minute. |
 | A provider rounds its seconds down, and an answer has no rate headers | The request is forgotten after a minute, and the next one can go out too early. | Not with the providers in use. It needs a provider that takes more than a minute for its whole limit. |
-| The gateway itself stops, and sends neither a notice nor an answer | The recorder waits until the time limit of the test. | Unlikely. The gateway ends each wait after 150 seconds. |
+| The gateway itself stops after it told the begin of a wait | The recorder waits until the time limit of the test. | Unlikely. The gateway ends each wait after 150 seconds. |
+| The test process is busy when a notice of the gateway arrives | The recorder measures the wait from notice to notice. So the three seconds can be shorter or longer by the delay, and an answer close to the limit can fail or pass. | Low. The three seconds had such a delay before too, because the timer and the answer share one process. |
 | A late answer shortens how long an own request without headers counts | The request is forgotten after a minute, and the next one can go out too early. | Low. It needs a slow provider and missing headers. |
 | A stream has no content type, or a wrong one | A refusal inside it is missed, and the gateway keeps the whole stream in memory. | Low. It needs a proxy that changes the header. |
 | The time for the return is malformed, such as `1..2s` | The report never ends, and each later request fails by name after 150 seconds. | Unlikely. It needs a faulty provider header. |
@@ -246,10 +249,10 @@ Each row names what the model did in the tests that moved, and a test in which a
 
 | Command | Commit | Result |
 |---|---|---|
-| `npm run test:unit --workspace=packages/sdk` | `58a5f9730` | 3,539 passed, 1 skipped |
-| `npm run lint` | `58a5f9730` | No error |
-| `node --test` with `real-model-step.test.mjs` and `real-model-recorder.test.mjs`, five times | `58a5f9730` | 56 passed each time |
-| `node scripts/check-repository-privacy.mjs` | `58a5f9730` | 0 findings |
+| `npm run test:unit --workspace=packages/sdk` | `9e47ee6d3` | 3,539 passed, 1 skipped |
+| `npm run lint` | `9e47ee6d3` | No error |
+| `node --test` with `real-model-step.test.mjs` and `real-model-recorder.test.mjs`, five times | `9e47ee6d3` | 56 passed each time |
+| `node scripts/check-repository-privacy.mjs` | `9e47ee6d3` | 0 findings |
 | `./scripts/run-tests.sh`, four runs | `2145b9537` | See "Result" |
 | Other parts of these four runs: TypeScript build, SDK unit tests, `horizon-store` unit tests, app tests, deploy script tests | `2145b9537` | All passed in each run |
 | `node --test .github/scripts/test/*.test.mjs scripts/test/*.test.mjs` | `f8145ba05` | 380 passed |
@@ -259,7 +262,7 @@ Each row names what the model did in the tests that moved, and a test in which a
 | `turn-control`, 120 copies, ten at a time | `7664d0de7` | 120 passed |
 | `workflow-notice-empty-answer-real-model`, 24 runs | `a54672ae5` | 24 passed |
 
-`58a5f9730` has not run with a real model yet. The full run will do that.
+`9e47ee6d3` has not run with a real model yet. The full run will do that.
 
 The browser cases ran when they were changed. They did not run again at the end.
 
@@ -283,7 +286,8 @@ None of these pull requests adds a test that calls a real model, so the list of 
 | 6 | `f8145ba05` | 2 findings | See "Review findings". | Both fixed |
 | Further review | `2145b9537` | 6 findings, none of them stops the change in use | The two fixes hold. One text was wrong. Five rare cases are left. | Both texts are corrected in `b6c1dc428`. One of the five cases is fixed now, and four are known limits. |
 | 7 | `68fe9b4b2` | 6 findings | See "Review findings". | Five fixed, one is a known limit |
-| 8 | `9e28b5b10` | 5 findings | See "Review findings". | Four fixed in `58a5f9730`, one is a known limit |
+| 8 | `9e28b5b10` | 5 findings | See "Review findings". | Four fixed, one is a known limit |
+| 9 | `fe671a3ff` | 7 findings | See "Review findings". | Six fixed in `9e47ee6d3`, one is a known limit |
 
 ## Compatibility
 
@@ -443,7 +447,7 @@ git diff --diff-filter=M origin/main...HEAD -- packages/sdk/test packages/app/we
 -                outgoing.destroy();
 -                settled();
 -            });
-+            upstream.on("information", ({ statusCode }) => { if (statusCode === 102) lineChanged(false); });
++            upstream.on("information", ({ statusCode }) => { if (isBehindGateway && statusCode === 102) lineChanged(false); });
 +            pendingTransports.add(transport);
 +            changed();
 @@ -168,0 +194,20 @@ export async function withRealModelRecorder(env, registry, plan, fn) {
@@ -1572,7 +1576,7 @@ Product code, SDK exports, events, stored columns, product settings and feature 
 | `helpers/tool-results.mjs` | `successfulCalls`, `factReadBack`, `childStatusReport`, `replyAfter`, `runtimeTimer`, `replyDuringTimer`, `quietRepeats`: what stored events prove about a tool call, a timer, a reply and a quiet answer |
 | `helpers/model-selection.mjs`, an existing helper | `findSwitchTarget`. Its other functions did not change. |
 | `helpers/real-model-recorder.mjs`, an existing helper | No new export. Its three seconds do not count the time that a request waits in the line of the gateway. It knows the gateway by `PS_TEST_MODEL_GATEWAY_URL`. |
-| Between that recorder and the gateway | The request header `x-tell-when-sent`, and the interim status 102 as the answer to it: once when a wait in the line begins, and once when it ends. The gateway removes the header, so no provider gets it. |
+| Between that recorder and the gateway | The request header `x-tell-when-sent`, and the interim status 102 as the answer to it: once when a wait in the line begins, and once when the request goes to the provider. The gateway removes the header, so no provider gets it. |
 | Local HTTP | One gateway for each step, on a free port of `127.0.0.1`. After each test, the setup file reads a report from it: the refusals of its file, and its longest wait. |
 | New reads in existing tests | See the next table. |
 | New tests | `runtime-paths-real-model.test.js` (6 cases), `lock-waits.test.js` (1), `scripted-suite.test.js` (2), `real-model-step.test.mjs` (48), `tool-results.test.mjs` (6) and `switch-target.test.mjs` (2). One case each in `model-selection` and `session-policy-behavior`. |
@@ -1604,7 +1608,7 @@ An edited test reads something new only where this table says so:
 | F2, existing tests | Relaxed for this issue. Each edit is in the coverage table. The edited lines are listed above. |
 | F3, no workaround | No retry, skip, raised limit or weaker check. The whole suite keeps its eight workers. |
 | F4, the component's own model | Not touched. No product code changed, and no changed file has a `TLA+:` comment. |
-| F5, independent review | **Open.** Eight rounds, and a further review of `2145b9537`. Nobody has reviewed `58a5f9730` yet. |
+| F5, independent review | Nine rounds, and a further review of `2145b9537`. The last one read `fe671a3ff`. After it, only its own small findings were changed, in `9e47ee6d3`. |
 | F6, what the change adds | See "What this adds". Nothing in the product. |
 | F7, no email address | The diff has no email address of a person. |
 
