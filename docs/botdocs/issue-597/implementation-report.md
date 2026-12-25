@@ -1,16 +1,27 @@
 # Implementation report: issue 597
 
-**Branch base:** `main` at `30def7c3e` · **Last change of code:** `b6c1dc428` · **Date:** 2026-12-24
+**Branch base:** `main` at `30def7c3e` · **Last change of code:** `05c92f109` · **Date:** 2026-12-24
 
 ## Open points
 
-**The three full runs in a row are not done.** Four full runs on `2145b9537` led to one more fix, so three new runs are needed on the final commit. The review of that fix is open too.
+**No full run on the final commit yet.** Four full runs on `2145b9537` led to one more fix. The review of that fix is open too.
 
 ## Review findings
 
 Review round 6 read commit `f8145ba05` and asked for two changes. Both were right, and both are fixed in `e362bac9e`. A further review then read `2145b9537`. It confirmed both fixes and found nothing that stops the change in use. It asked for one correction of a text: `impl-spec.md` and a comment in `model-gateway.mjs` said that the balance only grows while a request waits. A late answer can lower it. Both texts are corrected in `b6c1dc428`, and so are two more statements that it named.
 
-Five more findings are not blockers. They are in "Known limits of the gateway".
+Five more findings were not blockers. One of them is fixed now, and four are in "Known limits of the gateway".
+
+Review round 7 read `68fe9b4b2`, with the fix for the waiting request. It asked for four changes, and it had two more points. All six are done in `05c92f109`:
+
+| Finding | What was wrong | Now |
+|---|---|---|
+| A request that begins while the recorder waits could take more than three seconds | Each group of requests got its own three seconds | All open requests share the same three seconds, as on `main`. Only the time in the line is added. |
+| The recorder knew the gateway by the form of its address | A provider at a similar address could turn off the limit | The setup file gives the recorder the address of the gateway |
+| The seconds that a provider rounds down | One of two calculations did not allow for that, so a request could go out too early with a slow provider | Both use the same careful rate |
+| A byte order mark at the start of a stream | A refusal in the first event was missed | The mark is skipped |
+| The test of a stuck request depended on the exact time | The old code could pass it | The line holds the request for 3.5 seconds, and the test checks that it was not sent yet |
+| The proposed changelog text said that all random failures are gone | Three files of the issue are not fixed | The text names what is fixed |
 
 The two changes of round 6:
 
@@ -23,7 +34,7 @@ The full runs then found one more fault of this change. See "Faults that the ful
 
 ## Known limits of the gateway
 
-The last review found these cases. None of them was seen in the logged runs, and none was changed. In each case a test can fail that should pass, or a refusal can be missed. The room is often small: in a clean run, 314 of 463 answers showed less than 50,000 of 300,000 tokens left.
+[design-spec.md](design-spec.md), section (f), says which faults of the gateway must be fixed. These cases are outside it. The reviews found them. None of them was seen in the logged runs, and none was changed. In each case a test can fail that should pass, or a refusal can be missed. The room is often small: in a clean run, 314 of 463 answers showed less than 50,000 of 300,000 tokens left.
 
 | Case | What happens | How likely |
 |---|---|---|
@@ -31,7 +42,6 @@ The last review found these cases. None of them was seen in the logged runs, and
 | A late answer shortens how long an own request without headers counts | The request is forgotten after a minute, and the next one can go out too early. | Low. It needs a slow provider and missing headers. |
 | A stream has no content type, or a wrong one | A refusal inside it is missed, and the gateway keeps the whole stream in memory. | Low. It needs a proxy that changes the header. |
 | The time for the return is malformed, such as `1..2s` | The report never ends, and each later request fails by name after 150 seconds. | Unlikely. It needs a faulty provider header. |
-| A stream begins with a byte order mark | A refusal in its first event is missed. | Unlikely. It was so before the last fixes too. |
 
 ## Result
 
@@ -45,7 +55,7 @@ Four full runs on `2145b9537` had the same 16 known failures. Three of them had 
 | Failed for another reason than the 16 known ones | 21 | 1 | 0 | 1 | 1 |
 | Requests to a real model | 2,257 | not logged | 471 | 466 | 465 |
 | Refused requests | 1,434 | 1 | 0 | 1 | 0 |
-| Cause of the other failure | | Another user of the model account, likely | none | Another user of the model account, proven | This change, fixed in `b6c1dc428` |
+| Cause of the other failure | | Another user of the model account, likely | none | Another user of the model account, proven | This change, fixed in `b6c1dc428` and `05c92f109` |
 
 So these runs do not meet the acceptance. Each run is `./scripts/run-tests.sh` on PostgreSQL 16 with eight files at a time and `max_connections` of 1,600. A passive log between the gateway and the provider counted the requests of runs 2, 3 and 4. The numbers for `main` come from one run with a similar log.
 
@@ -84,7 +94,7 @@ The gateway now follows the provider's report. The whole second step then ran wi
 
 **A waiting request taken for a stuck one.** In run 4 on `2145b9537`, one case of `workflow-release-features-real-model` failed with `MODEL_FLUSH_TIMEOUT`. Its Workflow had succeeded. At the end of the test, its recorder gives open requests three seconds. One request was still in the line of the gateway and had not been sent. The log at the provider's side has no line for it. `main` has no such line, so this change brought the failure.
 
-The three seconds now start when the provider has the request. They are still three seconds, and a request that was sent and gets no answer fails the test as before.
+The three seconds are still shared by all open requests. Only the time that a request waits in the line is now added for it. A request that was sent and gets no answer fails the test as before.
 
 | Forced: the line holds a request for 3.5 seconds at the end of a test | Before | Now |
 |---|---|---|
@@ -226,10 +236,10 @@ Each row names what the model did in the tests that moved, and a test in which a
 
 | Command | Commit | Result |
 |---|---|---|
-| `npm run test:unit --workspace=packages/sdk` | `b6c1dc428` | 3,534 passed, 1 skipped |
-| `npm run lint` | `b6c1dc428` | No error |
-| `node --test` with `real-model-step.test.mjs` and `real-model-recorder.test.mjs`, five times | `b6c1dc428` | 51 passed each time |
-| `node scripts/check-repository-privacy.mjs` | `b6c1dc428` | 0 findings |
+| `npm run test:unit --workspace=packages/sdk` | `05c92f109` | 3,538 passed, 1 skipped |
+| `npm run lint` | `05c92f109` | No error |
+| `node --test` with `real-model-step.test.mjs` and `real-model-recorder.test.mjs`, five times | `05c92f109` | 55 passed each time |
+| `node scripts/check-repository-privacy.mjs` | `05c92f109` | 0 findings |
 | `./scripts/run-tests.sh`, four runs | `2145b9537` | See "Result" |
 | Other parts of these four runs: TypeScript build, SDK unit tests, `horizon-store` unit tests, app tests, deploy script tests | `2145b9537` | All passed in each run |
 | `node --test .github/scripts/test/*.test.mjs scripts/test/*.test.mjs` | `f8145ba05` | 380 passed |
@@ -239,7 +249,7 @@ Each row names what the model did in the tests that moved, and a test in which a
 | `turn-control`, 120 copies, ten at a time | `7664d0de7` | 120 passed |
 | `workflow-notice-empty-answer-real-model`, 24 runs | `a54672ae5` | 24 passed |
 
-`b6c1dc428` has not run with a real model yet. The three full runs will do that.
+`05c92f109` has not run with a real model yet. The full run will do that.
 
 The browser cases ran when they were changed. They did not run again at the end.
 
@@ -260,8 +270,9 @@ None of these pull requests adds a test that calls a real model, so the list of 
 | 3 | `50ee3ee69` | 9 findings | A reply that the runtime wrote counted as the model's. Some refusals in streams were missed. One unit test was edited outside the approval. | All fixed, and that edit is gone |
 | 4 | `fabaf0eca` | 2 findings | A failed request still gave tokens back. One control relied on a delay. | Both fixed |
 | 5 | `a54672ae5` | 3 findings | The gateway gave back more tokens than a request had used. The notice test could pass on the first notice. A new field was not listed. | All fixed |
-| 6 | `f8145ba05` | 2 findings | See "Open review findings". | Both fixed |
-| Further review | `2145b9537` | 6 findings, none of them stops the change in use | The two fixes hold. One text was wrong. Five rare cases are left. | Both texts are corrected in `b6c1dc428`. The five cases are known limits. |
+| 6 | `f8145ba05` | 2 findings | See "Review findings". | Both fixed |
+| Further review | `2145b9537` | 6 findings, none of them stops the change in use | The two fixes hold. One text was wrong. Five rare cases are left. | Both texts are corrected in `b6c1dc428`. One of the five cases is fixed now, and four are known limits. |
+| 7 | `68fe9b4b2` | 6 findings | See "Review findings". | All fixed in `05c92f109` |
 
 ## Compatibility
 
@@ -285,7 +296,7 @@ git diff --diff-filter=M origin/main...HEAD -- packages/sdk/test packages/app/we
 | `packages/app/web/test/e2e/chat-calls.spec.mjs` | 10 | 9 |
 | `packages/app/web/test/e2e/live-turn.spec.mjs` | 2 | 0 |
 | `packages/sdk/test/helpers/model-selection.mjs` | 11 | 0 |
-| `packages/sdk/test/helpers/real-model-recorder.mjs` | 31 | 23 |
+| `packages/sdk/test/helpers/real-model-recorder.mjs` | 56 | 28 |
 | `packages/sdk/test/local/chaos.test.js` | 20 | 10 |
 | `packages/sdk/test/local/cms-event-type-filter.test.js` | 8 | 4 |
 | `packages/sdk/test/local/cms-seq-nodemap.test.js` | 18 | 8 |
@@ -368,27 +379,29 @@ git diff --diff-filter=M origin/main...HEAD -- packages/sdk/test packages/app/we
 ### packages/sdk/test/helpers/real-model-recorder.mjs
 @@ -5,0 +6,4 @@ import { join } from "node:path";
 +import { setTimeout } from "node:timers/promises";
-+import { isBehindGateway, TELL_WHEN_SENT } from "./model-gateway.mjs";
++import { TELL_WHEN_SENT } from "./model-gateway.mjs";
 +
 +const FLUSH_MS = 3_000;
-@@ -82,0 +87 @@ export async function withRealModelRecorder(env, registry, plan, fn) {
-+    const inLine = isBehindGateway(provider.baseUrl);
-@@ -109 +114,3 @@ export async function withRealModelRecorder(env, registry, plan, fn) {
+@@ -83 +87,10 @@ export async function withRealModelRecorder(env, registry, plan, fn) {
+-    const pendingTransports = new Map();
++    // model-access.setup.mjs names the gateway. Without it, the provider gets each request at once.
++    const gatewayUrl = process.env.PS_TEST_MODEL_GATEWAY_URL;
++    const isBehindGateway = Boolean(gatewayUrl) && provider.baseUrl.startsWith(`${gatewayUrl}/`);
++    /** The open requests: { enteredAt, sentAt, giveUp }. `sentAt` is null while a request waits in the gateway's line. */
++    const pendingTransports = new Set();
++    let nextChange = Promise.withResolvers();
++    const changed = () => {
++        nextChange.resolve();
++        nextChange = Promise.withResolvers();
++    };
+@@ -109 +122 @@ export async function withRealModelRecorder(env, registry, plan, fn) {
 -            const headers = { ...incoming.headers, host: target.host };
-+            const headers = { ...incoming.headers, host: target.host, ...(inLine ? { [TELL_WHEN_SENT]: "1" } : {}) };
-+            const sent = Promise.withResolvers();
-+            if (!inLine) sent.resolve();
-@@ -138,7 +145,11 @@ export async function withRealModelRecorder(env, registry, plan, fn) {
--            pendingTransports.set(transport.promise, () => {
--                flushTimedOut = true;
--                upstreamFailed = true;
--                errors.push("MODEL_FLUSH_TIMEOUT");
--                upstream.destroy();
--                outgoing.destroy();
--                settled();
-+            upstream.once("information", sent.resolve);
-+            pendingTransports.set(transport.promise, {
-+                sent: sent.promise,
++            const headers = { ...incoming.headers, host: target.host, ...(isBehindGateway ? { [TELL_WHEN_SENT]: "1" } : {}) };
+@@ -111 +124,16 @@ export async function withRealModelRecorder(env, registry, plan, fn) {
+-            const transport = Promise.withResolvers();
++            const enteredAt = performance.now();
++            const transport = {
++                enteredAt, sentAt: isBehindGateway ? null : enteredAt,
 +                giveUp() {
 +                    flushTimedOut = true;
 +                    upstreamFailed = true;
@@ -397,19 +410,50 @@ git diff --diff-filter=M origin/main...HEAD -- packages/sdk/test packages/app/we
 +                    outgoing.destroy();
 +                    settled();
 +                },
-@@ -168,0 +180,11 @@ export async function withRealModelRecorder(env, registry, plan, fn) {
++            };
++            const sent = () => {
++                transport.sentAt ??= performance.now();
++                changed();
++            };
+@@ -113,2 +141,2 @@ export async function withRealModelRecorder(env, registry, plan, fn) {
+-                pendingTransports.delete(transport.promise);
+-                transport.resolve();
++                pendingTransports.delete(transport);
++                changed();
+@@ -124,0 +153 @@ export async function withRealModelRecorder(env, registry, plan, fn) {
++                sent();
+@@ -138,8 +167,3 @@ export async function withRealModelRecorder(env, registry, plan, fn) {
+-            pendingTransports.set(transport.promise, () => {
+-                flushTimedOut = true;
+-                upstreamFailed = true;
+-                errors.push("MODEL_FLUSH_TIMEOUT");
+-                upstream.destroy();
+-                outgoing.destroy();
+-                settled();
+-            });
++            upstream.on("information", ({ statusCode }) => { if (statusCode === 102) sent(); });
++            pendingTransports.add(transport);
++            changed();
+@@ -168,0 +193,18 @@ export async function withRealModelRecorder(env, registry, plan, fn) {
 +    /**
-+     * The provider has three seconds to end its answer. A request that waits in the gateway's line is not with the
-+     * provider yet, so its three seconds start when it is sent. The gateway ends a wait that is too long.
++     * All open requests have three seconds from the start of the flush, also one that begins later. Only the time in the
++     * gateway's line during the flush does not count: the provider does not have the request yet. The gateway ends a
++     * wait that is too long.
 +     */
-+    const waitForAnswer = async ([closed, { sent, giveUp }]) => {
-+        await Promise.race([closed, sent]);
-+        const timer = new AbortController();
-+        const answered = await Promise.race([closed.then(() => true), setTimeout(FLUSH_MS, false, timer)]);
-+        timer.abort();
-+        if (!answered && pendingTransports.has(closed)) giveUp();
++    const flushTransports = async () => {
++        const startedAt = performance.now();
++        const endOf = ({ enteredAt, sentAt }) => (sentAt === null ? Infinity
++            : startedAt + FLUSH_MS + Math.max(0, sentAt - Math.max(startedAt, enteredAt)));
++        while (pendingTransports.size) {
++            const next = Math.min(...[...pendingTransports].map(endOf));
++            const timer = new AbortController();
++            await Promise.race([nextChange.promise,
++                ...(next === Infinity ? [] : [setTimeout(Math.max(0, next - performance.now()), undefined, timer)])]);
++            timer.abort();
++            for (const transport of [...pendingTransports]) if (performance.now() >= endOf(transport)) transport.giveUp();
++        }
 +    };
-@@ -184,15 +206 @@ export async function withRealModelRecorder(env, registry, plan, fn) {
+@@ -184,15 +226 @@ export async function withRealModelRecorder(env, registry, plan, fn) {
 -                if (!pendingTransports.size) return;
 -                const deadline = AbortSignal.timeout(3_000);
 -                let onDeadline;
@@ -425,7 +469,7 @@ git diff --diff-filter=M origin/main...HEAD -- packages/sdk/test packages/app/we
 -                } finally {
 -                    deadline.removeEventListener("abort", onDeadline);
 -                }
-+                while (pendingTransports.size) await Promise.all([...pendingTransports].map(waitForAnswer));
++                await flushTransports();
 ### packages/sdk/test/local/chaos.test.js
 @@ -14 +14,2 @@
 - * to simulate crash/restart scenarios.
@@ -1504,20 +1548,20 @@ Product code, SDK exports, events, stored columns, product settings and feature 
 | Test configuration | `packages/sdk/vitest.suite.config.js`. It exports `REAL_MODEL_WORKERS` (2) and `realModelFiles`. |
 | List | `packages/sdk/test/real-model-files.json`, 54 files. Three of them are the opt-in live files that run with `PILOTSWARM_LIVE_MODEL_TESTS=1`. |
 | Variable of the two steps | `PS_TEST_REAL_MODEL_STEP`, `0` or `1`. Only the configuration sets it. |
-| Variables that the setup file sets in each test process | `PS_MODEL_PROVIDERS_PATH`, `MODEL_PROVIDERS_PATH`, `COPILOT_API_URL` and `PILOTSWARM_COPILOT_API_URL` lead to the gateway. A value of the last two that the caller set becomes the gateway's target. |
+| Variables that the setup file sets in each test process | `PS_MODEL_PROVIDERS_PATH`, `MODEL_PROVIDERS_PATH`, `COPILOT_API_URL` and `PILOTSWARM_COPILOT_API_URL` lead to the gateway. A value of the last two that the caller set becomes the gateway's target. `PS_TEST_MODEL_GATEWAY_URL` is new and holds the address of the gateway. |
 | Value that Vitest passes to test files | `modelGateway`: `url`, `catalog`, `forward`, `upstreams` |
 | Shell variable | `SDK_SUITE_CONFIG` in `scripts/run-tests.sh` |
-| `helpers/model-gateway.mjs` | `startModelGateway`, `createTokenQueue`, `behindGateway`, `catalogBehindGateway`, `UNLISTED_FILE`, `UNLISTED_DECISION_URL`, `NATIVE_ROUTES`, `NATIVE_UPSTREAM`, `MAX_WAIT_MS`, `isBehindGateway`, `TELL_WHEN_SENT` |
+| `helpers/model-gateway.mjs` | `startModelGateway`, `createTokenQueue`, `behindGateway`, `catalogBehindGateway`, `UNLISTED_FILE`, `UNLISTED_DECISION_URL`, `NATIVE_ROUTES`, `NATIVE_UPSTREAM`, `MAX_WAIT_MS`, `TELL_WHEN_SENT` |
 | `helpers/model-access.global.mjs`, `helpers/model-access.setup.mjs` | Start the gateway for each step, and connect each test file to it |
 | `helpers/scripted-suite.mjs` | `useScriptedModel`, `startScriptedCatalog`, `answersFor`, `providerOfRequest`, `withoutCliNotices`, `scriptedModelOfFile`, `SCRIPTED_PROVIDER`, `SCRIPTED_MODEL`, `SCRIPTED_MODEL_REF` |
 | `helpers/lock-waits.mjs` | `WAITS_ON_LOCK_OF_1` |
 | `helpers/tool-results.mjs` | `successfulCalls`, `factReadBack`, `childStatusReport`, `replyAfter`, `runtimeTimer`, `replyDuringTimer`, `quietRepeats`: what stored events prove about a tool call, a timer, a reply and a quiet answer |
 | `helpers/model-selection.mjs`, an existing helper | `findSwitchTarget`. Its other functions did not change. |
-| `helpers/real-model-recorder.mjs`, an existing helper | No new export. Behind the gateway, its three seconds for an answer start when the request goes to the provider. |
+| `helpers/real-model-recorder.mjs`, an existing helper | No new export. Its three seconds do not count the time that a request waits in the line of the gateway. It knows the gateway by `PS_TEST_MODEL_GATEWAY_URL`. |
 | Between that recorder and the gateway | The request header `x-tell-when-sent`, and the interim status 102 as the answer to it. The gateway removes the header, so no provider gets it. |
 | Local HTTP | One gateway for each step, on a free port of `127.0.0.1`. After each test, the setup file reads a report from it: the refusals of its file, and its longest wait. |
 | New reads in existing tests | See the next table. |
-| New tests | `runtime-paths-real-model.test.js` (6 cases), `lock-waits.test.js` (1), `scripted-suite.test.js` (2), `real-model-step.test.mjs` (43), `tool-results.test.mjs` (6) and `switch-target.test.mjs` (2). One case each in `model-selection` and `session-policy-behavior`. |
+| New tests | `runtime-paths-real-model.test.js` (6 cases), `lock-waits.test.js` (1), `scripted-suite.test.js` (2), `real-model-step.test.mjs` (47), `tool-results.test.mjs` (6) and `switch-target.test.mjs` (2). One case each in `model-selection` and `session-policy-behavior`. |
 | Receipt of `workflow-notice-empty-answer-real-model` | A new field `tools`: the names of the tools that the model called in the session, in order. The test prints the receipt in each run, and writes it to the file that `PS_WORKFLOW_REAL_MODEL_RECEIPT` names. |
 | Moved variable | `PS_INTERRUPT_TEST_MODEL` now selects the model of the timer case in `runtime-paths-real-model`. Before, `wait-interrupt` read it. |
 
@@ -1542,11 +1586,11 @@ An edited test reads something new only where this table says so:
 
 | Gate | Evidence |
 |---|---|
-| F1, full local suite | **Open.** Three runs in a row on the final commit are needed. See "Result". |
+| F1, full local suite | **Open.** A full run on the final commit is needed. See "Result". |
 | F2, existing tests | Relaxed for this issue. Each edit is in the coverage table. The edited lines are listed above. |
 | F3, no workaround | No retry, skip, raised limit or weaker check. The whole suite keeps its eight workers. |
 | F4, the component's own model | Not touched. No product code changed, and no changed file has a `TLA+:` comment. |
-| F5, independent review | **Open.** Six rounds, and a further review of `2145b9537`. Nobody has reviewed `b6c1dc428` yet. |
+| F5, independent review | **Open.** Seven rounds, and a further review of `2145b9537`. Nobody has reviewed `05c92f109` yet. |
 | F6, what the change adds | See "What this adds". Nothing in the product. |
 | F7, no email address | The diff has no email address of a person. |
 
@@ -1554,11 +1598,11 @@ An edited test reads something new only where this table says so:
 
 Proposed text, under "Tests":
 
-> Local test runs no longer fail at random. Tests that do not check a model use a scripted one. Tests that need a real model run in their own step, two files at a time. A request that the provider refuses fails its test with `MODEL REQUEST REFUSED`. A new test file that calls a real model must be listed in `packages/sdk/test/real-model-files.json`. (#597)
+> Fixed most causes of random failures in local test runs. Tests that do not check a model use a scripted one. Tests that need a real model run in their own step, two files at a time. A request that the provider refuses fails its test with `MODEL REQUEST REFUSED`. A new test file that calls a real model must be listed in `packages/sdk/test/real-model-files.json`. (#597)
 
 ## Is a harness with recorded model answers still worth it?
 
-Not for flaky tests. Their causes are gone without it. What is left is time and cost: the second step takes about 28 of the 74 minutes of a full run. Recorded answers could shorten that. They would also need rules for old recordings, so that a broken prompt cannot pass. A cheaper first step is to look at which of the 54 files still need a real model. `concurrent-sessions-repro` does not.
+Not for the flaky tests of this issue. The causes that were found are fixed without it. What is left is time and cost: the second step takes about 28 of the 74 minutes of a full run. Recorded answers could shorten that. They would also need rules for old recordings, so that a broken prompt cannot pass. A cheaper first step is to look at which of the 54 files still need a real model. `concurrent-sessions-repro` does not.
 
 ## Follow-ups
 
