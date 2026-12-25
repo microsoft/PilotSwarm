@@ -213,7 +213,7 @@ These limits did not change. In that full run, the first request in the line wai
 
 **The first full run on this branch**, before the review: 51 files of the second step in 30 minutes, with no refused request. The other 456 files took 43 minutes. It had 19 failures. Of these, 16 belong to issue 595 or need a Claude model.
 
-The other three were in `worker-provider-lifecycle`, and this change caused them. The setup file used `fetch`, which left a timer in the test process, and that test counts timers. The setup file now uses a plain HTTP request, and the test passes in the suite's configuration. The three full runs of the acceptance came later, on `bd867a32a` and `6c0d54454`. The report has all runs with their commits.
+The other three were in `worker-provider-lifecycle`, and this change caused them. The setup file used `fetch`, which left a timer in the test process, and that test counts timers. The setup file now uses a plain HTTP request, and the test passes in the suite's configuration. The three full runs of the acceptance came later, on `bd867a32a` and `6c0d54454`. The report lists the commit for each of these three runs.
 
 ### Results: the scripted tests check what they claim
 
