@@ -4,7 +4,7 @@
 
 ## Open points
 
-**No full run on the final commit yet.** Four full runs on `2145b9537` led to one more fix.
+The plan asked for three full runs in a row on the final code. One was done before the pull request, and it is clean. The owner's side accepted that, because this change is combined with others and that result gets its own full run.
 
 ## Review findings
 
@@ -58,7 +58,18 @@ The full runs then found one more fault of this change. See "Faults that the ful
 
 ## Result
 
-Four full runs on `2145b9537` had the same 16 known failures. Three of them had one more:
+**The full run on the final code is clean.** It ran on `bd867a32a`, on 25 December from 05:50 to 07:03 UTC. Only this report changed after that.
+
+| | Final run |
+|---|---|
+| Passed | 5,167 |
+| Failed | 16, all known (see the table of known failures below) |
+| Failed for another reason | 0 |
+| Skipped | 31 |
+| Requests to a real model | 460, none refused |
+| Real-model step | 27 minutes |
+
+Four earlier full runs on `2145b9537` had the same 16 known failures. Three of them had one more:
 
 | | `main` | Run 1 | Run 2 | Run 3 | Run 4 |
 |---|---|---|---|---|---|
@@ -70,7 +81,7 @@ Four full runs on `2145b9537` had the same 16 known failures. Three of them had 
 | Refused requests | 1,434 | 1 | 0 | 1 | 0 |
 | Cause of the other failure | | Another user of the model account, likely | none | Another user of the model account, proven | This change, fixed since |
 
-So these runs do not meet the acceptance. Each run is `./scripts/run-tests.sh` on PostgreSQL 16 with eight files at a time and `max_connections` of 1,600. A passive log between the gateway and the provider counted the requests of runs 2, 3 and 4. The numbers for `main` come from one run with a similar log.
+Each run is `./scripts/run-tests.sh` on PostgreSQL 16 with eight files at a time and `max_connections` of 1,600. A passive log between the gateway and the provider counted the requests of runs 2, 3 and 4. The numbers for `main` come from one run with a similar log.
 
 The 16 known failures are the same in each run, and `main` has them too. They are not part of this issue:
 
@@ -253,6 +264,7 @@ Each row names what the model did in the tests that moved, and a test in which a
 | `npm run lint` | `9e47ee6d3` | No error |
 | `node --test` with `real-model-step.test.mjs` and `real-model-recorder.test.mjs`, five times | `9e47ee6d3` | 56 passed each time |
 | `node scripts/check-repository-privacy.mjs` | `9e47ee6d3` | 0 findings |
+| `./scripts/run-tests.sh`, final run | `bd867a32a` | See "Result" |
 | `./scripts/run-tests.sh`, four runs | `2145b9537` | See "Result" |
 | Other parts of these four runs: TypeScript build, SDK unit tests, `horizon-store` unit tests, app tests, deploy script tests | `2145b9537` | All passed in each run |
 | `node --test .github/scripts/test/*.test.mjs scripts/test/*.test.mjs` | `f8145ba05` | 380 passed |
@@ -262,7 +274,7 @@ Each row names what the model did in the tests that moved, and a test in which a
 | `turn-control`, 120 copies, ten at a time | `7664d0de7` | 120 passed |
 | `workflow-notice-empty-answer-real-model`, 24 runs | `a54672ae5` | 24 passed |
 
-`9e47ee6d3` has not run with a real model yet. The full run will do that.
+The full run on `bd867a32a` is the first one with a real model on the final code.
 
 The browser cases ran when they were changed. They did not run again at the end.
 
@@ -288,6 +300,7 @@ None of these pull requests adds a test that calls a real model, so the list of 
 | 7 | `68fe9b4b2` | 6 findings | See "Review findings". | Five fixed, one is a known limit |
 | 8 | `9e28b5b10` | 5 findings | See "Review findings". | Four fixed, one is a known limit |
 | 9 | `fe671a3ff` | 7 findings | See "Review findings". | Six fixed in `9e47ee6d3`, one is a known limit |
+| 10 | `bd867a32a` | Approved, no findings | | |
 
 ## Compatibility
 
@@ -1604,11 +1617,11 @@ An edited test reads something new only where this table says so:
 
 | Gate | Evidence |
 |---|---|
-| F1, full local suite | **Open.** A full run on the final commit is needed. See "Result". |
+| F1, full local suite | One full run on the final code: 5,167 passed, and only the 16 known failures. See "Result". |
 | F2, existing tests | Relaxed for this issue. Each edit is in the coverage table. The edited lines are listed above. |
 | F3, no workaround | No retry, skip, raised limit or weaker check. The whole suite keeps its eight workers. |
 | F4, the component's own model | Not touched. No product code changed, and no changed file has a `TLA+:` comment. |
-| F5, independent review | Nine rounds, and a further review of `2145b9537`. The last one read `fe671a3ff`. After it, only its own small findings were changed, in `9e47ee6d3`. |
+| F5, independent review | Approved at `bd867a32a`, round 10. Only this report changed after that. |
 | F6, what the change adds | See "What this adds". Nothing in the product. |
 | F7, no email address | The diff has no email address of a person. |
 
@@ -1626,11 +1639,11 @@ Not for the flaky tests of this issue. The causes that were found are fixed with
 
 | Item | Detail |
 |---|---|
-| `workflow-sean-scenario` | Open. One case waited 30 seconds for a scripted answer, once, in one full run. Its cause is not known. The file ran 60 times, with 6 or 12 copies at a time. That is 480 cases, and all passed. It passed in all four full runs on `2145b9537`. The issue stays open for it. |
+| `workflow-sean-scenario` | Open. One case waited 30 seconds for a scripted answer, once, in one full run. Its cause is not known. The file ran 60 times, with 6 or 12 copies at a time. That is 480 cases, and all passed. It passed in all five full runs. The issue stays open for it. |
 | `workflow-approval-agent`, `workflow-carry` | They failed on a blocked HorizonDB test server only. This change does not touch them. |
 | One open request per model | The next request would wait until the provider has answered the one before. That would replace the estimate over reports that overlap, and the three limits of the token count above. In a clean run, own requests overlapped for only 1.7 of 28 minutes, so it would probably cost about 2 minutes. This is an estimate and not a test. First check that no test relies on requests at the same time. |
 | One real-model file at a time | It would cost at most about 28 minutes more, because the times of the files add up to about 55 minutes. It does not help against other users of the account. |
 | Two second steps at once on one account | Each has its own line, so the provider can still refuse a request. Such a test fails by name. |
 | GitHub Copilot's own service | The gateway was tested with a local stand-in, because the test machine has no GitHub token. A run with a token should confirm it. |
 | Files outside the approval | `concurrent-sessions-repro` calls a real model without need. |
-| `inspect-tools`, `smoke-api`, `workflow-loop-limits` | They failed in earlier runs, and the issue does not list them. All three passed in each of the four full runs on `2145b9537`. |
+| `inspect-tools`, `smoke-api`, `workflow-loop-limits` | They failed in earlier runs, and the issue does not list them. All three passed in each of the five full runs. |
