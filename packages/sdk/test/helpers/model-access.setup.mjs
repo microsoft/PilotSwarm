@@ -36,6 +36,7 @@ const catalogPath = join(dir, "model-providers.json");
 writeFileSync(catalogPath, JSON.stringify(catalogBehindGateway(gateway.catalog, { ...gateway, file })), { mode: 0o600 });
 process.env.PS_MODEL_PROVIDERS_PATH = catalogPath;
 process.env.MODEL_PROVIDERS_PATH = catalogPath;
+process.env.PS_TEST_MODEL_GATEWAY_URL = gateway.url;
 for (const [name, route] of Object.entries(NATIVE_ROUTES)) {
     process.env[name] = behindGateway(gateway.url, file, route, gateway.upstreams[route]);
 }

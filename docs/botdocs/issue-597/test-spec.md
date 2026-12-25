@@ -151,12 +151,15 @@ The checks of five cases then became stricter, and each passed three times again
 
 The recorder of that test gives open requests three seconds at the end. One request had no status, and the log at the provider's side had no line for it. So it still waited in the line of the gateway, and the recorder took it for a stuck call. The line is new in this change, so the failure was too.
 
-| Forced: the line holds a request for 3.5 seconds while the recorder waits | Recorder before | Recorder now |
+| Forced | Recorder before | Recorder now |
 |---|---|---|
-| The provider answers when it gets the request | `MODEL_FLUSH_TIMEOUT` | The answer arrives, and there is no error |
-| The provider never answers | `MODEL_FLUSH_TIMEOUT` before the request was sent | `MODEL_FLUSH_TIMEOUT`, three seconds after the request was sent |
+| The line holds a request for 3.5 seconds while the recorder waits. Then the provider answers. | `MODEL_FLUSH_TIMEOUT` before the request was sent | The answer arrives, and there is no error |
+| The same, but the provider never answers | `MODEL_FLUSH_TIMEOUT` before the request was sent | No error in the line. `MODEL_FLUSH_TIMEOUT` three seconds after the request was sent |
+| A second request begins while the recorder waits, and gets no answer. The first one ends after 2.3 seconds. | `MODEL_FLUSH_TIMEOUT` after three seconds | The same, with the gateway and without it |
 
-The three seconds did not change. The existing unit test of a stuck request passes without an edit. One thing differs: a request that starts while the recorder waits has its own three seconds, not the rest of the first ones.
+The three seconds did not change. All open requests share them, also one that begins later. Only the time in the line during these seconds is added, for the request that waited. The existing unit test of a stuck request passes without an edit.
+
+The recorder knows the gateway by the address that the setup file gives it. A provider without the gateway never gets the header, also when its address has the same form.
 
 **Other limits that a wait can use up.** A request waits 150 seconds at most. These limits are shorter, and a model must answer within them:
 
@@ -188,6 +191,8 @@ The other three were in `worker-provider-lifecycle`, and this change caused them
 | Three requests of 40,000 tokens are a minute old, and the provider reports 6,939 left | A request of 60,953 goes out at once | It goes out 10.9 seconds after the report |
 | The provider needs six minutes to give all tokens back, with 50,000 left | A request of 100,000 goes out after 60 seconds, with 91,551 back | It goes out after 73 seconds. A request of 200,000 is not sent, and its wait ends at 150 seconds. |
 | A stream ends its lines in CR, or a JSON answer has blank lines, and the next request succeeds | The refusal is not in the report | It is in the report. In a stream, that is so while the stream is still open. |
+| The provider needs two minutes for a whole limit and rounds its seconds down to 1. An answer has no rate headers. | A second request of 275,000 goes out after 60 seconds, before the provider has room | It goes out after two minutes |
+| An answer with status 200 begins with a byte order mark and has the refusal in its first event | The refusal is not in the report | It is in the report. The client gets the same bytes. |
 | Requests on their way are not taken off the balance | The simulated providers refuse a request in schedules 2 and 17 | No refusal in 500 schedules for each provider |
 | The model is quiet on the first notice, and not on a repeat | The notice test passes | It fails |
 | A stream with status 200 has the rate-limit error of another provider, and the next request succeeds | Four of nine forms leave the report empty | All of them are in the report |
@@ -219,7 +224,7 @@ The model-switch cases now wait for the end of the automatic continuation before
 | `switch-target.test.mjs` | A live switch works with two providers that have one model each. A GitHub Copilot model counts when its catalog entry or the worker has a token. |
 | `real-model-step.test.mjs`, the list | Every listed file exists. The two steps cover all files once. Each `*-real-model` file and each opt-in live file is in the list. |
 | `real-model-step.test.mjs`, refusals | A refusal counts once, also when a later request succeeds, when the answer breaks off, and inside a stream. The error forms of OpenAI, Azure and Anthropic count. A quoted refusal does not count. The expected answer to a request without the integration id does not count, and the same text on any other request does. |
-| `real-model-step.test.mjs`, the recorder | A request that waits in the line when its test ends gets its answer, without an error. A request that was sent and gets no answer is an error after three seconds. No provider gets the header. |
+| `real-model-step.test.mjs`, the recorder | A request that waits in the line when its test ends gets its answer, without an error. A request that was sent and gets no answer is an error after three seconds. A request that begins later has only the rest of the three seconds, with the gateway and without it. No provider gets the header. |
 | `real-model-step.test.mjs`, addresses | Azure addresses with and without a deployment reach the same path as before. A catalog with a decision provider still loads. A catalog that cannot be read stops the run. |
 | `real-model-step.test.mjs`, the line | The clock is controlled. A request waits for room. Small requests do not overtake a large one. A wait that is too long ends by name. Tokens come back as the provider reported it, in the header forms of OpenAI, Azure and Anthropic. Answers in another order, answers without headers and closed requests do not bring tokens back. When the provider gives no time for the return, the line goes on when the report is a minute old. |
 | `real-model-step.test.mjs`, three simulated providers | One gives its tokens back evenly in a minute, one in two minutes, and one counts a request for a minute. Each runs 500 schedules of ten minutes with random sizes and times, missing headers, closed requests and failed requests. The queue never sends more than the provider has left. With the two providers that need one minute, no request waits too long. |

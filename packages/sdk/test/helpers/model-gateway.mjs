@@ -87,9 +87,6 @@ export function behindGateway(gatewayUrl, file, route, upstream) {
     return `${gatewayUrl}/m/${file}/${route}${pathname === "/" ? "" : pathname}${search}`;
 }
 
-/** True for an address that `behindGateway` made. */
-export const isBehindGateway = (address) => /^http:\/\/127\.0\.0\.1:\d+\/m\/[\w-]+\/[\w-]+(?:[/?]|$)/.test(address);
-
 /** The catalog of one test file: each provider with a base URL gets its address behind the gateway. */
 export function catalogBehindGateway(catalog, { url, file, forward }) {
     return {
@@ -130,7 +127,7 @@ function reportIn(headers, now) {
     if (seconds === null || missing <= 0) return { limit, left, refill: 0, fullAfterMs: WINDOW_MS, periodMs: WINDOW_MS };
     // A provider may drop the part of a second, so one is added. No more than the limit comes back in a minute.
     const refill = Math.min(missing / (seconds + 1), limit * 1_000 / WINDOW_MS);
-    return { limit, left, refill, fullAfterMs: Math.max(WINDOW_MS, missing / refill * 1_000), periodMs: Math.max(WINDOW_MS, seconds * 1_000 * limit / missing) };
+    return { limit, left, refill, fullAfterMs: Math.max(WINDOW_MS, missing / refill * 1_000), periodMs: Math.max(WINDOW_MS, limit / refill * 1_000) };
 }
 
 /**
@@ -226,6 +223,7 @@ function watchForRefusal(status, isStream, { record, forget, isExpected }) {
     const refused = REFUSED_STATUS.has(status);
     const decoder = new StringDecoder("utf8");
     let text = "";
+    let atStart = true;
     let endedInCr = false;
     let refusal = null;
     const found = (message) => {
@@ -242,7 +240,11 @@ function watchForRefusal(status, isStream, { record, forget, isExpected }) {
     if (refused) found();
     return {
         data(chunk) {
-            const part = decoder.write(chunk);
+            let part = decoder.write(chunk);
+            if (part === "") return;
+            // A byte order mark is no part of the first line.
+            if (atStart) part = part.replace(/^\uFEFF/, "");
+            atStart = false;
             if (refused) {
                 text += part;
                 text = text.slice(0, 64_000);
@@ -250,7 +252,6 @@ function watchForRefusal(status, isStream, { record, forget, isExpected }) {
                 if (isExpected(text)) forget(refusal);
                 return;
             }
-            if (part === "") return;
             // A line of a stream ends in LF, CR LF or CR. The CR and the LF of one end can come in two chunks.
             text += (endedInCr && part[0] === "\n" ? part.slice(1) : part).replace(/\r\n?/g, "\n");
             endedInCr = part.endsWith("\r");

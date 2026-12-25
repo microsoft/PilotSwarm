@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
-import { isBehindGateway, TELL_WHEN_SENT } from "./model-gateway.mjs";
+import { TELL_WHEN_SENT } from "./model-gateway.mjs";
 
 const FLUSH_MS = 3_000;
 
@@ -84,8 +84,16 @@ export async function withRealModelRecorder(env, registry, plan, fn) {
     }
     if (!provider.baseUrl) throw new Error("BLOCKED: no usable model: the HTTP provider has no base URL.");
     const base = new URL(provider.baseUrl);
-    const inLine = isBehindGateway(provider.baseUrl);
-    const pendingTransports = new Map();
+    // model-access.setup.mjs names the gateway. Without it, the provider gets each request at once.
+    const gatewayUrl = process.env.PS_TEST_MODEL_GATEWAY_URL;
+    const isBehindGateway = Boolean(gatewayUrl) && provider.baseUrl.startsWith(`${gatewayUrl}/`);
+    /** The open requests: { enteredAt, sentAt, giveUp }. `sentAt` is null while a request waits in the gateway's line. */
+    const pendingTransports = new Set();
+    let nextChange = Promise.withResolvers();
+    const changed = () => {
+        nextChange.resolve();
+        nextChange = Promise.withResolvers();
+    };
     const server = createServer(async (incoming, outgoing) => {
         try {
             const chunks = [];
@@ -111,14 +119,27 @@ export async function withRealModelRecorder(env, registry, plan, fn) {
             const route = new URL(incoming.url, "http://127.0.0.1");
             target.pathname = route.pathname;
             target.search = route.search || base.search;
-            const headers = { ...incoming.headers, host: target.host, ...(inLine ? { [TELL_WHEN_SENT]: "1" } : {}) };
-            const sent = Promise.withResolvers();
-            if (!inLine) sent.resolve();
+            const headers = { ...incoming.headers, host: target.host, ...(isBehindGateway ? { [TELL_WHEN_SENT]: "1" } : {}) };
             let locallyCancelled = false, upstreamFailed = false, responseStarted = false, flushTimedOut = false;
-            const transport = Promise.withResolvers();
+            const enteredAt = performance.now();
+            const transport = {
+                enteredAt, sentAt: isBehindGateway ? null : enteredAt,
+                giveUp() {
+                    flushTimedOut = true;
+                    upstreamFailed = true;
+                    errors.push("MODEL_FLUSH_TIMEOUT");
+                    upstream.destroy();
+                    outgoing.destroy();
+                    settled();
+                },
+            };
+            const sent = () => {
+                transport.sentAt ??= performance.now();
+                changed();
+            };
             const settled = () => {
-                pendingTransports.delete(transport.promise);
-                transport.resolve();
+                pendingTransports.delete(transport);
+                changed();
             };
             const failed = (error, fallback) => {
                 if (locallyCancelled || flushTimedOut) return;
@@ -129,6 +150,7 @@ export async function withRealModelRecorder(env, registry, plan, fn) {
                 method: incoming.method, headers,
             }, response => {
                 responseStarted = true;
+                sent();
                 response.once("close", settled);
                 if (recorded) recorded.status = response.statusCode;
                 if (response.statusCode >= 400) {
@@ -142,18 +164,9 @@ export async function withRealModelRecorder(env, registry, plan, fn) {
                 });
                 response.pipe(outgoing);
             });
-            upstream.once("information", sent.resolve);
-            pendingTransports.set(transport.promise, {
-                sent: sent.promise,
-                giveUp() {
-                    flushTimedOut = true;
-                    upstreamFailed = true;
-                    errors.push("MODEL_FLUSH_TIMEOUT");
-                    upstream.destroy();
-                    outgoing.destroy();
-                    settled();
-                },
-            });
+            upstream.on("information", ({ statusCode }) => { if (statusCode === 102) sent(); });
+            pendingTransports.add(transport);
+            changed();
             upstream.on("error", error => {
                 failed(error, "MODEL_TRANSPORT_FAILED");
                 if (!outgoing.headersSent) outgoing.writeHead(502);
@@ -178,15 +191,22 @@ export async function withRealModelRecorder(env, registry, plan, fn) {
         }
     });
     /**
-     * The provider has three seconds to end its answer. A request that waits in the gateway's line is not with the
-     * provider yet, so its three seconds start when it is sent. The gateway ends a wait that is too long.
+     * All open requests have three seconds from the start of the flush, also one that begins later. Only the time in the
+     * gateway's line during the flush does not count: the provider does not have the request yet. The gateway ends a
+     * wait that is too long.
      */
-    const waitForAnswer = async ([closed, { sent, giveUp }]) => {
-        await Promise.race([closed, sent]);
-        const timer = new AbortController();
-        const answered = await Promise.race([closed.then(() => true), setTimeout(FLUSH_MS, false, timer)]);
-        timer.abort();
-        if (!answered && pendingTransports.has(closed)) giveUp();
+    const flushTransports = async () => {
+        const startedAt = performance.now();
+        const endOf = ({ enteredAt, sentAt }) => (sentAt === null ? Infinity
+            : startedAt + FLUSH_MS + Math.max(0, sentAt - Math.max(startedAt, enteredAt)));
+        while (pendingTransports.size) {
+            const next = Math.min(...[...pendingTransports].map(endOf));
+            const timer = new AbortController();
+            await Promise.race([nextChange.promise,
+                ...(next === Infinity ? [] : [setTimeout(Math.max(0, next - performance.now()), undefined, timer)])]);
+            timer.abort();
+            for (const transport of [...pendingTransports]) if (performance.now() >= endOf(transport)) transport.giveUp();
+        }
     };
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
@@ -203,7 +223,7 @@ export async function withRealModelRecorder(env, registry, plan, fn) {
             observe(manager) { observers.push(observeNativeModelRequests(manager, cliMetadata, errors)); },
             async flush() {
                 for (const observer of observers) await observer.flush();
-                while (pendingTransports.size) await Promise.all([...pendingTransports].map(waitForAnswer));
+                await flushTransports();
             },
         };
         try {

@@ -187,6 +187,7 @@ const STREAMED_REFUSALS = {
 const JSON_REFUSALS = {
     "in one line": '{"status":"failed","error":{"code":"rate_limit_exceeded","message":"no"}}',
     "with blank lines": '{\n\n"error":{"code":"rate_limit_exceeded","message":"no"}\r\n\r\n}',
+    "after a byte order mark": '\uFEFF{"error":{"code":"rate_limit_exceeded","message":"no"}}',
 };
 for (const [name, text] of Object.entries(STREAMED_REFUSALS)) {
     test(`a refusal inside an answer with status 200 stays recorded when the next request succeeds: ${name}`, async t => {
@@ -205,16 +206,19 @@ for (const [name, text] of Object.entries(STREAMED_REFUSALS)) {
 for (const [name, text] of Object.entries(JSON_REFUSALS)) {
     test(`a refusal in a whole JSON answer with status 200 stays recorded when the next request succeeds: ${name}`, async t => {
         const { post, refusals } = await withGateway(t, count => ({ headers: { "content-type": "application/json" }, body: count === 1 ? text : { output: "hi" } }));
-        await (await post("a")).text();
+        const answer = Buffer.from(await (await post("a")).arrayBuffer());
+        assert.equal(answer.toString(), text, "the client gets every byte");
         await (await post("a")).text();
         assert.deepEqual(await refusals("a"), [{ status: 200, message: "no" }]);
     });
 }
 
-test("the end of a line counts at once, also when its CR and LF come in two chunks", async t => {
+test("a refusal counts while its stream is open, with each end of a line and after a byte order mark, also in several chunks", async t => {
     for (const [end, chunks] of Object.entries({
         CR: ['data: {"type":"response.created"}\r\rdata: {"error":{"code":"rate_limit_exceeded","message":"no"}}\r\r'],
         "CR LF, split": ['data: {"type":"response.created"}\r', '\n\r', '\ndata: {"type":"error",\r', '\ndata: "error":{"type":"rate_limit_error","message":"no"}}\r', "\n\r", "\n"],
+        "a byte order mark": ['\uFEFFdata: {"error":{"code":"rate_limit_exceeded","message":"no"}}\n\n'],
+        "a byte order mark, split": [Buffer.from([0xef]), Buffer.from([0xbb, 0xbf]), 'data: {"error":{"code":"rate_limit_exceeded","message":"no"}}\n\n'],
     })) {
         const { post, refusals } = await withGateway(t, (count, res) => {
             if (count > 1) return { headers: { "content-type": "text/event-stream" }, body: 'data: {"type":"response.completed"}\n\n' };
@@ -400,8 +404,9 @@ test("a balance below nothing comes back too, and a request larger than the limi
     assert.equal((await other.at(30_900)).length, 1);
     assert.deepEqual((await other.at(31_100)).slice(1), ["above the limit sent"], "when the whole limit is free");
     above.answered();
-    assert.equal((await other.at(91_099)).length, 2);
-    assert.deepEqual((await other.at(91_100)).slice(2), ["last sent"], "a minute after its answer");
+    // Half of the limit in 30 to 31 seconds: the whole limit in 62.
+    assert.equal((await other.at(93_000)).length, 2);
+    assert.deepEqual((await other.at(93_200)).slice(2), ["last sent"], "62 seconds after its answer");
 });
 
 test("the seconds until all tokens are free can have the form of each provider", async () => {
@@ -484,6 +489,17 @@ test("a provider that gives its tokens back slowly keeps requests without an ans
     enter("next", 100_000);
     assert.equal((await at(129_000)).length, 2, "139,000 less 40,000");
     assert.equal((await at(131_000)).length, 3);
+});
+
+test("the seconds that a provider rounds down do not end the time of a request without headers too early", async () => {
+    // This provider gives 2,500 tokens back in a second. 4,999 are missing, so it says 1 second.
+    const { enter, at } = clockedQueue({ maxWaitMs: 200_000 });
+    enter("first", 1).answered(headers(295_001, 1));
+    enter("closed", 275_000).answered();
+    enter("next", 275_000);
+    assert.equal((await at(61_000)).length, 2, "the provider has 295,001 + 152,500 less 235,000 or more");
+    assert.equal((await at(119_000)).length, 2);
+    assert.deepEqual((await at(121_000)).slice(2), ["next sent"], "a whole limit needs two minutes");
 });
 
 test("the gateway gives the line the headers of an answer, and none when the request ended without one", async t => {
@@ -640,50 +656,93 @@ test("a request without room in the time limit ends by name and is not sent", as
     assert.deepEqual(await report("a"), { refusals: [], longestWaitMs: 0 }, "each report starts again");
 });
 
-/** The recorder of a real-model test, with the gateway as its provider. The line is held until `release`. */
-async function withRecorderInLine(t, answer, run) {
-    const line = Promise.withResolvers();
-    const createQueue = () => ({ enter: () => ({ outcome: line.promise, cancel() {}, answered() {} }), tick() {} });
-    const { seen, headersSeen, gateway, origin } = await withGateway(t, answer, { createQueue });
+/**
+ * The recorder of a real-model test, with a provider that keeps each request open until the test ends it (`replies`).
+ * `line` decides when a request leaves the gateway's line. Without `line` the recorder is directly in front of the
+ * provider, at an address that has the form of the gateway's.
+ */
+async function withRecorder(t, { line }, run) {
+    const replies = [];
+    const createQueue = () => ({ enter: () => ({ outcome: line, cancel() {}, answered() {} }), tick() {} });
+    const { seen, headersSeen, gateway, origin } = await withGateway(t, (_count, res) => { replies.push(res); }, { createQueue });
+    process.env.PS_TEST_MODEL_GATEWAY_URL = gateway.url;
     const baseDir = mkdtempSync(join(tmpdir(), "model-recorder-line-"));
-    t.after(() => rmSync(baseDir, { recursive: true }));
-    const provider = { id: "p", type: "openai", baseUrl: behindGateway(gateway.url, "a", 0, `${origin}/openai/v1`), models: [{ name: "m" }] };
+    t.after(() => {
+        delete process.env.PS_TEST_MODEL_GATEWAY_URL;
+        rmSync(baseDir, { recursive: true });
+    });
+    const baseUrl = behindGateway(line ? gateway.url : origin, "a", 0, `${origin}/openai/v1`);
+    const provider = { id: "p", type: "openai", baseUrl, models: [{ name: "m" }] };
     await withRealModelRecorder({ baseDir }, { allProviders: [provider] }, { model: { provider: "p", ref: "p:m" } }, async recorder => {
-        const { baseUrl } = JSON.parse(readFileSync(recorder.modelProvidersPath, "utf8")).providers[0];
-        const answered = fetch(`${baseUrl}/responses`, { method: "POST", body: JSON.stringify({ model: "m", input: "hello" }) })
-            .then(async response => ({ status: response.status, body: await response.json() }), () => null);
-        await until(() => recorder.requests.length === 1);
-        await run({ seen, headersSeen, recorder, answered, release: () => line.resolve("sent") });
+        const recorded = JSON.parse(readFileSync(recorder.modelProvidersPath, "utf8")).providers[0].baseUrl;
+        /** One request, and its answer: null when the connection was closed. */
+        const ask = () => fetch(`${recorded}/responses`, { method: "POST", body: JSON.stringify({ model: "m", input: "hello" }) })
+            .then(async response => ({ status: response.status, body: await response.text() })).catch(() => null);
+        await run({ seen, headersSeen, replies, recorder, ask });
     });
 }
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-test("a real-model test that ends while its request waits in the line gets the answer, and no error", async t => {
-    await withRecorderInLine(t, () => ({ body: { ok: true } }), async ({ seen, headersSeen, recorder, answered, release }) => {
+test("a real-model test that ends while its request waits in the line gets the answer, and no error", { timeout: 20_000 }, async t => {
+    const line = Promise.withResolvers();
+    await withRecorder(t, { line: line.promise }, async ({ seen, headersSeen, replies, recorder, ask }) => {
+        const answer = ask();
+        await until(() => recorder.requests.length === 1);
         const flushed = recorder.flush();
-        await new Promise(resolve => setTimeout(resolve, 3_500));
+        await pause(3_500);
         assert.equal(seen.length, 0, "the provider has no request yet");
-        release();
+        line.resolve("sent");
+        await until(() => replies.length === 1);
+        replies[0].end("ok");
         await flushed;
         assert.deepEqual(recorder.errors, []);
-        assert.deepEqual(await answered, { status: 200, body: { ok: true } });
+        assert.deepEqual(await answer, { status: 200, body: "ok" });
         assert.equal(recorder.requests[0].status, 200);
         assert.equal(seen.length, 1);
         assert.ok(!headersSeen[0].includes(TELL_WHEN_SENT), "the header is only for the gateway");
     });
 });
 
-test("a request that left the line and gets no answer is an error after three seconds", async t => {
-    await withRecorderInLine(t, () => null, async ({ seen, recorder, answered, release }) => {
+test("a request that left the line and gets no answer is an error after three seconds", { timeout: 20_000 }, async t => {
+    const line = Promise.withResolvers();
+    await withRecorder(t, { line: line.promise }, async ({ seen, recorder, ask }) => {
+        const answer = ask();
+        await until(() => recorder.requests.length === 1);
         const flushed = recorder.flush();
-        await new Promise(resolve => setTimeout(resolve, 500));
-        release();
+        await pause(3_500);
+        assert.equal(seen.length, 0, "the provider has no request yet");
+        assert.deepEqual(recorder.errors, [], "the wait in the line is no error");
+        line.resolve("sent");
         await until(() => seen.length === 1);
         const sentAt = performance.now();
         await flushed;
         const waited = performance.now() - sentAt;
         assert.ok(waited > 2_500 && waited < 5_000, `three seconds, with room for a busy machine (${Math.round(waited)} ms)`);
         assert.deepEqual(recorder.errors, ["MODEL_FLUSH_TIMEOUT"]);
-        assert.equal(await answered, null, "the client's connection is closed");
+        assert.equal(await answer, null, "the client's connection is closed");
         assert.equal(seen.length, 1, "not sent again");
     });
 });
+
+for (const [name, line] of [["a provider without the gateway, at an address of the same form", undefined], ["the gateway, with room in the line", Promise.resolve("sent")]]) {
+    test(`a request that begins while the recorder waits has only the rest of the three seconds: ${name}`, { timeout: 20_000 }, async t => {
+        await withRecorder(t, { line }, async ({ seen, headersSeen, replies, recorder, ask }) => {
+            const first = ask();
+            await until(() => replies.length === 1);
+            const startedAt = performance.now();
+            const flushed = recorder.flush();
+            const second = ask();
+            await until(() => replies.length === 2);
+            await pause(2_300);
+            replies[0].end("ok");
+            assert.deepEqual(await first, { status: 200, body: "ok" });
+            await flushed;
+            const waited = performance.now() - startedAt;
+            assert.ok(waited > 2_900 && waited < 5_000, `three seconds, with room for a busy machine (${Math.round(waited)} ms)`);
+            assert.deepEqual(recorder.errors, ["MODEL_FLUSH_TIMEOUT"]);
+            assert.equal(await second, null);
+            assert.equal(seen.length, 2);
+            assert.ok(headersSeen.every(names => !names.includes(TELL_WHEN_SENT)), "no provider gets the header");
+        });
+    });
+}
