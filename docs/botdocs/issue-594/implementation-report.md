@@ -26,7 +26,7 @@ A session that has read done, cancel or delete always ends as asked: when its su
 
 ## Deviations from the specs
 
-None. The specs were corrected with the code in each review round. A report for the messages from before the command was built, reviewed in round 4 and taken out again, because it grew too large for this change.
+None. The specs were corrected with the code in each review round. A report for the messages from before the command was built and reviewed in round 4. It is taken out again, because it grew too large for this change.
 
 ## Tests
 
