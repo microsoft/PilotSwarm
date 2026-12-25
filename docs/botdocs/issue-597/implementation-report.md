@@ -4,7 +4,7 @@
 
 ## Open points
 
-The full run with the last three changes and their review are open.
+The full run with the last three changes had one refused request. The repeated real-model step on the final code was clean. See "Result".
 
 ## Review findings
 
@@ -58,7 +58,22 @@ The full runs then found one more fault of this change. See "Faults that the ful
 
 ## Result
 
-**The full run with the last three changes is open.**
+**The last three changes ran in a full run and in one repeated step.** Both runs used a local merge with #596, and `PS_TEST_SECOND_MODEL` named `gpt-6.1-sol`.
+
+| | Full run | Only the real-model step, repeated |
+|---|---|---|
+| Commit of this branch | `c8eddb070` | `fce7ac501`, the final test code |
+| UTC, 25 December | 21:30 to 22:48 | 23:04 to 23:32 |
+| Passed | 5,184 | 283 |
+| Failed | 1 | 0 |
+| Requests to a real model | Not logged | 475 |
+| Refused requests | 1 | 0 |
+
+The full run is not clean. `concurrent-sessions-repro` failed with `MODEL REQUEST REFUSED`. All 16 former known failures passed, also the three tests that need a second model.
+
+The likely cause is another user of the model account. Other work ran real-model tests on the same account from about 22:28 to 22:39 UTC. The request was refused between 22:36 and 22:41. The provider served 549 requests of `gpt-5.6-terra` in that step, and 451 and 459 in runs B and C. It counted two refusals, and this run recorded one. This run had no log of its own requests, so the cause is not proven.
+
+The real-model step was then repeated without other work on the account. After `c8eddb070`, only `contracts`, `runtime-paths-real-model`, `tool-results.mjs` with its unit test, and documents changed. There was no second full run.
 
 **Three clean full runs in a row** came before the last three changes. The code was the same in all three, and only this report changed between them.
 
@@ -285,10 +300,14 @@ Each row names what the model did in the tests that moved, and a test in which a
 | `npm run lint` | `9e47ee6d3` | No error |
 | `node --test` with `real-model-step.test.mjs` and `real-model-recorder.test.mjs`, five times | `9e47ee6d3` | 56 passed each time |
 | `node scripts/check-repository-privacy.mjs` | `9e47ee6d3` | 0 findings |
-| `./scripts/run-tests.sh`, with the last three changes and #596 | `c8eddb070` | See "Result" |
+| `./scripts/run-tests.sh`, with #596 and a second model | `c8eddb070` | 5,184 passed, 1 failed. See "Result". |
+| Only the real-model step, with #596 and a second model | `fce7ac501` | 283 passed, 0 failed. See "Result". |
 | `./scripts/run-tests.sh`, three runs | `bd867a32a`, `6c0d54454` | See "Result" |
-| `tool-results.test.mjs` and `test-model-summary.test.mjs` | `c8eddb070` | 23 passed |
-| `npm run lint` and the privacy check | `c8eddb070` | No error, 0 findings |
+| `tool-results.test.mjs` and `test-model-summary.test.mjs` | `bc79e836f`, `c8eddb070` | 7 and 16 passed |
+| `npm run lint` and the privacy check | `bc79e836f` | No error, 0 findings |
+| `contracts.test.js`, the whole file, three times | `bc79e836f` | 17 passed each time |
+| The case that repeats the tool list, 20 times on `gpt-6.1-sol` and 20 times on `gpt-5.6-sol` | `bc79e836f` | 40 passed |
+| The same case with `store_fact` dropped on the way, three times | `bc79e836f` | 3 failed, as they must, and each names `store_fact` |
 | `./scripts/run-tests.sh`, four runs | `2145b9537` | See "Result" |
 | Other parts of these four runs: TypeScript build, SDK unit tests, `horizon-store` unit tests, app tests, deploy script tests | `2145b9537` | All passed in each run |
 | `node --test .github/scripts/test/*.test.mjs scripts/test/*.test.mjs` | `f8145ba05` | 380 passed |
@@ -327,6 +346,7 @@ None of these pull requests adds a test that calls a real model, so the list of 
 | 10 | `bd867a32a` | Approved, no findings | | |
 | 11 | `19c61a917` | 10 findings | The new case accepted an answer that was no plain list, and an empty list. It could not pick between two providers of one model. Seven tools were not in the list of tools that the tested sessions must declare. Some statements in the documents were wrong. | Fixed in `2ba29f2ee` and after round 12. One is a limit in [design-spec.md](design-spec.md), section (f). |
 | 12 | `ff72f905d` | 5 findings | A list in a code fence with Windows line ends does not count. One comment and some statements in the documents were not exact. | Fixed |
+| 13 | `bf0e7c1d5` | Approved, one point of wording | | Corrected |
 
 ## Compatibility
 
@@ -1737,11 +1757,11 @@ An edited test reads something new only where this table says so:
 
 | Gate | Evidence |
 |---|---|
-| F1, full local suite | Three clean full runs before the last three changes. The run with them is open. See "Result". |
+| F1, full local suite | Three clean full runs before the last three changes. The full run with them had one refused request and no other failure. The repeated real-model step on the final code was clean. See "Result". |
 | F2, existing tests | Relaxed for this issue. Each edit is in the coverage table. The edited lines are listed above. |
 | F3, no workaround | No retry, skip, raised limit or weaker check. The whole suite keeps its eight workers. |
 | F4, the component's own model | Not touched. No product code changed, and no changed file has a `TLA+:` comment. |
-| F5, independent review | Approved at `bd867a32a`, round 10. The review of the last three changes is open. |
+| F5, independent review | Approved at `bd867a32a`, round 10, and at `bf0e7c1d5`, round 13, for the last three changes. Only documents changed after that. |
 | F6, what the change adds | See "What this adds". Nothing in the product. |
 | F7, no email address | The diff has no email address of a person. |
 
@@ -1759,11 +1779,11 @@ Not for the flaky tests of this issue. The causes that were found are fixed with
 
 | Item | Detail |
 |---|---|
-| `workflow-sean-scenario` | Open. One case waited 30 seconds for a scripted answer, once, in one full run. Its cause is not known. The file ran 60 times, with 6 or 12 copies at a time. That is 480 cases, and all passed. It passed in the seven full runs of this branch that "Result" lists, and in the run with #596. The issue stays open for it. |
+| `workflow-sean-scenario` | Open. One case waited 30 seconds for a scripted answer, once, in one full run. Its cause is not known. The file ran 60 times, with 6 or 12 copies at a time. That is 480 cases, and all passed. It passed in the seven full runs of this branch that "Result" lists, and in both runs with #596. The issue stays open for it. |
 | `workflow-approval-agent`, `workflow-carry` | They failed on a blocked HorizonDB test server only. This change does not touch them. |
 | One open request per model | The next request would wait until the provider has answered the one before. That would replace the estimate over reports that overlap, and the three limits of the token count above. In a clean run, own requests overlapped for only 1.7 of 28 minutes, so it would probably cost about 2 minutes. This is an estimate and not a test. First check that no test relies on requests at the same time. |
 | One real-model file at a time | It would cost at most about 28 minutes more, because the times of the files add up to about 55 minutes. It does not help against other users of the account. |
 | Two second steps at once on one account | Each has its own line, so the provider can still refuse a request. Such a test fails by name. |
 | GitHub Copilot's own service | The gateway was tested with a local stand-in, because the test machine has no GitHub token. A run with a token should confirm it. |
 | Files outside the approval | `concurrent-sessions-repro` calls a real model without need. |
-| `inspect-tools`, `smoke-api`, `workflow-loop-limits` | They failed in earlier runs, and the issue does not list them. All three passed in the same eight runs. |
+| `inspect-tools`, `smoke-api`, `workflow-loop-limits` | They failed in earlier runs, and the issue does not list them. All three passed in the same nine runs. |

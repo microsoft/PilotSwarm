@@ -73,8 +73,8 @@ With the name `gpt-5.6-terra`, the scripted endpoint gets the same 67 tools as t
 
 | New real-model case | Result |
 |---|---|
-| In the real-model step, on `gpt-5.6-sol` and on `gpt-6.1-sol` | 20 of 20 pass on each |
-| A proxy drops `store_fact` on the way to the provider | 6 of 6 fail and name `store_fact` |
+| In the real-model step, on `gpt-5.6-sol` and on `gpt-6.1-sol` | 20 of 20 pass on each, also with the final, stricter check |
+| A proxy drops `store_fact` on the way to the provider | 6 of 6 fail and name `store_fact`, and 3 of 3 with the final check |
 
 The prompt was chosen with one recorded request, sent again and again:
 
