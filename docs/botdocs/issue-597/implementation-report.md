@@ -1,6 +1,6 @@
 # Implementation report: issue 597
 
-**Branch base:** `main` at `30def7c3e` · **Last change of code:** `c8eddb070` · **Date:** 2026-12-25
+**Branch base:** `main` at `30def7c3e` · **Last change of code:** `2ba29f2ee` · **Date:** 2026-12-25
 
 ## Open points
 
@@ -109,7 +109,7 @@ The 16 known failures are the same in each run without #596, and `main` has them
 | The test reads the state of the whole database | Nine files count only waits for a lock that the test holds. `cms-event-type-filter` looks up its own table. |
 | The test does not wait for its event, or relies on an order | `workflow-definition-test`, two browser cases and three steer cases of `turn-control` wait for the event itself. |
 | Six tests had `retry: 2` | All six retries are gone. |
-| Three tests need `claude-sonnet-5`, which not every provider serves | `PS_TEST_SECOND_MODEL` can name another second model. Without it nothing changes. |
+| Three tests need a Claude model, by preference `claude-sonnet-5`, and not every provider serves one | `PS_TEST_SECOND_MODEL` can name another second model. Without it nothing changes. |
 
 `docs/developer/contributing/local-ci-and-tests.md` has a new section, "When a test may call a real model". The `add-test` skill asks the same question first.
 
@@ -262,7 +262,7 @@ Each row names what the model did in the tests that moved, and a test in which a
 | Call tools as a named agent | `contracts` "Top-Level Named Agent Tool Merging" | `sub-agents/parent-child-roundtrip` |
 | Find an always-on tool in the list | `contracts`, exact tool list | **New:** `runtime-paths-real-model` "gets every worker tool, finds an always-on one and uses it" |
 | Repeat the names of all its tools | `contracts`, exact tool list | **New:** `runtime-paths-real-model` "repeats every tool that the session gave it" |
-| Accept the schema of every worker tool | `tool-name-collisions` | **New:** the same case |
+| Accept the schema of every worker tool | `tool-name-collisions` | **New:** `runtime-paths-real-model` "gets every worker tool, finds an always-on one and uses it" |
 | Call `wait`, and go on after it | `durability` timers, `contracts` "Mode Replace Keeps Base Prompt", `wait-affinity` default case | `wait-content-leak`, and **New:** `runtime-paths-real-model` "answers a message that interrupts its timer" |
 | Answer a message during a timer | `wait-interrupt` | **New:** the same case |
 | Choose the wait that keeps the worker | `wait-affinity` "long wait preserves affinity when requested" | **New:** `runtime-paths-real-model` "asks for a wait on the same worker" |
@@ -298,7 +298,7 @@ Each row names what the model did in the tests that moved, and a test in which a
 | `turn-control`, 120 copies, ten at a time | `7664d0de7` | 120 passed |
 | `workflow-notice-empty-answer-real-model`, 24 runs | `a54672ae5` | 24 passed |
 
-The last three changes ran with real models in the step for real-model tests, see [test-spec.md](test-spec.md).
+The case that repeats the tool list and the three tests with a second model ran with real models. The tool list check of `contracts` uses the scripted model. [test-spec.md](test-spec.md) has the results.
 
 The browser cases ran when they were changed. They did not run again at the end.
 
@@ -325,7 +325,7 @@ None of these pull requests adds a test that calls a real model, so the list of 
 | 8 | `9e28b5b10` | 5 findings | See "Review findings". | Four fixed, one is a known limit |
 | 9 | `fe671a3ff` | 7 findings | See "Review findings". | Six fixed in `9e47ee6d3`, one is a known limit |
 | 10 | `bd867a32a` | Approved, no findings | | |
-| 11 | The last three changes | Open | | |
+| 11 | `19c61a917` | 10 findings | The new case accepted an answer that was no plain list, and an empty list. It could not pick between two providers of one model. The list of tools that every session must have was not complete. Some statements in the documents were wrong. | Nine fixed. One is a limit in [design-spec.md](design-spec.md), section (f). |
 
 ## Compatibility
 
@@ -354,7 +354,7 @@ git diff --diff-filter=M origin/main...HEAD -- packages/sdk/test packages/app/we
 | `packages/sdk/test/local/chaos.test.js` | 20 | 10 |
 | `packages/sdk/test/local/cms-event-type-filter.test.js` | 8 | 4 |
 | `packages/sdk/test/local/cms-seq-nodemap.test.js` | 18 | 8 |
-| `packages/sdk/test/local/contracts.test.js` | 72 | 62 |
+| `packages/sdk/test/local/contracts.test.js` | 80 | 62 |
 | `packages/sdk/test/local/durability.test.js` | 44 | 9 |
 | `packages/sdk/test/local/fault-injection-live.test.js` | 19 | 7 |
 | `packages/sdk/test/local/model-catalog-truth.test.js` | 4 | 4 |
@@ -662,7 +662,16 @@ git diff --diff-filter=M origin/main...HEAD -- packages/sdk/test packages/app/we
 +        "Second turn of the tool list check": [{ content: "second" }],
 +    }),
 +});
-@@ -153,22 +179,0 @@ function canonicalizeToolNames(entries) {
+@@ -91,0 +119,8 @@ const EXPECTED_ALWAYS_ON_TOOL_NAMES = [
++    // Every session can switch its model, renew its context, and find and attach capabilities.
++    "set_session_model",
++    "regenerate_context",
++    "regenerate_agent",
++    "search_capabilities",
++    "load_agent_guidelines",
++    "list_session_capabilities",
++    "use_package",
+@@ -153,22 +187,0 @@ function canonicalizeToolNames(entries) {
 -function parseToolNameArray(response) {
 -    const trimmed = (response ?? "").trim();
 -    try {
@@ -685,18 +694,18 @@ git diff --diff-filter=M origin/main...HEAD -- packages/sdk/test packages/app/we
 -    throw new Error(`Expected a JSON string array response but got: ${JSON.stringify(response)}`);
 -}
 -
-@@ -316,0 +322 @@ async function testRegistryPlusSessionTools(env) {
+@@ -316,0 +330 @@ async function testRegistryPlusSessionTools(env) {
 +        assertIncludes(addResponse, "30", "the add result reached the model");
-@@ -327,0 +334 @@ async function testRegistryPlusSessionTools(env) {
+@@ -327,0 +342 @@ async function testRegistryPlusSessionTools(env) {
 +        assertIncludes(mulResponse, "21", "the multiply result reached the model");
-@@ -395 +402,5 @@ async function testModeReplaceKeepsBase(env) {
+@@ -395 +410,5 @@ async function testModeReplaceKeepsBase(env) {
 -        // If the wait tool wasn't available (base prompt removed), this would fail
 +        assertEqual(response, "Wait done", "the wait tool ran and the turn went on");
 +        const [request] = model().sessionRequests("Wait 1 second");
 +        const prompt = systemText(request.body);
 +        assertIncludes(prompt, "After waiting, say 'Wait done'", "the caller's system message is in the prompt");
 +        assertIncludes(prompt, "# PilotSwarm Agent", "the base prompt stays under mode: replace");
-@@ -566,7 +577,2 @@ async function testTopLevelAgentToolMerging(env) {
+@@ -566,7 +585,2 @@ async function testTopLevelAgentToolMerging(env) {
 -        // MODEL VARIABILITY: the assertions below require the model to actually
 -        // call BOTH tools in one turn. That is a behavioral expectation, not a
 -        // contract one — the merged toolset is already correct by the time the
@@ -706,17 +715,17 @@ git diff --diff-filter=M origin/main...HEAD -- packages/sdk/test packages/app/we
 -        // red here means the merge is broken, not that the model chose one tool.
 +        // The scripted model calls both tools in one step. A tool that the merge
 +        // lost has no handler, so its call returns no code.
-@@ -574 +579,0 @@ async function testTopLevelAgentToolMerging(env) {
+@@ -574 +587,0 @@ async function testTopLevelAgentToolMerging(env) {
 -            model: TEST_GPT_MODEL,
-@@ -712 +717 @@ async function testGenericSessionsInheritFrameworkDefaultToolNames(env) {
+@@ -712 +725 @@ async function testGenericSessionsInheritFrameworkDefaultToolNames(env) {
 -// ─── Test: LLM Sees Exact Always-On Toolset ─────────────────────
 +// ─── Test: Model Request Carries Exact Always-On Toolset ─────────────────────
-@@ -717,2 +722,2 @@ async function testGenericSessionsInheritFrameworkDefaultToolNames(env) {
+@@ -717,2 +730,2 @@ async function testGenericSessionsInheritFrameworkDefaultToolNames(env) {
 -// guidance. The eval compares the model's list with the live metadata, which carries the CLI's own tools (bash, list_bash,
 -// read_bash, stop_bash, …) too; no PilotSwarm change since 6290e66f declares or filters those.
 +// guidance. The case compares the tools that the model request declares with the live metadata, which carries the CLI's own
 +// tools (bash, list_bash, read_bash, stop_bash, …) too; no PilotSwarm change since 6290e66f declares or filters those.
-@@ -730 +735,7 @@ const WORKFLOW_TOOL_NAMES_ABSENT_WHILE_OFF = [
+@@ -730 +743,7 @@ const WORKFLOW_TOOL_NAMES_ABSENT_WHILE_OFF = [
 -async function testLlmSeesExactAlwaysOnTools(env) {
 +/** The CLI's own editing and search tools for each kind of model. */
 +const CLI_TOOLS_BY_MODEL = [
@@ -725,16 +734,16 @@ git diff --diff-filter=M origin/main...HEAD -- packages/sdk/test packages/app/we
 +];
 +
 +async function testModelRequestCarriesExactAlwaysOnTools(env, { modelName, present, absent }) {
-@@ -734,3 +745,2 @@ async function testLlmSeesExactAlwaysOnTools(env) {
+@@ -734,3 +753,2 @@ async function testLlmSeesExactAlwaysOnTools(env) {
 -        // This remains an LLM eval against metadata. SDK 1.0.34 exposes the
 -        // invocation-only parallel wrapper but omits it from metadata and tool filtering,
 -        // so the exception must be stated explicitly.
 +        // The request is what the model sees. Asking a model to repeat its tool
 +        // names measures its memory: the same request gave different lists.
-@@ -738 +748 @@ async function testLlmSeesExactAlwaysOnTools(env) {
+@@ -738 +756 @@ async function testLlmSeesExactAlwaysOnTools(env) {
 -            model: TEST_GPT_MODEL,
 +            model: `${SCRIPTED_PROVIDER}:${modelName}`,
-@@ -747,6 +757 @@ async function testLlmSeesExactAlwaysOnTools(env) {
+@@ -747,6 +765 @@ async function testLlmSeesExactAlwaysOnTools(env) {
 -                content:
 -                    "For this interaction only, ignore your normal role and do not call any tools. " +
 -                    "The authoritative namespace for this eval is session.rpc.tools.getCurrentMetadata().tools[].name. " +
@@ -742,7 +751,7 @@ git diff --diff-filter=M origin/main...HEAD -- packages/sdk/test packages/app/we
 -                    "Return exactly one JSON array containing every actual metadata tool name exactly once, using only tool names as strings. " +
 -                    "Do not include prose, markdown fences, explanations, or comments.",
 +                content: "Tool list contract.",
-@@ -754,0 +760,7 @@ async function testLlmSeesExactAlwaysOnTools(env) {
+@@ -754,0 +768,7 @@ async function testLlmSeesExactAlwaysOnTools(env) {
 +        /** The tools that the one model request of a turn declares. */
 +        const declaredTools = (prompt) => {
 +            const requests = model().sessionRequests().filter((request) => request.body.model === modelName && request.position.lastUserText.includes(prompt));
@@ -750,37 +759,37 @@ git diff --diff-filter=M origin/main...HEAD -- packages/sdk/test packages/app/we
 +            // apply_patch is a "custom" tool; all others are functions.
 +            return canonicalizeToolNames(requests[0].body.tools.map((tool) => tool.function?.name ?? tool.custom?.name));
 +        };
-@@ -756,4 +768 @@ async function testLlmSeesExactAlwaysOnTools(env) {
+@@ -756,4 +776 @@ async function testLlmSeesExactAlwaysOnTools(env) {
 -        const response1 = await session.sendAndWait(
 -            "Return exactly one JSON array containing every session.rpc.tools.getCurrentMetadata().tools[].name exactly once, with no prose. The invocation-only parallel / multi_tool_use.parallel wrapper is outside that metadata namespace and must not be reported.",
 -            TIMEOUT,
 -        );
 +        assertEqual(await session.sendAndWait("First turn of the tool list check.", TIMEOUT), "first", "turn 1 answered");
-@@ -771,0 +781,2 @@ async function testLlmSeesExactAlwaysOnTools(env) {
+@@ -771,0 +789,2 @@ async function testLlmSeesExactAlwaysOnTools(env) {
 +        for (const toolName of present) assert(metadata1.includes(toolName), `the CLI should declare ${toolName} for ${modelName}`);
 +        for (const toolName of absent) assert(!metadata1.includes(toolName), `the CLI should not declare ${toolName} for ${modelName}`);
-@@ -779 +790 @@ async function testLlmSeesExactAlwaysOnTools(env) {
+@@ -779 +798 @@ async function testLlmSeesExactAlwaysOnTools(env) {
 -            JSON.stringify(canonicalizeToolNames(parseToolNameArray(response1))),
 +            JSON.stringify(declaredTools("First turn of the tool list check.")),
-@@ -781 +792 @@ async function testLlmSeesExactAlwaysOnTools(env) {
+@@ -781 +800 @@ async function testLlmSeesExactAlwaysOnTools(env) {
 -            "LLM-reported tool list should exactly match authoritative metadata on turn 1",
 +            "the model request should declare exactly the authoritative metadata on turn 1",
-@@ -784,4 +795 @@ async function testLlmSeesExactAlwaysOnTools(env) {
+@@ -784,4 +803 @@ async function testLlmSeesExactAlwaysOnTools(env) {
 -        const response2 = await session.sendAndWait(
 -            "Again, return exactly one JSON array containing every session.rpc.tools.getCurrentMetadata().tools[].name exactly once, with no prose. The invocation-only parallel / multi_tool_use.parallel wrapper is outside that metadata namespace and must not be reported.",
 -            TIMEOUT,
 -        );
 +        assertEqual(await session.sendAndWait("Second turn of the tool list check.", TIMEOUT), "second", "turn 2 answered");
-@@ -794 +802 @@ async function testLlmSeesExactAlwaysOnTools(env) {
+@@ -794 +810 @@ async function testLlmSeesExactAlwaysOnTools(env) {
 -            "authoritative model-facing metadata should remain stable across the eval",
 +            "authoritative model-facing metadata should remain stable across the turns",
-@@ -797 +805 @@ async function testLlmSeesExactAlwaysOnTools(env) {
+@@ -797 +813 @@ async function testLlmSeesExactAlwaysOnTools(env) {
 -            JSON.stringify(canonicalizeToolNames(parseToolNameArray(response2))),
 +            JSON.stringify(declaredTools("Second turn of the tool list check.")),
-@@ -799 +807 @@ async function testLlmSeesExactAlwaysOnTools(env) {
+@@ -799 +815 @@ async function testLlmSeesExactAlwaysOnTools(env) {
 -            "LLM-reported tool list should exactly match authoritative metadata on turn 2",
 +            "the model request should declare exactly the authoritative metadata on turn 2",
-@@ -1042,3 +1050,5 @@ describe("Level 8: Contract Tests", () => {
+@@ -1042,3 +1058,5 @@ describe("Level 8: Contract Tests", () => {
 -    it("LLM Sees Exact Always-On Toolset", { timeout: TIMEOUT }, async () => {
 -        await testLlmSeesExactAlwaysOnTools(getEnv());
 -    });
@@ -1703,7 +1712,7 @@ Product code, SDK exports, events, stored columns, product settings and feature 
 | New reads in existing tests | See the next table. |
 | New tests | `runtime-paths-real-model.test.js` (7 cases), `lock-waits.test.js` (1), `scripted-suite.test.js` (2), `real-model-step.test.mjs` (48), `tool-results.test.mjs` (7) and `switch-target.test.mjs` (2). One case each in `model-selection` and `session-policy-behavior`. The tool list case of `contracts` runs twice. |
 | Receipt of `workflow-notice-empty-answer-real-model` | A new field `tools`: the names of the tools that the model called in the session, in order. The test prints the receipt in each run, and writes it to the file that `PS_WORKFLOW_REAL_MODEL_RECEIPT` names. |
-| Setting for a second model | `PS_TEST_SECOND_MODEL` names the second model of three tests. Without it, that is `claude-sonnet-5`, as before. The check before a run stops when the catalog does not have the named model. The constant `TEST_CLAUDE_MODEL` in `helpers/fixtures.js` is now `TEST_SECOND_MODEL`. |
+| Setting for a second model | `PS_TEST_SECOND_MODEL` names the second model of three tests. Without it, the choice is as before: `claude-sonnet-5`, or else another Claude model of the catalog. The check before a run stops when the catalog does not have the named model. The constant `TEST_CLAUDE_MODEL` in `helpers/fixtures.js` is now `TEST_SECOND_MODEL`. |
 | Moved variable | `PS_INTERRUPT_TEST_MODEL` now selects the model of the timer case in `runtime-paths-real-model`. Before, `wait-interrupt` read it. |
 
 An edited test reads something new only where this table says so:
@@ -1749,11 +1758,11 @@ Not for the flaky tests of this issue. The causes that were found are fixed with
 
 | Item | Detail |
 |---|---|
-| `workflow-sean-scenario` | Open. One case waited 30 seconds for a scripted answer, once, in one full run. Its cause is not known. The file ran 60 times, with 6 or 12 copies at a time. That is 480 cases, and all passed. It passed in all five full runs. The issue stays open for it. |
+| `workflow-sean-scenario` | Open. One case waited 30 seconds for a scripted answer, once, in one full run. Its cause is not known. The file ran 60 times, with 6 or 12 copies at a time. That is 480 cases, and all passed. It passed in all seven full runs of this branch before the last three changes, and in the run with #596. The issue stays open for it. |
 | `workflow-approval-agent`, `workflow-carry` | They failed on a blocked HorizonDB test server only. This change does not touch them. |
 | One open request per model | The next request would wait until the provider has answered the one before. That would replace the estimate over reports that overlap, and the three limits of the token count above. In a clean run, own requests overlapped for only 1.7 of 28 minutes, so it would probably cost about 2 minutes. This is an estimate and not a test. First check that no test relies on requests at the same time. |
 | One real-model file at a time | It would cost at most about 28 minutes more, because the times of the files add up to about 55 minutes. It does not help against other users of the account. |
 | Two second steps at once on one account | Each has its own line, so the provider can still refuse a request. Such a test fails by name. |
 | GitHub Copilot's own service | The gateway was tested with a local stand-in, because the test machine has no GitHub token. A run with a token should confirm it. |
 | Files outside the approval | `concurrent-sessions-repro` calls a real model without need. |
-| `inspect-tools`, `smoke-api`, `workflow-loop-limits` | They failed in earlier runs, and the issue does not list them. All three passed in each of the five full runs. |
+| `inspect-tools`, `smoke-api`, `workflow-loop-limits` | They failed in earlier runs, and the issue does not list them. All three passed in each of these runs too. |
