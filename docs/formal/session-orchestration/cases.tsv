@@ -267,6 +267,7 @@ fault.or-deadline-fails	fault.or-deadline-fails.cfg	OwnedRetry
 fault.or-stale-kept	fault.or-stale-kept.cfg	OwnedRetry
 fault.or-switch-before-poll	fault.or-switch-before-poll.cfg	OwnedRetry
 fault.or-message-before-due-poll	fault.or-message-before-due-poll.cfg	OwnedRetry
+fault.or-poll-after-deadline	fault.or-poll-after-deadline.cfg	OwnedRetry
 fault.or-pass-goes-on	fault.or-pass-goes-on.cfg	OwnedRetry
 wit.or-end-with-retry	wit.or-end-with-retry.cfg	OwnedRetry
 wit.or-stale-retry-sent	wit.or-stale-retry-sent.cfg	OwnedRetry

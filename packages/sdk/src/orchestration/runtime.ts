@@ -55,6 +55,12 @@ function* restoreActiveTimer(runtime: DurableSessionRuntime): Generator<any, voi
         ...(t.gate === "workspace" ? { gate: "workspace" as const } : {}),
         ...(t.gate === "budget" ? { gate: "budget" as const, budget: true } : {}),
     };
+    // Issue 594: the time between two executions does not move a shutdown's deadline, so its poll is never later than that.
+    // TLA+: docs/formal/session-orchestration/OwnedRetry.tla DeadlinePasses
+    const { activeTimer, pendingShutdown } = runtime.state;
+    if (pendingShutdown && activeTimer.type === "agent-poll") {
+        activeTimer.deadlineMs = Math.min(activeTimer.deadlineMs, pendingShutdown.deadlineAtMs);
+    }
 }
 
 /** Carry over a legacy single-message envelope from older orchestration versions. */

@@ -68,6 +68,7 @@ The other parts of the rule:
 | A sub-agent is busy at the deadline of `done` or `cancel` | It keeps the command in its queue and ends after its turn. |
 | A sub-agent is busy at the deadline of `delete` | It is stopped in its turn and deleted. This follows from the rule that `delete` deletes the session and its descendants. The delete step is the existing one. |
 | Prompts, schedules or an owed retry from before the command | They do not run. They end with the session. |
+| The session restarts its program during the wait, and that takes long | The time between counts. The next poll is at the 60-second limit at the latest. |
 | Many messages or model switches, or a context regeneration, during the wait | A due poll runs before the next message is read, so no number of messages holds the deadline back. The regeneration stops. |
 | A session from release 0.8.27 that a message interrupted | People have used it since. The flag is cleared, the owed retry runs first, and the session goes on. |
 

@@ -843,6 +843,7 @@ A session that has read the command ends; nothing takes it back (1.0.89, issue \
 | A prompt or an answer arrives, in `drain` or in the pre-dispatch sweep | It is dropped and reported in `session.fifo_overflow` with the reason `session-ending`. The portal shows it as not delivered. |
 | `decide` | It starts no turn: no queued prompt, timer, tool action, follow-up or owed retry. Only the poll runs. |
 | The last child update ends the session | The pass returns at once, so no later command of the pass runs. |
+| An execution starts with a live shutdown | Its poll is restored no later than the shutdown's deadline, so a slow continue-as-new does not move the deadline. |
 | The deadline passes with a child still running | The session ends as asked: completed, cancelled, or deleted with its descendants. After `done` or `cancel`, the child has the command in its queue and ends after its turn. `delete` cancels the child's orchestration, and so its turn, and deletes it. |
 | An execution starts with `pendingShutdown` and no agent wait | 1.0.88 left this state when a message interrupted the wait. `runLoop` clears the flag, and an owed retry goes first. |
 

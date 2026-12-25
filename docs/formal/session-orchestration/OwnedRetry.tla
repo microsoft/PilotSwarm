@@ -55,7 +55,8 @@ CONSTANTS
                     \* "stale-blocked-after-success", "drop-blocked-at-can", "notify-parent-early",
                     \* "omit-parent-notice", "omit-durable-event", "omit-latest-response",
                     \* es1: "turn-in-shutdown", "poll-needs-timer", "drop-unreported", "deadline-fails",
-                    \* "stale-kept", "pass-goes-on", "switch-before-poll", "message-before-due-poll"
+                    \* "stale-kept", "pass-goes-on", "switch-before-poll", "message-before-due-poll",
+                    \* "poll-after-deadline"
     AllowExhaust,   \* tf1/ex1: the retry may fail with its retries spent (a terminal failure)
     Report,         \* tf1: "none" (no report) or "fix" (a terminal failure of a Workflow visit's turn is reported)
     AllowLaterSuccess, \* tf1/ex1: a later turn succeeds after exhaustion
@@ -72,7 +73,8 @@ ASSUME Fault \in {"none", "other-first", "drop-at-can", "agent-released", "fresh
                   "stale-blocked-after-success", "drop-blocked-at-can", "notify-parent-early",
                   "omit-parent-notice", "omit-durable-event", "omit-latest-response",
                   "turn-in-shutdown", "poll-needs-timer", "drop-unreported", "deadline-fails",
-                  "stale-kept", "pass-goes-on", "switch-before-poll", "message-before-due-poll"}
+                  "stale-kept", "pass-goes-on", "switch-before-poll", "message-before-due-poll",
+                  "poll-after-deadline"}
 ASSUME AllowExhaust \in BOOLEAN /\ Report \in {"none", "fix"} /\ AllowLaterSuccess \in BOOLEAN
 ASSUME ExhaustMode \in {"legacy", "fix"} /\ HasParent \in BOOLEAN
 ASSUME ShutdownRule \in {"before", "end"} /\ OtherMayFail \in BOOLEAN /\ Start \in {"fresh", "stale"}
@@ -200,16 +202,20 @@ TakesMessage == /\ shutdown = "pending" /\ turn = "none"
                 /\ poll = "armed" \/ ShutdownRule = "before" \/ Fault = "switch-before-poll"
                    \/ (Fault = "message-before-due-poll" /\ poll = "due")
 
+TakenLate == IF late THEN {"takenLate"} ELSE {}
+
 (* es1: a message that comes during the shutdown is dropped, and the        *)
 (* sender's report says so (queue.ts, drain and the pre-dispatch sweep).   *)
 MessageDropped ==
     /\ ShutdownRule = "end" /\ TakesMessage /\ stream /\ stream' \in BOOLEAN
     /\ dropped' = IF Fault = "drop-unreported" THEN "silent" ELSE "reported"
-    /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount, exVars,
+    /\ gh' = gh \cup TakenLate
+    /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, terminal, rep, repCount, exVars,
                    kids, poll, late, switched, otherFailed, lost>>
 
 (* es1, environment: the child ends, or never; the poll's timer fires; the  *)
-(* deadline passes. A model switch clears the poll's timer and continues as *)
+(* deadline passes, and the poll is never later than that, also when a     *)
+(* continue-as-new took long (runtime.ts, restoreActiveTimer). A model switch clears the poll's timer and continues as *)
 (* new. The next message can be there already: their number has no bound.  *)
 KidsEnd ==
     /\ kids /\ kids' = FALSE
@@ -221,8 +227,9 @@ PollFires ==
                    kids, late, switched, stream, dropped, otherFailed, lost>>
 DeadlinePasses ==
     /\ shutdown = "pending" /\ ~late /\ late' = TRUE
+    /\ poll' = IF poll = "armed" /\ Fault # "poll-after-deadline" THEN "due" ELSE poll
     /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount, exVars,
-                   kids, poll, switched, stream, dropped, otherFailed, lost>>
+                   kids, switched, stream, dropped, otherFailed, lost>>
 MessageQueued ==
     /\ shutdown = "pending" /\ ~stream /\ stream' = TRUE
     /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount, exVars,
@@ -230,7 +237,8 @@ MessageQueued ==
 ModelSwitch ==
     /\ TakesMessage /\ stream /\ switched' = TRUE /\ poll' = "none"
     /\ stream' \in BOOLEAN
-    /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount, exVars,
+    /\ gh' = gh \cup TakenLate
+    /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, terminal, rep, repCount, exVars,
                    kids, late, dropped, otherFailed, lost>>
 
 (* es1: decide's poll (processTimer, agent-poll). A read of a child's status *)
@@ -486,6 +494,8 @@ Inv_NoTurnInShutdown == "turnInShutdown" \notin gh
 Inv_EndsAsAsked == shutdown # "failed"
 (* A session that said it has ended does not go on.                        *)
 Inv_EndedStays == "revived" \notin gh
+(* After the deadline it takes no more message.                            *)
+Inv_NothingTakenLate == "takenLate" \notin gh
 (* A sender always learns that a message was not delivered.                *)
 Inv_DropReported == dropped # "silent"
 (* A session that took the command ends; one that did not sends its retry. *)

@@ -9786,7 +9786,8 @@
    "Inv_NoTurnInShutdown",
    "Inv_EndsAsAsked",
    "Inv_EndedStays",
-   "Inv_DropReported"
+   "Inv_DropReported",
+   "Inv_NothingTakenLate"
   ],
   "properties": [],
   "deadlock": true,
@@ -9822,7 +9823,8 @@
     "Inv_NoTurnInShutdown",
     "Inv_EndsAsAsked",
     "Inv_EndedStays",
-    "Inv_DropReported"
+    "Inv_DropReported",
+    "Inv_NothingTakenLate"
    ],
    "properties": [],
    "deadlock": true
@@ -9847,7 +9849,8 @@
    "Inv_NoTurnInShutdown",
    "Inv_EndsAsAsked",
    "Inv_EndedStays",
-   "Inv_DropReported"
+   "Inv_DropReported",
+   "Inv_NothingTakenLate"
   ],
   "properties": [],
   "deadlock": true,
@@ -9883,7 +9886,8 @@
     "Inv_NoTurnInShutdown",
     "Inv_EndsAsAsked",
     "Inv_EndedStays",
-    "Inv_DropReported"
+    "Inv_DropReported",
+    "Inv_NothingTakenLate"
    ],
    "properties": [],
    "deadlock": true
@@ -9908,7 +9912,8 @@
    "Inv_NoTurnInShutdown",
    "Inv_EndsAsAsked",
    "Inv_EndedStays",
-   "Inv_DropReported"
+   "Inv_DropReported",
+   "Inv_NothingTakenLate"
   ],
   "properties": [
    "Prop_ShutdownEnds",
@@ -9947,7 +9952,8 @@
     "Inv_NoTurnInShutdown",
     "Inv_EndsAsAsked",
     "Inv_EndedStays",
-    "Inv_DropReported"
+    "Inv_DropReported",
+    "Inv_NothingTakenLate"
    ],
    "properties": [
     "Prop_ShutdownEnds",
@@ -9975,7 +9981,8 @@
    "Inv_NoTurnInShutdown",
    "Inv_EndsAsAsked",
    "Inv_EndedStays",
-   "Inv_DropReported"
+   "Inv_DropReported",
+   "Inv_NothingTakenLate"
   ],
   "properties": [
    "Prop_ShutdownEnds",
@@ -10014,7 +10021,8 @@
     "Inv_NoTurnInShutdown",
     "Inv_EndsAsAsked",
     "Inv_EndedStays",
-    "Inv_DropReported"
+    "Inv_DropReported",
+    "Inv_NothingTakenLate"
    ],
    "properties": [
     "Prop_ShutdownEnds",
@@ -10042,7 +10050,8 @@
    "Inv_NoTurnInShutdown",
    "Inv_EndsAsAsked",
    "Inv_EndedStays",
-   "Inv_DropReported"
+   "Inv_DropReported",
+   "Inv_NothingTakenLate"
   ],
   "properties": [
    "Prop_ShutdownEnds",
@@ -10081,7 +10090,8 @@
     "Inv_NoTurnInShutdown",
     "Inv_EndsAsAsked",
     "Inv_EndedStays",
-    "Inv_DropReported"
+    "Inv_DropReported",
+    "Inv_NothingTakenLate"
    ],
    "properties": [
     "Prop_ShutdownEnds",
@@ -10689,6 +10699,47 @@
    "properties": [
     "Prop_ShutdownEnds"
    ],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.or-poll-after-deadline",
+  "module": "OwnedRetry",
+  "config": "fault.or-poll-after-deadline.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_NothingTakenLate"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "rows": "es1",
+  "note": "A slow continue-as-new moves the poll past the deadline, and a message is taken after it.",
+  "batch": "es1",
+  "tlc": {
+   "comment": "fault.or-poll-after-deadline (es1; expected safety): A slow continue-as-new moves the poll past the deadline, and a message is taken after it.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "FALSE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"poll-after-deadline\"",
+    "AllowExhaust": "FALSE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "TRUE",
+    "Start": "\"fresh\""
+   },
+   "invariants": [
+    "Inv_NothingTakenLate"
+   ],
+   "properties": [],
    "deadlock": false
   }
  },

@@ -159,6 +159,18 @@ test("back-to-back model switches do not hold the shutdown's poll back: the sess
     assert.deepEqual(run.turns.map(label), ["open#0"]);
 });
 
+test("a slow continue-as-new during the wait does not move the deadline: no message is taken after it", async () => {
+    // Ten polls end an execution at second 50, with 5 s left on the next poll. The new execution starts before or after second 60.
+    for (const [restartMs, messageMs] of [[8_000, 61_000], [11_000, 55_000]]) for (const message of [setModel, prompt("hello")]) {
+        const run = await driveSession([command("done"), elapse(messageMs), atOnce(message), elapse(300_000)], { start: withChild(), restartMs });
+        assert.equal(run.inputs.length, 1);
+        assert.equal(run.taken.length, 1, `${restartMs}: ${JSON.stringify(run.takenAtMs)}`);
+        assertTakesNothingLate(run);
+        assert.ok(assertEnded(run, "done").atMs <= 62_000);
+        assert.equal(run.answers.length, 1);
+    }
+});
+
 test("a full queue and a busy sub-agent: the polls are not queued, and no lost timer is reported", async () => {
     // Twenty prompts, too large for two to share a bucket, fill the queue.
     const full = Array.from({ length: 20 }, (_, index) => atOnce(prompt(`${index} ${"x".repeat(15 * 1024)}`)));
@@ -340,13 +352,14 @@ async function randomSession(seed, withCommands) {
     ];
     const script = Array.from({ length: 25 }, () => pick(makers)());
     const childEndsAfter = pick([3_000, 30_000, Infinity]);
-    // With commands, the store can be slow or refuse every intake write.
+    // With commands, the store and a continue-as-new can be slow, and the store refuses every intake write.
     const activityMs = slow(withCommands ? pick([0, 7_000, 20_000]) : 0);
+    const restartMs = withCommands ? pick([0, 0, 4_000, 12_000]) : 0;
     let commandAt = null;
     const failed = [];
     const late = [];
     const run = await driveSession([...script, elapse(600_000)], {
-        start: withChild({ sessionId: INTAKE_SESSION }), eager: rand() < 0.5, maxExecutions: 400, activityMs, activity: storeDown,
+        start: withChild({ sessionId: INTAKE_SESSION }), eager: rand() < 0.5, maxExecutions: 400, activityMs, restartMs, activity: storeDown,
         childStatus: (nowMs, log) => {
             if (log.childCommands.length > 0) commandAt ??= nowMs;
             return commandAt !== null && nowMs - commandAt >= childEndsAfter ? "completed" : "running";

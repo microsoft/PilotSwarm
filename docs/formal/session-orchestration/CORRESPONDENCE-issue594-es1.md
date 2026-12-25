@@ -23,7 +23,8 @@ Code is in `packages/sdk/src/orchestration/`. The table names functions, because
 | `StaleStart` | `runtime.ts` `runLoop`, before the loop | `runLoop` |
 | `TurnMayStart` | `queue.ts` `decide`: the return while `pendingShutdown` is set, also after the pre-dispatch sweep | `decide` (as `ShutdownPoll`) |
 | `MessageQueued`, `ModelSwitch` | Any number of queued messages and switches. `lifecycle.ts` `captureModelSwitchInterruptedTimer`, case `agent-poll`: the timer goes, the wait stays | none (not changed) |
-| `PollFires`, `DeadlinePasses`, `KidsEnd` | The poll's timer, the clock, a child session | none (environment) |
+| `DeadlinePasses` | The clock. The poll is due then at the latest: `turn.ts` arms it so, and `runtime.ts` `restoreActiveTimer` restores it so | `restoreActiveTimer` |
+| `PollFires`, `KidsEnd` | The poll's timer, a child session | none (environment) |
 | `OtherFails` | `turn.ts` `handleGenericRetry`; `lost` is the `IntakeInvariantError` of `versionedContinueAsNew` | none (not changed) |
 | `PromptArrives`, `ShutdownRule = "before"` | `drain` at `30def7c3` and in `orchestration_1_0_88/`: the agent wait ends, the flag stays | none (earlier code) |
 | `InitStale` | The input that 1.0.88 hands over: `pendingShutdown` without its agent wait, or with it and no poll timer | none (start state) |
@@ -36,6 +37,7 @@ Code is in `packages/sdk/src/orchestration/`. The table names functions, because
 | `Inv_NoTurnInShutdown` | A session that was told to end starts no turn |
 | `Inv_EndsAsAsked` | It ends as asked, never as failed |
 | `Inv_EndedStays` | A session that said it has ended does not go on |
+| `Inv_NothingTakenLate` | After the deadline it takes no more message |
 | `Inv_DropReported` | A sender always learns that a message was not delivered |
 | `Prop_ShutdownEnds` | A session that took the command ends |
 | `Prop_RetryOrEnd` | An owed retry is sent, or the session ends |
@@ -43,17 +45,17 @@ Code is in `packages/sdk/src/orchestration/`. The table names functions, because
 ## Result
 
 SANY and TLC 2.19 (`tla2tools.jar` v1.7.4, OpenJDK 21, `-workers 2`, `-Xmx2g`) on 2026-12-24.
-All 58 `OwnedRetry` cases ran, because each case has the new constants: 58 of 58 as expected.
+All 59 `OwnedRetry` cases ran, because each case has the new constants: 59 of 59 as expected.
 No other module of the folder changed, and none models the changed code, so its cases did not run.
 
 | Group | Cases | Result |
 |---|---|---|
 | Earlier cases (`so3`, `tf1`, `ex1`) | 35 | As expected |
-| `or.end-safety-wait`, `-safety-agent`, `-live-wait`, `-live-agent`, `-stale` | 5 | PASS: 10,316, 10,316, 9,452, 9,452 and 2,600 distinct states |
+| `or.end-safety-wait`, `-safety-agent`, `-live-wait`, `-live-agent`, `-stale` | 5 | PASS: 8,780, 8,780, 8,044, 8,044 and 2,216 distinct states |
 | `comparison.or-594-two-retries` | 1 | Safety, the issue's sequence: a turn fails, the command comes, a message interrupts, another turn runs and fails, the session is lost |
 | `comparison.or-594-two-retries-queued`, `-deadline-fails`, `-revived` | 3 | Safety: the same loss from a prompt queued before the command; a failed end; a session that goes on after its end |
 | `comparison.or-594-stranded`, `-unsettled`, `-stale` | 3 | Liveness: the retry is never sent; the shutdown never ends; the same from a start state of 1.0.88 |
-| `fault.or-*` of this batch | 8 | Each breaks its own promise. `fault.or-switch-before-poll` and `fault.or-message-before-due-poll` are earlier versions of this fix: a stream of model switches, or of any messages, holds the deadline back |
+| `fault.or-*` of this batch | 9 | Each breaks its own promise. `fault.or-switch-before-poll` and `fault.or-message-before-due-poll` are earlier versions of this fix: a stream of model switches, or of any messages, holds the deadline back. `fault.or-poll-after-deadline` is a poll that a slow continue-as-new moved |
 | `wit.or-end-with-retry` | 1 | The session ends at its deadline with a retry owed, a prompt queued, a message dropped, a model switch, and a child that still runs |
 | `wit.or-stale-retry-sent`, `wit.or-live-start-ends` | 2 | Both start states of 1.0.88 reach their end |
 

@@ -36,10 +36,10 @@ export const elapse = (ms) => ({ elapseMs: ms });
  *     childStatus?: (nowMs: number, log: object) => string, eager?: boolean, maxExecutions?: number, nowMs?: number, kv?: Map<string, any>,
  *     activityMs?: (name: string, input: object) => number, activity?: (name: string, input: object) => any }} [options]
  *   `turn` gives a turn's result, or throws; `stopAt` ends the run at the first continue-as-new to that version. `activityMs` is
- *   how long an activity takes and `clockReadMs` how long a clock read takes, zero by default; `activity` answers other activities first, or throws.
+ *   how long an activity takes, `clockReadMs` a clock read and `restartMs` a continue-as-new, zero by default; `activity` answers other activities first, or throws.
  */
 export async function driveSession(script, options = {}) {
-    const { start = {}, version = LATEST, stopAt, turn = () => undefined, childStatus = () => "running", eager = false, maxExecutions = 60, clockReadMs = 0, activityMs = () => 0, activity: answer = () => undefined } = options;
+    const { start = {}, version = LATEST, stopAt, turn = () => undefined, childStatus = () => "running", eager = false, maxExecutions = 60, clockReadMs = 0, restartMs = 0, activityMs = () => 0, activity: answer = () => undefined } = options;
     const queue = [...script];
     const kv = options.kv ?? new Map();
     const log = {
@@ -161,6 +161,7 @@ export async function driveSession(script, options = {}) {
         input = step.value.next;
         running = step.value.to;
         log.inputs.push(input);
+        log.nowMs += restartMs;
         if (stopAt === running) return Object.assign(log, { end: "handed over", input });
     }
     return Object.assign(log, { end: "execution limit", input });
