@@ -49,7 +49,7 @@ The Source References table at the end gives the code lines.
 
 ## (e) The fix
 
-A session that has read done, cancel or delete ends. No turn starts, and a new prompt or answer is dropped and reported. It ends when its sub-agents have ended, or at 60 seconds.
+A session that has read done, cancel or delete ends. No turn starts. A new prompt or answer is dropped and reported, and so is one that still waited in the queue. It ends when its sub-agents have ended, or at 60 seconds.
 
 The same repro with the fix. Bold marks each step that differs.
 
@@ -67,7 +67,8 @@ The other parts of the rule:
 | `cancel` or `delete` at the deadline | The session ends cancelled, or it is deleted with its descendants. |
 | A sub-agent is busy at the deadline of `done` or `cancel` | It keeps the command in its queue and ends after its turn. |
 | A sub-agent is busy at the deadline of `delete` | It is stopped in its turn and deleted. This follows from the rule that `delete` deletes the session and its descendants. The delete step is the existing one. |
-| Prompts, schedules or an owed retry from before the command | They do not run. They end with the session. |
+| Prompts and answers that waited in the queue when the command was read | They leave the queue and are reported as not delivered, once each. Before, the session ran them during the wait. |
+| Schedules, follow-ups or an owed retry from before the command | They do not run. They end with the session. |
 | The session restarts its program during the wait, and that takes long | The time between counts. The next poll is at the 60-second limit at the latest. |
 | Many messages or model switches, or a context regeneration, during the wait | A due poll runs before the next message is read, so no number of messages holds the deadline back. The regeneration stops. |
 | A session from release 0.8.27 that a message interrupted | People have used it since. The flag is cleared, the owed retry runs first, and the session goes on. |
@@ -79,7 +80,9 @@ The other parts of the rule:
 | A command that is running at the deadline is finished first | A model switch that takes 20 seconds and starts at second 59 ends the session at second 79. |
 | A running turn is not stopped | `done` during a 10-minute turn is read after that turn. Pressing Stop for these commands is a separate change. |
 | A second command does not replace the first | `delete` during a pending `done` is answered "already in progress", and the session ends completed. This is as before. |
-| Messages from before the command are not reported | A prompt that was queued before `done` ends with the session, with no "Not delivered". This is as before. |
+| Queued messages of a session with no live sub-agent are not reported | A prompt waits in the queue when `done` is read, and the session ends at once. The prompt never runs, and the portal does not show "Not delivered". This is as before. |
+| An owed retry is not reported | A turn failed and waits for its next try when `done` is read. Its message was shown to the agent once, and it is in the transcript. |
+| A message that a budget or folder limit holds is not reported | The limit refused its turn before `done` was read. It is in the transcript, but no agent answered it. |
 | A message right behind the last report | The session has ended when it would be read. Nothing reports it. This is as before. |
 | An interrupted session of 0.8.27 that waits for sub-agents again at the upgrade | It looks like a live shutdown, so it ends. 0.8.27 failed it at that wait's next poll. |
 | The advice in the portal's notice | It says "Send the message again when ready", also for a session that ends. |
@@ -112,7 +115,8 @@ Callers see one changed result: at 60 seconds the command succeeds, where it ret
 |---|---|
 | Event value | The reason `session-ending` in `reasons` of the existing event `session.fifo_overflow` |
 | Status reads: the poll | It reads the status of each sub-agent that has not ended. Before, only its 5-second timer started it. Now it also runs right after a model switch, or at the start of an execution without that timer. So there is at most one extra poll for each of these. |
-| Status reads: put-off lookups | A sub-agent's report that came behind queued prompts has its status read after their turn. During a shutdown it is read at once, because that turn never comes. One read for each such sub-agent, and only once. |
+| Status reads: put-off lookups | A sub-agent's report that came behind queued prompts has its status read after their turn. During a shutdown those prompts leave the queue, so it is read at once. One read for each such sub-agent, and only once. |
+| Event writes | One report for the messages that were queued when the command was read, and one for each message that comes later. |
 | Clock reads | One before each message that the session takes during a shutdown, to see whether the poll is due. |
 | Queue reads | None. In a shutdown, a due poll now ends the pass, where the session looked at the queue again before. |
 | Fields, flags, settings, exports, events, stored columns | None |

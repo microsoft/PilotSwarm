@@ -56,7 +56,7 @@ CONSTANTS
                     \* "omit-parent-notice", "omit-durable-event", "omit-latest-response",
                     \* es1: "turn-in-shutdown", "poll-needs-timer", "drop-unreported", "deadline-fails",
                     \* "stale-kept", "pass-goes-on", "switch-before-poll", "message-before-due-poll",
-                    \* "poll-after-deadline"
+                    \* "poll-after-deadline", "queued-lost"
     AllowExhaust,   \* tf1/ex1: the retry may fail with its retries spent (a terminal failure)
     Report,         \* tf1: "none" (no report) or "fix" (a terminal failure of a Workflow visit's turn is reported)
     AllowLaterSuccess, \* tf1/ex1: a later turn succeeds after exhaustion
@@ -74,7 +74,7 @@ ASSUME Fault \in {"none", "other-first", "drop-at-can", "agent-released", "fresh
                   "omit-parent-notice", "omit-durable-event", "omit-latest-response",
                   "turn-in-shutdown", "poll-needs-timer", "drop-unreported", "deadline-fails",
                   "stale-kept", "pass-goes-on", "switch-before-poll", "message-before-due-poll",
-                  "poll-after-deadline"}
+                  "poll-after-deadline", "queued-lost"}
 ASSUME AllowExhaust \in BOOLEAN /\ Report \in {"none", "fix"} /\ AllowLaterSuccess \in BOOLEAN
 ASSUME ExhaustMode \in {"legacy", "fix"} /\ HasParent \in BOOLEAN
 ASSUME ShutdownRule \in {"before", "end"} /\ OtherMayFail \in BOOLEAN /\ Start \in {"fresh", "stale"}
@@ -187,13 +187,16 @@ ContinueAsNew ==
                    customStatus, cmsState, durableEvent, latestResp, parentNotified, parentCount, recovered, esVars>>
 
 (* es1: done, cancel or delete is read between two turns. With no live child *)
-(* the session ends at once; else the poll replaces the armed timer.       *)
+(* the session ends at once; else the poll replaces the armed timer, and a *)
+(* queued message leaves the queue and is reported (dropQueuedMessages).   *)
 BeginShutdown ==
     /\ AllowShutdown /\ shutdown = "none" /\ turn = "none"
     /\ shutdown' = IF kids THEN "pending" ELSE "ended"
     /\ poll' = IF kids THEN "armed" ELSE "none"
-    /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, owedCount, dispatched, gh, terminal, rep, repCount, exVars,
-                   kids, late, switched, stream, dropped, otherFailed, lost>>
+    /\ LET drops == kids /\ prompt /\ ShutdownRule = "end" /\ Fault \notin {"turn-in-shutdown", "queued-lost"}
+       IN prompt' = (prompt /\ ~drops) /\ dropped' = IF drops THEN "reported" ELSE dropped
+    /\ UNCHANGED <<owed, key, turn, timer, failed, cans, owedCount, dispatched, gh, terminal, rep, repCount, exVars,
+                   kids, late, switched, stream, otherFailed, lost>>
 
 (* es1: drain and the pre-dispatch sweep take a message only while the poll's *)
 (* timer still runs; a due or a cleared poll goes first (queue.ts,         *)
@@ -498,11 +501,13 @@ Inv_EndedStays == "revived" \notin gh
 Inv_NothingTakenLate == "takenLate" \notin gh
 (* A sender always learns that a message was not delivered.                *)
 Inv_DropReported == dropped # "silent"
+(* No message is left in the queue of a session that waits to end.         *)
+Inv_NoneLeftQueued == ~(shutdown = "pending" /\ prompt)
 (* A session that took the command ends; one that did not sends its retry. *)
 Prop_ShutdownEnds == (shutdown = "pending") ~> (shutdown = "ended")
 Prop_RetryOrEnd == (owed # "none") ~> (owed = "none" \/ shutdown = "ended")
 
-W_NoEndWithRetry == ~(shutdown = "ended" /\ late /\ kids /\ switched /\ owed # "none" /\ prompt /\ dropped = "reported")
+W_NoEndWithRetry == ~(shutdown = "ended" /\ late /\ kids /\ switched /\ owed # "none" /\ dropped = "reported")
 W_NoStaleRetrySent == ~(shutdown = "none" /\ dispatched = 1 /\ turn = "none" /\ owed = "none" /\ parked)
 W_NoLiveStartEnds == ~(shutdown = "ended" /\ dispatched = 0 /\ ~switched)
 W_NoRetry == dispatched = 0

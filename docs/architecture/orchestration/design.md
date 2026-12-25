@@ -841,6 +841,7 @@ A session that has read the command ends; nothing takes it back (1.0.89, issue \
 | While the shutdown is pending | What happens |
 |---|---|
 | A prompt or an answer arrives, in `drain` or in the pre-dispatch sweep | It is dropped and reported in `session.fifo_overflow` with the reason `session-ending`. The portal shows it as not delivered. |
+| Prompts and answers are queued when the command is read | `dropQueuedMessages` takes them out of the FIFO and reports them once, with the same reason. A withdrawn one is recorded as withdrawn. With no live child the session ends at once and reports nothing. |
 | `decide` | It starts no turn: no queued prompt, timer, tool action, follow-up or owed retry. Only the poll runs. |
 | The last child update ends the session | The pass returns at once, so no later command of the pass runs. |
 | An execution starts with a live shutdown | Its poll is restored no later than the shutdown's deadline, so a slow continue-as-new does not move the deadline. |

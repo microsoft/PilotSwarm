@@ -11,6 +11,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { MAX_PREDISPATCH_SWEEP } from "../../dist/orchestration/state.js";
 import { WORKFLOW_INTAKE_ACTIVITIES } from "../../dist/workflow/intake.js";
 import { FIRE, LATEST, atOnce, driveSession, elapse } from "../helpers/orchestration-clock.mjs";
 
@@ -94,6 +95,32 @@ for (const [cmd, { child }] of Object.entries(ENDS)) {
     }
 }
 
+for (const [cmd, { end }] of Object.entries(ENDS)) {
+    test(`a prompt and an answer that were queued before ${cmd}: with a live sub-agent each is reported once and never runs`, async () => {
+        // Read in one pass before a turn, or found by the sweep right before the turn. The session continues as new meanwhile.
+        for (const looks of [0, 1]) for (const childEndsMs of [9_000, Infinity]) {
+            const script = [prompt("held"), atOnce(answer), atOnce(command(cmd), looks), elapse(2_000), setModel, elapse(300_000)];
+            const run = await driveSession(script, { start: withChild(), childStatus: endsAt(childEndsMs) });
+            assertEnded(run, cmd);
+            assert.ok(run.inputs.length > 0);
+            assert.deepEqual(dropped(run), [[["prompt", "answer"], ["session-ending", "session-ending"], ["id-held"]]]);
+            assert.deepEqual(run.turns, []);
+        }
+        // Without a live sub-agent the session ends at once, as before. Nothing reports the queued messages.
+        const alone = await driveSession([prompt("held"), atOnce(answer), atOnce(command(cmd))]);
+        assert.equal(alone.end, end);
+        assert.deepEqual([alone.turns, dropped(alone)], [[], []]);
+    });
+}
+
+test("a queued prompt that its sender withdrew is not reported as undelivered when the command comes", async () => {
+    // The prompt is in the queue already when the sweep before its turn reads the withdrawal and the command.
+    const run = await driveSession([prompt("held"), atOnce({ cancelPending: ["id-held"] }, 1), atOnce(command("done")), elapse(300_000)], { start: withChild() });
+    assertEnded(run, "done");
+    assert.deepEqual([run.turns, dropped(run)], [[], []]);
+    assert.deepEqual(run.events.filter((event) => event.eventType === "pending_messages.cancelled").map((event) => event.data.clientMessageIds), [["id-held"]]);
+});
+
 test("a sub-agent that is busy at the deadline: done and cancel leave its turn alone, delete stops and deletes it", async () => {
     for (const [cmd, stopped] of [["done", []], ["cancel", []], ["delete", ["child-a"]]]) {
         const run = await driveSession([prompt("open"), command(cmd), elapse(300_000)], { start: withChild() });
@@ -110,8 +137,25 @@ test("a command that the pre-dispatch sweep finds holds the prompt about to star
         const run = await driveSession([prompt("held"), atOnce(command("done"), 1), atOnce(newer), elapse(300_000)], { start: withChild(), childStatus: endsAt(8_000) });
         assertEnded(run, "done");
         assert.deepEqual(run.turns, []);
-        assert.deepEqual(dropped(run).map(([kinds, reasons]) => [kinds, reasons]), [[[kind], ["session-ending"]]]);
+        assert.deepEqual(dropped(run).map(([kinds, reasons]) => [kinds, reasons]), [[["prompt"], ["session-ending"]], [[kind], ["session-ending"]]]);
     }
+});
+
+test("the last update in the sweep that found the command ends the session: a message between them is still reported", async () => {
+    for (const [kind, newer] of [["prompt", prompt("newer")], ["answer", answer]]) {
+        const run = await driveSession([prompt("held"), atOnce(command("done"), 1), atOnce(newer), atOnce(childEnded), elapse(300_000)], { start: withChild() });
+        assertEnded(run, "done");
+        assert.deepEqual(run.turns, []);
+        assert.deepEqual(dropped(run).map(([kinds]) => kinds), [["prompt"], [kind]]);
+    }
+});
+
+test("a command that is the last message a pre-dispatch sweep may take still holds the prompt about to start", async () => {
+    const behind = Array.from({ length: MAX_PREDISPATCH_SWEEP - 1 }, (_, index) => atOnce(prompt(`behind ${index}`), index === 0 ? 1 : undefined));
+    const run = await driveSession([prompt("held"), ...behind, atOnce(command("done")), elapse(300_000)], { start: withChild(), childStatus: endsAt(8_000) });
+    assertEnded(run, "done");
+    assert.deepEqual(run.turns, []);
+    assert.equal(dropped(run).flatMap(([kinds]) => kinds).length, MAX_PREDISPATCH_SWEEP);
 });
 
 test("two prompts queued before the command that would both fail: no turn, no fatal error", async () => {
@@ -171,7 +215,7 @@ test("a slow continue-as-new during the wait does not move the deadline: no mess
     }
 });
 
-test("a full queue and a busy sub-agent: the polls are not queued, and no lost timer is reported", async () => {
+test("a full queue and a busy sub-agent: the queued prompts are reported once, no poll is queued, and no lost timer is reported", async () => {
     // Twenty prompts, too large for two to share a bucket, fill the queue.
     const full = Array.from({ length: 20 }, (_, index) => atOnce(prompt(`${index} ${"x".repeat(15 * 1024)}`)));
     // The report of the second case takes 7 s, so the poll is overdue when the session looks at its timer again.
@@ -182,9 +226,9 @@ test("a full queue and a busy sub-agent: the polls are not queued, and no lost t
             start: withChild(), clockReadMs, activityMs: slow(reportMs),
         });
         assertEnded(run, "done");
-        assert.deepEqual(dropped(run).map(([kinds]) => kinds), late.length > 0 ? [["prompt"]] : []);
+        assert.deepEqual(dropped(run).map(([kinds, reasons]) => [kinds.length, new Set([...kinds, ...reasons])]), [[20, 1], ...(late.length > 0 ? [[1, 1]] : [])].map(([count]) => [count, new Set(["prompt", "session-ending"])]));
         const queued = [...run.kv].filter(([key]) => key.startsWith("fifo.")).flatMap(([, value]) => JSON.parse(value ?? "[]"));
-        assert.deepEqual([queued.length, queued.filter((item) => item.kind === "timer").length], [20, 0]);
+        assert.deepEqual(queued, []);
     }
 });
 
@@ -383,6 +427,7 @@ for (const withCommands of [false, true]) {
     test(`random sessions ${withCommands ? "with" : "without"} commands: ${withCommands ? "each one that took a command ends as asked" : "each one goes on"}, and none fails or loops`, async () => {
         const ends = {};
         let drops = 0;
+        let queued = 0;
         let retries = 0;
         for (let seed = 1; seed <= Number(process.env.SEEDS ?? 400); seed += 1) {
             const { run, commands, failed, late } = await randomSession(seed, withCommands);
@@ -397,7 +442,16 @@ for (const withCommands of [false, true]) {
             // Each message taken after the command is reported once, but for one that was withdrawn before it came.
             const later = received.length === 0 ? [] : run.taken.slice(run.taken.findIndex((message) => message.id === received[0])).filter((message) => message.answer !== undefined || (message.prompt && !message.workflowIntake && !message.prompt.startsWith("[CHILD_UPDATE")));
             const withdrawn = later.filter((message) => run.taken.slice(0, run.taken.indexOf(message)).some((other) => other.cancelPending?.includes(message.clientMessageIds?.[0])));
-            assert.equal(dropped(run).filter(([, reasons]) => reasons[0] === "session-ending").length, later.length - withdrawn.length, where);
+            const reports = dropped(run).filter(([, reasons]) => reasons[0] === "session-ending");
+            const queueReports = reports.length - (later.length - withdrawn.length);
+            assert.ok(queueReports === 0 || (queueReports === 1 && received.length > 0), `${where}: ${queueReports} reports of what was queued`);
+            queued += queueReports;
+            // Every prompt that a session took before it ended ran, was withdrawn, or was reported once.
+            if (received.length > 0) for (const id of run.taken.flatMap((message) => message.workflowIntake ? [] : message.clientMessageIds ?? [])) {
+                if (run.taken.some((message) => message.cancelPending?.includes(id))) continue;
+                const ran = run.turns.some((turn) => turn.retryCount === 0 && turn.clientMessageIds.includes(id)) ? 1 : 0;
+                assert.equal(ran + reports.filter(([, , ids]) => ids.includes(id)).length, 1, `${where}: ${id}`);
+            }
             drops += later.length;
             // The turn after a failed one is its retry, until the third attempt. Only the end of the session drops one.
             run.turns.forEach((turn, index) => {
@@ -411,8 +465,9 @@ for (const withCommands of [false, true]) {
         assert.ok(retries > 50, `${retries} retries`);
         if (withCommands) {
             assert.ok(drops > 50, `${drops} messages came after a command`);
+            assert.ok(queued > 20, `${queued} commands found queued messages`);
             for (const end of ["waiting", "done", "cancelled", "deleted"]) assert.ok(ends[end] > 0, `no session ended ${end}: ${JSON.stringify(ends)}`);
         }
-        if (process.env.SHOW_ENDS) console.log(JSON.stringify({ withCommands, ends, drops, retries }));
+        if (process.env.SHOW_ENDS) console.log(JSON.stringify({ withCommands, ends, drops, queued, retries }));
     });
 }

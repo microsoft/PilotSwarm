@@ -9787,7 +9787,8 @@
    "Inv_EndsAsAsked",
    "Inv_EndedStays",
    "Inv_DropReported",
-   "Inv_NothingTakenLate"
+   "Inv_NothingTakenLate",
+   "Inv_NoneLeftQueued"
   ],
   "properties": [],
   "deadlock": true,
@@ -9824,7 +9825,8 @@
     "Inv_EndsAsAsked",
     "Inv_EndedStays",
     "Inv_DropReported",
-    "Inv_NothingTakenLate"
+    "Inv_NothingTakenLate",
+    "Inv_NoneLeftQueued"
    ],
    "properties": [],
    "deadlock": true
@@ -9850,7 +9852,8 @@
    "Inv_EndsAsAsked",
    "Inv_EndedStays",
    "Inv_DropReported",
-   "Inv_NothingTakenLate"
+   "Inv_NothingTakenLate",
+   "Inv_NoneLeftQueued"
   ],
   "properties": [],
   "deadlock": true,
@@ -9887,7 +9890,8 @@
     "Inv_EndsAsAsked",
     "Inv_EndedStays",
     "Inv_DropReported",
-    "Inv_NothingTakenLate"
+    "Inv_NothingTakenLate",
+    "Inv_NoneLeftQueued"
    ],
    "properties": [],
    "deadlock": true
@@ -9913,7 +9917,8 @@
    "Inv_EndsAsAsked",
    "Inv_EndedStays",
    "Inv_DropReported",
-   "Inv_NothingTakenLate"
+   "Inv_NothingTakenLate",
+   "Inv_NoneLeftQueued"
   ],
   "properties": [
    "Prop_ShutdownEnds",
@@ -9953,7 +9958,8 @@
     "Inv_EndsAsAsked",
     "Inv_EndedStays",
     "Inv_DropReported",
-    "Inv_NothingTakenLate"
+    "Inv_NothingTakenLate",
+    "Inv_NoneLeftQueued"
    ],
    "properties": [
     "Prop_ShutdownEnds",
@@ -9982,7 +9988,8 @@
    "Inv_EndsAsAsked",
    "Inv_EndedStays",
    "Inv_DropReported",
-   "Inv_NothingTakenLate"
+   "Inv_NothingTakenLate",
+   "Inv_NoneLeftQueued"
   ],
   "properties": [
    "Prop_ShutdownEnds",
@@ -10022,7 +10029,8 @@
     "Inv_EndsAsAsked",
     "Inv_EndedStays",
     "Inv_DropReported",
-    "Inv_NothingTakenLate"
+    "Inv_NothingTakenLate",
+    "Inv_NoneLeftQueued"
    ],
    "properties": [
     "Prop_ShutdownEnds",
@@ -10051,7 +10059,8 @@
    "Inv_EndsAsAsked",
    "Inv_EndedStays",
    "Inv_DropReported",
-   "Inv_NothingTakenLate"
+   "Inv_NothingTakenLate",
+   "Inv_NoneLeftQueued"
   ],
   "properties": [
    "Prop_ShutdownEnds",
@@ -10091,7 +10100,8 @@
     "Inv_EndsAsAsked",
     "Inv_EndedStays",
     "Inv_DropReported",
-    "Inv_NothingTakenLate"
+    "Inv_NothingTakenLate",
+    "Inv_NoneLeftQueued"
    ],
    "properties": [
     "Prop_ShutdownEnds",
@@ -10744,6 +10754,47 @@
   }
  },
  {
+  "id": "fault.or-queued-lost",
+  "module": "OwnedRetry",
+  "config": "fault.or-queued-lost.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_NoneLeftQueued"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "rows": "es1",
+  "note": "A message that was queued before the command stays there, never runs, and nothing reports it.",
+  "batch": "es1",
+  "tlc": {
+   "comment": "fault.or-queued-lost (es1; expected safety): A message that was queued before the command stays there, never runs, and nothing reports it.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "FALSE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"queued-lost\"",
+    "AllowExhaust": "FALSE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "TRUE",
+    "Start": "\"fresh\""
+   },
+   "invariants": [
+    "Inv_NoneLeftQueued"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
   "id": "fault.or-pass-goes-on",
   "module": "OwnedRetry",
   "config": "fault.or-pass-goes-on.cfg",
@@ -10798,10 +10849,10 @@
   "properties": [],
   "deadlock": false,
   "rows": "es1",
-  "note": "Witness: with a retry owed, a prompt queued, a message dropped and a model switch, the session ends at its deadline although the child still runs.",
+  "note": "Witness: with a retry owed, a message dropped and a model switch, the session ends at its deadline although the child still runs.",
   "batch": "es1",
   "tlc": {
-   "comment": "wit.or-end-with-retry (es1; expected safety): Witness: with a retry owed, a prompt queued, a message dropped and a model switch, the session ends at its deadline although the child still runs.",
+   "comment": "wit.or-end-with-retry (es1; expected safety): Witness: with a retry owed, a message dropped and a model switch, the session ends at its deadline although the child still runs.",
    "spec": "Spec",
    "constants": {
     "TimerKind": "\"wait\"",
