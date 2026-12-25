@@ -116,7 +116,7 @@ const EXPECTED_ALWAYS_ON_TOOL_NAMES = [
     "publish_canvas_app",
     "find_canvas_app",
     "load_skill",
-    // Every session can switch its model, renew its context, and find and attach capabilities.
+    // Declared for these coordinator sessions. A call can still be refused, for example without capability storage.
     "set_session_model",
     "regenerate_context",
     "regenerate_agent",
