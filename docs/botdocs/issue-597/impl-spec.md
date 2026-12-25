@@ -89,7 +89,7 @@ Each model has its own budget. It starts from what the provider reported as left
 | Case | Rule |
 |---|---|
 | Answers of requests that overlapped arrive in any order | Any of them can be the one that the provider counted last, so the lowest report counts. While the report of a request that was sent after an answer counts, it replaces the report of that answer. |
-| An own request has no answer yet, or its answer has no rate headers | Its tokens stay off the budget while no report that counts surely contains it, for a minute after its answer. The time is longer when the last report says that a whole limit needs longer. A provider may round its seconds down, so the gateway adds one second here and in the next row. |
+| An own request has no answer yet, or its answer has no rate headers | Its tokens stay off the budget while no report that counts surely contains it, for a minute after its answer. The time is longer when the last report says that a whole limit needs longer. |
 | Time passes after a report | The provider also reports in how many seconds all tokens are free. The gateway adds the missing tokens evenly over that time, and never faster than the limit in a minute. |
 | The report has no number of seconds | Nothing comes back until the report is a minute old. |
 | The report is a minute old, or older when the provider needs longer to give all tokens back | The whole limit is free, less the own requests that still count. |

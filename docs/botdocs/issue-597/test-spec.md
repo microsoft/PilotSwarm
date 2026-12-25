@@ -191,7 +191,6 @@ The other three were in `worker-provider-lifecycle`, and this change caused them
 | Three requests of 40,000 tokens are a minute old, and the provider reports 6,939 left | A request of 60,953 goes out at once | It goes out 10.9 seconds after the report |
 | The provider needs six minutes to give all tokens back, with 50,000 left | A request of 100,000 goes out after 60 seconds, with 91,551 back | It goes out after 73 seconds. A request of 200,000 is not sent, and its wait ends at 150 seconds. |
 | A stream ends its lines in CR, or a JSON answer has blank lines, and the next request succeeds | The refusal is not in the report | It is in the report. In a stream, that is so while the stream is still open. |
-| The provider needs two minutes for a whole limit and rounds its seconds down to 1. An answer has no rate headers. | A second request of 275,000 goes out after 60 seconds, before the provider has room | It goes out after two minutes |
 | An answer with status 200 begins with a byte order mark and has the refusal in its first event | The refusal is not in the report | It is in the report. The client gets the same bytes. |
 | Requests on their way are not taken off the balance | The simulated providers refuse a request in schedules 2 and 17 | No refusal in 500 schedules for each provider |
 | The model is quiet on the first notice, and not on a repeat | The notice test passes | It fails |

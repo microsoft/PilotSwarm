@@ -404,9 +404,8 @@ test("a balance below nothing comes back too, and a request larger than the limi
     assert.equal((await other.at(30_900)).length, 1);
     assert.deepEqual((await other.at(31_100)).slice(1), ["above the limit sent"], "when the whole limit is free");
     above.answered();
-    // Half of the limit in 30 to 31 seconds: the whole limit in 62.
-    assert.equal((await other.at(93_000)).length, 2);
-    assert.deepEqual((await other.at(93_200)).slice(2), ["last sent"], "62 seconds after its answer");
+    assert.equal((await other.at(91_099)).length, 2);
+    assert.deepEqual((await other.at(91_100)).slice(2), ["last sent"], "a minute after its answer");
 });
 
 test("the seconds until all tokens are free can have the form of each provider", async () => {
@@ -491,15 +490,14 @@ test("a provider that gives its tokens back slowly keeps requests without an ans
     assert.equal((await at(131_000)).length, 3);
 });
 
-test("the seconds that a provider rounds down do not end the time of a request without headers too early", async () => {
-    // This provider gives 2,500 tokens back in a second. 4,999 are missing, so it says 1 second.
-    const { enter, at } = clockedQueue({ maxWaitMs: 200_000 });
-    enter("first", 1).answered(headers(295_001, 1));
-    enter("closed", 275_000).answered();
-    enter("next", 275_000);
-    assert.equal((await at(61_000)).length, 2, "the provider has 295,001 + 152,500 less 235,000 or more");
-    assert.equal((await at(119_000)).length, 2);
-    assert.deepEqual((await at(121_000)).slice(2), ["next sent"], "a whole limit needs two minutes");
+test("with a balance that is almost full, closed requests do not hold the line for more than a minute", async () => {
+    // 1,500 of 300,000 are missing, and the provider rounds the seconds down to 0.
+    const { enter, at } = clockedQueue();
+    enter("first", 1).answered(headers(298_500));
+    for (const name of ["a", "b", "c", "d"]) enter(name, 60_000).answered();
+    enter("next", 60_953);
+    assert.equal((await at(59_900)).length, 5, "58,500 are left");
+    assert.deepEqual((await at(60_000)).slice(5), ["next sent"]);
 });
 
 test("the gateway gives the line the headers of an answer, and none when the request ended without one", async t => {

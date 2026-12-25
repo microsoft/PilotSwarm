@@ -130,7 +130,7 @@ function reportIn(headers, now) {
     if (seconds === null || missing <= 0) return { limit, left, refill: 0, fullAfterMs: WINDOW_MS, periodMs: WINDOW_MS };
     // A provider may drop the part of a second, so one is added. No more than the limit comes back in a minute.
     const refill = Math.min(missing / (seconds + 1), limit * 1_000 / WINDOW_MS);
-    return { limit, left, refill, fullAfterMs: Math.max(WINDOW_MS, missing / refill * 1_000), periodMs: Math.max(WINDOW_MS, limit / refill * 1_000) };
+    return { limit, left, refill, fullAfterMs: Math.max(WINDOW_MS, missing / refill * 1_000), periodMs: Math.max(WINDOW_MS, seconds * 1_000 * limit / missing) };
 }
 
 /**
