@@ -1,6 +1,6 @@
 # Implementation report: issue 597
 
-**Branch base:** `main` at `30def7c3e` · **Last change of code:** `2ba29f2ee` · **Date:** 2026-12-25
+**Branch base:** `main` at `30def7c3e` · **Last change of code:** `5f8fd5026` · **Date:** 2026-12-25
 
 ## Open points
 
@@ -109,7 +109,7 @@ The 16 known failures are the same in each run without #596, and `main` has them
 | The test reads the state of the whole database | Nine files count only waits for a lock that the test holds. `cms-event-type-filter` looks up its own table. |
 | The test does not wait for its event, or relies on an order | `workflow-definition-test`, two browser cases and three steer cases of `turn-control` wait for the event itself. |
 | Six tests had `retry: 2` | All six retries are gone. |
-| Three tests need a Claude model, by preference `claude-sonnet-5`, and not every provider serves one | `PS_TEST_SECOND_MODEL` can name another second model. Without it nothing changes. |
+| Three tests need a Claude model, and not every provider serves one | `PS_TEST_SECOND_MODEL` can name another second model. Without it nothing changes. |
 
 `docs/developer/contributing/local-ci-and-tests.md` has a new section, "When a test may call a real model". The `add-test` skill asks the same question first.
 
@@ -325,7 +325,8 @@ None of these pull requests adds a test that calls a real model, so the list of 
 | 8 | `9e28b5b10` | 5 findings | See "Review findings". | Four fixed, one is a known limit |
 | 9 | `fe671a3ff` | 7 findings | See "Review findings". | Six fixed in `9e47ee6d3`, one is a known limit |
 | 10 | `bd867a32a` | Approved, no findings | | |
-| 11 | `19c61a917` | 10 findings | The new case accepted an answer that was no plain list, and an empty list. It could not pick between two providers of one model. The list of tools that every session must have was not complete. Some statements in the documents were wrong. | Nine fixed. One is a limit in [design-spec.md](design-spec.md), section (f). |
+| 11 | `19c61a917` | 10 findings | The new case accepted an answer that was no plain list, and an empty list. It could not pick between two providers of one model. Seven tools were not in the list of tools that the tested sessions must declare. Some statements in the documents were wrong. | Fixed in `2ba29f2ee` and after round 12. One is a limit in [design-spec.md](design-spec.md), section (f). |
+| 12 | `ff72f905d` | 5 findings | A list in a code fence with Windows line ends does not count. One comment and some statements in the documents were not exact. | Open |
 
 ## Compatibility
 
@@ -663,7 +664,7 @@ git diff --diff-filter=M origin/main...HEAD -- packages/sdk/test packages/app/we
 +    }),
 +});
 @@ -91,0 +119,8 @@ const EXPECTED_ALWAYS_ON_TOOL_NAMES = [
-+    // Every session can switch its model, renew its context, and find and attach capabilities.
++    // Declared for these coordinator sessions. A call can still be refused, for example without capability storage.
 +    "set_session_model",
 +    "regenerate_context",
 +    "regenerate_agent",
@@ -1712,7 +1713,7 @@ Product code, SDK exports, events, stored columns, product settings and feature 
 | New reads in existing tests | See the next table. |
 | New tests | `runtime-paths-real-model.test.js` (7 cases), `lock-waits.test.js` (1), `scripted-suite.test.js` (2), `real-model-step.test.mjs` (48), `tool-results.test.mjs` (7) and `switch-target.test.mjs` (2). One case each in `model-selection` and `session-policy-behavior`. The tool list case of `contracts` runs twice. |
 | Receipt of `workflow-notice-empty-answer-real-model` | A new field `tools`: the names of the tools that the model called in the session, in order. The test prints the receipt in each run, and writes it to the file that `PS_WORKFLOW_REAL_MODEL_RECEIPT` names. |
-| Setting for a second model | `PS_TEST_SECOND_MODEL` names the second model of three tests. Without it, the choice is as before: `claude-sonnet-5`, or else another Claude model of the catalog. The check before a run stops when the catalog does not have the named model. The constant `TEST_CLAUDE_MODEL` in `helpers/fixtures.js` is now `TEST_SECOND_MODEL`. |
+| Setting for a second model | `PS_TEST_SECOND_MODEL` names the second model of three tests. Without it, the choice is as before: `claude-sonnet-5`, or else the first Claude model of a provider that is not GitHub Copilot. The check before a run stops when the catalog does not have the named model. The constant `TEST_CLAUDE_MODEL` in `helpers/fixtures.js` is now `TEST_SECOND_MODEL`. |
 | Moved variable | `PS_INTERRUPT_TEST_MODEL` now selects the model of the timer case in `runtime-paths-real-model`. Before, `wait-interrupt` read it. |
 
 An edited test reads something new only where this table says so:
@@ -1758,11 +1759,11 @@ Not for the flaky tests of this issue. The causes that were found are fixed with
 
 | Item | Detail |
 |---|---|
-| `workflow-sean-scenario` | Open. One case waited 30 seconds for a scripted answer, once, in one full run. Its cause is not known. The file ran 60 times, with 6 or 12 copies at a time. That is 480 cases, and all passed. It passed in all seven full runs of this branch before the last three changes, and in the run with #596. The issue stays open for it. |
+| `workflow-sean-scenario` | Open. One case waited 30 seconds for a scripted answer, once, in one full run. Its cause is not known. The file ran 60 times, with 6 or 12 copies at a time. That is 480 cases, and all passed. It passed in the seven full runs of this branch that "Result" lists, and in the run with #596. The issue stays open for it. |
 | `workflow-approval-agent`, `workflow-carry` | They failed on a blocked HorizonDB test server only. This change does not touch them. |
 | One open request per model | The next request would wait until the provider has answered the one before. That would replace the estimate over reports that overlap, and the three limits of the token count above. In a clean run, own requests overlapped for only 1.7 of 28 minutes, so it would probably cost about 2 minutes. This is an estimate and not a test. First check that no test relies on requests at the same time. |
 | One real-model file at a time | It would cost at most about 28 minutes more, because the times of the files add up to about 55 minutes. It does not help against other users of the account. |
 | Two second steps at once on one account | Each has its own line, so the provider can still refuse a request. Such a test fails by name. |
 | GitHub Copilot's own service | The gateway was tested with a local stand-in, because the test machine has no GitHub token. A run with a token should confirm it. |
 | Files outside the approval | `concurrent-sessions-repro` calls a real model without need. |
-| `inspect-tools`, `smoke-api`, `workflow-loop-limits` | They failed in earlier runs, and the issue does not list them. All three passed in each of these runs too. |
+| `inspect-tools`, `smoke-api`, `workflow-loop-limits` | They failed in earlier runs, and the issue does not list them. All three passed in the same eight runs. |
