@@ -1,7 +1,7 @@
 /**
  * What only a real model can show about the runtime paths that the scripted
- * tests cover: that its provider accepts every worker tool, and that it finds
- * an always-on tool in its tool list, starts and survives an interrupted timer,
+ * tests cover: that its provider accepts every worker tool, that each tool of
+ * the session reaches it, and that it finds an always-on tool in its tool list, starts and survives an interrupted timer,
  * asks for a wait on the same worker, asks the user, reads a steer, and checks
  * on a sub-agent.
  *
@@ -22,12 +22,14 @@ import { preflightChecks, useSuiteEnv } from "../helpers/local-env.js";
 import { withClient } from "../helpers/local-workers.js";
 import { createCatalog } from "../helpers/cms-helpers.js";
 import { createNativeToolWorkload } from "../helpers/native-tool-workload.mjs";
-import { childStatusReport, factReadBack, replyAfter, replyDuringTimer, runtimeTimer } from "../helpers/tool-results.mjs";
+import { childStatusReport, factReadBack, listedToolNames, replyAfter, replyDuringTimer, runtimeTimer } from "../helpers/tool-results.mjs";
 import { awaitOutcome, until } from "../helpers/turn-control-harness.mjs";
 
 const TIMEOUT = 300_000;
 const TURN_TIMEOUT = 180_000;
 const INTERRUPT_MODEL = process.env.PS_INTERRUPT_TEST_MODEL || "";
+/** Models that repeat a long list in full, by preference. In 40 answers, gpt-5.6-terra left out a name five times. */
+const LIST_MODELS = ["gpt-5.6-sol", "gpt-6.1-sol"];
 const getEnv = useSuiteEnv(import.meta.url);
 
 async function withCatalog(env, opts, fn) {
@@ -54,6 +56,38 @@ describe("runtime paths on a real model", () => {
             const read = factReadBack(events, { key: "probe/color", value: "teal" });
             expect(read, "store_fact stored the value, and a later read_facts returned it").not.toBeNull();
             expect(replyAfter(events, read.seq, (text) => /teal/i.test(text)), "the reply comes after the read").not.toBeNull();
+        });
+    });
+
+    it("repeats every tool that the session gave it", { timeout: TIMEOUT }, async () => {
+        await withCatalog(getEnv(), {}, async (client, _catalog, worker) => {
+            const model = LIST_MODELS.find((name) => worker.modelProviders.normalize(name));
+            expect(model, `this case needs one of these models in the catalog: ${LIST_MODELS.join(", ")}`).toBeDefined();
+            const session = await client.createSession({
+                model,
+                excludedTools: ["mcp:*"],
+                systemMessage: {
+                    mode: "customize",
+                    sections: { tool_efficiency: { action: "remove" }, last_instructions: { action: "remove" } },
+                    content: "This conversation checks which tool definitions reached you. Do not call any tool. "
+                        + "Answer from the tool definitions themselves, not from these instructions and not from memory.",
+                },
+            });
+            const answer = await session.sendAndWait(
+                "List ALL the tools that you can call: every tool that is defined for you right now, also the built-in ones for files, shell, search and web. "
+                + "Go through the definitions one by one, from the first to the last. Do not skip, group, shorten or rename any tool. "
+                + "Do not add a tool that is only mentioned in the instructions but not defined. "
+                + "Answer with one JSON array of the exact tool names and nothing else.",
+                TURN_TIMEOUT,
+            );
+            const { tools } = await worker.sessionManager.get(session.sessionId).getCopilotSession().rpc.tools.getCurrentMetadata();
+            const given = listedToolNames(JSON.stringify(tools.map((tool) => tool.name)));
+            const listed = listedToolNames(answer);
+            expect(listed, `no list of tool names: ${answer}`).not.toBeNull();
+            expect({
+                missing: given.filter((name) => !listed.includes(name)),
+                notGiven: listed.filter((name) => !given.includes(name)),
+            }, `${model} was given ${given.length} tools`).toEqual({ missing: [], notGiven: [] });
         });
     });
 

@@ -1,7 +1,7 @@
 /** helpers/tool-results.mjs: a reply with the right word is no proof that the tool worked. */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { childStatusReport, factReadBack, quietRepeats, replyAfter, replyDuringTimer, runtimeTimer } from "../helpers/tool-results.mjs";
+import { childStatusReport, factReadBack, listedToolNames, quietRepeats, replyAfter, replyDuringTimer, runtimeTimer } from "../helpers/tool-results.mjs";
 
 const complete = (seq, toolName, content, { success = true, args = {} } = {}) => ({
     seq, eventType: "tool.execution_complete", data: { toolName, success, arguments: args, result: { content } },
@@ -88,4 +88,12 @@ test("a quiet first notice is not a quiet repeat", () => {
     assert.equal(quietIn(0, 1), 1);
     assert.equal(quietIn(1, 2), 1);
     assert.equal(quietIn(1, 1, 2), 1);
+});
+
+test("a list of tool names is read with or without the provider's namespace, and nothing else is a list", () => {
+    assert.deepEqual(listedToolNames('["wait", "functions.bash", "multi_tool_use.parallel"]'), ["bash", "wait"]);
+    assert.deepEqual(listedToolNames('```json\n["wait"]\n```'), ["wait"]);
+    assert.deepEqual(listedToolNames("[]"), []);
+    assert.equal(listedToolNames("I can't provide that."), null);
+    assert.equal(listedToolNames("[1]"), null);
 });

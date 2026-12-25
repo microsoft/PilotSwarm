@@ -34,6 +34,19 @@ export function childStatusReport(events, childSessionId) {
         .some((entry) => entry.startsWith(`session-${childSessionId}`) && /^\s*Status: \w+/m.test(entry))) ?? null;
 }
 
+/**
+ * The tool names of an answer that lists them as a JSON array, sorted; null when it is no such list. A model may write the
+ * namespace that its provider puts before a name. The parallel wrapper is not a tool of the session.
+ */
+export function listedToolNames(answer) {
+    try {
+        const names = JSON.parse(answer.slice(answer.indexOf("["), answer.lastIndexOf("]") + 1));
+        return [...new Set(names.map((name) => name.replace(/^functions\./, "")))].filter((name) => !/^(multi_tool_use\.)?parallel$/.test(name)).sort();
+    } catch {
+        return null;
+    }
+}
+
 /** How many repeats of a notice the model answered with nothing. `quietSoFar` counts the session's quiet answers after each notice, so a quiet first notice is none. */
 export function quietRepeats(notices) {
     return notices.filter(({ repeat, quietSoFar }, index) => repeat && quietSoFar > (notices[index - 1]?.quietSoFar ?? 0)).length;
