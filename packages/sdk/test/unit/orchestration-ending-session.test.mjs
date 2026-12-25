@@ -51,7 +51,7 @@ const intake = {
 const storeDown = (name) => { if (name === WORKFLOW_INTAKE_ACTIVITIES.claim) throw new Error("the store is unavailable"); };
 
 /** How long a report of a dropped message and a model switch take, for a session whose store is slow. */
-const slow = (ms) => (name, input) => (name === "updateSessionModel" || input?.events?.[0]?.eventType === "session.fifo_overflow" ? ms : 0);
+const slow = (ms) => (name, input) => (name === "updateSessionModel" || ["session.fifo_overflow", "pending_messages.cancelled"].includes(input?.events?.[0]?.eventType) ? ms : 0);
 
 /** The 60 s are over at this time, and the session takes no message after it. */
 function assertTakesNothingLate(run, where) {
@@ -121,6 +121,24 @@ test("a queued prompt that its sender withdrew is not reported as undelivered wh
     assert.deepEqual(run.events.filter((event) => event.eventType === "pending_messages.cancelled").map((event) => event.data.clientMessageIds), [["id-held"]]);
 });
 
+test("many withdrawn prompts and a slow store do not hold the first poll back: one record names them all", async () => {
+    // Twelve prompts wait in the queue. The sweep before their turn finds the withdrawal of all but one, and then the command.
+    const texts = Array.from({ length: 12 }, (_, index) => `queued ${index}`);
+    const ids = texts.map((text) => prompt(text).clientMessageIds[0]);
+    const run = await driveSession(
+        [...texts.map((text) => atOnce(prompt(text))), atOnce({ cancelPending: ids.slice(1) }, 1), atOnce(command("done")), ...Array.from({ length: 12 }, (_, index) => atOnce(prompt(`more ${index}`))), elapse(300_000)],
+        { start: withChild(), activityMs: slow(7_000) },
+    );
+    assertEnded(run, "done");
+    assert.deepEqual(run.turns, []);
+    assertTakesNothingLate(run, "withdrawn");
+    assert.ok(run.answers[0].atMs < 68_000, `answered after ${run.answers[0].atMs} ms`);
+    const withdrawn = run.events.filter((event) => event.eventType === "pending_messages.cancelled").map(({ data }) => [data.reason, data.clientMessageIds]);
+    assert.deepEqual(withdrawn, [["shutdown-queue", ids.slice(1)]]);
+    assert.deepEqual(dropped(run)[0], [["prompt"], ["session-ending"], ids.slice(0, 1)]);
+    assert.ok(dropped(run).slice(1).every(([, , reported]) => reported.every((id) => !ids.includes(id))));
+});
+
 test("a sub-agent that is busy at the deadline: done and cancel leave its turn alone, delete stops and deletes it", async () => {
     for (const [cmd, stopped] of [["done", []], ["cancel", []], ["delete", ["child-a"]]]) {
         const run = await driveSession([prompt("open"), command(cmd), elapse(300_000)], { start: withChild() });
@@ -148,6 +166,16 @@ test("the last update in the sweep that found the command ends the session: a me
         assert.deepEqual(run.turns, []);
         assert.deepEqual(dropped(run).map(([kinds]) => kinds), [["prompt"], [kind]]);
     }
+});
+
+test("a command that the pre-dispatch sweep finds also holds a schedule that is due behind the prompt", async () => {
+    const due = { kind: "timer", timer: { type: "cron", reason: "tick", deadlineMs: 0, originalDurationMs: 600_000 }, firedAtMs: 0 };
+    const start = () => ({ start: withChild(cron), kv: new Map([["fifo.0", JSON.stringify([due])]]) });
+    const run = await driveSession([atOnce(prompt("held")), atOnce(command("done"), 1), elapse(300_000)], start());
+    assertEnded(run, "done");
+    assert.deepEqual([run.turns, dropped(run)], [[], [[["prompt"], ["session-ending"], ["id-held"]]]]);
+    const control = await driveSession([atOnce(prompt("held")), elapse(1_000)], start());
+    assert.deepEqual(control.turns.map(label), ["held#0", "cron#0"]);
 });
 
 test("a command that is the last message a pre-dispatch sweep may take still holds the prompt about to start", async () => {
@@ -354,6 +382,18 @@ test("a live shutdown from 1.0.88 goes on under the rule: a message is dropped, 
         // With its child ended already, the session ends at its first poll, before it reads the message.
         assert.deepEqual(dropped(run), childEndsMs === 0 ? [] : [[["prompt"], ["session-ending"], ["id-hello"]]]);
     }
+});
+
+test("a live shutdown from 1.0.88 with a queued prompt: the prompt is reported once and does not run", async () => {
+    // 1.0.88 read the prompt, the command and a model switch in one pass, and the switch continued as new.
+    const live = await handedOverBy1088([prompt("queued"), atOnce(command("done")), atOnce(setModel)], { start: withChild() });
+    assert.deepEqual(live.start.waitingForAgentIds, [CHILD.orchId]);
+    // The runtime's own marker for steers that were carried over is no message of a sender: nothing is reported for it.
+    const marker = { kind: "prompt", prompt: "carried steers", bootstrap: true, carriedSteersWake: true };
+    live.kv.set("fifo.0", JSON.stringify([...JSON.parse(live.kv.get("fifo.0")), marker]));
+    const run = await driveSession([elapse(300_000)], { ...live });
+    assertEnded(run, "done");
+    assert.deepEqual([run.turns, dropped(run)], [[], [[["prompt"], ["session-ending"], ["id-queued"]]]]);
 });
 
 // ─── Without a command nothing changes ──────────────────────

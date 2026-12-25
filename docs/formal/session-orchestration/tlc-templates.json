@@ -205,7 +205,9 @@
       "QueueCap",
       "InitiallyBlocked",
       "KeepStash",
-      "KeepFIFO"
+      "KeepFIFO",
+      "CanEnd",
+      "EndFault"
     ],
     "lists": "block",
     "deadlockFirst": true

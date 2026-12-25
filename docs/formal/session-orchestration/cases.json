@@ -12,7 +12,9 @@
    "QueueCap": "6",
    "InitiallyBlocked": "TRUE",
    "KeepStash": "TRUE",
-   "KeepFIFO": "TRUE"
+   "KeepFIFO": "TRUE",
+   "CanEnd": "FALSE",
+   "EndFault": "\"none\""
   },
   "invariants": [
    "TypeOK",
@@ -36,7 +38,9 @@
     "QueueCap": "6",
     "InitiallyBlocked": "TRUE",
     "KeepStash": "TRUE",
-    "KeepFIFO": "TRUE"
+    "KeepFIFO": "TRUE",
+    "CanEnd": "FALSE",
+    "EndFault": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -66,7 +70,9 @@
    "QueueCap": "6",
    "InitiallyBlocked": "TRUE",
    "KeepStash": "TRUE",
-   "KeepFIFO": "TRUE"
+   "KeepFIFO": "TRUE",
+   "CanEnd": "FALSE",
+   "EndFault": "\"none\""
   },
   "invariants": [
    "TypeOK",
@@ -90,7 +96,9 @@
     "QueueCap": "6",
     "InitiallyBlocked": "TRUE",
     "KeepStash": "TRUE",
-    "KeepFIFO": "TRUE"
+    "KeepFIFO": "TRUE",
+    "CanEnd": "FALSE",
+    "EndFault": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -120,7 +128,9 @@
    "QueueCap": "1",
    "InitiallyBlocked": "FALSE",
    "KeepStash": "TRUE",
-   "KeepFIFO": "TRUE"
+   "KeepFIFO": "TRUE",
+   "CanEnd": "FALSE",
+   "EndFault": "\"none\""
   },
   "invariants": [
    "TypeOK",
@@ -144,7 +154,9 @@
     "QueueCap": "1",
     "InitiallyBlocked": "FALSE",
     "KeepStash": "TRUE",
-    "KeepFIFO": "TRUE"
+    "KeepFIFO": "TRUE",
+    "CanEnd": "FALSE",
+    "EndFault": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -174,7 +186,9 @@
    "QueueCap": "6",
    "InitiallyBlocked": "TRUE",
    "KeepStash": "FALSE",
-   "KeepFIFO": "TRUE"
+   "KeepFIFO": "TRUE",
+   "CanEnd": "FALSE",
+   "EndFault": "\"none\""
   },
   "invariants": [
    "TypeOK",
@@ -191,7 +205,9 @@
     "QueueCap": "6",
     "InitiallyBlocked": "TRUE",
     "KeepStash": "FALSE",
-    "KeepFIFO": "TRUE"
+    "KeepFIFO": "TRUE",
+    "CanEnd": "FALSE",
+    "EndFault": "\"none\""
    },
    "invariants": [
     "TypeOK",
@@ -214,7 +230,9 @@
    "QueueCap": "6",
    "InitiallyBlocked": "TRUE",
    "KeepStash": "TRUE",
-   "KeepFIFO": "FALSE"
+   "KeepFIFO": "FALSE",
+   "CanEnd": "FALSE",
+   "EndFault": "\"none\""
   },
   "invariants": [
    "TypeOK",
@@ -231,11 +249,291 @@
     "QueueCap": "6",
     "InitiallyBlocked": "TRUE",
     "KeepStash": "TRUE",
-    "KeepFIFO": "FALSE"
+    "KeepFIFO": "FALSE",
+    "CanEnd": "FALSE",
+    "EndFault": "\"none\""
    },
    "invariants": [
     "TypeOK",
     "InputAccounting"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "loop.end-mixed",
+  "module": "TurnLoop",
+  "config": "loop.end-mixed.cfg",
+  "mode": "reviewed",
+  "expected": "PASS",
+  "meaning": "confirmed",
+  "note": "The session is told to end at any point between turns, with user, session, agent and answer inputs, withdrawals, a timer, a closed gate and a continue-as-new: each input has one outcome, and none waits.",
+  "invariants": [
+   "TypeOK",
+   "InputAccounting",
+   "SerialTurns",
+   "ArrivalOrder",
+   "BootstrapBoundary",
+   "CancellationSafety",
+   "TimerAccounting",
+   "NoneQueuedAtEnd",
+   "WithdrawnNotRefused"
+  ],
+  "properties": [
+   "SettledOrEnding"
+  ],
+  "batch": "es1",
+  "tlc": {
+   "comment": "loop.end-mixed (es1; expected PASS): The session is told to end at any point between turns, with user, session, agent and answer inputs, withdrawals, a timer, a closed gate and a continue-as-new: each input has one outcome, and none waits.",
+   "spec": "Spec",
+   "constants": {
+    "InputKinds": {
+     "<-": "MixedTraffic"
+    },
+    "QueueCap": "6",
+    "InitiallyBlocked": "TRUE",
+    "KeepStash": "TRUE",
+    "KeepFIFO": "TRUE",
+    "CanEnd": "TRUE",
+    "EndFault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "InputAccounting",
+    "SerialTurns",
+    "ArrivalOrder",
+    "BootstrapBoundary",
+    "CancellationSafety",
+    "TimerAccounting",
+    "NoneQueuedAtEnd",
+    "WithdrawnNotRefused"
+   ],
+   "properties": [
+    "SettledOrEnding"
+   ],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "loop.end-bootstrap",
+  "module": "TurnLoop",
+  "config": "loop.end-bootstrap.cfg",
+  "mode": "reviewed",
+  "expected": "PASS",
+  "meaning": "confirmed",
+  "note": "The same with a kickoff prompt.",
+  "invariants": [
+   "TypeOK",
+   "InputAccounting",
+   "SerialTurns",
+   "ArrivalOrder",
+   "BootstrapBoundary",
+   "CancellationSafety",
+   "TimerAccounting",
+   "NoneQueuedAtEnd",
+   "WithdrawnNotRefused"
+  ],
+  "properties": [
+   "SettledOrEnding"
+  ],
+  "batch": "es1",
+  "tlc": {
+   "comment": "loop.end-bootstrap (es1; expected PASS): The same with a kickoff prompt.",
+   "spec": "Spec",
+   "constants": {
+    "InputKinds": {
+     "<-": "BootstrapTraffic"
+    },
+    "QueueCap": "6",
+    "InitiallyBlocked": "TRUE",
+    "KeepStash": "TRUE",
+    "KeepFIFO": "TRUE",
+    "CanEnd": "TRUE",
+    "EndFault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "InputAccounting",
+    "SerialTurns",
+    "ArrivalOrder",
+    "BootstrapBoundary",
+    "CancellationSafety",
+    "TimerAccounting",
+    "NoneQueuedAtEnd",
+    "WithdrawnNotRefused"
+   ],
+   "properties": [
+    "SettledOrEnding"
+   ],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.end-lost",
+  "module": "TurnLoop",
+  "config": "fault.end-lost.cfg",
+  "mode": "deliberate",
+  "expected": "safety",
+  "meaning": "deliberate",
+  "note": "The queue is emptied and an input is not reported.",
+  "invariants": [
+   "InputAccounting"
+  ],
+  "properties": [],
+  "batch": "es1",
+  "tlc": {
+   "comment": "fault.end-lost (es1; expected safety): The queue is emptied and an input is not reported.",
+   "spec": "Spec",
+   "constants": {
+    "InputKinds": {
+     "<-": "MixedTraffic"
+    },
+    "QueueCap": "6",
+    "InitiallyBlocked": "TRUE",
+    "KeepStash": "TRUE",
+    "KeepFIFO": "TRUE",
+    "CanEnd": "TRUE",
+    "EndFault": "\"lost\""
+   },
+   "invariants": [
+    "InputAccounting"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.end-twice",
+  "module": "TurnLoop",
+  "config": "fault.end-twice.cfg",
+  "mode": "deliberate",
+  "expected": "safety",
+  "meaning": "deliberate",
+  "note": "A withdrawn input is recorded as cancelled and also reported as not delivered.",
+  "invariants": [
+   "InputAccounting"
+  ],
+  "properties": [],
+  "batch": "es1",
+  "tlc": {
+   "comment": "fault.end-twice (es1; expected safety): A withdrawn input is recorded as cancelled and also reported as not delivered.",
+   "spec": "Spec",
+   "constants": {
+    "InputKinds": {
+     "<-": "MixedTraffic"
+    },
+    "QueueCap": "6",
+    "InitiallyBlocked": "TRUE",
+    "KeepStash": "TRUE",
+    "KeepFIFO": "TRUE",
+    "CanEnd": "TRUE",
+    "EndFault": "\"twice\""
+   },
+   "invariants": [
+    "InputAccounting"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.end-timer",
+  "module": "TurnLoop",
+  "config": "fault.end-timer.cfg",
+  "mode": "deliberate",
+  "expected": "safety",
+  "meaning": "deliberate",
+  "note": "The queued timer item is removed with the inputs.",
+  "invariants": [
+   "TimerAccounting"
+  ],
+  "properties": [],
+  "batch": "es1",
+  "tlc": {
+   "comment": "fault.end-timer (es1; expected safety): The queued timer item is removed with the inputs.",
+   "spec": "Spec",
+   "constants": {
+    "InputKinds": {
+     "<-": "MixedTraffic"
+    },
+    "QueueCap": "6",
+    "InitiallyBlocked": "TRUE",
+    "KeepStash": "TRUE",
+    "KeepFIFO": "TRUE",
+    "CanEnd": "TRUE",
+    "EndFault": "\"timer\""
+   },
+   "invariants": [
+    "TimerAccounting"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.end-kept",
+  "module": "TurnLoop",
+  "config": "fault.end-kept.cfg",
+  "mode": "deliberate",
+  "expected": "safety",
+  "meaning": "deliberate",
+  "note": "The inputs are reported and stay in the queue.",
+  "invariants": [
+   "NoneQueuedAtEnd"
+  ],
+  "properties": [],
+  "batch": "es1",
+  "tlc": {
+   "comment": "fault.end-kept (es1; expected safety): The inputs are reported and stay in the queue.",
+   "spec": "Spec",
+   "constants": {
+    "InputKinds": {
+     "<-": "MixedTraffic"
+    },
+    "QueueCap": "6",
+    "InitiallyBlocked": "TRUE",
+    "KeepStash": "TRUE",
+    "KeepFIFO": "TRUE",
+    "CanEnd": "TRUE",
+    "EndFault": "\"kept\""
+   },
+   "invariants": [
+    "NoneQueuedAtEnd"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "wit.end-mixed",
+  "module": "TurnLoop",
+  "config": "wit.end-mixed.cfg",
+  "mode": "reviewed",
+  "expected": "safety",
+  "meaning": "witness",
+  "note": "Witness: the command finds a withdrawn input, another input and a timer in the queue.",
+  "invariants": [
+   "W_NoMixedEnd"
+  ],
+  "properties": [],
+  "batch": "es1",
+  "tlc": {
+   "comment": "wit.end-mixed (es1; expected safety): Witness: the command finds a withdrawn input, another input and a timer in the queue.",
+   "spec": "Spec",
+   "constants": {
+    "InputKinds": {
+     "<-": "MixedTraffic"
+    },
+    "QueueCap": "6",
+    "InitiallyBlocked": "TRUE",
+    "KeepStash": "TRUE",
+    "KeepFIFO": "TRUE",
+    "CanEnd": "TRUE",
+    "EndFault": "\"none\""
+   },
+   "invariants": [
+    "W_NoMixedEnd"
    ],
    "properties": [],
    "deadlock": false

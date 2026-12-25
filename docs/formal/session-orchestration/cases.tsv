@@ -3,6 +3,13 @@ loop.bootstrap	loop.bootstrap.cfg	TurnLoop
 loop.capacity	loop.capacity.cfg	TurnLoop
 fault.drop-stash	fault.drop-stash.cfg	TurnLoop
 fault.drop-can	fault.drop-can.cfg	TurnLoop
+loop.end-mixed	loop.end-mixed.cfg	TurnLoop
+loop.end-bootstrap	loop.end-bootstrap.cfg	TurnLoop
+fault.end-lost	fault.end-lost.cfg	TurnLoop
+fault.end-twice	fault.end-twice.cfg	TurnLoop
+fault.end-timer	fault.end-timer.cfg	TurnLoop
+fault.end-kept	fault.end-kept.cfg	TurnLoop
+wit.end-mixed	wit.end-mixed.cfg	TurnLoop
 timer.handoff	timer.handoff.cfg	TimerHandoff
 fault.no-timer-restore	fault.no-timer-restore.cfg	TimerHandoff
 timer.wait-near-deadline	timer.wait-near-deadline.cfg	TimerInterrupt

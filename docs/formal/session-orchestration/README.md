@@ -82,7 +82,7 @@ continue-as-new. Models and batches below name the paths of the commit they were
 | Batch 3 audit fixes (2026-12-13, `ea435651`: finding 1 of the audit of the batch 3 pull request) | The new `OpeningPrompt` models the attempts of a session's opening prompt (issue #513): 12 cases. The transcript rule of the batch head before the fix breaks `RepeatRecorded` on two traces and `AtMostOnce` on one. The known limit for a later attempt that 1.0.87 or older built is two expected violations. Every case of the folder ran again: 363 of 363 as expected, 0 PARTIAL, 0 VOID. They are 143 PASS, 210 expected safety violations and 10 expected liveness violations. TLC 2.19, two workers, 2,400 s per case, the longest case 614 s. The run included 12 `TimerInterrupt` cases that the batch no longer holds |
 | Batch 3 delta review (2026-12-13, `3bb8fae3`: rulings R1 to R3 of the review of the audit-fix delta) | `OpeningPrompt` (issue #513) gets the paths that the review named. An attempt can return an error before its turn start. A gate (workspace or budget) can refuse a first or a later attempt, and the hold path then writes the record or leaves it. The new promise `Delivered` says: exactly one record once an attempt completed or a gate held the prompt. Mode `returned` is the head `1dd04397`: it breaks `Delivered` and `AtMostOnce` in four comparison cases. TLC found one more trace on the first form of the fix: a record, a throw, then an error before turn start. The fix covers it. 13 more cases, 25 in the model. Every case of the folder ran again: 379 of 379 as expected, 0 PARTIAL, 0 VOID. They are 144 PASS, 225 expected safety violations and 10 expected liveness violations. TLC 2.19, two workers, 2,400 s per case, the longest case 598 s. The run included 15 `TimerInterrupt` cases that the batch no longer holds |
 | Batch 3 without issue #517 (2026-12-13, `45a8509b`: the owner dropped the change for issue #517) | An interrupted wait always resumes, by design. `TimerInterrupt` is the model of main again, with its 5 cases. The 15 cases of the dropped rule are removed. Every case of the folder ran again: 364 of 364 as expected, 0 PARTIAL, 0 VOID. They are 143 PASS, 211 expected safety violations and 10 expected liveness violations. TLC 2.19, two workers, 2,400 s per case, the longest case 599 s |
-| Batch es1 (2026-12-24, issue #594, on main `30def7c3`) | `OwnedRetry` gets the end of a session that was told to end: a dropped message, the poll with and without its timer, the deadline, a last child update, any number of messages and model switches, a second failed turn, and the two start states that 1.0.88 hands over. 25 new cases. Every `OwnedRetry` case ran: 60 of 60 as expected (17 PASS, 35 expected safety and 8 expected liveness violations). The code before the fix loses the session on the issue's sequence |
+| Batch es1 (2026-12-24, issue #594, on main `30def7c3`) | `OwnedRetry` gets the end of a session that was told to end: a dropped message, the poll with and without its timer, the deadline, a last child update, any number of messages and model switches, a second failed turn, and the two start states that 1.0.88 hands over. 25 new cases. Every `OwnedRetry` case ran: 60 of 60 as expected (17 PASS, 35 expected safety and 8 expected liveness violations). `TurnLoop` gets the same command (`EndCommand`): the queued inputs leave the queue, each with one outcome, and a timer stays. 7 new cases. Every `TurnLoop` case ran: 12 of 12 as expected. The code before the fix loses the session on the issue's sequence |
 
 1.0.83 (`src/orchestration/`, the durable Workflow intake) is the latest
 version: new sessions start at it, and every continue-as-new targets it. 1.0.82
@@ -107,7 +107,7 @@ by `RehydrationNotice` and `SnapshotWarmDrop`, bound to `e76a6133`
 
 | Module | Models | Cases |
 |---|---|---|
-| `TurnLoop.tla` | The turn loop: a FIFO of mixed inputs (user, session, agent, answer, kickoff), batching and arrival order, the bootstrap boundary, cancellation tombstones, the queue capacity, timer accounting; finite-input progress | 5 (3 + 2 deliberate faults) |
+| `TurnLoop.tla` | The turn loop: a FIFO of mixed inputs (user, session, agent, answer, kickoff), batching and arrival order, the bootstrap boundary, cancellation tombstones, the queue capacity, timer accounting; finite-input progress; 1.0.89 the queue of a session that was told to end (`es1`, issue #594) | 12 (5 + 6 deliberate faults and 1 witness) |
 | `TurnCommit.tla` | One turn across a crash and a retry: the snapshot key, a model call at most once, adoption of a saved result | 3 (1 hold, 1 fault, 1 limit) |
 | `TimerGeneration.tla` | A due timer that waits behind a prompt, when the prompt's turn replaces or cancels the schedule: the old fire and the new schedule | 7 (including 2 comparisons) |
 | `TimerHandoff.tla` | Release of an active timer for queued work and its restore when no turn runs (wait, cron, cron_at, budget and workspace gates) | 2 (1 hold, 1 fault) |
@@ -142,7 +142,7 @@ implementation is in `packages/sdk/src/orchestration/` and is selected by
 
 | Module | Code (`packages/sdk/src/orchestration/`) |
 |---|---|
-| `TurnLoop` | `queue.ts`: FIFO (`appendToFifo` 169, `popNextDispatchFifoItem` 234), `drain` 653-1156, `sweepMessagesBeforePromptDispatch` 1157-1297, `decide` 1387-1552; `turn.ts` `processPrompt` 357-769 |
+| `TurnLoop` | `queue.ts`: FIFO (`appendToFifo` 169, `popNextDispatchFifoItem` 234), `drain` 653-1156, `sweepMessagesBeforePromptDispatch` 1157-1297, `decide` 1387-1552; `turn.ts` `processPrompt` 357-769; for `es1`, `dropQueuedMessages` in the live `orchestration/queue.ts` |
 | `TurnCommit` | `turn.ts`: `handleGenericRetry` 304-356 (`retryCount`, `thrownTurnKey`), the turn key and the snapshot 504-570 |
 | `TimerGeneration` | `queue.ts` `nextTimerCandidate` 433-474, `releaseTimerForQueuedWork` 529-580; `turn.ts` `processTimer` 1648; `lifecycle.ts` timer state (`activeTimer` 713, 1146-1167) |
 | `TimerHandoff` | `queue.ts` `releaseTimerForQueuedWork` 529-580 and `settleQueuedWorkAfterDecide` 618-652 (the restore of `interruptedWaitTimer` at 641) |
@@ -213,7 +213,7 @@ and mode `"pass2"` to `07da727c`, the second pass, whose own binding is `CORRESP
 
 ## 3. Case taxonomy and expected results
 
-`cases.tsv` lists all 389 cases with their module; `cases.json` gives each case
+`cases.tsv` lists all 396 cases with their module; `cases.json` gives each case
 its `mode`, expected result, `meaning`, constants, invariants and properties.
 `expected` is `PASS`, or `safety` or `liveness` when a violation is expected.
 
@@ -228,7 +228,7 @@ its `mode`, expected result, `meaning`, constants, invariants and properties.
 Case ids are `<group>.<name>` with the groups `loop`, `turn`, `timer`,
 `progress`, `delivery`, `child`, `fault` and `comparison`.
 
-The 25 cases of batch es1 are `or.end-*` holds, `comparison.or-594-*` cases of the code before issue #594 (meaning
+The 32 cases of batch es1 are `or.end-*` and `loop.end-*` holds, `comparison.or-594-*` cases of the code before issue #594 (meaning
 `code-before-594`) that must fail on the promise each names, `fault.*` cases that remove one part of the fix, and
 `wit.*` witnesses.
 

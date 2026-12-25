@@ -851,19 +851,25 @@ function* shutdownPollGoesFirst(runtime: DurableSessionRuntime): Generator<any, 
     return true;
 }
 
-/** Issue 594: what was queued when a shutdown began never runs. It leaves the queue and is reported, unless its sender withdrew it. */
+/**
+ * Issue 594: what was queued when a shutdown began never runs. It leaves the queue and is reported, unless its sender withdrew
+ * it. One record for each of the two, however long the queue is: the shutdown's poll waits for them.
+ */
 // TLA+: docs/formal/session-orchestration/OwnedRetry.tla BeginShutdown
+// TLA+: docs/formal/session-orchestration/TurnLoop.tla EndCommand
 function* dropQueuedMessages(runtime: DurableSessionRuntime): Generator<any, void, any> {
-    if (!runtime.state.pendingShutdown || !fifoHasInteractiveItems(runtime)) return;
-    const undelivered: any[] = [];
-    for (const item of queuedFifoItems(runtime).filter(isInteractiveFifoItem)) {
-        const ids = validClientMessageIds(item.clientMessageIds);
-        if (promptIdsIntersectCancellation(runtime, ids)) yield* dropCancelledPrompt(runtime, ids, "shutdown-queue");
-        else if (!item.carriedSteersWake) undelivered.push(item);
-    }
+    if (!runtime.state.pendingShutdown) return;
+    const queued: any[] = [];
     for (let i = 0; i < FIFO_BUCKET_COUNT; i++) {
-        writeFifoBucket(runtime.ctx, i, readFifoBucket(runtime.ctx, i).filter((item) => !isInteractiveFifoItem(item)));
+        const bucket = readFifoBucket(runtime.ctx, i);
+        const messages = bucket.filter(isInteractiveFifoItem);
+        if (messages.length > 0) writeFifoBucket(runtime.ctx, i, bucket.filter((item) => !isInteractiveFifoItem(item)));
+        queued.push(...messages);
     }
+    const idsOf = (item: any) => validClientMessageIds(item.clientMessageIds);
+    const withdrawn = queued.filter((item) => promptIdsIntersectCancellation(runtime, idsOf(item)));
+    const undelivered = queued.filter((item) => !withdrawn.includes(item) && !item.carriedSteersWake);
+    yield* dropCancelledPrompt(runtime, withdrawn.flatMap(idsOf), "shutdown-queue");
     yield* reportUnstoredItems(runtime, undelivered, undelivered.map(() => "session-ending"));
 }
 
@@ -887,11 +893,12 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
     let digestsTaken = 0;
     const updateChronology = (entry: object) => digestTakenAt.get(entry) ?? Number.MAX_SAFE_INTEGER;
     let drainedIterations = 0;
+    // A live shutdown that 1.0.88 handed over can have a queue.
+    yield* dropQueuedMessages(runtime);
 
     for (let i = 0; i < MAX_DRAIN_PER_TURN; i++) {
         drainedIterations = i + 1;
         let msg: any = null;
-        yield* dropQueuedMessages(runtime);
 
         // 1.0.82 (issue 192 review F4): lookups put off behind user work that
         // is gone (cancelled in this pass or at dispatch, or refused) are
@@ -1129,6 +1136,7 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
             }
             yield* handleCommand(runtime, msg as CommandMessage);
             if (state.orchestrationResult !== null) return;
+            yield* dropQueuedMessages(runtime);
             // Session regeneration: a pending pipeline is advanced by the run
             // loop — return control instead of draining on (a blocking
             // dequeue here would park the session with the regen never
@@ -1470,7 +1478,6 @@ function* sweepMessagesBeforePromptDispatch(runtime: DurableSessionRuntime): Gen
 
     for (let i = 0; i < MAX_PREDISPATCH_SWEEP; i++) {
         // The command can come in this sweep.
-        yield* dropQueuedMessages(runtime);
         if (yield* shutdownPollGoesFirst(runtime)) break;
         const msgTask = ctx.dequeueEvent("messages");
         const timerTask = ctx.scheduleTimer(PREDISPATCH_CANCEL_SWEEP_MS);
@@ -1515,6 +1522,7 @@ function* sweepMessagesBeforePromptDispatch(runtime: DurableSessionRuntime): Gen
             }
             yield* handleCommand(runtime, msg as CommandMessage);
             if (state.orchestrationResult !== null) return;
+            yield* dropQueuedMessages(runtime);
             // Session regeneration: a pending pipeline is advanced by the run
             // loop — return control instead of draining on (a blocking
             // dequeue here would park the session with the regen never
