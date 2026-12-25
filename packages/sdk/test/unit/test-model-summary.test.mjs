@@ -145,8 +145,8 @@ test("non-Copilot catalogs are not sent to Copilot or renamed", async () => {
     assert.equal(JSON.stringify(byok), before);
 });
 
-test("supported forced and interrupt-model overrides must resolve in the effective catalog", async () => {
-    for (const key of ["PS_TEST_FORCE_MODEL", "TEST_FORCE_MODEL", "PS_INTERRUPT_TEST_MODEL"]) {
+test("supported forced, interrupt-model and second-model overrides must resolve in the effective catalog", async () => {
+    for (const key of ["PS_TEST_FORCE_MODEL", "TEST_FORCE_MODEL", "PS_INTERRUPT_TEST_MODEL", "PS_TEST_SECOND_MODEL"]) {
         const fixture = clientFixture();
         assert.equal((await check(fixture, { env: { TEST_COPILOT_TOKEN: credential, [key]: "copilot:gpt-6-sol" } })).status, "passed");
         await assert.rejects(check(clientFixture(), { env: { TEST_COPILOT_TOKEN: credential, [key]: "gpt-5.4" } }), /gpt-5\.4.*not configured/);

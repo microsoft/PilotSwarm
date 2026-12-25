@@ -20,7 +20,7 @@ import { createTestEnv, preflightChecks, useSuiteEnv } from "../helpers/local-en
 import { withClient } from "../helpers/local-workers.js";
 import { assertEqual, assertNotNull, assertThrows } from "../helpers/assertions.js";
 import { createCatalog } from "../helpers/cms-helpers.js";
-import { TEST_CLAUDE_MODEL, TEST_GPT_MODEL } from "../helpers/fixtures.js";
+import { TEST_GPT_MODEL, TEST_SECOND_MODEL } from "../helpers/fixtures.js";
 import { ModelProviderRegistry, ManagedSession, PilotSwarmManagementClient, SessionManager } from "../../src/index.ts";
 import { detectFailedModelSwitch } from "../../src/orchestration/turn.ts";
 import { handleTurnResult, processPrompt } from "../../src/orchestration/turn.ts";
@@ -127,10 +127,10 @@ async function testMidSessionModelSwitch(env) {
             const models = mgmt.listModels();
             const originalModel = findConfiguredModel(models, TEST_GPT_MODEL);
             assertNotNull(originalModel, `configured original model for ${TEST_GPT_MODEL}`);
-            const claudeModel = findConfiguredModel(models, TEST_CLAUDE_MODEL);
-            assertNotNull(claudeModel, `configured Claude model for ${TEST_CLAUDE_MODEL}`);
-            const targetModel = claudeModel.qualifiedName;
-            const targetShort = claudeModel.modelName;
+            const secondModel = findConfiguredModel(models, TEST_SECOND_MODEL);
+            assertNotNull(secondModel, `configured second model for ${TEST_SECOND_MODEL}`);
+            const targetModel = secondModel.qualifiedName;
+            const targetShort = secondModel.modelName;
             console.log(`  Switching to ${targetModel}...`);
             await mgmt.setSessionModel(session.sessionId, targetModel);
             console.log("  Management model switch accepted; sending next turn...");
@@ -141,7 +141,7 @@ async function testMidSessionModelSwitch(env) {
             const catalog = await createCatalog(env);
             try {
                 const row = await catalog.getSession(session.sessionId);
-                assertEqual(matchesModel(row.model, claudeModel), true, `model switched to ${targetShort} (got ${row.model})`);
+                assertEqual(matchesModel(row.model, secondModel), true, `model switched to ${targetShort} (got ${row.model})`);
                 const buckets = await catalog.getSessionTokensByModel(session.sessionId);
                 assertEqual(buckets.length >= 2, true, `two model buckets after switch (got ${buckets.length})`);
                 const turns = await catalog.getSessionTurnMetrics(session.sessionId);
@@ -149,7 +149,7 @@ async function testMidSessionModelSwitch(env) {
                 assertEqual(orderedTurns.length >= 2, true, `at least two turn metrics after switch (got ${orderedTurns.length})`);
                 assertEqual(matchesModel(orderedTurns[0].model, originalModel), true, `first turn uses original model (got ${orderedTurns[0].model})`);
                 assertEqual(
-                    matchesModel(orderedTurns[orderedTurns.length - 1].model, claudeModel),
+                    matchesModel(orderedTurns[orderedTurns.length - 1].model, secondModel),
                     true,
                     `next turn uses switched model (got ${orderedTurns[orderedTurns.length - 1].model})`,
                 );
@@ -767,7 +767,7 @@ function testModelSwitchInterruptsTimerCommand(timerKind) {
 async function testDifferentModelSameWorker(env) {
     await withClient(env, {}, async (client, worker) => {
         const s1 = await client.createSession({ model: TEST_GPT_MODEL });
-        const s2 = await client.createSession({ model: TEST_CLAUDE_MODEL });
+        const s2 = await client.createSession({ model: TEST_SECOND_MODEL });
         assertNotNull(s1, "session 1 created");
         assertNotNull(s2, "session 2 created");
 
@@ -777,9 +777,9 @@ async function testDifferentModelSameWorker(env) {
             s2.sendAndWait("Say hello", TIMEOUT),
         ]);
         console.log(`  ${TEST_GPT_MODEL} response: "${r1?.slice(0, 60)}"`);
-        console.log(`  ${TEST_CLAUDE_MODEL} response: "${r2?.slice(0, 60)}"`);
+        console.log(`  ${TEST_SECOND_MODEL} response: "${r2?.slice(0, 60)}"`);
         assertNotNull(r1, `got ${TEST_GPT_MODEL} response`);
-        assertNotNull(r2, "got claude response");
+        assertNotNull(r2, `got ${TEST_SECOND_MODEL} response`);
 
         const catalog = await createCatalog(env);
         try {
@@ -788,7 +788,7 @@ async function testDifferentModelSameWorker(env) {
             console.log(`  CMS model 1: "${row1?.model}"`);
             console.log(`  CMS model 2: "${row2?.model}"`);
             const expectedModel1 = worker.modelProviders?.normalize(TEST_GPT_MODEL) ?? TEST_GPT_MODEL;
-            const expectedModel2 = worker.modelProviders?.normalize(TEST_CLAUDE_MODEL) ?? TEST_CLAUDE_MODEL;
+            const expectedModel2 = worker.modelProviders?.normalize(TEST_SECOND_MODEL) ?? TEST_SECOND_MODEL;
             assertEqual(
                 row1.model,
                 expectedModel1,
@@ -797,8 +797,9 @@ async function testDifferentModelSameWorker(env) {
             assertEqual(
                 row2.model,
                 expectedModel2,
-                `session 2 model is ${TEST_CLAUDE_MODEL} (got: ${row2.model})`,
+                `session 2 model is ${TEST_SECOND_MODEL} (got: ${row2.model})`,
             );
+            assertEqual(row1.model === row2.model, false, `the two sessions use different models (both: ${row1.model})`);
         } finally {
             await catalog.close();
         }

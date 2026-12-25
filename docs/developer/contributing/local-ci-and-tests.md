@@ -156,9 +156,16 @@ The effective SDK override is `PS_MODEL_PROVIDERS_PATH` (prefer an absolute
 path; relative paths are resolved from `packages/sdk`). SDK Vitest's default
 overrides `MODEL_PROVIDERS_PATH` alone. Non-Copilot catalogs are not checked
 against Copilot's model list.
-Explicit `PS_TEST_FORCE_MODEL` / `TEST_FORCE_MODEL` and `PS_INTERRUPT_TEST_MODEL`
-selections must resolve in that effective catalog too; forced single-model
-runs still do not qualify multi-model coverage.
+Explicit `PS_TEST_FORCE_MODEL` / `TEST_FORCE_MODEL`, `PS_INTERRUPT_TEST_MODEL`
+and `PS_TEST_SECOND_MODEL` selections must resolve in that effective catalog too;
+forced single-model runs still do not qualify multi-model coverage.
+
+Three tests need a second model, by default `claude-sonnet-5`: two in
+`model-selection` and one in `model-catalog-truth`. Where no provider serves a
+Claude model, set `PS_TEST_SECOND_MODEL` to another model of your catalog, for
+example `azure-openai:gpt-6.1-sol`. It must differ from the first model. Such a
+run does not show that a session can go from a GPT model to a Claude model; the
+GitHub Tests workflow, which leaves the setting out, does.
 
 For credential-free checks only, `node scripts/test-model-summary.mjs --unit-only`
 reports an explicit skip; that is not live qualification. Direct filtered
