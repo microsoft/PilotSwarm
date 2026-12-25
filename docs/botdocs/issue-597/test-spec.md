@@ -58,11 +58,46 @@ Each row is one run of each kind. "Old" is the test on `main`, and "new" is the 
 | `model-selection`, default model | all | Fails: the test times out after 180 s | Passes |
 | `session-policy-behavior`, title | all | Fails: no response in 180 s | Passes |
 
+### Results: the tool list and the second model
+
+These faults were made on purpose. "First version" is the scripted case of this branch before it ran with a GPT name.
+
+| Fault | First version | Now |
+|---|---|---|
+| A PilotSwarm tool is missing | Fails | Fails |
+| A Workflow tool is there while Workflows are off | Fails | Fails |
+| `bash` is missing in the request | Fails | Fails |
+| `apply_patch` is missing in the request of a GPT model | Passes: it did not check a GPT model | Fails |
+
+With the name `gpt-5.6-terra`, the scripted endpoint gets the same 67 tools as the real model. With another name it gets 68.
+
+| New real-model case | Result |
+|---|---|
+| In the real-model step, on `gpt-5.6-sol` and on `gpt-6.1-sol` | 20 of 20 pass on each |
+| A proxy drops `store_fact` on the way to the provider | 6 of 6 fail and name `store_fact` |
+
+The prompt was chosen with one recorded request, sent again and again:
+
+| Prompt and model | Right lists |
+|---|---|
+| Old prompt, `gpt-5.6-terra` | 9 of 20 |
+| New prompt, `gpt-5.6-terra` | 35 of 40 |
+| New prompt, `gpt-6.1-sol` | 60 of 60 |
+| New prompt, `gpt-5.6-sol` | 30 of 30 |
+
+| The three tests with a second model | Result |
+|---|---|
+| `PS_TEST_SECOND_MODEL=azure-openai:gpt-6.1-sol` | All pass |
+| Without the setting, and no Claude model in the catalog | All fail, as before |
+| The same model as the first one | All fail |
+| A model that the catalog does not have | The check before the run stops and names the model |
+
 ### Results: the other causes
 
 | Cause | Old | New |
 |---|---|---|
 | `contracts`: the model leaves out one of the tool names | Fails: the lists differ | Passes |
+| `contracts` on the real `gpt-5.6-terra`, with an unbroken product | 4 of 10 runs fail: three empty lists, and one without three names | Asks no real model |
 | `workflow-notice-empty-answer-real-model`: the model looks up its notes on each repeat | 3 of 3 runs fail: `NOT EXERCISED` | 24 of 24 runs pass, each at the first repeat and without a tool call |
 | `sweeper-final-check` beside index builds | 4 of 8 runs fail, both T4 cases | 0 of 8 runs fail |
 | `cms-event-type-filter` on a new database, beside schema drops that stay open for 300 ms | 8 of 8 runs fail: `could not open relation with OID` | 0 of 8 runs fail |
@@ -214,12 +249,12 @@ The model-switch cases now wait for the end of the automatic continuation before
 
 | Test | What it proves |
 |---|---|
-| `runtime-paths-real-model.test.js` | The provider accepts every worker tool. A real model finds an always-on tool, answers during a timer, and asks for a wait that keeps its worker. It asks the user, reads a steer, and checks on a sub-agent. That the session keeps its place is proven by `wait-affinity`, which compares its affinity key before and after the wait. |
+| `runtime-paths-real-model.test.js` | The provider accepts every worker tool. Each tool of the session reaches the model. A real model finds an always-on tool, answers during a timer, and asks for a wait that keeps its worker. It asks the user, reads a steer, and checks on a sub-agent. That the session keeps its place is proven by `wait-affinity`, which compares its affinity key before and after the wait. |
 | `model-selection` "A Real Model Calls the Tool" | A real model calls `set_session_model` with the exact id, and the next turn runs on that model. |
 | `session-policy-behavior` "Named Agent Title Comes From a Real Model" | A real model writes the title. The fallback title does not count. |
 | `lock-waits.test.js` | An index build that waits for the test's transaction does not count. The statement that needs the row does. |
 | `scripted-suite.test.js` | A test keeps its requests when another test of the file ends. The script answers a steer also when the CLI adds a notice about a shell after it. |
-| `tool-results.test.mjs` | A fact counts as read back only when a later read returned the stored value. A child counts as checked only when a report has its id and status. The right word in the reply is not enough. A request for a timer is not a timer that ran. A reply that the runtime wrote is not the model's. A quiet first notice is not a quiet repeat. |
+| `tool-results.test.mjs` | A fact counts as read back only when a later read returned the stored value. A child counts as checked only when a report has its id and status. The right word in the reply is not enough. A request for a timer is not a timer that ran. A reply that the runtime wrote is not the model's. A quiet first notice is not a quiet repeat. An answer counts as a list of tools only when it is one. |
 | `switch-target.test.mjs` | A live switch works with two providers that have one model each. A GitHub Copilot model counts when its catalog entry or the worker has a token. |
 | `real-model-step.test.mjs`, the list | Every listed file exists. The two steps cover all files once. Each `*-real-model` file and each opt-in live file is in the list. |
 | `real-model-step.test.mjs`, refusals | A refusal counts once, also when a later request succeeds, when the answer breaks off, and inside a stream. The error forms of OpenAI, Azure and Anthropic count. A quoted refusal does not count. The expected answer to a request without the integration id does not count, and the same text on any other request does. |

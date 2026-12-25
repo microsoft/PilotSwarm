@@ -59,7 +59,7 @@ The repro shows cause 1. This is what happens in the others:
 
 | Cause | What happens |
 |---|---|
-| 3 | The model must repeat 78 tool names. Each run sent the same 78 tools, and the model's list differed. |
+| 3 | The model must repeat the names of all its tools: 67 in this session with a GPT model. One recorded request, sent 20 times with the old prompt, gave the right list 9 times. The other 11 lists were empty. |
 | 3 | The model is told to say nothing when a notice repeats. The test needs one repeat without text and without a tool call. The model may keep the list as a fact and look it up on each repeat before it stays silent. |
 | 4 | `CREATE INDEX CONCURRENTLY` in any file waits for the transactions that use a snapshot at that moment, until they end. A test's transaction uses one while it runs a statement. `pg_blocking_pids` then names that transaction, and the test takes the index build for its own waiting statement. |
 | 4 | The view `pg_indexes` covers the whole database. It opens another file's table while that file drops it. |
@@ -101,7 +101,7 @@ What changed for each cause:
 |---|---|
 | 1 | The tests use the scripted model. They now check the exact answer too. |
 | 2 | `vitest.suite.config.js` has two steps, and `test/real-model-files.json` lists the files of the second one. A small gateway makes requests wait in line for room, reports refusals, and refuses a file that is not in the list. Providers with a base URL and the native GitHub Copilot path both pass through it. |
-| 3 | `contracts` compares the tool list in the request with the tool list of the session. In the notice test, the person's instruction now also says to compare with the conversation and to call no tool. |
+| 3 | `contracts` compares the tool list in the request with the tool list of the session. It does so for a GPT model name and for another name, because the Copilot CLI gives them different tools. One new real-model case repeats the list, with a clearer prompt and a model that can do it. In the notice test, the person's instruction now also says to compare with the conversation and to call no tool. |
 | 4 | The tests count only a wait for a row or table lock. PostgreSQL reports the wait of a `CREATE INDEX CONCURRENTLY` as another kind. `cms-event-type-filter` looks up its own table first. |
 | 5 | The tests wait for the clean-up step, for the rendered text, and for the layout after a resize. The steer cases read the order from the request that the model got. |
 | 6 | No change. See (f). |
@@ -118,6 +118,7 @@ Each row names what the model did in the tests that moved, and a test in which a
 | Call a tool that the test registered, and use the result | `reliability-crash` "Tool Works On Replacement Worker", three `contracts` cases | `smoke-basic` "Tool Calling" |
 | Call tools as a named agent | `contracts` "Top-Level Named Agent Tool Merging" | `sub-agents/parent-child-roundtrip` |
 | Find an always-on tool in the list | `contracts`, exact tool list | **New:** `runtime-paths-real-model` "gets every worker tool, finds an always-on one and uses it" |
+| Repeat the names of all its tools | `contracts`, exact tool list | **New:** `runtime-paths-real-model` "repeats every tool that the session gave it" |
 | Accept the schema of every worker tool | `tool-name-collisions` | **New:** the same case |
 | Call `wait`, and go on after it | `durability` timers, `contracts` "Mode Replace Keeps Base Prompt", `wait-affinity` default case | `wait-content-leak`, and **New:** `runtime-paths-real-model` "answers a message that interrupts its timer" |
 | Answer a message during a timer | `wait-interrupt` | **New:** the same case |
@@ -149,14 +150,15 @@ Product code, SDK exports, events, stored columns, product settings and feature 
 | `helpers/model-access.global.mjs`, `helpers/model-access.setup.mjs` | Start the gateway for each step, and connect each test file to it |
 | `helpers/scripted-suite.mjs` | `useScriptedModel`, `startScriptedCatalog`, `answersFor`, `providerOfRequest`, `withoutCliNotices`, `scriptedModelOfFile`, `SCRIPTED_PROVIDER`, `SCRIPTED_MODEL`, `SCRIPTED_MODEL_REF` |
 | `helpers/lock-waits.mjs` | `WAITS_ON_LOCK_OF_1` |
-| `helpers/tool-results.mjs` | `successfulCalls`, `factReadBack`, `childStatusReport`, `replyAfter`, `runtimeTimer`, `replyDuringTimer`, `quietRepeats`: what stored events prove about a tool call, a timer, a reply and a quiet answer |
+| `helpers/tool-results.mjs` | `successfulCalls`, `factReadBack`, `childStatusReport`, `replyAfter`, `runtimeTimer`, `replyDuringTimer`, `quietRepeats`: what stored events prove about a tool call, a timer, a reply and a quiet answer. `listedToolNames` reads the tool names from an answer. |
 | `helpers/model-selection.mjs`, an existing helper | `findSwitchTarget`. Its other functions did not change. |
 | `helpers/real-model-recorder.mjs`, an existing helper | No new export. Its three seconds do not count the time that a request waits in the line of the gateway. It knows the gateway by `PS_TEST_MODEL_GATEWAY_URL`. |
 | Between that recorder and the gateway | The request header `x-tell-when-sent`, and the interim status 102 as the answer to it: once when a wait in the line begins, and once when the request goes to the provider. The gateway removes the header, so no provider gets it. |
 | Local HTTP | One gateway for each step, on a free port of `127.0.0.1`. After each test, the setup file reads a report from it: the refusals of its file, and its longest wait. |
 | New reads in existing tests | See the next table. |
-| New tests | `runtime-paths-real-model.test.js` (6 cases), `lock-waits.test.js` (1), `scripted-suite.test.js` (2), `real-model-step.test.mjs` (48), `tool-results.test.mjs` (6) and `switch-target.test.mjs` (2). One case each in `model-selection` and `session-policy-behavior`. |
+| New tests | `runtime-paths-real-model.test.js` (7 cases), `lock-waits.test.js` (1), `scripted-suite.test.js` (2), `real-model-step.test.mjs` (48), `tool-results.test.mjs` (7) and `switch-target.test.mjs` (2). One case each in `model-selection` and `session-policy-behavior`. The tool list case of `contracts` runs twice. |
 | Receipt of `workflow-notice-empty-answer-real-model` | A new field `tools`: the names of the tools that the model called in the session, in order. The test prints the receipt in each run, and writes it to the file that `PS_WORKFLOW_REAL_MODEL_RECEIPT` names. |
+| Setting for a second model | `PS_TEST_SECOND_MODEL` names the second model of three tests. Without it, that is `claude-sonnet-5`, as before. The check before a run stops when the catalog does not have the named model. The constant `TEST_CLAUDE_MODEL` in `helpers/fixtures.js` is now `TEST_SECOND_MODEL`. |
 | Moved variable | `PS_INTERRUPT_TEST_MODEL` now selects the model of the timer case in `runtime-paths-real-model`. Before, `wait-interrupt` read it. |
 
 An edited test reads something new only where this table says so:
@@ -197,6 +199,14 @@ An edited test reads something new only where this table says so:
 
 A fault that needs a provider with other limits or other headers is a known limit. The report lists these limits.
 
+**The tool list and the second model.** Three limits remain:
+
+| Case | Example | Why |
+|---|---|---|
+| A real model can still repeat its tools wrongly | `gpt-5.6-terra` left out two names in 5 of 40 answers, also with the new prompt. | The new case uses `gpt-5.6-sol`, or else `gpt-6.1-sol`. They were right in 30 of 30 and 60 of 60 answers. It fails by name when the catalog has neither. |
+| The new case on GitHub Copilot's own service | It ran with a provider that has a base URL only. | The test environment has no GitHub token. |
+| `PS_TEST_SECOND_MODEL` names another GPT model | The three tests pass, but no session goes from a GPT model to a Claude model. | Only a run without the setting shows that. The GitHub Tests workflow leaves it out. |
+
 ## (g) Rejected alternatives
 
 | Alternative | Why not |
@@ -219,11 +229,14 @@ A fault that needs a provider with other limits or other headers is a known limi
 
 ## (i) Rules relaxed for this change
 
-One rule is relaxed: `existing-test-edit`. The owner, @affandar, approved it on 2026-12-23. The approval says: "Figure out using past PRs on what tests are flaky and make non-hacky changes to resolve."
+One rule is relaxed: `existing-test-edit`. The owner, @affandar, approved it twice:
+
+- On 2026-12-23, for the flaky tests: "Figure out using past PRs on what tests are flaky and make non-hacky changes to resolve."
+- On 2026-12-25, for the tool list of GPT models, the second model of three tests, and the new real-model case. He asked: "Can we configure the 3 model tests to run with different GPT models [...]? They can continue to run with sonnet 5 in the GH pipeline." When asked if all three changes go into this pull request, he answered: "Yes go ahead and write \#3".
 
 A flaky test cannot be fixed without an edit of it.
 
-The approval names what may be edited. That is the files of the issue, the two files with `retry: 2`, and files that read server-wide state in the same way. It also names the two browser cases, and the helpers and configuration of the real-model step. No other existing test changed.
+The first approval names what may be edited. That is the files of the issue, the two files with `retry: 2`, and files that read server-wide state in the same way. It also names the two browser cases, and the helpers and configuration of the real-model step. The second one adds `model-catalog-truth`, `helpers/fixtures.js` and one unit test of the check before a run. No other existing test changed.
 
 "Scripted" means that the test now uses the scripted model. The worker, PostgreSQL, Duroxide and the Copilot CLI stay real. A check that is not named here is unchanged. The numbers in the last column are the causes in section (d).
 
@@ -268,7 +281,11 @@ The approval names what may be edited. That is the files of the issue, the two f
 | `session-policy-behavior`, title | The title starts with `Alpha:` and is not the first one. Up to three attempts. | Scripted. The title is `Alpha: Database Migration Strategies`. One attempt. The new real-model case keeps the old checks and also refuses the fallback title. | 1 |
 | `wait-content-leak`, three cases | Text before and after the wait. Up to three attempts. | Same checks, one attempt | 2 |
 | `workflow-notice-empty-answer-real-model` | The person's instruction asks for silence on a repeat. No error, one completed turn for each notice, the session idle, and one quiet answer to any notice. | The instruction also says to call no tool. Same checks, and the quiet answer must be to a repeat. The failure message names the tools that were called. | 3 |
-| `contracts` "LLM Sees Exact Always-On Toolset" | A model's list of names equals the session's metadata, on two turns | The list in the model request equals the metadata, on two turns. New name: "Model Request Carries Exact Always-On Toolset". | 3 |
+| `contracts` "LLM Sees Exact Always-On Toolset" | A model's list of names equals the session's metadata, on two turns | The list in the model request equals the metadata, on two turns, once with a GPT model name and once with another name. Each run also checks the CLI's own tools for that kind of model: `apply_patch` and `rg`, or `create`, `edit` and `grep`. New name: "Model Request Carries Exact Always-On Toolset". | 3 |
+| `model-selection` "Different Models on Same Worker" | Two sessions run on a GPT model and on `claude-sonnet-5` | Same checks. `PS_TEST_SECOND_MODEL` can name the second model. New: the two sessions must have different models. | None: second model |
+| `model-selection` "Mid-Session Model Switch" | A session goes from a GPT model to `claude-sonnet-5` | Same checks. `PS_TEST_SECOND_MODEL` can name the second model. | None: second model |
+| `model-catalog-truth` "adopts the catalog model and records session.model_mismatch when the runtime config disagrees" | The stored model is changed to `claude-sonnet-5` | Same checks. `PS_TEST_SECOND_MODEL` can name the second model. | None: second model |
+| Unit test `test-model-summary` "supported forced and interrupt-model overrides must resolve in the effective catalog" | Three settings must name a model of the catalog | The same, and `PS_TEST_SECOND_MODEL` too. The name of the test says so. | None: second model |
 | `contracts` "Registry + Per-Session Tools" | Both tools were called | Scripted. Same, and each result reached the model. | 1 |
 | `contracts` "Mode Replace Keeps Base Prompt" | None | Scripted. The reply is `Wait done`. The request holds the caller's message and the base prompt. | 1 |
 | `contracts` "Worker-Registered Tool By Name", "Tool Update After Eviction", "Top-Level Named Agent Tool Merging" | A tool was called, and the reply holds its result | Scripted. Same checks. | 1 |
@@ -286,7 +303,7 @@ The approval names what may be edited. That is the files of the issue, the two f
 | `live-turn.spec.mjs`, preview | Sizes, read once the box is visible | Same, read once the last line is in the box | 5 |
 | `chat-calls.spec.mjs`, layout at each width | The groups are opened once, then 5 seconds of layout checks | The closed groups are opened before each look. Same checks, same 5 seconds. | 5 |
 
-`scripts/run-tests.sh` now passes the suite configuration to Vitest. Two existing helpers changed. `model-selection.mjs` has one new function. `real-model-recorder.mjs` does not count the time in the line of the gateway in its three seconds. Both belong to the real-model step. No existing unit test changed.
+`scripts/run-tests.sh` now passes the suite configuration to Vitest. Three existing helpers changed. `fixtures.js` reads `PS_TEST_SECOND_MODEL`. `model-selection.mjs` has one new function. `real-model-recorder.mjs` does not count the time in the line of the gateway in its three seconds. The last two belong to the real-model step. `scripts/test-model-summary.mjs` checks the new setting before a run, and `scripts/run-local-test-baseline.mjs` records it.
 
 ## Source references
 

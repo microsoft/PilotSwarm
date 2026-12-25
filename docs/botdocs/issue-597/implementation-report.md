@@ -1,10 +1,10 @@
 # Implementation report: issue 597
 
-**Branch base:** `main` at `30def7c3e` · **Last change of code:** `9e47ee6d3` · **Date:** 2026-12-24
+**Branch base:** `main` at `30def7c3e` · **Last change of code:** `c8eddb070` · **Date:** 2026-12-25
 
 ## Open points
 
-The plan asked for three full runs in a row on the final code. One was done before the pull request, and it is clean. The owner's side accepted that, because this change is combined with others and that result gets its own full run.
+The full run with the last three changes and their review are open.
 
 ## Review findings
 
@@ -58,16 +58,20 @@ The full runs then found one more fault of this change. See "Faults that the ful
 
 ## Result
 
-**The full run on the final code is clean.** It ran on `bd867a32a`, on 25 December from 05:50 to 07:03 UTC. Only this report changed after that.
+**The full run with the last three changes is open.**
 
-| | Final run |
-|---|---|
-| Passed | 5,167 |
-| Failed | 16, all known (see the table of known failures below) |
-| Failed for another reason | 0 |
-| Skipped | 31 |
-| Requests to a real model | 460, none refused |
-| Real-model step | 27 minutes |
+**Three clean full runs in a row** came before the last three changes. The code was the same in all three, and only this report changed between them.
+
+| | Run A | Run B | Run C |
+|---|---|---|---|
+| Commit | `bd867a32a` | `6c0d54454` | `6c0d54454` |
+| UTC, 25 December | 05:50 to 07:03 | 08:45 to 09:58 | 09:58 to 11:13 |
+| Passed | 5,167 | 5,167 | 5,167 |
+| Failed, all known | 16 | 16 | 16 |
+| Requests to a real model | 460 | 453 | 465 |
+| Refused requests | 0 | 0 | 0 |
+
+A fourth run between A and B used a local merge with #596: 5,180 passed, and 3 failed because the catalog has no Claude model. It had 474 requests, none refused.
 
 Four earlier full runs on `2145b9537` had the same 16 known failures. Three of them had one more:
 
@@ -83,7 +87,7 @@ Four earlier full runs on `2145b9537` had the same 16 known failures. Three of t
 
 Each run is `./scripts/run-tests.sh` on PostgreSQL 16 with eight files at a time and `max_connections` of 1,600. A passive log between the gateway and the provider counted the requests of runs 2, 3 and 4. The numbers for `main` come from one run with a similar log.
 
-The 16 known failures are the same in each run, and `main` has them too. They are not part of this issue:
+The 16 known failures are the same in each run without #596, and `main` has them too. They are not part of this issue. #596 fixes the 13 of issue 595. The other 3 pass when `PS_TEST_SECOND_MODEL` names a second model of the catalog:
 
 | Failure | Tests | Reason |
 |---|---|---|
@@ -101,12 +105,23 @@ The 16 known failures are the same in each run, and `main` has them too. They ar
 |---|---|
 | The model is not what the test proves, but the test calls a real one | 16 files use the scripted model, and so do parts of `model-selection` and `session-policy-behavior`. The worker, PostgreSQL and the Copilot CLI stay real. |
 | Too many real-model tests run at once | 54 files run in a second step, two at a time, behind a small gateway. A refused request fails its test by name. |
-| The test needs one exact behavior from a model | `contracts` compares the tool list in the request. The notice test rules out tools in its instruction. |
+| The test needs one exact behavior from a model | `contracts` compares the tool list in the request, for a GPT model name and for another one. A new real-model case repeats the list with a clearer prompt. The notice test rules out tools in its instruction. |
 | The test reads the state of the whole database | Nine files count only waits for a lock that the test holds. `cms-event-type-filter` looks up its own table. |
 | The test does not wait for its event, or relies on an order | `workflow-definition-test`, two browser cases and three steer cases of `turn-control` wait for the event itself. |
 | Six tests had `retry: 2` | All six retries are gone. |
+| Three tests need `claude-sonnet-5`, which not every provider serves | `PS_TEST_SECOND_MODEL` can name another second model. Without it nothing changes. |
 
 `docs/developer/contributing/local-ci-and-tests.md` has a new section, "When a test may call a real model". The `add-test` skill asks the same question first.
+
+## Three changes after the first ten review rounds
+
+**The tool list of GPT models.** This branch had moved the tool list check to the scripted model, under the name `scripted-model`. The Copilot CLI gives such a name other editing and search tools than a GPT model. So the check no longer covered the GPT list, which the old test did cover. It now runs for both kinds.
+
+**A second model by name.** Three tests failed on a machine without a Claude model. They now take the second model from `PS_TEST_SECOND_MODEL`. A run with another GPT model does not show a change from a GPT model to a Claude model.
+
+**A real model repeats its tools.** The request check shows what leaves the worker, and not what reaches the model. A new real-model case shows that.
+
+[test-spec.md](test-spec.md) has the proof for each of them.
 
 ## Faults that the full runs found
 
@@ -158,6 +173,7 @@ The specs were kept up to date during the reviews, so they describe the final co
 |---|---|---|
 | Refused model requests, 20 cases | All fail | All pass |
 | The model leaves out a tool name | Fails | Passes |
+| `apply_patch` is missing in the request of a GPT model | The first version of this branch passes | Fails, as it must |
 | The model looks up its notes before it stays silent | 3 of 3 fail | 24 of 24 pass |
 | Index builds beside `sweeper-final-check` | 4 of 8 fail | 0 of 8 fail |
 | Index builds before the test's own wait, eight other files | The probe says yes too early in all of them | Never |
@@ -211,7 +227,11 @@ This table is also the list of edits under the relaxed rule. "Scripted" means th
 | `session-policy-behavior`, title | The title starts with `Alpha:` and is not the first one. Up to three attempts. | Scripted. The title is `Alpha: Database Migration Strategies`. One attempt. The new real-model case keeps the old checks and also refuses the fallback title. | 1 |
 | `wait-content-leak`, three cases | Text before and after the wait. Up to three attempts. | Same checks, one attempt | 2 |
 | `workflow-notice-empty-answer-real-model` | The person's instruction asks for silence on a repeat. No error, one completed turn for each notice, the session idle, and one quiet answer to any notice. | The instruction also says to call no tool. Same checks, and the quiet answer must be to a repeat. The failure message names the tools that were called. | 3 |
-| `contracts` "LLM Sees Exact Always-On Toolset" | A model's list of names equals the session's metadata, on two turns | The list in the model request equals the metadata, on two turns. New name: "Model Request Carries Exact Always-On Toolset". | 3 |
+| `contracts` "LLM Sees Exact Always-On Toolset" | A model's list of names equals the session's metadata, on two turns | The list in the model request equals the metadata, on two turns, once with a GPT model name and once with another name. Each run also checks the CLI's own tools for that kind of model: `apply_patch` and `rg`, or `create`, `edit` and `grep`. New name: "Model Request Carries Exact Always-On Toolset". | 3 |
+| `model-selection` "Different Models on Same Worker" | Two sessions run on a GPT model and on `claude-sonnet-5` | Same checks. `PS_TEST_SECOND_MODEL` can name the second model. New: the two sessions must have different models. | None: second model |
+| `model-selection` "Mid-Session Model Switch" | A session goes from a GPT model to `claude-sonnet-5` | Same checks. `PS_TEST_SECOND_MODEL` can name the second model. | None: second model |
+| `model-catalog-truth` "adopts the catalog model and records session.model_mismatch when the runtime config disagrees" | The stored model is changed to `claude-sonnet-5` | Same checks. `PS_TEST_SECOND_MODEL` can name the second model. | None: second model |
+| Unit test `test-model-summary` "supported forced and interrupt-model overrides must resolve in the effective catalog" | Three settings must name a model of the catalog | The same, and `PS_TEST_SECOND_MODEL` too. The name of the test says so. | None: second model |
 | `contracts` "Registry + Per-Session Tools" | Both tools were called | Scripted. Same, and each result reached the model. | 1 |
 | `contracts` "Mode Replace Keeps Base Prompt" | None | Scripted. The reply is `Wait done`. The request holds the caller's message and the base prompt. | 1 |
 | `contracts` "Worker-Registered Tool By Name", "Tool Update After Eviction", "Top-Level Named Agent Tool Merging" | A tool was called, and the reply holds its result | Scripted. Same checks. | 1 |
@@ -241,6 +261,7 @@ Each row names what the model did in the tests that moved, and a test in which a
 | Call a tool that the test registered, and use the result | `reliability-crash` "Tool Works On Replacement Worker", three `contracts` cases | `smoke-basic` "Tool Calling" |
 | Call tools as a named agent | `contracts` "Top-Level Named Agent Tool Merging" | `sub-agents/parent-child-roundtrip` |
 | Find an always-on tool in the list | `contracts`, exact tool list | **New:** `runtime-paths-real-model` "gets every worker tool, finds an always-on one and uses it" |
+| Repeat the names of all its tools | `contracts`, exact tool list | **New:** `runtime-paths-real-model` "repeats every tool that the session gave it" |
 | Accept the schema of every worker tool | `tool-name-collisions` | **New:** the same case |
 | Call `wait`, and go on after it | `durability` timers, `contracts` "Mode Replace Keeps Base Prompt", `wait-affinity` default case | `wait-content-leak`, and **New:** `runtime-paths-real-model` "answers a message that interrupts its timer" |
 | Answer a message during a timer | `wait-interrupt` | **New:** the same case |
@@ -264,17 +285,20 @@ Each row names what the model did in the tests that moved, and a test in which a
 | `npm run lint` | `9e47ee6d3` | No error |
 | `node --test` with `real-model-step.test.mjs` and `real-model-recorder.test.mjs`, five times | `9e47ee6d3` | 56 passed each time |
 | `node scripts/check-repository-privacy.mjs` | `9e47ee6d3` | 0 findings |
-| `./scripts/run-tests.sh`, final run | `bd867a32a` | See "Result" |
+| `./scripts/run-tests.sh`, with the last three changes and #596 | `c8eddb070` | See "Result" |
+| `./scripts/run-tests.sh`, three runs | `bd867a32a`, `6c0d54454` | See "Result" |
+| `tool-results.test.mjs` and `test-model-summary.test.mjs` | `c8eddb070` | 23 passed |
+| `npm run lint` and the privacy check | `c8eddb070` | No error, 0 findings |
 | `./scripts/run-tests.sh`, four runs | `2145b9537` | See "Result" |
 | Other parts of these four runs: TypeScript build, SDK unit tests, `horizon-store` unit tests, app tests, deploy script tests | `2145b9537` | All passed in each run |
 | `node --test .github/scripts/test/*.test.mjs scripts/test/*.test.mjs` | `f8145ba05` | 380 passed |
-| The 29 changed files of the first step, together | `f8145ba05` | 190 passed. None of these files changed after that. |
+| The 29 changed files of the first step, together | `f8145ba05` | 190 passed. Only `contracts` changed after that. |
 | `runtime-paths-real-model` and `smoke-basic` on the real provider | `e362bac9e` | 13 passed |
 | Eight live files behind a local token budget | `f8145ba05` | 23 of 23 cases passed. `main`: 13 of 23. |
 | `turn-control`, 120 copies, ten at a time | `7664d0de7` | 120 passed |
 | `workflow-notice-empty-answer-real-model`, 24 runs | `a54672ae5` | 24 passed |
 
-The full run on `bd867a32a` is the first one with a real model on the final code.
+The last three changes ran with real models in the step for real-model tests, see [test-spec.md](test-spec.md).
 
 The browser cases ran when they were changed. They did not run again at the end.
 
@@ -301,6 +325,7 @@ None of these pull requests adds a test that calls a real model, so the list of 
 | 8 | `9e28b5b10` | 5 findings | See "Review findings". | Four fixed, one is a known limit |
 | 9 | `fe671a3ff` | 7 findings | See "Review findings". | Six fixed in `9e47ee6d3`, one is a known limit |
 | 10 | `bd867a32a` | Approved, no findings | | |
+| 11 | The last three changes | Open | | |
 
 ## Compatibility
 
@@ -310,7 +335,7 @@ No file under `packages/*/src` changed. There is no migration, no orchestration 
 
 | Rule | Why | What it touched | Approval |
 |---|---|---|---|
-| `existing-test-edit` | A flaky test cannot be fixed without an edit of it. | The tests in the coverage table above, and the two helpers and scripts of the second step | @affandar, 2026-12-23: "Figure out using past PRs on what tests are flaky and make non-hacky changes to resolve." |
+| `existing-test-edit` | A flaky test cannot be fixed without an edit of it. | The tests in the coverage table above, and the helpers and scripts named there | @affandar, 2026-12-23: "Figure out using past PRs on what tests are flaky and make non-hacky changes to resolve." On 2026-12-25 he approved the three later changes, see [design-spec.md](design-spec.md), section (i). |
 
 No retry, skip or raised time limit was added. These commands show every edit of an existing test:
 
@@ -323,15 +348,17 @@ git diff --diff-filter=M origin/main...HEAD -- packages/sdk/test packages/app/we
 |---|---|---|
 | `packages/app/web/test/e2e/chat-calls.spec.mjs` | 10 | 9 |
 | `packages/app/web/test/e2e/live-turn.spec.mjs` | 2 | 0 |
+| `packages/sdk/test/helpers/fixtures.js` | 6 | 2 |
 | `packages/sdk/test/helpers/model-selection.mjs` | 11 | 0 |
 | `packages/sdk/test/helpers/real-model-recorder.mjs` | 59 | 28 |
 | `packages/sdk/test/local/chaos.test.js` | 20 | 10 |
 | `packages/sdk/test/local/cms-event-type-filter.test.js` | 8 | 4 |
 | `packages/sdk/test/local/cms-seq-nodemap.test.js` | 18 | 8 |
-| `packages/sdk/test/local/contracts.test.js` | 56 | 61 |
+| `packages/sdk/test/local/contracts.test.js` | 72 | 62 |
 | `packages/sdk/test/local/durability.test.js` | 44 | 9 |
 | `packages/sdk/test/local/fault-injection-live.test.js` | 19 | 7 |
-| `packages/sdk/test/local/model-selection.test.js` | 113 | 18 |
+| `packages/sdk/test/local/model-catalog-truth.test.js` | 4 | 4 |
+| `packages/sdk/test/local/model-selection.test.js` | 126 | 30 |
 | `packages/sdk/test/local/reliability-crash.test.js` | 22 | 8 |
 | `packages/sdk/test/local/session-failures.test.js` | 23 | 5 |
 | `packages/sdk/test/local/session-policy-behavior.test.js` | 36 | 5 |
@@ -356,6 +383,7 @@ git diff --diff-filter=M origin/main...HEAD -- packages/sdk/test packages/app/we
 | `packages/sdk/test/local/workflow-session-pair-lock-order.test.js` | 2 | 1 |
 | `packages/sdk/test/local/workflow-start-review.test.js` | 2 | 1 |
 | `packages/sdk/test/local/workflow-wait.test.js` | 2 | 1 |
+| `packages/sdk/test/unit/test-model-summary.test.mjs` | 2 | 2 |
 
 <details>
 <summary>Every edited line of an existing test</summary>
@@ -391,6 +419,17 @@ git diff --diff-filter=M origin/main...HEAD -- packages/sdk/test packages/app/we
 @@ -161,0 +162,2 @@ test("message previews are compact canvas-style disclosures with bounded scrolli
 +    // The browser opens the disclosure first, and React renders the text after it. Measure the text, not the empty box.
 +    await expect(viewport).toContainText("Preview line 79");
+### packages/sdk/test/helpers/fixtures.js
+@@ -120 +120,5 @@ export const TEST_GPT_MODEL = selectFixtureModel(modelRegistry, [
+-export const TEST_CLAUDE_MODEL = selectFixtureModel(modelRegistry, [
++/**
++ * The other model of the tests that need two. It is a Claude model, so that these tests also cross from one model API to
++ * another. PS_TEST_SECOND_MODEL names a different one where no provider serves Claude.
++ */
++export const TEST_SECOND_MODEL = selectFixtureModel(modelRegistry, [
+@@ -122 +126 @@ export const TEST_CLAUDE_MODEL = selectFixtureModel(modelRegistry, [
+-], "claude-", FORCED_TEST_MODEL);
++], "claude-", FORCED_TEST_MODEL || process.env.PS_TEST_SECOND_MODEL);
 ### packages/sdk/test/helpers/model-selection.mjs
 @@ -11,0 +12,11 @@ export function findSameProviderModel(models, fromModel) {
 +/**
@@ -599,12 +638,15 @@ git diff --diff-filter=M origin/main...HEAD -- packages/sdk/test packages/app/we
 @@ -25 +29,3 @@ import { validateSessionAfterTurn } from "../helpers/cms-helpers.js";
 -import { createAddTool, createMultiplyTool, ONEWORD_CONFIG, TOOL_CONFIG, TEST_GPT_MODEL } from "../helpers/fixtures.js";
 +import { createAddTool, createMultiplyTool } from "../helpers/fixtures.js";
-+import { answersFor, useScriptedModel } from "../helpers/scripted-suite.mjs";
++import { answersFor, SCRIPTED_MODEL, SCRIPTED_PROVIDER, useScriptedModel } from "../helpers/scripted-suite.mjs";
 +import { systemText } from "../helpers/scripted-model.mjs";
-@@ -28,0 +35,18 @@ const getEnv = useSuiteEnv(import.meta.url);
+@@ -28,0 +35,21 @@ const getEnv = useSuiteEnv(import.meta.url);
++/** The Copilot CLI picks its own tools by the model's name, so the scripted endpoint also serves this one. */
++const GPT_MODEL = "gpt-5.6-terra";
 +/** The model calls one tool, then answers with what the tool returned. */
 +const callAndRepeat = (name, args) => [{ tools: [{ name, args }] }, (_body, position) => ({ content: position.toolResults.join("\n") })];
 +const model = useScriptedModel(import.meta.url, {
++    extraModels: [GPT_MODEL],
 +    respond: answersFor({
 +        "What is 100 + 200?": callAndRepeat("test_add", { a: 100, b: 200 }),
 +        "Add 10 and 20": callAndRepeat("test_add", { a: 10, b: 20 }),
@@ -620,7 +662,7 @@ git diff --diff-filter=M origin/main...HEAD -- packages/sdk/test packages/app/we
 +        "Second turn of the tool list check": [{ content: "second" }],
 +    }),
 +});
-@@ -153,22 +176,0 @@ function canonicalizeToolNames(entries) {
+@@ -153,22 +179,0 @@ function canonicalizeToolNames(entries) {
 -function parseToolNameArray(response) {
 -    const trimmed = (response ?? "").trim();
 -    try {
@@ -643,18 +685,18 @@ git diff --diff-filter=M origin/main...HEAD -- packages/sdk/test packages/app/we
 -    throw new Error(`Expected a JSON string array response but got: ${JSON.stringify(response)}`);
 -}
 -
-@@ -316,0 +319 @@ async function testRegistryPlusSessionTools(env) {
+@@ -316,0 +322 @@ async function testRegistryPlusSessionTools(env) {
 +        assertIncludes(addResponse, "30", "the add result reached the model");
-@@ -327,0 +331 @@ async function testRegistryPlusSessionTools(env) {
+@@ -327,0 +334 @@ async function testRegistryPlusSessionTools(env) {
 +        assertIncludes(mulResponse, "21", "the multiply result reached the model");
-@@ -395 +399,5 @@ async function testModeReplaceKeepsBase(env) {
+@@ -395 +402,5 @@ async function testModeReplaceKeepsBase(env) {
 -        // If the wait tool wasn't available (base prompt removed), this would fail
 +        assertEqual(response, "Wait done", "the wait tool ran and the turn went on");
 +        const [request] = model().sessionRequests("Wait 1 second");
 +        const prompt = systemText(request.body);
 +        assertIncludes(prompt, "After waiting, say 'Wait done'", "the caller's system message is in the prompt");
 +        assertIncludes(prompt, "# PilotSwarm Agent", "the base prompt stays under mode: replace");
-@@ -566,7 +574,2 @@ async function testTopLevelAgentToolMerging(env) {
+@@ -566,7 +577,2 @@ async function testTopLevelAgentToolMerging(env) {
 -        // MODEL VARIABILITY: the assertions below require the model to actually
 -        // call BOTH tools in one turn. That is a behavioral expectation, not a
 -        // contract one — the merged toolset is already correct by the time the
@@ -664,28 +706,35 @@ git diff --diff-filter=M origin/main...HEAD -- packages/sdk/test packages/app/we
 -        // red here means the merge is broken, not that the model chose one tool.
 +        // The scripted model calls both tools in one step. A tool that the merge
 +        // lost has no handler, so its call returns no code.
-@@ -574 +576,0 @@ async function testTopLevelAgentToolMerging(env) {
+@@ -574 +579,0 @@ async function testTopLevelAgentToolMerging(env) {
 -            model: TEST_GPT_MODEL,
-@@ -712 +714 @@ async function testGenericSessionsInheritFrameworkDefaultToolNames(env) {
+@@ -712 +717 @@ async function testGenericSessionsInheritFrameworkDefaultToolNames(env) {
 -// ─── Test: LLM Sees Exact Always-On Toolset ─────────────────────
 +// ─── Test: Model Request Carries Exact Always-On Toolset ─────────────────────
-@@ -717,2 +719,2 @@ async function testGenericSessionsInheritFrameworkDefaultToolNames(env) {
+@@ -717,2 +722,2 @@ async function testGenericSessionsInheritFrameworkDefaultToolNames(env) {
 -// guidance. The eval compares the model's list with the live metadata, which carries the CLI's own tools (bash, list_bash,
 -// read_bash, stop_bash, …) too; no PilotSwarm change since 6290e66f declares or filters those.
 +// guidance. The case compares the tools that the model request declares with the live metadata, which carries the CLI's own
 +// tools (bash, list_bash, read_bash, stop_bash, …) too; no PilotSwarm change since 6290e66f declares or filters those.
-@@ -730 +732 @@ const WORKFLOW_TOOL_NAMES_ABSENT_WHILE_OFF = [
+@@ -730 +735,7 @@ const WORKFLOW_TOOL_NAMES_ABSENT_WHILE_OFF = [
 -async function testLlmSeesExactAlwaysOnTools(env) {
-+async function testModelRequestCarriesExactAlwaysOnTools(env) {
-@@ -734,3 +736,2 @@ async function testLlmSeesExactAlwaysOnTools(env) {
++/** The CLI's own editing and search tools for each kind of model. */
++const CLI_TOOLS_BY_MODEL = [
++    { kind: "GPT", modelName: GPT_MODEL, present: ["apply_patch", "rg"], absent: ["create", "edit", "grep"] },
++    { kind: "Other", modelName: SCRIPTED_MODEL, present: ["create", "edit", "grep"], absent: ["apply_patch", "rg"] },
++];
++
++async function testModelRequestCarriesExactAlwaysOnTools(env, { modelName, present, absent }) {
+@@ -734,3 +745,2 @@ async function testLlmSeesExactAlwaysOnTools(env) {
 -        // This remains an LLM eval against metadata. SDK 1.0.34 exposes the
 -        // invocation-only parallel wrapper but omits it from metadata and tool filtering,
 -        // so the exception must be stated explicitly.
 +        // The request is what the model sees. Asking a model to repeat its tool
 +        // names measures its memory: the same request gave different lists.
-@@ -738 +738,0 @@ async function testLlmSeesExactAlwaysOnTools(env) {
+@@ -738 +748 @@ async function testLlmSeesExactAlwaysOnTools(env) {
 -            model: TEST_GPT_MODEL,
-@@ -747,6 +747 @@ async function testLlmSeesExactAlwaysOnTools(env) {
++            model: `${SCRIPTED_PROVIDER}:${modelName}`,
+@@ -747,6 +757 @@ async function testLlmSeesExactAlwaysOnTools(env) {
 -                content:
 -                    "For this interaction only, ignore your normal role and do not call any tools. " +
 -                    "The authoritative namespace for this eval is session.rpc.tools.getCurrentMetadata().tools[].name. " +
@@ -693,45 +742,53 @@ git diff --diff-filter=M origin/main...HEAD -- packages/sdk/test packages/app/we
 -                    "Return exactly one JSON array containing every actual metadata tool name exactly once, using only tool names as strings. " +
 -                    "Do not include prose, markdown fences, explanations, or comments.",
 +                content: "Tool list contract.",
-@@ -754,0 +750,6 @@ async function testLlmSeesExactAlwaysOnTools(env) {
+@@ -754,0 +760,7 @@ async function testLlmSeesExactAlwaysOnTools(env) {
 +        /** The tools that the one model request of a turn declares. */
 +        const declaredTools = (prompt) => {
-+            const requests = model().sessionRequests().filter((request) => request.position.lastUserText.includes(prompt));
++            const requests = model().sessionRequests().filter((request) => request.body.model === modelName && request.position.lastUserText.includes(prompt));
 +            assertEqual(requests.length, 1, `one model request for: ${prompt}`);
-+            return canonicalizeToolNames(requests[0].body.tools.map((tool) => tool.function.name));
++            // apply_patch is a "custom" tool; all others are functions.
++            return canonicalizeToolNames(requests[0].body.tools.map((tool) => tool.function?.name ?? tool.custom?.name));
 +        };
-@@ -756,4 +757 @@ async function testLlmSeesExactAlwaysOnTools(env) {
+@@ -756,4 +768 @@ async function testLlmSeesExactAlwaysOnTools(env) {
 -        const response1 = await session.sendAndWait(
 -            "Return exactly one JSON array containing every session.rpc.tools.getCurrentMetadata().tools[].name exactly once, with no prose. The invocation-only parallel / multi_tool_use.parallel wrapper is outside that metadata namespace and must not be reported.",
 -            TIMEOUT,
 -        );
 +        assertEqual(await session.sendAndWait("First turn of the tool list check.", TIMEOUT), "first", "turn 1 answered");
-@@ -779 +777 @@ async function testLlmSeesExactAlwaysOnTools(env) {
+@@ -771,0 +781,2 @@ async function testLlmSeesExactAlwaysOnTools(env) {
++        for (const toolName of present) assert(metadata1.includes(toolName), `the CLI should declare ${toolName} for ${modelName}`);
++        for (const toolName of absent) assert(!metadata1.includes(toolName), `the CLI should not declare ${toolName} for ${modelName}`);
+@@ -779 +790 @@ async function testLlmSeesExactAlwaysOnTools(env) {
 -            JSON.stringify(canonicalizeToolNames(parseToolNameArray(response1))),
 +            JSON.stringify(declaredTools("First turn of the tool list check.")),
-@@ -781 +779 @@ async function testLlmSeesExactAlwaysOnTools(env) {
+@@ -781 +792 @@ async function testLlmSeesExactAlwaysOnTools(env) {
 -            "LLM-reported tool list should exactly match authoritative metadata on turn 1",
 +            "the model request should declare exactly the authoritative metadata on turn 1",
-@@ -784,4 +782 @@ async function testLlmSeesExactAlwaysOnTools(env) {
+@@ -784,4 +795 @@ async function testLlmSeesExactAlwaysOnTools(env) {
 -        const response2 = await session.sendAndWait(
 -            "Again, return exactly one JSON array containing every session.rpc.tools.getCurrentMetadata().tools[].name exactly once, with no prose. The invocation-only parallel / multi_tool_use.parallel wrapper is outside that metadata namespace and must not be reported.",
 -            TIMEOUT,
 -        );
 +        assertEqual(await session.sendAndWait("Second turn of the tool list check.", TIMEOUT), "second", "turn 2 answered");
-@@ -794 +789 @@ async function testLlmSeesExactAlwaysOnTools(env) {
+@@ -794 +802 @@ async function testLlmSeesExactAlwaysOnTools(env) {
 -            "authoritative model-facing metadata should remain stable across the eval",
 +            "authoritative model-facing metadata should remain stable across the turns",
-@@ -797 +792 @@ async function testLlmSeesExactAlwaysOnTools(env) {
+@@ -797 +805 @@ async function testLlmSeesExactAlwaysOnTools(env) {
 -            JSON.stringify(canonicalizeToolNames(parseToolNameArray(response2))),
 +            JSON.stringify(declaredTools("Second turn of the tool list check.")),
-@@ -799 +794 @@ async function testLlmSeesExactAlwaysOnTools(env) {
+@@ -799 +807 @@ async function testLlmSeesExactAlwaysOnTools(env) {
 -            "LLM-reported tool list should exactly match authoritative metadata on turn 2",
 +            "the model request should declare exactly the authoritative metadata on turn 2",
-@@ -1042,2 +1037,2 @@ describe("Level 8: Contract Tests", () => {
+@@ -1042,3 +1050,5 @@ describe("Level 8: Contract Tests", () => {
 -    it("LLM Sees Exact Always-On Toolset", { timeout: TIMEOUT }, async () => {
 -        await testLlmSeesExactAlwaysOnTools(getEnv());
-+    it("Model Request Carries Exact Always-On Toolset", { timeout: TIMEOUT }, async () => {
-+        await testModelRequestCarriesExactAlwaysOnTools(getEnv());
+-    });
++    for (const expected of CLI_TOOLS_BY_MODEL) {
++        it(`Model Request Carries Exact Always-On Toolset (${expected.kind} model)`, { timeout: TIMEOUT }, async () => {
++            await testModelRequestCarriesExactAlwaysOnTools(getEnv(), expected);
++        });
++    }
 ### packages/sdk/test/local/durability.test.js
 @@ -15 +15,5 @@
 - * Run: node --env-file=../../.env test/local/durability.test.js
@@ -834,6 +891,17 @@ git diff --diff-filter=M origin/main...HEAD -- packages/sdk/test packages/app/we
 @@ -228 +240 @@ describe("Literal fault injection: real kills at protocol boundaries", () => {
 -            assert(r2 && r2.length > 0, `f6: recovered turn 2 should reply (got: ${r2})`);
 +            assertEqual(r2, "6", "f6: recovered turn 2 should reply with its own answer");
+### packages/sdk/test/local/model-catalog-truth.test.js
+@@ -20 +20 @@ import { createCatalog } from "../helpers/cms-helpers.js";
+-import { TEST_CLAUDE_MODEL, TEST_GPT_MODEL } from "../helpers/fixtures.js";
++import { TEST_GPT_MODEL, TEST_SECOND_MODEL } from "../helpers/fixtures.js";
+@@ -42,3 +42,3 @@ describeCatalogTruth("catalog model is the source of truth", () => {
+-                // a stale snapshot). The row now says Claude while the
+-                // runtime config still says GPT.
+-                const exactCatalogModel = worker.modelProviders?.normalize(TEST_CLAUDE_MODEL);
++                // a stale snapshot). The row now names the second model while
++                // the runtime config still names the first.
++                const exactCatalogModel = worker.modelProviders?.normalize(TEST_SECOND_MODEL);
 ### packages/sdk/test/local/model-selection.test.js
 @@ -6,0 +7,6 @@
 + * The model-switch scenarios and the default-model case use a scripted model
@@ -842,10 +910,28 @@ git diff --diff-filter=M origin/main...HEAD -- packages/sdk/test packages/app/we
 + * "Different Models on Same Worker" and "Mid-Session Model Switch" prove with
 + * real models which model served a turn.
 + *
+@@ -17 +23 @@ import { createCatalog } from "../helpers/cms-helpers.js";
+-import { TEST_CLAUDE_MODEL, TEST_GPT_MODEL } from "../helpers/fixtures.js";
++import { TEST_GPT_MODEL, TEST_SECOND_MODEL } from "../helpers/fixtures.js";
 @@ -23 +29,2 @@ import { emptyIntakeState } from "../../src/orchestration/intake-state.ts";
 -import { findConfiguredModel, findSameProviderModel, matchesModel, isCompletedTurnOnModelAfter, assertRootTurnModel } from "../helpers/model-selection.mjs";
 +import { answersFor, providerOfRequest, startScriptedCatalog, SCRIPTED_MODEL_REF } from "../helpers/scripted-suite.mjs";
 +import { findConfiguredModel, findSameProviderModel, findSwitchTarget, matchesModel, isCompletedTurnOnModelAfter, assertRootTurnModel } from "../helpers/model-selection.mjs";
+@@ -123,4 +130,4 @@ async function testMidSessionModelSwitch(env) {
+-            const claudeModel = findConfiguredModel(models, TEST_CLAUDE_MODEL);
+-            assertNotNull(claudeModel, `configured Claude model for ${TEST_CLAUDE_MODEL}`);
+-            const targetModel = claudeModel.qualifiedName;
+-            const targetShort = claudeModel.modelName;
++            const secondModel = findConfiguredModel(models, TEST_SECOND_MODEL);
++            assertNotNull(secondModel, `configured second model for ${TEST_SECOND_MODEL}`);
++            const targetModel = secondModel.qualifiedName;
++            const targetShort = secondModel.modelName;
+@@ -137 +144 @@ async function testMidSessionModelSwitch(env) {
+-                assertEqual(matchesModel(row.model, claudeModel), true, `model switched to ${targetShort} (got ${row.model})`);
++                assertEqual(matchesModel(row.model, secondModel), true, `model switched to ${targetShort} (got ${row.model})`);
+@@ -145 +152 @@ async function testMidSessionModelSwitch(env) {
+-                    matchesModel(orderedTurns[orderedTurns.length - 1].model, claudeModel),
++                    matchesModel(orderedTurns[orderedTurns.length - 1].model, secondModel),
 @@ -184,0 +192,22 @@ async function runModelSwitchScenario(env, { initiator, relationship }) {
 +    const scripted = await startScriptedCatalog("model-switch", {
 +        extraModels: ["scripted-model-two"],
@@ -951,7 +1037,24 @@ git diff --diff-filter=M origin/main...HEAD -- packages/sdk/test packages/app/we
 @@ -330 +409 @@ async function runControlPlaneModelSwitchFailureScenario(env) {
 -            assertEqual(row.model.includes(TEST_GPT_MODEL), true, `CMS model unchanged after failed CP switch (got ${row.model})`);
 +            assertEqual(row.model, SCRIPTED_MODEL_REF, `CMS model unchanged after failed CP switch (got ${row.model})`);
-@@ -729,0 +809,9 @@ async function testDefaultModelRecorded(env) {
+@@ -691 +770 @@ async function testDifferentModelSameWorker(env) {
+-        const s2 = await client.createSession({ model: TEST_CLAUDE_MODEL });
++        const s2 = await client.createSession({ model: TEST_SECOND_MODEL });
+@@ -701 +780 @@ async function testDifferentModelSameWorker(env) {
+-        console.log(`  ${TEST_CLAUDE_MODEL} response: "${r2?.slice(0, 60)}"`);
++        console.log(`  ${TEST_SECOND_MODEL} response: "${r2?.slice(0, 60)}"`);
+@@ -703 +782 @@ async function testDifferentModelSameWorker(env) {
+-        assertNotNull(r2, "got claude response");
++        assertNotNull(r2, `got ${TEST_SECOND_MODEL} response`);
+@@ -712 +791 @@ async function testDifferentModelSameWorker(env) {
+-            const expectedModel2 = worker.modelProviders?.normalize(TEST_CLAUDE_MODEL) ?? TEST_CLAUDE_MODEL;
++            const expectedModel2 = worker.modelProviders?.normalize(TEST_SECOND_MODEL) ?? TEST_SECOND_MODEL;
+@@ -721 +800 @@ async function testDifferentModelSameWorker(env) {
+-                `session 2 model is ${TEST_CLAUDE_MODEL} (got: ${row2.model})`,
++                `session 2 model is ${TEST_SECOND_MODEL} (got: ${row2.model})`,
+@@ -722,0 +802 @@ async function testDifferentModelSameWorker(env) {
++            assertEqual(row1.model === row2.model, false, `the two sessions use different models (both: ${row1.model})`);
+@@ -729,0 +810,9 @@ async function testDefaultModelRecorded(env) {
 +    const scripted = await startScriptedCatalog("default-model", { respond: answersFor({ "Say hello": [{ content: "Hello" }] }) });
 +    try {
 +        await defaultModelRecorded(env, scripted.model);
@@ -961,7 +1064,7 @@ git diff --diff-filter=M origin/main...HEAD -- packages/sdk/test packages/app/we
 +}
 +
 +async function defaultModelRecorded(env, endpoint) {
-@@ -755 +843,6 @@ async function testDefaultModelRecorded(env) {
+@@ -755 +844,6 @@ async function testDefaultModelRecorded(env) {
 -        assertNotNull(response, "got response");
 +        assertEqual(response, "Hello", "got response");
 +        assertEqual(
@@ -969,22 +1072,22 @@ git diff --diff-filter=M origin/main...HEAD -- packages/sdk/test packages/app/we
 +            worker.modelProviders?.defaultModel,
 +            "the model request names the default model",
 +        );
-@@ -759 +851,0 @@ async function testDefaultModelRecorded(env) {
+@@ -759 +852,0 @@ async function testDefaultModelRecorded(env) {
 -        // Default model should be set (either from worker config or SDK default)
-@@ -1075,0 +1168,3 @@ describeModelSelection("Model Selection", () => {
+@@ -1075,0 +1169,3 @@ describeModelSelection("Model Selection", () => {
 +    it("Model Switch — A Real Model Calls the Tool", { timeout: TIMEOUT }, async () => {
 +        await testRealModelSwitchesItself(getEnv());
 +    });
-@@ -1079 +1174 @@ describeModelSelection("Model Selection", () => {
+@@ -1079 +1175 @@ describeModelSelection("Model Selection", () => {
 -    it("Model Switch — LLM Tool, Same Provider", { timeout: TIMEOUT, retry: 2 }, async () => {
 +    it("Model Switch — LLM Tool, Same Provider", { timeout: TIMEOUT }, async () => {
-@@ -1082 +1177 @@ describeModelSelection("Model Selection", () => {
+@@ -1082 +1178 @@ describeModelSelection("Model Selection", () => {
 -    it("Model Switch — Control Plane, Cross Provider", { timeout: TIMEOUT, retry: 2 }, async () => {
 +    it("Model Switch — Control Plane, Cross Provider", { timeout: TIMEOUT }, async () => {
-@@ -1091 +1186 @@ describeModelSelection("Model Selection", () => {
+@@ -1091 +1187 @@ describeModelSelection("Model Selection", () => {
 -    it("Default Model Recorded", { timeout: TIMEOUT, retry: 2 }, async () => {
 +    it("Default Model Recorded", { timeout: TIMEOUT }, async () => {
-@@ -1106 +1201 @@ describeModelSelection("Model Selection", () => {
+@@ -1106 +1202 @@ describeModelSelection("Model Selection", () => {
 -    it("Management List Models Includes Reasoning Metadata", { retry: 2 }, async () => {
 +    it("Management List Models Includes Reasoning Metadata", async () => {
 ### packages/sdk/test/local/reliability-crash.test.js
@@ -1566,6 +1669,12 @@ git diff --diff-filter=M origin/main...HEAD -- packages/sdk/test packages/app/we
 @@ -464 +465 @@ describe("workflow wait states", () => {
 -                "SELECT pid, xact_start FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", [holderPid])).rows[0] ?? null,
 +                `SELECT pid, xact_start FROM pg_stat_activity WHERE ${WAITS_ON_LOCK_OF_1}`, [holderPid])).rows[0] ?? null,
+### packages/sdk/test/unit/test-model-summary.test.mjs
+@@ -148,2 +148,2 @@ test("non-Copilot catalogs are not sent to Copilot or renamed", async () => {
+-test("supported forced and interrupt-model overrides must resolve in the effective catalog", async () => {
+-    for (const key of ["PS_TEST_FORCE_MODEL", "TEST_FORCE_MODEL", "PS_INTERRUPT_TEST_MODEL"]) {
++test("supported forced, interrupt-model and second-model overrides must resolve in the effective catalog", async () => {
++    for (const key of ["PS_TEST_FORCE_MODEL", "TEST_FORCE_MODEL", "PS_INTERRUPT_TEST_MODEL", "PS_TEST_SECOND_MODEL"]) {
 ```
 
 </details>
@@ -1586,14 +1695,15 @@ Product code, SDK exports, events, stored columns, product settings and feature 
 | `helpers/model-access.global.mjs`, `helpers/model-access.setup.mjs` | Start the gateway for each step, and connect each test file to it |
 | `helpers/scripted-suite.mjs` | `useScriptedModel`, `startScriptedCatalog`, `answersFor`, `providerOfRequest`, `withoutCliNotices`, `scriptedModelOfFile`, `SCRIPTED_PROVIDER`, `SCRIPTED_MODEL`, `SCRIPTED_MODEL_REF` |
 | `helpers/lock-waits.mjs` | `WAITS_ON_LOCK_OF_1` |
-| `helpers/tool-results.mjs` | `successfulCalls`, `factReadBack`, `childStatusReport`, `replyAfter`, `runtimeTimer`, `replyDuringTimer`, `quietRepeats`: what stored events prove about a tool call, a timer, a reply and a quiet answer |
+| `helpers/tool-results.mjs` | `successfulCalls`, `factReadBack`, `childStatusReport`, `replyAfter`, `runtimeTimer`, `replyDuringTimer`, `quietRepeats`: what stored events prove about a tool call, a timer, a reply and a quiet answer. `listedToolNames` reads the tool names from an answer. |
 | `helpers/model-selection.mjs`, an existing helper | `findSwitchTarget`. Its other functions did not change. |
 | `helpers/real-model-recorder.mjs`, an existing helper | No new export. Its three seconds do not count the time that a request waits in the line of the gateway. It knows the gateway by `PS_TEST_MODEL_GATEWAY_URL`. |
 | Between that recorder and the gateway | The request header `x-tell-when-sent`, and the interim status 102 as the answer to it: once when a wait in the line begins, and once when the request goes to the provider. The gateway removes the header, so no provider gets it. |
 | Local HTTP | One gateway for each step, on a free port of `127.0.0.1`. After each test, the setup file reads a report from it: the refusals of its file, and its longest wait. |
 | New reads in existing tests | See the next table. |
-| New tests | `runtime-paths-real-model.test.js` (6 cases), `lock-waits.test.js` (1), `scripted-suite.test.js` (2), `real-model-step.test.mjs` (48), `tool-results.test.mjs` (6) and `switch-target.test.mjs` (2). One case each in `model-selection` and `session-policy-behavior`. |
+| New tests | `runtime-paths-real-model.test.js` (7 cases), `lock-waits.test.js` (1), `scripted-suite.test.js` (2), `real-model-step.test.mjs` (48), `tool-results.test.mjs` (7) and `switch-target.test.mjs` (2). One case each in `model-selection` and `session-policy-behavior`. The tool list case of `contracts` runs twice. |
 | Receipt of `workflow-notice-empty-answer-real-model` | A new field `tools`: the names of the tools that the model called in the session, in order. The test prints the receipt in each run, and writes it to the file that `PS_WORKFLOW_REAL_MODEL_RECEIPT` names. |
+| Setting for a second model | `PS_TEST_SECOND_MODEL` names the second model of three tests. Without it, that is `claude-sonnet-5`, as before. The check before a run stops when the catalog does not have the named model. The constant `TEST_CLAUDE_MODEL` in `helpers/fixtures.js` is now `TEST_SECOND_MODEL`. |
 | Moved variable | `PS_INTERRUPT_TEST_MODEL` now selects the model of the timer case in `runtime-paths-real-model`. Before, `wait-interrupt` read it. |
 
 An edited test reads something new only where this table says so:
@@ -1617,11 +1727,11 @@ An edited test reads something new only where this table says so:
 
 | Gate | Evidence |
 |---|---|
-| F1, full local suite | One full run on the final code: 5,167 passed, and only the 16 known failures. See "Result". |
+| F1, full local suite | Three clean full runs before the last three changes. The run with them is open. See "Result". |
 | F2, existing tests | Relaxed for this issue. Each edit is in the coverage table. The edited lines are listed above. |
 | F3, no workaround | No retry, skip, raised limit or weaker check. The whole suite keeps its eight workers. |
 | F4, the component's own model | Not touched. No product code changed, and no changed file has a `TLA+:` comment. |
-| F5, independent review | Approved at `bd867a32a`, round 10. Only this report changed after that. |
+| F5, independent review | Approved at `bd867a32a`, round 10. The review of the last three changes is open. |
 | F6, what the change adds | See "What this adds". Nothing in the product. |
 | F7, no email address | The diff has no email address of a person. |
 
@@ -1629,7 +1739,7 @@ An edited test reads something new only where this table says so:
 
 Proposed text, under "Tests":
 
-> Fixed most causes of random failures in local test runs. The affected tests that do not check a model now use a scripted one. Tests that need a real model run in their own step, two files at a time. A request that the provider refuses fails its test with `MODEL REQUEST REFUSED`. A new test file that calls a real model must be listed in `packages/sdk/test/real-model-files.json`. (#597)
+> Fixed most causes of random failures in local test runs. The affected tests that do not check a model now use a scripted one. Tests that need a real model run in their own step, two files at a time. A request that the provider refuses fails its test with `MODEL REQUEST REFUSED`. A new test file that calls a real model must be listed in `packages/sdk/test/real-model-files.json`. `PS_TEST_SECOND_MODEL` names a second model for the three tests that need one, where no provider serves Claude. (#597)
 
 ## Is a harness with recorded model answers still worth it?
 
