@@ -165,7 +165,7 @@ export async function withRealModelRecorder(env, registry, plan, fn) {
                 });
                 response.pipe(outgoing);
             });
-            upstream.on("information", ({ statusCode }) => { if (statusCode === 102) lineChanged(false); });
+            upstream.on("information", ({ statusCode }) => { if (isBehindGateway && statusCode === 102) lineChanged(false); });
             pendingTransports.add(transport);
             changed();
             upstream.on("error", error => {

@@ -345,8 +345,11 @@ export async function startModelGateway({ upstreams, forward, createQueue = crea
             const wait = { at: Date.now() };
             waitsOf(file).since.add(wait);
             // Status 102 tells the recorder when a wait in the line begins, and below when it ends. Without a wait there is none.
-            const inLine = await Promise.race([place.outcome.then(() => false), new Promise(resolve => setImmediate(resolve, true))]);
-            if (inLine && tells) res.writeProcessing();
+            let inLine = true;
+            place.outcome.then(() => { inLine = false; });
+            await null; // Runs after the line above when the request was sent at once.
+            const waited = inLine;
+            if (waited && tells) res.writeProcessing();
             const outcome = await place.outcome;
             waitsOf(file).since.delete(wait);
             waitsOf(file).longest = Math.max(waitsOf(file).longest, Date.now() - wait.at);
@@ -356,7 +359,7 @@ export async function startModelGateway({ upstreams, forward, createQueue = crea
                 reject(res, message);
             }
             if (outcome !== "sent") return;
-            if (inLine && tells) res.writeProcessing();
+            if (waited && tells) res.writeProcessing();
         }
 
         // Without accept-encoding the answer is plain text, so a refusal in it can be read.
