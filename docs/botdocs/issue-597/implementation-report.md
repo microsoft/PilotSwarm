@@ -1,6 +1,6 @@
 # Implementation report: issue 597
 
-**Branch base:** `main` at `30def7c3e` · **Last change of code:** `5f8fd5026` · **Date:** 2026-12-25
+**Branch base:** `main` at `30def7c3e` · **Last change of code:** `bc79e836f` · **Date:** 2026-12-25
 
 ## Open points
 
@@ -326,7 +326,7 @@ None of these pull requests adds a test that calls a real model, so the list of 
 | 9 | `fe671a3ff` | 7 findings | See "Review findings". | Six fixed in `9e47ee6d3`, one is a known limit |
 | 10 | `bd867a32a` | Approved, no findings | | |
 | 11 | `19c61a917` | 10 findings | The new case accepted an answer that was no plain list, and an empty list. It could not pick between two providers of one model. Seven tools were not in the list of tools that the tested sessions must declare. Some statements in the documents were wrong. | Fixed in `2ba29f2ee` and after round 12. One is a limit in [design-spec.md](design-spec.md), section (f). |
-| 12 | `ff72f905d` | 5 findings | A list in a code fence with Windows line ends does not count. One comment and some statements in the documents were not exact. | Open |
+| 12 | `ff72f905d` | 5 findings | A list in a code fence with Windows line ends does not count. One comment and some statements in the documents were not exact. | Fixed |
 
 ## Compatibility
 
