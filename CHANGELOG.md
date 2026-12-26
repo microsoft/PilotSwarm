@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Creating a session needs one database connection
+
+`createSession` held one database connection and could wait for a second one from
+the same pool. Creations without a creation config that started together, right
+after the start of a process, could block each other. After 10 seconds they
+failed with "timeout exceeded when trying to connect". Now `createSession` needs
+one connection only. Sessions from the portal, sub-agents and Workflow steps have
+a creation config and were not affected.
+
 ### Copilot integration id on a github provider type
 
 A `github` provider type may set `copilotIntegrationId`. Sessions of that type

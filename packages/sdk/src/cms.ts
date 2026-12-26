@@ -1984,7 +1984,10 @@ export class PgSessionCatalog implements SessionCatalog {
         // A 42883 mid-transaction aborts it, so probe the newer overloads'
         // existence up front (once) instead of catch-and-retry inside BEGIN.
         const useVisibilityCreate = await this.supportsVisibilityCreate();
-        const useCreationConfig = Boolean(opts?.creationConfig) && await this.supportsCreationConfig();
+        // This too, before the transaction has its connection: creations that start together would each hold one and wait
+        // for another, until the pool's connection timeout.
+        const supportsCreationConfig = await this.supportsCreationConfig();
+        const useCreationConfig = Boolean(opts?.creationConfig) && supportsCreationConfig;
         const useSplashMobileCreate = !useVisibilityCreate && Boolean(opts?.splashMobile) && await this.supportsSplashMobileCreate();
         const providerModel = opts?.model ?? null;
         const validateProviderModel = Boolean(providerModel && opts?.modelResolutionSource)
@@ -2042,7 +2045,7 @@ export class PgSessionCatalog implements SessionCatalog {
                 );
             }
 
-            if (await this.supportsCreationConfig()) {
+            if (supportsCreationConfig) {
                 // The create procedure locks even a conflicting row. Keep a workflow's
                 // first grant/input immutable across concurrent creates and retries.
                 // The caller learns the row is not its own by reading it back
