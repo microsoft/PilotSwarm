@@ -1,0 +1,283 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
+import { InteractionRequiredAuthError } from "@azure/msal-browser";
+import { BrowserPortalTransport } from "../src/browser-transport.js";
+import { usePortalAuth } from "../src/auth/use-portal-auth.js";
+
+// Replace just the MSAL client. Keep the actual error class, provider, hook and transport.
+export { InteractionRequiredAuthError };
+let msal;
+export class PublicClientApplication {
+    constructor() { return msal; }
+}
+const hooks = registerHooks({
+    resolve(specifier, context, next) {
+        if (specifier === "@azure/msal-browser") return { url: import.meta.url, shortCircuit: true };
+        return next(specifier, context);
+    },
+});
+const { createEntraBrowserAuthProvider } = await import("../src/auth/providers/entra.js");
+hooks.deregister();
+
+const config = { enabled: true, provider: "entra", client: { clientId: "portal" } };
+const account = { homeAccountId: "home", localAccountId: "local", tenantId: "tenant", username: "example" };
+const grant = { account, accessToken: "valid" };
+const context = { principal: { subject: "local" }, authorization: { allowed: true, role: "user" } };
+const failed = async () => { throw Object.assign(new Error("private detail"), { errorCode: "expired", subError: "retry" }); };
+
+function browser(t, overrides) {
+    const channels = new Set();
+    const messages = [];
+    class Channel {
+        constructor(name) { this.name = name; channels.add(this); }
+        postMessage(data) {
+            messages.push(data);
+            for (const peer of channels) {
+                if (peer !== this && peer.name === this.name) peer.onmessage({ data });
+            }
+        }
+        close() { channels.delete(this); }
+    }
+    globalThis.window = {
+        HTMLIFrameElement: class {},
+        location: { origin: "https://portal.example.com" },
+        navigator: { userAgent: "desktop" },
+        BroadcastChannel: Channel,
+    };
+    window.parent = window;
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    t.after(() => {
+        delete globalThis.window;
+        delete globalThis.IS_REACT_ACT_ENVIRONMENT;
+    });
+    msal = {
+        initialize: async () => {},
+        handleRedirectPromise: async () => null,
+        getAllAccounts: () => [account],
+        acquireTokenSilent: async () => grant,
+        ssoSilent: failed,
+        loginPopup: assert.fail,
+        logoutPopup: async () => {},
+        ...overrides,
+    };
+    const warnings = [];
+    t.mock.method(console, "warn", (...args) => warnings.push(args));
+    const fetch = t.mock.method(globalThis, "fetch", async () => Response.json(context));
+    return { channels, messages, fetch, warnings };
+}
+
+// React owns effects, memoization and unmount. The probe has no host DOM output.
+async function mount(t, authConfig = config) {
+    const root = createRoot({ nodeType: 1, tagName: "DIV", ownerDocument: { addEventListener() {} }, addEventListener() {} });
+    const tab = {};
+    function Probe() {
+        tab.auth = usePortalAuth(authConfig);
+        tab.transport = React.useMemo(() => new BrowserPortalTransport({
+            getAccessToken: tab.auth.getAccessToken,
+            onUnauthorized: tab.auth.handleUnauthorized,
+            onForbidden: tab.auth.handleForbidden,
+        }), [tab.auth.getAccessToken, tab.auth.handleUnauthorized, tab.auth.handleForbidden]);
+        return null;
+    }
+    await act(async () => root.render(React.createElement(Probe)));
+    tab.unmount = async () => {
+        await act(() => root.unmount());
+        tab.unmount = () => {};
+    };
+    t.after(() => tab.unmount());
+    return tab;
+}
+
+test("a shared quiet renewal logs each failure once, then uses the account hint without a popup", async (t) => {
+    const { fetch, warnings } = browser(t);
+    const tab = await mount(t);
+    const steps = [];
+    msal.acquireTokenSilent = async (request) => {
+        steps.push(request.forceRefresh ? "forceRefresh" : "silent");
+        return failed();
+    };
+    msal.ssoSilent = async (request) => {
+        steps.push("ssoSilent");
+        assert.deepEqual(request.scopes, ["portal/.default"]);
+        assert.equal(request.loginHint, account.username);
+        return { ...grant, accessToken: "renewed" };
+    };
+    await Promise.all([tab.transport.api.getBootstrap(), tab.transport.api.downloadAgentPackageResponse("example")]);
+    assert.deepEqual(steps, ["silent", "forceRefresh", "ssoSilent"]);
+    assert.deepEqual(warnings, steps.slice(0, 2).map(step => ["Portal sign-in", { step, errorCode: "expired", subError: "retry" }]));
+    assert.equal(tab.auth.signedIn, true);
+    for (const call of fetch.mock.calls.slice(1)) assert.equal(call.arguments[1].headers.authorization, "Bearer renewed");
+});
+
+test("interaction required skips forced refresh; a rejected admission token instead starts with a forced refresh", async (t) => {
+    const steps = [];
+    const { fetch } = browser(t, {
+        acquireTokenSilent: async (request) => {
+            steps.push(request.forceRefresh ? "forceRefresh" : "silent");
+            if (!request.forceRefresh) throw new InteractionRequiredAuthError("interaction_required");
+            return { ...grant, accessToken: "new" };
+        },
+        ssoSilent: async () => { steps.push("ssoSilent"); return grant; },
+    });
+    fetch.mock.mockImplementationOnce(async () => new Response(null, { status: 401 }));
+    const tab = await mount(t);
+    assert.deepEqual(steps, ["silent", "ssoSilent", "forceRefresh"]);
+    assert.equal(fetch.mock.calls.length, 2);
+    assert.equal(new Headers(fetch.mock.calls[1].arguments[1].headers).get("authorization"), "Bearer new");
+    assert.equal(tab.auth.signedIn, true);
+    assert.equal(tab.auth.accessToken, "new");
+});
+
+test("a cached account without an accepted token never opens a new workspace", async (t) => {
+    const { fetch } = browser(t, { acquireTokenSilent: failed });
+    const empty = await mount(t);
+    assert.equal(empty.auth.signedIn, false);
+    assert.equal(fetch.mock.calls.length, 0);
+    msal.acquireTokenSilent = async () => grant;
+    fetch.mock.mockImplementation(async () => new Response(null, { status: 401 }));
+    const rejected = await mount(t);
+    assert.equal(rejected.auth.signedIn, false);
+    assert.equal(fetch.mock.calls.length, 2);
+    fetch.mock.mockImplementation(async () => Response.json({}));
+    assert.equal((await mount(t)).auth.signedIn, false);
+    fetch.mock.mockImplementation(async () => new Response(null, { status: 403 }));
+    assert.equal((await mount(t)).auth.forbidden, true);
+    assert.equal(fetch.mock.calls.length, 4);
+});
+
+test("empty-cache SSO needs no hint and does not run recursively inside its own frame", async (t) => {
+    const requests = [];
+    const { fetch } = browser(t, {
+        getAllAccounts: () => [],
+        ssoSilent: async (request) => { requests.push(request); return grant; },
+    });
+    const tab = await mount(t);
+    assert.equal(tab.auth.signedIn, true);
+    assert.equal(tab.auth.account.homeAccountId, account.homeAccountId);
+    window.parent = {};
+    await mount(t);
+    assert.deepEqual(requests, [{ scopes: ["portal/.default"] }]);
+    assert.equal(fetch.mock.calls.length, 1);
+});
+
+test("a click restores the mounted transport and a waiting tab rechecks the cache and server", async (t) => {
+    let accounts = [];
+    let clicks = 0;
+    const { fetch, messages, channels } = browser(t, {
+        getAllAccounts: () => accounts,
+        loginPopup: async () => {
+            clicks++;
+            accounts = [account];
+            msal.acquireTokenSilent = async () => grant;
+            return grant;
+        },
+    });
+    const waiting = await mount(t);
+    assert.equal(waiting.auth.signedIn, false);
+    accounts = [account];
+    const tab = await mount(t);
+    const transport = tab.transport;
+    msal.acquireTokenSilent = failed;
+    await act(async () => {
+        await assert.rejects(transport.api.getBootstrap(), /could not renew sign-in/);
+    });
+    assert.equal(fetch.mock.calls.length, 1);
+    assert.equal(clicks, 0);
+    assert.equal(tab.auth.signedIn, true);
+    assert.equal(tab.transport, transport);
+    assert.equal(tab.auth.needsSignIn, true);
+    const { SignInAgainBar } = await import("../src/auth/sign-in-again.js");
+    const bar = SignInAgainBar({ auth: tab.auth });
+    const html = renderToStaticMarkup(bar);
+    assert.match(html, /role="alert"/);
+    assert.match(html, /<button[^>]*>Sign in again<\/button>/);
+    await act(async () => bar.props.children.find(child => child.type === "button").props.onClick());
+    assert.equal(clicks, 1);
+    assert.equal(tab.transport, transport);
+    assert.equal(tab.auth.needsSignIn, false);
+    assert.equal(waiting.auth.signedIn, true);
+    assert.equal(fetch.mock.calls.length, 3);
+    assert.deepEqual(messages, ["signed-in"]);
+    await waiting.unmount();
+    assert.equal(channels.size, 1);
+});
+
+test("an unrelated SSO account cannot replace the open workspace", async (t) => {
+    const { fetch } = browser(t);
+    const tab = await mount(t);
+    msal.acquireTokenSilent = failed;
+    msal.ssoSilent = async () => ({ ...grant, account: { ...account, homeAccountId: "other" } });
+    await act(async () => {
+        await assert.rejects(tab.transport.api.getBootstrap(), /could not renew sign-in/);
+    });
+    assert.equal(fetch.mock.calls.length, 1);
+    assert.equal(tab.auth.account.homeAccountId, account.homeAccountId);
+    assert.equal(tab.auth.needsSignIn, true);
+});
+
+test("a 401 overlapping a normal acquisition upgrades the flight rather than reusing its cached result", async (t) => {
+    browser(t);
+    const provider = createEntraBrowserAuthProvider();
+    await provider.initialize(config);
+    const cached = Promise.withResolvers();
+    const steps = [];
+    msal.acquireTokenSilent = async (request) => {
+        steps.push(Boolean(request.forceRefresh));
+        return request.forceRefresh ? { ...grant, accessToken: "new" } : cached.promise;
+    };
+    const normal = provider.getAccessToken();
+    const forced = provider.getAccessToken({ forceRefresh: true });
+    assert.deepEqual(steps, [false]);
+    cached.resolve(grant);
+    assert.deepEqual(await Promise.all([normal, forced]), ["new", "new"]);
+    assert.deepEqual(steps, [false, true]);
+    provider.dispose();
+});
+
+test("a single deadline covers all quiet steps and sign-out invalidates late results", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    browser(t);
+    const provider = createEntraBrowserAuthProvider();
+    await provider.initialize(config);
+    const cached = Promise.withResolvers();
+    const refresh = Promise.withResolvers();
+    msal.acquireTokenSilent = ({ forceRefresh }) => forceRefresh ? refresh.promise : cached.promise;
+    const request = provider.getAccessToken();
+    t.mock.timers.tick(20_000);
+    cached.reject(new Error("retry"));
+    await new Promise(resolve => setImmediate(resolve));
+    const late = provider.getAccessToken();
+    t.mock.timers.tick(10_000);
+    await Promise.all([request, late].map(p => assert.rejects(p, /could not renew sign-in/)));
+    const sso = Promise.withResolvers();
+    msal.acquireTokenSilent = failed;
+    msal.ssoSilent = () => sso.promise;
+    const next = provider.getAccessToken();
+    await new Promise(resolve => setImmediate(resolve));
+    await provider.signOut();
+    refresh.resolve(grant);
+    sso.resolve(grant);
+    assert.equal(await next, null);
+    assert.equal(provider.getAccount(), null);
+    assert.equal(await provider.getAccessToken(), null);
+    provider.dispose();
+});
+
+test("mobile sign-in uses a redirect, and none still authorizes without a token", async (t) => {
+    let redirected = false;
+    const { fetch } = browser(t, { getAllAccounts: () => [], loginRedirect: async () => { redirected = true; } });
+    window.navigator.userAgent = "iPhone";
+    const tab = await mount(t);
+    assert.equal(redirected, false);
+    await act(async () => tab.auth.signIn());
+    assert.equal(redirected, true);
+    assert.equal(fetch.mock.calls.length, 0);
+    const anon = await mount(t, { enabled: false, provider: "none" });
+    assert.equal(anon.auth.signedIn, true);
+    assert.equal(await anon.auth.getAccessToken(), null);
+    assert.equal(new Headers(fetch.mock.calls[0].arguments[1].headers).has("authorization"), false);
+});
