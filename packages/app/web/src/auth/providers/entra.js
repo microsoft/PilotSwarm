@@ -13,8 +13,10 @@ export function createEntraBrowserAuthProvider() {
     let channel;
 
     function sameAccount(expected, actual) {
-        return actual && (!expected || (expected.homeAccountId === actual.homeAccountId
-            && expected.tenantId === actual.tenantId && expected.localAccountId === actual.localAccountId));
+        if (!expected || !actual) return Boolean(actual);
+        return expected.homeAccountId === actual.homeAccountId
+            && expected.tenantId === actual.tenantId && expected.localAccountId === actual.localAccountId
+            && (Boolean(expected.homeAccountId || expected.localAccountId) || expected.username === actual.username);
     }
 
     function invalidate() {
@@ -45,7 +47,7 @@ export function createEntraBrowserAuthProvider() {
                     // A 401/4401 can arrive while MSAL is reading its cache.
                     if (step === "silent" && flight.forceRefresh) continue;
                     if (!response?.accessToken || !sameAccount(candidate, response.account)) {
-                        throw new Error("No matching account and access token");
+                        throw Object.assign(new Error("No matching account and access token"), { errorCode: "invalid_response" });
                     }
                     account = response.account;
                     return response.accessToken;
@@ -82,7 +84,7 @@ export function createEntraBrowserAuthProvider() {
     return {
         async initialize(authConfig, onSignIn) {
             // The redirect URI serves this same app inside MSAL's hidden frame.
-            if (window.parent !== window) return { account: null, accessToken: null };
+            if (window.parent && window.parent !== window) return { account: null, accessToken: null };
             const current = generation;
             const clientConfig = authConfig?.client || {};
             scopes = [`${clientConfig.clientId}/.default`];
@@ -179,7 +181,7 @@ export function createEntraBrowserAuthProvider() {
             }
         },
         async getAccessToken({ forceRefresh } = {}) {
-            if (!account) return null;
+            if (!account && !renewal) return null;
             return acquireToken(account, forceRefresh);
         },
         getAccount() {

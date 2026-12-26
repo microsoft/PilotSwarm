@@ -86,7 +86,7 @@ export function usePortalAuth(authConfig) {
                         update(initial);
                         return;
                     }
-                    if (resume) reconnects.add(resume);
+                    if (typeof resume === "function") reconnects.add(resume);
                     if (!current.needsSignIn) update({ ...current, needsSignIn: true, accessToken: null });
                 },
                 handleForbidden(error) {
@@ -119,7 +119,7 @@ export function usePortalAuth(authConfig) {
                 });
                 const { principal, authorization } = await api.request("GET", "/api/auth/me");
                 if (!active || attempt !== generation) return;
-                if (initial.authEnabled && (!principal || !authorization?.allowed)) throw renewalError();
+                if (initial.authEnabled && (!principal?.subject || authorization?.allowed !== true)) throw renewalError();
                 if (current.signedIn && current.principal?.subject !== principal?.subject) throw renewalError();
                 update({
                     ...(current.signedIn ? current : { ...initial, ...workspaceActions() }),

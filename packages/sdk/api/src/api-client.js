@@ -3,6 +3,11 @@ import { jsonMergePatch } from "./canvas-live-mirror.js";
 
 const RECONNECT_DELAY_MS = 1500;
 
+// Anonymous clients and fixed dev personas have no credential to renew.
+function canRenew(token) {
+    return token && !token.startsWith("dev:");
+}
+
 function normalizeApiUrl(apiUrl) {
     const raw = String(apiUrl || "").trim();
     if (!raw) throw new Error("ApiClient requires an apiUrl");
@@ -64,6 +69,7 @@ export class ApiClient {
     } = {}) {
         this.apiUrl = normalizeApiUrl(apiUrl);
         this.getAccessToken = typeof getAccessToken === "function" ? getAccessToken : async () => null;
+        this.hasBearer = false;
         this.onUnauthorized = typeof onUnauthorized === "function" ? onUnauthorized : () => {};
         this.onForbidden = typeof onForbidden === "function" ? onForbidden : () => {};
         this.fetchImpl = fetchImpl || ((...args) => globalThis.fetch(...args));
@@ -72,6 +78,7 @@ export class ApiClient {
         this.socket = null;
         this.socketOpenPromise = null;
         this.reconnectTimer = null;
+        this.resumeSocket = () => this.scheduleReconnect();
         this.stopped = false;
         this.hasConnected = false;
         this.sessionSubscribers = new Map();
@@ -142,8 +149,8 @@ export class ApiClient {
             const response = await this.fetchImpl(`${this.apiUrl}${path}`, { ...options, headers });
             if (response.status !== 401) return response;
             signal?.throwIfAborted();
-            if (!retry && headers.authorization) {
-                await response.body?.cancel();
+            if (!retry && headers.authorization?.startsWith("Bearer ") && canRenew(headers.authorization.slice("Bearer ".length))) {
+                await response.body?.cancel?.();
                 continue;
             }
             this.onUnauthorized();
@@ -201,15 +208,19 @@ export class ApiClient {
 
     // ── Bespoke (non-table) endpoints ───────────────────────────────────
 
+    async publicJson(path) {
+        const response = await this.fetchImpl(`${this.apiUrl}${API_PREFIX}${path}`, { method: "GET" });
+        if (!response.ok) throw await readErrorEnvelope(response);
+        return response.json();
+    }
+
     async health() {
-        return this.request("GET", `${API_PREFIX}/health`);
+        return this.publicJson("/health");
     }
 
     /** Public: no token required. */
     async getAuthConfig() {
-        const response = await this.fetchImpl(`${this.apiUrl}${API_PREFIX}/auth/config`, { method: "GET" });
-        if (!response.ok) throw await readErrorEnvelope(response);
-        return response.json();
+        return this.publicJson("/auth/config");
     }
 
     async getAuthContext() {
@@ -314,7 +325,7 @@ export class ApiClient {
                 if (this.socketOpenPromise !== opening) return null;
                 // No close event will fire. Pause on an exhausted renewal,
                 // but keep ordinary network failures on the reconnect path.
-                if (error.status === 401) this.onUnauthorized(() => this.scheduleReconnect());
+                if (error.status === 401) this.onUnauthorized(this.resumeSocket);
                 else this.scheduleReconnect();
                 throw error;
             }
@@ -383,6 +394,7 @@ export class ApiClient {
                 } catch {}
             });
 
+            const canRefresh = canRenew(token) && !forceRefresh;
             let recovery;
             socket.addEventListener("close", (event) => {
                 if (this.socket !== socket) return;
@@ -395,7 +407,7 @@ export class ApiClient {
                 }
                 // The server may reject credentials AFTER the open event.
                 // Keep the retry budget on the replacement socket itself.
-                if (event.code === 4401 && token && !forceRefresh) {
+                if (event.code === 4401 && canRefresh) {
                     recovery = this.ensureSocket(true);
                     recovery.catch(() => {}); // Post-open failures are handled by the replacement.
                 }
@@ -408,7 +420,7 @@ export class ApiClient {
                 }
                 this.liveValues.clear();
                 if (event.code === 4401) {
-                    if (!recovery) this.onUnauthorized(() => this.scheduleReconnect());
+                    if (!recovery) this.onUnauthorized(this.resumeSocket);
                     return;
                 }
                 if (event.code === 4403) {
