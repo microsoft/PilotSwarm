@@ -32,6 +32,11 @@ const grant = { account, accessToken: "valid" };
 const context = { principal: { subject: "local" }, authorization: { allowed: true, role: "user" } };
 const failed = async () => { throw Object.assign(new Error("private detail"), { errorCode: "expired", subError: "retry" }); };
 
+test.after(() => {
+    delete globalThis.window;
+    delete globalThis.IS_REACT_ACT_ENVIRONMENT;
+});
+
 function browser(t, overrides) {
     const channels = new Set();
     const messages = [];
@@ -53,10 +58,6 @@ function browser(t, overrides) {
     };
     window.parent = window;
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-    t.after(() => {
-        delete globalThis.window;
-        delete globalThis.IS_REACT_ACT_ENVIRONMENT;
-    });
     msal = {
         initialize: async () => {},
         handleRedirectPromise: async () => null,
@@ -216,6 +217,57 @@ test("an unrelated SSO account cannot replace the open workspace", async (t) => 
     msal.ssoSilent = async () => ({ ...grant, account: { ...account, homeAccountId: "other" } });
     await act(async () => {
         await assert.rejects(tab.transport.api.getBootstrap(), /could not renew sign-in/);
+    });
+
+    test("a failed socket refresh waits for sign-in, then restores the original subscriptions", async (t) => {
+        t.mock.timers.enable({ apis: ["setTimeout"] });
+        browser(t, { loginPopup: async () => grant });
+        const tab = await mount(t);
+        const sockets = [];
+        const sent = [];
+        const api = tab.transport.api;
+        api.WebSocketImpl = class extends EventTarget {
+            static OPEN = 1;
+            constructor() { super(); sockets.push(this); }
+            open() { this.readyState = 1; this.dispatchEvent(new Event("open")); }
+            close(code) { this.readyState = 3; this.dispatchEvent(Object.assign(new Event("close"), { code })); }
+            send(message) { sent.push(JSON.parse(message).type); }
+        };
+        api.subscribeLogs(() => {});
+        await new Promise(resolve => setImmediate(resolve));
+        sockets[0].open();
+        await api.ensureSocket();
+        msal.acquireTokenSilent = failed;
+        await act(async () => sockets[0].close(4401));
+        assert.equal(tab.auth.needsSignIn, true);
+        t.mock.timers.tick(5000);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(sockets.length, 1);
+        msal.acquireTokenSilent = async () => grant;
+        await act(async () => tab.auth.signIn());
+        t.mock.timers.tick(2000);
+        await new Promise(resolve => setImmediate(resolve));
+        sockets[1].open();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(sent, ["subscribeLogs", "subscribeLogs"]);
+        await api.stop();
+    });
+
+    test("a late admission reply cannot undo sign-out", async (t) => {
+        const { fetch } = browser(t, { loginPopup: async () => grant });
+        const tab = await mount(t);
+        await act(async () => tab.auth.handleUnauthorized());
+        const probe = Promise.withResolvers();
+        fetch.mock.mockImplementation(() => probe.promise);
+        await act(async () => {
+            const signingIn = tab.auth.signIn();
+            await new Promise(resolve => setImmediate(resolve));
+            await tab.auth.signOut();
+            probe.resolve(Response.json(context));
+            await signingIn;
+        });
+        assert.equal(tab.auth.signedIn, false);
+        assert.equal(tab.auth.account, null);
     });
     assert.equal(fetch.mock.calls.length, 1);
     assert.equal(tab.auth.account.homeAccountId, account.homeAccountId);
