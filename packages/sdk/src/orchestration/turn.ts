@@ -122,6 +122,8 @@ export function detectFailedModelSwitch(events: Array<{ eventType?: string; data
     for (const event of events) {
         if (event?.eventType !== "tool.execution_complete") continue;
         const data = event.data || {};
+        // The text of another tool can have the same words, for example a file that the agent reads.
+        if ((data.toolName ?? data.name) !== "set_session_model") continue;
         const result = data.result ?? data.output;
         const content = typeof result === "string"
             ? result
