@@ -87,38 +87,81 @@ export class ApiClient {
 
     // ── HTTP ────────────────────────────────────────────────────────────
 
-    async authHeaders(extra = {}) {
-        // Bounded: a token getter that neither resolves nor rejects (wedged
-        // silent renewal) must not hang every REST call behind it — proceed
-        // tokenless after 12s and let the server's 401 drive re-auth.
-        const token = await Promise.race([
-            Promise.resolve().then(() => this.getAccessToken()).catch(() => null),
-            new Promise((resolve) => {
-                const t = setTimeout(() => resolve(null), 12_000);
-                if (typeof t?.unref === "function") t.unref();
-            }),
-        ]);
+    async requestToken(forceRefresh, signal) {
+        signal?.throwIfAborted();
+        let timer, abort;
+        try {
+            const request = forceRefresh ? this.getAccessToken({ forceRefresh: true }) : this.getAccessToken();
+            const token = await Promise.race([request, new Promise((_, reject) => {
+                timer = setTimeout(() => reject(new ApiError("could not renew sign-in", {
+                    code: "SIGN_IN_TIMEOUT", status: 408,
+                })), 30_000);
+                timer.unref?.();
+                if (signal) {
+                    abort = () => reject(signal.reason);
+                    signal.addEventListener("abort", abort, { once: true });
+                }
+            })]);
+            // A null getter is also the SDK's anonymous mode. Never downgrade
+            // an authenticated call (including a retry) to that mode.
+            if (token) this.hasBearer = true;
+            else if (forceRefresh || this.hasBearer) throw new ApiError("could not renew sign-in", { status: 401 });
+            return token;
+        } catch (error) {
+            signal?.throwIfAborted();
+            if (error?.code === "SIGN_IN_TIMEOUT") throw error;
+            const unauthorized = forceRefresh || error?.status === 401;
+            throw new ApiError("could not renew sign-in", {
+                status: unauthorized ? 401 : 503,
+                code: unauthorized ? "UNAUTHORIZED" : "TOKEN_UNAVAILABLE",
+            });
+        } finally {
+            clearTimeout(timer);
+            if (abort) signal.removeEventListener("abort", abort);
+        }
+    }
+
+    async authHeaders(extra = {}, forceRefresh = false, signal) {
+        const token = await this.requestToken(forceRefresh, signal);
         const headers = { ...extra };
         if (token) headers.authorization = `Bearer ${token}`;
         return headers;
     }
 
+    async fetchResponse(path, options) {
+        const { signal } = options;
+        for (const retry of [false, true]) {
+            let headers;
+            try {
+                headers = await this.authHeaders(options.headers, retry, signal);
+            } catch (error) {
+                if (!signal?.aborted && error.status === 401) this.onUnauthorized();
+                throw error;
+            }
+            signal?.throwIfAborted();
+            const response = await this.fetchImpl(`${this.apiUrl}${path}`, { ...options, headers });
+            if (response.status !== 401) return response;
+            signal?.throwIfAborted();
+            if (!retry && headers.authorization) {
+                await response.body?.cancel();
+                continue;
+            }
+            this.onUnauthorized();
+            throw await readErrorEnvelope(response);
+        }
+    }
+
     async request(method, pathWithQuery, { body, headers, authProbe = false, signal } = {}) {
-        const requestHeaders = await this.authHeaders(headers || {});
-        signal?.throwIfAborted();
+        const requestHeaders = { ...headers };
         if (body !== undefined && !requestHeaders["content-type"]) {
             requestHeaders["content-type"] = "application/json";
         }
-        const response = await this.fetchImpl(`${this.apiUrl}${pathWithQuery}`, {
+        const response = await this.fetchResponse(pathWithQuery, {
             method,
             headers: requestHeaders,
             ...(signal ? { signal } : {}),
             ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
         });
-        if (response.status === 401) {
-            this.onUnauthorized();
-            throw await readErrorEnvelope(response);
-        }
         if (response.status === 403) {
             const error = await readErrorEnvelope(response);
             // Only an ADMISSION probe (/auth/me, /bootstrap) flips the whole
@@ -179,20 +222,7 @@ export class ApiClient {
 
     /** Raw artifact download; returns the Response for streaming/blob use. */
     async downloadArtifactResponse(sessionId, filename) {
-        const headers = await this.authHeaders();
-        const response = await this.fetchImpl(`${this.apiUrl}${artifactDownloadPath(sessionId, filename)}`, {
-            method: "GET",
-            headers,
-        });
-        if (response.status === 401) {
-            this.onUnauthorized();
-            throw await readErrorEnvelope(response);
-        }
-        if (response.status === 403) {
-            // Per-artifact denial (no access to this session) — surface inline,
-            // don't flip the whole app to the admission gate.
-            throw await readErrorEnvelope(response);
-        }
+        const response = await this.fetchResponse(artifactDownloadPath(sessionId, filename), { method: "GET" });
         if (!response.ok) throw await readErrorEnvelope(response);
         return response;
     }
@@ -204,12 +234,10 @@ export class ApiClient {
         if (ownerProvider) query.set("ownerProvider", ownerProvider);
         if (ownerSubject) query.set("ownerSubject", ownerSubject);
         const suffix = query.toString() ? `?${query}` : "";
-        const headers = await this.authHeaders();
-        const response = await this.fetchImpl(
-            `${this.apiUrl}${API_PREFIX}/agent-packages/${encodeURIComponent(name)}/download${suffix}`,
-            { method: "GET", headers },
+        const response = await this.fetchResponse(
+            `${API_PREFIX}/agent-packages/${encodeURIComponent(name)}/download${suffix}`,
+            { method: "GET" },
         );
-        if (response.status === 401) this.onUnauthorized();
         if (!response.ok) throw await readErrorEnvelope(response);
         return response;
     }
@@ -257,7 +285,7 @@ export class ApiClient {
         }, RECONNECT_DELAY_MS);
     }
 
-    async ensureSocket() {
+    async ensureSocket(forceRefresh = false) {
         if (this.stopped) return null;
         const WebSocketImpl = this.WebSocketImpl;
         if (!WebSocketImpl) throw new Error("No WebSocket implementation available");
@@ -268,10 +296,11 @@ export class ApiClient {
             return this.socketOpenPromise;
         }
 
-        this.socketOpenPromise = (async () => {
-            let socket;
+        const opening = (async () => {
+            let socket, token;
             try {
-                const token = await this.getAccessToken();
+                token = await this.requestToken(forceRefresh);
+                if (this.socketOpenPromise !== opening) return null;
                 const socketUrl = toWebSocketUrl(this.apiUrl);
                 socket = token
                     // A subprotocol value must be an RFC 6455 token: no ":"
@@ -282,11 +311,11 @@ export class ApiClient {
                     ? new WebSocketImpl(socketUrl, ["access_token", encodeURIComponent(token)])
                     : new WebSocketImpl(socketUrl);
             } catch (error) {
-                // getAccessToken rejected or the constructor threw before any
-                // socket exists — no close/error event will fire, so schedule
-                // the retry here or the connection dies permanently.
-                this.socket = null;
-                this.scheduleReconnect();
+                if (this.socketOpenPromise !== opening) return null;
+                // No close event will fire. Pause on an exhausted renewal,
+                // but keep ordinary network failures on the reconnect path.
+                if (error.status === 401) this.onUnauthorized(() => this.scheduleReconnect());
+                else this.scheduleReconnect();
                 throw error;
             }
             this.socket = socket;
@@ -354,12 +383,23 @@ export class ApiClient {
                 } catch {}
             });
 
+            let recovery;
             socket.addEventListener("close", (event) => {
+                if (this.socket !== socket) return;
                 this.socket = null;
                 this.socketOpenPromise = null;
-                // A close the client recovers from (anything but stop() and an auth close) is marked `reconnecting`:
-                // the reconnect resubscribes every live topic and its snapshot burst brings the value back.
-                const reconnecting = !this.stopped && event.code !== 4401 && event.code !== 4403;
+                if (this.stopped) return;
+                if (event.code === 4401 || event.code === 4403) {
+                    clearTimeout(this.reconnectTimer);
+                    this.reconnectTimer = null;
+                }
+                // The server may reject credentials AFTER the open event.
+                // Keep the retry budget on the replacement socket itself.
+                if (event.code === 4401 && token && !forceRefresh) {
+                    recovery = this.ensureSocket(true);
+                    recovery.catch(() => {}); // Post-open failures are handled by the replacement.
+                }
+                const reconnecting = Boolean(recovery) || (event.code !== 4401 && event.code !== 4403);
                 for (const [key, handlers] of this.liveSubscribers) {
                     const [sessionId, topic] = key.split("\u0000");
                     for (const handler of handlers) {
@@ -368,7 +408,7 @@ export class ApiClient {
                 }
                 this.liveValues.clear();
                 if (event.code === 4401) {
-                    this.onUnauthorized();
+                    if (!recovery) this.onUnauthorized(() => this.scheduleReconnect());
                     return;
                 }
                 if (event.code === 4403) {
@@ -379,30 +419,32 @@ export class ApiClient {
             });
 
             socket.addEventListener("error", () => {
-                this.scheduleReconnect();
+                if (this.socket === socket) this.scheduleReconnect();
             });
 
             await new Promise((resolve, reject) => {
                 socket.addEventListener("open", resolve, { once: true });
                 socket.addEventListener("error", () => reject(new Error("WebSocket connection failed")), { once: true });
                 socket.addEventListener("close", (event) => {
-                    if (event.code === 4401) reject(new ApiError("Unauthorized", { code: "UNAUTHORIZED", status: 401 }));
-                    if (event.code === 4403) reject(new ApiError(event.reason || "Forbidden", { code: "FORBIDDEN", status: 403 }));
+                    if (recovery || this.stopped) resolve();
+                    else if (event.code === 4401) reject(new ApiError("Unauthorized", { code: "UNAUTHORIZED", status: 401 }));
+                    else if (event.code === 4403) reject(new ApiError(event.reason || "Forbidden", { code: "FORBIDDEN", status: 403 }));
+                    else reject(new Error("WebSocket connection failed"));
                 }, { once: true });
             });
 
+            if (this.socket !== socket) return recovery || null;
             const isReconnect = this.hasConnected;
             this.hasConnected = true;
             this.resubscribeAll(isReconnect);
             return socket;
         })();
 
+        this.socketOpenPromise = opening;
         try {
-            return await this.socketOpenPromise;
+            return await opening;
         } finally {
-            if (!this.socket || this.socket.readyState !== WebSocketImpl.OPEN) {
-                this.socketOpenPromise = null;
-            }
+            if (this.socketOpenPromise === opening) this.socketOpenPromise = null;
         }
     }
 

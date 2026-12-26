@@ -1,4 +1,5 @@
 import React from "react";
+import { ApiClient, ApiError } from "pilotswarm-sdk/api";
 import { createNoBrowserAuthProvider } from "./providers/none.js";
 import { createDevBrowserAuthProvider } from "./providers/dev.js";
 
@@ -8,6 +9,7 @@ function buildInitialState(authConfig) {
         provider: authConfig?.provider || "none",
         authEnabled: Boolean(authConfig?.enabled),
         signedIn: false,
+        needsSignIn: false,
         forbidden: false,
         account: null,
         accessToken: null,
@@ -21,325 +23,162 @@ function buildInitialState(authConfig) {
 async function createBrowserAuthProvider(authConfig) {
     const providerId = authConfig?.provider;
     if (!providerId || providerId === "none") return createNoBrowserAuthProvider();
+    if (!authConfig.enabled) {
+        throw new Error(`Portal auth provider "${providerId}" is selected but not fully configured.`);
+    }
     if (providerId === "dev") return createDevBrowserAuthProvider();
     if (providerId === "entra") {
-        if (!authConfig?.enabled) return { _unconfigured: true };
         const { createEntraBrowserAuthProvider } = await import("./providers/entra.js");
         return createEntraBrowserAuthProvider();
     }
-    return null;
+    throw new Error(`Unsupported portal auth provider "${providerId}"`);
 }
 
-async function readAuthErrorMessage(response) {
-    try {
-        const payload = await response.json();
-        return payload?.error || payload?.message || response.statusText;
-    } catch {
-        return response.statusText || `HTTP ${response.status}`;
-    }
-}
-
-async function fetchAuthContext(token) {
-    const headers = new Headers();
-    if (token) headers.set("authorization", `Bearer ${token}`);
-    const response = await fetch("/api/auth/me", { headers });
-    if (response.status === 401) {
-        return {
-            status: "unauthorized",
-            error: "Unauthorized",
-        };
-    }
-    if (response.status === 403) {
-        return {
-            status: "forbidden",
-            error: await readAuthErrorMessage(response),
-        };
-    }
-    if (!response.ok) {
-        throw new Error(await readAuthErrorMessage(response));
-    }
-    const payload = await response.json();
-    return {
-        status: "authorized",
-        principal: payload?.principal || null,
-        authorization: payload?.authorization || null,
-    };
-}
+const renewalError = () => new ApiError("could not renew sign-in", { code: "UNAUTHORIZED", status: 401 });
 
 export function usePortalAuth(authConfig) {
     const [state, setState] = React.useState(() => buildInitialState(authConfig));
-    const providerRef = React.useRef(null);
-
-    const applyAuthorizedState = React.useCallback(({ account, accessToken, principal, authorization }) => {
-        setState((current) => ({
-            ...current,
-            loading: false,
-            signedIn: true,
-            forbidden: false,
-            account,
-            accessToken: accessToken ?? current.accessToken ?? null,
-            principal: principal ?? null,
-            authorization: authorization ?? null,
-            error: null,
-        }));
-    }, []);
-
-    const applyForbiddenState = React.useCallback(({ account, accessToken, error }) => {
-        setState((current) => ({
-            ...current,
-            loading: false,
-            signedIn: Boolean(account),
-            forbidden: true,
-            account: account ?? current.account ?? null,
-            accessToken: accessToken ?? current.accessToken ?? null,
-            principal: null,
-            authorization: null,
-            error: error || "This account is not authorized to access the portal.",
-        }));
-    }, []);
-
-    const syncAuthContext = React.useCallback(async ({ account, accessToken }) => {
-        const result = await fetchAuthContext(accessToken);
-        if (result.status === "authorized") {
-            applyAuthorizedState({
-                account,
-                accessToken,
-                principal: result.principal,
-                authorization: result.authorization,
-            });
-            return result;
-        }
-        if (result.status === "forbidden") {
-            applyForbiddenState({
-                account,
-                accessToken,
-                error: result.error,
-            });
-            return result;
-        }
-        setState((current) => ({
-            ...current,
-            loading: false,
-            signedIn: false,
-            forbidden: false,
-            account: null,
-            accessToken: null,
-            principal: null,
-            authorization: null,
-            error: null,
-        }));
-        return result;
-    }, [applyAuthorizedState, applyForbiddenState]);
 
     React.useEffect(() => {
+        if (!authConfig) {
+            setState(buildInitialState(null));
+            return;
+        }
+
+        let provider;
         let active = true;
+        let generation = 0;
+        let busy = false;
+        let pendingSignIn = false;
+        const reconnects = new Set();
+        const initial = {
+            ...buildInitialState(authConfig),
+            authEnabled: Boolean(authConfig.provider && authConfig.provider !== "none"),
+            loading: false,
+            signIn,
+            signOut,
+        };
+        let current = initial;
 
-        async function initialize() {
-            if (!authConfig) {
-                setState((current) => ({ ...current, loading: true }));
-                return;
-            }
-
-            let provider;
-            try {
-                provider = await createBrowserAuthProvider(authConfig);
-            } catch (error) {
-                if (!active) return;
-                providerRef.current = null;
-                setState({
-                    loading: false,
-                    provider: authConfig.provider,
-                    authEnabled: Boolean(authConfig.enabled),
-                    signedIn: false,
-                    forbidden: false,
-                    account: null,
-                    accessToken: null,
-                    principal: null,
-                    authorization: null,
-                    error: error?.message || String(error),
-                    config: authConfig,
-                });
-                return;
-            }
+        function update(next) {
             if (!active) return;
-            if (!provider) {
-                providerRef.current = null;
-                if (!active) return;
-                setState({
-                    loading: false,
-                    provider: authConfig.provider,
-                    authEnabled: true,
-                    signedIn: false,
-                    forbidden: false,
-                    account: null,
-                    accessToken: null,
-                    principal: null,
-                    authorization: null,
-                    error: `Unsupported portal auth provider "${authConfig.provider}"`,
-                    config: authConfig,
-                });
-                return;
+            current = next;
+            setState(next);
+        }
+
+        // These callbacks belong to the admitted workspace, not to a particular
+        // token. Changing them would replace the transport and its controller.
+        function workspaceActions() {
+            const attached = () => active && current.getAccessToken === getAccessToken;
+            async function getAccessToken(options) {
+                if (!initial.authEnabled) return null;
+                if (!attached() || current.needsSignIn) throw renewalError();
+                const token = await provider.getAccessToken(options);
+                if (!attached() || !token) throw renewalError();
+                return token;
             }
-
-            providerRef.current = provider;
-
-            if (!authConfig.enabled && authConfig.provider && authConfig.provider !== "none") {
-                if (!active) return;
-                setState({
-                    loading: false,
-                    provider: authConfig.provider,
-                    authEnabled: true,
-                    signedIn: false,
-                    forbidden: false,
-                    account: null,
-                    accessToken: null,
-                    principal: null,
-                    authorization: null,
-                    error: `Portal auth provider "${authConfig.provider}" is selected but not fully configured.`,
-                    config: authConfig,
-                });
-                return;
-            }
-
-            if (!authConfig.enabled || authConfig.provider === "none") {
-                try {
-                    await provider.initialize(authConfig);
-                    const result = await fetchAuthContext(null);
-                    if (!active) return;
-                    if (result.status === "authorized") {
-                        setState({
-                            loading: false,
-                            provider: authConfig.provider || "none",
-                            authEnabled: false,
-                            signedIn: true,
-                            forbidden: false,
-                            account: null,
-                            accessToken: null,
-                            principal: result.principal || null,
-                            authorization: result.authorization || null,
-                            error: null,
-                            config: authConfig,
-                        });
+            return {
+                getAccessToken,
+                getResourceToken: async resource => attached() ? provider.getResourceToken?.(resource) ?? null : null,
+                handleUnauthorized(resume) {
+                    if (!attached() || current.forbidden) return;
+                    if (initial.provider !== "entra") {
+                        update(initial);
                         return;
                     }
-                    setState({
-                        loading: false,
-                        provider: authConfig.provider || "none",
-                        authEnabled: false,
-                        signedIn: false,
-                        forbidden: result.status === "forbidden",
-                        account: null,
-                        accessToken: null,
-                        principal: null,
-                        authorization: null,
-                        error: result.error || null,
-                        config: authConfig,
-                    });
-                } catch (error) {
-                    if (!active) return;
-                    setState({
-                        loading: false,
-                        provider: authConfig.provider || "none",
-                        authEnabled: false,
-                        signedIn: false,
-                        forbidden: false,
-                        account: null,
-                        accessToken: null,
-                        principal: null,
-                        authorization: null,
-                        error: error?.message || String(error),
-                        config: authConfig,
-                    });
-                }
-                return;
-            }
+                    if (resume) reconnects.add(resume);
+                    if (!current.needsSignIn) update({ ...current, needsSignIn: true, accessToken: null });
+                },
+                handleForbidden(error) {
+                    if (!attached()) return;
+                    update({ ...current, forbidden: true, principal: null, authorization: null, error });
+                },
+            };
+        }
 
+        async function authorize(load) {
+            const attempt = ++generation;
+            busy = true;
+            let account;
             try {
-                const initialized = await provider.initialize(authConfig);
-                const account = initialized?.account || provider.getAccount() || null;
-                const accessToken = initialized?.accessToken || null;
-                if (!active) return;
-                if (!account) {
-                    setState({
-                        loading: false,
-                        provider: authConfig.provider,
-                        authEnabled: true,
-                        signedIn: false,
-                        forbidden: false,
-                        account: null,
-                        accessToken: null,
-                        principal: null,
-                        authorization: null,
-                        error: null,
-                        config: authConfig,
-                    });
-                    return;
-                }
+                const result = await load();
+                if (!active || attempt !== generation || result.redirected) return;
+                account = result.account;
+                let accessToken = result.accessToken;
+                if (initial.authEnabled && (!account || !accessToken)) throw renewalError();
 
-                // A reload restores the ACCOUNT from the MSAL cache before a
-                // token is necessarily available: initialize() acquires
-                // silently, and a silent acquire that needs interaction just
-                // returns null. Without a bearer token /api/auth/me can only
-                // answer 401, and the browser logs every failed request — so
-                // that guaranteed-doomed probe showed up as a console error on
-                // EVERY load. Skip it and take the same unauthorized branch it
-                // would have produced. A 401 that survives this is a real one:
-                // a token the server actually rejected.
-                const result = accessToken
-                    ? await fetchAuthContext(accessToken)
-                    : { status: "unauthorized", error: "Unauthorized" };
-                if (!active) return;
-                if (result.status === "authorized") {
-                    setState({
-                        loading: false,
-                        provider: authConfig.provider,
-                        authEnabled: true,
-                        signedIn: true,
-                        forbidden: false,
-                        account,
-                        accessToken,
-                        principal: result.principal || null,
-                        authorization: result.authorization || null,
-                        error: null,
-                        config: authConfig,
-                    });
-                    return;
-                }
-
-                setState({
-                    loading: false,
-                    provider: authConfig.provider,
-                    authEnabled: true,
-                    signedIn: Boolean(account),
-                    forbidden: result.status === "forbidden",
-                    account,
-                    accessToken,
-                    principal: null,
-                    authorization: null,
-                    error: result.error || null,
-                    config: authConfig,
+                // Use the same one-retry path as the workspace, but start with
+                // the token just acquired by the provider, not another renewal.
+                const api = new ApiClient({
+                    apiUrl: window.location.origin,
+                    getAccessToken: async (options) => {
+                        if (!active || attempt !== generation) throw renewalError();
+                        if (options?.forceRefresh) accessToken = await provider.getAccessToken(options);
+                        return accessToken;
+                    },
                 });
+                const { principal, authorization } = await api.request("GET", "/api/auth/me");
+                if (!active || attempt !== generation) return;
+                if (initial.authEnabled && (!principal || !authorization?.allowed)) throw renewalError();
+                if (current.signedIn && current.principal?.subject !== principal?.subject) throw renewalError();
+                update({
+                    ...(current.signedIn ? current : { ...initial, ...workspaceActions() }),
+                    signedIn: true,
+                    needsSignIn: false,
+                    account, accessToken, principal, authorization,
+                    error: null,
+                });
+                if (result.interactive) provider.notifySignIn?.();
+                for (const resume of reconnects) resume();
+                reconnects.clear();
             } catch (error) {
-                if (!active) return;
-                setState({
-                    loading: false,
-                    provider: authConfig.provider,
-                    authEnabled: true,
-                    signedIn: false,
-                    forbidden: false,
-                    account: null,
-                    accessToken: null,
-                    principal: null,
-                    authorization: null,
-                    error: error?.message || String(error),
-                    config: authConfig,
-                });
+                if (!active || attempt !== generation) return;
+                if (error.status === 403) {
+                    update({ ...initial, signedIn: Boolean(account), account, forbidden: true, error: error.message });
+                } else if (current.signedIn) {
+                    update({ ...current, needsSignIn: true, error: "Sign-in failed. Try again with the original account." });
+                } else {
+                    update({ ...initial, error: error.status === 401 ? null : error.message });
+                }
+            } finally {
+                if (active && attempt === generation) {
+                    busy = false;
+                    if (pendingSignIn) resumeSignIn();
+                }
             }
         }
 
-        initialize();
+        function resumeSignIn() {
+            pendingSignIn = busy;
+            if (busy || !active || (current.signedIn && !current.needsSignIn)) return;
+            return authorize(() => provider.resume(current.account));
+        }
+
+        async function signIn(arg) {
+            if (!provider || busy || !initial.authEnabled) return;
+            return authorize(() => provider.signIn(arg, current.account));
+        }
+
+        async function signOut() {
+            generation++;
+            busy = true;
+            reconnects.clear();
+            update(initial);
+            try {
+                await provider?.signOut();
+            } finally {
+                busy = false;
+                pendingSignIn = false;
+            }
+        }
+
+        authorize(async () => {
+            provider = await createBrowserAuthProvider(authConfig);
+            if (active) return provider.initialize(authConfig, resumeSignIn);
+        });
         return () => {
             active = false;
+            provider?.dispose?.();
         };
     }, [
         authConfig?.client?.authority,
@@ -347,117 +186,7 @@ export function usePortalAuth(authConfig) {
         authConfig?.client?.redirectUri,
         authConfig?.enabled,
         authConfig?.provider,
-        syncAuthContext,
     ]);
 
-    const signIn = React.useCallback(async (signInArg) => {
-        if (!state.authEnabled) return;
-        if (!providerRef.current) {
-            throw new Error(`Unsupported portal auth provider "${state.provider}"`);
-        }
-
-        // signInArg is provider-specific (the dev provider takes a persona id);
-        // none/entra ignore it.
-        const result = await providerRef.current.signIn(signInArg);
-        if (result?.redirected) return;
-
-        const account = result?.account || providerRef.current.getAccount() || null;
-        const accessToken = result?.accessToken || await providerRef.current.getAccessToken();
-
-        if (!account) {
-            setState((current) => ({
-                ...current,
-                signedIn: false,
-                forbidden: false,
-                account: null,
-                accessToken: null,
-                principal: null,
-                authorization: null,
-                error: null,
-            }));
-            return;
-        }
-
-        await syncAuthContext({ account, accessToken });
-    }, [state.authEnabled, state.provider, syncAuthContext]);
-
-    const signOut = React.useCallback(async () => {
-        if (!providerRef.current) {
-            setState((current) => ({
-                ...current,
-                signedIn: false,
-                forbidden: false,
-                account: null,
-                accessToken: null,
-                principal: null,
-                authorization: null,
-            }));
-            return;
-        }
-
-        const result = await providerRef.current.signOut();
-        if (result?.redirected) return;
-
-        setState((current) => ({
-            ...current,
-            signedIn: false,
-            forbidden: false,
-            account: null,
-            accessToken: null,
-            principal: null,
-            authorization: null,
-            error: null,
-        }));
-    }, []);
-
-    const handleUnauthorized = React.useCallback(() => {
-        setState((current) => ({
-            ...current,
-            signedIn: false,
-            forbidden: false,
-            account: null,
-            accessToken: null,
-            principal: null,
-            authorization: null,
-            error: null,
-        }));
-    }, []);
-
-    const handleForbidden = React.useCallback((error) => {
-        setState((current) => ({
-            ...current,
-            forbidden: true,
-            principal: null,
-            authorization: null,
-            error: error || "This account is not authorized to access the portal.",
-        }));
-    }, []);
-
-    const getAccessToken = React.useCallback(async () => {
-        if (!state.authEnabled) return null;
-        if (!providerRef.current) {
-            throw new Error(`Unsupported portal auth provider "${state.provider}"`);
-        }
-        // Delegate straight to the provider so MSAL can silently refresh the
-        // access token from its refresh token. Returning the token cached in
-        // React state here would pin the session to the original ~1h
-        // access-token lifetime and force a logout the moment it expired.
-        return providerRef.current.getAccessToken();
-    }, [state.authEnabled, state.provider]);
-
-    /** Token for a non-portal resource (Azure DevOps) — client-side repo reads. */
-    const getResourceToken = React.useCallback(async (resource) => {
-        if (!state.authEnabled || !providerRef.current?.getResourceToken) return null;
-        return providerRef.current.getResourceToken(resource);
-    }, [state.authEnabled]);
-
-    return {
-        ...state,
-        signIn,
-        signOut,
-        getAccessToken,
-        getResourceToken,
-        handleUnauthorized,
-        handleForbidden,
-    };
+    return state;
 }

@@ -12,6 +12,7 @@ import { getTheme, matchesMobileViewport } from "pilotswarm/ui-core";
 import { selectSessionFilterExceptionNotice, selectStatusBar } from "pilotswarm/ui-core";
 import { BrowserPortalTransport } from "./browser-transport.js";
 import { usePortalAuth } from "./auth-client.js";
+import { SignInAgainBar } from "./auth/sign-in-again.js";
 import { PILOTSWARM_PORTAL_VERSION_LABEL } from "./version.js";
 import { createHeaderAccent } from "./header-accent.js";
 import {
@@ -834,6 +835,7 @@ function PortalWorkspace({ auth, portal, shellStyle }) {
     }, [controller, deepLinkTarget, initialSessionId, transport]);
 
     return React.createElement("div", { className: `portal-app-shell${chromeHidden ? " is-chromeless" : ""}${moa.zen || moa.mobileZen || (moa.active && !moa.desktop) ? " is-moa-zen" : ""}`, style: shellStyle },
+        auth.needsSignIn ? React.createElement(SignInAgainBar, { auth }) : null,
         // The dev-auth banner survives chrome hiding on purpose: it warns that
         // the deployment is running an auth mode with no real identity behind
         // it, and a cosmetic display option is not a reason to suppress a
@@ -1090,7 +1092,7 @@ function CanvasShareView({ token }) {
 
 export default function App() {
     const publicConfig = usePortalPublicConfig();
-    const auth = usePortalAuth(publicConfig.config?.auth || null);
+    const auth = usePortalAuth(publicConfig.loading || publicConfig.error ? null : publicConfig.config?.auth);
     const appViewport = useVisualViewportHeight();
 
     // Stash only while the sign-in gate is up — a signed-in load consumes the
