@@ -195,6 +195,36 @@ function createWsClient({ token = null } = {}) {
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
+test("the public health check never waits for a portal token", async () => {
+    const client = new ApiClient({
+        apiUrl: "https://portal.example.com",
+        getAccessToken: assert.fail,
+        fetchImpl: async (url, options) => {
+            assert.equal(url, `https://portal.example.com${API_PREFIX}/health`);
+            assert.equal(options.headers?.authorization, undefined);
+            return jsonResponse({ ok: true, started: true });
+        },
+    });
+    assert.equal((await client.health()).started, true);
+});
+
+test("a refresh timeout after a 401 neither signs out nor sends a late retry", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const token = Promise.withResolvers();
+    const { client, calls } = createClient({
+        responses: [jsonResponse({}, { status: 401 })],
+        onUnauthorized: assert.fail,
+    });
+    client.getAccessToken = async (options) => options?.forceRefresh ? token.promise : "old";
+    const request = assert.rejects(client.getBootstrap(), /could not renew sign-in/);
+    await settle();
+    t.mock.timers.tick(30_000);
+    await request;
+    token.resolve("late");
+    await settle();
+    assert.equal(calls.length, 1);
+});
+
 test("one forced retry preserves the request and covers both raw downloads and admission", async () => {
     for (const request of [
         (api) => api.request("POST", "/example", { headers: { "x-test": "test" }, body: { number: 1 } }),

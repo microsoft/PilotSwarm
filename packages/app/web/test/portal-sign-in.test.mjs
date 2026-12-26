@@ -322,6 +322,63 @@ test("a single deadline covers all quiet steps and sign-out invalidates late res
     provider.dispose();
 });
 
+test("the bar survives a different popup account and rejected server credentials", async (t) => {
+    const { fetch, warnings, messages } = browser(t);
+    const tab = await mount(t);
+    const transport = tab.transport;
+    msal.acquireTokenSilent = failed;
+    await act(async () => {
+        await assert.rejects(transport.api.getBootstrap(), /could not renew sign-in/);
+    });
+    assert.deepEqual(warnings.map(([, entry]) => entry.step), ["silent", "forceRefresh", "ssoSilent"]);
+    msal.loginPopup = async () => ({ ...grant, account: { ...account, localAccountId: "other" } });
+    await act(async () => tab.auth.signIn());
+    assert.equal(tab.auth.needsSignIn, true);
+    assert.equal(fetch.mock.calls.length, 1);
+    msal.loginPopup = msal.acquireTokenSilent = async () => grant;
+    fetch.mock.mockImplementation(async () => new Response(null, { status: 401 }));
+    await act(async () => tab.auth.signIn());
+    assert.equal(fetch.mock.calls.length, 3);
+    assert.equal(tab.auth.needsSignIn, true);
+    assert.equal(tab.auth.signedIn, true);
+    assert.equal(tab.transport, transport);
+    assert.deepEqual(messages, []);
+});
+
+test("a dev persona remains tab-local and uses no MSAL sign-in or token retry", async (t) => {
+    const { fetch, channels } = browser(t);
+    const data = new Map();
+    globalThis.sessionStorage = {
+        getItem: key => data.get(key), setItem: (key, value) => data.set(key, value), removeItem: key => data.delete(key),
+    };
+    t.after(() => { delete globalThis.sessionStorage; });
+    const tab = await mount(t, { enabled: true, provider: "dev", client: { users: [{ id: "guest" }] } });
+    assert.equal(tab.auth.signedIn, false);
+    await act(async () => tab.auth.signIn("guest"));
+    assert.equal(await tab.auth.getAccessToken(), "dev:guest");
+    assert.equal(channels.size, 0);
+    fetch.mock.mockImplementation(async () => new Response(null, { status: 401 }));
+    await act(async () => {
+        await assert.rejects(tab.transport.api.getBootstrap(), { status: 401 });
+    });
+    assert.equal(fetch.mock.calls.length, 2);
+    assert.equal(tab.auth.signedIn, false);
+});
+
+test("a successful mobile redirect brings a waiting tab back through its own admission check", async (t) => {
+    const { messages, fetch } = browser(t, { getAllAccounts: () => [] });
+    const waiting = await mount(t);
+    assert.equal(waiting.auth.signedIn, false);
+    window.navigator.userAgent = "iPhone";
+    msal.handleRedirectPromise = async () => grant;
+    msal.getAllAccounts = () => [account];
+    const returning = await mount(t);
+    assert.equal(returning.auth.signedIn, true);
+    assert.equal(waiting.auth.signedIn, true);
+    assert.deepEqual(messages, ["signed-in"]);
+    assert.equal(fetch.mock.calls.length, 2);
+});
+
 test("mobile sign-in uses a redirect, and none still authorizes without a token", async (t) => {
     let redirected = false;
     const { fetch } = browser(t, { getAllAccounts: () => [], loginRedirect: async () => { redirected = true; } });
