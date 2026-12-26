@@ -98,6 +98,40 @@ describe("PilotSwarmClient wait status handling", () => {
         assertEqual(response, "second response", "sendAndWait should wait from refreshed cursors");
     });
 
+    it.each([3, 4])("keeps a fetched reply until idle reports version %i", async (finalVersion) => {
+        const snapshots = [
+            { status: "running", responseVersion: 2 },
+            { status: "idle", responseVersion: finalVersion },
+        ];
+        const reads = [];
+        const api = {
+            async call(method) {
+                if (method === "getSessionStatus") {
+                    return { customStatusVersion: 10, customStatus: { status: "idle", responseVersion: 1 } };
+                }
+                if (method === "sendMessage") return {};
+                if (method === "waitForStatusChange") {
+                    const customStatus = snapshots.shift();
+                    if (!customStatus) throw Object.assign(new Error("polled past idle"), { status: 400 });
+                    return { customStatusVersion: 2 - snapshots.length, customStatus, orchestrationStatus: "Running" };
+                }
+                if (method === "getLatestResponse") {
+                    // The response has advanced since the running snapshot was taken.
+                    const version = 3 + reads.length;
+                    reads.push(version);
+                    return { type: "completed", version, content: `reply ${version}` };
+                }
+                throw new Error(`Unexpected API method: ${method}`);
+            },
+        };
+        const session = new WebPilotSwarmSession("web-race", api);
+        const seen = [];
+        const reply = await session.sendAndWait("next", 1_000, (text) => seen.push(text));
+        expect(reply).toBe(`reply ${finalVersion}`);
+        expect(reads).toEqual(finalVersion === 3 ? [3] : [3, 4]);
+        expect(seen).toEqual(reads.map((version) => `reply ${version}`));
+    });
+
     it("refreshes web-client cursors after an unobserved fire-and-forget response", async () => {
         let completedResponses = 0;
         const statusSnapshots = [
