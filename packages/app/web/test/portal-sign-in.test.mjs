@@ -1,15 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
+import { readFileSync } from "node:fs";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { InteractionRequiredAuthError } from "@azure/msal-browser";
+import { PilotSwarmUiController } from "pilotswarm/ui-core";
+import { PilotSwarmWebApp } from "pilotswarm/ui-react";
 import { BrowserPortalTransport } from "../src/browser-transport.js";
 import { usePortalAuth } from "../src/auth/use-portal-auth.js";
 
 // Replace just the MSAL client. Keep the actual error class, provider, hook and transport.
 export { InteractionRequiredAuthError };
+export { BrowserAuthErrorCodes, UrlString } from "@azure/msal-browser";
 let msal;
 export class PublicClientApplication {
     constructor() { return msal; }
@@ -163,6 +167,7 @@ test("empty-cache SSO needs no hint and does not run recursively inside its own 
     assert.equal(tab.auth.signedIn, true);
     assert.equal(tab.auth.account.homeAccountId, account.homeAccountId);
     window.parent = {};
+    window.location.hash = "#code=example&state=callback";
     await mount(t);
     assert.deepEqual(requests, [{ scopes: ["portal/.default"] }]);
     assert.equal(fetch.mock.calls.length, 1);
@@ -392,4 +397,220 @@ test("mobile sign-in uses a redirect, and none still authorizes without a token"
     assert.equal(anon.auth.signedIn, true);
     assert.equal(await anon.auth.getAccessToken(), null);
     assert.equal(new Headers(fetch.mock.calls[0].arguments[1].headers).has("authorization"), false);
+});
+
+test("an embedded portal can use its cache and sign in, but an MSAL error frame does neither", async (t) => {
+    const { fetch } = browser(t, { loginPopup: async () => grant });
+    window.parent = {};
+    window.location.hash = "#workspace";
+    const tab = await mount(t);
+    assert.equal(tab.auth.signedIn, true);
+    await act(async () => tab.auth.handleUnauthorized());
+    await act(async () => tab.auth.signIn());
+    assert.equal(tab.auth.needsSignIn, false);
+    assert.equal(fetch.mock.calls.length, 2);
+    window.location.hash = "#error=login_required&state=callback";
+    await mount(t);
+    assert.equal(fetch.mock.calls.length, 2);
+});
+
+function rejectWith(errorCode) {
+    return async () => { throw Object.assign(new Error("private detail"), { errorCode }); };
+}
+
+for (const forced of [false, true]) {
+    test(`a network failure during ${forced ? "forced" : "normal"} renewal leaves the next request free to recover`, async (t) => {
+        const { fetch, warnings } = browser(t);
+        const tab = await mount(t);
+        const offline = rejectWith(forced ? "post_request_failed" : "no_network_connectivity");
+        msal.acquireTokenSilent = request => forced && !request.forceRefresh ? grant : offline();
+        msal.ssoSilent = rejectWith("monitor_window_timeout");
+        if (forced) fetch.mock.mockImplementationOnce(async () => new Response(null, { status: 401 }));
+        await act(async () => {
+            await assert.rejects(tab.transport.api.getBootstrap(), { status: 503, message: "could not renew sign-in" });
+        });
+        assert.equal(fetch.mock.calls.length, forced ? 2 : 1);
+        assert.equal(tab.auth.needsSignIn, false);
+        assert.equal(tab.auth.signedIn, true);
+        assert.deepEqual(warnings.map(([, entry]) => entry.step),
+            forced ? ["forceRefresh", "ssoSilent"] : ["silent", "forceRefresh", "ssoSilent"]);
+        msal.acquireTokenSilent = async () => grant;
+        await tab.transport.api.getBootstrap();
+        assert.equal(fetch.mock.calls.at(-1).arguments[1].headers.authorization, "Bearer valid");
+    });
+}
+
+test("a definite sign-in requirement overrides an earlier network error", async (t) => {
+    browser(t);
+    const tab = await mount(t);
+    msal.acquireTokenSilent = rejectWith("no_network_connectivity");
+    msal.ssoSilent = async () => { throw new InteractionRequiredAuthError("login_required"); };
+    await act(async () => {
+        await assert.rejects(tab.transport.api.getBootstrap(), { status: 401 });
+    });
+    assert.equal(tab.auth.needsSignIn, true);
+});
+
+test("only a verified identity mismatch asks for the original account", async (t) => {
+    const { fetch } = browser(t);
+    const tab = await mount(t);
+    await act(async () => tab.auth.handleUnauthorized());
+    msal.loginPopup = rejectWith("user_cancelled");
+    await act(async () => tab.auth.signIn());
+    assert.match(tab.auth.error, /try again/i);
+    assert.doesNotMatch(tab.auth.error, /original account|private detail|user_cancelled/i);
+    msal.loginPopup = async () => grant;
+    fetch.mock.mockImplementationOnce(async () => new Response(null, { status: 500 }));
+    await act(async () => tab.auth.signIn());
+    assert.doesNotMatch(tab.auth.error, /original account/i);
+    msal.loginPopup = async () => ({ ...grant, account: { ...account, homeAccountId: "other" } });
+    await act(async () => tab.auth.signIn());
+    assert.match(tab.auth.error, /original account/i);
+    assert.equal(tab.auth.needsSignIn, true);
+});
+
+test("a 4401 after open uses MSAL forceRefresh and restores subscriptions without a popup", async (t) => {
+    browser(t);
+    const tab = await mount(t);
+    const api = tab.transport.api;
+    const sockets = [];
+    const sent = [];
+    const requests = [];
+    msal.acquireTokenSilent = async options => {
+        requests.push(options.forceRefresh);
+        return { ...grant, accessToken: options.forceRefresh ? "fresh" : "cached" };
+    };
+    api.WebSocketImpl = class extends EventTarget {
+        static OPEN = 1;
+        constructor(_, protocols) { super(); this.protocols = protocols; sockets.push(this); }
+        open() { this.readyState = 1; this.dispatchEvent(new Event("open")); }
+        close(code) { this.readyState = 3; this.dispatchEvent(Object.assign(new Event("close"), { code })); }
+        send(message) { sent.push(JSON.parse(message).type); }
+    };
+    api.subscribeLogs(() => {});
+    await new Promise(resolve => setImmediate(resolve));
+    sockets[0].open();
+    await new Promise(resolve => setImmediate(resolve));
+    sockets[0].close(4401);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(requests, [false, true]);
+    assert.deepEqual(sockets[1].protocols, ["access_token", "fresh"]);
+    sockets[1].open();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(sent, ["subscribeLogs", "subscribeLogs"]);
+    assert.equal(tab.auth.needsSignIn, false);
+    await api.stop();
+});
+
+// App.jsx uses createElement, not JSX syntax. Load it without Vite and isolate
+// the navigation, version and dashboard imports from this sign-in test.
+export const useMoa = () => ({});
+export const useViewNavigation = () => null;
+export const CompactViewNavigation = () => null;
+export const PILOTSWARM_PORTAL_VERSION_LABEL = "test";
+
+async function mountApp(t) {
+    const appUrl = new URL("../src/App.jsx", import.meta.url).href;
+    const stubs = ["./navigation/use-view-navigation.js", "./navigation/CompactViewNavigation.jsx", "./moa/use-moa.js", "./version.js"];
+    const hooks = registerHooks({
+        resolve(specifier, context, next) {
+            if (context.parentURL === appUrl && stubs.includes(specifier)) return { url: import.meta.url, shortCircuit: true };
+            return next(specifier, context);
+        },
+        load(url, context, next) {
+            if (url === appUrl) return { format: "module", source: readFileSync(new URL(url), "utf8"), shortCircuit: true };
+            return next(url, context);
+        },
+    });
+    const { default: App } = await import(appUrl).finally(() => hooks.deregister());
+    const events = new EventTarget();
+    window.addEventListener = events.addEventListener.bind(events);
+    window.removeEventListener = events.removeEventListener.bind(events);
+    const view = { pages: [] };
+    function Page({ controller }) {
+        React.useEffect(() => {
+            view.pages.push(controller);
+            view.controller = controller;
+            return () => { view.controller = null; };
+        }, [controller]);
+        return null;
+    }
+    function Button({ onClick }) {
+        React.useEffect(() => {
+            view.click = onClick;
+            return () => { view.click = null; };
+        }, [onClick]);
+        return null;
+    }
+    // Keep App, PortalWorkspace, the controller, transport and sign-in bar real.
+    // Render host elements as fragments and observe the mounted page and button.
+    const element = React.createElement;
+    t.mock.method(React, "createElement", (type, props, ...children) => {
+        if (type === PilotSwarmWebApp) return element(Page, props);
+        if (type?.name === "PortalHeader") return null;
+        if (typeof type !== "string") return element(type, props, ...children);
+        if (type === "button" && children[0] === "Sign in again") return element(Button, props);
+        return element(React.Fragment, null, ...children.map(child => React.isValidElement(child) ? child : null));
+    });
+    t.mock.method(PilotSwarmUiController.prototype, "refreshSessions", async () => {});
+    t.mock.method(PilotSwarmUiController.prototype, "loadAgentTitles", async () => {});
+    const root = createRoot({ nodeType: 1, tagName: "DIV", ownerDocument: { addEventListener() {} }, addEventListener() {} });
+    t.after(async () => { await act(() => root.unmount()); });
+    await act(async () => root.render(element(App)));
+    return view;
+}
+
+test("the mounted portal resumes rejected bootstrap and keeps the draft across a later renewal failure", async (t) => {
+    const { fetch } = browser(t, { loginPopup: async () => grant });
+    let bootstraps = 0;
+    fetch.mock.mockImplementation(async url => {
+        if (url === "/api/portal-config") return Response.json({ auth: config });
+        if (url.endsWith("/auth/me")) return Response.json(context);
+        assert.ok(url.endsWith("/bootstrap"));
+        return ++bootstraps <= 2 ? new Response(null, { status: 401 }) : Response.json({ auth: context });
+    });
+    const view = await mountApp(t);
+    const controller = view.controller;
+    assert.equal(bootstraps, 2);
+    assert.equal(typeof view.click, "function");
+    await act(async () => view.click());
+    assert.equal(bootstraps, 3);
+    assert.equal(view.click, null);
+    await act(async () => controller.dispatch({ type: "ui/prompt", prompt: "unsent draft" }));
+    msal.acquireTokenSilent = failed;
+    await act(async () => {
+        await assert.rejects(controller.transport.api.getBootstrap(), { status: 401 });
+    });
+    assert.equal(view.controller, controller);
+    assert.equal(typeof view.click, "function");
+    msal.acquireTokenSilent = async () => grant;
+    await act(async () => view.click());
+    assert.equal(view.click, null);
+    assert.equal(view.controller, controller);
+    assert.equal(view.pages.length, 1);
+    assert.equal(controller.getState().ui.prompt, "unsent draft");
+    assert.equal(bootstraps, 3, "do not restart an already running controller");
+});
+
+test("interrupted startup retries a transient token failure without requiring a click", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { fetch } = browser(t, { ssoSilent: rejectWith("monitor_window_timeout") });
+    let bootstraps = 0;
+    fetch.mock.mockImplementation(async url => {
+        if (url === "/api/portal-config") return Response.json({ auth: config });
+        if (url.endsWith("/auth/me")) {
+            msal.acquireTokenSilent = rejectWith("no_network_connectivity");
+            return Response.json(context);
+        }
+        assert.ok(url.endsWith("/bootstrap"));
+        bootstraps++;
+        return Response.json({ auth: context });
+    });
+    const view = await mountApp(t);
+    assert.equal(bootstraps, 0);
+    assert.ok(!view.click);
+    msal.acquireTokenSilent = async () => grant;
+    await act(async () => t.mock.timers.tick(5000));
+    assert.equal(bootstraps, 1);
+    assert.equal(view.pages.length, 1);
 });
