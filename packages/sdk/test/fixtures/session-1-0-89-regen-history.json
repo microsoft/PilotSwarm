@@ -1,0 +1,240 @@
+{
+  "sources": [
+    {
+      "commit": "9ea21a35b1a94d2e7a71ec9eaa3c1a981cb8de36",
+      "version": "1.0.89",
+      "lifecycleSha256": "6555a168ee8e3bd6ff0d93d7f40da50e761eb6ac2cbe82b34672109e71956751"
+    }
+  ],
+  "histories": [
+    {
+      "scenario": "deterministic-request",
+      "version": "1.0.89",
+      "events": [
+        {
+          "call": {
+            "effect": "dequeueEvent"
+          },
+          "reply": "{\"type\":\"cmd\",\"cmd\":\"regenerate\",\"id\":\"regen-attempt-1\",\"args\":{\"source\":\"operator\",\"distill_mode\":\"deterministic\"}}"
+        },
+        {
+          "call": {
+            "effect": "recordSessionEvent",
+            "sessionId": "regen-session",
+            "events": [
+              {
+                "eventType": "session.command_received",
+                "data": {
+                  "cmd": "regenerate",
+                  "id": "regen-attempt-1"
+                }
+              }
+            ]
+          },
+          "void": true
+        },
+        {
+          "call": {
+            "effect": "utcNow"
+          },
+          "reply": 0
+        },
+        {
+          "call": {
+            "effect": "recordSessionEvent",
+            "sessionId": "regen-session",
+            "events": [
+              {
+                "eventType": "session.regenerate_requested",
+                "data": {
+                  "attemptId": "regen-attempt-1",
+                  "trigger": "operator",
+                  "requestedBy": null,
+                  "hasHandoff": false
+                }
+              }
+            ]
+          },
+          "void": true
+        },
+        {
+          "call": {
+            "effect": "utcNow"
+          },
+          "reply": 0
+        },
+        {
+          "call": {
+            "effect": "recordSessionEvent",
+            "sessionId": "regen-session",
+            "events": [
+              {
+                "eventType": "session.command_completed",
+                "data": {
+                  "cmd": "regenerate",
+                  "id": "regen-attempt-1"
+                }
+              }
+            ]
+          },
+          "void": true
+        },
+        {
+          "call": {
+            "effect": "runRegenArchive",
+            "sessionId": "regen-session",
+            "epoch": 0,
+            "attemptId": "regen-attempt-1"
+          },
+          "reply": {
+            "archiveArtifactId": "transcript-e0-regen-attempt-1.jsonl",
+            "turnsArchived": 6,
+            "compactionsArchived": 2,
+            "archiveMs": 12
+          }
+        },
+        {
+          "call": {
+            "effect": "race",
+            "left": {
+              "effect": "dequeueEvent"
+            },
+            "right": {
+              "effect": "scheduleTimer",
+              "ms": 10
+            }
+          },
+          "reply": {
+            "index": 1
+          }
+        },
+        {
+          "call": {
+            "effect": "runRegenDistill",
+            "sessionId": "regen-session",
+            "epoch": 0,
+            "attemptId": "regen-attempt-1",
+            "opts": {
+              "sessionModel": "prov:model-x",
+              "archiveArtifactId": "transcript-e0-regen-attempt-1.jsonl"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "scenario": "llm-request",
+      "version": "1.0.89",
+      "events": [
+        {
+          "call": {
+            "effect": "dequeueEvent"
+          },
+          "reply": "{\"type\":\"cmd\",\"cmd\":\"regenerate\",\"id\":\"regen-attempt-1\",\"args\":{\"source\":\"operator\"}}"
+        },
+        {
+          "call": {
+            "effect": "recordSessionEvent",
+            "sessionId": "regen-session",
+            "events": [
+              {
+                "eventType": "session.command_received",
+                "data": {
+                  "cmd": "regenerate",
+                  "id": "regen-attempt-1"
+                }
+              }
+            ]
+          },
+          "void": true
+        },
+        {
+          "call": {
+            "effect": "utcNow"
+          },
+          "reply": 0
+        },
+        {
+          "call": {
+            "effect": "recordSessionEvent",
+            "sessionId": "regen-session",
+            "events": [
+              {
+                "eventType": "session.regenerate_requested",
+                "data": {
+                  "attemptId": "regen-attempt-1",
+                  "trigger": "operator",
+                  "requestedBy": null,
+                  "hasHandoff": false
+                }
+              }
+            ]
+          },
+          "void": true
+        },
+        {
+          "call": {
+            "effect": "utcNow"
+          },
+          "reply": 0
+        },
+        {
+          "call": {
+            "effect": "recordSessionEvent",
+            "sessionId": "regen-session",
+            "events": [
+              {
+                "eventType": "session.command_completed",
+                "data": {
+                  "cmd": "regenerate",
+                  "id": "regen-attempt-1"
+                }
+              }
+            ]
+          },
+          "void": true
+        },
+        {
+          "call": {
+            "effect": "runRegenArchive",
+            "sessionId": "regen-session",
+            "epoch": 0,
+            "attemptId": "regen-attempt-1"
+          },
+          "reply": {
+            "archiveArtifactId": "transcript-e0-regen-attempt-1.jsonl",
+            "turnsArchived": 6,
+            "compactionsArchived": 2,
+            "archiveMs": 12
+          }
+        },
+        {
+          "call": {
+            "effect": "race",
+            "left": {
+              "effect": "dequeueEvent"
+            },
+            "right": {
+              "effect": "scheduleTimer",
+              "ms": 10
+            }
+          },
+          "reply": {
+            "index": 1
+          }
+        },
+        {
+          "call": {
+            "effect": "runRegenSpawnDistiller",
+            "sessionId": "regen-session",
+            "epoch": 0,
+            "attemptId": "regen-attempt-1",
+            "opts": {
+              "archiveArtifactId": "transcript-e0-regen-attempt-1.jsonl"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

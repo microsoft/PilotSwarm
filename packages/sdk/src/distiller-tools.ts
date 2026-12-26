@@ -12,24 +12,49 @@
  * (they are set exclusively by the worker's spawn activity) and gets
  * nothing.
  *
+ * Before each read it also checks that the caller is the distiller the worker assigned to that archive (its id is
+ * derived from the served session, the epoch and the attempt: distillerSessionIdFor), and, when either session is in an
+ * owner-bound tree, that both are in the same persisted tree. A failed lookup refuses. Every identity runs the
+ * same pager under the same checks.
+ *
  * @internal
  */
+import { declareBuiltinToolIdentities } from "./identity-registry.js";
 import { defineTool } from "@github/copilot-sdk";
 import type { Tool } from "@github/copilot-sdk";
 import type { ArtifactStore } from "./session-store.js";
 import type { SessionCatalog } from "./cms.js";
+import { createHash } from "node:crypto";
 
 export const REGEN_DISTILLER_SERVICE_KIND = "regen-distiller";
 
 /** Archive artifact name shape — the ONLY thing the pager will open. */
 const ARCHIVE_NAME_RE = /^transcript-e\d+-[A-Za-z0-9._:-]+\.jsonl$/;
+/** Epoch and attempt of an archive name or one of its chunks (regen-worker archiveName / archiveChunkName). */
+const ARCHIVE_PARTS_RE = /^transcript-e(\d+)-([A-Za-z0-9._:-]+?)(?:\.part\d{3,})?\.jsonl$/;
+
+/**
+ * The id of the distiller session the worker creates for one regeneration attempt of one served session: deterministic,
+ * so an activity retry reuses the same session, and the pager can check that its caller is the distiller assigned to the
+ * archive it asks for.
+ */
+export function distillerSessionIdFor(sessionId: string, epoch: number, attemptId: string): string {
+    const digest = createHash("sha1")
+        .update(`ps-regen-distiller:${sessionId}:e${epoch}:${attemptId}`)
+        .digest();
+    const b = Buffer.from(digest.subarray(0, 16));
+    b[6] = (b[6] & 0x0f) | 0x50; // UUIDv5 version bits
+    b[8] = (b[8] & 0x3f) | 0x80; // RFC 4122 variant
+    const h = b.toString("hex");
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
+}
 
 const DEFAULT_PAGE_SIZE = 40;
 const MAX_PAGE_SIZE = 100;
 /** Per-entry content clip — keeps a page well inside one tool result. */
 const ENTRY_CLIP = 2_000;
 
-export function createDistillerTools(opts: {
+function createDistillerToolsUnscoped(opts: {
     catalog: SessionCatalog;
     blobStore: ArtifactStore;
 }): Tool<any>[] {
@@ -71,6 +96,12 @@ export function createDistillerTools(opts: {
             if (!ARCHIVE_NAME_RE.test(artifact)) {
                 return { error: "read_transcript_page: artifact must be a transcript-e<E>-<attemptId>.jsonl archive id." };
             }
+            const parts = ARCHIVE_PARTS_RE.exec(artifact);
+            if (!parts || distillerSessionIdFor(caller.serviceOf, Number(parts[1]), parts[2]) !== callerId) {
+                return { error: "read_transcript_page: that archive is not the assigned archive of this distiller session." };
+            }
+            const treeRefusal = await ownTreeRefusal(catalog, callerId, caller.serviceOf);
+            if (treeRefusal) return { error: treeRefusal };
             const pageSize = Math.max(1, Math.min(MAX_PAGE_SIZE, Number(params.page_size) || DEFAULT_PAGE_SIZE));
             const page = Math.max(1, Math.floor(Number(params.page) || 1));
             let body: Buffer;
@@ -115,4 +146,33 @@ export function createDistillerTools(opts: {
     });
 
     return [readTranscriptPage];
+}
+
+const OWN_TREE_REFUSAL = "read_transcript_page: the served session is not in this distiller's own session tree.";
+
+/**
+ * Null when the distiller may read its served session: no identity support, or neither session in an owner-bound tree,
+ * or both in the same persisted tree. A lookup that fails or finds no row refuses when it matters.
+ */
+async function ownTreeRefusal(catalog: SessionCatalog, callerId: string, servedId: string): Promise<string | null> {
+    const supported = typeof catalog.identitySchemaAvailable === "function"
+        ? catalog.identitySchemaAvailable()
+        : typeof catalog.getSessionIdentity === "function";
+    if (!supported) return null;
+    if (typeof catalog.getSessionIdentity !== "function") return OWN_TREE_REFUSAL;
+    let caller: Awaited<ReturnType<NonNullable<SessionCatalog["getSessionIdentity"]>>>;
+    let served: typeof caller;
+    try {
+        [caller, served] = await Promise.all([catalog.getSessionIdentity(callerId), catalog.getSessionIdentity(servedId)]);
+    } catch {
+        return OWN_TREE_REFUSAL;
+    }
+    const ownerBound = (identity: typeof caller): boolean => identity?.mode === "user";
+    if (!ownerBound(caller) && !ownerBound(served)) return null;
+    return caller && served && caller.rootSessionId && caller.rootSessionId === served.rootSessionId ? null : OWN_TREE_REFUSAL;
+}
+
+/** PilotSwarm built-ins: they run as the default identity, callable from it unless toolScopeOverrides says otherwise (identity-registry.ts). */
+export function createDistillerTools(...args: Parameters<typeof createDistillerToolsUnscoped>): ReturnType<typeof createDistillerToolsUnscoped> {
+    return declareBuiltinToolIdentities(createDistillerToolsUnscoped(...args));
 }

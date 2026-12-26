@@ -7,6 +7,7 @@ import { startSessionWorkflowDefinition, workflowStartSessionId } from "../../sr
 import {
     CASCADE_OWNER, CASCADE_ACTOR, CASCADE_TIMEOUT, openOwnerCascadeRuntime, saveCascadeDefinition, cascadeControllerEnded,
 } from "./workflow-owner-cascade-fixture.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const isDelegation = (sql, params) => sql.includes("cms_record_events")
@@ -39,7 +40,7 @@ describe("delegation audit is part of Workflow admission", () => {
             try {
                 await ending.connect();
                 const owner = randomUUID();
-                await h.catalog.createSession(owner, { owner: CASCADE_OWNER });
+                await h.catalog.createSession(owner, { owner: CASCADE_OWNER, ...rootBinding() });
                 const definition = await saveCascadeDefinition(h.host, owner, "delegation-gap");
                 h.control.hook = async ({ sql, params, query, client }) => {
                     if (/^BEGIN/.test(sql)) transactions.set(client.processID, Symbol("transaction"));
@@ -105,7 +106,7 @@ describe("delegation audit is part of Workflow admission", () => {
             const dispatched = { enter: id => starts.push(id) };
             try {
                 const owner = randomUUID();
-                await h.catalog.createSession(owner, { owner: CASCADE_OWNER });
+                await h.catalog.createSession(owner, { owner: CASCADE_OWNER, ...rootBinding() });
                 const definition = await saveCascadeDefinition(h.host, owner, "delegation-rollback");
                 const key = randomUUID();
                 const workflowId = workflowStartSessionId(owner, definition.definitionId, key);

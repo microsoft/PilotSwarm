@@ -32,6 +32,7 @@ import {
 import { nodeExecutionIdFor, WORKFLOW_STOP_MAX_GRACE_SECONDS } from "../../src/workflow/store.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
 import { openWorkflowStore } from "../helpers/workflow-request-fixture.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -90,7 +91,7 @@ const stoppedProjection = ({ run, graceExpired, cancelled }) => ({
 async function stopFixture(env) {
     const h = await openWorkflowStore(env);
     const parent = randomUUID();
-    await h.catalog.createSession(parent, {});
+    await h.catalog.createSession(parent, { ...rootBinding() });
     const compiled = compileWorkflow(STOPPABLE);
     expect(compiled.valid, JSON.stringify(compiled.diagnostics)).toBe(true);
     return Object.assign(h, {
@@ -277,7 +278,7 @@ async function harness(env) {
         notifyParent: async (parentSessionId, text, meta, clientMessageId) => { notified.push({ parentSessionId, clientMessageId }); },
         deleteSession: async sessionId => catalog.softDeleteSession(sessionId),
         wakeBackstopMs: 500,
-        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.83" },
+        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.90" },
     });
     await runtime.start();
     const held = [];
@@ -296,7 +297,7 @@ async function harness(env) {
 /** A parent session and the tool calls it makes on its workflow children, through `host`. */
 async function parentOf(h, host = h.host) {
     const parentId = randomUUID();
-    await h.catalog.createSession(parentId, {});
+    await h.catalog.createSession(parentId, { ...rootBinding() });
     const context = { callerSessionId: parentId, host };
     return {
         parentId,

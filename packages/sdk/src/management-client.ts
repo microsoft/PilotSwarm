@@ -11,6 +11,9 @@
  * @module
  */
 
+import { readCreateSelector } from "./identity-selector.js";
+import { discoveryContext, identityBindError, identityRegistry, IDENTITY_BIND_CHECK_UNAVAILABLE, IDENTITY_OWNER_MISMATCH, type IdentityBindContext, type IdentityBindPrincipal, type ListBindableIdentitiesResult } from "./identity-registry.js";
+import { assertSignalTarget, resolveSessionIdentityId, rowCompatIdentityMode, sessionSharingFor, type SessionSharing } from "./identity-sessions.js";
 import { isWorkflowTestBench } from "./workflow/test-bench.js";
 import {
     DURABLE_SESSION_LATEST_VERSION,
@@ -120,6 +123,17 @@ import type {
     AgentPackageScope, AgentPackageSummary, AgentPackageDetail, AgentPackageEditorInfo, AgentWorkerStateRow, WorkerRow,
 } from "./cms.js";
 import { SYSTEM_USER_PRINCIPAL } from "./cms.js";
+import type { SessionIdentity, IdentityAccess } from "./identity-sessions.js";
+import { IDENTITY_AUDIT_UNAVAILABLE } from "./identity-tool-audit.js";
+import {
+    checkSessionInteraction,
+    catalogHasIdentityLookup,
+    dropIdentitySessionFacts,
+    IDENTITY_LOOKUP_UNAVAILABLE,
+    IDENTITY_SESSION_DENIED,
+    IdentitySessionError,
+    lookupSessionIdentities,
+} from "./identity-sessions.js";
 import { recordSessionEndRequested } from "./session-end-mark.js";
 import { readCanvasKv, writeCanvasKv, CanvasKvError } from "./canvas-kv.js";
 import type { CanvasKvStore, CanvasKvPrincipal, CanvasKvReadResult, CanvasKvWriteOp, CanvasKvWriteResult, CanvasKvMe } from "./canvas-kv.js";
@@ -257,8 +271,41 @@ import path from "node:path";
 
 // duroxide is CommonJS — use createRequire for ESM compatibility
 import { createRequire } from "node:module";
+import type { IdentityTokenStore } from "./identity-token-store.js";
+import type { IdentityTokenStopState } from "./identity-token-stop.js";
+import { catalogSessionFeatures, sessionIdentityFeatures } from "./identity-features.js";
 const require = createRequire(import.meta.url);
 const { SqliteProvider, Client } = require("duroxide");
+
+/**
+ * The bound identity of a session row as non-secret display fields: id, label, immutability and the sharing decision of
+ * its current policy (sessionSharingFor). All absent when the identity cannot be resolved: a client reads that as unknown.
+ */
+function boundIdentityFields(row: { identityId?: string | null; identityMode?: string | null; identityBinding?: string | null }): { identityId?: string; identityLabel?: string; identityImmutable?: true; sharing?: SessionSharing } {
+    if (row.identityMode == null && row.identityId == null) return {};
+    const id = resolveSessionIdentityId(row.identityId ?? null, null, row.identityBinding ?? null);
+    const identity = id ? identityRegistry().get(id) : null;
+    const sharing = identity ? sessionSharingFor(row.identityId ?? null, null, row.identityBinding ?? null) : null;
+    return identity ? { identityId: identity.id, identityLabel: identity.label, identityImmutable: true, ...(sharing ? { sharing } : {}) } : {};
+}
+
+/** START-ID: the identity stored on a session's row, or null when it cannot be read. */
+async function storedIdentityOf(catalog: unknown, sessionId: string): Promise<string | null> {
+    try {
+        const read = (catalog as any)?.getSessionIdentity;
+        const bound = typeof read === "function" ? (await read.call(catalog, sessionId))?.identity : null;
+        return typeof bound === "string" && bound !== "" ? bound : null;
+    } catch {
+        return null;
+    }
+}
+
+/** START-ID: the bound row's identity is exactly `requested` (and returned); otherwise the fixed 503 IDENTITY_BIND_CHECK_UNAVAILABLE. */
+async function assertBoundIdentity(catalog: unknown, sessionId: string, requested: string): Promise<string> {
+    const bound = await storedIdentityOf(catalog, sessionId);
+    if (bound !== requested) throw identityBindError(IDENTITY_BIND_CHECK_UNAVAILABLE);
+    return bound;
+}
 
 export interface CreateSessionForWorkflowOptions {
     model?: string;
@@ -272,6 +319,12 @@ export interface CreateSessionForWorkflowOptions {
     visibility?: SessionVisibility | string | null;
     /** When proxied for an agent session, refuses if that session is inside a Workflow (403 WORKFLOW_DEFINITION_TOOLS_REFUSED) (proposed; owner to confirm). */
     originatingSessionId?: string | null;
+    /** START-ID: the logical identity of the new root, taken literally; an owner-bound one binds the owner, as for any root. */
+    identity?: string;
+    /** @deprecated Use identity. */
+    identityId?: string;
+    /** Where the create came in, for the identity's bind rule (trusted in-process callers). */
+    identityBindContext?: IdentityBindContext;
     /** Direct mode only: reuse caller's started PilotSwarmClient instead of opening a temporary client. */
     client?: Pick<PilotSwarmClient, "createSession">;
     /** Direct mode only: invoked with the live PilotSwarmSession handle ONLY when options.client was supplied and attach succeeded. */
@@ -284,6 +337,8 @@ export interface CreatedWorkflowCoordinatingSession {
     reasoningEffort?: string;
     workflowRef: string;
     title: string;
+    /** START-ID: the identity stored on the new root, read back before the definition was attached (absent if unreadable). */
+    identityId?: string;
 }
 
 const cachedBaseWorkflowSkills: { loaded: ReturnType<typeof loadSkillsSync> | null } = { loaded: null };
@@ -633,6 +688,9 @@ function sessionViewFromCmsRow(row: SessionRow): PilotSwarmSessionView {
         statusVersion: undefined,
         visibility: row.visibility ?? "private",
         rootSessionId: row.rootSessionId ?? row.sessionId,
+        identityMode: rowCompatIdentityMode(row),
+        identityOwner: rowCompatIdentityMode(row) === "user" ? (row.identity ?? null) : null,
+        ...boundIdentityFields(row),
     };
 }
 
@@ -702,6 +760,21 @@ export interface PilotSwarmSessionView {
     visibility?: SessionVisibility;
     /** Denormalized session-tree root id (self for top-level sessions). */
     rootSessionId?: string;
+    /** Identity sessions: "user" = bound to its owner's identity, never shared. */
+    identityMode?: "default" | "user";
+    /** The identity a user-mode session is bound to (null for managed sessions). */
+    identityOwner?: { provider: string; subject: string } | null;
+    /** The registered identity the session runs under (absent when its stored name cannot be resolved). */
+    identityId?: string;
+    /** That identity's registered display label. */
+    identityLabel?: string;
+    /** Always true: a session's identity never changes. */
+    identityImmutable?: true;
+    /**
+     * The current sharing policy of that identity: { allowed: true } (the ordinary checks apply; not a share) or the
+     * disabled reason. Absent when the identity cannot be resolved: treat as unknown (sharing actions disabled).
+     */
+    readonly sharing?: SessionSharing;
     /**
      * Session turn control, detailed view only (`getSession`): the running
      * turn's index, or null between turns. List rows do not carry it.
@@ -1081,6 +1154,13 @@ export interface PilotSwarmManagementClientOptions {
      * server pass what their own process's setting says (workflowScriptsOptionFromEnv: on unless it is 0, false, no or off).
      */
     workflowScripts?: boolean;
+    /**
+     * The deployment's step-kind policy (PILOTSWARM_WORKFLOW_STEP_KINDS, step-kind-policy.ts): a person's save, test
+     * or Start of a definition with a step kind its session's mode may not run is refused (WORKFLOW_STEP_KIND_NOT_ALLOWED).
+     * Absent: no refusal here; the workers still check each step. The portal and the MCP server pass what their own
+     * process's setting says (workflowStepKindsOptionFromEnv, which throws on a malformed value).
+     */
+    workflowStepKinds?: import("./workflow/step-kind-policy.js").WorkflowStepKindPolicy;
 }
 
 // ─── Management Client ──────────────────────────────────────────
@@ -1089,6 +1169,23 @@ function normalizeShareSlot(slot: unknown): number {
     const n = Math.floor(Number(slot));
     if (!isCanvasSlot(n)) throw new Error(CANVAS_SLOT_ERROR);
     return n;
+}
+
+/**
+ * Whether a viewer sees a session row under the identity rules: it agrees with its canonical root, and a row of a private
+ * or owner-bound identity is the viewer's own. Each registered identity's own current policy decides, also between
+ * identities of one provider; a name that is not registered now is never shown.
+ */
+function identityRowShownTo(viewerProvider: string, viewerSubject: string): (row: any) => boolean {
+    const registry = identityRegistry();
+    return (row: any): boolean => {
+        if (row?.identityRootAgrees === false) return false;
+        if (row?.identityMode === "user") return row.identity?.provider === viewerProvider && row.identity?.subject === viewerSubject;
+        const entry = registry.get(resolveSessionIdentityId(row?.identityId ?? null, null, row?.identityBinding ?? null));
+        if (!entry) return false;
+        if (!entry.ownerBound && entry.sharing !== "private") return true;
+        return row.owner?.provider === viewerProvider && row.owner?.subject === viewerSubject;
+    };
 }
 
 export class PilotSwarmManagementClient {
@@ -1434,22 +1531,51 @@ export class PilotSwarmManagementClient {
             assertValidDate(updatedAfterDate, "updatedAfter");
         }
 
-        const rows = await this._catalog!.listSessionsPage({
-            limit: limit + 1,
-            cursorUpdatedAt,
-            cursorSessionId,
-            includeDeleted: opts.includeDeleted,
-            systemFilter,
-            updatedAfter: updatedAfterDate,
-            viewer: opts.viewer ?? null,
-            placement: opts.placement ?? null,
-        });
-        const pageRows = rows.slice(0, limit);
-        const hasMore = rows.length > limit;
-        const last = pageRows[pageRows.length - 1];
-        // Stage 2.2: an agent's test bench is never listed (test-bench.ts); left out after the page is cut, so the cursor and
-        // hasMore stay the catalog's (a page may hold fewer rows).
-        const visibleRows = pageRows.filter((row: any) => !isWorkflowTestBench(row));
+        // the next cursor is the last row RETURNED, never a row left out of the page (a hidden
+        // row's id or timestamp must not leave in it). visibility is applied BEFORE hasMore / the
+        // cursor are decided. The catalog is read page by page, its own keyset kept internal, until
+        // `limit + 1` shown rows are known or the catalog is exhausted, so a tail of only hidden rows
+        // answers exactly like the end of the list; nothing shown is skipped or repeated. A keyset that
+        // does not advance counts as exhausted. Stage 2.2: an agent's test bench is never listed (test-bench.ts).
+        // Identity sessions: a viewer-scoped page never shows another identity's session (the
+        // catalog's viewer predicate already leaves them out; this is the backstop).
+        const viewer = opts.viewer ?? null;
+        const viewerProvider = String(viewer?.provider ?? "").trim();
+        const viewerSubject = String(viewer?.subject ?? "").trim();
+        const shownToViewer = identityRowShownTo(viewerProvider, viewerSubject);
+        const shown = (row: any) => !isWorkflowTestBench(row) && (!viewer || shownToViewer(row));
+        const shownRows: any[] = [];
+        let pageCursorUpdatedAt = cursorUpdatedAt;
+        let pageCursorSessionId = cursorSessionId;
+        scan: for (;;) {
+            const rows = await this._catalog!.listSessionsPage({
+                limit: limit + 1,
+                cursorUpdatedAt: pageCursorUpdatedAt,
+                cursorSessionId: pageCursorSessionId,
+                includeDeleted: opts.includeDeleted,
+                systemFilter,
+                updatedAfter: updatedAfterDate,
+                viewer,
+                placement: opts.placement ?? null,
+            });
+            const pageRows = rows.slice(0, limit);
+            const catalogHasMore = rows.length > limit;
+            for (const row of pageRows) {
+                if (!shown(row)) continue;
+                shownRows.push(row);
+                if (shownRows.length > limit) break scan;
+            }
+            const lastRaw = pageRows[pageRows.length - 1];
+            if (!catalogHasMore || !lastRaw) break;
+            const nextUpdatedAt: Date = lastRaw.updatedAt;
+            if (pageCursorUpdatedAt && pageCursorSessionId === lastRaw.sessionId
+                && pageCursorUpdatedAt.getTime() === nextUpdatedAt.getTime()) break; // no progress: stop
+            pageCursorUpdatedAt = nextUpdatedAt;
+            pageCursorSessionId = lastRaw.sessionId;
+        }
+        const hasMore = shownRows.length > limit;
+        const visibleRows = shownRows.slice(0, limit);
+        const last = visibleRows[visibleRows.length - 1];
 
         // Canvas summaries ride the list DTO so the portal can mark rows on
         // cold load without replaying events. Optional method, non-fatal:
@@ -1478,7 +1604,10 @@ export class PilotSwarmManagementClient {
     ): Promise<PilotSwarmSessionView[]> {
         this._ensureStarted();
         const rows = await this._catalog!.listSessionsVisible(viewer, placement ?? null);
-        return rows.filter(row => !isWorkflowTestBench(row)).map(sessionViewFromCmsRow);
+        // As listSessionsPage: each identity's current sharing policy decides; a no-sharing tree is its owner's only,
+        // whatever grant or shared visibility it still stores.
+        const shownToViewer = identityRowShownTo(String(viewer?.provider ?? "").trim(), String(viewer?.subject ?? "").trim());
+        return rows.filter(row => !isWorkflowTestBench(row) && shownToViewer(row)).map(sessionViewFromCmsRow);
     }
 
     /** Member directory for share autocomplete (excludes synthetic principals). */
@@ -1490,9 +1619,170 @@ export class PilotSwarmManagementClient {
     // ─── Session sharing / access (security model) ────────────
 
     /** Access snapshot for the enforcement predicate (null = missing/deleted session). */
+    /**
+     * What a session's bound identity declares it may use (policy.features), resolved by its stored name and provider pin;
+     * the most restrictive policy when it does not resolve, the catalog cannot report it, or the read fails.
+     */
+    async getSessionIdentityFeatures(sessionId: string): Promise<import("./identity-registry.js").IdentityFeatures> {
+        return catalogSessionFeatures(this._catalog as any, sessionId);
+    }
+
     async getSessionAccess(sessionId: string, viewer: { provider: string; subject: string }): Promise<SessionAccessSnapshot | null> {
         this._ensureStarted();
         return this._catalog!.getSessionAccess(sessionId, viewer);
+    }
+
+    /**
+     * Identity sessions: the identity binding of one session (null = missing/deleted).
+     * Throws when the catalog cannot report identities, so callers fail closed.
+     */
+    async getSessionIdentity(sessionId: string): Promise<SessionIdentity | null> {
+        this._ensureStarted();
+        if (typeof this._catalog!.getSessionIdentity !== "function") {
+            throw new Error("Session identity lookup is unavailable on this catalog.");
+        }
+        return this._catalog!.getSessionIdentity(sessionId);
+    }
+
+    /** Identity sessions: the token store, or a fail-closed error when the catalog has none. */
+    private _identityTokenStore() {
+        this._ensureStarted();
+        if (typeof this._catalog!.identityTokenStore !== "function") {
+            throw new Error("Identity token store is unavailable on this catalog.");
+        }
+        return this._catalog!.identityTokenStore();
+    }
+
+    /** Identity sessions: one token approval request (null = unknown). */
+    async getIdentityTokenRequest(requestId: string) {
+        return this._identityTokenStore().getRequest(requestId);
+    }
+
+    /** Identity sessions: answer a pending approval request with a sealed handoff (approved) or a denial. */
+    async writeIdentityTokenHandoff(input: Parameters<IdentityTokenStore["writeHandoff"]>[0]) {
+        await this._identityTokenStore().writeHandoff(input);
+        return { ok: true };
+    }
+
+    /** Identity sessions: the owner's live stored-token rows, one per tree and resource. Never returns token material. */
+    async listOwnerIdentityTokens(input: { owner: { provider: string; subject: string } }) {
+        return this._identityTokenStore().listOwnerTokens(input.owner);
+    }
+
+    /** Identity sessions: the owner's pending token requests from every tree they own (the approval queue). Never returns token material. */
+    async listOwnerIdentityTokenRequests(input: { owner: { provider: string; subject: string } }) {
+        return this._identityTokenStore().listOwnerPendingRequests(input.owner);
+    }
+
+    /**
+     * Identity sessions: the owner's audit rows of the tool calls made as them in one session tree, newest first, at
+     * most `limit` (default 200, max 500). Only that owner's rows are read. Throws when the catalog keeps no audit table.
+     */
+    async listOwnerIdentityToolCalls(input: { owner: { provider: string; subject: string }; rootSessionId: string; limit?: number }) {
+        this._ensureStarted();
+        const provider = String(input?.owner?.provider ?? "").trim();
+        const subject = String(input?.owner?.subject ?? "").trim();
+        const rootSessionId = String(input?.rootSessionId ?? "").trim();
+        if (!provider || !subject || !rootSessionId) {
+            throw Object.assign(new Error("listOwnerIdentityToolCalls needs an owner and a root session id."), { code: "INVALID_REQUEST" });
+        }
+        const store = typeof this._catalog!.identityToolCallStore === "function" ? this._catalog!.identityToolCallStore() : null;
+        if (!store || typeof store.listCalls !== "function") {
+            throw Object.assign(new Error(`${IDENTITY_AUDIT_UNAVAILABLE}: the audit of calls made as the user is unavailable on this catalog.`),
+                { code: IDENTITY_AUDIT_UNAVAILABLE });
+        }
+        return store.listCalls({ provider, subject }, { rootSessionId, limit: input.limit });
+    }
+
+    /** Identity sessions: the owner's sessions waiting on their approval (an unanswered request expired). Ids, resource and time only. */
+    async listOwnerIdentityTokenWaiting(input: { owner: { provider: string; subject: string } }) {
+        const store = this._identityTokenStore();
+        return typeof store.listOwnerWaiting === "function" ? store.listOwnerWaiting(input.owner) : [];
+    }
+
+    /** Identity sessions: the owner's wake clears one session's waiting flag. True when a flag was removed. */
+    async clearIdentityTokenWaiting(input: { sessionId: string; owner: { provider: string; subject: string } }) {
+        const store = this._identityTokenStore();
+        return typeof store.clearWaiting === "function" ? store.clearWaiting(input.sessionId, { owner: input.owner }) : false;
+    }
+
+    /**
+     * Identity sessions: the owner's revoke marker for one tree (rootSessionId) or all of them (null). Takes effect
+     * at once, also on trees with no stored token: nothing made before it is released, approved or used again.
+     * Deletes nothing; sweepRevokedIdentityTokens removes the rows later.
+     */
+    async revokeIdentityTokens(input: { owner: { provider: string; subject: string }; rootSessionId?: string | null }) {
+        return this._identityTokenStore().markRevoked(input.owner, { rootSessionId: input.rootSessionId ?? undefined });
+    }
+
+    /** Identity sessions: remove the owner's rows that a revoke refused. Idempotent. */
+    async sweepRevokedIdentityTokens(input: { owner: { provider: string; subject: string } }) {
+        return this._identityTokenStore().sweepRevoked(input.owner);
+    }
+
+    /** Identity sessions: the owner's last revoke — "none", "revoking" (sweep pending) or "revoked". */
+    async getOwnerIdentityTokenRevokeStatus(input: { owner: { provider: string; subject: string } }) {
+        return this._identityTokenStore().getRevokeStatus(input.owner);
+    }
+
+    /**
+     * Owner-bound emergency stop: the operator flag (migration 0115). Throws when the catalog has no token store or the
+     * flag cannot be read, so callers fail closed.
+     */
+    async getIdentityTokenStopState(): Promise<IdentityTokenStopState> {
+        return this._identityTokenStore().getStop();
+    }
+
+    /**
+     * Owner-bound emergency stop: set (`stopped: true`) or clear it. `by` is the signed-in admin, stamped by the caller
+     * from its own authentication. Stored tokens are neither deleted nor revoked. Answers the new state.
+     */
+    async setIdentityTokenStopState(input: { stopped: boolean; reason?: string | null; by?: { provider: string; subject: string } | null }): Promise<IdentityTokenStopState> {
+        if (typeof input?.stopped !== "boolean") {
+            throw Object.assign(new Error("setIdentityTokenStopState needs stopped: true or false."), { code: "INVALID_REQUEST" });
+        }
+        return this._identityTokenStore().setStop({ stopped: input.stopped, reason: input.reason ?? null, by: input.by ?? null });
+    }
+
+    /** Cancel of a session in an identity tree: bump the tree's token generation. Best effort; never blocks the cancel. */
+    private async _revokeIdentityTokensForCancel(sessionId: string): Promise<void> {
+        try {
+            if (typeof this._catalog!.getSessionIdentity !== "function" || typeof this._catalog!.identityTokenStore !== "function") return;
+            const identity = await this._catalog!.getSessionIdentity(sessionId);
+            if (identity?.mode !== "user") return;
+            await this._catalog!.identityTokenStore().bumpGeneration(identity.rootSessionId || sessionId);
+        } catch {
+            /* the cancel still proceeds; the handoff deadline bounds anything left */
+        }
+    }
+
+    /**
+     * The identities `principal` may bind a new session to, filtered by the sealed bind rule before anything else is
+     * evaluated: { identities: [{ id, label, default, description? }] }, default first. Display only; every create checks again. A
+     * registry or rule failure throws the fixed IDENTITY_BIND_CHECK_UNAVAILABLE (503), never a partial list.
+     * `principal` must come from authenticated ingress, never from a request.
+     */
+    async listBindableIdentities(principal?: IdentityBindPrincipal | null, ctx?: { surface?: IdentityBindContext["surface"] }): Promise<ListBindableIdentitiesResult> {
+        // REQ16: a direct-store caller is no signed-in person, so an owner-bound identity is never offered here (discoveryContext).
+        return identityRegistry().listBindable(principal ?? null, discoveryContext(ctx?.surface ?? "sdk", false));
+    }
+
+    /** Identity sessions: identity bindings of many sessions (missing ids are absent from the map). */
+    async getSessionIdentities(sessionIds: string[]): Promise<Map<string, SessionIdentity>> {
+        this._ensureStarted();
+        if (typeof this._catalog!.getSessionIdentities !== "function") {
+            throw new Error("Session identity lookup is unavailable on this catalog.");
+        }
+        return this._catalog!.getSessionIdentities(sessionIds);
+    }
+
+    /**
+     * Identity sessions: refuse any queue or lifecycle
+     * effect on an identity session unless `access` names its owner or a
+     * session of its own tree. Sender attribution is not authorization.
+     */
+    private async _assertIdentityContact(sessionId: string, access: IdentityAccess | null | undefined, action: string): Promise<void> {
+        await checkSessionInteraction(this._catalog as any, { access }, sessionId, { action });
     }
 
     /** Set the sharing level on the ROOT of the given session's tree. */
@@ -1763,6 +2053,8 @@ export class PilotSwarmManagementClient {
             splash: row.splash ?? undefined,
             splashMobile: row.splashMobile ?? undefined,
             owner: row.owner ?? undefined,
+            identityMode: row.identityMode === "user" ? "user" : "default",
+            ...boundIdentityFields(row),
             status: liveStatus,
             orchestrationStatus: orchStatus,
             orchestrationVersion,
@@ -1853,7 +2145,10 @@ export class PilotSwarmManagementClient {
     async listGroupSessions(groupId: string, placement?: { provider: string; subject: string } | null): Promise<PilotSwarmSessionView[]> {
         this._ensureStarted();
         const rows = await this._catalog!.listGroupSessions(groupId, placement ?? null);
-        return rows.map(sessionViewFromCmsRow);
+        // Security round 5, finding 5: members are shown under the same rule as a scoped page (the catalog's listing
+        // already applies it; this is the backstop). Without a placement viewer the catalog lists none.
+        const shown = identityRowShownTo(String(placement?.provider ?? "").trim(), String(placement?.subject ?? "").trim());
+        return rows.filter((row: any) => !placement || shown(row)).map(sessionViewFromCmsRow);
     }
 
     async updateSessionGroup(groupId: string, patch: { title?: string; description?: string | null; metadataPatch?: Record<string, unknown> }): Promise<SessionGroupRow> {
@@ -1952,8 +2247,9 @@ export class PilotSwarmManagementClient {
      * session (409 SYSTEM_SESSION_PROTECTED). With wait: false, return once
      * the command is sent, without waiting for the session to finish.
      */
-    async completeSession(sessionId: string, reason?: string, options: { wait?: boolean } = {}): Promise<void> {
+    async completeSession(sessionId: string, reason?: string, options: { wait?: boolean; identityAccess?: IdentityAccess } = {}): Promise<void> {
         this._ensureStarted();
+        await this._assertIdentityContact(sessionId, options.identityAccess, "completeSession");
         const session = await this.getSession(sessionId);
         if (!session) return;
         if (session.isSystem) {
@@ -1969,7 +2265,7 @@ export class PilotSwarmManagementClient {
             cmd: "done",
             id: buildLifecycleCommandId("done"),
             args: { reason: doneReason },
-        });
+        }, options.identityAccess);
         if (options.wait === false) return;
 
         await this._waitForSession(
@@ -1984,8 +2280,9 @@ export class PilotSwarmManagementClient {
      * its agent-name prefix; pass the agent's catalog title in
      * `options.agentTitles` so a custom display title is recognized as one.
      */
-    async renameSession(sessionId: string, title: string, options: { agentTitles?: readonly string[] } = {}): Promise<void> {
+    async renameSession(sessionId: string, title: string, options: { agentTitles?: readonly string[]; identityAccess?: IdentityAccess } = {}): Promise<void> {
         this._ensureStarted();
+        await this._assertIdentityContact(sessionId, options.identityAccess, "renameSession");
         const session = await this._catalog!.getSession(sessionId);
         if (!session) {
             throw new Error(`Session ${sessionId.slice(0, 8)} was not found.`);
@@ -2009,8 +2306,9 @@ export class PilotSwarmManagementClient {
      * Cancel a session's orchestration.
      * Refuses to cancel system sessions.
      */
-    async cancelSession(sessionId: string, reason?: string): Promise<void> {
+    async cancelSession(sessionId: string, reason?: string, options: { identityAccess?: IdentityAccess } = {}): Promise<void> {
         this._ensureStarted();
+        await this._assertIdentityContact(sessionId, options.identityAccess, "cancelSession");
         const session = await this.getSession(sessionId);
         if (!session) return;
         if (session.isSystem) {
@@ -2021,11 +2319,12 @@ export class PilotSwarmManagementClient {
         }
 
         const cancelReason = reason ?? "Cancelled by management client";
+        await this._revokeIdentityTokensForCancel(sessionId);
         await this._sendLifecycleCommand(sessionId, {
             cmd: "cancel",
             id: buildLifecycleCommandId("cancel"),
             args: { reason: cancelReason },
-        });
+        }, options.identityAccess);
 
         await this._waitForSession(
             sessionId,
@@ -2038,8 +2337,9 @@ export class PilotSwarmManagementClient {
      * Delete a session: cancel orchestration + soft-delete from CMS.
      * Refuses to delete system sessions.
      */
-    async deleteSession(sessionId: string, reason?: string): Promise<void> {
+    async deleteSession(sessionId: string, reason?: string, options: { identityAccess?: IdentityAccess } = {}): Promise<void> {
         this._ensureStarted();
+        await this._assertIdentityContact(sessionId, options.identityAccess, "deleteSession");
         const session = await this.getSession(sessionId);
         if (!session) return;
         if (session.isSystem) {
@@ -2088,7 +2388,7 @@ export class PilotSwarmManagementClient {
             cmd: "delete",
             id: buildLifecycleCommandId("delete"),
             args: { reason: deleteReason },
-        });
+        }, options.identityAccess);
 
         await this._waitForSession(
             sessionId,
@@ -2105,9 +2405,10 @@ export class PilotSwarmManagementClient {
     async setSessionModel(
         sessionId: string,
         model: string,
-        opts?: { reasoningEffort?: ReasoningEffort | null; contextTier?: ContextTier | null; source?: string },
+        opts?: { reasoningEffort?: ReasoningEffort | null; contextTier?: ContextTier | null; source?: string; identityAccess?: IdentityAccess },
     ): Promise<void> {
         this._ensureStarted();
+        await this._assertIdentityContact(sessionId, opts?.identityAccess, "setSessionModel");
         const trimmed = String(model || "").trim();
         if (!trimmed) throw new Error("setSessionModel requires a model id");
         const session = await this.getSession(sessionId).catch(() => null);
@@ -2193,7 +2494,7 @@ export class PilotSwarmManagementClient {
                 ...(writesContextTier ? { contextTier: nextContextTier } : {}),
                 source: opts?.source ?? "user",
             },
-        });
+        }, { identityAccess: opts?.identityAccess });
     }
 
     /**
@@ -2212,12 +2513,13 @@ export class PilotSwarmManagementClient {
     async setSessionWorkspace(
         sessionId: string,
         input: { expectedRevision: number; workspace: SessionWorkspace | { root: string; folder?: string } | null },
-        opts?: { timeoutMs?: number },
+        opts?: { timeoutMs?: number; identityAccess?: IdentityAccess },
     ): Promise<
         | { status: "changed" | "unchanged"; revision: number; workspace: SessionWorkspace | null; path?: string | null }
         | { status: "pending"; commandId: string }
     > {
         this._ensureStarted();
+        await this._assertIdentityContact(sessionId, opts?.identityAccess, "setSessionWorkspace");
         if (!Number.isInteger(input?.expectedRevision) || input.expectedRevision < 0) {
             throw Object.assign(new Error("expectedRevision must be a non-negative integer"), { code: "WORKSPACE_PATH_INVALID", status: 400 });
         }
@@ -2239,7 +2541,7 @@ export class PilotSwarmManagementClient {
             cmd: "set_workspace",
             id,
             args: { expectedRevision: input.expectedRevision, workspace, extraMode, source: "external" },
-        });
+        }, opts?.identityAccess);
         const resp = await this._awaitCommandResponse(sessionId, id, commandWaitMs(opts?.timeoutMs, 120_000));
         if (!resp) return { status: "pending", commandId: id };
         const result = (resp.result ?? {}) as Record<string, any>;
@@ -2416,8 +2718,10 @@ export class PilotSwarmManagementClient {
      * its reason (batch 7, n-3).
      */
     async updateWorkflow(sessionId: string, command: Record<string, unknown>,
-        options: { principal?: { provider?: string | null; subject?: string | null } | null; originatingSessionId?: string | null } = {})
+        options: { principal?: { provider?: string | null; subject?: string | null } | null; originatingSessionId?: string | null; identityAccess?: IdentityAccess } = {})
         : Promise<Record<string, unknown>> {
+        this._ensureStarted();
+        await this._assertIdentityContact(sessionId, options.identityAccess, "updateWorkflow");
         try {
             return await this._updateWorkflow(sessionId, command, options);
         } catch (error) {
@@ -2449,6 +2753,7 @@ export class PilotSwarmManagementClient {
             catalog: this._catalog!, store, duroxideClient: this._duroxideClient,
             // Stage 2.0: script nodes refused at save and Start only when this client knows the workers run none.
             ...(typeof this.config.workflowScripts === "boolean" ? { scripts: this.config.workflowScripts } : {}),
+            ...(this.config.workflowStepKinds ? { stepKinds: this.config.workflowStepKinds } : {}),
             testMode: resolveWorkflowTestMode(enabled.testMode),
             resolveAgent: createRegistryWorkflowAgentResolver(this._catalog!),
             // OF7-R2: a person's real-agent test, start or publish_and_start with agent models is checked against the owning
@@ -2482,8 +2787,10 @@ export class PilotSwarmManagementClient {
     async sendWorkflowInput(
         sessionId: string,
         input: SendWorkflowInputRequest,
-        options: { principal?: { provider?: string | null; subject?: string | null } | null; originatingSessionId?: string | null } = {},
+        options: { principal?: { provider?: string | null; subject?: string | null } | null; originatingSessionId?: string | null; identityAccess?: IdentityAccess } = {},
     ): Promise<WorkflowInputSendReceipt> {
+        this._ensureStarted();
+        await this._assertIdentityContact(sessionId, options.identityAccess, "sendWorkflowInput");
         try {
             return await this._sendWorkflowInput(sessionId, input, options);
         } catch (error) {
@@ -2514,6 +2821,7 @@ export class PilotSwarmManagementClient {
         const host: WorkflowHost = {
             catalog: this._catalog!, store, duroxideClient: this._duroxideClient,
             ...(typeof this.config.workflowScripts === "boolean" ? { scripts: this.config.workflowScripts } : {}),
+            ...(this.config.workflowStepKinds ? { stepKinds: this.config.workflowStepKinds } : {}),
             testMode: resolveWorkflowTestMode(enabled.testMode),
         };
         try {
@@ -2561,6 +2869,7 @@ export class PilotSwarmManagementClient {
         return {
             catalog: this._catalog!, store, duroxideClient: this._duroxideClient,
             ...(typeof this.config.workflowScripts === "boolean" ? { scripts: this.config.workflowScripts } : {}),
+            ...(this.config.workflowStepKinds ? { stepKinds: this.config.workflowStepKinds } : {}),
             ...(enabled ? { testMode: resolveWorkflowTestMode(enabled.testMode), resolveAgent: createRegistryWorkflowAgentResolver(this._catalog!) } : {}),
             // Stage 2.3: packages' Workflow Definitions (attach, Make a copy, a newer version).
             ...(packages ? { packageWorkflows: packages } : {}),
@@ -2954,6 +3263,7 @@ export class PilotSwarmManagementClient {
             }
             return await validateWorkflowYaml(yaml, {
                 ...(this.config.workflowScripts !== undefined ? { scripts: this.config.workflowScripts } : {}),
+                ...(this.config.workflowStepKinds ? { stepKinds: { policy: this.config.workflowStepKinds } } : {}),
                 decisionCapability: () => this._workflowDecisionCapability(),
             });
         } catch (error) {
@@ -2970,6 +3280,8 @@ export class PilotSwarmManagementClient {
      */
     async createSessionForWorkflow(ref: string, options: CreateSessionForWorkflowOptions = {}): Promise<CreatedWorkflowCoordinatingSession> {
         this._ensureStarted();
+        // START-ID: the selector first, on the options as given (retired, mixed or malformed refuse before anything else).
+        const selection = readCreateSelector(options, { accepted: ["identity", "identityId"], publicInput: false });
         try {
             if (options.originatingSessionId !== undefined && options.originatingSessionId !== null) {
                 await refuseSessionDefinitionFromInsideWorkflow(this._catalog?.workflowStore?.() ?? null, options.originatingSessionId);
@@ -2979,6 +3291,13 @@ export class PilotSwarmManagementClient {
                 : (options.owner?.provider && options.owner?.subject
                     ? { provider: options.owner.provider, subject: options.owner.subject, displayName: options.owner.displayName ?? options.owner.email ?? null }
                     : null);
+            // The session is created for its owner only on that owner's own request: a signed-in caller other than the
+            // owner creates nothing, so an owner-bound identity is never bound for one person on another's request.
+            if (principal?.provider && principal?.subject && options.owner
+                && (principal.provider !== options.owner.provider || principal.subject !== options.owner.subject)) {
+                // START-ID: caller = canBind principal = owner (403 IDENTITY_OWNER_MISMATCH, the spec's fixed text).
+                throw identityBindError(IDENTITY_OWNER_MISMATCH);
+            }
             const prepared = await this.prepareSessionForWorkflow(ref, principal);
             let tempClient: PilotSwarmClient | null = null;
             let sessionClient: Pick<PilotSwarmClient, "createSession">;
@@ -3012,7 +3331,15 @@ export class PilotSwarmManagementClient {
                     ...(options.owner ? { owner: options.owner } : {}),
                     ...(options.groupId ? { groupId: options.groupId } : {}),
                     ...(options.visibility ? { visibility: options.visibility } : {}),
+                    ...(selection.identityId !== undefined ? { identity: selection.identityId } : {}),
+                    identityBindContext: options.identityBindContext ?? { surface: "sdk", route: "workflow" },
                 } as any);
+                // START-ID post-bind check: a named create's root is bound to exactly the requested name before the
+                // definition is attached or the kickoff dispatched; otherwise the fixed 503 and the root is left as written.
+                // For an omitted selector the stored binding is read once here too, before anything else happens to the root.
+                const storedIdentityId = selection.identityId !== undefined
+                    ? await assertBoundIdentity(this._catalog, session.sessionId, selection.identityId)
+                    : await storedIdentityOf(this._catalog, session.sessionId);
                 try {
                     await this.attachSessionWorkflowPackage(
                         session.sessionId,
@@ -3044,6 +3371,8 @@ export class PilotSwarmManagementClient {
                     reasoningEffort: created?.reasoningEffort || (options.reasoningEffort as string | undefined) || undefined,
                     workflowRef: prepared.ref,
                     title: prepared.title,
+                    // The verified stored identity, never the request's value.
+                    ...(storedIdentityId ? { identityId: storedIdentityId } : {}),
                 };
             } finally {
                 if (tempClient) {
@@ -3782,11 +4111,12 @@ export class PilotSwarmManagementClient {
      * turn runs the held prompts, or holds them again with no model call.
      * `retried` is false when the session was not waiting on its workspace.
      */
-    async retrySessionWorkspace(sessionId: string, opts?: { timeoutMs?: number }): Promise<{ retried: boolean } | { status: "pending"; commandId: string }> {
+    async retrySessionWorkspace(sessionId: string, opts?: { timeoutMs?: number; identityAccess?: IdentityAccess }): Promise<{ retried: boolean } | { status: "pending"; commandId: string }> {
         this._ensureStarted();
+        await this._assertIdentityContact(sessionId, opts?.identityAccess, "retrySessionWorkspace");
         await assertWorkflowHumanInputAllowed(this._workflowStoreOrNull(), sessionId, "workspace");
         const id = buildLifecycleCommandId("retry-workspace");
-        await this._sendWorkspaceCommand(sessionId, { cmd: "retry_workspace", id });
+        await this._sendWorkspaceCommand(sessionId, { cmd: "retry_workspace", id }, opts?.identityAccess);
         const resp = await this._awaitCommandResponse(sessionId, id, commandWaitMs(opts?.timeoutMs, 60_000));
         if (!resp) return { status: "pending", commandId: id };
         if (resp.error) throw new Error(resp.error);
@@ -3798,9 +4128,10 @@ export class PilotSwarmManagementClient {
      * run its first turn has no orchestration to answer it yet; that is a
      * WORKSPACE_SESSION_NOT_STARTED error (409) that says what to do instead.
      */
-    private async _sendWorkspaceCommand(sessionId: string, command: { cmd: string; id: string; args?: Record<string, unknown> }): Promise<void> {
+    private async _sendWorkspaceCommand(sessionId: string, command: { cmd: string; id: string; args?: Record<string, unknown> },
+        identityAccess: IdentityAccess | undefined): Promise<void> {
         try {
-            await this.sendCommand(sessionId, command);
+            await this.sendCommand(sessionId, command, { identityAccess });
         } catch (error: any) {
             if (error?.orchestrationNotStarted !== true) throw error;
             throw Object.assign(new Error(
@@ -3830,9 +4161,10 @@ export class PilotSwarmManagementClient {
      */
     async regenerateSession(
         sessionId: string,
-        opts?: { handoff?: string; instructions?: string; distillMode?: "llm" | "deterministic"; distillerModel?: string; distillerReasoningEffort?: string; distillerContextTier?: string; model?: string; source?: string; force?: boolean },
+        opts?: { handoff?: string; instructions?: string; distillMode?: "llm" | "deterministic"; distillerModel?: string; distillerReasoningEffort?: string; distillerContextTier?: string; model?: string; source?: string; force?: boolean; identityAccess?: IdentityAccess },
     ): Promise<{ attemptId: string }> {
         this._ensureStarted();
+        await this._assertIdentityContact(sessionId, opts?.identityAccess, "regenerateSession");
         const session = await this.getSession(sessionId).catch(() => null);
         if (!session) throw new Error(`Session ${sessionId.slice(0, 8)} was not found`);
         if ((session as any).isSystem) {
@@ -3942,7 +4274,7 @@ export class PilotSwarmManagementClient {
                 ...(opts?.force ? { force: true } : {}),
                 source: opts?.source ?? "operator",
             },
-        });
+        }, { identityAccess: opts?.identityAccess });
         return { attemptId };
     }
 
@@ -3979,6 +4311,7 @@ export class PilotSwarmManagementClient {
      */
     async steerSessionTurn(sessionId: string, opts: SteerTurnOptions): Promise<SteerTurnResult> {
         this._ensureStarted();
+        await this._assertIdentityContact(sessionId, opts?.identityAccess, "steerSessionTurn");
         const text = opts?.text;
         if (typeof text !== "string" || !text.trim()) {
             throw invalidTurnControlRequest("steerSessionTurn requires non-empty text");
@@ -4036,6 +4369,7 @@ export class PilotSwarmManagementClient {
      */
     async stopSessionTurn(sessionId: string, opts?: StopTurnOptions): Promise<StopTurnResult> {
         this._ensureStarted();
+        await this._assertIdentityContact(sessionId, opts?.identityAccess, "stopSessionTurn");
         const reason = opts?.reason ?? "Stopped by user";
         if (typeof reason !== "string") {
             throw invalidTurnControlRequest("stopSessionTurn reason must be a string");
@@ -4181,6 +4515,7 @@ export class PilotSwarmManagementClient {
         if (session.sessionKind === "workflow") {
             throw createSignalError("INVALID_SIGNAL", 409, `Session ${sessionId.slice(0, 8)} is a Workflow session and does not accept session signals.`);
         }
+        await assertSignalTarget(this._catalog, sessionId, "Raise signal");
         await assertWorkflowHumanInputAllowed(this._workflowStoreOrNull(), sessionId, "event");
 
         const orchId = `session-${sessionId}`;
@@ -5410,12 +5745,66 @@ export class PilotSwarmManagementClient {
         // sessionId is stamped by the authenticated surface after a READ gate.
         // It grants one session, never unrestricted access to caller-supplied keys.
         if (!admin && opts?.sessionId) {
+            await this._refuseIdentityFactTarget([opts.sessionId], "readFacts");
             return this._requireFactStore().readFacts({ ...query, sessionId: opts.sessionId }, { readerSessionId: opts.sessionId, grantedSessionIds: [opts.sessionId] });
         }
-        return this._requireFactStore().readFacts(this._scopeReadForRole(query, admin), this._apiAccessContext(admin));
+        const result = await this._requireFactStore().readFacts(this._scopeReadForRole(query, admin), this._apiAccessContext(admin));
+        return this._withoutIdentityFacts(result);
+    }
+
+    /**
+     * An owner-bound tree's facts stay inside the tree: an operator read over the API never returns them. A failed
+     * identity lookup refuses the read.
+     */
+    private async _withoutIdentityFacts<T extends { facts?: any[]; results?: any[]; count?: number }>(result: T): Promise<T> {
+        const field = Array.isArray(result?.facts) ? "facts" : Array.isArray((result as any)?.results) ? "results" : null;
+        if (!field) return result;
+        const rows = (result as any)[field] as any[];
+        let kept: any[];
+        try {
+            kept = await dropIdentitySessionFacts(this._catalog as any, rows);
+        } catch {
+            const err = new Error("The session identity check failed; no facts were returned.");
+            (err as any).code = "IDENTITY_LOOKUP_FAILED";
+            throw err;
+        }
+        if (kept.length === rows.length) return result;
+        return { ...result, [field]: kept, ...(typeof result.count === "number" ? { count: kept.length } : {}) };
+    }
+
+    /**
+     * Refuse a fact read, write or delete that targets an owner-bound session while facts are off in its tree
+     * (its bound identity's declared policy.features.facts). Every target must be a session the catalog knows (deleted sessions
+     * included), and managed unless facts are on; an unknown target, a catalog without identity lookup or a failed
+     * lookup refuses.
+     */
+    private async _refuseIdentityFactTarget(sessionIds: Array<string | null | undefined>, action: string): Promise<void> {
+        const ids = [...new Set(sessionIds.filter((sid): sid is string => typeof sid === "string" && sid.length > 0))];
+        if (ids.length === 0) return;
+        const refuse = (code: string, why: string): never => {
+            const err = new Error(`${action} refused: ${why} Nothing was changed.`);
+            (err as any).code = code;
+            throw err;
+        };
+        if (!catalogHasIdentityLookup(this._catalog as any)) refuse(IDENTITY_LOOKUP_UNAVAILABLE, "the session catalog cannot report session identities.");
+        let identities: Map<string, { mode: string; identity?: string | null; binding?: string | null }>;
+        try {
+            identities = await lookupSessionIdentities(this._catalog as any, ids);
+        } catch {
+            return refuse("IDENTITY_LOOKUP_FAILED", "the session identity check failed.");
+        }
+        for (const sid of ids) {
+            const mode = identities.get(sid)?.mode;
+            if (!mode) refuse("IDENTITY_TARGET_UNKNOWN", "the target session is unknown.");
+            // An identity session's facts follow its bound identity's declared policy (unresolved: off).
+            if (mode !== "default" && sessionIdentityFeatures(identities.get(sid)).facts !== "on") {
+                refuse("IDENTITY_FACTS_DISABLED", "facts are disabled for the target session.");
+            }
+        }
     }
 
     async storeFact(input: StoreFactInput | StoreFactInput[]): Promise<StoredFactResult | { stored: number; facts: StoredFactResult[] }> {
+        await this._refuseIdentityFactTarget((Array.isArray(input) ? input : [input]).map((row) => row?.sessionId), "storeFact");
         return Array.isArray(input)
             ? this._requireFactStore().storeFact(input)
             : this._requireFactStore().storeFact(input);
@@ -5434,18 +5823,21 @@ export class PilotSwarmManagementClient {
             (err as any).code = "INVALID_REQUEST";
             throw err;
         }
+        await this._refuseIdentityFactTarget([safe.sessionId], "deleteFact");
         return this._requireFactStore().deleteFact(safe);
     }
 
     async searchFacts(query: string, opts?: SearchOpts, roleOpts?: { admin?: boolean }): Promise<SearchResult> {
         const admin = roleOpts?.admin === true;
         const scopedOpts = admin ? opts : { ...(opts ?? {}), scope: "shared" as const };
-        return this._requireEnhancedFactStore("searchFacts").searchFacts(query, scopedOpts, this._apiAccessContext(admin));
+        const result = await this._requireEnhancedFactStore("searchFacts").searchFacts(query, scopedOpts, this._apiAccessContext(admin));
+        return admin ? this._withoutIdentityFacts(result as any) : result;
     }
 
     async similarFacts(scopeKey: string, opts?: SimilarOpts, roleOpts?: { admin?: boolean }): Promise<SearchResult> {
         const admin = roleOpts?.admin === true;
-        return this._requireEnhancedFactStore("similarFacts").similarFacts(scopeKey, opts, this._apiAccessContext(admin));
+        const result = await this._requireEnhancedFactStore("similarFacts").similarFacts(scopeKey, opts, this._apiAccessContext(admin));
+        return admin ? this._withoutIdentityFacts(result as any) : result;
     }
 
     // ─── Graph data-plane (Web API surface) ──────────────────────────
@@ -5668,9 +6060,10 @@ export class PilotSwarmManagementClient {
     async sendMessage(
         sessionId: string,
         prompt: string,
-        options?: { clientMessageIds?: string[]; sender?: MessageSender; attachments?: PromptAttachmentRef[] },
+        options?: { clientMessageIds?: string[]; sender?: MessageSender; attachments?: PromptAttachmentRef[]; identityAccess?: IdentityAccess },
     ): Promise<void> {
         this._ensureStarted();
+        await this._assertIdentityContact(sessionId, options?.identityAccess, "sendMessage");
         const session = await this.getSession(sessionId);
         if (!session) {
             throw new Error(`Session ${sessionId.slice(0, 8)} was not found.`);
@@ -5801,8 +6194,9 @@ export class PilotSwarmManagementClient {
     /**
      * Send an answer to a pending question from a session.
      */
-    async sendAnswer(sessionId: string, answer: string, options?: { sender?: MessageSender; expectedQuestion?: { question: string; iteration?: number } | null }): Promise<void> {
+    async sendAnswer(sessionId: string, answer: string, options?: { sender?: MessageSender; expectedQuestion?: { question: string; iteration?: number } | null; identityAccess?: IdentityAccess }): Promise<void> {
         this._ensureStarted();
+        await this._assertIdentityContact(sessionId, options?.identityAccess, "sendAnswer");
         if ((await this.getSession(sessionId))?.sessionKind === "workflow") {
             throw workflowNotConversationalError(sessionId);
         }
@@ -5829,8 +6223,9 @@ export class PilotSwarmManagementClient {
      * callers and the public client transport surface for remote callers; this
      * method is the low-level durable enqueue both layers funnel through.
      */
-    async cancelPendingMessage(sessionId: string, clientMessageIds: string[]): Promise<void> {
+    async cancelPendingMessage(sessionId: string, clientMessageIds: string[], options: { identityAccess?: IdentityAccess } = {}): Promise<void> {
         this._ensureStarted();
+        await this._assertIdentityContact(sessionId, options.identityAccess, "cancelPendingMessage");
         const ids = (clientMessageIds || []).filter((id): id is string => typeof id === "string" && Boolean(id));
         if (ids.length === 0) return;
         const orchId = `session-${sessionId}`;
@@ -5848,7 +6243,7 @@ export class PilotSwarmManagementClient {
      * further step starts), and the command is queued for its controller only when that says so; any other session's
      * command is queued as before (sendCommand).
      */
-    private async _sendLifecycleCommand(sessionId: string, command: { cmd: "cancel" | "done" | "delete"; id: string; args: { reason: string } }): Promise<void> {
+    private async _sendLifecycleCommand(sessionId: string, command: { cmd: "cancel" | "done" | "delete"; id: string; args: { reason: string } }, identityAccess?: IdentityAccess): Promise<void> {
         this._ensureStarted();
         const store = this._workflowStoreOrNull();
         if (store) {
@@ -5866,14 +6261,15 @@ export class PilotSwarmManagementClient {
             await this._assertOrchestrationLive(`session-${sessionId}`, sessionId, "sendCommand");
             await recordSessionEndRequested(this._catalog!, sessionId, command);
         }
-        await this.sendCommand(sessionId, command);
+        await this.sendCommand(sessionId, command, { identityAccess });
     }
 
     /**
      * Send a command to a session's orchestration.
      */
-    async sendCommand(sessionId: string, command: { cmd: string; id: string; args?: Record<string, unknown> }): Promise<void> {
+    async sendCommand(sessionId: string, command: { cmd: string; id: string; args?: Record<string, unknown> }, options: { identityAccess?: IdentityAccess } = {}): Promise<void> {
         this._ensureStarted();
+        await this._assertIdentityContact(sessionId, options.identityAccess, "sendCommand");
         const orchId = `session-${sessionId}`;
         await this._assertOrchestrationLive(orchId, sessionId, "sendCommand");
         await this._duroxideClient.enqueueEvent(
@@ -6897,6 +7293,16 @@ export class PilotSwarmManagementClient {
     async listAgentWorkerState(): Promise<AgentWorkerStateRow[]> {
         this._ensureStarted();
         return this._catalog!.listAgentWorkerState();
+    }
+
+    /**
+     * The owner-bound eligibility snapshot the workers published (migration 0116), or null when there is none or the
+     * catalog cannot hold one. Callers read it with runAsMeEligibilityFromSnapshot, which fails closed.
+     */
+    async readRunAsMeEligibility(): Promise<unknown | null> {
+        this._ensureStarted();
+        if (typeof this._catalog!.runAsMeEligibilityStore !== "function") return null;
+        return this._catalog!.runAsMeEligibilityStore().read();
     }
 
     async listWorkers(): Promise<WorkerRow[]> {

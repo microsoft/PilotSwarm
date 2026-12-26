@@ -36,6 +36,7 @@ import { RESPOND_SESSION_REQUEST_TOOL, respondSessionRequestFromTool, WorkflowRe
 import { WORKFLOW_WAKE_MAX_ATTEMPTS } from "../../src/workflow/store.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
 import { REQUEST_TIMEOUT, requestClock, requestFixture } from "../helpers/workflow-request-fixture.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -114,7 +115,7 @@ describe("workflow request runtime: the store", () => {
             expect((await h.store.observeRequestResponder(id, { ...results, ended: refusal("unavailable") })).result).toBe("decided");
             // A deleted responder (a peer of the same user): unavailable, decided under the locks.
             const peer = randomUUID();
-            await h.catalog.createSession(peer, { owner: h.owner });
+            await h.catalog.createSession(peer, { owner: h.owner, ...rootBinding() });
             const entry = h.entry(await h.workflow());
             entry.request = { ...entry.request, recipient: peer };
             expect(await h.store.enterNode(entry)).toMatchObject({ admitted: true, node: { state: "pending" } });
@@ -312,7 +313,7 @@ function* requestInbox(ctx, input) {
  * A worker-equivalent registration with the request tag declared, and a responder observed at `version`.
  * `enabled` is the worker's scripts setting (PILOTSWARM_WORKFLOW_SCRIPTS), which only script states read (PRR-1).
  */
-async function harness(env, { version = "1.0.83", enabled = () => true } = {}) {
+async function harness(env, { version = "1.0.90", enabled = () => true } = {}) {
     const catalog = await PgSessionCatalog.create(env.store, env.cmsSchema);
     await catalog.initialize();
     const store = catalog.workflowStore();
@@ -356,7 +357,7 @@ async function harness(env, { version = "1.0.83", enabled = () => true } = {}) {
 /** A parent session whose responder test double reads up to two messages, and a started run of `yaml` it created. */
 async function requested(h, yaml) {
     const parent = randomUUID();
-    await h.catalog.createSession(parent, {});
+    await h.catalog.createSession(parent, { ...rootBinding() });
     await h.client.startOrchestrationVersioned(`session-${parent}`, INBOX, { count: 2 }, "1.0.0");
     const workflowSessionId = randomUUID();
     const created = await createWorkflow(h.host, {
@@ -418,7 +419,7 @@ describe("workflow request runtime: the controller", () => {
                 .toMatchObject({ ok: false, error: { code: "RESPONSE_CONFLICT" } });
             // Anyone else learns nothing.
             const stranger = randomUUID();
-            await h.catalog.createSession(stranger, {});
+            await h.catalog.createSession(stranger, { ...rootBinding() });
             expect(await answer(h, stranger, { request_id: request.requestId, operation_id: "op-1", response: { approved: true } }))
                 .toMatchObject({ ok: false, error: { code: "REQUEST_NOT_FOUND" } });
 
@@ -493,4 +494,24 @@ describe("workflow request runtime: the controller", () => {
             await h.stop();
         }
     });
+
+    // Identity model step A, Security round 6 (finding 2): a request's readable text is queued only for a responder that
+    // rechecks it at its release (1.0.90). A responder with the intake but not that recheck, or of unknown version, gets
+    // no queue event. TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla WfSend (OldRecipient)
+    for (const [label, version] of [["1.0.88 (intake, no release recheck)", "1.0.88"], ["1.0.89 (main's frozen signals tree, no release recheck)", "1.0.89"], ["unknown", null]]) {
+        it(`R6-WFREQ fails a request unsupported_contract when its responder is ${label}: no queue event reaches it`, { timeout: REQUEST_TIMEOUT }, async () => {
+            const h = await harness(getEnv(), { version });
+            try {
+                const { parent, runId } = await requested(h, REQUEST_YAML());
+                expect(await finished(h.store, runId)).toMatchObject({ status: "failed", terminalOutcome: "failed" });
+                const ask = (await h.store.listNodeExecutions(runId)).find(node => node.nodeId === "ask");
+                expect(ask).toMatchObject({ outcome: "unsupported_contract", resultKind: "runtime_error", winner: "delivery" });
+                expect(await inbox(h, parent)).toEqual([]);
+                const [outbox] = await h.q("SELECT state, attempts FROM SCHEMA.workflow_outbox WHERE run_id = $1 AND mode = 'request'", [runId]);
+                expect(outbox).toMatchObject({ state: "failed" });
+            } finally {
+                await h.stop();
+            }
+        });
+    }
 });

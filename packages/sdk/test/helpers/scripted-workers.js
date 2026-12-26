@@ -24,6 +24,7 @@ export const FIXTURE_QUALIFIED_MODEL = `${FIXTURE_PROVIDER}:${FIXTURE_MODEL}`;
  * default in CMS. Returns the file path to hand to workers and clients.
  */
 export async function registerScriptedProvider(env, baseUrl, { extraModels = [] } = {}) {
+    await env.ready?.();
     const modelProvidersPath = path.join(env.baseDir, `model-providers.scripted-${env.runId}.json`);
     fs.writeFileSync(modelProvidersPath, JSON.stringify({
         providers: [{
@@ -61,6 +62,7 @@ const FIXTURE_ADMIN = { principal: { provider: "test", subject: "fixture-admin" 
  * workers start: a worker reads the flags when it starts.
  */
 export async function setClusterFeature(env, featureKey, enabled, { allowUserOverride = true } = {}) {
+    await env.ready?.();
     const catalog = await createCatalog(env);
     try {
         const current = (await catalog.features.revisions()).find((row) => row.featureKey === featureKey);
@@ -97,6 +99,7 @@ function mergeWorkerOpts(base, extra) {
  * @param {Function} fn - async ({ client, worker, workers, model, modelProvidersPath, qualifiedModel }) => void
  */
 export async function withScriptedModel(env, opts, fn) {
+    await env.ready?.();
     if (typeof opts === "function") {
         fn = opts;
         opts = {};

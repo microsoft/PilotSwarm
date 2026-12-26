@@ -8,6 +8,7 @@ import { intakeBoundItem, intakeEnvelopeSha256, intakeItemBytes } from "../../sr
 import { runWorkflowIntakeClaim, runWorkflowIntakeSettle } from "../../src/workflow/intake-activities.ts";
 import { workflowLiveControllerInstanceId, workflowSendClientMessageId, workflowSendPrompt } from "../../src/workflow/runtime.ts";
 import { WorkflowStore, nodeExecutionIdFor } from "../../src/workflow/store.ts";
+import { rootBinding } from "./identity-root-src.js";
 
 export const INTAKE_ACTIVITY_TIMEOUT = 120_000;
 const ACTOR = { kind: "system", name: "workflow-intake-activities-test" };
@@ -64,7 +65,7 @@ export async function intakeActivityFixture(env) {
         const workflowSessionId = randomUUID();
         const runId = randomUUID();
         const owner = { provider: "test", subject: `intake-activity-owner-${randomUUID()}` };
-        await catalog.createSession(recipientSessionId, { owner });
+        await catalog.createSession(recipientSessionId, { owner, ...rootBinding() });
         expect(await catalog.createWorkflowSession(workflowSessionId, { parentSessionId: recipientSessionId, owner,
             creationConfig: { workflow: { requestSha256: "intake-activities" } } })).toEqual({ created: true });
         const compiled = compileWorkflow(SENDS);

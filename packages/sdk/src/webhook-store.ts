@@ -8,6 +8,7 @@
 import crypto from "node:crypto";
 import type pg from "pg";
 import { evaluateRoleObservation } from "../api/src/session-authz.js";
+import { sessionIdentityFromRow, signalTargetRefusal } from "./identity-sessions.js";
 import {
     ADO_WEBHOOK_EVENTS,
     GITHUB_WEBHOOK_EVENTS,
@@ -415,6 +416,28 @@ export class WebhookStore {
         ).isAdmin;
     }
 
+    /**
+     * Signals, signal endpoints and webhook bindings never target an owner-bound session, or one whose stored
+     * identity cannot be read (IDENTITY_SESSION_DENIED, 403; identity-sessions.ts signalTargetRefusal). A session with no
+     * row is left to the caller's not-found answer.
+     */
+    async assertSignalTarget(sessionId: string, action: string): Promise<void> {
+        let row: any;
+        try {
+            const res = await this.pool.query(
+                `SELECT session_id, identity_binding, identity_provider, identity_subject, root_session_id, incarnation, identity
+                   FROM ${this.s}.sessions WHERE session_id = $1 AND deleted_at IS NULL`,
+                [sessionId],
+            );
+            row = res.rows[0];
+            if (!row) return;
+        } catch {
+            row = null;
+        }
+        const refusal = signalTargetRefusal(row ? sessionIdentityFromRow(row) : null, sessionId, action);
+        if (refusal) throw refusal;
+    }
+
     private async assertTargetSessionWritable(
         viewer: WebhookViewer,
         targetSessionId: string,
@@ -438,6 +461,7 @@ export class WebhookStore {
                 throw createWebhookError("FORBIDDEN", 403, `Write access to target session '${targetSessionId.slice(0, 8)}' is required.`);
             }
         }
+        await this.assertSignalTarget(targetSessionId, "Webhook binding");
     }
 
     // ─── Signal Capability Endpoints ────────────────────────────
@@ -483,6 +507,7 @@ export class WebhookStore {
         if (sess.state && ["failed", "cancelled", "completed"].includes(sess.state)) {
             throw createWebhookError("SESSION_TERMINAL", 410, `Session ${input.sessionId.slice(0, 8)} is terminal (${sess.state}).`);
         }
+        await this.assertSignalTarget(input.sessionId, "Signal endpoint");
 
         const endpointId = `sgep_${crypto.randomBytes(8).toString("hex")}`;
         const { token, tokenHash } = mintCapabilityToken();

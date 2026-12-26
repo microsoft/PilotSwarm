@@ -4,6 +4,7 @@ import pg from "pg";
 import { PgSessionCatalog } from "../../src/cms.ts";
 import { MotdStore } from "../../src/motd-store.ts";
 import { CMS_MIGRATIONS } from "../../src/cms-migrations.ts";
+import { runCmsMigrations } from "../../src/cms-migrator.ts";
 import { runMigrations } from "../../src/pg-migrator.ts";
 import { motdToolParameters, motdCreateInput, MOTD_OPERATION_SPECS } from "../../src/motd-tools.ts";
 import { OPERATIONS, buildOperationRequest } from "../../api/src/protocol.js";
@@ -41,6 +42,8 @@ describe.skipIf(!url)("optional schedules and upgrade in real PostgreSQL", () =>
             await runMigrations(pool, schema, CMS_MIGRATIONS(schema).filter(entry => entry.version <= through), 0x63_6D_73);
             const store = new MotdStore(pool, schema);
             await run({ schema, pool, store, upgrade: async () => {
+                // A runtime start never migrates: the explicit migration, binding any earlier session to the default identity.
+                await runCmsMigrations(pool, schema, { identityUpgrade: { identity: "default" } });
                 catalog = await PgSessionCatalog.create(url, schema);
                 await catalog.initialize();
                 return catalog.motds;

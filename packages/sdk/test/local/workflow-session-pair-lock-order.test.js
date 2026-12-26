@@ -23,6 +23,7 @@ import { preflightChecks, useSuiteEnv } from "../helpers/local-env.js";
 import { createCatalog } from "../helpers/cms-helpers.js";
 import { WorkflowStore, WorkflowStoreError } from "../../src/workflow/store.ts";
 import { TYPED_INPUT_REFUSALS } from "../../src/workflow/authority.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 120_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -44,7 +45,7 @@ describe("a session's creation and a Workflow's typed input lock parent first (r
         const storePool = new pg.Pool({ connectionString: env.store, max: 4 });
         try {
             const owner = randomUUID();
-            await catalog.createSession(owner);
+            await catalog.createSession(owner, { ...rootBinding() });
             // The child's id sorts before the Workflow's, so an id-ordered pair lock takes the child first.
             const workflow = `ff${randomUUID().slice(2)}`;
             const child = `00${randomUUID().slice(2)}`;

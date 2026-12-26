@@ -27,6 +27,7 @@ import { branchScopeId, registerWorkflow, sessionQueueTransport, workflowLiveCon
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
 import { testTime } from "./local-env.js";
+import { rootBinding } from "./identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 
@@ -213,7 +214,7 @@ export async function joinRuntimeOn(base, { wrap = {}, workerConcurrency = JOIN_
         notifyParent: async () => { throw new Error("These workflows notify no parent."); },
         deleteSession: async sessionId => base.catalog.softDeleteSession(sessionId),
         wakeBackstopMs, 
-        sessionQueue: { ...sessionQueueTransport(base.client), version: async () => "1.0.83" },
+        sessionQueue: { ...sessionQueueTransport(base.client), version: async () => "1.0.90" },
         ...deps,
     });
     await runtime.start();
@@ -227,7 +228,7 @@ export async function joinRuntimeOn(base, { wrap = {}, workerConcurrency = JOIN_
  */
 export async function startJoin(base, doc) {
     const parent = randomUUID();
-    await base.catalog.createSession(parent, {});
+    await base.catalog.createSession(parent, { ...rootBinding() });
     const workflowSessionId = randomUUID();
     const created = await createWorkflow(base.host, {
         workflowSessionId, parentSessionId: parent, yaml: yamlOf(doc), actor: JOIN_ACTOR, operationId: "start", start: { inputs: {} },

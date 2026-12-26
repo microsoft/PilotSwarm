@@ -14,6 +14,7 @@ import {
     partitionRerunVisits,
 } from "../../src/workflow/rerun.ts";
 import { WorkflowStoreError, nodeExecutionIdFor } from "../../src/workflow/store.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const ACTOR = { kind: "user", provider: "entra", subject: "owner-sub-1", name: "Owner" };
@@ -77,7 +78,7 @@ async function seedEndedSourceWorkflow(client, opts = {}) {
     if (!compiled.valid) throw new Error(JSON.stringify(compiled.diagnostics));
     try {
         if (!opts.ownerId) {
-            await client._catalog.createSession(ownerId);
+            await client._catalog.createSession(ownerId, { ...rootBinding() });
         }
         await client._catalog.createWorkflowSession(wfId, {
             parentSessionId: ownerId,

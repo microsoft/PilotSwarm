@@ -33,6 +33,7 @@ import {
     withPackageUpdates,
 } from "../../src/workflow/session-definitions.ts";
 import { workflowDefinitionFromTool } from "../../src/workflow/definition-tool.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -149,7 +150,7 @@ async function harness() {
     };
     const host = { catalog: h.catalog, store: h.store, duroxideClient, packageWorkflows: createPackageWorkflowSource({ catalog: h.catalog, artifactStore }) };
     const session = randomUUID();
-    await h.catalog.createSession(session, { owner: OWNER });
+    await h.catalog.createSession(session, { owner: OWNER, ...rootBinding() });
     return { h, host, session, release, ops, tag, publish, releaseFiles, artifactStore, dispatched };
 }
 
@@ -427,7 +428,7 @@ describe("a package's Workflow Definitions (stage 2.3)", () => {
             expect(missing).toMatchObject({ ok: false, error: { code: "PACKAGE_WORKFLOW_NOT_FOUND" } });
             // A coordinating session (made for release-watch) starts its own without any agent list.
             const coordinating = randomUUID();
-            await h.catalog.createSession(coordinating, { owner: OWNER });
+            await h.catalog.createSession(coordinating, { owner: OWNER, ...rootBinding() });
             await attachSessionPackageWorkflow(host, { ownerSessionId: coordinating, ref: `${release}/release-watch`, viewer: VIEWER, actor: ENGINE,
                 operationId: "coordinate", by: "system", workflowRef: `${release}/release-watch` });
             expect((await h.catalog.getSession(coordinating)).workflowRef).toBe(`${release}/release-watch`);
@@ -486,7 +487,7 @@ describe("a package's Workflow Definitions (stage 2.3)", () => {
             await refused(mgmt.prepareSessionForWorkflow(`nothing-${tag}/x`, VIEWER), "PACKAGE_WORKFLOW_NOT_FOUND");
             // The coordinating session: attached, its row's workflowRef and title.
             const session = randomUUID();
-            await h.catalog.createSession(session, { owner: OWNER });
+            await h.catalog.createSession(session, { owner: OWNER, ...rootBinding() });
             const attached = await mgmt.attachSessionWorkflowPackage(session, { ref: prepared.ref, operationId: "coordinate", coordinating: true, title: prepared.title },
                 { principal: VIEWER });
             expect(attached).toMatchObject({ revision: 1, created: true });
@@ -537,7 +538,7 @@ describe("a package's Workflow Definitions (stage 2.3)", () => {
             expect(prepared).toMatchObject({ semver: "1.0.0", packageId: expect.any(String), sha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
             // The prepared version, unchanged: attached at that version.
             const same = randomUUID();
-            await h.catalog.createSession(same, { owner: OWNER });
+            await h.catalog.createSession(same, { owner: OWNER, ...rootBinding() });
             expect(await coordinate(same, prepared)).toMatchObject({ revision: 1, created: true, package: { semver: "1.0.0" } });
             // A version and its package id must come together.
             await refused(mgmt.attachSessionWorkflowPackage(same, { ref, operationId: "half", packageId: prepared.packageId }, { principal: VIEWER }),
@@ -545,7 +546,7 @@ describe("a package's Workflow Definitions (stage 2.3)", () => {
             // 1.1.0 becomes active between prepare and attach: nothing is attached.
             await publish(release, "1.1.0", releaseFiles(45, "1.1.0"));
             const changed = randomUUID();
-            await h.catalog.createSession(changed, { owner: OWNER });
+            await h.catalog.createSession(changed, { owner: OWNER, ...rootBinding() });
             const refusal = await refused(coordinate(changed, prepared), "PACKAGE_VERSION_CHANGED");
             expect(refusal.message).toMatch(/now 1\.1\.0, not the one its instructions describe\. Nothing was attached/);
             expect(refusal.status).toBe(409);
@@ -555,7 +556,7 @@ describe("a package's Workflow Definitions (stage 2.3)", () => {
             expect(again.semver).toBe("1.1.0");
             await h.catalog.setAgentPackageEnabled(release, false, OWNER, false, { scope: "shared" });
             const gone = randomUUID();
-            await h.catalog.createSession(gone, { owner: OWNER });
+            await h.catalog.createSession(gone, { owner: OWNER, ...rootBinding() });
             await refused(coordinate(gone, again), "PACKAGE_WORKFLOW_NOT_FOUND");
             await nothingAttached(gone);
         } finally {

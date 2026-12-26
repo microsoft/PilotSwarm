@@ -285,8 +285,17 @@ describe("issue 513: one record of the opening prompt when an attempt returns ea
 
     it("a refused attempt whose read of the session row fails throws: the hold never guesses", async () => {
         const cms = sessionCms();
-        const getSession = vi.fn(async () => { throw new Error("database unavailable"); });
+        // Since 84a5d31fa only a transient read failure is thrown (the orchestration retries it); any other is a final refusal.
+        const getSession = vi.fn(async () => { throw Object.assign(new Error("database unavailable"), { code: "ECONNRESET" }); });
         await expect(attempt(cms, { turnIndex: 0, retryCount: 1 }, { catalog: { ...cms.budget("pause"), getSession } })).rejects.toThrow();
+        expect(cms.openingRows()).toEqual([]);
+    });
+
+    it("a refused attempt whose read of the session row fails for good is a final refusal: the hold never guesses", async () => {
+        const cms = sessionCms();
+        const getSession = vi.fn(async () => { throw new Error("database unavailable"); });
+        await expect(attempt(cms, { turnIndex: 0, retryCount: 1 }, { catalog: { ...cms.budget("pause"), getSession } }))
+            .resolves.toMatchObject({ type: "error", message: expect.stringContaining("its session lineage could not be read") });
         expect(cms.openingRows()).toEqual([]);
     });
 });

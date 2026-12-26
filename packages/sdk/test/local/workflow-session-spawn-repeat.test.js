@@ -10,6 +10,7 @@ import { useSuiteEnv } from "../helpers/local-env.js";
 import { spawnWorkflowCompatFromTool } from "../../src/workflow/definition-tool.ts";
 import { sha256Hex } from "../../src/workflow/json.ts";
 import { openWorkflowStore } from "../helpers/workflow-request-fixture.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -33,7 +34,7 @@ describe("G2: an exact spawn_workflow repeat is answered from its save's receipt
         try {
             const host = { catalog: h.catalog, store: h.store, duroxideClient: recordingClient() };
             const session = randomUUID();
-            await h.catalog.createSession(session, { owner: OWNER });
+            await h.catalog.createSession(session, { owner: OWNER, ...rootBinding() });
             // The worker "crashes" in the start, after the save committed: the Workflow's definition is never stored.
             let crashes = 0;
             const crashing = Object.create(h.store);

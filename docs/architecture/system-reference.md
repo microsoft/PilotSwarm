@@ -204,7 +204,7 @@ PilotSwarm stores base coordination metadata in CMS without changing existing se
 - `sessions.short_summary`, `sessions.summary_state`, and `sessions.summary_updated_at` hold the agent-maintained live summary state.
 - `session_child_outcomes` stores the current child contract/result row plus JSON revision history for parent/child coordination.
 
-Management APIs include `createSessionGroup`, `updateSessionGroup`, `listSessionGroups` (viewer-scoped: only the caller's own groups, admins included), `listGroupSessions`, `placeSessionsInGroup` (viewer-private placement; requires only read access to each session; `moveSessionsToGroup`/`assignSessionsToGroup` are deprecated aliases), `deleteSessionGroup`, `updateSessionSummary`, `sendSessionMessage`, and `replySessionMessage`. Deleting a group clears the owner's placements and never touches sessions, so non-empty groups delete cleanly.
+Management APIs include `createSessionGroup`, `updateSessionGroup`, `listSessionGroups` (viewer-scoped: only the caller's own groups, admins included), `listGroupSessions`, `placeSessionsInGroup` (viewer-private placement; requires only read access to each session; `moveSessionsToGroup`/`assignSessionsToGroup` are deprecated aliases), `deleteSessionGroup`, `updateSessionSummary`, `sendSessionMessage`, and `replySessionMessage`. Deleting a group clears the owner's placements and never touches sessions, so non-empty groups delete cleanly. A group's member count and its member listing (`listGroupSessions`, given the placement viewer) apply the same identity rule as a scoped session page: each stored identity name's current registered visibility, so a private identity's session is listed only for its owner and a name that is no longer registered is not listed.
 
 ### PilotSwarmSessionStatus — Session State Machine
 
@@ -288,6 +288,7 @@ ManagedSession injects these tools into every `CopilotSession.send()` call. They
 | `cron` | seconds: number, reason: string, action?: "cancel" | **Aborts turn.** Returns `{ type: "cron" }` so the orchestration owns a recurring schedule. Use for monitors, forever-loops, and periodic digests. |
 | `ask_user` | question: string, choices?: string[], allowFreeform?: boolean | Always **aborts turn**, returns `{ type: "input_required" }`. Orchestration waits for user response. |
 | `list_available_models` | — | Inline response (no abort). Returns model summary. |
+| `list_logical_identities` | — | Inline response (no abort). Read only. Returns `{ selectable, current }`: the session owner's identity picker choices as `[name, description]` pairs, in the picker's order, and the session's bound identity as `[name, description]` (kept as current when the owner can no longer choose it). Resolved from persisted session state on every call: the tree owner, the binding, and the picker context the root was created in (`{ surface, personSignedIn }`, migration 0114, immutable; an owner-bound identity is listed only where a person signed in); never the viewer, a triggering user or the executor. Refusals: `LOGICAL_IDENTITY_OWNER_UNKNOWN`, `LOGICAL_IDENTITY_BINDING_UNRESOLVED`, `LOGICAL_IDENTITY_CONTEXT_UNAVAILABLE`, `IDENTITY_BIND_CHECK_UNAVAILABLE`; none falls back to the default identity. No credential, no write. |
 
 ### Sub-Agent Tools
 

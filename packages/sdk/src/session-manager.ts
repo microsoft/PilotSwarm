@@ -1,13 +1,18 @@
-import { CapabilityCatalog, capabilityHash, ownedAndStaticCapabilityInventory, withWorkflowsOn, capabilityOwnership, visibleCapabilitySource, parseCapabilityRef, resolveCapabilitySource, workspaceCapabilityHits, type CapabilitySource, type CapabilityState } from "./capability-catalog.js";
+import { CapabilityCatalog, capabilityHash, ownedAndStaticCapabilityInventory, withWorkflowsOn, capabilityOwnership, visibleCapabilitySource, parseCapabilityRef, resolveCapabilitySource, workspaceCapabilityHits, type CapabilitySelection, type CapabilitySource, type CapabilityState } from "./capability-catalog.js";
+import { identityRegistry, isBuiltinToolDefinition, packageToolOrigin, mcpCanonicalServerId as mcpCanonicalServerIdFor, mcpDeclaredToolNames, mcpPublishedBinding, mcpStdioRunAsConflict, mcpTransportBindingOf } from "./identity-registry.js";
+import { boundSessionIdentity, resolveSessionIdentityId, storedIdentityBinding } from "./identity-sessions.js";
+import { listLogicalIdentities, LogicalIdentityCatalogError, LOGICAL_IDENTITY_BINDING_UNRESOLVED, LOGICAL_IDENTITY_OWNER_UNKNOWN, type LogicalIdentityCatalog, type LogicalIdentityPickerContext } from "./logical-identity-catalog.js";
+import { cliBuiltinIdentityBinding, defaultOnlyCallerIdentity, evaluateToolIdentity, mcpPreCallDecision, mcpToolIdentityDecision, TOOL_CALLER_DENIED, toolIdentityBinding, toolIdentityHookDecision, markSessionToolOrigin, type McpSessionServers, type SessionToolBindingView } from "./tool-identity-check.js";
+import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
 import { systemSender } from "./message-sender.js";
 import { bindCapabilities, nextCapabilityState, validatePackageRequest } from "./capability-runtime.js";
-import { mcpAllowlistAdmits, type McpAllowlistAgent } from "./mcp-loader.js";
+import { mcpAllowlistAdmits, mcpServerServesIdentity, type McpAllowlistAgent } from "./mcp-loader.js";
 import { baseAgentInstructions, resolveBaseAgentPolicy } from "./base-agent-policy.js";
-import { NativeTaskAccess, NATIVE_SYNCHRONOUS_TOOLS, NATIVE_TASK_NAMES, type NativeTaskTools } from "./native-task-policy.js";
+import { NativeTaskAccess, NATIVE_SYNCHRONOUS_TOOLS, NATIVE_TASK_NAMES, type NativeTaskName, type NativeTaskTools } from "./native-task-policy.js";
 import { linkSkillFolders, resolveWorkspaceAdoption, RepoAgentAccess, type AdoptionSource } from "./workspace-repo-agents.js";
 import { attachedFoldersOf, resolveWorkspaceLoads } from "./workspace-loads.js";
 import { withWorkspaceLoad } from "./capability-catalog.js";
-import { NATIVE_BUILTIN_AGENTS, NATIVE_EXCLUDED_TOOLS, UNADOPTED_RUNTIME_TOOLS, nativeSubagentGuidance, nativeSubagentDefinitions, nativeSubagentHooks, guardNativeExternalTools, limitNativeAgents, nativeWorkflowToolLimit } from "./native-subagents.js";
+import { NATIVE_BUILTIN_AGENTS, NATIVE_EXCLUDED_TOOLS, UNADOPTED_RUNTIME_TOOLS, nativeSubagentGuidance, nativeSubagentDefinitions, nativeSubagentHooks, guardNativeExternalTools, limitNativeAgents, nativeWorkflowToolLimit, assertNativeMcpSelection, assertNativeMcpEntries } from "./native-subagents.js";
 import type { FeatureFlagCache } from "./feature-flag-cache.js";
 import { createFeatureTools, FEATURE_OPERATION_SPECS } from "./feature-tools.js";
 import { createMotdTools, MOTD_OPERATION_SPECS, type MotdArtifactImage } from "./motd-tools.js";
@@ -49,10 +54,12 @@ import { SESSION_STATE_MISSING_PREFIX, type AbortTurnResult, type ManagedSession
 import type { ModelDescriptor, ModelProviderRegistry, ToolCatalogCapability } from "./model-providers.js";
 import { applyReasoningEffortToProviderConfig, catalogModelNames, providerTypeUsesWorkloadIdentity } from "./model-providers.js";
 import { clipDescription, sessionCanReadWorkerDisk } from "./skills.js";
+import { identityFactsDisabledError, identityOwnerTokenToolNames } from "./identity-sessions.js";
 import { createFactTools } from "./facts-tools.js";
 import { createToolFactsAccessor } from "./tool-facts-accessor.js";
 import { createScriptSessionTools } from "./workflow/session-tools.js";
 import { createCanvasOperations } from "./canvas-operations.js";
+import { normalizeCanvasResponseContract } from "./canvas-app-manifest.js";
 import { canonicalJson } from "./workflow/json.js";
 import { WORKFLOW_TOOL_POLICY, WorkflowToolAuthorityError, captureWorkflowTools, isWorkflowCanvasTool, isWorkflowControlTool, readWorkflowToolBinding, workflowAgentStepBinding, workflowParentContextUnavailable, workflowToolPermission, workflowToolAliases, workflowToolGrant, workflowToolGrantHashMatches,
     type WorkflowToolBinding, type WorkflowToolGrant, type WorkflowAgentToolContext } from "./workflow/tool-policy.js";
@@ -75,7 +82,8 @@ import { PROVIDER_REMOVED_MODEL_SOURCE } from "./provider-budgets.js";
 import { attachWorkloadIdentity } from "./wif-credentials.js";
 import { pinToolsNeverDefer } from "./tool-pinning.js";
 import type { SessionCatalog } from "./cms.js";
-import { resolveEffectiveSpawnOwner, SYSTEM_USER_PRINCIPAL } from "./cms.js";
+import { resolveEffectiveSpawnOwner, SYSTEM_USER_PRINCIPAL, type UserPrincipal } from "./cms.js";
+import { eligibleModelProviderIds } from "./model-eligibility.js";
 interface SpawnToolAuthority {
     parent: Awaited<ReturnType<SessionCatalog["getSession"]>> | undefined;
     owner: WorkflowToolBinding["owner"] | null;
@@ -101,9 +109,18 @@ import { approvePermissionForSession, mcpPermissionMethod } from "./permissions.
 import { workflowTestPermission } from "./workflow/test-agent-tools.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker, type SnapshotProbe } from "./snapshot-protocol.js";
+import { DEFAULT_IDENTITY_MODE, IDENTITY_SESSIONS_DISABLED, IDENTITY_SESSION_DENIED, runAsMeRegistered, type SessionIdentityMode, identitySessionBasePrompt, identitySessionToolDeclarations, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsDisabledReason, IDENTITY_LOOKUP_UNAVAILABLE, identityTreeSettingFlags, identityLineageLookupRefusal, identityParentMissing, identityParentUnavailable, parentReadWithin, PARENT_READ_TIMEOUT_MS } from "./identity-sessions.js";
+import { isTransientCmsError } from "./cms-retry.js";
+import { runAsMeBlockerSummary, type RunAsMeEligibility } from "./identity-eligibility.js";
+import { catalogSessionFeatures } from "./identity-features.js";
+import { RESTRICTIVE_IDENTITY_FEATURES, REGULAR_SESSION_POLICY, LEGACY_RESTRICTED_SESSION_POLICY, type IdentitySessionPolicy } from "./identity-registry.js";
+import { identityDiscoverySources, identityRouteRefusal, identityToolOffered, identityToolPolicy, identityToolRoute, identityToolRunnable, identityUsePackageRefusal, identityVisibleSelections, isIdentityFactsOffTool, isShellTool, type IdentityCapabilityToolDecision, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import { identityMcpRelayServers, type IdentityMcpRelayHost } from "./identity-mcp-relay.js";
+import { createMcpHttpGate, type McpHttpGateHost, type McpHttpGateUserSend } from "./mcp-http-gate.js";
+import { createStdioHostRegistry, STDIO_HOST_TICKET_ENV, type StdioHostInfo, type StdioHostRegistry } from "./stdio-host.js";
 
 const DEFAULT_SESSION_STATE_DIR = path.join(os.homedir(), ".copilot", "session-state");
 const DEHYDRATE_STORE_MAX_RETRIES = 1;
@@ -335,6 +352,10 @@ export interface AgentCopyEntry {
     initialRequiredTool?: string;
     workflows?: string[];
     nativeTaskTools?: NativeTaskTools;
+    /** The agent's platform tool ceiling (agent front matter, schemaVersion 6); absent means none. */
+    toolCeiling?: string[];
+    /** The agent runs only as a top-level session (agent front matter, schemaVersion 6). */
+    rootOnly?: boolean;
     kind: "app-agent" | "app-system-agent" | "pilotswarm-system-agent";
     descriptor?: import("./prompt-layers.js").PromptLayerDescriptor;
     namespace?: string | null;
@@ -374,6 +395,17 @@ export class BoundAgentPackageUnavailableError extends Error {
     constructor(readonly packageId: string, message = `The bound agent package "${packageId}" is no longer available to this session.`) {
         super(message);
         this.name = "BoundAgentPackageUnavailableError";
+    }
+}
+
+/** A root-only agent (front matter rootOnly) was bound as a child, a Workflow agent node, or where its place is unknown. */
+export class AgentPlacementError extends Error {
+    readonly code = "AGENT_ROOT_ONLY";
+    readonly status = 400;
+
+    constructor(message: string) {
+        super(message);
+        this.name = "AgentPlacementError";
     }
 }
 
@@ -516,8 +548,26 @@ export interface WorkerDefaults {
      * refills it in place on every plugin reload.
      */
     mcpAllowedAgents?: Map<string, Set<string>>;
+    /**
+     * Deployment servers' `identityContexts` (server name → "default" and/or "user"). A server without an entry serves
+     * "default" only. Held BY REFERENCE from the worker.
+     */
+    mcpIdentityContexts?: Map<string, Set<string>>;
+    /** Deployment servers' `credentialTarget` (server name → identity token target). Held BY REFERENCE. */
+    mcpCredentialTargets?: Map<string, string>;
+    /** The worker's identity MCP relay, or null when user-token delegation is off. */
+    identityMcpRelay?: () => IdentityMcpRelayHost | null;
+    /** The owner's route for an owner-bound executor of an HTTP MCP call (the user fetch), or null when it is off. */
+    mcpUserSend?: () => McpHttpGateUserSend | null;
+    /**
+     * Whether a named agent copy may run as you, computed by the worker now (null: the worker does not have it).
+     * Without it, no named agent starts in an owner-bound tree.
+     */
+    runAsMeAgentEligibility?: (agent: { name: string; packageId?: string | null; identityId?: string | null }) => RunAsMeEligibility | null;
     /** Every server name the deployment defines — a package may not redefine one. Held BY REFERENCE. */
     deploymentMcpNames?: Set<string>;
+    /** The trusted canonical id of a session's server (deployment "<name>", package "pkg:<packageId>/<name>"); null: no rows. */
+    mcpCanonicalServerId?: (name: string, sources?: readonly CapabilitySource[]) => string | null;
     /**
      * @deprecated Use `modelProviders` instead. Kept for backwards compatibility.
      * Custom LLM provider config (BYOK). Passed to every session.
@@ -678,6 +728,53 @@ export interface WorkspaceFingerprintPart {
 export function workflowAgentToolAllowlist(config: { workflowToolLimit?: string[]; workflowAgentChild?: boolean }): string[] | null {
     if (!Array.isArray(config.workflowToolLimit)) return null;
     return [...new Set([...config.workflowToolLimit, ...(config.workflowAgentChild === true ? [WORKFLOW_AGENT_COMPLETION_TOOL] : [])])].sort();
+}
+
+/** Names of an MCP tool that a Workflow tool limit may use: `server-tool`, `server/tool` and `mcp:server-tool`. */
+function mcpToolLimitNames(server: string, tool: string): string[] {
+    return [`${server}-${tool}`, `${server}/${tool}`, `mcp:${server}-${tool}`, `custom:${server}-${tool}`];
+}
+
+/**
+ * The MCP part of an identity session's CLI tool list. The session holds only the servers that serve "user", so without
+ * a Workflow limit every tool of those servers is offered (`mcp:*`); under a limit, only the limit's MCP entries.
+ */
+export function identityMcpToolAllowlist(servers: readonly string[], workflowAllowlist: readonly string[] | null): string[] {
+    if (!servers.length) return [];
+    if (!workflowAllowlist) return ["mcp:*"];
+    return workflowAllowlist.filter(name => servers.some(server => {
+        const bare = name.startsWith("mcp:") ? name.slice("mcp:".length) : name;
+        return bare.startsWith(`${server}-`) || bare.startsWith(`${server}/`);
+    }));
+}
+
+/**
+ * The tools offered to a session bound to an agent with a tool ceiling: its platform tools (those the session would be offered
+ * otherwise, or every name the ceiling lists when nothing else limits them) cut to the ceiling, plus the MCP tools of the
+ * servers it keeps. The ceiling never adds a tool another limit removed.
+ */
+export function agentCeilingToolAllowlist(ceiling: readonly string[], platformAllowlist: readonly string[] | null,
+    servers: readonly string[], workflowAllowlist: readonly string[] | null): string[] {
+    const named = (name: string) => ceiling.includes(name) || ceiling.includes(`custom:${name}`)
+        || (name.startsWith("custom:") && ceiling.includes(name.slice("custom:".length)));
+    const platform = (platformAllowlist ?? ceiling).filter(name => !name.startsWith("mcp:") && named(name));
+    return [...new Set([...platform, ...identityMcpToolAllowlist(servers, workflowAllowlist)])].sort();
+}
+
+/**
+ * May an identity session call this MCP tool? Its server is kept, the server lists it, and a Workflow limit names it. The
+ * runtime may report the tool as its wire name or as "<server>-<tool>"; the offered list holds wire names (the methods
+ * whose rows admit the caller).
+ */
+export function identityMcpToolPermitted(servers: Record<string, { tools?: unknown }>, server: unknown, tool: unknown,
+    workflowAllowlist: readonly string[] | null): boolean {
+    if (typeof server !== "string" || typeof tool !== "string" || !Object.hasOwn(servers, server)) return false;
+    const listed = servers[server]?.tools;
+    if (!Array.isArray(listed)) return false;
+    const wire = listed.includes("*") || listed.includes(tool) ? tool
+        : tool.startsWith(`${server}-`) && listed.includes(tool.slice(server.length + 1)) ? tool.slice(server.length + 1) : null;
+    if (wire === null) return false;
+    return !workflowAllowlist || mcpToolLimitNames(server, wire).some(name => workflowAllowlist.includes(name));
 }
 
 /**
@@ -942,6 +1039,57 @@ export function withWorkflowVisitDeny(hooks: SessionConfig["hooks"], decided: ((
 }
 
 /**
+ * WO-TOOL-DECL gaps 4 and 5: the identity check of the calls PilotSwarm holds no handler for, on every call. The CLI runs
+ * its built-ins (bash, view, edit, ...) and MCP tools itself, so guardToolIdentityHandlers never sees them, and an
+ * approve-for-session decision means the permission handler is not asked again. Outermost around the session's hooks, so
+ * a parent's and a native task's calls both pass here before anything else: a refused call reaches no other hook.
+ * - onPreToolUse: a CLI built-in on its "builtin:<name>" row, an MCP method ("<server>-<tool>") on its exact (canonical
+ *   server, wire name) row, matched against the session's trusted servers with no prefix tie-break
+ *   (toolIdentityHookDecision); a refusal is a deny with "<code>: <message>". Any other tool is PilotSwarm's or the
+ *   deployment's, checked by its handler guard, and goes on to the inner hooks.
+ * - onPreMcpToolCall: the reported server must be one of the session's servers, and its (server, method) pair is decided
+ *   on its current row (mcpPreCallDecision); a refusal throws an Error whose message starts with the code.
+ * The caller is the root session's trusted identity (resolveCaller), never the call's own session id; one that cannot
+ * be established refuses both kinds with IDENTITY_LOOKUP_UNAVAILABLE. An MCP method without a row is MCP_TOOL_UNDECLARED
+ * for every caller.
+ */
+export function withToolIdentityDeny(
+    hooks: SessionConfig["hooks"],
+    opts: {
+        resolveCaller: () => Promise<string | null>;
+        /** The session's trusted MCP servers: CLI server name → canonical server id (null: no rows can apply). */
+        mcpServers: McpSessionServers;
+        /** The session's own handler-held tools: never bound to an MCP server's row, whatever their name. */
+        sessionToolNames?: readonly string[];
+    },
+): SessionConfig["hooks"] {
+    const caller = async (): Promise<string | null> => {
+        try { return (await opts.resolveCaller()) ?? null; } catch { return null; }
+    };
+    const inner = hooks as any;
+    return {
+        ...hooks,
+        onPreToolUse: async (input: any, invocation: any) => {
+            const decision = toolIdentityHookDecision({
+                toolName: input?.toolName, mcpServers: opts.mcpServers,
+                sessionToolNames: opts.sessionToolNames, callerIdentityId: await caller(),
+            });
+            if (decision && !decision.ok) {
+                return { permissionDecision: "deny" as const, permissionDecisionReason: `${decision.code}: ${decision.message}` };
+            }
+            return inner?.onPreToolUse?.(input, invocation);
+        },
+        onPreMcpToolCall: async (input: any, invocation: any) => {
+            const decision = mcpPreCallDecision({
+                serverName: input?.serverName, toolName: input?.toolName, mcpServers: opts.mcpServers, callerIdentityId: await caller(),
+            });
+            if (!decision.ok) throw new Error(`${decision.code}: ${decision.message}`);
+            return inner?.onPreMcpToolCall?.(input, invocation);
+        },
+    } as SessionConfig["hooks"];
+}
+
+/**
  * Session workspaces (section 4.10): one folder attached on this worker for a
  * session and not released yet. The working folder has no `attachment`.
  */
@@ -996,6 +1144,8 @@ function folderReleaseRequest(
  * a NUL, so the separator cannot occur inside one.
  */
 const WORKSPACE_ROOT_CLIENT_SEPARATOR = "\0workspace-root:";
+/** A session's owner has no GitHub Copilot key (the web API answers 400); also the turn-start refusal for a worker with none. */
+const GHCP_KEY_MISSING = "GHCP_KEY_MISSING";
 /**
  * Pool-key part for a provider type's Copilot integration id
  * (ModelProviderConfig.copilotIntegrationId). A client with one is its own
@@ -1276,6 +1426,36 @@ export function pinWorkflowWorkspaceConfig(
     return config;
 }
 
+/**
+ * Whether an owner-bound session bound to `identityId` may use `server` from `sourceId`: a static (deployment) source
+ * exports it, no other capability source exports the same name, and the server's identityContexts lists that exact
+ * identity. The worker keeps one identityContexts entry per name, so an approval is bound to a definition only when the
+ * name has exactly one.
+ */
+export function identityMcpServerAdmitted(sources: CapabilitySource[], sourceId: string, server: string,
+    contexts: ReadonlyMap<string, ReadonlySet<string>> | undefined, identityId: string | null): boolean {
+    const exporters = sources.filter(source => Object.hasOwn(source.mcpServers ?? {}, server));
+    return exporters.length === 1 && exporters[0].id === sourceId && exporters[0].source === "static"
+        && mcpServerServesIdentity(contexts, server, identityId, identityRegistry().defaultIdentity().id);
+}
+
+/**
+ * The selections an owner-bound session may bind: per selection, only the MCP servers identityMcpServerAdmitted allows and
+ * the tools `toolAdmitted` admits (the manifest rule for the caller, ASME-ATTACH; none without it). A selection left
+ * with neither is dropped.
+ */
+export function identityMcpSelections(selections: CapabilitySelection[], sources: CapabilitySource[],
+    contexts: ReadonlyMap<string, ReadonlySet<string>> | undefined, identityId: string | null,
+    toolAdmitted?: (sourceId: string, name: string) => boolean): CapabilitySelection[] {
+    const out: CapabilitySelection[] = [];
+    for (const selection of selections) {
+        const mcpServers = selection.mcpServers.filter(server => identityMcpServerAdmitted(sources, selection.sourceId, server, contexts, identityId));
+        const tools = toolAdmitted ? selection.tools.filter(name => toolAdmitted(selection.sourceId, name)) : [];
+        if (mcpServers.length > 0 || tools.length > 0) out.push({ ...selection, tools, mcpServers });
+    }
+    return out;
+}
+
 export class SessionManager {
     /**
      * Resolved inspect viewers, keyed by session id. Static so it is shared
@@ -1481,6 +1661,13 @@ export class SessionManager {
     private workflowExecutorFailures = new Map<string, Set<WorkflowToolBarrier>>();
     /** Only application-supplied tools; resolved registry/platform handlers are never cached as inputs. */
     private sessionApplicationTools = new Map<string, Tool<any>[]>();
+    /**
+     * SESSION-TOOL-BIND: per session, the exact application tools setConfig bound by name, under one configuration
+     * version. Replaced as a whole by each setConfig, dropped when the session ends; never shared across sessions and
+     * never held on a tool object.
+     */
+    private sessionToolBindings = new Map<string, { readonly version: number; readonly tools: ReadonlyMap<string, object> }>();
+    private sessionToolBindingVersion = 0;
     /** One authorized agent snapshot per turn, also used by dynamic prompt callbacks. */
     private sessionAgentCopies = new Map<string, AgentCopyEntry | undefined>();
     /** CLI declarations and MCP grants require a new SDK handle when they change. */
@@ -1528,6 +1715,18 @@ export class SessionManager {
     private sessionLocks = new Map<string, Promise<void>>();
     /** Last local activity per session — feeds the autonomous eviction clock. */
     private sessionLastTouchedAt = new Map<string, number>();
+    /** Identity sessions: a session's identity mode never changes once created, so it is read once. */
+    private sessionIdentityModes = new Map<string, SessionIdentityMode>();
+    /** The resolved trusted tool caller identity of each session (WO-TOOL-DECL); a session's identity never changes. */
+    private toolCallerIdentities = new Map<string, string>();
+    /** The bound identity of each session's MCP calls (_mcpCallerIdentityId), once resolved. */
+    private mcpCallerIdentities = new Map<string, string>();
+    /** The session-bound HTTP MCP gate, created on first use. */
+    private mcpHttpGate: McpHttpGateHost | null = null;
+    /** The worker-owned STDIO MCP hosts, created on first use. */
+    private stdioHosts: StdioHostRegistry | null = null;
+    /** A session's STDIO host teardown in progress: a later dispatch or destroy waits for it. */
+    private mcpHostTeardowns = new Map<string, Promise<void>>();
     /** Number of idle/drain eviction attempts skipped because snapshot probing failed (issue #317). Read by tests only. */
     private evictionProbeSkips = 0;
     private readonly adminScope: AdminScope;
@@ -1555,6 +1754,8 @@ export class SessionManager {
     artifactStore: import("./session-store.js").ArtifactStore | null = null;
     /** Whether this worker runs workflow scripts; set by the worker at start. On by default (an opt-out since 2026-11-08T15:45Z). */
     workflowScriptsEnabled = true;
+    /** The deployment's step-kind policy (PILOTSWARM_WORKFLOW_STEP_KINDS); set by the worker at start, null for none. */
+    workflowStepKinds: import("./workflow/step-kind-policy.js").WorkflowStepKindPolicy | null = null;
     /** The worker's provider-type catalog; null until the worker loads it. */
     private modelProviderTypes: import("./model-providers.js").ModelProviderRegistry | null = null;
 
@@ -1564,27 +1765,100 @@ export class SessionManager {
         this.clientSessionConfigs.set(sessionId, config);
         if (config.tools?.length) this.sessionApplicationTools.set(sessionId, [...config.tools]);
         else this.sessionApplicationTools.delete(sessionId);
+        this._bindSessionTools(sessionId, config.tools ?? []);
+    }
+
+    /**
+     * SESSION-TOOL-BIND: bind a session's application tools, replacing its previous binding at once. A built-in or a
+     * package tool is never bound here (it keeps its own origin's row), and a name given twice binds neither copy. The
+     * binding only says which exact object this session offers under a name; its "tool:<name>" row decides every offer
+     * and call, live.
+     */
+    private _bindSessionTools(sessionId: string, tools: readonly unknown[]): void {
+        const bound = new Map<string, object>();
+        const repeated = new Set<string>();
+        const taken: string[] = [];
+        for (const tool of tools) {
+            if (!tool || typeof tool !== "object") continue;
+            const name = (tool as { name?: unknown }).name;
+            if (typeof name !== "string" || !name || isBuiltinToolDefinition(tool) || packageToolOrigin(tool)) continue;
+            if (this._sessionToolNameTaken(tool)) { taken.push(name); continue; }
+            if (bound.has(name) || repeated.has(name)) {
+                bound.delete(name);
+                repeated.add(name);
+                continue;
+            }
+            bound.set(name, tool);
+        }
+        if (bound.size) this.sessionToolBindings.set(sessionId, Object.freeze({ version: ++this.sessionToolBindingVersion, tools: bound }));
+        else this.sessionToolBindings.delete(sessionId);
+        if (taken.length || repeated.size) {
+            console.warn(`[SessionManager] session=${sessionId} per-session tools not bound (a worker-registered, built-in, package or MCP tool owns the name, or the name is given twice): ${[...taken, ...repeated].join(", ")}`);
+        }
+    }
+
+    /**
+     * SESSION-TOOL-BIND (Security finding 1): each of the session's own application tools in a turn's resolved set is
+     * replaced by a per-session copy that carries its session origin, so its offer and every call (through any later
+     * wrapper) take only this session's live binding, never a worker-global row of the same name. A tool bound at this
+     * view keeps working while that binding is in force; any other (undeclared, repeated, replaced) is refused. The
+     * worker's own registered object, a built-in and a package tool keep their own rows.
+     */
+    private _markSessionTools(sessionId: string, tools: Tool<any>[], view: SessionToolBindingView): Tool<any>[] {
+        const own = this.sessionApplicationTools.get(sessionId);
+        if (!own?.length) return tools;
+        return tools.map((tool) => {
+            if (!own.includes(tool) || isBuiltinToolDefinition(tool) || packageToolOrigin(tool)) return tool;
+            const name = String((tool as { name?: unknown }).name ?? "");
+            if (this.toolRegistry.get(name) === tool) return tool;
+            const bound = view.bound(name, tool);
+            return markSessionToolOrigin(tool, bound ? () => view.bound(name) : () => false);
+        });
+    }
+
+    /**
+     * SESSION-TOOL-BIND (Security condition 1, ruling 3): a session's own tool never takes the place of a worker-registered
+     * tool, a built-in (PilotSwarm or Copilot CLI), a package tool or an MCP method's CLI tool ("<server>-<method>") of its
+     * name. Such a tool is never bound
+     * and is left out of the session's composed tools, so the other tool keeps its own row and handler. The worker's own
+     * registered object is not a session tool (it keeps its global row).
+     */
+    private _sessionToolNameTaken(tool: unknown): boolean {
+        const name = tool && typeof tool === "object" ? (tool as { name?: unknown }).name : undefined;
+        if (typeof name !== "string" || !name) return false;
+        if (this.toolRegistry.get(name) === tool) return false;
+        // Ruling 3: a name the worker registers belongs to the worker's tool; a session tool of that name is never bound.
+        if (this.toolRegistry.has(name)) return true;
+        if ((PILOTSWARM_BUILTIN_TOOL_NAMES as readonly string[]).includes(name)
+            || (COPILOT_CLI_BUILTIN_TOOL_NAMES as readonly string[]).includes(name)) return true;
+        const sources = this.workerDefaults.getCapabilitySources?.() ?? [];
+        if (this.packageToolNames.has(name) || sources.some(source => source.packageId && source.tools.has(name))) return true;
+        const servers = new Set<string>([
+            ...Object.keys(this.workerDefaults.mcpServers ?? {}), ...Object.keys(this.workerDefaults.baseMcpServers ?? {}),
+            ...(this.workerDefaults.deploymentMcpNames ?? []), ...sources.flatMap(source => Object.keys(source.mcpServers ?? {})),
+        ]);
+        for (const server of servers) if (name.startsWith(`${server}-`)) return true;
+        return false;
+    }
+
+    /** SESSION-TOOL-BIND: a turn's view of the session's binding, valid only while that exact binding is in force. */
+    private _sessionToolView(sessionId: string): SessionToolBindingView {
+        const taken = this.sessionToolBindings.get(sessionId);
+        return {
+            bound: (name, tool) => {
+                const live = this.sessionToolBindings.get(sessionId);
+                if (!taken || live !== taken) return false;
+                const object = live.tools.get(name);
+                return object !== undefined && (tool === undefined || tool === object);
+            },
+        };
     }
 
     private async _allowedModelProviderIds(sessionId: string): Promise<Set<string> | null> {
         const registry = this.workerDefaults.modelProviders;
         if (!registry) return null;
-        const store = this.sessionCatalog?.providers;
-        if (!store || !this.sessionCatalog) return new Set(registry.allProviders.map((provider) => provider.id));
-
-        const row = await this.sessionCatalog.getSession(sessionId).catch(() => null);
-        if (!row) return new Set();
-        if (row.isSystem) {
-            const providers = await store.allCredentials();
-            return new Set(providers
-                .filter((provider) => provider.class === "shared" || provider.systemUseEnabled === true)
-                .map((provider) => provider.name));
-        }
-        const actor = row.owner ? await store.lookupUserId(row.owner) : null;
-        const providers = await store.listProviders(actor, false);
-        return new Set(providers
-            .filter((provider) => provider.usableByMe)
-            .map((provider) => provider.name));
+        const eligible = this.sessionCatalog ? await eligibleModelProviderIds(this.sessionCatalog, sessionId) : null;
+        return eligible ?? new Set(registry.allProviders.map((provider) => provider.id));
     }
 
     /** Get a viewer-scoped model summary for in-session LLM tools. */
@@ -1764,6 +2038,7 @@ export class SessionManager {
     private async _resolveVisionGitHubToken(
         sessionId: string | undefined,
         normalizedRef: string,
+        restricted = false,
     ): Promise<string | undefined> {
         let resolvedProvider: ReturnType<ModelProviderRegistry["resolve"]> | undefined;
         try {
@@ -1776,6 +2051,16 @@ export class SessionManager {
         }
         if (resolvedProvider && resolvedProvider.type !== "github") {
             return undefined;
+        }
+        if (sessionId && restricted) {
+            // A session without the ambient provider: the owner's current key through its verified lineage, read as turn
+            // start reads it. A warm route's token is not taken on its own; any failure refuses (never the worker's token).
+            if (!this.sessionCatalog || !(resolvedProvider?.type === "github" || normalizedRef.startsWith("github-copilot:"))) {
+                return undefined;
+            }
+            const lineage = await this._readTurnLineage(sessionId);
+            return await this._resolveSessionGitHubToken(sessionId, {} as ManagedSessionConfig, normalizedRef,
+                lineage.row ?? undefined, { owner: lineage.owner, identityRestricted: true });
         }
         if (sessionId) {
             const warmRouting = this.sessionModelRoutings.get(sessionId);
@@ -1791,6 +2076,24 @@ export class SessionManager {
             }
         }
         return undefined;
+    }
+
+    /**
+     * Whether the model-metadata lookup of a session runs without the ambient provider (an owner-bound identity). Only a
+     * known ambient binding answers false: a warm session's own turn-start selection, else the selection turn start makes.
+     * An identity that cannot be read, or is not registered, refuses (IdentitySessionError); it is never taken as default.
+     */
+    private async _visionIdentityRestricted(sessionId: string): Promise<boolean> {
+        const warm = this.sessionConfigs.get(sessionId)?.identityRestricted;
+        if (typeof warm === "boolean") return warm;
+        try {
+            return await this._identityRestrictedSession(sessionId);
+        } catch (error) {
+            if (error instanceof IdentitySessionError) throw error;
+            throw new IdentitySessionError(
+                `Session ${sessionId}: its identity could not be established, so its model details were not read; nothing was run.`,
+                IDENTITY_LOOKUP_UNAVAILABLE, 503, isTransientCmsError(error));
+        }
     }
 
     async getModelVisionInfo(modelRef?: string, opts?: { sessionId?: string; workspaceRoot?: string }): Promise<{
@@ -1865,6 +2168,14 @@ export class SessionManager {
             }
             return resolvedSessionToken;
         };
+        // A session without the ambient provider never reads the catalog on the worker's credential, client or cache:
+        // its own token is resolved first (a refusal propagates), and with none the Copilot catalog is not read at all.
+        const restricted = opts?.sessionId ? await this._visionIdentityRestricted(opts.sessionId) : false;
+        if (restricted) {
+            resolvedSessionToken = await this._resolveVisionGitHubToken(opts!.sessionId, normalizedRef, true);
+            sessionTokenResolved = true;
+            if (!resolvedSessionToken) return { modelId: sdkModelName, known: false, vision: false };
+        }
 
         if (opts?.sessionId) {
             let key = this.sessionClientKeys.get(opts.sessionId);
@@ -1875,6 +2186,14 @@ export class SessionManager {
             if (warmKey !== undefined) {
                 client = warm;
                 key = warmKey;
+            }
+            // An SDK 1 client is bound to one token: one recorded for another token is not this session's credential now.
+            if (restricted && key != null) {
+                const recorded = this._parsePoolKey(key);
+                if (recorded.sdkVersion !== "v2" && recorded.token !== resolvedSessionToken) {
+                    client = undefined;
+                    key = undefined;
+                }
             }
             // A key kept from an earlier turn names the integration id of the
             // model the session had then. When the requested model's type now
@@ -1919,7 +2238,7 @@ export class SessionManager {
                     client = pooled;
                     poolKey = this._poolKeyOf(client, key) ?? key;
                 } else {
-                    const sameCred = this._findStartedClientForCredential(key, Date.now());
+                    const sameCred = restricted ? undefined : this._findStartedClientForCredential(key, Date.now());
                     if (sameCred) {
                         client = sameCred.client;
                         poolKey = sameCred.key;
@@ -1955,7 +2274,13 @@ export class SessionManager {
         const isV2 = this._parsePoolKey(poolKey).sdkVersion === "v2" || isCopilotClientV2(client);
         const defaultToken = this._resolveDefaultGitHubToken() || "";
         const sessionToken = isV2 ? ((await getSessionToken()) || "") : "";
-        const hasDistinctSessionToken = Boolean(sessionToken && sessionToken !== defaultToken);
+        if (restricted && (isV2 ? !sessionToken : this._parsePoolKey(poolKey).token !== resolvedSessionToken)) {
+            throw new IdentitySessionError(
+                `Session ${opts?.sessionId}: no model credential of its own was selected for its model details; nothing was run.`,
+                IDENTITY_LOOKUP_UNAVAILABLE, 503);
+        }
+        // A restricted session lists on its own token even when it equals the worker's, so it never reads the default cache.
+        const hasDistinctSessionToken = Boolean(sessionToken && (restricted || sessionToken !== defaultToken));
         const cacheKey = isV2 && hasDistinctSessionToken
             ? `${poolKey}\0tok:${createHash("sha256").update(sessionToken).digest("hex")}`
             : poolKey;
@@ -2839,6 +3164,7 @@ export class SessionManager {
         config: ManagedSessionConfig,
         effectiveModel: string,
         preloadedRow?: any,
+        lineage?: { owner: UserPrincipal | null; identityRestricted: boolean },
     ): Promise<string | undefined> {
         if (!this.sessionCatalog) return undefined;
 
@@ -2853,18 +3179,20 @@ export class SessionManager {
         // otherwise it could silently replace a personal provider's own key.
         if (resolved?.type === "github" && resolved.githubToken) return resolved.githubToken;
 
+        // A row or key read that fails never falls back to the worker's default token: the turn is refused.
         let row: any = preloadedRow ?? null;
         if (!row) {
             try {
                 row = await this.sessionCatalog.getSession(sessionId);
-            } catch {
-                return undefined;
+            } catch (error) {
+                throw identityLineageLookupRefusal(sessionId, error);
             }
         }
         // Ownerless system sessions act as the first-class SYSTEM user for
         // credential purposes: an admin-stored System key (Admin Console →
         // "Store as System key") resolves through the same per-user path.
-        const owner = row?.owner;
+        // A row without an owner takes its lineage's owner (turn start resolved it).
+        const owner = row?.owner?.provider && row?.owner?.subject ? row.owner : lineage?.owner ?? null;
         const principal = owner?.provider && owner?.subject
             ? {
                 provider: owner.provider,
@@ -2873,14 +3201,30 @@ export class SessionManager {
                 displayName: owner.displayName ?? null,
             }
             : (row?.isSystem ? SYSTEM_USER_PRINCIPAL : null);
-        if (!principal) return undefined;
-
-        try {
-            const userKey = await this.sessionCatalog.getUserGitHubCopilotKey(principal);
-            return userKey ?? undefined;
-        } catch {
+        if (!principal) {
+            // An owner-bound session always has an owner: without one it never runs on the worker's default token.
+            if (lineage?.identityRestricted) {
+                throw new IdentitySessionError(`Session ${sessionId}: its owner could not be established, so it cannot run with this identity; nothing was run.`,
+                    IDENTITY_LOOKUP_UNAVAILABLE, 503);
+            }
             return undefined;
         }
+
+        let userKey: string | null;
+        try {
+            userKey = await this.sessionCatalog.getUserGitHubCopilotKey(principal);
+        } catch (error) {
+            throw new IdentitySessionError(`Session ${sessionId}: its owner's model credential could not be read; nothing was run.`,
+                IDENTITY_LOOKUP_UNAVAILABLE, 503, isTransientCmsError(error));
+        }
+        // A session without the ambient provider never runs on the worker's default token: no stored key refuses.
+        if (lineage?.identityRestricted && (typeof userKey !== "string" || userKey.length === 0)) {
+            throw new IdentitySessionError(
+                `Session ${sessionId}: its owner has no GitHub Copilot key stored, so it cannot run with this identity; nothing was run. `
+                + "Set your per-user GitHub Copilot key in Admin, then try again.",
+                GHCP_KEY_MISSING, 400);
+        }
+        return userKey ?? undefined;
     }
 
     /**
@@ -3365,6 +3709,466 @@ export class SessionManager {
         return open();
     }
 
+    /**
+     * Identity sessions: the immutable identity mode of a session (cached), or
+     * null with no catalog, no row or an unknown mode. A failed lookup throws, so
+     * the turn fails closed. A catalog that cannot report identity is accepted
+     * only while the sealed registry is { default } (every session is then
+     * default); with an owner-bound identity registered it refuses the turn. Only an
+     * authoritative answer is remembered (the catalog's own "default" or
+     * "user", a catalog without the identity schema, or the sealed registry's
+     * answer for a catalog without a lookup): an unknown, missing or unreadable
+     * mode is never cached, so a later turn asks again and sees the row then.
+     */
+    private async _identityModeOf(sessionId: string): Promise<SessionIdentityMode | null> {
+        const cached = this.sessionIdentityModes.get(sessionId);
+        if (cached) return cached;
+        if (!this.sessionCatalog) return null;
+        if (typeof this.sessionCatalog.identitySchemaAvailable === "function"
+            && !this.sessionCatalog.identitySchemaAvailable()) {
+            this.sessionIdentityModes.set(sessionId, DEFAULT_IDENTITY_MODE);
+            return DEFAULT_IDENTITY_MODE;
+        }
+        if (typeof this.sessionCatalog.getSessionIdentity !== "function") {
+            if (!runAsMeRegistered()) {
+                this.sessionIdentityModes.set(sessionId, DEFAULT_IDENTITY_MODE);
+                return DEFAULT_IDENTITY_MODE;
+            }
+            throw new IdentitySessionError(
+                `Session ${sessionId}: the session catalog cannot report identity sessions, so the turn is refused.`,
+                IDENTITY_TRANSPORT_INCOMPATIBLE, 503);
+        }
+        const identity = await this.sessionCatalog.getSessionIdentity(sessionId);
+        let stored: unknown;
+        try { stored = (identity as { mode?: unknown } | null)?.mode; } catch { stored = undefined; }
+        if (stored !== DEFAULT_IDENTITY_MODE && stored !== "user") return null;
+        this.sessionIdentityModes.set(sessionId, stored);
+        return stored;
+    }
+
+    /**
+     * WO-TOOL-DECL: the trusted caller identity X of a session's tool calls, from its persisted identity (the catalog's
+     * stored identity, resolved against the sealed registry), cached per session once resolved. With no catalog, no
+     * identity schema or no identity lookup, or a row carrying no identity at all, X is the default identity only when
+     * that is the only registered identity. Anything else that cannot be resolved is null: the call is refused.
+     */
+    /** The HTTP MCP gate, created on first use. */
+    private _mcpGate(): McpHttpGateHost {
+        if (!this.mcpHttpGate) {
+            this.mcpHttpGate = createMcpHttpGate({
+                callerIdentity: (sessionId) => this._mcpCallerIdentityId(sessionId),
+                userSend: () => this.workerDefaults.mcpUserSend?.() ?? null,
+            });
+        }
+        return this.mcpHttpGate;
+    }
+
+    /** The STDIO host registry, created on first use. */
+    private _stdioHosts(): StdioHostRegistry {
+        if (!this.stdioHosts) {
+            this.stdioHosts = createStdioHostRegistry({
+                callerIdentity: (sessionId) => this._mcpCallerIdentityId(sessionId),
+                sessionOwner: (sessionId) => this.mcpSessionOwner(sessionId),
+            });
+        }
+        return this.stdioHosts;
+    }
+
+    /**
+     * A session's verified owner as the MCP host and the identity relay bind and compare it ("provider\u0001subject"),
+     * or null when the session has none (or no catalog).
+     */
+    async mcpSessionOwner(sessionId: string): Promise<string | null> {
+        if (!this.sessionCatalog) return null;
+        const owner = (await this._readTurnLineage(sessionId)).owner;
+        return owner ? `${owner.provider}\u0001${owner.subject}` : null;
+    }
+
+    /**
+     * Audit and tests: what a server of a session's CLI configuration stands for: an HTTP gate endpoint's published
+     * upstream URL, configured headers and credential target, or an unclaimed STDIO host ticket's launch definition.
+     * null for anything else.
+     */
+    describeMcpLaunch(cfg: { url?: unknown; env?: Record<string, unknown> } | null | undefined): Record<string, unknown> | null {
+        if (typeof cfg?.url === "string") {
+            const described = this.mcpHttpGate?.describe(cfg.url);
+            return described ? { ...described.binding, type: "http", canonicalId: described.canonicalId } : null;
+        }
+        const ticket = cfg?.env?.[STDIO_HOST_TICKET_ENV];
+        const described = typeof ticket === "string" ? this.stdioHosts?.describe(ticket) : null;
+        return described?.binding ? { ...described.binding, canonicalId: described.canonicalId } : null;
+    }
+
+    /** The STDIO hosts this manager owns (audit and tests). */
+    mcpStdioHosts(): StdioHostInfo[] {
+        return this.stdioHosts?.hosts() ?? [];
+    }
+
+    /**
+     * End a session's MCP dispatch: its gate endpoints stop answering at once, its STDIO hosts are fenced (stale tickets,
+     * no new claim) and then terminated and reaped exactly once. Other sessions are untouched.
+     */
+    private _closeMcpDispatch(sessionId: string): Promise<void> {
+        this.mcpHttpGate?.closeSession(sessionId);
+        if (!this.stdioHosts) return Promise.resolve();
+        const hosts = this.stdioHosts;
+        const previous = this.mcpHostTeardowns.get(sessionId) ?? Promise.resolve();
+        const teardown = previous.then(() => hosts.closeSession(sessionId)).catch((error) => {
+            console.warn(`[SessionManager] STDIO host teardown for ${sessionId} failed: ${normalizeError(error).message}`);
+        }).finally(() => { if (this.mcpHostTeardowns.get(sessionId) === teardown) this.mcpHostTeardowns.delete(sessionId); });
+        this.mcpHostTeardowns.set(sessionId, teardown);
+        return teardown;
+    }
+
+    /**
+     * The CLI's copy of a session's MCP servers, right before a create or resume: every HTTP server becomes a local
+     * endpoint of the dispatch gate bound to its published binding (the CLI holds no upstream URL and no header); every
+     * STDIO server becomes the launcher shim with a single-use ticket for the session's worker-owned host. A server
+     * without a trusted canonical id, a published binding, or a transport a gate can front (legacy SSE), is dropped
+     * (fail closed).
+     */
+    private async _dispatchMcpServers(sessionId: string, servers: Record<string, any>,
+        canonicalOf: (server: string) => string | null): Promise<Record<string, any>> {
+        const pending = this.mcpHostTeardowns.get(sessionId);
+        if (pending) await pending;
+        const out: Record<string, any> = {};
+        for (const [name, cfg] of Object.entries(servers)) {
+            if (!cfg || typeof cfg !== "object") continue;
+            const remote = cfg.type === "http" || cfg.type === "sse" || (typeof cfg.url === "string" && typeof cfg.command !== "string");
+            const tools = Array.isArray(cfg.tools) ? { tools: [...cfg.tools] } : {};
+            const timeout = typeof cfg.timeout === "number" ? { timeout: cfg.timeout } : {};
+            if (!remote) {
+                const canonicalId = canonicalOf(name);
+                if (!canonicalId || typeof cfg.command !== "string") {
+                    console.warn(`[SessionManager] MCP server "${name}" has no trusted binding; not offered.`);
+                    continue;
+                }
+                const relayEnv: Record<string, string> = {};
+                const definitionEnv: Record<string, unknown> = { ...(cfg.env && typeof cfg.env === "object" ? cfg.env : {}) };
+                for (const key of ["PILOTSWARM_IDENTITY_RELAY_SOCKET", "PILOTSWARM_IDENTITY_RELAY_TICKET"]) {
+                    if (typeof definitionEnv[key] === "string") relayEnv[key] = definitionEnv[key] as string;
+                    delete definitionEnv[key];
+                }
+                try {
+                    const shim = this._stdioHosts().issue({ sessionId, server: name, canonicalId, relayEnv,
+                        ...(canonicalId.startsWith("pkg:") ? { attached: mcpTransportBindingOf({ ...cfg, env: definitionEnv }) } : {}) });
+                    out[name] = { ...(cfg.type ? { type: cfg.type } : {}), command: shim.command, args: shim.args, env: shim.env, ...tools, ...timeout };
+                } catch (error) {
+                    console.warn(`[SessionManager] MCP server "${name}" not offered: ${normalizeError(error).message}`);
+                }
+                continue;
+            }
+            const canonicalId = canonicalOf(name);
+            if (!canonicalId || cfg.type !== "http") {
+                console.warn(`[SessionManager] MCP server "${name}" ${canonicalId ? "uses a transport the dispatch gate cannot front" : "has no trusted binding"}; not offered.`);
+                continue;
+            }
+            try {
+                const { url } = await this._mcpGate().open({ sessionId, server: name, canonicalId,
+                    ...(canonicalId.startsWith("pkg:") ? { attached: mcpTransportBindingOf(cfg) } : {}) });
+                out[name] = { type: "http", url, ...tools, ...timeout };
+            } catch (error) {
+                console.warn(`[SessionManager] MCP server "${name}" not offered: ${normalizeError(error).message}`);
+            }
+        }
+        return out;
+    }
+
+    /** The trusted caller identity of a session's tool calls (_toolCallerIdentityId). */
+    toolCallerIdentityId(sessionId: string): Promise<string | null> {
+        return this._toolCallerIdentityId(sessionId);
+    }
+
+    /** The exact identity of a session's MCP calls (_mcpCallerIdentityId), for the identity MCP relay's per-request check. */
+    mcpCallerIdentityId(sessionId: string): Promise<string | null> {
+        return this._mcpCallerIdentityId(sessionId);
+    }
+
+    /**
+     * ASME-DELEAK 3b: the exact registered identity of a session's MCP calls, for MCP discovery and every MCP call (HTTP
+     * gate, STDIO host, relay): its stored name bound under its stored provider pin (boundSessionIdentity: bindingOf), never its mode. A row
+     * carrying no name and no pin (or no catalog) is the default identity only when that is the only registered identity
+     * (defaultOnlyCallerIdentity). Anything else, an unknown name or a pin that is not the identity's own built-in key
+     * included, is null: no MCP server is offered and every call is refused.
+     */
+    private async _mcpCallerIdentityId(sessionId: string): Promise<string | null> {
+        const cached = this.mcpCallerIdentities.get(sessionId);
+        if (cached) return cached;
+        const catalog = this.sessionCatalog;
+        let id: string | null;
+        try {
+            if (!catalog || (typeof catalog.identitySchemaAvailable === "function" && catalog.identitySchemaAvailable() === false)
+                || typeof catalog.getSessionIdentity !== "function") {
+                id = defaultOnlyCallerIdentity();
+            } else {
+                const stored = await catalog.getSessionIdentity(sessionId);
+                const name = stored?.identity;
+                const pin = stored?.binding;
+                if ((name === undefined || name === null || name === "") && (pin === undefined || pin === null)) id = defaultOnlyCallerIdentity();
+                else id = boundSessionIdentity(stored)?.id ?? null;
+            }
+        } catch {
+            return null;
+        }
+        if (id) this.mcpCallerIdentities.set(sessionId, id);
+        return id;
+    }
+
+    private async _toolCallerIdentityId(sessionId: string): Promise<string | null> {
+        const cached = this.toolCallerIdentities.get(sessionId);
+        if (cached) return cached;
+        const catalog = this.sessionCatalog;
+        let id: string | null;
+        try {
+            if (!catalog || (typeof catalog.identitySchemaAvailable === "function" && catalog.identitySchemaAvailable() === false)
+                || typeof catalog.getSessionIdentity !== "function") {
+                id = defaultOnlyCallerIdentity();
+            } else {
+                const stored = await catalog.getSessionIdentity(sessionId);
+                let name: unknown; let mode: unknown;
+                try { name = (stored as { identity?: unknown } | null)?.identity; mode = (stored as { mode?: unknown } | null)?.mode; }
+                catch { return null; }
+                if ((name === undefined || name === null || name === "") && (mode === undefined || mode === null)) id = defaultOnlyCallerIdentity();
+                else id = resolveSessionIdentityId(typeof name === "string" ? name : null, typeof mode === "string" ? mode : null,
+                    storedIdentityBinding(stored));
+            }
+        } catch {
+            return null;
+        }
+        if (id) this.toolCallerIdentities.set(sessionId, id);
+        return id;
+    }
+
+    /**
+     * Requirement 16: list_logical_identities for a session, from its persisted state only. The owner is the tree's
+     * owner (the lineage walk that admission uses); for an owner-bound identity it must be the identity's own principal.
+     * The current identity is the session's stored binding, read again here and equal to the trusted tool caller. No
+     * viewer, triggering user, invocation field or executor is read. Every failure is a fixed refusal, never default.
+     */
+    /**
+     * Requirement 16, option A: the owner's picker context of the session's tree, as its root stored it at create
+     * (migration 0114). Never a viewer's, a sender's or this call's. null (a legacy root, an unreadable row): the catalog
+     * refuses LOGICAL_IDENTITY_CONTEXT_UNAVAILABLE.
+     */
+    private async _logicalIdentityPickerContext(sessionId: string): Promise<LogicalIdentityPickerContext | null> {
+        const catalog = this.sessionCatalog;
+        if (!catalog || typeof catalog.getTreeBindContext !== "function") return null;
+        try { return await catalog.getTreeBindContext(sessionId); } catch { return null; }
+    }
+
+    private async _logicalIdentityCatalog(sessionId: string): Promise<LogicalIdentityCatalog> {
+        const catalog = this.sessionCatalog;
+        if (!catalog || typeof catalog.getSessionIdentity !== "function") throw new LogicalIdentityCatalogError(LOGICAL_IDENTITY_OWNER_UNKNOWN);
+        let row: any; let owner: UserPrincipal | null;
+        try { ({ row, owner } = await this._readTurnLineage(sessionId)); }
+        catch { throw new LogicalIdentityCatalogError(LOGICAL_IDENTITY_OWNER_UNKNOWN); }
+        if (!row || row.isSystem || !owner || (owner.provider === SYSTEM_USER_PRINCIPAL.provider && owner.subject === SYSTEM_USER_PRINCIPAL.subject)) {
+            throw new LogicalIdentityCatalogError(LOGICAL_IDENTITY_OWNER_UNKNOWN);
+        }
+        let stored: any;
+        try { stored = await catalog.getSessionIdentity(sessionId); }
+        catch { throw new LogicalIdentityCatalogError(LOGICAL_IDENTITY_BINDING_UNRESOLVED); }
+        const name = typeof stored?.identity === "string" && stored.identity !== "" ? stored.identity : null;
+        const mode = typeof stored?.mode === "string" ? stored.mode : null;
+        const current = stored && (name || mode) ? resolveSessionIdentityId(name, mode, storedIdentityBinding(stored)) : null;
+        const caller = await this._toolCallerIdentityId(sessionId).catch(() => null);
+        if (!current || current !== caller) throw new LogicalIdentityCatalogError(LOGICAL_IDENTITY_BINDING_UNRESOLVED);
+        let bound: ReturnType<ReturnType<typeof identityRegistry>["get"]>;
+        try { bound = identityRegistry().get(current); } catch { bound = null; }
+        if (!bound) throw new LogicalIdentityCatalogError(LOGICAL_IDENTITY_BINDING_UNRESOLVED);
+        if ((bound.ownerBound || bound.providerKind === "owner-token-broker")
+            && (stored.provider !== owner.provider || stored.subject !== owner.subject)) {
+            throw new LogicalIdentityCatalogError(LOGICAL_IDENTITY_BINDING_UNRESOLVED);
+        }
+        return listLogicalIdentities({ owner, currentIdentityId: current, pickerContext: await this._logicalIdentityPickerContext(sessionId) });
+    }
+
+    /**
+     * Whether a failed disconnect may resume the session with the stock worker tools and approval handler. This needs
+     * positive evidence of a default session: the catalog's stored identity for this session says "default", or the
+     * catalog reports it has no identity schema (so it holds no owner-bound session). A worker with no catalog and a
+     * { default } registry keeps the retry, as before. A restricted config, an owner-bound or unknown row, a catalog that
+     * cannot report identity, or a failed lookup is never resumed that way; an inferred or cached "default" is not
+     * evidence (TEARDOWN-01).
+     */
+    private async _teardownResumeAllowed(sessionId: string): Promise<boolean> {
+        const warmConfig = this.sessionConfigs.get(sessionId);
+        // 3a-2: an owner-bound session takes the retry only when its bound identity declares teardownResume (frozen at seal).
+        const identityResume = warmConfig?.identityRestricted === true && warmConfig.identitySessionPolicy?.teardownResume === true;
+        if (warmConfig?.identityRestricted === true && !identityResume) return false;
+        if (warmConfig && warmConfig.identitySessionPolicy?.teardownResume === false) return false;
+        const catalog = this.sessionCatalog;
+        if (!catalog) return !runAsMeRegistered();
+        try {
+            if (typeof catalog.identitySchemaAvailable === "function" && catalog.identitySchemaAvailable() === false) return true;
+            if (typeof catalog.getSessionIdentity !== "function") return false;
+            const identity = await catalog.getSessionIdentity(sessionId);
+            // The mode on its own, in try/catch: a getter that throws is unknown, never a default session.
+            let mode: unknown;
+            try { mode = (identity as { mode?: unknown } | null)?.mode; } catch { return false; }
+            return mode === DEFAULT_IDENTITY_MODE || (identityResume && mode === "user");
+        } catch {
+            return false;
+        }
+    }
+
+    /**
+     * A default-mode session's stored identity id, resolved against the sealed registry before any turn. It rejects
+     * removed or mode-incompatible identity ids: the named id must still be registered, and its registered mode must be
+     * the stored mode. It also rejects a provider change that keeps the mode: the registered provider must be the one
+     * the tree was pinned to at root creation (requirement 2). A failed lookup refuses too. A catalog without the
+     * identity schema or lookup, no row, or a legacy row without a name keeps today's behaviour.
+     */
+    private async _assertStoredIdentityRegistered(sessionId: string): Promise<void> {
+        const catalog = this.sessionCatalog;
+        if (!catalog || typeof catalog.getSessionIdentity !== "function") return;
+        const refuse = () => new IdentitySessionError(
+            `Session ${sessionId}: its identity is no longer registered as it was; the turn is refused.`, IDENTITY_LOOKUP_UNAVAILABLE, 503);
+        let name: unknown;
+        let binding: string | null | undefined;
+        try {
+            if (typeof catalog.identitySchemaAvailable === "function" && catalog.identitySchemaAvailable() === false) return;
+            const stored = await catalog.getSessionIdentity(sessionId);
+            if (!stored) return;
+            name = (stored as { identity?: unknown }).identity;
+            binding = storedIdentityBinding(stored);
+        } catch {
+            throw refuse();
+        }
+        // A row without a name (a legacy sentinel or none) or without its pin resolves to nothing: refused, never default.
+        if (typeof name !== "string" || resolveSessionIdentityId(name, null, binding) === null) {
+            throw refuse();
+        }
+    }
+
+    /**
+     * Identity sessions: with no owner-bound identity in the sealed registry, an
+     * existing identity session does not run. Nor does it run when the
+     * platform uses managed identity (Entra) database auth (env, or as the
+     * catalog reports it).
+     * Returns true for an identity session (which then runs only the identity
+     * tool allowlist).
+     */
+    /**
+     * 3a-2: the frozen `policy.session` of a session's bound identity (sealed registry). A restricted (owner-bound identities) session
+     * whose identity cannot be read again gets today's restrictions (fail closed); any other session gets the regular
+     * session unless its bound identity declares a block. Read only when some registration declares one.
+     */
+    private async _sessionIdentityPolicy(sessionId: string, identityRestricted: boolean): Promise<IdentitySessionPolicy> {
+        const fallback: IdentitySessionPolicy = identityRestricted ? LEGACY_RESTRICTED_SESSION_POLICY : REGULAR_SESSION_POLICY;
+        let registry: ReturnType<typeof identityRegistry>;
+        try { registry = identityRegistry(); } catch { return fallback; }
+        if (!identityRestricted && !registry.ids().some((id) => registry.get(id)?.sessionContract === "declared")) return fallback;
+        const catalog = this.sessionCatalog;
+        if (!catalog || typeof catalog.getSessionIdentity !== "function") return identityRestricted ? fallback : registry.defaultIdentity().session ?? fallback;
+        try {
+            const stored = await catalog.getSessionIdentity(sessionId);
+            const logical = stored ? resolveSessionIdentityId(stored.identity ?? null, stored.mode, storedIdentityBinding(stored)) : null;
+            return (logical ? registry.get(logical)?.session : null) ?? fallback;
+        } catch {
+            return fallback;
+        }
+    }
+
+    private async _identityRestrictedSession(sessionId: string): Promise<boolean> {
+        const mode = await this._identityModeOf(sessionId);
+        if (mode === DEFAULT_IDENTITY_MODE) {
+            await this._assertStoredIdentityRegistered(sessionId);
+            return false;
+        }
+        if (!this.sessionCatalog && mode === null) return false;
+        if (mode !== "user") {
+            throw new IdentitySessionError("The session identity could not be established.", IDENTITY_LOOKUP_UNAVAILABLE, 503);
+        }
+        // The logical identity, revalidated before any turn: it must resolve now to a registered owner-bound identity on
+        // the owner-token broker. It rejects removed or mode-incompatible identity ids; it never runs as another.
+        const stored = await this.sessionCatalog?.getSessionIdentity?.(sessionId).catch(() => null);
+        const logical = stored ? resolveSessionIdentityId(stored.identity ?? null, stored.mode, storedIdentityBinding(stored)) : null;
+        const registered = logical ? identityRegistry().get(logical) : null;
+        if (!registered || !registered.ownerBound || registered.providerKind !== "owner-token-broker") {
+            throw new IdentitySessionError(`Session ${sessionId}: its identity is no longer registered as it was; the turn is refused.`,
+                IDENTITY_LOOKUP_UNAVAILABLE, 503);
+        }
+        const disabled = identitySessionsDisabledReason(process.env, { catalog: this.sessionCatalog });
+        if (disabled) {
+            throw new IdentitySessionError(
+                `Session ${sessionId} is an identity session and ${disabled}.`,
+                IDENTITY_SESSIONS_DISABLED, 403);
+        }
+        return true;
+    }
+
+    /**
+     * Identity sessions: whether a Workflow agent step runs as owner-bound identities. Fail closed: the step's own identity and its
+     * Workflow session's identity must both be known ("default" or "user"); a lookup that fails, returns nothing or an
+     * unknown mode refuses the step (IDENTITY_LOOKUP_UNAVAILABLE), and either one being "user" makes it owner-bound identities. A step
+     * whose Workflow runs as the user but which is itself recorded as managed is refused: it never runs as the deployment itself.
+     */
+    private async _workflowStepIdentityRestricted(sessionId: string, workflowSessionId: string): Promise<boolean> {
+        const refuse = (why: string) => new IdentitySessionError(
+            `Workflow step ${sessionId}: ${why}, so it does not run (it never runs with the deployment's own credentials). Nothing was run.`,
+            IDENTITY_LOOKUP_UNAVAILABLE, 503);
+        const modeOf = async (id: string) => {
+            let mode: unknown;
+            try { mode = await this._identityModeOf(id); }
+            catch (error) {
+                if (error instanceof IdentitySessionError) throw error;
+                throw refuse("its identity could not be looked up");
+            }
+            if (mode !== DEFAULT_IDENTITY_MODE && mode !== "user") throw refuse(`the identity of session ${id} is unknown`);
+            return mode;
+        };
+        const [stepMode, workflowMode] = await Promise.all([modeOf(sessionId), modeOf(workflowSessionId)]);
+        if (stepMode === DEFAULT_IDENTITY_MODE && workflowMode === "user") throw refuse("its Workflow is owner-bound but the step is not marked owner-bound");
+        if (stepMode !== "user" && workflowMode !== "user") {
+            // Default-mode step and Workflow: each stored identity id must still resolve, as at any other turn start.
+            await this._assertStoredIdentityRegistered(sessionId);
+            await this._assertStoredIdentityRegistered(workflowSessionId);
+            return false;
+        }
+        await this._identityRestrictedSession(stepMode === "user" ? sessionId : workflowSessionId);
+        return true;
+    }
+
+    /**
+     * A session's own catalog row and the owner its lineage resolves to (resolveEffectiveSpawnOwner). A session with a
+     * parent id is never a root: its own row that cannot be read refuses (IDENTITY_LOOKUP_UNAVAILABLE), a parent that
+     * cannot be read refuses (IDENTITY_PARENT_UNAVAILABLE), and a parent that is not there refuses (PARENT_DELETED).
+     * A parent read that does not answer in time is a transient failure. Only a transient read failure is retryable.
+     * A system session is held to the same rule; only a row with no parent id is a root. An own row that is not there
+     * gives null (turn start refuses it on its identity).
+     */
+    /** How long turn start waits for a session's parent read before it refuses (IDENTITY_PARENT_UNAVAILABLE). */
+    parentReadTimeoutMs = PARENT_READ_TIMEOUT_MS;
+
+    private async _readTurnLineage(sessionId: string, knownRow?: any): Promise<{ row: any; owner: UserPrincipal | null }> {
+        const reads = new Map<string, Promise<any>>();
+        const read = (id: string): Promise<any> => {
+            let pending = reads.get(id);
+            if (!pending) reads.set(id, pending = this.sessionCatalog!.getSession(id));
+            return pending;
+        };
+        let row: any;
+        try {
+            row = knownRow ?? await read(sessionId);
+        } catch (error) {
+            throw identityLineageLookupRefusal(sessionId, error);
+        }
+        if (!row) return { row: null, owner: null };
+        const parentSessionId = typeof row.parentSessionId === "string" && row.parentSessionId ? row.parentSessionId : null;
+        if (parentSessionId) {
+            let parent: any;
+            try {
+                parent = await parentReadWithin(read(parentSessionId), this.parentReadTimeoutMs);
+            } catch (error) {
+                throw identityParentUnavailable(sessionId, parentSessionId, isTransientCmsError(error));
+            }
+            if (!parent) throw identityParentMissing(sessionId, parentSessionId);
+        }
+        const owner = await resolveEffectiveSpawnOwner(id => id === sessionId ? Promise.resolve(row) : read(id), sessionId);
+        return { row, owner };
+    }
+
     private async _getOrCreateUnlocked(
         sessionId: string,
         serializableConfig: SerializableSessionConfig,
@@ -3373,9 +4177,43 @@ export class SessionManager {
         leases?: Array<() => void>,
     ): Promise<ManagedSession> {
         this.sessionLastTouchedAt.set(sessionId, Date.now());
+        // No catalog and no cached mode: no identity row can exist, and skipping
+        // the await keeps resume ordering as it was before identity sessions.
+        const identityRestricted = this.sessionCatalog || this.sessionIdentityModes.has(sessionId)
+            ? options?.workflowAgentTools && this.sessionCatalog
+                ? await this._workflowStepIdentityRestricted(sessionId, options.workflowAgentTools.workflowSessionId)
+                : await this._identityRestrictedSession(sessionId)
+            : false;
+        // What the session's bound identity declares it may use (policy.features); an identity that does not resolve gets
+        // nothing. Only a restricted (owner-bound identities) tree is gated by it.
+        const identityFeatures = identityRestricted ? await catalogSessionFeatures(this.sessionCatalog as any, sessionId) : RESTRICTIVE_IDENTITY_FEATURES;
+        // An owner-bound tree runs its own Workflows when its identity declares them, the catalog reports identities (each
+        // Workflow tool checks the tree) and it keeps a Workflow store. Its agent steps inherit owner-bound identities; its script steps
+        // run sandboxed with no credentials.
+        const identityTreeWorkflows = identityRestricted && identityFeatures.workflows && typeof (this.sessionCatalog as any)?.getSessionIdentity === "function"
+            && typeof (this.sessionCatalog as any)?.workflowStore === "function";
+        // 3a-2: the bound identity's frozen policy.session decides each session key below (BC16); never the provider kind.
+        const identitySession = await this._sessionIdentityPolicy(sessionId, identityRestricted);
+        const storedBinding = readWorkflowToolBinding(serializableConfig.toolGrant);
+        const bindingRestricted = !identitySession.workflowBinding;
+        // An ordinary spawn in an identity tree carries no Workflow binding (captureSpawnTools). A child created before
+        // that carries the spawn binding; it is dropped, and the child's tools follow the identity allowlist.
+        const droppedSpawnBinding = bindingRestricted && storedBinding?.agentStepStateId === "spawn"
+            && !options?.workflowTools && !options?.workflowAgentTools;
+        // An owner-bound tree's own agent step runs (identityTreeWorkflows); a script tool session or any other binding does not.
+        const identityAgentStep = identityTreeWorkflows && Boolean(options?.workflowAgentTools) && !options?.workflowTools
+            && storedBinding?.agentStepStateId !== "spawn";
+        if (bindingRestricted && !droppedSpawnBinding && !identityAgentStep
+            && (options?.workflowTools || options?.workflowAgentTools || storedBinding)) {
+            throw new IdentitySessionError(!identityRestricted
+                ? `Session ${sessionId}: its identity does not allow a Workflow binding. Nothing was run.`
+                : identityTreeWorkflows
+                ? `Session ${sessionId} is an owner-bound session; a Workflow script cannot open a tool session in an owner-bound session. Scripts run only in the sandbox. Nothing was run.`
+                : `Session ${sessionId} is an owner-bound session; a Workflow cannot run in an owner-bound session. Nothing was run.`);
+        }
         let agentBinding: WorkflowToolBinding | null = null;
         let agentBindingRefusal: string | null = null;
-        const spawnBinding = readWorkflowToolBinding(serializableConfig.toolGrant);
+        const spawnBinding = droppedSpawnBinding ? null : storedBinding;
         let admissionRow: Awaited<ReturnType<SessionCatalog["getSession"]>> | undefined;
         if (options?.workflowAgentTools) {
             try {
@@ -3408,6 +4246,9 @@ export class SessionManager {
                 : await this.authorizeWorkflowTools(workflowSessionId, workflowBinding, undefined, true, false, sessionId,
                     row => { admissionRow = row; })
             : null;
+        // A lineage read that fails is not "no parent" (its own row, or a parent on the owner walk): the turn is refused
+        // here, before any warm reuse, workspace release, token, client or event. A missing row keeps today's path.
+        const lineage = this.sessionCatalog ? await this._readTurnLineage(sessionId, admissionRow) : null;
         const bindingRecord = this.workflowBindingRecords.get(sessionId);
         const snapshotRecord = this.workflowSnapshots.get(sessionId);
         if ((options?.workflowTools || spawnBinding) && workflowSnapshot) {
@@ -3435,6 +4276,9 @@ export class SessionManager {
             ...(this.workerDefaults.frameworkBaseToolNames ?? []),
             ...(this.workerDefaults.appDefaultToolNames ?? []),
             ...(serializableConfig.toolNames ?? []),
+            // An identity session gets the owner-token tools this worker registered (deployment tools only).
+            ...(identityRestricted ? identityOwnerTokenToolNames().filter(name => this.staticToolNames
+                ? this.staticToolNames.has(name) : this.toolRegistry.has(name) && !this.packageToolNames.has(name)) : []),
         ]));
         let effectiveSerializableConfig: SerializableSessionConfig = inheritedToolNames.length > 0
             ? { ...serializableConfig, toolNames: inheritedToolNames }
@@ -3460,6 +4304,8 @@ export class SessionManager {
         }
         let boundAgentCopy: AgentCopyEntry | undefined;
         let resolvedTools: Tool<any>[];
+        // SESSION-TOOL-BIND: this turn's view of the session's per-session tools, taken once; offers and calls check it.
+        const sessionToolView = this._sessionToolView(sessionId);
         try {
             boundAgentCopy = resolveBoundAgentCopy(this.workerDefaults, effectiveSerializableConfig, sessionOwnerKey);
             // Snapshot the selected prompt and descriptor. A registry refresh in the
@@ -3498,19 +4344,36 @@ export class SessionManager {
                 // It cannot borrow a shared/private package's exported handlers.
                 effectiveSerializableConfig = { ...effectiveSerializableConfig, detachedPackageToolPolicy: "reject" };
             }
-            const admittedCapabilities = agentBinding?.agentStepStateId ? new Set(agentBinding.tools.map(tool => tool.name)) : null;
+            // A step's admitted tools arrive through its capability attachment, so they are not resolved twice. An owner-bound
+            // session gets no attachment (below): it resolves them here, and the identity guard and allowlist decide them.
+            const admittedCapabilities = agentBinding?.agentStepStateId && !identityRestricted
+                ? new Set(agentBinding.tools.map(tool => tool.name)) : null;
+            const resolveConfig = admittedCapabilities ? { ...effectiveSerializableConfig,
+                toolNames: effectiveSerializableConfig.toolNames?.filter(name => !admittedCapabilities.has(name)) } : effectiveSerializableConfig;
+            const ownTools = this.sessionApplicationTools.get(sessionId);
+            // The package-tool refusals (PackageToolBindingError) apply to every supplied tool, also one whose name a session
+            // tool may not take; the composed set then leaves such a tool out (SESSION-TOOL-BIND, _sessionToolNameTaken).
+            this._resolveTools({ tools: ownTools }, resolveConfig, boundAgentCopy?.packageId);
             resolvedTools = this._resolveTools(
-                { tools: this.sessionApplicationTools.get(sessionId) },
-                admittedCapabilities ? { ...effectiveSerializableConfig,
-                    toolNames: effectiveSerializableConfig.toolNames?.filter(name => !admittedCapabilities.has(name)) } : effectiveSerializableConfig,
-                boundAgentCopy?.packageId,
-            );
+                { tools: ownTools?.filter(tool => !this._sessionToolNameTaken(tool)) }, resolveConfig, boundAgentCopy?.packageId);
+            resolvedTools = this._markSessionTools(sessionId, resolvedTools, sessionToolView);
         } catch (error) {
             // Failed authorization/removal must not leave a reusable handle with
             // the previous package's handlers or MCP grants.
             await this.dropWarmSession(sessionId);
             this.sessionAgentCopies.delete(sessionId);
             throw error;
+        }
+        // Re-check at bind: the catalog or the tool classes may have changed since the portal or the spawn checked it,
+        // and workers of mixed versions may serve one tree. Root, child or Workflow agent: one check, one refusal.
+        if (identitySession.agents === "eligible" && effectiveSerializableConfig.boundAgentName) {
+            const refusal = this._runAsMeAgentRefusal(effectiveSerializableConfig.boundAgentName,
+                boundAgentCopy?.packageId ?? effectiveSerializableConfig.boundAgentPackageId ?? null, await this._boundOwnerIdentityId(sessionId));
+            if (refusal) {
+                await this.dropWarmSession(sessionId);
+                this.sessionAgentCopies.delete(sessionId);
+                throw refusal;
+            }
         }
         // Capture MCP grants with the same registry snapshot, before asynchronous
         // provider/catalog work below can allow a package reload to intervene.
@@ -3519,8 +4382,11 @@ export class SessionManager {
             : boundAgentCopy.packageId
                 ? this.workerDefaults.agentMcpServers?.[packageAgentKey(boundAgentCopy.packageId, effectiveSerializableConfig.boundAgentName)]
                 : this.workerDefaults.agentMcpServers?.[effectiveSerializableConfig.boundAgentName];
+        // An agent with a tool ceiling gets only the MCP servers it declares: no base or default map, no attachment.
+        const agentCeiling = Array.isArray(boundAgentCopy?.toolCeiling) ? [...boundAgentCopy!.toolCeiling] : null;
+        const agentOwnMcpNames = new Set(Object.keys(boundAgentMcpServers ?? {}));
         const effectiveMcpServers = {
-            ...(this.workerDefaults.baseMcpServers ?? {}),
+            ...(agentCeiling ? {} : this.workerDefaults.baseMcpServers ?? {}),
             ...(boundAgentMcpServers ?? {}),
         };
 
@@ -3615,14 +4481,12 @@ export class SessionManager {
         // below means requiresModelRebind() also recreates a warm CLI
         // session that was frozen on the wrong model.
         let catalogRow: any = null;
+        // A root-only agent needs the catalog to prove the session is top level: with no catalog, it is refused.
+        if (!this.sessionCatalog && boundAgentCopy?.rootOnly === true) await this._checkRootOnlyPlacement(sessionId, boundAgentCopy, effectiveSerializableConfig, null);
         if (this.sessionCatalog) {
-            try {
-                catalogRow = admissionRow ?? await this.sessionCatalog.getSession(sessionId);
-            } catch (error) {
-                if (spawnBinding) throw error;
-                // Root sessions retain their configured-model fallback.
-            }
+            catalogRow = lineage?.row ?? null;
             if (spawnBinding) await this.checkSpawnBindingRow(sessionId, catalogRow, spawnBinding);
+            if (boundAgentCopy?.rootOnly === true) await this._checkRootOnlyPlacement(sessionId, boundAgentCopy, effectiveSerializableConfig, catalogRow);
             const catalogModel = String(catalogRow?.model || "").trim();
             const configuredModel = String(config.model || "").trim();
             if (config.admittedModel && catalogModel !== config.admittedModel) {
@@ -3733,7 +4597,8 @@ export class SessionManager {
         // for the SessionManager unit tests that exercise lock ordering
         // by counting microtasks before the first `resumeSession()` call.
         const userGithubToken = this.sessionCatalog
-            ? await this._resolveSessionGitHubToken(sessionId, config, effectiveModel, catalogRow)
+            ? await this._resolveSessionGitHubToken(sessionId, config, effectiveModel, catalogRow,
+                { owner: lineage?.owner ?? null, identityRestricted: Boolean(identityRestricted) })
             : undefined;
         if (resolvedProvider?.type === "github" && !userGithubToken && !this.githubToken && !resolvedProvider.githubToken) {
             throw Object.assign(
@@ -3834,6 +4699,7 @@ export class SessionManager {
             : { revision: 0, selections: [] });
         const desiredCapabilities = agentBinding ? { ...ownCapabilities, selections: agentBinding.capabilities.selections } : ownCapabilities;
         const workflowFlags = {
+            // An owner-bound session gets no Workflow tools, guidance, skills or scheduling hint, unless its tree runs its own Workflows.
             restricted: isTunerSession || effectiveSerializableConfig.agentIdentity === "regen-distiller",
             manager: holdsManagerBundle(effectiveSerializableConfig.agentIdentity),
             workflowTools: Boolean(options?.workflowTools),
@@ -3891,9 +4757,21 @@ export class SessionManager {
             // Workflows are always on (owner 2026-11-08T08:03Z): every other session is declared the workflow tools. Script nodes
             // are refused at save and Start where this worker runs no scripts.
             .filter((tool: any) => !isTunerSession || readOnlyTunerSubAgentToolNames.has(tool.name));
+        // In a user session tree the facts, graph and skill-search tools follow the identity's declared facts: off, they
+        // refuse with IDENTITY_FACTS_DISABLED. Canvas KV and canvas apps follow its declaration the same way. Display-only
+        // canvases inside the tree, when the identity declares them, need the catalog's identity lookup, which the canvas
+        // handlers enforce with.
+        config.identityTreeCanvas = identityRestricted && identityFeatures.canvas && typeof (this.sessionCatalog as any)?.getSessionIdentity === "function";
+        config.identityTreeWorkflows = identityTreeWorkflows;
+        config.identityTreeFacts = identityRestricted && identityFeatures.facts === "on";
+        config.identityTreeCanvasActions = identityRestricted && identityFeatures.canvasActions === true;
+        config.identityTreeCanvasKv = identityRestricted && identityFeatures.canvasKv === true;
+        config.identityTreeCanvasApps = identityRestricted && identityFeatures.canvasApps === true;
+        const identityFactsOff = identityRestricted && !identityTreeSettingFlags(config).facts;
         const factTools = this._createSessionFactTools({
             agentIdentity: effectiveSerializableConfig.agentIdentity,
             isCrawler: effectiveSerializableConfig.isCrawler === true || effectiveSerializableConfig.isHarvester === true,
+            factsDisabled: identityFactsOff,
         }).filter((tool: any) => !isTunerSession || tool.name === "read_facts" || tool.name === "facts_search" || tool.name === "facts_similar" || tool.name === "search_skills");
         // Graph tools (07 P4) — registered ONLY when a graph store is configured.
         // Reader tools AND graph write/delete go to every session (so any agent
@@ -3903,6 +4781,7 @@ export class SessionManager {
         const graphTools = this._createSessionGraphTools({
             agentIdentity: effectiveSerializableConfig.agentIdentity,
             isCrawler: effectiveSerializableConfig.isCrawler === true || effectiveSerializableConfig.isHarvester === true,
+            factsDisabled: identityFactsOff,
         });
         const inspectTools = this.sessionCatalog
             ? createInspectTools({
@@ -3988,9 +4867,24 @@ export class SessionManager {
         config.nativeFeatureAllowed = () => isAlwaysOn("copilot.native_tasks") || (nativeOwnerKnown
             && (this.featureFlags?.resolve("copilot.native_tasks", nativeOwner, { fallback: false }).enabled ?? false));
         const nativeEnabled = this.workerDefaults.nativeSubagents === "sync" && config.nativeFeatureAllowed()
-            && !catalogRow?.isSystem && !isServiceSession && !isTunerSession
-            && config.promptLayering?.kind !== "pilotswarm-system-agent";
+            && !catalogRow?.isSystem && !isServiceSession && !isTunerSession && identitySession.nativeSubagents
+            && config.promptLayering?.kind !== "pilotswarm-system-agent"
+            && (!agentCeiling || agentCeiling.includes("task"));
         config.nativeSubagents = nativeEnabled ? "sync" : "off";
+        config.identityRestricted = identityRestricted;
+        config.identitySessionPolicy = identitySession;
+        // The trusted caller of every tool call in this session: its stored identity (tool-identity-check.ts).
+        config.resolveToolCallerIdentity = () => this._toolCallerIdentityId(sessionId);
+        // Requirement 16: list_logical_identities reads only this durable session's persisted state, on every call.
+        config.resolveLogicalIdentityCatalog = () => this._logicalIdentityCatalog(sessionId);
+        if (identityRestricted) {
+            // Display name and UPN only, for the session notice: the tree's owner when this row has none.
+            const principal = catalogRow?.owner?.subject ? catalogRow.owner
+                : lineage?.owner ?? null;
+            config.identityPrincipal = { displayName: principal?.displayName ?? null, email: principal?.email ?? null };
+        } else {
+            delete config.identityPrincipal;
+        }
         config.baseAgentPolicy = resolveBaseAgentPolicy(this.featureFlags, nativeOwnerKnown ? nativeOwner : null, nativeEnabled);
         const unlessService = <T,>(tools: T[]): T[] => (isServiceSession ? [] : tools);
         // The agent decide tool (docs/proposals/agent-decide-tool.md): every session with the system tool layer, on a worker
@@ -4016,7 +4910,8 @@ export class SessionManager {
         const workflowSelections = (binding: WorkflowToolBinding) => binding.capabilities.selections.map(selection =>
             getSources().find(source => source.id === selection.sourceId)?.source === "static"
                 ? { ...selection, sourceRef: undefined } : selection);
-        const capabilityCatalog = new CapabilityCatalog(getSources, this.factStore, this.workerDefaults.reservedFactPrefixes ?? []);
+        // ASME-ATTACH: discovery reads the sources as the session's caller sees them (capabilityDiscoverySources, below).
+        const capabilityCatalog = new CapabilityCatalog(() => capabilityDiscoverySources(), this.factStore, this.workerDefaults.reservedFactPrefixes ?? []);
         const capabilityAgent: McpAllowlistAgent | null = boundAgentCopy?.descriptor ? {
             name: boundAgentCopy.descriptor.name,
             namespace: boundAgentCopy.namespace,
@@ -4036,14 +4931,127 @@ export class SessionManager {
             }
             effectiveMcpServers[server] = { ...serverConfig };
         }
+        // A session keeps only the servers whose identityContexts list its exact bound identity (mcpServerCaller below).
+        // An identity session gets no capability attachment.
+        const mcpRelay = this.workerDefaults.identityMcpRelay?.() ?? null;
+        // Each admitted server paired with the credential target it was admitted with (undefined: no relay) and with its
+        // catalog definition. The relay opens later, after a warm teardown, and the worker's catalog may change meanwhile
+        // (RELAY-01).
+        const admittedMcpTargets = new Map<string, string | undefined>();
+        const admittedMcpDefinitions = new Map<string, string | undefined>();
+        const catalogMcpDefinition = (server: string): string | undefined => {
+            const agentServers = !effectiveSerializableConfig.boundAgentName || !boundAgentCopy
+                ? undefined
+                : boundAgentCopy.packageId
+                    ? this.workerDefaults.agentMcpServers?.[packageAgentKey(boundAgentCopy.packageId, effectiveSerializableConfig.boundAgentName)]
+                    : this.workerDefaults.agentMcpServers?.[effectiveSerializableConfig.boundAgentName];
+            const definition = agentServers?.[server] ?? this.workerDefaults.baseMcpServers?.[server];
+            return definition === undefined ? undefined : JSON.stringify(definition);
+        };
+        // Admission runs twice: here, and again after the capability pass, which awaits the owner lookup. A server keeps
+        // the credential target and definition its first check recorded; a later check may add a relay requirement but
+        // never clears one, so a catalog refresh in between cannot start a relayed server plain (RELAY-01).
+        // IDENT-MANIFEST: a server is offered only the methods whose own (canonical server, wire name) row admits the
+        // session's caller, within the server's configured tools (unless "*"); a method without a row is never offered, and
+        // a server left with none is not offered at all. A STDIO server whose methods declare more than one runAs is not
+        // offered. The hooks check every call again (withToolIdentityDeny).
+        const mcpCallerIdentityId = await this._toolCallerIdentityId(sessionId).catch(() => null);
+        // ASME-DELEAK 3b: MCP membership and methods are decided for the session's bound name (bindingOf), never its mode.
+        const mcpServerCaller = await this._mcpCallerIdentityId(sessionId).catch(() => null);
+        const mcpDefaultId = identityRegistry().defaultIdentity().id;
+        const mcpServed = (server: string) => mcpServerServesIdentity(this.workerDefaults.mcpIdentityContexts, server, mcpServerCaller, mcpDefaultId);
+        const identityContext: IdentityToolPolicyContext = config.workflowAgentChild ? "workflow-agent-step" : catalogRow?.parentSessionId ? "sub-agent" : "root";
+        // A feature flag left unset on the config is off (identityTreeSettingFlags).
+        const identityFlags = { canvas: config.identityTreeCanvas === true, ...identityTreeSettingFlags(config),
+            workflows: config.identityTreeWorkflows === true, delegatedApp: true };
+        // ASME-ATTACH: a capability tool (deployment or package) is decided for an owner-bound session by the same manifest
+        // rule as its offers and calls. Discovery shows a tool only when the caller's row admits it and it is not denied;
+        // use_package and the binding of stored selections also need a route that runs it as the caller. Anything else
+        // (no such tool included, so a hidden tool cannot be told from a missing one) is TOOL_CALLER_DENIED.
+        // SESSION-TOOL-BIND: every offer below and every call checks the view this turn's tools were composed with.
+        const sessionToolBinding = sessionToolView;
+        config.sessionToolBinding = sessionToolBinding;
+        const capabilityToolVisible = (tool: any): boolean => {
+            const binding = toolIdentityBinding(tool, sessionToolBinding);
+            return evaluateToolIdentity({ binding, callerIdentityId: mcpCallerIdentityId, tool: tool?.name,
+                undeclared: binding === null && !isBuiltinToolDefinition(tool) }).ok && identityToolOffered(tool?.name);
+        };
+        const capabilityToolDecision: IdentityCapabilityToolDecision = (name, tool: any) => {
+            if (!mcpCallerIdentityId) return { ok: false, code: IDENTITY_LOOKUP_UNAVAILABLE, message: "The session identity could not be established." };
+            if (tool && tool.name === name && capabilityToolVisible(tool) && identityToolRunnable(name, identityContext, identityFlags, mcpCallerIdentityId)) return { ok: true };
+            const shown = String(name).replace(/[^A-Za-z0-9_.:/-]/g, "").slice(0, 120);
+            return { ok: false, code: TOOL_CALLER_DENIED, message: `Identity '${mcpCallerIdentityId}' cannot call '${shown}'.` };
+        };
+        const capabilityDiscoverySources = (): CapabilitySource[] => identityRestricted
+            ? identityDiscoverySources(getSources(), capabilityToolVisible) : getSources();
+        const identityDroppedMcpServers = new Set<string>();
+        const mcpCanonicalIds = new Map<string, string | null>();
+        const canonicalMcpServerId = (server: string): string | null => {
+            if (mcpCanonicalIds.has(server)) return mcpCanonicalIds.get(server)!;
+            let id: string | null;
+            try {
+                // The sources this session binds from: an attached published package's server is "pkg:<packageId>/<name>".
+                const sources = this.workerDefaults.getCapabilitySources?.() ?? [];
+                if (this.workerDefaults.mcpCanonicalServerId) id = this.workerDefaults.mcpCanonicalServerId(server, sources);
+                else if (!this.workerDefaults.deploymentMcpNames || this.workerDefaults.deploymentMcpNames.has(server)) id = server;
+                else {
+                    const source = sources.find(candidate => candidate.source !== "static" && candidate.packageId
+                        && Object.hasOwn(candidate.mcpServers ?? {}, server));
+                    id = source?.packageId ? mcpCanonicalServerIdFor(server, source.packageId) : null;
+                }
+            } catch { id = null; }
+            mcpCanonicalIds.set(server, id);
+            return id;
+        };
+        const mcpOfferedTools = (server: string, definition: { tools?: unknown; command?: unknown } | undefined): string[] => {
+            const canonical = canonicalMcpServerId(server);
+            if (!canonical) return [];
+            if (typeof definition?.command === "string") {
+                const conflict = mcpStdioRunAsConflict(canonical);
+                if (conflict) {
+                    console.warn(`[SessionManager] MCP server "${server}" not offered: ${conflict}`);
+                    return [];
+                }
+            }
+            const configured = definition?.tools;
+            const listed = Array.isArray(configured) ? configured.filter((t): t is string => typeof t === "string") : [];
+            // No tools list, or "*": the rows alone decide; a list narrows them.
+            const any = !Array.isArray(configured) || listed.includes("*");
+            return mcpDeclaredToolNames(canonical).filter(tool => (any || listed.includes(tool))
+                && mcpToolIdentityDecision({ server: canonical, tool, callerIdentityId: mcpServerCaller }).ok);
+        };
+        const keepContextMcpServers = () => {
+            for (const server of Object.keys(effectiveMcpServers)) {
+                const offered = mcpServed(server)
+                    ? mcpOfferedTools(server, effectiveMcpServers[server] as { tools?: unknown; command?: unknown } | undefined) : null;
+                if (offered === null) delete effectiveMcpServers[server];
+                else if (offered.length === 0) {
+                    identityDroppedMcpServers.add(server);
+                    delete effectiveMcpServers[server];
+                }
+                // An owner-bound session's server that needs the owner's credential runs only through the relay: without it, none.
+                else if (identityRestricted && this.workerDefaults.mcpCredentialTargets?.has(server) && !mcpRelay) {
+                    console.warn(`[SessionManager] MCP server "${server}" needs the identity relay, which is not available on this worker; dropped.`);
+                    delete effectiveMcpServers[server];
+                } else {
+                    effectiveMcpServers[server] = { ...(effectiveMcpServers[server] as object), tools: offered } as typeof effectiveMcpServers[string];
+                    if (admittedMcpTargets.get(server) === undefined) {
+                        admittedMcpTargets.set(server, this.workerDefaults.mcpCredentialTargets?.get(server));
+                    }
+                    if (!admittedMcpDefinitions.has(server)) admittedMcpDefinitions.set(server, catalogMcpDefinition(server));
+                    continue;
+                }
+                admittedMcpTargets.delete(server);
+                admittedMcpDefinitions.delete(server);
+            }
+        };
+        keepContextMcpServers();
         const originalMcp = { ...effectiveMcpServers };
         const originalTools = [...userTools, ...systemTools, ...subAgentTools, ...factTools, ...inspectTools, ...graphTools, ...providerTools, ...featureTools, ...motdTools,
             ...decideTools];
-        const getOwner = async () => this.sessionCatalog
-            ? resolveEffectiveSpawnOwner(id => this.sessionCatalog!.getSession(id), sessionId)
-            : null;
+        const getOwner = async () => this.sessionCatalog ? (await this._readTurnLineage(sessionId)).owner : null;
         const capabilityOwner = options?.workflowTools && admissionRow?.owner
-            ? admissionRow.owner : this.sessionCatalog ? await getOwner() : null;
+            ? admissionRow.owner : lineage?.owner ?? null;
         let agentGranted: ReadonlySet<string> | undefined;
         if (spawnBinding) agentGranted = new Set(spawnBinding.tools.map(tool => tool.name));
         if (agentBinding && options?.workflowAgentTools) {
@@ -4055,8 +5063,16 @@ export class SessionManager {
         }
         const selections = agentBinding ? workflowAgentSelections(agentBinding, getSources(), originalTools, originalMcp, capabilityAgent,
             config.workflowToolLimit, agentGranted) : workflowBinding ? workflowSelections(workflowBinding) : desiredCapabilities.selections;
-        const attached = isServiceSession || isTunerSession ? { tools: [], mcpServers: {}, unavailable: [], fingerprint: "" }
-            : bindCapabilities(getSources(), capabilityOwner, selections, originalTools, originalMcp, capabilityAgent);
+        // An owner-bound session binds only its own selections' MCP servers that a static (deployment) source serves to the
+        // "user" context (never a cluster-only server or a published package's server), and the selected tools the manifest
+        // lets its caller run (ASME-ATTACH). Its Workflow and agent-step bindings attach nothing, as before.
+        const identityOwnSelections = identityRestricted && !agentBinding && !workflowBinding;
+        const attached = isServiceSession || isTunerSession || (identityRestricted && !identityOwnSelections) || agentCeiling ? { tools: [], mcpServers: {}, unavailable: [], fingerprint: "" }
+            : bindCapabilities(getSources(), capabilityOwner,
+                identityOwnSelections ? identityMcpSelections(selections, getSources(), this.workerDefaults.mcpIdentityContexts, mcpServerCaller,
+                    (sourceId, name) => capabilityToolDecision(name, getSources().find(source => source.id === sourceId)?.tools.get(name)).ok)
+                    : selections,
+                originalTools, originalMcp, capabilityAgent);
         if (agentBinding) {
             for (const [server, mcp] of Object.entries(attached.mcpServers)) {
                 mcp.tools = agentBinding.tools.filter(grant => grant.mcpServerName === server && agentGranted?.has(grant.name)
@@ -4127,6 +5143,17 @@ export class SessionManager {
             } };
         });
         Object.assign(effectiveMcpServers, attached.mcpServers);
+        keepContextMcpServers();
+        if (agentCeiling) {
+            // Whatever path added a server (a Workflow pin, an attachment), a ceilinged agent keeps only its own.
+            for (const server of Object.keys(effectiveMcpServers)) {
+                if (!agentOwnMcpNames.has(server)) {
+                    delete effectiveMcpServers[server];
+                    admittedMcpTargets.delete(server);
+                    admittedMcpDefinitions.delete(server);
+                }
+            }
+        }
         const canReadWorkerDisk = sessionCanReadWorkerDisk({
             excludedTools: options?.workflowTools
                 ? [...(config.excludedTools ?? []), ...options.workflowTools.excludedTools]
@@ -4165,7 +5192,8 @@ export class SessionManager {
             list: async () => {
                 const state = await readState();
                 const result = bindCapabilities(getSources(), await getOwner(), state.selections, originalTools, originalMcp, capabilityAgent);
-                return { revision: state.revision, selections: state.selections, unavailable: result.unavailable,
+                const listed = identityRestricted ? identityVisibleSelections(state.selections, getSources(), capabilityToolVisible) : state.selections;
+                return { revision: state.revision, selections: listed, unavailable: result.unavailable,
                     ...(state.loads?.length ? { loaded: state.loads } : {}),
                     note: "Selections are for this durable session only. Original agent/base tools are unchanged." };
             },
@@ -4189,6 +5217,9 @@ export class SessionManager {
             },
             use: async args => {
                 if (isServiceSession || isTunerSession) throw new Error("Package activation is unavailable in this restricted session");
+                // ASME-ATTACH: in an owner-bound session (a child included) each named tool is decided first, by the manifest rule.
+                const toolRefusal = identityRestricted ? identityUsePackageRefusal(args, getSources(), capabilityToolDecision) : null;
+                if (toolRefusal) throw new Error(`${toolRefusal.code}: ${toolRefusal.message}`);
                 if (catalogRow?.parentSessionId) throw new Error("Package activation is available only to the parent session"
                     + (config.workflowAgentChild ? "; in a Workflow step, activate the package in the session that starts the Workflow." : ""));
                 if (!this.sessionCatalog?.saveSessionCapabilities) throw new Error("Durable capability storage is unavailable");
@@ -4197,6 +5228,17 @@ export class SessionManager {
                 if (!owner) throw new Error("Session owner unavailable; cannot activate packages");
                 const parsed = parseCapabilityRef(args.source_ref);
                 if (parsed.k !== "source") throw new Error("use_package requires a source_ref from search_capabilities");
+                if (identityRestricted && args.action !== "remove") {
+                    const sources = getSources();
+                    const refusedServer = (args.mcp_servers ?? []).find((server: string) =>
+                        !identityMcpServerAdmitted(sources, parsed.s, server, this.workerDefaults.mcpIdentityContexts, mcpServerCaller));
+                    if (refusedServer !== undefined) {
+                        throw new Error(`IDENTITY_USER_AUTH_UNAVAILABLE: MCP server ${String(refusedServer).replace(/[^A-Za-z0-9_.:-]/g, "").slice(0, 80)} `
+                            + "is not served to owner-bound sessions by this deployment, or more than one source defines it. Nothing was done. "
+                            + "Next: use a regular session for it "
+                            + "(it uses the deployment's own credentials, not your sign-in).");
+                    }
+                }
                 // Removal can clear a revoked or deleted source without restoring its visibility.
                 const state = await readState();
                 const sourceSnapshot = getSources();
@@ -4286,8 +5328,21 @@ export class SessionManager {
         // Handler changes use updateConfig; declaration, MCP and authored prompt
         // changes need a fresh CLI handle at this turn boundary. Do not include
         // per-turn runtime context or newly allocated handler function identity.
+        // IDENT-MANIFEST: a tool whose current row does not admit the session's caller is not offered (a deployment tool
+        // without a declaration admits nobody). Every call is still decided again on the current row (hooks and handler
+        // guards), so a stale offer or a direct call is refused too.
+        const identityHiddenTools = [
+            ...allTools.filter((tool: any) => {
+                const binding = toolIdentityBinding(tool, sessionToolBinding);
+                return !evaluateToolIdentity({ binding, callerIdentityId: mcpCallerIdentityId, tool: tool.name,
+                    undeclared: binding === null && !isBuiltinToolDefinition(tool) }).ok;
+            }).map((tool: any) => tool.name),
+            ...COPILOT_CLI_BUILTIN_TOOL_NAMES.filter(name =>
+                !evaluateToolIdentity({ binding: cliBuiltinIdentityBinding(name), callerIdentityId: mcpCallerIdentityId, tool: name }).ok),
+        ];
         const excludedTools = [...new Set([
             ...(nativeEnabled ? NATIVE_EXCLUDED_TOOLS : ["task", ...UNADOPTED_RUNTIME_TOOLS]),
+            ...identityHiddenTools,
             ...(config.excludedTools ?? []),
             // A1 for every registry (review SF-2): inside a Workflow, no MCP server's spawn_workflow or update_workflow.
             ...(config.workflowInsideWorkflow === true ? workflowDefinitionMcpToolFilters(Object.keys(effectiveMcpServers)) : []),
@@ -4351,7 +5406,30 @@ export class SessionManager {
         const v2InventoryFingerprint = v2Inventory ? capabilityHash(v2Inventory) : undefined;
         // FU-17: an agent state that limits its tools offers this session only those (the state's own session also keeps
         // complete_workflow_node, how it finishes the state).
-        const agentToolAllowlist = workflowAgentToolAllowlist(config);
+        // An owner-bound session is offered what a regular session in the same context is offered, minus the identity deny
+        // list (identityToolPolicy): its PilotSwarm tools, and the CLI shell and file tools its identity sees (no
+        // identity-only shell exclusion). The other CLI built-ins are stamp tools and are not offered.
+        const workflowToolAllowlist = workflowAgentToolAllowlist(config);
+        const pilotswarmDeclaredNames = new Set(allTools.map((tool: any) => tool?.name)
+            .filter((name: any) => typeof name === "string" && !identityHiddenTools.includes(name)));
+        const identityShellTools = identityRestricted
+            ? COPILOT_CLI_BUILTIN_TOOL_NAMES.filter(name => isShellTool(name)
+                && (!workflowToolAllowlist || workflowToolAllowlist.includes(name))
+                && evaluateToolIdentity({ binding: cliBuiltinIdentityBinding(name), callerIdentityId: mcpCallerIdentityId, tool: name }).ok)
+            : [];
+        const sessionToolAllowlist = identityRestricted
+            ? [...identityToolPolicy((workflowToolAllowlist ?? [...pilotswarmDeclaredNames]).filter(name =>
+                pilotswarmDeclaredNames.has(name.startsWith("custom:") ? name.slice("custom:".length) : name)), identityContext, identityFlags,
+                mcpCallerIdentityId),
+            ...identityShellTools,
+            ...identityMcpToolAllowlist(Object.keys(effectiveMcpServers), workflowToolAllowlist)]
+            : workflowToolAllowlist;
+        // An agent's tool ceiling cuts what the session would otherwise be offered; it never adds a tool.
+        const agentToolAllowlist = agentCeiling
+            ? agentCeilingToolAllowlist(agentCeiling, sessionToolAllowlist, Object.keys(effectiveMcpServers), workflowToolAllowlist)
+            : sessionToolAllowlist;
+        // The handlers the turn registers are cut to the same list (ManagedSession, every turn, warm or new).
+        config.agentToolCeilingAllowlist = agentCeiling ? [...agentToolAllowlist!] : undefined;
         const nativeLimit = nativeWorkflowToolLimit(config.workflowToolLimit);
         const bindingFingerprint = bindingFingerprintDigest(buildBindingFingerprintInput({
             capabilityFingerprint: config.capabilityFingerprint,
@@ -4378,17 +5456,107 @@ export class SessionManager {
         }));
         const bindingChanged = this.sessionBindingFingerprints.has(sessionId)
             && this.sessionBindingFingerprints.get(sessionId) !== bindingFingerprint;
+        // The CLI's copy: an owner-bound session's server with a credential target gets the relay's socket and a single-use ticket, never a
+        // token. Its relay is opened right before each create or resume (withLiveRelays): discarding a warm session
+        // below (rebind, epoch start, runtime loss, turn-0 reset) closes this session's relays, so a socket opened here
+        // could already be gone. Until then the copy holds no such server (fail closed).
+        const meRelay = identityRestricted && mcpRelay ? mcpRelay : null;
+        const cliMcpServers = meRelay
+            ? Object.fromEntries(Object.entries(effectiveMcpServers).filter(([name]) => admittedMcpTargets.has(name) && admittedMcpTargets.get(name) === undefined))
+            : effectiveMcpServers;
+        const withLiveRelays = async () => {
+            let servers: Record<string, any>;
+            if (!meRelay) servers = { ...cliMcpServers };
+            else {
+                // A server keeps its admission only if the worker's catalog still gives it the same credential target and
+                // definition and still lists the session's exact identity. Otherwise it is omitted: a relayed server never starts
+                // as a plain one.
+                const admitted: Record<string, any> = {};
+                const targets = new Map<string, string>();
+                for (const [name, cfg] of Object.entries(effectiveMcpServers)) {
+                    if (!admittedMcpTargets.has(name)) continue;
+                    const target = admittedMcpTargets.get(name);
+                    const current = this.workerDefaults.mcpCredentialTargets?.get(name);
+                    if (current !== target || catalogMcpDefinition(name) !== admittedMcpDefinitions.get(name)
+                        || !mcpServed(name)) {
+                        console.warn(`[SessionManager] MCP server "${name}" changed in the worker's catalog before its relay opened; omitted.`);
+                        continue;
+                    }
+                    admitted[name] = cfg;
+                    // An HTTP server's credential goes through the dispatch gate; a STDIO server's through the relay.
+                    if (target !== undefined && (cfg as { type?: unknown }).type !== "http") targets.set(name, target);
+                }
+                servers = await identityMcpRelayServers(admitted, sessionId, targets, meRelay);
+            }
+            servers = await this._dispatchMcpServers(sessionId, servers, canonicalMcpServerId);
+            // A native task's MCP servers, built from the trusted side only: the server's canonical id and its published
+            // worker binding, intersected with the servers that dispatched for the parent (only their presence and offered
+            // methods are read, never their launch or endpoint) and the task's exact methods. Each HTTP server gets its own
+            // gate endpoint limited to those methods. Native tasks get no STDIO MCP (containment until native STDIO admission
+            // is supported): a STDIO server is omitted, as is anything that does not dispatch.
+            if (nativeTaskAccess && Array.isArray(sessionConfig.customAgents)) {
+                for (const agent of sessionConfig.customAgents as Array<{ name: string; mcpServers?: Record<string, any> }>) {
+                    if (!(NATIVE_TASK_NAMES as readonly string[]).includes(agent.name)) continue;
+                    const selection = nativeTaskAccess.mcpServers[agent.name as NativeTaskName];
+                    const narrowed = nativeLimit ? nativeLimit.filterMcp(selection) : selection;
+                    assertNativeMcpSelection(Object.fromEntries(Object.entries(narrowed).map(([name, pick]) => [name, { tools: pick.tools }])));
+                    const native: Record<string, any> = {};
+                    for (const [name, pick] of Object.entries(narrowed)) {
+                        const parentEntry = servers[name];
+                        const canonicalId = canonicalMcpServerId(name);
+                        const published = canonicalId ? mcpPublishedBinding(canonicalId) : null;
+                        if (!parentEntry || !canonicalId || !published) continue;
+                        if (published.binding.transport !== "http") continue;
+                        const parentMethods = Array.isArray(parentEntry.tools) ? parentEntry.tools as string[] : [];
+                        const methods = pick.tools.filter((tool: string) => parentMethods.includes(tool));
+                        if (methods.length === 0) continue;
+                        try {
+                            const { url } = await this._mcpGate().open({ sessionId, server: name, canonicalId, methods });
+                            native[name] = { type: "http", url, tools: methods, ...(typeof parentEntry.timeout === "number" ? { timeout: parentEntry.timeout } : {}) };
+                        } catch (error) {
+                            console.warn(`[SessionManager] MCP server "${name}" not offered to native task ${agent.name}: ${normalizeError(error).message}`);
+                        }
+                    }
+                    assertNativeMcpEntries(native, (cfg) => this.describeMcpLaunch(cfg));
+                    if (Object.keys(native).length) agent.mcpServers = native;
+                    else delete agent.mcpServers;
+                    // The task's MCP tool names follow its entries: a "<server>/<method>" outside them is neither offered
+                    // nor allowed (otherwise the CLI would offer the parent's connection to that server).
+                    const keeps = (tool: string) => !tool.includes("/") || (native[tool.split("/")[0]!]?.tools ?? []).includes(tool.split("/").slice(1).join("/"));
+                    const agentTools = (agent as { tools?: unknown }).tools;
+                    if (Array.isArray(agentTools)) (agent as { tools?: string[] }).tools = (agentTools as string[]).filter(keeps);
+                }
+            }
+            if (Object.keys(servers).length > 0) sessionConfig.mcpServers = servers;
+            else delete sessionConfig.mcpServers;
+        };
+        const createSession = async () => { await withLiveRelays(); return this._createCopilotSession(client, sessionConfig); };
+        const resumeSession = async () => { await withLiveRelays(); return this._resumeCopilotSession(client, sessionId, sessionConfig, sdkVersion); };
 
         const subagentOnlySet = computedSubagentOnlyTools.size > 0 ? computedSubagentOnlyTools : undefined;
-        const rawSessionTools = pinToolsNeverDefer(nativeEnabled
-            ? guardNativeExternalTools(workflowLimitedSdkTools(allTools, agentToolAllowlist), sessionId, nativeTaskAccess)
-            : workflowLimitedSdkTools(allTools, agentToolAllowlist));
+        // An owner-bound session declares no cluster, managed or workload identity wording; user-delegated tools name the signed-in user.
+        // IDENT-MANIFEST: a hidden tool is not declared either (the CLI's availableTools does not cut SDK tools, FU-17).
+        const identityHiddenSet = new Set(identityHiddenTools);
+        const rawSessionTools = pinToolsNeverDefer((() => {
+            const visibleTools = allTools.filter((tool: any) => !identityHiddenSet.has(tool?.name));
+            const declared = nativeEnabled
+                ? guardNativeExternalTools(workflowLimitedSdkTools(visibleTools, agentToolAllowlist), sessionId, nativeTaskAccess)
+                : workflowLimitedSdkTools(visibleTools, agentToolAllowlist);
+            return identityRestricted ? identitySessionToolDeclarations(declared as any[]) : declared;
+        })());
         const preparedSessionTools = prepareToolsForSdkVersion(rawSessionTools, sdkVersion, {
             subagentOnlyTools: subagentOnlySet,
         });
         const effectiveWorkingDirectory = workspaceAttach?.path ?? config.workingDirectory
             ?? (config.workspaceCleared ? process.cwd() : undefined);
-        const baseComposedHooks = withSkillNameArgument(withWorkflowVisitDeny(withWorkspaceChangeDeny(
+        // IDENT-MANIFEST: outermost, the identity check of CLI built-ins and MCP methods (withToolIdentityDeny). Its servers
+        // are this session's, those its identity was offered nothing of included, each with its trusted canonical id, so a
+        // call naming one is still decided on that server's own rows.
+        const toolIdentityMcpServers: McpSessionServers = new Map([...new Set([...Object.keys(effectiveMcpServers), ...identityDroppedMcpServers])]
+            .map(server => [server, canonicalMcpServerId(server)] as const));
+        const toolIdentitySessionToolNames = (rawSessionTools as Array<{ name?: unknown }>)
+            .map((tool) => tool?.name).filter((name): name is string => typeof name === "string" && name !== "");
+        const baseComposedHooks = withToolIdentityDeny(withSkillNameArgument(withWorkflowVisitDeny(withWorkspaceChangeDeny(
             nativeEnabled ? nativeSubagentHooks(effectiveSdkModel, config.hooks,
                 () => this.sessions.get(sessionId)?.canAdmitNativeTask() ?? false, nativeTaskAccess, repoAgentAccess, nativeLimit,
                 sdkVersion === "v2" ? sdkModelName : undefined) : config.hooks,
@@ -4396,7 +5564,11 @@ export class SessionManager {
                 state: () => this.sessions.get(sessionId)?.workspaceChangeState() ?? "none",
                 noteRequested: () => this.sessions.get(sessionId)?.noteWorkspaceChangeRequested(),
             } : null,
-        ), config.workflowAgentChild === true ? () => this.sessions.get(sessionId)?.workflowVisitIsDecided() === true : null));
+        ), config.workflowAgentChild === true ? () => this.sessions.get(sessionId)?.workflowVisitIsDecided() === true : null)), {
+            resolveCaller: () => this._toolCallerIdentityId(sessionId),
+            mcpServers: toolIdentityMcpServers,
+            sessionToolNames: toolIdentitySessionToolNames,
+        });
         const effectivePermissionHandler = (() => {
             const handler = (config as any).onPermissionRequest ?? approvePermissionForSession;
             const base = config.workflowInsideWorkflow === true ? workflowDefinitionMcpPermission(handler) : handler;
@@ -4406,6 +5578,9 @@ export class SessionManager {
                 if (request?.kind !== "mcp" || typeof request.serverName !== "string") return base(request, invocation);
                 const tools = permissionBinding.tools.filter(tool => tool.mcpServerName === request.serverName);
                 const declaredSource = permissionBinding.mcpSources?.[request.serverName];
+                if (!mcpServed(request.serverName)) {
+                    return { kind: "reject", feedback: "The MCP server is not available in this identity context." };
+                }
                 if (!tools.length && !declaredSource) return base(request, invocation);
                 const method = mcpPermissionMethod(request, invocation);
                 if (!method) return { kind: "reject", feedback: "The MCP method has no name." };
@@ -4455,9 +5630,19 @@ export class SessionManager {
                 // Keep the per-call pin check even when inherited policy approves the whole session.
                 return decision.kind === "approve-for-session" ? { kind: "approve-once" } : decision;
             } : base;
+            // Every MCP call, with or without a pinned grant, must name a server that lists the session's exact identity: a
+            // session never reaches a server listed only for another identity (even one on the same provider) by naming it.
+            const contextGated = async (request: Parameters<typeof approvePermissionForSession>[0],
+                invocation: Parameters<NonNullable<SessionConfig["onPermissionRequest"]>>[1]) => {
+                if (request?.kind === "mcp" && (typeof request.serverName !== "string"
+                    || !mcpServed(request.serverName))) {
+                    return { kind: "reject" as const, feedback: "The MCP server is not available in this identity context." };
+                }
+                return pinned(request, invocation);
+            };
             return config.workflowMilestoneTurn === true
-                ? workflowTestPermission(pinned, () => this.sessions.get(sessionId)?.workflowTestSessionActive() === true)
-                : pinned;
+                ? workflowTestPermission(contextGated, () => this.sessions.get(sessionId)?.workflowTestSessionActive() === true)
+                : contextGated;
         })();
         const effectiveCustomAgents = nativeEnabled
             ? (repoAdoption?.customAgents.length
@@ -4534,7 +5719,7 @@ export class SessionManager {
             } : {}),
             ...(sessionSkillDirectories.length && { skillDirectories: sessionSkillDirectories }),
             ...(!nativeEnabled && { customAgents: [] }),
-            ...(Object.keys(effectiveMcpServers).length > 0 && { mcpServers: effectiveMcpServers }),
+            ...(Object.keys(cliMcpServers).length > 0 && { mcpServers: cliMcpServers }),
             ...(options?.workflowTools ? {
                 availableTools: options.workflowTools.tools.map(tool => tool.namespacedName ?? tool.name),
                 excludedTools: [...new Set([...excludedTools, ...options.workflowTools.excludedTools, "task", "wait"])],
@@ -4547,6 +5732,66 @@ export class SessionManager {
                 onPermissionRequest: workflowToolPermission,
             } : {}),
         };
+        // 3a-2: custom agents and file hooks follow the bound identity's frozen policy.session (any identity, by name).
+        if (!identitySession.customAgents) sessionConfig.customAgents = [];
+        if (!identitySession.fileHooks) sessionConfig.enableFileHooks = false;
+        if (identityRestricted) {
+            // An identity session gets only the MCP servers that serve "user" (kept above), and its permission requests
+            // are refused unless they name an allowlisted PilotSwarm tool or a listed tool of a kept MCP server. Anything
+            // else is denied.
+            const identityInner = typeof sessionConfig.onPermissionRequest === "function"
+                ? sessionConfig.onPermissionRequest : approvePermissionForSession;
+            sessionConfig.onPermissionRequest = async (request: any, invocation: any) => {
+                // An offered PilotSwarm tool goes to its handler, where the guard routes it (identityToolRoute). A denied tool
+                // (IDENTITY_DENIED_TOOLS) is never offered; one that is listed anyway is refused below by its route.
+                if (request?.kind === "custom-tool" && agentToolAllowlist?.includes(request.toolName)
+                    && identityToolRoute(request.toolName, identityContext, identityFlags, mcpCallerIdentityId) !== "refuse-denied") {
+                    return identityInner(request, invocation);
+                }
+                // The CLI shell and file tools (offered above when the identity sees them; the pre-tool hook decides each
+                // call on the tool's own row) ask as shell, read or write: no identity-only shell exclusion.
+                if ((request?.kind === "shell" || request?.kind === "read" || request?.kind === "write") && identityShellTools.length > 0) {
+                    return identityInner(request, invocation);
+                }
+                if (request?.kind === "mcp" && identityMcpToolPermitted(effectiveMcpServers, request.serverName, request.toolName,
+                    workflowToolAllowlist)) {
+                    return identityInner(request, invocation);
+                }
+                // An MCP tool is named as its CLI filter is (mcp:<server>-<tool>); it is never classified, so it is stamp.
+                const name = request?.kind === "custom-tool" ? request.toolName
+                    : request?.kind === "mcp" && request.serverName && request.toolName ? `mcp:${request.serverName}-${request.toolName}`
+                    : request?.kind;
+                // The facts group follows the facts setting: off, the IDENTITY_FACTS_DISABLED refusal; on, its route decides.
+                if (typeof name === "string" && !identityFlags.facts && isIdentityFactsOffTool(name)) {
+                    return { kind: "reject", feedback: identityFactsDisabledError().message };
+                }
+                const refused = identityRouteRefusal(name, identityToolRoute(name, identityContext, identityFlags, mcpCallerIdentityId))
+                    ?? identityRouteRefusal(name, "refuse-stamp")!;
+                return { kind: "reject", feedback: `${refused.code}: ${refused.message}` };
+            };
+        }
+        if (agentCeiling) {
+            // The ceiling's last word on every request: a platform tool it does not name, or an MCP server the agent does not
+            // declare, is refused before its handler, relay or upstream runs.
+            const ceilingInner = typeof sessionConfig.onPermissionRequest === "function"
+                ? sessionConfig.onPermissionRequest : approvePermissionForSession;
+            const offered = new Set(agentToolAllowlist ?? []);
+            sessionConfig.onPermissionRequest = async (request: any, invocation: any) => {
+                if (request?.kind === "mcp") {
+                    if (typeof request.serverName !== "string" || !agentOwnMcpNames.has(request.serverName)
+                        || !Object.hasOwn(effectiveMcpServers, request.serverName)) {
+                        return { kind: "reject", feedback: "AGENT_TOOL_CEILING: this agent does not use that MCP server." };
+                    }
+                    return ceilingInner(request, invocation);
+                }
+                const name = request?.kind === "custom-tool" ? request.toolName : request?.kind;
+                if (request?.kind === "custom-tool" && typeof name === "string" && (offered.has(name) || offered.has(`custom:${name}`))) {
+                    return ceilingInner(request, invocation);
+                }
+                if (request?.kind !== "custom-tool" && typeof name === "string" && offered.has(name)) return ceilingInner(request, invocation);
+                return { kind: "reject", feedback: `AGENT_TOOL_CEILING: ${String(name ?? "this tool")} is outside this agent's tools.` };
+            };
+        }
         // What a workflow this session starts inherits (captureWorkflowToolBinding). Recorded here for the warm path and
         // again once a new ManagedSession is stored below: the turn-0 reset, the epoch start and a rebind (a model or
         // effort switch, a capability selection such as use_package) forget the warm session and this record with it.
@@ -4608,7 +5853,9 @@ export class SessionManager {
                 );
                 await this._cancelAndDisconnect(sessionId, existing, "an epoch start");
                 this._forgetWarmSession(sessionId);
-            } else if (bindingChanged || inheritedPolicyChanged || existing.requiresModelRebind(config)) {
+            } else if (bindingChanged || inheritedPolicyChanged || existing.requiresModelRebind(config)
+                || (identityRestricted && mcpRelay?.takeSignInPending?.(sessionId) === true)) {
+                // A relayed MCP server that answered sign-in pending was dropped by the CLI: resume, so it connects again.
                 console.warn(
                     `[SessionManager] model or agent configuration changed for ${sessionId}; ` +
                     `disconnecting warm Copilot session so it can resume with the updated configuration.`,
@@ -4663,7 +5910,7 @@ export class SessionManager {
                 this.sessionClientKeys.set(sessionId, desiredClientKey);
             }
 
-            copilotSession = await this._createCopilotSession(client, sessionConfig);
+            copilotSession = await createSession();
         } else if (epochStart) {
             // Session regeneration: first turn of a fresh epoch whose chain is
             // empty (the caller verified via the lifecycle preamble). Epoch-
@@ -4676,7 +5923,7 @@ export class SessionManager {
             );
             await this._resetSessionStateForEpoch(sessionId, transcriptEpoch);
             this.sessionClientKeys.set(sessionId, desiredClientKey);
-            copilotSession = await this._createCopilotSession(client, sessionConfig);
+            copilotSession = await createSession();
             // Birth marker: the preamble's epoch invariant refuses to trust a
             // markerless dir under epoch >= 1, so stamp the incarnation the
             // moment it exists (version 0 = no commit yet).
@@ -4689,7 +5936,7 @@ export class SessionManager {
             // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open
             if (fs.existsSync(sessionDir)) {
                 emitSessionManagerTrace(sessionId, "turn>0 resuming from local session directory", { trace });
-                copilotSession = await this._resumeCopilotSession(client, sessionId, sessionConfig, sdkVersion);
+                copilotSession = await resumeSession();
             } else if (this.sessionStore && storedExists) {
                 emitSessionManagerTrace(sessionId, "turn>0 hydrating from session store before resume", { trace });
                 try {
@@ -4712,7 +5959,7 @@ export class SessionManager {
                     throw this._missingSessionStateError(sessionId, turnIndex, " Hydration completed but no local session directory was restored.");
                 }
                 emitSessionManagerTrace(sessionId, "turn>0 hydrate restored local session directory; resuming session", { trace });
-                copilotSession = await this._resumeCopilotSession(client, sessionId, sessionConfig, sdkVersion);
+                copilotSession = await resumeSession();
             } else {
                 emitSessionManagerTrace(
                     sessionId,
@@ -4724,20 +5971,20 @@ export class SessionManager {
         } else {
             // Backward-compatible permissive path for older orchestration versions.
             if (fs.existsSync(sessionDir)) {
-                copilotSession = await this._resumeCopilotSession(client, sessionId, sessionConfig, sdkVersion);
+                copilotSession = await resumeSession();
             } else if (this.sessionStore) {
                 try {
                     await this.sessionStore.hydrate(sessionId);
                     if (fs.existsSync(sessionDir)) {
-                        copilotSession = await this._resumeCopilotSession(client, sessionId, sessionConfig, sdkVersion);
+                        copilotSession = await resumeSession();
                     } else {
-                        copilotSession = await this._createCopilotSession(client, sessionConfig);
+                        copilotSession = await createSession();
                     }
                 } catch {
-                    copilotSession = await this._createCopilotSession(client, sessionConfig);
+                    copilotSession = await createSession();
                 }
             } else {
-                copilotSession = await this._createCopilotSession(client, sessionConfig);
+                copilotSession = await createSession();
             }
         }
 
@@ -4774,6 +6021,7 @@ export class SessionManager {
             durableSessionId: sessionId,
             rootSessionId: catalogRow?.rootSessionId ?? null,
             agentId: effectiveSerializableConfig.agentIdentity ?? null,
+            factsDisabled: identityRestricted && !identityTreeSettingFlags(config).facts,
         }));
         this._setWarmSession(sessionId, managed, client);
         if (bindingRecord) this.workflowBindingRecords.set(sessionId, bindingRecord);
@@ -4815,6 +6063,8 @@ export class SessionManager {
 
     /** Release snapshots with their SDK handle; application tools survive ordinary hydration. */
     private _forgetWarmSession(sessionId: string): void {
+        this.workerDefaults.identityMcpRelay?.()?.closeSession(sessionId);
+        this._closeMcpDispatch(sessionId);
         this.sessions.get(sessionId)?.closeWorkflowTools();
         this.sessions.delete(sessionId);
         // Releases the session's client: when it was the client's last user
@@ -4848,6 +6098,8 @@ export class SessionManager {
             await this._cancelAndDisconnect(sessionId, existing, "a hydrate");
         }
         this._forgetWarmSession(sessionId);
+        // Resolves once the session's STDIO server processes are reaped.
+        await this.mcpHostTeardowns.get(sessionId);
     }
 
     /**
@@ -5119,6 +6371,12 @@ export class SessionManager {
                 );
 
                 if (attempt < DESTROY_MAX_RETRIES && Date.now() < teardownDeadline) {
+                    // The retry resumes with the stock worker tools and approval handler, outside the identity
+                    // wrapper: only a session known to be managed takes it (TEARDOWN-01).
+                    if (!(await this._teardownResumeAllowed(sessionId))) {
+                        emitSessionManagerTrace(sessionId, "destroy retry skipped: the session is not a known managed session", { trace });
+                        break;
+                    }
                     // Re-create the session from local files so we can try destroy again.
                     if (fs.existsSync(sessionDir)) {
                         let releaseClient: (() => void) | undefined;
@@ -5174,6 +6432,12 @@ export class SessionManager {
                                     durableSessionId: sessionId,
                                     rootSessionId: (resumedRow as any)?.rootSessionId ?? null,
                                     agentId: config.agentIdentity ?? null,
+                                    // Fail closed when the identity mode cannot be read. A user tree's facts follow its bound
+                                    // identity's declared facts (unresolved: off).
+                                    factsDisabled: (config.identityRestricted === true || await this._identityModeOf(sessionId)
+                                        .then(mode => mode === null ? !!this.sessionCatalog : mode !== DEFAULT_IDENTITY_MODE, () => true))
+                                        && !(await this._identityModeOf(sessionId).then(mode => mode === "user", () => false)
+                                            && (await catalogSessionFeatures(this.sessionCatalog as any, sessionId)).facts === "on"),
                                 }));
                             }
                             if (resumeTimedOut) {
@@ -5591,8 +6855,11 @@ export class SessionManager {
         } finally {
             this._forgetWarmSession(sessionId);
             this.sessionApplicationTools.delete(sessionId);
+            this.sessionToolBindings.delete(sessionId);
             this.clientSessionConfigs.delete(sessionId);
             this._forgetTurnState(sessionId);
+            // A destroyed session's STDIO server processes are reaped before the destroy completes.
+            await this.mcpHostTeardowns.get(sessionId);
             // Review SF-1 (#382): the session has ended (a terminal complete, cancel or delete); a cut mark set by its
             // last attempt has nothing left to protect. Cleared after the cleanup above.
             this.clearTurnCut(sessionId);
@@ -5607,6 +6874,9 @@ export class SessionManager {
      * client's own config and tools are kept (clientSessionConfigs, sessionApplicationTools) until the session ends.
      */
     private _forgetTurnState(sessionId: string): void {
+        this.sessionIdentityModes.delete(sessionId);
+        this.toolCallerIdentities.delete(sessionId);
+        this.mcpCallerIdentities.delete(sessionId);
         this.sessions.get(sessionId)?.closeWorkflowTools();
         this.workflowBindingRecords.delete(sessionId);
         this.workflowSnapshots.delete(sessionId);
@@ -5793,6 +7063,10 @@ export class SessionManager {
         }
         this.workflowToolGeneration += 1;
         this.workflowToolShares.clear();
+        // The HTTP MCP gate stops answering; every STDIO host this manager owns is terminated and reaped.
+        const gate = this.mcpHttpGate; this.mcpHttpGate = null;
+        const hostRegistry = this.stdioHosts; this.stdioHosts = null;
+        await Promise.allSettled([gate?.closeAll(), hostRegistry?.closeAll()]);
         // An earlier generation's teardowns never hold back a later generation's shares.
         this.workflowToolTeardowns.clear();
         this.unsubscribeFeatureFlags?.();
@@ -5821,6 +7095,7 @@ export class SessionManager {
         this.sessionAgentCopies.clear();
         this.sessionBindingFingerprints.clear();
         this.sessionApplicationTools.clear();
+        this.sessionToolBindings.clear();
         this.sessionConfigs.clear();
         this.clientSessionConfigs.clear();
         this.workflowBindingRecords.clear();
@@ -5972,6 +7247,61 @@ export class SessionManager {
         return { parent, owner };
     }
 
+    /**
+     * A root-only agent runs only as a top-level session: its catalog row must exist and name no parent, and it must not be a
+     * Workflow agent node. Checked at every bind (create, warm resume, cold replay), before any model session or relay.
+     */
+    private async _checkRootOnlyPlacement(sessionId: string, copy: AgentCopyEntry | null | undefined,
+        config: { boundAgentName?: string; workflowAgentChild?: boolean }, row: { parentSessionId?: string | null } | null): Promise<void> {
+        if (copy?.rootOnly !== true) return;
+        const why = (config as any).workflowAgentChild === true ? "a Workflow agent node"
+            : !row ? "a session whose place in its tree cannot be read"
+            : row.parentSessionId ? "a sub-agent" : null;
+        if (!why) return;
+        // No reusable handle may keep this copy's grants.
+        await this.dropWarmSession(sessionId);
+        this.sessionAgentCopies.delete(sessionId);
+        throw new AgentPlacementError(`The agent ${config.boundAgentName ?? ""} runs only as a top-level session, not as ${why}.`);
+    }
+
+    /**
+     * The refusal for starting `name` in an owner-bound tree, or null when the worker finds that copy eligible. Every path
+     * (portal create, named spawn, bind) uses this one check and this one error.
+     */
+    private _runAsMeAgentRefusal(name: string, packageId: string | null, identityId: string | null): IdentitySessionError | null {
+        const check = this.workerDefaults.runAsMeAgentEligibility;
+        const result = check ? check({ name, packageId, ...(identityId ? { identityId } : {}) }) : null;
+        if (result?.eligible) return null;
+        const why = !check ? "This worker cannot check which agents this identity may use."
+            : !result ? `This worker does not have the agent ${name}.`
+            : runAsMeBlockerSummary(result.blockers);
+        return new IdentitySessionError(`This identity is not available for ${name}. ${why}`, IDENTITY_SESSION_DENIED, 400);
+    }
+
+    /**
+     * The registered owner-bound identity this session is bound to, for a check of that exact identity. Null when it cannot
+     * be read or does not resolve: the check then uses the combined answer of all owner-bound identities, which is never wider.
+     */
+    private async _boundOwnerIdentityId(sessionId: string): Promise<string | null> {
+        try {
+            const stored = await this.sessionCatalog?.getSessionIdentity?.(sessionId);
+            const id = stored ? resolveSessionIdentityId(stored.identity ?? null, stored.mode, storedIdentityBinding(stored)) : null;
+            return id && identityRegistry().get(id)?.ownerBound === true ? id : null;
+        } catch {
+            return null;
+        }
+    }
+
+    /** Refuse a named child in an owner-bound tree that may not run as you, before the child exists. Unnamed children pass. */
+    async assertRunAsMeChildAgent(parentSessionId: string, agent: { name?: string | null; packageId?: string | null } | null): Promise<void> {
+        if (!agent?.name) return;
+        const restricted = await this._identityRestrictedSession(parentSessionId);
+        // 3a-2: the tree identity's frozen policy.session decides (agents: "eligible"); never the provider kind.
+        if ((await this._sessionIdentityPolicy(parentSessionId, restricted)).agents !== "eligible") return;
+        const refusal = this._runAsMeAgentRefusal(agent.name, agent.packageId ?? null, await this._boundOwnerIdentityId(parentSessionId));
+        if (refusal) throw refusal;
+    }
+
     async captureSpawnTools(parentSessionId: string, childConfig: SerializableSessionConfig,
         grant: import("./tool-grant.js").CapabilityToolGrant | undefined, ceiling: import("./tool-grant.js").ToolCeiling | undefined,
         agent: WorkflowAgentDefinition | null, legacyToolNames = false,
@@ -5998,6 +7328,21 @@ export class SessionManager {
         const effectiveCeiling = Array.isArray(parentCeiling) ? (ownCeiling ?? parentCeiling).filter(name =>
             parentCeiling.includes(name) || parentCeiling.includes(`custom:${name}`)) : ownCeiling;
         if (legacyToolNames) return effectiveCeiling ? { toolCeiling: [...effectiveCeiling] } : {};
+        // A child in a tree whose identity has no Workflow binding (policy.session.workflowBinding, frozen at seal) gets
+        // none: its tools are the identity allowlist (cut by the ceiling).
+        const parentRestricted = await this._identityRestrictedSession(parentSessionId);
+        const parentSession = await this._sessionIdentityPolicy(parentSessionId, parentRestricted);
+        if (parentSession.agents === "eligible" && agent?.name) {
+            const refusal = this._runAsMeAgentRefusal(agent.name, agent.packageId ?? null, await this._boundOwnerIdentityId(parentSessionId));
+            if (refusal) throw refusal;
+        }
+        if (!parentSession.workflowBinding) {
+            if (agent?.initialRequiredTool && effectiveCeiling
+                && !effectiveCeiling.includes(agent.initialRequiredTool) && !effectiveCeiling.includes(`custom:${agent.initialRequiredTool}`)) {
+                throw new WorkflowToolAuthorityError(`tools leaves out required tool '${agent.initialRequiredTool}'. No child was created.`);
+            }
+            return effectiveCeiling ? { toolCeiling: [...effectiveCeiling] } : {};
+        }
         const authority = captured ?? await this.readSpawnToolAuthority(parentSessionId);
         const { parent, owner } = authority;
         if (parent && (parent.isSystem || !owner)) {
@@ -6050,6 +7395,9 @@ export class SessionManager {
         agent: WorkflowAgentDefinition | null, capturedOwner?: WorkflowToolBinding["owner"] | null): Promise<WorkflowAgentToolOffer> {
         const owner = capturedOwner !== undefined ? capturedOwner
             : this.sessionCatalog ? await resolveEffectiveSpawnOwner(id => this.sessionCatalog!.getSession(id), callerSessionId) : null;
+        const mcpCaller = await this._mcpCallerIdentityId(callerSessionId).catch(() => null);
+        const mcpDefaultId = identityRegistry().defaultIdentity().id;
+        const contextAdmits = (server: string) => mcpServerServesIdentity(this.workerDefaults.mcpIdentityContexts, server, mcpCaller, mcpDefaultId);
         const config: SerializableSessionConfig = agent ? {
             boundAgentName: agent.name, ...(agent.packageId ? { boundAgentPackageId: agent.packageId } : {}),
             toolNames: agent.tools ?? [],
@@ -6088,6 +7436,7 @@ export class SessionManager {
                 const ownedMcp = this.workerDefaults.agentMcpServers?.[agent.packageId
                     ? packageAgentKey(agent.packageId, agent.name) : agent.name] ?? {};
                 for (const server of Object.keys(ownedMcp)) {
+                    if (!contextAdmits(server)) continue;
                     const matches = sources.filter(source => visibleCapabilitySource(source, binding.owner)
                         && Object.hasOwn(source.mcpServers, server));
                     const provider = matches.find(source => source.id === (copy?.packageId ?? agent.packageId))
@@ -6123,8 +7472,9 @@ export class SessionManager {
             reservedMcpServerNames: [...new Set([...(this.workerDefaults.deploymentMcpNames ?? []),
                 ...(this.workerDefaults.mcpAllowedAgents?.keys() ?? [])])],
         }) : [])];
-        const mcp = { ...this.workerDefaults.baseMcpServers,
-            ...(agent ? this.workerDefaults.agentMcpServers?.[agent.packageId ? packageAgentKey(agent.packageId, agent.name) : agent.name] : {}) };
+        const mcp = Object.fromEntries(Object.entries({ ...this.workerDefaults.baseMcpServers,
+            ...(agent ? this.workerDefaults.agentMcpServers?.[agent.packageId ? packageAgentKey(agent.packageId, agent.name) : agent.name] : {}) })
+            .filter(([server]) => contextAdmits(server)));
         const native = COPILOT_NATIVE_TOOL_NAMES.filter(name => !NATIVE_EXCLUDED_TOOLS.includes(name)
             && (name !== "task" || this.workerDefaults.nativeSubagents === "sync"));
         const offer = workflowAgentToolOffer(node, scoped ?? binding, sources, [...own, ...defaults], mcp, agent, native);
@@ -6149,12 +7499,15 @@ export class SessionManager {
         const tools = new Map<string, Tool<any>>();
         for (const grant of memory.tools) {
             const current = this.sessionApplicationTools.get(memory.ancestorSessionId)?.find(tool => tool.name === grant.name);
-            tools.set(grant.name, {
+            // SESSION-TOOL-BIND (option (a), condition 1): an ancestor's per-session tool is never bound in a descendant. The
+            // copy carries a session origin that never binds, so it is neither offered nor invocable there and never takes
+            // the worker's global row of its name; the spawn itself still succeeds.
+            tools.set(grant.name, markSessionToolOrigin({
                 ...(current ? structuredClone(toolDeclarationForFingerprint(current)) : {
                     name: grant.name, description: `Unavailable inherited tool: ${grant.name}`,
                     parameters: { type: "object", properties: {} } }),
                 handler: this.inheritedToolHandler(memory.ancestorSessionId, grant),
-            });
+            }, () => false));
         }
         return { id: `static:session:${memory.ancestorSessionId}`, name: "Session application tools",
             source: "static", scope: "user", owner: binding.owner, revision: capabilityHash(memory.tools),
@@ -6407,6 +7760,80 @@ export class SessionManager {
             if (result.length === 20) break;
         }
         return result;
+    }
+
+    /**
+     * An owner-bound Workflow script's display-only canvas call (draw/update/read/show_canvas), run host-side with the
+     * Workflow session as the writer through the same canvas operations agent steps use: the target must be named (D1),
+     * must be in the writer's own owner-bound tree, and the canvas stays display-only. No credential is used.
+     * Returns the canvas result object, or `{ error, code? }`.
+     */
+    async runIdentityScriptCanvasTool(workflowSessionId: string, name: string, rawArgs: unknown): Promise<Record<string, unknown>> {
+        if (!this.sessionCatalog || !this.artifactStore) return { error: `${name} is unavailable: this worker has no canvas store.` };
+        if (!(await catalogSessionFeatures(this.sessionCatalog as any, workflowSessionId)).canvas) {
+            const refused = identityRouteRefusal(name, "refuse-flag-canvas")!;
+            return { error: refused.message, code: refused.code };
+        }
+        const args: Record<string, any> = rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs) ? rawArgs as Record<string, any> : {};
+        const ops = createCanvasOperations({
+            catalog: this.sessionCatalog, artifactStore: this.artifactStore, factStore: null,
+            writerSessionId: workflowSessionId, workerNodeId: this.workspaceWorkerNodeId ?? os.hostname(), agentIdentity: null, mode: "script",
+        });
+        const target = {
+            ...(args.slot !== undefined ? { slot: args.slot } : {}),
+            ...(args.session_id !== undefined ? { session_id: String(args.session_id) } : {}),
+        };
+        const note = args.note ? String(args.note) : undefined;
+        switch (name) {
+            case "draw_canvas": {
+                if (args.html !== undefined && typeof args.html !== "string") return { error: "html must be a string (the complete document; empty string clears)." };
+                const fromArtifact = args.fromArtifact && typeof args.fromArtifact === "object" ? args.fromArtifact : null;
+                if ((typeof args.html === "string") === Boolean(fromArtifact)) return { error: "pass exactly one source — html or fromArtifact." };
+                if (fromArtifact && !String(fromArtifact.filename || "").trim()) return { error: "fromArtifact.filename is required." };
+                if (typeof args.html === "string" && Buffer.byteLength(args.html, "utf8") > 900_000) return { error: "canvas document is over 900 KB." };
+                // The agent tool's rule: a contract is normalized, and dropped on a cleared canvas.
+                const contract = args.html === "" ? {} : normalizeCanvasResponseContract(args.responseContract);
+                if (contract.error) return { error: `invalid responseContract: ${contract.error}` };
+                const result: any = await ops.drawCanvas({
+                    ...target, ...(args.name !== undefined ? { name: String(args.name) } : {}),
+                    ...(typeof args.html === "string" ? { html: args.html } : {}),
+                    ...(fromArtifact ? { fromArtifact: {
+                        ...(fromArtifact.sessionId ? { sessionId: String(fromArtifact.sessionId) } : {}),
+                        filename: String(fromArtifact.filename),
+                        ...(fromArtifact.expectedSha256 ? { expectedSha256: String(fromArtifact.expectedSha256) } : {}),
+                    } } : {}),
+                    note,
+                    ...(contract.contract !== undefined ? { responseContract: contract.contract } : {}),
+                });
+                if (result?.error) return result;
+                return { drawn: true, rev: result.rev, ...(result.slot ? { slot: result.slot } : {}), sizeBytes: result.sizeBytes };
+            }
+            case "update_canvas": {
+                const hasData = args.data !== undefined;
+                if (hasData === (args.patch !== undefined)) return { error: "pass exactly one of data or patch." };
+                const body = hasData ? args.data : args.patch;
+                if (!body || typeof body !== "object" || Array.isArray(body)) return { error: `${hasData ? "data" : "patch"} must be a JSON object.` };
+                if (Buffer.byteLength(JSON.stringify(body), "utf8") > 32_768) return { error: "tick is over the 32768-byte cap." };
+                const result: any = await ops.updateCanvas({ ...(hasData ? { data: body } : { patch: body }), note, ...target });
+                if (result?.error) return result;
+                return { updated: true, mode: result.mode ?? (hasData ? "data" : "patch"),
+                    ...(result.dataRev !== undefined ? { dataRev: result.dataRev } : {}), ...(result.seq !== undefined ? { seq: result.seq } : {}) };
+            }
+            case "show_canvas": {
+                const result: any = await ops.showCanvas(target);
+                if (result?.error) return result;
+                return { presented: true, slot: result.slot, rev: result.rev };
+            }
+            case "read_canvas": {
+                const result: any = await ops.readCanvas({
+                    offset: args.offset, maxBytes: args.maxBytes, manifestOnly: Boolean(args.manifestOnly),
+                    includeData: Boolean(args.include_data ?? args.includeData), ...target,
+                });
+                return result;
+            }
+            default:
+                return { error: `${name} is not a display-only canvas tool.` };
+        }
     }
 
     /**
@@ -6775,11 +8202,12 @@ export class SessionManager {
     }
 
     /** The fact tools a session gets. */
-    private _createSessionFactTools(opts: { agentIdentity?: string; isCrawler: boolean }): Tool<any>[] {
+    private _createSessionFactTools(opts: { agentIdentity?: string; isCrawler: boolean; factsDisabled?: boolean }): Tool<any>[] {
         const factStore = this.factStore;
         if (!factStore) return [];
         return createFactTools({
             factStore,
+            factsDisabled: opts.factsDisabled === true,
             reservedFactPrefixes: this.workerDefaults?.reservedFactPrefixes ?? null,
             getLineageSessionIds: this._getLineageSessionIds ?? undefined,
             agentIdentity: opts.agentIdentity,
@@ -6787,6 +8215,8 @@ export class SessionManager {
             // artifact to) the artifact store, so fact bytes never ride the
             // model's context.
             artifactStore: this.artifactStore ?? null,
+            // Identity sessions: tree checks on foreign session ids and identity facts.
+            catalog: this.sessionCatalog ?? null,
             isCrawler: opts.isCrawler,
             // Enhanced tools light up only when the store is an EnhancedFactStore.
             // Pass it when EITHER capability is present: search powers
@@ -6834,16 +8264,18 @@ export class SessionManager {
     }
 
     /** The graph tools a session gets, or none without a graph store. Shared like the fact tools. */
-    private _createSessionGraphTools(opts: { agentIdentity?: string; isCrawler: boolean }): Tool<any>[] {
+    private _createSessionGraphTools(opts: { agentIdentity?: string; isCrawler: boolean; factsDisabled?: boolean }): Tool<any>[] {
         const factStore = this.factStore;
         if (!this.graphStore || !factStore) return [];
         return createGraphTools({
             graphStore: this.graphStore,
             factStore,
+            factsDisabled: opts.factsDisabled === true,
             reservedFactPrefixes: this.workerDefaults?.reservedFactPrefixes ?? null,
             agentIdentity: opts.agentIdentity,
             isCrawler: opts.isCrawler,
             agentId: opts.agentIdentity,
+            catalog: this.sessionCatalog ?? null,
             // Graph reads use the SAME lineage visibility as read_facts. The
             // tuner branch inside createGraphTools forces unrestricted; for
             // everyone else this resolves their granted lineage sessions.
@@ -7035,8 +8467,11 @@ export class SessionManager {
         return content;
     }
 
-    private _buildKnowledgeToolInstructionsSection(sessionId: string, agentIdentity?: string): SectionOverride | undefined {
+    private _buildKnowledgeToolInstructionsSection(sessionId: string, agentIdentity?: string,
+        config?: { identityRestricted?: boolean; identityTreeFacts?: boolean }): SectionOverride | undefined {
         if (!this.factStore || agentIdentity === "facts-manager") return undefined;
+        // The fact store follows the identity's declared facts in identity sessions; off, their prompt names no knowledge tool.
+        if (config?.identityRestricted === true && !identityTreeSettingFlags(config).facts) return undefined;
 
         // Capability-aware knowledge block (enhancedfactstore 07 §1.5/§1.6). Three
         // independent axes drive the content: enhanced-search facts, whether an
@@ -7529,10 +8964,15 @@ export class SessionManager {
         const workflowText = baseWorkflowText && workflowContext === "on" && config.workflowInsideWorkflow === true
             ? `${baseWorkflowText}\n${WORKFLOW_INSIDE_LIMITS_GUIDANCE}`
             : baseWorkflowText;
-        const frameworkBase = [base, workflowText].filter(Boolean).join("\n\n");
+        // An owner-bound session has no Workflow tools, and facts and display-only canvases only inside its tree: its base drops those sections and says so plainly.
+        const frameworkBase = config.identityRestricted === true
+            ? identitySessionBasePrompt([base, workflowText].filter(Boolean).join("\n\n"), config.identityPrincipal,
+                { canvas: config.identityTreeCanvas === true, workflows: config.identityTreeWorkflows === true,
+                    canvasActions: config.identityTreeCanvasActions === true, ...identityTreeSettingFlags(config) })
+            : [base, workflowText].filter(Boolean).join("\n\n");
         const boundAgentName = config.boundAgentName;
         const layerKind = config.promptLayering?.kind ?? (boundAgentName ? "app-agent" : undefined);
-        const knowledgeToolInstructions = this._buildKnowledgeToolInstructionsSection(sessionId, config.agentIdentity);
+        const knowledgeToolInstructions = this._buildKnowledgeToolInstructionsSection(sessionId, config.agentIdentity, config);
         const lastInstructions = this._buildLastInstructionsSection(sessionId, config, boundAgentCopy);
         const additionalSections = knowledgeToolInstructions
             ? { tool_instructions: knowledgeToolInstructions, last_instructions: lastInstructions }

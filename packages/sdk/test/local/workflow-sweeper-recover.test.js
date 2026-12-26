@@ -28,6 +28,7 @@ import { saveSessionWorkflowDefinition } from "../../src/workflow/session-defini
 import { workflowDefinitionFromTool } from "../../src/workflow/definition-tool.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
 import { createSweeperTools } from "../../src/sweeper-tools.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -121,7 +122,7 @@ async function harness(env) {
         deleteSession: async sessionId => catalog.softDeleteSession(sessionId),
         wakeBackstopMs: 500,
         testPollMs: 50,
-        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.83" },
+        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.90" },
     });
     // The owner's session orchestration, as the Sweeper reads it: running until the test ends it.
     runtime.registerOrchestration(OWNER_STAND_IN, function* (ctx) {
@@ -131,7 +132,7 @@ async function harness(env) {
     await runtime.start();
     const host = { catalog, store, duroxideClient: client, scripts: true };
     const owner = randomUUID();
-    await catalog.createSession(owner, { owner: OWNER });
+    await catalog.createSession(owner, { owner: OWNER, ...rootBinding() });
     await client.startOrchestration(`session-${owner}`, OWNER_STAND_IN, {});
     await until(async () => (await client.getStatus(`session-${owner}`)).status === "Running", "the owner's stand-in to run");
     return {

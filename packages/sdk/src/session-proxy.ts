@@ -8,6 +8,7 @@ import type { ResponseSchema } from "@microsoft/copilot-sdk";
 import { isCopilotTransportLossMessage, transportLossMessage } from "./copilot-runtime-monitor.js";
 import { assertControlBridgeOpen } from "./control-bridge-fence.js";
 import {
+    AgentPlacementError,
     BoundAgentPackageUnavailableError,
     cancelBackgroundTasksWithin,
     isSessionLockAcquireTimeoutError,
@@ -20,6 +21,7 @@ import { findCanvasApp } from "./canvas-app-catalog.js";
 import { createCanvasOperations } from "./canvas-operations.js";
 import type { SessionStateStore } from "./session-store.js";
 import { resolveEffectiveSpawnOwner, type SessionCatalog } from "./cms.js";
+import { checkSessionInteraction, filterIdentityVisibleSessions, IdentitySessionError, identityLineageLookupRefusal, identityParentMissing, identityParentUnavailable, parentReadWithin } from "./identity-sessions.js";
 import { recordSessionEndRequested } from "./session-end-mark.js";
 import { admissionToWait, PROVIDER_BUDGET_WAKE_PROMPT, PROVIDER_REMOVED_MODEL_SOURCE } from "./provider-budgets.js";
 import { applySessionWorkspaceSelection, applyWorkspaceDefaults, capturedWorkspaceDefaultsRecord, checkWorkspaceForSpawn, defaultsRecordOf, orchestrationSupportsWorkspaces, prepareWorkspace, prepareWorkspaceExtras, readDefaultsRecord, resolveWorkspaceDefaults, sameDefaultsRecord, workflowWorkspaceDefaults, workflowWorkspaceDefaultsSnapshot, WORKSPACE_PARTIAL_CHANGES_NOTE, workspaceOpenedKey } from "./workspace.js";
@@ -48,7 +50,10 @@ import {
     retiredSessionOrchestrationError,
 } from "./orchestration-version.js";
 import { buildStoredSessionTitle, getNamedAgentTitlePrefix, PilotSwarmManagementClient, type SessionOrchestrationStats } from "./management-client.js";
-import { replyInternalSessionMessage, sendInternalSessionMessage } from "./session-messages.js";
+import {
+    decideQueuedRelease, replyInternalSessionMessage, sendInternalSessionMessage, type QueuedReleaseItem,
+    SESSION_MESSAGE_REFUSALS, type SessionMessageRefusal,
+} from "./session-messages.js";
 import { loadKnowledgeIndexFromFactStore } from "./knowledge-index.js";
 import { mergePromptSections } from "./prompt-layering.js";
 import { approvePermissionForSession } from "./permissions.js";
@@ -62,6 +67,11 @@ import {
     buildMapReduceSeedPrompt,
     deterministicPackage,
     DISTILLER_SYSTEM_MESSAGE,
+    admitDistillerModel,
+    regenRequestAllowsModel,
+    type RegenRequestedMode,
+    regenTranscriptDisclosure,
+    sessionIdentityMode,
     distillInputName,
     distillOutputName,
     packageName,
@@ -70,14 +80,14 @@ import {
     runRegenArchive,
     runRegenDistill,
 } from "./regen-worker.js";
-import { REGEN_DISTILLER_SERVICE_KIND } from "./distiller-tools.js";
+import { distillerSessionIdFor, REGEN_DISTILLER_SERVICE_KIND } from "./distiller-tools.js";
 import { computeCronAtNextFire, type CronAtSchedule } from "./cron-at.js";
 import { SpanStatusCode, trace as otelTrace } from "@opentelemetry/api";
 import { measureLifecycle, runtimeMetrics, type RuntimeMetricUsage } from "./runtime-metrics.js";
 import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { attemptStoreRecovery, runTurnCommit, runTurnPreamble, savedControlCursor, savedTurnVisitFence, type TurnLifecycleContext } from "./session-lifecycle.js";
 import { readTurnCommitFile, supportsVersionedSnapshots, writeTurnSentinel } from "./snapshot-protocol.js";
 import { LiveTurnControl } from "./turn-control.js";
@@ -94,6 +104,8 @@ import { STREAMING_EVENT_TYPES, keepOrchestrationTurnEvents, turnResultSizeWarni
 import { MODEL_EVENT_TYPES_RECORDED_WHEN_LOGGING, modelEventLoggingEnabled } from "./model-event-logging.js";
 import type { NativeTasksPayload } from "./native-task-observer.js";
 import { spawnWorkflowFromTool } from "./workflow/spawn.js";
+import { WORKFLOW_STEP_KIND_NOT_ALLOWED, workflowStepKindRefusal } from "./workflow/step-kind-policy.js";
+import { WorkflowStoreError } from "./workflow/store-primitives.js";
 import { childWorkflowsFromTool, readWorkflowFromTool, sendWorkflowInputFromTool, updateWorkflowFromTool, workflowToolErrorPayload, type WorkflowToolHost } from "./workflow/tools.js";
 import { WORKFLOW_UPDATE_DATA_LINE, isWorkflowRuntimeSender, parseWorkflowUpdateHeader, workflowRuntimeSender } from "./workflow/parent-messages.js";
 import { respondSessionRequestFromTool, WorkflowResponseWakeDispatcher, workflowRespondFailure } from "./workflow/request-service.js";
@@ -112,6 +124,7 @@ import { applyOperatorCommandToWorkflow, applySessionCommandToWorkflow } from ".
 import { composeIntakePrompt, intakeExposedWitness, parseIntakeTurnField, type IntakeTurnField } from "./workflow/intake.js";
 import { admitWorkflowIntake, WorkflowIntakeAdmissionError } from "./workflow/intake-admission.js";
 import type { SpawnWorkflowToolArgs } from "./workflow/tool-spec.js";
+import { sessionIdentityFeatures } from "./identity-features.js";
 
 const SYSTEM_AGENT_IDS = new Set(["pilotswarm", "sweeper", "resourcemgr", "facts-manager"]);
 
@@ -398,6 +411,8 @@ export interface ResolvedAgentDefinition {
     namespace?: string;
     promptLayerKind?: "app-agent" | "app-system-agent" | "pilotswarm-system-agent";
     creatable?: boolean;
+    /** The agent runs only as a top-level session (front matter rootOnly). */
+    rootOnly?: boolean;
     /** Present when the definition came from an agent package. */
     packageId?: string;
     packageScope?: "shared" | "user";
@@ -562,6 +577,7 @@ export async function resolveAgentDefinitionForCaller(opts: {
         creatable: agent.creatable ?? !agent.system,
         packageId: agent.packageId ?? undefined,
         packageScope: agent.packageScope ?? undefined,
+        ...(agent.rootOnly === true ? { rootOnly: true } : {}),
     };
 }
 
@@ -1839,6 +1855,22 @@ export function createSessionManagerProxy(
         recordSessionEvent(sessionId: string, events: { eventType: string; data: unknown }[]) {
             return ctx.scheduleActivity("recordSessionEvent", { sessionId, events });
         },
+        /**
+         * 1.0.90: recheck one queued session message for this session now (arrival or release); a fresh call each time.
+         * TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla Arrive, Take, Dispatch
+         */
+        recheckSessionMessage(input: { recipientSessionId: string; stage: "arrival" | "release"; clientMessageIds: string[];
+            sender: unknown; prompt: string | null; provenOlder: boolean }) {
+            return ctx.scheduleActivity("recheckSessionMessage", input);
+        },
+        /**
+         * 1.0.90 (round 6): decide every protected input of one dispatch together, at one release boundary, each with
+         * its own allow or deny. TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla Dispatch, ReleaseStash
+         */
+        releaseSessionMessages(input: { recipientSessionId: string; items: Array<{ clientMessageIds: string[]; sender: unknown;
+            prompt: string | null; provenOlder: boolean }> }) {
+            return ctx.scheduleActivity("releaseSessionMessages", input);
+        },
         /** Compute the next wall-clock cron fire in an activity so tzdata-dependent results are recorded in history. */
         computeCronAtNextFire(schedule: CronAtSchedule, afterUtcMs: number, lastOccurrenceKey?: string) {
             return ctx.scheduleActivity("computeCronAtNextFire", { schedule, afterUtcMs, lastOccurrenceKey });
@@ -1849,7 +1881,7 @@ export function createSessionManagerProxy(
             return ctx.scheduleActivity("runRegenArchive", { sessionId, epoch, attemptId });
         },
         /** DISTILL (deterministic): closure package in-activity → ResumePackage artifact + bootstrap. */
-        runRegenDistill(sessionId: string, epoch: number, attemptId: string, opts?: { handoff?: string; instructions?: string; sessionModel?: string; distillerModel?: string; archiveArtifactId?: string }) {
+        runRegenDistill(sessionId: string, epoch: number, attemptId: string, opts?: { handoff?: string; instructions?: string; sessionModel?: string; distillerModel?: string; archiveArtifactId?: string; requestedMode?: RegenRequestedMode }) {
             return ctx.scheduleActivity("runRegenDistill", { sessionId, epoch, attemptId, ...(opts ?? {}) });
         },
         /** Post-flip boundary: epoch_committed event + transcript_epoch + regen_count, one CMS transaction. */
@@ -1862,7 +1894,7 @@ export function createSessionManagerProxy(
         },
         // ── Service-session distiller (1.0.68) ─────────────────
         /** Spawn the regen-distiller service session under the tree root (idempotent per attempt). */
-        runRegenSpawnDistiller(sessionId: string, epoch: number, attemptId: string, opts?: { archiveArtifactId?: string; archiveChunkIds?: string[]; handoff?: string; instructions?: string; distillerModel?: string; distillerReasoningEffort?: string; distillerContextTier?: string }) {
+        runRegenSpawnDistiller(sessionId: string, epoch: number, attemptId: string, opts?: { archiveArtifactId?: string; archiveChunkIds?: string[]; handoff?: string; instructions?: string; distillerModel?: string; distillerReasoningEffort?: string; distillerContextTier?: string; requestedMode?: RegenRequestedMode }) {
             return ctx.scheduleActivity("runRegenSpawnDistiller", { sessionId, epoch, attemptId, ...(opts ?? {}) });
         },
         /** Poll the distiller service session: running | completed (with response) | failed. */
@@ -2269,11 +2301,52 @@ export function registerActivities(
         // Self-heal older persisted system sessions created before agentIdentity
         // was forwarded through worker bootstrap/orchestration input.
         if (catalog) {
+            // A read that fails is not a missing row: the session's parent, tree root and owner are unknown, so the turn is
+            // refused before any workspace, session, credential or event (retried by the orchestration only when transient).
+            let readFailure: unknown = null;
             catalogSessionRow = await cmsRetryBestEffort(
                 `runTurn.getSession authoritative-config session=${input.sessionId}`,
-                () => catalog!.getSession(input.sessionId),
+                async () => {
+                    try {
+                        const row = await catalog!.getSession(input.sessionId);
+                        readFailure = null;
+                        return row;
+                    } catch (error) {
+                        readFailure = error;
+                        throw error;
+                    }
+                },
                 (msg) => activityCtx.traceInfo(msg),
             );
+            let refusal: IdentitySessionError | null = readFailure ? identityLineageLookupRefusal(input.sessionId, readFailure) : null;
+            // A session with a parent id is never a root, a system session included: its parent must be readable, in time,
+            // and there.
+            const parentId = typeof catalogSessionRow?.parentSessionId === "string" && catalogSessionRow.parentSessionId
+                ? catalogSessionRow.parentSessionId : null;
+            if (!refusal && parentId) {
+                let parentFailure: unknown = null;
+                const parentRow = await cmsRetryBestEffort(
+                    `runTurn.getSession parent=${parentId} session=${input.sessionId}`,
+                    async () => {
+                        try {
+                            const row = await parentReadWithin(catalog!.getSession(parentId));
+                            parentFailure = null;
+                            return row;
+                        } catch (error) {
+                            parentFailure = error;
+                            throw error;
+                        }
+                    },
+                    (msg) => activityCtx.traceInfo(msg),
+                );
+                if (parentFailure) refusal = identityParentUnavailable(input.sessionId, parentId, isTransientCmsError(parentFailure));
+                else if (!parentRow) refusal = identityParentMissing(input.sessionId, parentId);
+            }
+            if (refusal) {
+                activityCtx.traceInfo(`[runTurn] ${refusal.retryable ? "retryable" : "deterministic"} lineage lookup failure: ${refusal.message}`);
+                if (refusal.retryable) throw refusal;
+                return { type: "error", message: refusal.message, retryable: false } as TurnResult;
+            }
             if (!input.config.agentIdentity) {
                 fallbackAgentIdentity = catalogSessionRow?.agentId ?? undefined;
             }
@@ -3308,6 +3381,24 @@ export function registerActivities(
             activityCtx.traceInfo(`[runTurn] session=${input.sessionId} not run: the session is deleted`);
             return { type: "stopped", reason } as TurnResult;
         }
+        // A turn queued for an agent step's session, or a session it started, before the deployment tightened its
+        // step-kind policy (or before a restart onto a worker with the tighter policy) is checked against this worker's policy
+        // here, before the session is created or resumed and before turn start: the model never runs. The refusal is not
+        // retried; the orchestration fails the step's visit (execution_failed) so the Workflow does not wait on it.
+        const stepAgentRoot = workflowLineage?.agentRoot;
+        if (stepAgentRoot && sessionManager.workflowStepKinds) {
+            const refused = await workflowStepKindRefusal(sessionManager.workflowStepKinds, catalog, stepAgentRoot.workflowSessionId,
+                "agent", [stepAgentRoot.nodeExecutionId]);
+            if (refused) {
+                const execution = await Promise.resolve(catalog?.workflowStore?.().readNodeExecution?.(stepAgentRoot.nodeExecutionId)).catch(() => null);
+                const state = execution?.nodeId ?? stepAgentRoot.nodeExecutionId;
+                const words = (await workflowStepKindRefusal(sessionManager.workflowStepKinds, catalog, stepAgentRoot.workflowSessionId,
+                    "agent", [state]))?.text ?? refused.text;
+                throw new WorkflowStoreError(WORKFLOW_STEP_KIND_NOT_ALLOWED,
+                    `${WORKFLOW_STEP_KIND_NOT_ALLOWED}: ${words} This turn was not run.`,
+                    { kind: "agent", setting: refused.setting, nodeExecutionId: stepAgentRoot.nodeExecutionId, workflowSessionId: stepAgentRoot.workflowSessionId });
+            }
+        }
         const workflowAgentChild = workflowLineage?.agentRoot?.distance === 0;
         const workflowAgentTools = await applyWorkflowToolContext(runConfig, workflowLineage, catalog?.workflowStore?.());
         const pendingWorkflowToolCalls: Promise<void>[] = [];
@@ -3550,6 +3641,15 @@ export function registerActivities(
         // version's turn included (a session of the previous release, until its continue-as-new): the workflow tools take
         // request, agent and parallel states and the stop and test operations, and a publication pins its named agents: package agents at the registry's
         // exact revision, this worker's deployment and system agents by name (agent-resolver.ts).
+        // Owner-bound sessions: the Workflow bridge reaches only Workflows of this session's own tree (fail closed). A regular session is
+        // not checked here; its Workflow access rules are unchanged.
+        const identityWorkflowTreeCheck = async (workflowId: unknown): Promise<void> => {
+            if (session?.identityRestricted !== true) return;
+            await checkSessionInteraction(catalog as any, input.sessionId, typeof workflowId === "string" && workflowId ? workflowId : "", { action: "Workflow access", workflow: true, kind: "input" });
+        };
+        const identityWorkflowRefusalPayload = (error: unknown): string => error instanceof IdentitySessionError
+            ? JSON.stringify({ ok: false, error: { code: error.code, message: error.message } })
+            : workflowToolErrorPayload(error);
         const workflowHost = async (): Promise<WorkflowToolHost> => {
             if (!catalog?.workflowStore) throw new Error("Workflow storage is unavailable on this worker.");
             const sdkClient = await getInlineClient();
@@ -3558,6 +3658,7 @@ export function registerActivities(
                 readPackagePins: id => import("./workflow/package-pins.js").then(module => module.readWorkflowPackagePins(catalog, id)),
                 // Stage 2.0: this worker's script setting gates script nodes at save and Start (scripts-gate.ts).
                 scripts: sessionManager.workflowScriptsEnabled,
+                stepKinds: sessionManager.workflowStepKinds,
                 // Stage 2.3: packages' Workflow Definitions, for a session to attach and start.
                 ...(packageWorkflowSource ? { packageWorkflows: packageWorkflowSource } : {}),
                 // OF-S2-7: Agent and Decision choices use their separate current catalogs.
@@ -3751,6 +3852,13 @@ export function registerActivities(
             opts?: { refuseSystem?: boolean },
         ): Promise<{ ok: true } | { ok: false; reason: string }> => {
             if (!catalog) return { ok: false, reason: "no session catalog on this worker" };
+            // An identity session is reached only from its own tree; no admin bypass, and a
+            // catalog that cannot report identities refuses (fail closed).
+            try {
+                await checkSessionInteraction(catalog as any, input.sessionId, targetSessionId, { action: "Session control", failClosed: true, kind: "control" });
+            } catch (error) {
+                return { ok: false, reason: (error as Error).message };
+            }
             const target = await catalog.getSession(targetSessionId).catch(() => null);
             const callerSession = await catalog.getSession(input.sessionId).catch(() => null);
             const me = await resolveEffectiveSpawnOwner(
@@ -3947,7 +4055,7 @@ export function registerActivities(
                         // orchestration to ask, so the row is removed directly.
                         if (targetRetired || (target && ["completed", "failed", "cancelled", "terminated"].includes(String(target.state)))) {
                             bridgeStep("manage_agent_session", "deleting the session");
-                            await sdkClient.deleteSession(targetId);
+                            await sdkClient.deleteSession(targetId, { identityAccess: { sessionId: input.sessionId } });
                             return `[SYSTEM: session ${targetId.slice(0, 8)} was already ${targetRetired ? `retired (${targetVersion})` : target!.state} and has been deleted. Reason: ${reason}]`;
                         }
                         const deleteCommand = { type: "cmd", cmd: "delete", id: `delete-mgr-${Date.now()}`, args: { reason } };
@@ -4007,6 +4115,7 @@ export function registerActivities(
              * never as a failed tool call.
              */
             updateWorkflow: async (args: Record<string, unknown>) => {
+                try { await identityWorkflowTreeCheck(args.workflow_id); } catch (error) { return identityWorkflowRefusalPayload(error); }
                 let host: WorkflowToolHost;
                 try { host = await workflowHost(); } catch (error) { return workflowToolErrorPayload(error); }
                 return updateWorkflowFromTool(args, { callerSessionId: input.sessionId, host });
@@ -4036,12 +4145,14 @@ export function registerActivities(
                 });
             },
             readWorkflow: async (args: Record<string, unknown>) => {
+                try { await identityWorkflowTreeCheck(args.workflow_id); } catch (error) { return identityWorkflowRefusalPayload(error); }
                 let host: WorkflowToolHost;
                 try { host = await workflowHost(); } catch (error) { return workflowToolErrorPayload(error); }
                 return readWorkflowFromTool(args, { callerSessionId: input.sessionId, host });
             },
             /** send_workflow_input: the calling session is the host-stamped sender. */
             sendWorkflowInput: async (args: Record<string, unknown>) => {
+                try { await identityWorkflowTreeCheck(args.workflow_id); } catch (error) { return identityWorkflowRefusalPayload(error); }
                 let host: WorkflowToolHost;
                 try { host = await workflowHost(); } catch (error) { return workflowToolErrorPayload(error); }
                 return sendWorkflowInputFromTool(args, { callerSessionId: input.sessionId, host });
@@ -4052,6 +4163,14 @@ export function registerActivities(
                     // Re-check S-SF-F3: a host that cannot be made is the tool's coded answer, never the error's own text.
                     let host: Awaited<ReturnType<typeof workflowBridgeHost>>;
                     try { host = await workflowBridgeHost(); } catch (error) { return workflowRespondFailure(error); }
+                    if (session?.identityRestricted === true) {
+                        // Owner-bound sessions: only a request of a Workflow in this session's own tree (an unreadable request is refused).
+                        try {
+                            const requestId = typeof args.request_id === "string" ? args.request_id : "";
+                            const request = requestId ? await (host.store as any).readRequest?.(requestId) : null;
+                            await identityWorkflowTreeCheck(request?.workflowSessionId);
+                        } catch (error) { return identityWorkflowRefusalPayload(error); }
+                    }
                     return respondSessionRequestFromTool(args, {
                         callerSessionId: input.sessionId, store: host.store,
                         dispatcher: new WorkflowResponseWakeDispatcher(host.store, host.duroxideClient),
@@ -4168,11 +4287,12 @@ export function registerActivities(
                     // the model named" — the same rule the viewer spine uses.
                     // An admin's manager therefore creates test sessions owned
                     // by the admin, not silently owned by the package's owner.
+                    // A lineage that cannot be read, or a parent that is not there, refuses: never an ownerless default.
                     const owner = catalog
                         ? await resolveEffectiveSpawnOwner(
                             (id) => catalog!.getSession(id),
                             input.sessionId,
-                        ).catch(() => null)
+                        )
                         : null;
 
                     const slug = `agent-session:${agentName}:${String(args.key || "default")}`;
@@ -4209,6 +4329,7 @@ export function registerActivities(
                         ...(agentDef.tools ? { toolNames: agentDef.tools } : {}),
                         agentId: agentDef.id ?? agentDef.name,
                         ...(owner ? { owner } : {}),
+                        identityBindContext: { surface: "worker", route: "agent", agentName: agentDef.name },
                     });
 
                     if (catalog) {
@@ -4384,16 +4505,30 @@ export function registerActivities(
                     // survives worker restarts.
                     let inheritedOwner: import("./cms.js").UserPrincipal | null = null;
                     if (catalog) {
+                        // A lineage that cannot be read, or a parent that is not there, refuses the spawn: never ownerless.
                         inheritedOwner = await resolveEffectiveSpawnOwner(
                             (id) => catalog!.getSession(id),
                             input.sessionId,
-                        ).catch(() => null);
+                        );
                     }
 
                     if (agentModel && !agentModel.includes(":")) {
                         return `[SYSTEM: spawn_agent failed — model "${agentModel}" is not allowed. ` +
                             `When overriding a sub-agent model, first call list_available_models and then use the exact provider:model value from that list. ` +
                             `If you are unsure, omit model so the sub-agent inherits your current model.]`;
+                    }
+                    // A root-only agent never runs as anyone's child; the worker refuses it again at bind.
+                    if (agentDef?.rootOnly === true) {
+                        return `[SYSTEM: spawn_agent failed — AGENT_ROOT_ONLY: the agent ${resolvedAgentName} runs only as a top-level session. No child was created.]`;
+                    }
+                    // A named child in an owner-bound tree inherits owner-bound sessions: the same eligibility check as a root create.
+                    if (agentDef) {
+                        try {
+                            await sessionManager.assertRunAsMeChildAgent(input.sessionId, agentDef);
+                        } catch (error: any) {
+                            if (error?.code === "IDENTITY_SESSION_DENIED") return `[SYSTEM: spawn_agent failed — ${error.message} No child was created.]`;
+                            throw error;
+                        }
                     }
                     const composition = toolCompositionTurn
                         ? await sessionManager.captureSpawnTools(input.sessionId, input.config, args.grant, args.tools, agentDef,
@@ -4516,6 +4651,7 @@ export function registerActivities(
                     const childSession = await sdkClient.createSession({
                         ...(childSessionIdForWorkspace ? { sessionId: childSessionIdForWorkspace } : {}),
                         parentSessionId: input.sessionId,
+                        identityAccess: { sessionId: input.sessionId },
                         nestingLevel: childNestingLevel,
                         // S2RT-F3: the budget is counted again, atomically with the creation (child-budget.ts).
                         ...spawnAgentCreationBudget(agentIsSystem, MAX_SUB_AGENTS),
@@ -4808,6 +4944,8 @@ export function registerActivities(
                         if (!descendant) throw error;
                         child = descendant;
                     }
+                    // Defense in depth; the child must share the caller's identity tree (fail closed).
+                    await checkSessionInteraction(catalog as any, input.sessionId, child.sessionId, { action: "message_agent", failClosed: true, kind: "send" });
                     if (child.sessionKind === "workflow") {
                         return `[SYSTEM: message_agent refused — ${child.orchId} is a workflow session; it runs a workflow graph and takes no messages. `
                             + `Use cancel_agent or delete_agent to stop it.]`;
@@ -4859,6 +4997,7 @@ export function registerActivities(
                             text: args.message,
                             requestId: parentControlRequestId("steer", input.sessionId, call?.toolCallId || randomUUID()),
                             caller,
+                            parentSessionId: input.sessionId,
                             queue,
                         }));
                     }
@@ -4930,7 +5069,13 @@ export function registerActivities(
                     const groupFilter = typeof groupFilterRaw === "string" ? groupFilterRaw.trim() : undefined;
                     const includeChildren = effectiveArgs?.include_children === true;
                     const updatedSince = Date.parse(String(effectiveArgs?.updated_since || ""));
-                    const sessions = (await sdkClient.listSessions()).filter((session: any) => matchesSessionOwnerFilters(session, {
+                    // Identity sessions: a managed caller sees no identity rows; a caller inside an identity tree
+                    // sees only its own tree. A failed identity lookup fails the listing (catch below), and a caller
+                    // whose identity cannot be established (missing, deleted, no lookup) is refused before any row is
+                    // read: it never lists as the default identity.
+                    const callerIdentity = (await catalog?.getSessionIdentity?.(input.sessionId)) ?? null;
+                    if (!callerIdentity) throw new Error("list_sessions refused: the calling session's identity could not be established.");
+                    const sessions = filterIdentityVisibleSessions(await sdkClient.listSessions(), callerIdentity).filter((session: any) => matchesSessionOwnerFilters(session, {
                         includeSystem: effectiveArgs?.include_system === true,
                         ownerQuery: effectiveArgs?.owner_query,
                         ownerKind: effectiveArgs?.owner_kind,
@@ -5145,6 +5290,7 @@ export function registerActivities(
                         reason: args.reason?.trim() || "Stopped by parent agent",
                         requestId: parentControlRequestId("stop", input.sessionId, call?.toolCallId || randomUUID()),
                         caller,
+                        parentSessionId: input.sessionId,
                     }));
                 } catch (err: any) {
                     return `[SYSTEM: stop_agent_turn failed: ${err?.message || String(err)}]`;
@@ -5157,7 +5303,7 @@ export function registerActivities(
                     const childVersion = await readTargetOrchestrationVersion(sdkClient._getDuroxideClient(), child.orchId);
                     if (isRetiredSessionOrchestrationVersion(childVersion) || child.status === "completed" || child.status === "failed" || child.status === "cancelled") {
                         bridgeStep("delete_agent", "deleting the child");
-                        await sdkClient.deleteSession(child.sessionId);
+                        await sdkClient.deleteSession(child.sessionId, { identityAccess: { sessionId: input.sessionId } });
                         return `[SYSTEM: Sub-agent ${child.orchId} has been deleted.${args.reason ? ` Reason: ${args.reason}` : ""}]`;
                     }
                     const cmdId = `delete-inline-${Date.now()}`;
@@ -5801,6 +5947,9 @@ export function registerActivities(
                         visionLookupError = visionInfo.lookupError;
                     }
                 } catch (err: any) {
+                    // A refusal of this session's own credential refuses the whole turn; the images are never checked
+                    // on another credential and the turn does not continue without them.
+                    if (err instanceof IdentitySessionError) throw err;
                     visionLookupError = err?.message ?? String(err);
                 }
                 if (visionLookupError) {
@@ -6441,6 +6590,14 @@ export function registerActivities(
                     await faultPointAsync("turn.control.after-writeback", { sessionId: input.sessionId });
                 }
 
+                // A turn that began after the session was flagged "waiting on your approval" and finished
+                // without asking again clears the flag. A turn that asked again re-flags it after it began.
+                if (result.type !== "error" && result.type !== "cancelled" && result.type !== "stopped" && typeof catalog!.identityTokenStore === "function") {
+                    try {
+                        await catalog!.identityTokenStore().clearWaiting?.(input.sessionId, { before: turnStartedAt.getTime() });
+                    } catch { /* the flag is advisory; a later wake or revoke clears it */ }
+                }
+
                 // ── settle the provider budget ───────────────────────
                 //
                 // Separate from the metrics writeback above on purpose: this
@@ -6716,9 +6873,14 @@ export function registerActivities(
             }
             return finalTurnResult;
         } catch (err: any) {
-            if (err instanceof PackageToolBindingError || err instanceof BoundAgentPackageUnavailableError) {
+            // A transient lineage read failure (before any effect) is thrown, so the orchestration retries it.
+            if (err instanceof IdentitySessionError && err.retryable) throw err;
+            // An owner-bound refusal does not change on retry: the parent gets the message as a failed child update.
+            // So does a step-kind refusal of a queued agent-step turn.
+            const stepKindRefused = err instanceof WorkflowStoreError && err.code === WORKFLOW_STEP_KIND_NOT_ALLOWED;
+            if (err instanceof PackageToolBindingError || err instanceof BoundAgentPackageUnavailableError || err instanceof IdentitySessionError || stepKindRefused) {
                 const message = err.message || String(err);
-                activityCtx.traceInfo(`[runTurn] deterministic package-tool binding failure: ${message}`);
+                activityCtx.traceInfo(`[runTurn] deterministic ${stepKindRefused ? "step-kind policy" : err instanceof IdentitySessionError ? "owner-bound" : "package-tool binding"} failure: ${message}`);
                 finalTurnResult = withIntakeWitness({ type: "error", message, retryable: false } as TurnResult);
                 return finalTurnResult;
             }
@@ -7451,6 +7613,19 @@ export function registerActivities(
     // System child agents with a stable agentId use a deterministic UUID.
     // Other child sessions use a random UUID.
     // Goes through the full SDK path: CMS registration + orchestration startup.
+    /**
+     * An activity that sends to, commands, spawns under
+     * or ends another session acts for the orchestration that scheduled it. An
+     * identity session is reached only from its own tree (no admin bypass), and
+     * an identity session reaches nothing outside it. Fails closed: an unknown
+     * caller, a failed lookup or a catalog without identities refuses.
+     */
+    const assertActivityIdentityAccess = async (activityCtx: any, sdkClient: PilotSwarmClient, targetSessionId: string, action: string): Promise<string | null> => {
+        const caller = sessionIdOfInstance(activityCtx?.instanceId);
+        await checkSessionInteraction((sdkClient as any)._catalog, caller, targetSessionId, { action, failClosed: true });
+        return caller;
+    };
+
     registerHandoffActivity(runtime, "spawnChildSession", async (
         activityCtx: any,
         input: { parentSessionId: string; config: SerializableSessionConfig; task: string; nestingLevel?: number; isSystem?: boolean; title?: string; agentId?: string; splash?: string; titleIsExplicit?: boolean; requiredTool?: string; workspaceChosen?: boolean; lockTitle?: boolean },
@@ -7461,6 +7636,25 @@ export function registerActivities(
         if (input.lockTitle === true && !input.title?.trim()) {
             throw new Error("lockTitle=true requires a nonempty title.");
         }
+        // A root-only agent is never anyone's child: refused before the child session exists.
+        const spawnBoundName = input.config.boundAgentName ?? input.agentId;
+        if (spawnBoundName) {
+            const pinnedPackage = input.config.boundAgentPackageId;
+            const boundCopies = (agents?: any[]) => pinnedPackage
+                ? agents?.filter(a => a.packageId === pinnedPackage)
+                : input.config.boundAgentSource === "deployment"
+                    ? agents?.filter(a => !a.packageId && a.packageScope == null)
+                    : unpinnedAgents(agents);
+            const bound = await resolveAgentDefinitionForCaller({
+                agentName: spawnBoundName,
+                userAgents: boundCopies(userAgents),
+                systemAgents: boundCopies(systemAgents),
+                getCallerOwnerKey: () => resolveCallerAgentOwnerKey(catalog, input.parentSessionId),
+            });
+            if (bound?.rootOnly === true) {
+                throw new AgentPlacementError(`The agent ${spawnBoundName} runs only as a top-level session, not as a sub-agent.`);
+            }
+        }
         const startedAt = Date.now();
         const trace = (message: string) => {
             activityCtx.traceInfo(`[spawnChildSession] +${Date.now() - startedAt}ms ${message}`);
@@ -7470,6 +7664,21 @@ export function registerActivities(
             ? systemChildAgentUUID(input.parentSessionId, input.agentId!)
             : crypto.randomUUID();
         trace(`child=${childSessionId} parent=${input.parentSessionId} nesting=${input.nestingLevel ?? 0} isSystem=${input.isSystem ?? false} agent=${input.agentId ?? "custom"}`);
+        // A child is never spawned under a parent that cannot be read, in time, or is not there, a system child
+        // included: refused before any client, row or reuse.
+        if (catalog) {
+            let parentRow: Awaited<ReturnType<SessionCatalog["getSession"]>>;
+            try {
+                parentRow = await cmsRetryCritical(
+                    `spawnChildSession.getSession parent-check parent=${input.parentSessionId}`,
+                    () => parentReadWithin(catalog!.getSession(input.parentSessionId)),
+                    (msg) => activityCtx.traceInfo(msg),
+                );
+            } catch (error) {
+                throw identityParentUnavailable(null, input.parentSessionId, isTransientCmsError(error));
+            }
+            if (!parentRow) throw identityParentMissing(null, input.parentSessionId);
+        }
         if (!storeUrl) throw new Error("No storeUrl — cannot create PilotSwarmClient");
 
         const sdkClient = new PilotSwarmClient({
@@ -7480,6 +7689,8 @@ export function registerActivities(
             const clientStartAt = Date.now();
             await startInternalClient(sdkClient);
             trace(`sdkClient.start done (${Date.now() - clientStartAt}ms)`);
+            // Refuse spawn-under an identity session before any other spawn work.
+            const spawnCaller = await assertActivityIdentityAccess(activityCtx, sdkClient, input.parentSessionId, "Spawn under");
 
             if (isDeterministicSystemChild && catalog) {
                 const existingCheckAt = Date.now();
@@ -7584,6 +7795,7 @@ export function registerActivities(
             const session = await sdkClient.createSession({
                 sessionId: childSessionId,
                 parentSessionId: input.parentSessionId,
+                identityAccess: { sessionId: spawnCaller },
                 nestingLevel: input.nestingLevel,
                 // S2RT-F3: a sub-agent counts toward its parent's budget, checked atomically with its creation (child-budget.ts).
                 ...spawnAgentCreationBudget(input.isSystem === true, WORKFLOW_CHILD_BUDGET_MAX),
@@ -7720,6 +7932,7 @@ export function registerActivities(
                     `Session ${input.sessionId.slice(0, 8)} is a completed terminal orchestration and cannot accept new messages.`,
                 );
             }
+            await assertActivityIdentityAccess(activityCtx, sdkClient, input.sessionId, "Send to session");
             // Enqueue directly to the orchestration's event queue. FU-9: the calling orchestration is an agent session
             // (a parent's message_agent, a child's failure report), so its prompt is an agent's, never a person's.
             const sender = agentSender(sessionIdOfInstance(activityCtx?.instanceId),
@@ -7794,6 +8007,7 @@ export function registerActivities(
         const sdkClient = new PilotSwarmClient(internalClientConfig());
         try {
             await startInternalClient(sdkClient);
+            const commandCaller = await assertActivityIdentityAccess(activityCtx, sdkClient, input.sessionId, "Session command");
             const orchestrationId = `session-${input.sessionId}`;
             const targetVersion = await readTargetOrchestrationVersion(
                 (sdkClient as any).duroxideClient,
@@ -7801,7 +8015,7 @@ export function registerActivities(
             );
             if (isRetiredSessionOrchestrationVersion(targetVersion)) {
                 if (input.command?.cmd === "delete") {
-                    await sdkClient.deleteSession(input.sessionId);
+                    await sdkClient.deleteSession(input.sessionId, { identityAccess: { sessionId: commandCaller } });
                     activityCtx.traceInfo(
                         `[sendCommandToSession] deleted retired session ${input.sessionId} (${targetVersion})`,
                     );
@@ -7883,7 +8097,18 @@ export function registerActivities(
         const sdkClient = new PilotSwarmClient(internalClientConfig());
         try {
             await startInternalClient(sdkClient);
-            const sessions = (await sdkClient.listSessions()).filter((session) => matchesSessionOwnerFilters(session, input));
+            // Identity sessions: the caller is the orchestration that scheduled this activity. Its identity decides what
+            // it sees; a caller whose identity cannot be established lists nothing (it never acts as the default).
+            const callerSessionId = sessionIdOfInstance(activityCtx?.instanceId);
+            const catalogForCaller: any = (sdkClient as any)._catalog;
+            const callerIdentity = callerSessionId && typeof catalogForCaller?.getSessionIdentity === "function"
+                ? await catalogForCaller.getSessionIdentity(callerSessionId).catch(() => null)
+                : null;
+            if (!callerIdentity) {
+                throw new Error("list_sessions refused: the calling session's identity could not be established.");
+            }
+            const sessions = filterIdentityVisibleSessions(await sdkClient.listSessions(), callerIdentity)
+                .filter((session) => matchesSessionOwnerFilters(session, input));
             return JSON.stringify(sessions.map(s => ({
                 sessionId: s.sessionId,
                 title: s.title,
@@ -8009,6 +8234,7 @@ export function registerActivities(
         const sdkClient = new PilotSwarmClient(internalClientConfig());
         try {
             await startInternalClient(sdkClient);
+            await assertActivityIdentityAccess(activityCtx, sdkClient, input.sessionId, "Cancel session");
             const orchestrationId = `session-${input.sessionId}`;
             // Cancel the orchestration via duroxide
             await (sdkClient as any).duroxideClient.cancelInstance(
@@ -8055,13 +8281,15 @@ export function registerActivities(
                 const sdkClient = new PilotSwarmClient(internalClientConfig());
                 try {
                     await startInternalClient(sdkClient);
+                    const deleteCaller = await assertActivityIdentityAccess(activityCtx, sdkClient, input.sessionId, "Delete session");
                     // This does both: CMS soft-delete + duroxide cancel (skipping
                     // self cancelInstance when this session's own orchestration
-                    // is completing a graceful delete in 1.0.88+).
+                    // is completing a graceful delete in 1.0.88+). The skip path is
+                    // authorized by the identity check above.
                     if (input.skipOrchestrationCancel === true) {
                         await sdkClient._deleteSession(input.sessionId, { skipSelfOrchestrationCancel: true });
                     } else {
-                        await sdkClient.deleteSession(input.sessionId);
+                        await sdkClient.deleteSession(input.sessionId, { identityAccess: { sessionId: deleteCaller } });
                     }
                 } finally {
                     await sdkClient.stop();
@@ -8148,6 +8376,29 @@ export function registerActivities(
         ): Promise<{ skills: Array<{ key: string; name: string; description: string }>; asks: Array<{ key: string; summary: string }> }> => {
             activityCtx.traceInfo("[loadKnowledgeIndex] loading curated skills and open asks");
             const cap = input.cap ?? 50;
+            // The fact store is off in identity sessions unless their identity declares facts on. Read nothing for
+            // one; an unknown caller or a failed identity lookup reads nothing too (fail closed).
+            if (catalog) {
+                const caller = sessionIdOfInstance(activityCtx?.instanceId);
+                let mode: string | null | undefined = "user";
+                let known = false;
+                let stored: unknown = null;
+                try {
+                    stored = caller && typeof catalog.getSessionIdentity === "function" ? await catalog.getSessionIdentity(caller) : null;
+                    mode = caller && typeof catalog.getSessionIdentity === "function"
+                        ? (stored as { mode?: string } | null)?.mode ?? null
+                        : "user";
+                    known = Boolean(caller) && typeof catalog.getSessionIdentity === "function";
+                } catch {
+                    mode = "user";
+                }
+                // An identity session reads the fact store only when its bound identity declares facts "on".
+                const userFactsOn = known && mode === "user" && sessionIdentityFeatures(stored as any).facts === "on";
+                if (mode !== "default" && !userFactsOn) {
+                    activityCtx.traceInfo("[loadKnowledgeIndex] identity session: the fact store is off");
+                    return { skills: [], asks: [] };
+                }
+            }
             const { skills, asks } = await loadKnowledgeIndexFromFactStore(factStore, cap);
 
             activityCtx.traceInfo(`[loadKnowledgeIndex] ${skills.length} skills, ${asks.length} asks`);
@@ -8189,6 +8440,88 @@ export function registerActivities(
         }
     });
 
+    // ── recheckSessionMessage / releaseSessionMessages (1.0.90) ──────────────────────
+    // A queued session message or Workflow message is released to this session's prompt only after this check, at its
+    // arrival and again at each release (each a fresh call). The class comes from the stored item (its stamped sender and
+    // ids), never from a header alone. releaseSessionMessages decides every protected input of one dispatch together at
+    // one release boundary, each item with its own allow or deny (decideQueuedRelease); recheckSessionMessage is the same
+    // decision for one item. A refusal returns a fixed reason, and records that reason (nothing else) on the SENDING
+    // session when one is known from trusted data and live: the recipient's model and transcript get nothing.
+    // Quarantined carryover (no trusted origin) is refused and traced on the worker only. A failure refuses.
+    // 1.0.90 (Security round 7, finding 2): no allow is held across a wait. Reporting a refusal reads and writes the
+    // sending session, so after any report the still-allowed items are decided again; only a decision that refuses
+    // nothing new is returned, and nothing waits between it and the return.
+    // TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla Arrive, Take, Dispatch, ReleaseStash (Allowed; a
+    // no-origin item never passes: TrustNoOrigin), ReportRefusal (a report reopens the decision: Redecide)
+    const releaseQueued = async (activityCtx: any, recipientSessionId: string, stage: "arrival" | "release", items: QueuedReleaseItem[]) => {
+        const decide = async (subset: QueuedReleaseItem[]): Promise<Array<{ reason: SessionMessageRefusal | null; origin: string | null }>> => {
+            try {
+                return await decideQueuedRelease(catalog, catalog?.workflowStore ? catalog.workflowStore() : null, recipientSessionId, subset);
+            } catch {
+                return subset.map(() => ({ reason: SESSION_MESSAGE_REFUSALS.CHECK_UNAVAILABLE, origin: null }));
+            }
+        };
+        const report = async (reason: SessionMessageRefusal, origin: string | null) => {
+            (reason === SESSION_MESSAGE_REFUSALS.QUARANTINED ? activityCtx.traceWarn ?? activityCtx.traceInfo : activityCtx.traceInfo)
+                .call(activityCtx, `[recheckSessionMessage] ${stage}: refused (${reason})`);
+            if (catalog && origin && origin !== recipientSessionId) {
+                const live = await catalog.getSessionIdentity?.(origin).catch(() => null);
+                if (live) {
+                    await cmsRetryBestEffort(`recheckSessionMessage refusal session=${origin}`,
+                        () => catalog!.recordEvents(origin, [{ eventType: "session.message_undelivered", data: { reason, stage } }], workerNodeId),
+                        (msg) => activityCtx.traceInfo(msg));
+                }
+            }
+        };
+        const answers: Array<{ allow: true } | { allow: false; reason: SessionMessageRefusal }> = items.map(() => ({
+            allow: false, reason: SESSION_MESSAGE_REFUSALS.CHECK_UNAVAILABLE,
+        }));
+        // Each round decides the items still open; a round that refuses something reports it, then decides the rest
+        // again. The open set only shrinks, so this ends after at most items.length + 1 decisions.
+        let open = items.map((_, index) => index);
+        while (open.length > 0) {
+            const decided = await decide(open.map((index) => items[index]));
+            const refused: Array<{ reason: SessionMessageRefusal; origin: string | null }> = [];
+            const allowed: number[] = [];
+            open.forEach((index, position) => {
+                const entry = decided[position];
+                if (entry?.reason === null) allowed.push(index);
+                else {
+                    const reason = entry?.reason ?? SESSION_MESSAGE_REFUSALS.CHECK_UNAVAILABLE;
+                    answers[index] = { allow: false, reason };
+                    refused.push({ reason, origin: entry?.origin ?? null });
+                }
+            });
+            if (refused.length === 0) {
+                for (const index of allowed) answers[index] = { allow: true };
+                break;
+            }
+            for (const { reason, origin } of refused) await report(reason, origin);
+            open = allowed;
+        }
+        return answers;
+    };
+    const releaseItemOf = (input: any): QueuedReleaseItem => ({
+        clientMessageIds: Array.isArray(input?.clientMessageIds) ? input.clientMessageIds : [],
+        sender: input?.sender ?? null, prompt: typeof input?.prompt === "string" ? input.prompt : null, provenOlder: input?.provenOlder === true,
+    });
+    runtime.registerActivity("recheckSessionMessage", async (
+        activityCtx: any,
+        input: { recipientSessionId: string; stage: "arrival" | "release"; clientMessageIds: string[]; sender: unknown;
+            prompt: string | null; provenOlder: boolean },
+    ): Promise<{ allow: true } | { allow: false; reason: SessionMessageRefusal }> => {
+        const [answer] = await releaseQueued(activityCtx, String(input?.recipientSessionId || ""), input?.stage === "release" ? "release" : "arrival",
+            [releaseItemOf(input)]);
+        return answer;
+    });
+    runtime.registerActivity("releaseSessionMessages", async (
+        activityCtx: any,
+        input: { recipientSessionId: string; items: Array<{ clientMessageIds: string[]; sender: unknown; prompt: string | null; provenOlder: boolean }> },
+    ): Promise<{ decisions: Array<{ allow: true } | { allow: false; reason: SessionMessageRefusal }> }> => {
+        const items = Array.isArray(input?.items) ? input.items.map(releaseItemOf) : [];
+        return { decisions: await releaseQueued(activityCtx, String(input?.recipientSessionId || ""), "release", items) };
+    });
+
     // -- computeCronAtNextFire --------------------------------
     runtime.registerActivity("computeCronAtNextFire", async (
         activityCtx: any,
@@ -8223,7 +8556,7 @@ export function registerActivities(
 
     runtime.registerActivity("runRegenDistill", async (
         activityCtx: any,
-        input: { sessionId: string; epoch: number; attemptId: string; handoff?: string; instructions?: string; sessionModel?: string; distillerModel?: string; archiveArtifactId?: string },
+        input: { sessionId: string; epoch: number; attemptId: string; handoff?: string; instructions?: string; sessionModel?: string; distillerModel?: string; archiveArtifactId?: string; requestedMode?: RegenRequestedMode },
     ) => {
         activityCtx.traceInfo(`[runRegenDistill] session=${input.sessionId} epoch=${input.epoch} attempt=${input.attemptId}`);
         return runRegenDistill(regenDeps(activityCtx), input);
@@ -8251,18 +8584,8 @@ export function registerActivities(
     // The distiller is a REAL session (service_kind="regen-distiller") under
     // the served tree's ROOT: lifecycle events, metrics, and normal sweeper
     // cleanup apply because nothing is special-cased. Its id is deterministic
-    // per attempt so activity retries reuse the same session.
-
-    const distillerSessionIdFor = (sessionId: string, epoch: number, attemptId: string): string => {
-        const digest = createHash("sha1")
-            .update(`ps-regen-distiller:${sessionId}:e${epoch}:${attemptId}`)
-            .digest();
-        const b = Buffer.from(digest.subarray(0, 16));
-        b[6] = (b[6] & 0x0f) | 0x50; // UUIDv5 version bits
-        b[8] = (b[8] & 0x3f) | 0x80; // RFC 4122 variant
-        const h = b.toString("hex");
-        return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
-    };
+    // per attempt so activity retries reuse the same session (distillerSessionIdFor),
+    // and the pager binds to it.
 
     const enqueueDistillerCmd = async (distillerSessionId: string, cmd: "done" | "cancel", idPrefix: string) => {
         const sdkClient = new PilotSwarmClient(internalClientConfig());
@@ -8287,17 +8610,35 @@ export function registerActivities(
 
     runtime.registerActivity("runRegenSpawnDistiller", async (
         activityCtx: any,
-        input: { sessionId: string; epoch: number; attemptId: string; archiveArtifactId?: string; archiveChunkIds?: string[]; handoff?: string; instructions?: string; distillerModel?: string; distillerReasoningEffort?: string; distillerContextTier?: string },
+        input: { sessionId: string; epoch: number; attemptId: string; archiveArtifactId?: string; archiveChunkIds?: string[]; handoff?: string; instructions?: string; distillerModel?: string; distillerReasoningEffort?: string; distillerContextTier?: string; requestedMode?: RegenRequestedMode },
     ) => {
         if (!catalog) throw new Error("distiller spawn requires the CMS catalog");
+        // Only the current handler's explicit llm mark spawns a distiller. An unmarked request (an older handler or
+        // execution) reads nothing and creates nothing; the caller falls back to the deterministic package.
+        if (!regenRequestAllowsModel(input)) {
+            activityCtx.traceInfo(`[runRegenSpawnDistiller] session=${input.sessionId} unmarked request — deterministic`);
+            return { fallback: "unmarked" };
+        }
+        // Every identity takes the same distiller path. The identity is still read: an unknown or unreadable one throws.
+        await sessionIdentityMode(catalog, input.sessionId);
         if (!artifactStore) throw new Error("distiller spawn requires an artifact store");
         if (!storeUrl) throw new Error("distiller spawn requires a storeUrl");
-        // Deployment kill switch: force the deterministic package fleet-wide.
-        // Read in the ACTIVITY (recorded in history) — never in the orchestration.
-        if (process.env.PILOTSWARM_REGEN_DETERMINISTIC_ONLY === "1") {
+        // The transcript disclosure policy (regenTranscriptDisclosure; deterministic-only stops both paths). Read in the
+        // ACTIVITY (recorded in history) — never in the orchestration.
+        if (!regenTranscriptDisclosure().spawned) {
             return { fallback: "deterministic-only" };
         }
         const deps = regenDeps(activityCtx);
+        // Model policy (§9): per-call override → CLUSTER DEFAULT → configured fallback. The served session's model is
+        // deliberately not in the chain. Admitted before anything is seeded or reused: a provider the served session's
+        // owner may use (admitDistillerModel), the same for every identity; a refused candidate is skipped, never swapped.
+        const admission = await admitDistillerModel(catalog, input.sessionId,
+            [input.distillerModel, undefined, deps.fallbackDistillerModel], deps.resolveModelOptions, deps.trace);
+        if (!admission.admitted) {
+            activityCtx.traceInfo(`[runRegenSpawnDistiller] no distiller model ${admission.reason === "no-model" ? "resolvable" : "admitted"} — caller falls back deterministically`);
+            return { fallback: admission.reason };
+        }
+        const resolvedRef = admission.ref;
         const distillerSessionId = distillerSessionIdFor(input.sessionId, input.epoch, input.attemptId);
         // Build the seed once — reused by the fresh spawn and by the re-seed
         // path below so a create-then-crash-before-send retry still delivers it.
@@ -8361,18 +8702,6 @@ export function registerActivities(
             }
             return { distillerSessionId, distillerModel: existing.model ?? "(existing)", reused: true };
         }
-        // Model policy (§9): per-call override → CLUSTER DEFAULT → configured
-        // fallback. The served session's model is deliberately not in the chain.
-        const candidates: Array<string | undefined> = [input.distillerModel, undefined, deps.fallbackDistillerModel];
-        let resolvedRef: string | undefined;
-        let resolvedAny = false;
-        for (const ref of candidates) {
-            if (deps.resolveModelOptions(ref)) { resolvedRef = ref; resolvedAny = true; break; }
-        }
-        if (!resolvedAny) {
-            activityCtx.traceInfo(`[runRegenSpawnDistiller] no distiller model resolvable — caller falls back deterministically`);
-            return { fallback: "no-model" };
-        }
         // Root ancestor: service sessions collect under the tree root so a
         // sub-agent's distiller is still visible at the top (§9.1).
         let rootId = input.sessionId;
@@ -8389,6 +8718,7 @@ export function registerActivities(
             const session = await sdkClient.createSession({
                 sessionId: distillerSessionId,
                 parentSessionId: rootId,
+                identityAccess: { sessionId: input.sessionId },
                 nestingLevel: 1,
                 agentId: REGEN_DISTILLER_SERVICE_KIND,
                 ...(resolvedRef ? { model: resolvedRef } : {}),

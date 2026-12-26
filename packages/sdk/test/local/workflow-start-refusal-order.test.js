@@ -16,6 +16,7 @@ import { canonicalJson } from "../../src/workflow/json.ts";
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
 import { saveSessionWorkflowDefinition } from "../../src/workflow/session-definitions.ts";
 import { WORKFLOW_CONTROLLER_VERSION, workflowAgentChildSessionId, workflowLiveControllerInstanceId } from "../../src/workflow/runtime.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -82,7 +83,7 @@ describe("issue #349: person Workflow Start runs non-workspace refusals before d
         await mgmt.start();
         try {
             const ownerSession = randomUUID();
-            await catalog.createSession(ownerSession, { owner: OWNER });
+            await catalog.createSession(ownerSession, { owner: OWNER, ...rootBinding() });
             const workflowSessionId = randomUUID();
             const runId = randomUUID();
             const compiled = compileWorkflow(STEP_YAML);
@@ -156,7 +157,7 @@ describe("issue #349: person Workflow Start runs non-workspace refusals before d
             const child = randomUUID();
             const grandchild = randomUUID();
             const greatGrandchild = randomUUID();
-            await h.catalog.createSession(root, { owner: OWNER });
+            await h.catalog.createSession(root, { owner: OWNER, ...rootBinding() });
             await h.catalog.createSession(child, { parentSessionId: root, owner: OWNER });
             await h.catalog.createSession(grandchild, { parentSessionId: child, owner: OWNER });
             await h.catalog.createSession(greatGrandchild, { parentSessionId: grandchild, owner: OWNER });
@@ -203,7 +204,7 @@ describe("issue #349: person Workflow Start runs non-workspace refusals before d
         mgmt._duroxideClient = Object.assign(Object.create(mgmt._duroxideClient), { startOrchestrationVersioned: async () => {} });
         try {
             const session = randomUUID();
-            await h.catalog.createSession(session, { owner: OWNER });
+            await h.catalog.createSession(session, { owner: OWNER, ...rootBinding() });
             const waitSaved = (await saveSessionWorkflowDefinition(host, {
                 ownerSessionId: session, name: "waiter", yaml: WAIT_YAML, expected: null,
                 actor: { kind: "session", sessionId: session }, operationId: `save-wait-${randomUUID()}`, by: "session",
@@ -299,7 +300,7 @@ describe("issue #349: person Workflow Start runs non-workspace refusals before d
             const defaultsOne = { workingFolder: { root: "home", folder: "people/alice" }, extra: [] };
             const defaultsTwo = { workingFolder: { root: "home", folder: "people/bob" }, extra: [] };
             const explicitWs = { schema: 1, root: "repos", folder: "proj-a" };
-            await h.catalog.createSession(session, { owner: OWNER });
+            await h.catalog.createSession(session, { owner: OWNER, ...rootBinding() });
             await h.catalog.recordEvents(session, [{
                 eventType: "session.workspace_defaults",
                 data: { revision: 1, ...defaultsOne, capturedDefaults: defaultsOne },

@@ -1,7 +1,7 @@
 [
   {
     "path": "src/cms-migrations.ts",
-    "blob": "43aa5bd397a4465b28298c246656df7ccd59650c"
+    "blob": "9a42250baf3170b9eca642596a124fab3fe8cdb9"
   },
   {
     "path": "src/facts-migrations.ts",
@@ -336,6 +336,18 @@
     "blob": "89080d388eff1ac515a5cea17f281277b34232c0"
   },
   {
+    "path": "src/migrations/identity-eligibility-0116.ts",
+    "blob": "31f124b5bb689e109da67406a24c6ff6e2731cbd"
+  },
+  {
+    "path": "src/migrations/identity-token-store-0115.ts",
+    "blob": "8d2ebd12362439c1185af9a4edba2e951d1c5630"
+  },
+  {
+    "path": "src/migrations/logical-identities-0114.ts",
+    "blob": "065e1d10152d43c75215ab6eef3513b87d25ce1c"
+  },
+  {
     "path": "src/migrations/model-event-logging-flag-0081.ts",
     "blob": "00f11031aebd87441ecfb3d33ee67de83edf00e2"
   },
@@ -370,6 +382,10 @@
   {
     "path": "src/migrations/provider-inference-operations-0097.ts",
     "blob": "7cf2a0699760e96df254bb20c34cbfa10c25b50a"
+  },
+  {
+    "path": "src/migrations/reader-floor-0113.ts",
+    "blob": "27eaf3498a6fabf52e18542c2d1d99d2f7ad957e"
   },
   {
     "path": "src/migrations/session-events-after-seq-zero-0110.ts",

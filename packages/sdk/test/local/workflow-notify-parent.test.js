@@ -28,6 +28,7 @@ import { readWorkflowFromTool, updateWorkflowFromTool } from "../../src/workflow
 import { registerWorkflow, WORKFLOW_NOTICE_KEPT_AS_NOTE } from "../../src/workflow/runtime.ts";
 import { workflowParentNotifier } from "../../src/workflow/parent-delivery.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -137,7 +138,7 @@ async function finished(h, runId, timeoutMs = 60_000) {
 
 async function parentOf(h) {
     const parentId = randomUUID();
-    await h.host.catalog.createSession(parentId, {});
+    await h.host.catalog.createSession(parentId, { ...rootBinding() });
     const context = { callerSessionId: parentId, host: h.host };
     return {
         parentId,

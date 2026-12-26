@@ -271,3 +271,12 @@ test("refreshWorkflowCapabilities reads a new bootstrap and keeps its workflows 
     assert.equal(transport.getWorkerCount(), 3, "only the workflows field is replaced");
     assert.equal(await transport.refreshWorkflowCapabilities(), null);
 });
+
+test("listBindableIdentities reads the bindable identities route", async () => {
+    const list = { identities: [{ id: "id-base", label: "Base identity", default: true }] };
+    const { transport, calls } = createTransport({ responses: [jsonResponse({ ok: true, result: list })] });
+    assert.deepEqual(await transport.listBindableIdentities(), list);
+    assert.equal(calls.length, 1);
+    assert.match(String(calls[0].url), /\/identities\/bindable$/);
+    assert.equal(calls[0].options?.method || "GET", "GET");
+});

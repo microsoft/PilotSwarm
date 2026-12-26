@@ -71,7 +71,7 @@ import { readSnapshotMarker } from "../../src/snapshot-protocol.ts";
 import { registerWorkflowIntakeActivities } from "../../src/workflow/intake-activities.ts";
 import { registerWorkflow, sessionQueueTransport } from "../../src/workflow/runtime.ts";
 import { createRuntime, runLoop } from "../../src/orchestration_1_0_83/runtime.ts";
-import { durableSessionOrchestration_1_0_89 } from "../../src/orchestration/index.ts";
+import { durableSessionOrchestration_1_0_90 } from "../../src/orchestration/index.ts";
 import { DURABLE_SESSION_LATEST_VERSION, DURABLE_SESSION_ORCHESTRATION_NAME } from "../../src/orchestration-registry.ts";
 
 /** The live tree's version (the latest), run as production registers it. */
@@ -380,7 +380,7 @@ export async function intakeNativeFixture(env, script, options = {}) {
                 });
             }
             runtime.registerOrchestrationVersioned(DURABLE_SESSION_ORCHESTRATION_NAME, version,
-                version === LIVE_VERSION ? durableSessionOrchestration_1_0_89 : intakeOrchestration83);
+                version === LIVE_VERSION ? durableSessionOrchestration_1_0_90 : intakeOrchestration83);
             await runtime.start();
             return runtime;
         };
@@ -552,7 +552,9 @@ export async function intakeNativeFixture(env, script, options = {}) {
                 expect((await client.getInstanceInfo(instanceId)).orchestrationVersion).toBe(version);
                 const allowed = [variant.turnName, variant.epochTurnName];
                 const turns = calls.filter(call => /^runTurn(?:2|V\d+|EpochV\d+)?$/.test(call.name));
-                expect(turns.length).toBeGreaterThan(0);
+                // `options.noTurn`: the case's session must run no turn at all (a refused delivery), and so has no session config.
+                if (options.noTurn) expect(turns).toHaveLength(0);
+                else expect(turns.length).toBeGreaterThan(0);
                 for (const turn of turns) {
                     expect(allowed).toContain(turn.name);
                     expect(turn.tag).toBe(variant.turnTag);
@@ -564,7 +566,8 @@ export async function intakeNativeFixture(env, script, options = {}) {
                         if (name && /^runTurn(?:2|V\d+|EpochV\d+)?$/.test(name)) expect(allowed).toContain(name);
                     }
                 }
-                expect(sessionConfigs.length).toBeGreaterThan(0);
+                if (options.noTurn) expect(sessionConfigs).toHaveLength(0);
+                else expect(sessionConfigs.length).toBeGreaterThan(0);
                 for (const config of sessionConfigs) {
                     if (version === LIVE_VERSION) expect(config.toolCompositionTurn).toBe(true);
                     else expect(config.toolCompositionTurn).not.toBe(true);

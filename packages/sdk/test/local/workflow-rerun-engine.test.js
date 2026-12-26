@@ -13,6 +13,7 @@ import { registerWorkflow, sessionQueueTransport, WORKFLOW_ACTIVITIES, workflowA
 import { workflowAgentCycleMemoryLostPrompt } from "../../src/workflow/agent-node-service.ts";
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
 import { sendTypedWorkflowInput } from "../../src/workflow/service.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const OWNER = { provider: "entra", subject: "owner-sub-5", displayName: "Owner 5" };
@@ -336,7 +337,7 @@ async function withFakeAgentRuntime(env, fn) {
         notifyParent: async () => {},
         deleteSession: async id => catalog.softDeleteSession(id),
         wakeBackstopMs: 500,
-        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.83" },
+        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.90" },
         agentNodes: {
             async spawn(req) {
                 if (spawnControl.refuseNext) {
@@ -347,7 +348,7 @@ async function withFakeAgentRuntime(env, fn) {
                 prompts.push(req);
                 const instanceId = `session-${req.childSessionId}`;
                 if ((await client.getStatus(instanceId)).status === "NotFound") {
-                    await catalog.createSession(req.childSessionId, {}).catch(() => {});
+                    await catalog.createSession(req.childSessionId, { ...rootBinding() }).catch(() => {});
                     await client.startOrchestrationVersioned(instanceId, "fake-agent-child", {}, "1.0.0");
                 }
                 await client.enqueueEvent(instanceId, "messages", JSON.stringify({ prompt: req.prompt }));
@@ -427,7 +428,7 @@ describe("Task 5: End-to-end I7 pass-over engine (unchanged 1.3.0 controller)", 
             await withClient(getEnv(), { worker: { workflowScripts: { enabled: true } } }, async (client) => {
                 const h = liveHost(client);
                 const ownerSessionId = randomUUID();
-                await h.catalog.createSession(ownerSessionId, { owner: OWNER });
+                await h.catalog.createSession(ownerSessionId, { owner: OWNER, ...rootBinding() });
                 const saved = await saveSessionWorkflowDefinition(h, {
                     ownerSessionId,
                     name: "rerun-supply-flow",
@@ -547,7 +548,7 @@ describe("Task 5: End-to-end I7 pass-over engine (unchanged 1.3.0 controller)", 
             await withClient(getEnv(), { worker: { workflowScripts: { enabled: true } } }, async (client) => {
                 const h = liveHost(client);
                 const ownerSessionId = randomUUID();
-                await h.catalog.createSession(ownerSessionId, { owner: OWNER });
+                await h.catalog.createSession(ownerSessionId, { owner: OWNER, ...rootBinding() });
                 const saved = await saveSessionWorkflowDefinition(h, {
                     ownerSessionId,
                     name: "rerun-parallel-flow",
@@ -721,13 +722,13 @@ describe("Task 5: End-to-end I7 pass-over engine (unchanged 1.3.0 controller)", 
             notifyParent: async () => {},
             deleteSession: async id => catalog.softDeleteSession(id),
             wakeBackstopMs: 500,
-            sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.83" },
+            sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.90" },
             agentNodes: {
                 async spawn(req) {
                     promptsSeen.push(req);
                     const instanceId = `session-${req.childSessionId}`;
                     if ((await client.getStatus(instanceId)).status === "NotFound") {
-                        await catalog.createSession(req.childSessionId, {}).catch(() => {});
+                        await catalog.createSession(req.childSessionId, { ...rootBinding() }).catch(() => {});
                         await client.startOrchestrationVersioned(instanceId, "fake-agent-child", {}, "1.0.0");
                     }
                     await client.enqueueEvent(instanceId, "messages", JSON.stringify({ prompt: req.prompt }));
@@ -739,7 +740,7 @@ describe("Task 5: End-to-end I7 pass-over engine (unchanged 1.3.0 controller)", 
         try {
             const h = { catalog, store, duroxideClient: client, scripts: true };
             const ownerSessionId = randomUUID();
-            await catalog.createSession(ownerSessionId, { owner: OWNER });
+            await catalog.createSession(ownerSessionId, { owner: OWNER, ...rootBinding() });
             const saved = await saveSessionWorkflowDefinition(h, {
                 ownerSessionId,
                 name: "rerun-continued-agent",
@@ -758,7 +759,7 @@ describe("Task 5: End-to-end I7 pass-over engine (unchanged 1.3.0 controller)", 
             let srcRunId;
             let visit2Id;
             const srcChildSessionId = randomUUID();
-            await catalog.createSession(srcChildSessionId, {}).catch(() => {});
+            await catalog.createSession(srcChildSessionId, { ...rootBinding() }).catch(() => {});
             await client.startOrchestrationVersioned(`session-${srcChildSessionId}`, "fake-agent-child", {}, "1.0.0");
             try {
                 const deferH = {
@@ -1062,7 +1063,7 @@ describe("Task 5: End-to-end I7 pass-over engine (unchanged 1.3.0 controller)", 
         const env = getEnv();
         await withFakeAgentRuntime(env, async ({ store, client, prompts, activities, endAgentCalls, spawnControl, h }) => {
             const ownerSessionId = randomUUID();
-            await h.catalog.createSession(ownerSessionId, { owner: OWNER });
+            await h.catalog.createSession(ownerSessionId, { owner: OWNER, ...rootBinding() });
             const saved = await saveSessionWorkflowDefinition(h, {
                 ownerSessionId, name: "rerun-continued-agent-kv", yaml: CONTINUED_AGENT_KV_YAML, expected: null, actor: OWNER_ACTOR,
                 operationId: `save-agkv-${randomUUID()}`,
@@ -1174,7 +1175,7 @@ describe("Task 5: End-to-end I7 pass-over engine (unchanged 1.3.0 controller)", 
     const withTimeoutRerun = (fn) => withFakeAgentRuntime(getEnv(), async (ctx) => {
         const { store, client, h } = ctx;
         const ownerSessionId = randomUUID();
-        await h.catalog.createSession(ownerSessionId, { owner: OWNER });
+        await h.catalog.createSession(ownerSessionId, { owner: OWNER, ...rootBinding() });
         const saved = await saveSessionWorkflowDefinition(h, {
             ownerSessionId, name: "rerun-continued-agent-timeout", yaml: CONTINUED_AGENT_TIMEOUT_YAML, expected: null, actor: OWNER_ACTOR,
             operationId: `save-agto-${randomUUID()}`,
@@ -1267,7 +1268,7 @@ describe("Task 5: End-to-end I7 pass-over engine (unchanged 1.3.0 controller)", 
         await withClient(getEnv(), { worker: { workflowScripts: { enabled: true } } }, async (client) => {
             const h = liveHost(client);
             const ownerSessionId = randomUUID();
-            await h.catalog.createSession(ownerSessionId, { owner: OWNER });
+            await h.catalog.createSession(ownerSessionId, { owner: OWNER, ...rootBinding() });
             const saved = await saveSessionWorkflowDefinition(h, {
                 ownerSessionId,
                 name: "rerun-receive-inbox",
@@ -1345,7 +1346,7 @@ describe("Task 5: End-to-end I7 pass-over engine (unchanged 1.3.0 controller)", 
         await withClient(getEnv(), { worker: { workflowScripts: { enabled: true } } }, async (client) => {
             const h = liveHost(client);
             const ownerSessionId = randomUUID();
-            await h.catalog.createSession(ownerSessionId, { owner: OWNER });
+            await h.catalog.createSession(ownerSessionId, { owner: OWNER, ...rootBinding() });
             const saved = await saveSessionWorkflowDefinition(h, {
                 ownerSessionId,
                 name: "rerun-receive-inbox",
@@ -1446,7 +1447,7 @@ describe("Task 5: End-to-end I7 pass-over engine (unchanged 1.3.0 controller)", 
             await withClient(getEnv(), { worker: { workflowScripts: { enabled: true } } }, async (client) => {
                 const h = liveHost(client);
                 const ownerSessionId = randomUUID();
-                await h.catalog.createSession(ownerSessionId, { owner: OWNER });
+                await h.catalog.createSession(ownerSessionId, { owner: OWNER, ...rootBinding() });
 
                 // --- #7: continue mode end-to-end ---
                 const contV1Yaml = `
@@ -1816,7 +1817,7 @@ states:
             await withClient(getEnv(), { worker: { workflowScripts: { enabled: true } } }, async (client) => {
                 const h = liveHost(client);
                 const ownerSessionId = randomUUID();
-                await h.catalog.createSession(ownerSessionId, { owner: OWNER });
+                await h.catalog.createSession(ownerSessionId, { owner: OWNER, ...rootBinding() });
                 const pool = new pg.Pool(pgPoolConfig(getEnv().store));
                 const s = `"${getEnv().cmsSchema.replace(/"/g, '""')}"`;
 

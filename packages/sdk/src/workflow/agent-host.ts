@@ -1,4 +1,5 @@
 import { resolveEffectiveSpawnOwner, SESSION_DELETED } from "../cms.js";
+import { IdentitySessionError } from "../identity-base.js";
 import { workflowAgentModelWords } from "./agent-models.js";
 import type { SessionOwnerInfo, SessionWorkspace, WorkspaceDefaultsRecord } from "../types.js";
 import { readWorkflowWorkspace } from "../workspace.js";
@@ -8,6 +9,7 @@ import { effectiveLevel, SESSION_MAX_NESTING_LEVEL, type SessionLevelNode } from
 import type { WorkflowLineage } from "./store.js";
 import { pinnedAgentPackageId } from "../agent-package-pins.js";
 import type { JsonValue } from "./json.js";
+import { WORKFLOW_STEP_PARENT } from "../identity-sessions.js";
 
 /**
  * Workflow agent states (design 03 agent node, R09 to R11, R16):
@@ -174,7 +176,15 @@ export function createWorkflowAgentNodeHost(deps: WorkflowAgentHostDeps): Workfl
                     + "(each sub-agent or Workflow is one level below whoever started it, the first Workflow in a chain is free, and an agent step sits at its Workflow's level). "
                     + "Start this Workflow from a session nearer the top." } };
             }
-            const owner = await resolveEffectiveSpawnOwner(id => deps.getSession(id), request.workflowSessionId);
+            // The step's owner is its Workflow lineage's: a parent that cannot be read or is not there refuses the step,
+            // before anything is created (never an ownerless child).
+            let owner: Awaited<ReturnType<typeof resolveEffectiveSpawnOwner>>;
+            try {
+                owner = await resolveEffectiveSpawnOwner(id => deps.getSession(id), request.workflowSessionId);
+            } catch (error) {
+                if (!(error instanceof IdentitySessionError)) throw error;
+                return { refused: { code: "unavailable" as const, message: error.message } };
+            }
             let controlling: WorkflowAgentHostSessionRow | null = null;
             if (request.controllingSessionId) {
                 let cursor: string | null = request.controllingSessionId;
@@ -302,6 +312,8 @@ export interface WorkflowAgentSessionClient {
         toolNames?: string[];
         /** Review DRR-1: a deleted session with this id is refused (SESSION_DELETED), never brought back. */
         refuseDeleted?: boolean;
+        /** This is an agent step of `parentSessionId` (a Workflow); see identity-sessions.ts. */
+        [WORKFLOW_STEP_PARENT]?: true;
     }): Promise<{ send(prompt: string, opts: {
         clientMessageIds: string[]; sender: MessageSender; requiredTool?: string;
     }): Promise<void> }>;
@@ -324,7 +336,7 @@ export function clientWorkflowAgentChildCreator(
         try {
             const session = await client.createSession({
                 sessionId: spec.sessionId, parentSessionId: spec.parentSessionId, nestingLevel: spec.nestingLevel, owner: spec.owner,
-                refuseDeleted: true,
+                refuseDeleted: true, [WORKFLOW_STEP_PARENT]: true,
                 ...(spec.model ? { model: spec.model } : {}),
                 ...(spec.reasoningEffort ? { reasoningEffort: spec.reasoningEffort } : {}),
                 ...(spec.contextTier ? { contextTier: spec.contextTier } : {}),

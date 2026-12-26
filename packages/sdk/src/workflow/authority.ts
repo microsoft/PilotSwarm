@@ -1,5 +1,6 @@
 import type { SessionCatalog, SessionRow } from "../cms.js";
 import type { WorkflowStore } from "./store.js";
+import { interactionAllowed, rowCompatIdentityMode } from "../identity-sessions.js";
 
 /**
  * Who may give a workflow run typed input (send_workflow_input), and who
@@ -35,6 +36,19 @@ export interface AuthoritySession {
     sessionKind: string | null;
     parentSessionId: string | null;
     owner: { provider?: string | null; subject?: string | null } | null;
+    /**
+     * Identity sessions: the session's identity mode as stored. "default" is a regular session, "user" an
+     * owner-bound session; null or absent is unknown and permits nothing.
+     */
+    identityMode?: "default" | "user" | null;
+    /** The stored identity name (CMS 0114), when the row carries one. */
+    identityId?: string | null;
+    /** The tree's provider pin (CMS 0114), resolved with identityId. */
+    binding?: string | null;
+    /** The identity an owner-bound session is bound to; null for a managed session or when unknown. */
+    identity?: { provider?: string | null; subject?: string | null } | null;
+    /** The session's tree root (itself for a root); null when unknown. */
+    rootSessionId?: string | null;
 }
 
 /** The error text of each refusal, the same for the catalog's check and the store's. */
@@ -59,15 +73,29 @@ export function userOwnerKey(row: Pick<AuthoritySession, "isSystem" | "owner"> |
 }
 
 /** The rule, on the workflow's session, its definition (null when it has none) and the sender's session (null when missing). */
+/**
+ * Which way the operation goes, for the identity interaction rule: "input" and "response" go from the other session to
+ * the workflow; "send" and "request" go from the workflow to the other session. The relationship rule below is the
+ * same both ways.
+ */
+export type WorkflowMessageDirection = "input" | "response" | "send" | "request";
+
 export function decideTypedInputAuthority(input: {
     workflow: AuthoritySession | null;
     definition: { parentSessionId: string | null } | null;
     sender: AuthoritySession | null;
     senderSessionId: string;
+    /** Default "input". */
+    direction?: WorkflowMessageDirection;
 }): TypedInputAuthority {
     const { workflow, definition, sender, senderSessionId } = input;
+    const direction = input.direction ?? "input";
     if (!workflow || workflow.deleted || workflow.sessionKind !== "workflow" || !definition) return "unavailable";
     if (!sender || sender.deleted) return "unavailable";
+    const allowed = direction === "send" || direction === "request"
+        ? interactionAllowed(workflow, sender, direction)
+        : interactionAllowed(sender, workflow, direction);
+    if (!allowed) return "forbidden";
     if (workflow.parentSessionId === senderSessionId && definition.parentSessionId === senderSessionId) return "allowed";
     const senderOwner = userOwnerKey(sender);
     const workflowOwner = userOwnerKey(workflow);
@@ -96,6 +124,7 @@ export function decideRequestAuthority(input: {
     if (input.actorSessionId !== input.responderSessionId || input.requester === null) return "refused";
     return decideTypedInputAuthority({
         workflow: { ...input.requester, deleted: false }, definition: input.definition, sender: input.actor, senderSessionId: input.actorSessionId,
+        direction: "response",
     }) === "allowed" ? "allowed" : "refused";
 }
 
@@ -104,6 +133,12 @@ function authoritySessionOf(row: SessionRow | null): AuthoritySession | null {
     return {
         deleted: Boolean(row.deletedAt), isSystem: row.isSystem, sessionKind: row.sessionKind, parentSessionId: row.parentSessionId,
         owner: row.owner ? { provider: row.owner.provider, subject: row.owner.subject } : null,
+        // The catalog reads a missing mode as managed (PgSessionCatalog always sets it); the store decides again on the raw column.
+        identityId: row.identityId ?? null,
+        binding: row.identityBinding ?? null,
+        ...(rowCompatIdentityMode(row) === "user"
+            ? { identityMode: "user" as const, identity: row.identity ?? null, rootSessionId: row.rootSessionId ?? row.sessionId }
+            : { identityMode: "default" as const, identity: null, rootSessionId: row.rootSessionId ?? row.sessionId }),
     };
 }
 

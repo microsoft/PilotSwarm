@@ -9,8 +9,11 @@
  *     principal, so the child resolves the admin-stored System GHCP key
  *     through the ordinary per-owner path while staying a normal deletable
  *     session (it is NOT marked is_system);
- *   - unresolvable lineage (no owner, no system ancestor, missing rows,
- *     lookup failures, depth exhaustion) → null → child stays ownerless.
+ *   - a lineage that ends at a real root (no parent id) with no owner and no
+ *     system ancestor, or depth exhaustion → null → child stays ownerless;
+ *   - a row that names a parent is never a root: a lookup that throws refuses
+ *     (IDENTITY_PARENT_UNAVAILABLE) and a row that is not there refuses
+ *     (PARENT_DELETED). There is never a default (Andrew, 2026-12-18).
  *
  * Run: npx vitest run test/local/spawn-owner-resolution.test.js
  */
@@ -23,6 +26,15 @@ const USER = { provider: "entra", subject: "user-1", email: "u1@example.com", di
 
 function catalogOf(rows) {
     return async (sessionId) => rows[sessionId] ?? null;
+}
+
+async function refusal(call) {
+    try {
+        await call();
+    } catch (error) {
+        return error;
+    }
+    return null;
 }
 
 describe("resolveEffectiveSpawnOwner", () => {
@@ -69,15 +81,24 @@ describe("resolveEffectiveSpawnOwner", () => {
         assertEqual(owner?.subject, "user-1", "explicit owner outranks the system mapping");
     });
 
-    it("fully unresolvable lineage yields null (child stays ownerless)", async () => {
+    it("an ownerless lineage that ends at a real root (no parent id) yields null", async () => {
         const owner = await resolveEffectiveSpawnOwner(catalogOf({
-            parent: { owner: null, isSystem: false, parentSessionId: "gone" },
+            parent: { owner: null, isSystem: false, parentSessionId: "root" },
+            root: { owner: null, isSystem: false, parentSessionId: null },
         }), "parent");
-        assertEqual(owner, null, "missing ancestor row terminates the walk with null");
+        assertEqual(owner, null, "only a row with no parent id ends the walk");
     });
 
-    it("yields null when the start row is missing", async () => {
-        assertEqual(await resolveEffectiveSpawnOwner(catalogOf({}), "nope"), null);
+    it("a missing ancestor row refuses (PARENT_DELETED): the child is never a root", async () => {
+        const error = await refusal(() => resolveEffectiveSpawnOwner(catalogOf({
+            parent: { owner: null, isSystem: false, parentSessionId: "gone" },
+        }), "parent"));
+        assertEqual(error?.code, "PARENT_DELETED", "a parent id with no row is not a root");
+    });
+
+    it("a missing start row refuses (PARENT_DELETED)", async () => {
+        const error = await refusal(() => resolveEffectiveSpawnOwner(catalogOf({}), "nope"));
+        assertEqual(error?.code, "PARENT_DELETED");
     });
 
     it("yields null when the start id is empty", async () => {
@@ -85,9 +106,19 @@ describe("resolveEffectiveSpawnOwner", () => {
         assertEqual(await resolveEffectiveSpawnOwner(catalogOf({}), undefined), null);
     });
 
-    it("a throwing lookup degrades to null instead of failing the spawn", async () => {
-        const owner = await resolveEffectiveSpawnOwner(async () => { throw new Error("cms down"); }, "parent");
-        assertEqual(owner, null, "lookup failure must not break spawning");
+    it("a throwing lookup refuses (IDENTITY_PARENT_UNAVAILABLE), without the catalog's text", async () => {
+        const error = await refusal(() => resolveEffectiveSpawnOwner(async () => { throw new Error("cms down 4e1"); }, "parent"));
+        assertEqual(error?.code, "IDENTITY_PARENT_UNAVAILABLE", "a failed lookup must not read as no owner");
+        assert(!String(error?.message).includes("cms down 4e1"), "the catalog's error text is not shown");
+    });
+
+    it("a throwing lookup of a grandparent refuses too", async () => {
+        const error = await refusal(() => resolveEffectiveSpawnOwner(async (id) => {
+            if (id === "parent") return { owner: null, isSystem: false, parentSessionId: "grandparent" };
+            throw Object.assign(new Error("reset"), { code: "ECONNRESET" });
+        }, "parent"));
+        assertEqual(error?.code, "IDENTITY_PARENT_UNAVAILABLE");
+        assertEqual(error?.retryable, true, "a transient failure may be retried");
     });
 
     it("caps the walk at maxDepth on deep ownerless chains", async () => {

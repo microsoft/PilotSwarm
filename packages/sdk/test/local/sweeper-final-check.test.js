@@ -32,6 +32,7 @@ import { createCatalog } from "../helpers/cms-helpers.js";
 import { createSweeperTools } from "../../src/sweeper-tools.ts";
 import { WorkflowStore } from "../../src/workflow/store.ts";
 import { PilotSwarmClient } from "../../src/index.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const TIMEOUT = 120_000;
@@ -196,7 +197,7 @@ describe("the Sweeper's final check and delete under concurrency", () => {
     for (const entry of ["cleanup", "prune"]) {
         it(`T4 (${entry}): an admission that holds its child's lock first makes ancestor cleanup refuse without waiting; the run stays admitted`, { timeout: TIMEOUT }, async () => {
             const owner = randomUUID();
-            await catalog.createSession(owner);
+            await catalog.createSession(owner, { ...rootBinding() });
             const bench = await makeBench(catalog, db, schema, owner);
             await ageSessions(db, schema, [owner, bench.id], 60);
             // The admission stops with its run inserted, before its receipt and commit, holding the bench's session lock.
@@ -227,7 +228,7 @@ describe("the Sweeper's final check and delete under concurrency", () => {
 
         it(`T4 (${entry}): a Sweeper that holds its ancestor-deletion transaction first makes the admission wait, then refuse on the deleted child`, { timeout: TIMEOUT }, async () => {
             const owner = randomUUID();
-            await catalog.createSession(owner);
+            await catalog.createSession(owner, { ...rootBinding() });
             const bench = await makeBench(catalog, db, schema, owner);
             await ageSessions(db, schema, [owner, bench.id], 60);
             // Ancestor cleanup stops at the child's soft delete, holding both the owner's and the bench's locks.
@@ -272,7 +273,7 @@ describe("the Sweeper's final check and delete under concurrency", () => {
         for (const [kind, change] of Object.entries(AR02_CHANGES)) {
             it(`AR-02 (${entry}): ${kind}${change ? " refuses (Changed)" : ""}`, { timeout: TIMEOUT }, async () => {
                 const id = randomUUID();
-                await catalog.createSession(id);
+                await catalog.createSession(id, { ...rootBinding() });
                 await ageSessions(db, schema, [id], 60);
                 const status = new Map([[`session-${id}`, { status: entry === "cleanup" ? "Completed" : "NotFound" }]]);
                 const duroxide = stubDuroxide(status);
@@ -298,7 +299,7 @@ describe("the Sweeper's final check and delete under concurrency", () => {
     it("AR-03 (cleanup): a held descendant refuses at once (Busy), with no deadlock against a transaction that locks it then the target", { timeout: TIMEOUT }, async () => {
         const parent = randomUUID();
         const child = randomUUID();
-        await catalog.createSession(parent);
+        await catalog.createSession(parent, { ...rootBinding() });
         await catalog.createSession(child, { parentSessionId: parent });
         await ageSessions(db, schema, [parent, child], 60);
         const tools = createSweeperTools({ catalog, duroxideClient: stubDuroxide(new Map([[`session-${parent}`, { status: "Completed" }]])), factStore: null });
@@ -334,7 +335,7 @@ describe("the Sweeper's final check and delete under concurrency", () => {
 
     it("AR-03 (prune): a held Workflow child of the owner keeps the owner (cmsRefused), without waiting", { timeout: TIMEOUT }, async () => {
         const owner = randomUUID();
-        await catalog.createSession(owner);
+        await catalog.createSession(owner, { ...rootBinding() });
         const bench = await makeBench(catalog, db, schema, owner);
         await ageSessions(db, schema, [owner], 60);
         // The owner reads NotFound; its bench is the Workflow child the owner-session trigger would delete with it.
@@ -366,7 +367,7 @@ describe("the Sweeper's final check and delete under concurrency", () => {
             const root = randomUUID();
             const child = randomUUID();
             const grandchild = randomUUID();
-            await catalog.createSession(root);
+            await catalog.createSession(root, { ...rootBinding() });
             await catalog.createSession(child, { parentSessionId: root });
             await ageSessions(db, schema, [root, child], 60);
             // The Sweeper stops just before it locks the descendants it read ([child]); the grandchild is created then.
@@ -394,7 +395,7 @@ describe("the Sweeper's final check and delete under concurrency", () => {
     it("DR-02: a creator blocked by the Sweeper's lock on the parent waits, then refuses (PARENT_DELETED); no child is created", { timeout: TIMEOUT }, async () => {
         const root = randomUUID();
         const child = randomUUID();
-        await catalog.createSession(root);
+        await catalog.createSession(root, { ...rootBinding() });
         await catalog.createSession(child, { parentSessionId: root });
         await ageSessions(db, schema, [root, child], 60);
         // The Sweeper stops at its first soft delete (the child's), holding the root's and the child's locks.
@@ -463,7 +464,7 @@ describe("the Sweeper's final check and delete under concurrency", () => {
                 const stale = randomUUID();
                 const ended = randomUUID();
                 const neverStarted = randomUUID();
-                for (const id of [fresh, stale, ended, neverStarted]) await catalog.createSession(id);
+                for (const id of [fresh, stale, ended, neverStarted]) await catalog.createSession(id, { ...rootBinding() });
                 // Three first messages commit their start; with no worker, each orchestration stays queued and reads NotFound.
                 for (const id of [fresh, stale, ended]) await client._startTurn(id, "hello");
                 expect(starts).toEqual([`session-${fresh}`, `session-${stale}`, `session-${ended}`]);

@@ -13,6 +13,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import pg from "pg";
 import { randomBytes } from "node:crypto";
 import { runCmsMigrations } from "../../src/cms-migrator.ts";
+import { defaultRootIdentity } from "../helpers/root-identity-sql.mjs";
 
 const DATABASE_URL = process.env.PS_TEST_DATABASE_URL
     || process.env.TEST_DATABASE_URL
@@ -83,7 +84,7 @@ beforeEach(async () => {
 describe("a recycled provider name owns none of its predecessor's history", () => {
     it("totals, daily, and breakdown all exclude spend from before the current instance", async () => {
         const owner = await makeUser("alice");
-        await sql(`INSERT INTO @sessions (session_id, model, state) VALUES ('s-old', 'recycled:gpt', 'idle')`);
+        await sql(`INSERT INTO @sessions (session_id, model, state) SELECT 's-old', 'recycled:gpt', 'idle' FROM ${defaultRootIdentity("'s-old'")}`);
 
         // The previous holder's spend: ledger rows deliberately survive
         // provider deletion (history outlives the row), backdated an hour
@@ -123,7 +124,7 @@ describe("a recycled provider name owns none of its predecessor's history", () =
 describe("a retained session id survives a fresh lifetime (0062 ledger base)", () => {
     it("bumping the base makes a zero-counting new lifetime settle on fresh keys", async () => {
         const owner = await makeUser("carol");
-        await sql(`INSERT INTO @sessions (session_id, model, state) VALUES ('s-restart', 'team:gpt', 'idle')`);
+        await sql(`INSERT INTO @sessions (session_id, model, state) SELECT 's-restart', 'team:gpt', 'idle' FROM ${defaultRootIdentity("'s-restart'")}`);
         await createShared("team");
 
         // Old lifetime: turns 0 and 1.
@@ -158,7 +159,7 @@ describe("a retained session id survives a fresh lifetime (0062 ledger base)", (
 describe("cms_provider_next_turn_index", () => {
     it("answers 0 for a session with no spend, and max+1 across every lifetime", async () => {
         const owner = await makeUser("bob");
-        await sql(`INSERT INTO @sessions (session_id, model, state) VALUES ('s-sys', 'team:gpt', 'idle')`);
+        await sql(`INSERT INTO @sessions (session_id, model, state) SELECT 's-sys', 'team:gpt', 'idle' FROM ${defaultRootIdentity("'s-sys'")}`);
         await createShared("team");
 
         const empty = await one(`SELECT @cms_provider_next_turn_index('s-sys') AS next`);

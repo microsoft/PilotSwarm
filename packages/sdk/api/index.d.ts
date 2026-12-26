@@ -1,6 +1,7 @@
 /** Typed surface for pilotswarm-sdk/api (implementation is plain ESM JS). */
 
 export declare const API_PREFIX: string;
+export declare const NON_PERSONAL_HEADER: "x-pilotswarm-non-personal";
 export declare const API_VERSION: number;
 export declare const WS_PATH: string;
 export declare const WS_CLIENT_MESSAGES: string[];
@@ -47,7 +48,17 @@ export declare class ApiError extends Error {
     etag?: string | null;
     /** Workspace files: a too-large file's size in bytes. */
     size?: number;
-    constructor(message: string, opts?: { code?: string; status?: number; candidates?: string[]; etag?: string | null; size?: number });
+    /** A refusal's details the server marked safe to show. */
+    details?: unknown;
+    /** An identity selection failure's fixed fix text. */
+    fix?: string;
+    /** SHARING_DISABLED_BY_IDENTITY_POLICY: the session identity's current policy, with its reason. */
+    sharing?: Readonly<{ allowed: false; reasonCode: "SHARING_DISABLED_BY_IDENTITY_POLICY"; reason: string }>;
+    identityId?: string;
+    identityLabel?: string;
+    constructor(message: string, opts?: { code?: string; status?: number; candidates?: string[]; etag?: string | null; size?: number;
+        details?: unknown; fix?: string; sharing?: Readonly<{ allowed: false; reasonCode: "SHARING_DISABLED_BY_IDENTITY_POLICY"; reason: string }>;
+        identityId?: string; identityLabel?: string });
 }
 
 export interface NonManagementOperationOwner {
@@ -67,6 +78,8 @@ export declare function operationRequiresManagementMethod(operationName: string)
 export interface ApiClientOptions {
     apiUrl: string;
     getAccessToken?: () => Promise<string | null>;
+    /** REQ16: a static or shared connection; every request sends x-pilotswarm-non-personal (the portal only restricts). */
+    nonPersonal?: boolean | (() => boolean | Promise<boolean>);
     onUnauthorized?: () => void;
     onForbidden?: (message: string) => void;
     fetchImpl?: typeof fetch;
@@ -159,6 +172,8 @@ export declare class HttpApiTransport {
      * (no field, or null); a `workflows` that is not an object rejects WORKFLOW_CAPABILITIES_MALFORMED.
      */
     getWorkflowCapabilities(): Promise<Record<string, unknown> | null>;
+    /** What owner-bound sessions may use, as the server advertised it in its bootstrap (`userSessions`), or null. */
+    getUserSessionCapabilities(): { canvasScriptIdentities?: string[] } | null;
     [method: string]: any;
 }
 
@@ -212,3 +227,16 @@ export declare function evaluateArchiveAccess(
     snapshot: SessionAccessSnapshot | null,
     opts?: { isAdmin?: boolean; adminScope?: import("./src/admin-scope.js").AdminScope },
 ): SessionAccessDecision;
+
+/** START-ID: each ordinary create operation and the named operation that carries an explicit identity. */
+export declare const NAMED_CREATE_OPERATIONS: Readonly<{ createSession: "createSessionWithIdentity"; createSessionForAgent: "createSessionForAgentWithIdentity"; createSessionForWorkflow: "createSessionForWorkflowWithIdentity" }>;
+/** The fixed 503 IDENTITY_BIND_CHECK_UNAVAILABLE refusal. */
+export declare function bindCheckUnavailable(): ApiError;
+/** The typed outcome rules for a named create that failed: auth challenges and IDENTITY_* refusals pass; else unavailable(). */
+export declare function namedCreateOutcome(error: unknown, unavailable?: () => unknown): unknown;
+/** Calls a named create once; releases the view only when its identityId is exactly `requested`. */
+export declare function callNamedCreate<T = any>(call: () => Promise<T>, requested: string, unavailable?: () => unknown): Promise<T>;
+/** SEC-2: the sender's selector read on raw options before any request; throws the fixed 400 refusal; {} only for true omission. */
+export declare function readSenderSelector(options: unknown): { identity?: string };
+/** A create through api.call: raw options checked first; one name only on the named operation; omission on the ordinary one. */
+export declare function sendCreate(api: { call(name: string, params?: Record<string, unknown>): Promise<any> }, operation: "createSession" | "createSessionForAgent" | "createSessionForWorkflow", params: Record<string, unknown>): Promise<any>;

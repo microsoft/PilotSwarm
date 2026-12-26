@@ -110,6 +110,7 @@ await setResult(status.state === "running" ? "running" : "finished", { status, l
   only the tools your session could use when the workflow was created (not
   scheduling, delegation, `ask_user` or workflow tools). Await calls in
   sequence (`for...of`), never with `Promise.all`; the runtime refuses overlap.
+  `ok: false` throws unless the 3rd argument is `{ allowFailure: true }`.
 - Exiting non-zero without a result fails `execution_failed`; running past
   `timeoutSeconds` (default 300, at most 3,600) fails `timed_out`.
 - A worker failure can run a script again (`context.attempt` above 1): make

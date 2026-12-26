@@ -25,6 +25,7 @@ import { saveSessionWorkflowDefinition } from "../../src/workflow/session-defini
 import { workflowDefinitionFromTool } from "../../src/workflow/definition-tool.ts";
 import { AVAILABLE_DECISION, DECISION_DEFAULT } from "../helpers/workflow-decision-models.js";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -61,7 +62,7 @@ async function harness(env) {
         deleteSession: async sessionId => catalog.softDeleteSession(sessionId),
         wakeBackstopMs: 500,
         testPollMs: 50,
-        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.83" },
+        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.90" },
     });
     await runtime.start();
     const host = {
@@ -75,7 +76,7 @@ async function harness(env) {
         }])),
     };
     const session = randomUUID();
-    await catalog.createSession(session, { owner: OWNER });
+    await catalog.createSession(session, { owner: OWNER, ...rootBinding() });
     const saved = (await saveSessionWorkflowDefinition(host, { ownerSessionId: session, name: NAME, yaml: YAML, expected: null,
         actor: { kind: "session", sessionId: session }, operationId: `save-${randomUUID()}`, by: "session" })).receipt;
     const call = args => workflowDefinitionFromTool({ name: NAME, ...args }, {

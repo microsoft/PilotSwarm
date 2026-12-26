@@ -8,6 +8,10 @@ import { createNativeCopilotProvider } from "../helpers/native-copilot-provider.
 import { createWorkflowToolExecutor } from "../../src/workflow/tool-executor.ts";
 import { captureWorkflowTools, workflowToolPermission } from "../../src/workflow/tool-policy.ts";
 import { ManagedSession } from "../../src/managed-session.ts";
+import { declareToolRows } from "../helpers/tool-rows-src.js";
+
+// IDENT-MANIFEST: a tool or MCP method without an identity row is offered to nobody. Declare the rows a deployment declares.
+declareToolRows("observe_context");
 
 describe("workflow native tool executor", () => {
     it("carries one-use script provenance through the real CLI callback without inference", { timeout: 60_000 }, async () => {

@@ -155,6 +155,7 @@ async function testMgmtGetSessionEvents(env) {
         const mgmt = new PilotSwarmManagementClient({
             store: env.store,
             cmsSchema: env.cmsSchema,
+            factsSchema: env.factsSchema,
             duroxideSchema: env.duroxideSchema,
         });
         await mgmt.start();
@@ -189,21 +190,25 @@ describe.concurrent("CMS-Derived Sequence & Node Map", () => {
 
     it("worker_node_id on CMS events", { timeout: TIMEOUT }, async () => {
         const env = createTestEnv("cms-seq-worker");
+        await env.ready();
         try { await testWorkerNodeIdOnEvents(env); } finally { await env.cleanup(); }
     });
 
     it("Turn started/completed events", { timeout: TIMEOUT }, async () => {
         const env = createTestEnv("cms-seq-turns");
+        await env.ready();
         try { await testTurnEvents(env); } finally { await env.cleanup(); }
     });
 
     it("Event seq ordering", { timeout: TIMEOUT }, async () => {
         const env = createTestEnv("cms-seq-order");
+        await env.ready();
         try { await testEventSeqOrdering(env); } finally { await env.cleanup(); }
     });
 
     it("Management client getSessionEvents", { timeout: TIMEOUT }, async () => {
         const env = createTestEnv("cms-seq-mgmt");
+        await env.ready();
         try { await testMgmtGetSessionEvents(env); } finally { await env.cleanup(); }
     });
 });

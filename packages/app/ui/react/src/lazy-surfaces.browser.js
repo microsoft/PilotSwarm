@@ -61,6 +61,9 @@ const RemoteWorkspacePane = React.lazy(() => import("./workspace-pane.js").then(
 const RemoteMotdSplash = React.lazy(() => import("./motd.js").then((m) => ({ default: m.MotdSplash })));
 const RemoteMotdAdminPanel = React.lazy(() => import("./motd.js").then((m) => ({ default: m.MotdAdminPanel })));
 const RemoteFeatureFlagsPanel = React.lazy(() => import("./feature-flags-panel.js").then((m) => ({ default: m.FeatureFlagsPanel })));
+const RemoteConnectedSessionsPane = React.lazy(() => import("./connected-sessions-pane.js").then((m) => ({ default: m.ConnectedSessionsPane })));
+const RemoteIdentityToolCallsPane = React.lazy(() => import("./identity-tool-calls-pane.js").then((m) => ({ default: m.IdentityToolCallsPane })));
+const RemoteHtmlArtifactSourcePanel = React.lazy(() => import("./html-artifact-source-panel.js").then((m) => ({ default: m.HtmlArtifactSourcePanel })));
 const RemoteWebhookPanel = React.lazy(() => import("./webhook-panel.js").then((m) => ({ default: m.WebhookPanel })));
 
 export function WorkflowTab(props) {
@@ -100,6 +103,33 @@ export function FeatureFlagsPanel(props) {
         LazySurfaceErrorBoundary,
         { label: "Feature flags" },
         React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteFeatureFlagsPanel, props)),
+    );
+}
+
+// Owner-bound sessions only: the owner's connected sessions list loads when Settings opens it.
+export function ConnectedSessionsPane(props) {
+    return React.createElement(
+        LazySurfaceErrorBoundary,
+        { label: "Connected sessions" },
+        React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteConnectedSessionsPane, props)),
+    );
+}
+
+// Owner-bound sessions only: the calls made as the owner load when the Inspector's "As you" tab opens.
+export function IdentityToolCallsPane(props) {
+    return React.createElement(
+        LazySurfaceErrorBoundary,
+        { label: "Calls made with your sign-in" },
+        React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteIdentityToolCallsPane, props)),
+    );
+}
+
+// The source view of an HTML artifact: only when the owner switches to Source (or the file must be shown as text).
+export function HtmlArtifactSourcePanel(props) {
+    return React.createElement(
+        LazySurfaceErrorBoundary,
+        { label: "Source view" },
+        React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteHtmlArtifactSourcePanel, props)),
     );
 }
 

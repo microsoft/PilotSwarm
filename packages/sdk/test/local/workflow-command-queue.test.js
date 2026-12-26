@@ -51,6 +51,7 @@ import {
 } from "../../src/workflow/runtime.ts";
 import { PilotSwarmManagementClient } from "../helpers/local-workers.js";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -153,7 +154,7 @@ async function harness(env, { wrap = {}, options = {} } = {}) {
         notifyParent: async () => { throw new Error("These workflows notify no parent."); },
         deleteSession: async sessionId => catalog.softDeleteSession(sessionId),
         wakeBackstopMs: 500,
-        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.83" },
+        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.90" },
         ...options,
     });
     await runtime.start();
@@ -168,7 +169,7 @@ async function harness(env, { wrap = {}, options = {} } = {}) {
 
 /** A started run of `doc` (with a parent session when `parent`): its workflow session, run and controller instance. */
 async function started(h, doc, { parent = null } = {}) {
-    if (parent) await h.catalog.createSession(parent, {});
+    if (parent) await h.catalog.createSession(parent, { ...rootBinding() });
     const workflowSessionId = randomUUID();
     const created = await createWorkflow(h.host, { workflowSessionId, parentSessionId: parent, yaml: JSON.stringify(doc, null, 2), actor: ACTOR,
         operationId: "start", start: { inputs: {} } });
@@ -581,7 +582,7 @@ describe("workflow lifecycle commands as store state (duroxide races review S7-D
                 expect((await h.store.listNodeExecutions(deleted.runId)).map(node => node.nodeId)).toEqual(["first"]);
                 // An ordinary agent session is not a workflow: its command is queued as before.
                 const agent = randomUUID();
-                await h.catalog.createSession(agent, {});
+                await h.catalog.createSession(agent, { ...rootBinding() });
                 expect(await applyOperatorCommandToWorkflow(host, { targetSessionId: agent, command: { type: "cmd", cmd: "cancel", id: "cancel-mgr-2" } }))
                     .toEqual({ action: "enqueue" });
             } finally {

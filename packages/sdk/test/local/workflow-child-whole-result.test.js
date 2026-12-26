@@ -19,7 +19,7 @@ import { describe, it, expect } from "vitest";
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { useSuiteEnv } from "../helpers/local-env.js";
+import { useSuiteEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { PgSessionCatalog } from "../../src/cms.ts";
 import { registerWorkflow } from "../../src/workflow/runtime.ts";
 import { saveSessionWorkflowDefinition, startSessionWorkflowDefinition } from "../../src/workflow/session-definitions.ts";
@@ -30,6 +30,7 @@ import { WORKFLOW_ENDED_CONTRACT } from "../../src/workflow/compiler.ts";
 import { WORKFLOW_COMMAND_QUEUE } from "../../src/workflow/commands.ts";
 import { typedInputRequestSha256, WORKFLOW_INBOX_LIMITS, WORKFLOW_INPUT_TTL_SECONDS } from "../../src/workflow/store.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -43,6 +44,7 @@ async function startHarness(env) {
     const cmsSchema = `cms_cwr_${tag}`;
     const provider = await PostgresProvider.connectWithSchema(env.store, duroxideSchema);
     const client = new Client(provider);
+    await ensureTestCatalogSchema(cmsSchema, { store: env.store });
     const catalog = await PgSessionCatalog.create(env.store, cmsSchema);
     await catalog.initialize();
     const store = catalog.workflowStore();
@@ -388,7 +390,7 @@ describe("I6: a child Workflow's whole result reaches its Workflow parent", () =
         const h = await startHarness(getEnv());
         try {
             const chat = randomUUID();
-            await h.catalog.createSession(chat, { owner: OWNER });
+            await h.catalog.createSession(chat, { owner: OWNER, ...rootBinding() });
             for (const [name, yaml] of [["big-child", BIG_CHILD_YAML], ["parent-whole", PARENT_WHOLE_YAML], ["parent-wrapped", PARENT_WRAPPED_YAML],
                 ["parent-read", PARENT_READ_YAML], ["parent-null", PARENT_NULL_YAML], ["parent-legacy", PARENT_LEGACY_YAML]]) {
                 const saved = await saveSessionWorkflowDefinition(h.host, {
@@ -465,7 +467,7 @@ describe("I6: a child Workflow's whole result reaches its Workflow parent", () =
             // A notice of the older shape (no runId) still works for a receiving state.
             const legacy = await start("parent-legacy");
             const sender = randomUUID();
-            await h.catalog.createSession(sender, { owner: OWNER });
+            await h.catalog.createSession(sender, { owner: OWNER, ...rootBinding() });
             const payloadText = canonicalJson({ workflowId: sender, definition: "old-child", revision: 1, spawnedBy: null, status: "completed",
                 outcome: "succeeded", stateId: "done", output: { summary: "older notice" }, outputTruncated: false, error: null });
             await h.waitForRunStatus(legacy.runId, ["running"]);
@@ -489,7 +491,7 @@ describe("I6: a child Workflow's whole result reaches its Workflow parent", () =
         const h = await startHarness(getEnv());
         try {
             const chat = randomUUID();
-            await h.catalog.createSession(chat, { owner: OWNER });
+            await h.catalog.createSession(chat, { owner: OWNER, ...rootBinding() });
             for (const [name, yaml] of [["big-child", BIG_CHILD_YAML], ["parent-join-whole", PARENT_JOIN_WHOLE_YAML],
                 ["parent-join-mapped", PARENT_JOIN_MAPPED_YAML], ["parent-send-whole", PARENT_SEND_WHOLE_YAML]]) {
                 const saved = await saveSessionWorkflowDefinition(h.host, {

@@ -16,6 +16,7 @@ import { WORKFLOW_CONTROLLER_VERSION, workflowLiveControllerInstanceId } from ".
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
 import { openWorkflowStore } from "../helpers/workflow-request-fixture.js";
 import { INTAKE_NATIVE_VARIANTS, INTAKE_NATIVE_TIMEOUT } from "../helpers/workflow-intake-native-fixture.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -67,7 +68,7 @@ describe("FU-17: an agent node's tool limit (store)", () => {
         const h = await openWorkflowStore(getEnv());
         try {
             const parent = randomUUID();
-            await h.catalog.createSession(parent, {});
+            await h.catalog.createSession(parent, { ...rootBinding() });
             const none = await agentStateOf(h, parent, randomUUID(), "none");
             expect(await h.store.readAgentToolLimit(none.nodeExecutionId)).toEqual([]);
             const listed = await agentStateOf(h, parent, randomUUID(), "[read_facts, web_fetch]");
@@ -91,7 +92,7 @@ describe.each(INTAKE_NATIVE_VARIANTS)("FU-17: an agent node's tool limit on a re
             };
             await intakeNativeCase(getEnv(), `tool limit ${label}`, script, {}, async h => {
                 const P = randomUUID();
-                await h.catalog.createSession(P, {});
+                await h.catalog.createSession(P, { ...rootBinding() });
                 await agentStateOf(h, P, h.sessionId, tools);
                 await h.start();
                 await h.until(({ history }) => history.some(event => event.kind === "QueueSubscribed"), "the session waits for its messages");

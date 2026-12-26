@@ -20,6 +20,7 @@ import {
     CASCADE_OWNER, CASCADE_ACTOR, CASCADE_TIMEOUT, WORKFLOW_SESSION_END_STATE, openOwnerCascadeRuntime, saveCascadeDefinition, startCascadeLive,
     pendingCascadeNode, cascadeControllerEnded, assertNoActiveCascadeRuns, assertActiveCascadeRuns,
 } from "./workflow-owner-cascade-fixture.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const OWNER_ENDED_REASON = "The session that owns this Workflow ended, so the Workflow was canceled.";
 const REFUSED_AFTER_END = "SESSION_NOT_LIVE";
@@ -56,7 +57,7 @@ describe("a run starting concurrently with its owner's completion never survives
                 try {
                     await ending.connect();
                     const owner = randomUUID();
-                    await h.catalog.createSession(owner, { owner: CASCADE_OWNER });
+                    await h.catalog.createSession(owner, { owner: CASCADE_OWNER, ...rootBinding() });
                     // A real running negative control, and an independent definition for the racing admission.
                     const control = await startCascadeLive(h.host, owner, "race-control");
                     await pendingCascadeNode(h.store, control);

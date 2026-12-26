@@ -40,6 +40,7 @@ import {
     workflowEffectInstanceId, workflowNotifyInstanceId,
 } from "../../src/workflow/runtime.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -317,7 +318,7 @@ async function finished(h, runId, timeoutMs = 60_000) {
 /** A parent session and the tool calls it makes on its workflow children. */
 async function parentOf(h) {
     const parentId = randomUUID();
-    await h.host.catalog.createSession(parentId, {});
+    await h.host.catalog.createSession(parentId, { ...rootBinding() });
     const context = { callerSessionId: parentId, host: h.host };
     return {
         parentId,

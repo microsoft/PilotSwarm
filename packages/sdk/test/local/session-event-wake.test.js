@@ -5,7 +5,7 @@
 
 import { describe, it } from "vitest";
 import pg from "pg";
-import { useSuiteEnv } from "../helpers/local-env.js";
+import { useSuiteEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { assert, assertEqual, assertNotNull } from "../helpers/assertions.js";
 import {
     buildSessionCatalogPgClientConfig,
@@ -14,6 +14,7 @@ import {
     PilotSwarmManagementClient,
     TurnEventBatcher,
 } from "../../src/index.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 120_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -21,6 +22,7 @@ const getEnv = useSuiteEnv(import.meta.url);
 describe("Migration 0105 and SessionEventWake", () => {
     it("creates UTC-ms catalog index, 11-arg cms_list_sessions_page updatedAfter filter, and statement-level session_events notify trigger", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         const listener = new pg.Client(buildSessionCatalogPgClientConfig({ store: env.store }));
         const probe = new pg.Client(buildSessionCatalogPgClientConfig({ store: env.store }));
@@ -47,11 +49,11 @@ describe("Migration 0105 and SessionEventWake", () => {
             // 2. Verify legacy 10-arg call still resolves unambiguously
             const s1 = `wake-0105-s1-${Date.now()}`;
             const s2 = `wake-0105-s2-${Date.now()}`;
-            await catalog.createSession(s1, { model: "gpt-5.4" });
+            await catalog.createSession(s1, { model: "gpt-5.4", ...rootBinding() });
             await new Promise((r) => setTimeout(r, 25));
             const cutoff = Date.now();
             await new Promise((r) => setTimeout(r, 25));
-            await catalog.createSession(s2, { model: "gpt-5.4" });
+            await catalog.createSession(s2, { model: "gpt-5.4", ...rootBinding() });
 
             const { rows: legacyRows } = await probe.query(
                 `SELECT session_id FROM "${env.cmsSchema}".cms_list_sessions_page($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
@@ -158,7 +160,7 @@ describe("Migration 0105 and SessionEventWake", () => {
 
             const catalog = mgmt._sharedClientStorage().catalog;
             const sessionId = `wake-live-${Date.now()}`;
-            await catalog.createSession(sessionId, { model: "gpt-5.4" });
+            await catalog.createSession(sessionId, { model: "gpt-5.4", ...rootBinding() });
 
             const received = [];
             const off = client.subscribeSessionEvents(sessionId, (ev) => {
@@ -316,7 +318,7 @@ describe("Migration 0105 and SessionEventWake", () => {
 
             const catalog = mgmt._sharedClientStorage().catalog;
             const sessionId = `wake-ooo-race-${Date.now()}`;
-            await catalog.createSession(sessionId, { model: "gpt-5.4" });
+            await catalog.createSession(sessionId, { model: "gpt-5.4", ...rootBinding() });
 
             const received = [];
             const off = client.subscribeSessionEvents(sessionId, (ev) => {
@@ -419,7 +421,7 @@ describe("Migration 0105 and SessionEventWake", () => {
 
             // M8: One throwing listener must not block sibling listeners or abort _poll() drain
             const sessionId = `wake-handler-iso-${Date.now()}`;
-            await catalog.createSession(sessionId, { model: "gpt-5.4" });
+            await catalog.createSession(sessionId, { model: "gpt-5.4", ...rootBinding() });
 
             const seenByFirst = [];
             const seenBySecond = [];
@@ -484,7 +486,7 @@ describe("Migration 0105 and SessionEventWake", () => {
             const commitsPerSession = 10;
             const sessionIds = Array.from({ length: sessionCount }, (_, i) => `wake-i4-${Date.now()}-${i}`);
             for (const sid of sessionIds) {
-                await shared.catalog.createSession(sid, { model: "gpt-5.4" });
+                await shared.catalog.createSession(sid, { model: "gpt-5.4", ...rootBinding() });
             }
 
             const t0 = Date.now();
@@ -659,6 +661,7 @@ describe("Migration 0105 and SessionEventWake", () => {
 
     it("I-B1: cms_record_epoch_committed and cms_record_regenerated uphold sessions->advisory lock order with zero 40P01 deadlock", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         const connA = new pg.Client(buildSessionCatalogPgClientConfig({ store: env.store }));
         const connB = new pg.Client(buildSessionCatalogPgClientConfig({ store: env.store }));
@@ -670,7 +673,7 @@ describe("Migration 0105 and SessionEventWake", () => {
             await connB.connect();
 
             const sid = `i-b1-lock-order-${Date.now()}`;
-            await catalog.createSession(sid, { title: "Lock order test" });
+            await catalog.createSession(sid, { title: "Lock order test", ...rootBinding() });
 
             // Verify both functions exist with FOR UPDATE lock before INSERT in pg_proc.
             const { rows: defs } = await connA.query(

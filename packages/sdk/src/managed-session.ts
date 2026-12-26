@@ -1,4 +1,9 @@
 import { CAPABILITY_TOOL_SPECS, capabilityToolDeclarations } from "./capability-runtime.js";
+import { declareBuiltinToolIdentities, fixedIdentityRefusal } from "./identity-registry.js";
+import { readCreateSelector } from "./identity-selector.js";
+import { LogicalIdentityCatalogError, LOGICAL_IDENTITY_BINDING_UNRESOLVED, LOGICAL_IDENTITY_OWNER_UNKNOWN } from "./logical-identity-catalog.js";
+import { guardIdentitySessionToolHandlers, IDENTITY_FACTS_DISABLED, IDENTITY_SESSION_DENIED, identityLoadSkillRefusal } from "./identity-sessions.js";
+import { defaultOnlyCallerIdentity, guardToolIdentityHandlers } from "./tool-identity-check.js";
 import { DURABLE_COMPOSITION_SPAWN_DESCRIPTION, DURABLE_SPAWN_DESCRIPTION } from "./base-agent-policy.js";
 import { isCapabilityToolGrant, isToolCeiling, TOOL_CEILING_PARAMETER, TOOL_GRANT_PARAMETER, type CapabilityToolGrant, type ToolCeiling } from "./tool-grant.js";
 import { isNativeChildEvent, settleNativeSubagents, guardNativeExternalTools } from "./native-subagents.js";
@@ -958,6 +963,27 @@ function hasInvokedTool(events: CapturedEvent[], requiredTool: string): boolean 
     });
 }
 
+/**
+ * START-ID, ruling R2 = A: a child never selects an identity. Any explicit selector on a child-creating tool's raw
+ * arguments (the parent's own name, null and undefined included) is the existing failed tool result with the fixed
+ * IDENTITY_SELECTOR_INVALID child text and fix, before any stripping or dispatch; null when there is none.
+ */
+function childSelectorRefusal(args: unknown) {
+    try {
+        readCreateSelector(args && typeof args === "object" ? args : {}, { child: true });
+        return null;
+    } catch (error) {
+        const fixed = fixedIdentityRefusal(error);
+        if (!fixed) throw error;
+        return {
+            textResultForLlm: JSON.stringify({ ok: false, code: fixed.code, error: fixed.message, ...(fixed.fix ? { fix: fixed.fix } : {}) }),
+            resultType: "failure",
+            error: fixed.message,
+            toolTelemetry: {},
+        };
+    }
+}
+
 function failureToolResult(error: unknown) {
     const message = error instanceof Error ? error.message : String(error ?? "Tool failed");
     return {
@@ -1009,6 +1035,8 @@ export class ManagedSession {
     readonly sessionId: string;
     private copilotSession: CopilotSession;
     private config: ManagedSessionConfig;
+    /** @internal An owner-bound session: its Workflow bridge reaches only Workflows of its own tree. */
+    get identityRestricted(): boolean { return this.config.identityRestricted === true; }
     /** Skills the `load_skill` tool may return, by reference from the worker. */
     private skillCatalog: Array<{ name: string; description: string; prompt: string; dir?: string; hasSupportingFiles?: boolean }> = [];
     // `invocation.facts` for worker-registered tools; set by SessionManager
@@ -1277,7 +1305,12 @@ export class ManagedSession {
      * Manager agents and nobody else. Omitting it declares the tools every
      * session gets.
      */
-    static systemToolDefs(opts?: { agentIdentity?: string | null; workspaceTools?: boolean; signals?: boolean; sdkVersion?: CopilotSdkVersion }): Tool<any>[] {
+    /** PilotSwarm built-ins: they run as the default identity, callable from it unless toolScopeOverrides says otherwise (identity-registry.ts). */
+    static systemToolDefs(...args: Parameters<typeof ManagedSession.systemToolDefsUnscoped>): ReturnType<typeof ManagedSession.systemToolDefsUnscoped> {
+        return declareBuiltinToolIdentities(ManagedSession.systemToolDefsUnscoped(...args));
+    }
+
+    static systemToolDefsUnscoped(opts?: { agentIdentity?: string | null; workspaceTools?: boolean; signals?: boolean; sdkVersion?: CopilotSdkVersion }): Tool<any>[] {
         const waitTool = defineTool("wait", {
             // Defensive override: the Copilot SDK ships built-in tools named
             // `wait` in some configurations (e.g. the desktop-automation MCP
@@ -1546,6 +1579,15 @@ export class ManagedSession {
             handler: async () => "stub",
         });
 
+        const listLogicalIdentitiesTool = defineTool("list_logical_identities", {
+            description:
+                "List the logical identities this session's owner may choose for a new session, as [name, description] pairs in the order the owner's identity picker shows them, " +
+                "and this session's current identity as [name, description]. The current identity is reported even when the owner can no longer choose it. " +
+                "Read only: it grants nothing, asks for no credential and never changes this session's identity.",
+            parameters: { type: "object", properties: {} },
+            handler: async () => "stub",
+        });
+
         const setSessionModelTool = defineTool("set_session_model", {
             description:
                 "Switch this session's model for the next turn boundary. " +
@@ -1666,7 +1708,7 @@ export class ManagedSession {
         const findCanvasAppTool = defineTool("find_canvas_app", FIND_CANVAS_APP_TOOL_SPEC);
         const loadSkillTool = defineTool("load_skill", opts?.workspaceTools ? LOAD_SKILL_WITH_PATH_TOOL_SPEC : LOAD_SKILL_TOOL_SPEC);
 
-        return [waitTool, waitOnWorkerTool, ...(opts?.signals ? [waitForSignalTool, waitForAnyTool, createSignalWebhookTool] : []), cronTool, cronAtTool, askUserTool, reportCycleTool, listModelsTool, setSessionModelTool, regenerateContextTool, regenerateAgentTool, sendSessionMessageTool, replySessionMessageTool, showArtifactTool, drawCanvasTool, updateCanvasTool, readCanvasTool, showCanvasTool, canvasKvTool, publishCanvasAppTool, findCanvasAppTool, loadSkillTool, ...capabilityToolDeclarations(),
+        return [waitTool, waitOnWorkerTool, ...(opts?.signals ? [waitForSignalTool, waitForAnyTool, createSignalWebhookTool] : []), cronTool, cronAtTool, askUserTool, reportCycleTool, listModelsTool, listLogicalIdentitiesTool, setSessionModelTool, regenerateContextTool, regenerateAgentTool, sendSessionMessageTool, replySessionMessageTool, showArtifactTool, drawCanvasTool, updateCanvasTool, readCanvasTool, showCanvasTool, canvasKvTool, publishCanvasAppTool, findCanvasAppTool, loadSkillTool, ...capabilityToolDeclarations(),
             ...(holdsProviderTools(opts?.agentIdentity) ? providerToolDefs() : []),
             // Session workspaces: only for a session that has a workspace or
             // whose agent lists set_session_workspace. Every other session keeps
@@ -1683,7 +1725,12 @@ export class ManagedSession {
      * These are the LLM-visible tools for spawning and managing sub-agents.
      * Like wait/ask_user, handlers are stubs — real handlers set per-turn in runTurn().
      */
-    static subAgentToolDefs(opts?: { toolComposition?: boolean; workspaceTools?: boolean; workflowMilestone?: boolean; workflowAgentChild?: boolean; workflowInsideWorkflow?: boolean;
+    /** PilotSwarm built-ins: they run as the default identity, callable from it unless toolScopeOverrides says otherwise (identity-registry.ts). */
+    static subAgentToolDefs(...args: Parameters<typeof ManagedSession.subAgentToolDefsUnscoped>): ReturnType<typeof ManagedSession.subAgentToolDefsUnscoped> {
+        return declareBuiltinToolIdentities(ManagedSession.subAgentToolDefsUnscoped(...args));
+    }
+
+    static subAgentToolDefsUnscoped(opts?: { toolComposition?: boolean; workspaceTools?: boolean; workflowMilestone?: boolean; workflowAgentChild?: boolean; workflowInsideWorkflow?: boolean;
         workflowContext?: WorkflowContextMode; workflowOnDemand?: boolean }): Tool<any>[] {
         const spawnAgentTool = defineTool("spawn_agent", {
             description: opts?.toolComposition ? DURABLE_COMPOSITION_SPAWN_DESCRIPTION : DURABLE_SPAWN_DESCRIPTION,
@@ -1882,7 +1929,12 @@ export class ManagedSession {
      * Child management tool definitions (complete, cancel, stop turn, delete).
      * Separated for clarity but included in subAgentToolDefs().
      */
-    static _childManagementToolDefs(): Tool<any>[] {
+    /** PilotSwarm built-ins: they run as the default identity, callable from it unless toolScopeOverrides says otherwise (identity-registry.ts). */
+    static _childManagementToolDefs(...args: Parameters<typeof ManagedSession._childManagementToolDefsUnscoped>): ReturnType<typeof ManagedSession._childManagementToolDefsUnscoped> {
+        return declareBuiltinToolIdentities(ManagedSession._childManagementToolDefsUnscoped(...args));
+    }
+
+    static _childManagementToolDefsUnscoped(): Tool<any>[] {
         const completeAgentTool = defineTool("complete_agent", {
             description:
                 "Gracefully complete a running sub-agent. " +
@@ -3372,6 +3424,24 @@ export class ManagedSession {
         const loadSkillTool = defineTool("load_skill", {
             ...(this.config.workspaceTools ? LOAD_SKILL_WITH_PATH_TOOL_SPEC : LOAD_SKILL_TOOL_SPEC),
             handler: async (args: { name?: string; path?: string; unload?: string }) => {
+                // An identity session loads static and published skills by name only. A curated skill lives in
+                // the fact store (IDENTITY_FACTS_DISABLED); paths and other capability references are refused too.
+                // 3a-2: "byName" is the bound identity's frozen policy.session.skills (today's restriction on the legacy
+                // contract); a restricted session without a frozen policy keeps it.
+                const skillsByName = (this.config.identitySessionPolicy?.skills
+                    ?? (this.config.identityRestricted === true ? "byName" : "any")) === "byName";
+                if (skillsByName) {
+                    if (args?.path !== undefined || args?.unload !== undefined) {
+                        return failureToolResult(`${IDENTITY_SESSION_DENIED}: load_skill in an identity session loads skills by name only.`);
+                    }
+                    const refusal = identityLoadSkillRefusal(String(args?.name ?? "").trim());
+                    if (refusal) return failureToolResult(refusal.message);
+                } else if (this.config.identityRestricted === true && this.config.identityTreeFacts !== true) {
+                    // A curated skill lives in the fact store: it follows the facts feature (3c), not the skills key.
+                    const name = String(args?.name ?? "").trim();
+                    const refusal = name.startsWith("cap1.") ? identityLoadSkillRefusal(name) : null;
+                    if (refusal?.code === IDENTITY_FACTS_DISABLED) return failureToolResult(refusal.message);
+                }
                 // Section 4.12: a skill from a file, or dropping one.
                 if (this.config.workspaceTools && (args?.path !== undefined || args?.unload !== undefined)) {
                     if (args.unload !== undefined) {
@@ -3463,6 +3533,25 @@ export class ManagedSession {
                     formatCurrentModelConfig(this.config),
                     opts?.modelSummary || "No model providers configured.",
                 ].join("\n\n");
+            },
+        });
+
+        // list_logical_identities (requirement 16): the owner's choices and this session's identity, read on every call.
+        const listLogicalIdentitiesTool = defineTool("list_logical_identities", {
+            description:
+                "List the logical identities this session's owner may choose for a new session, as [name, description] pairs in the order the owner's identity picker shows them, " +
+                "and this session's current identity as [name, description]. The current identity is reported even when the owner can no longer choose it. " +
+                "Read only: it grants nothing, asks for no credential and never changes this session's identity.",
+            parameters: { type: "object", properties: {} },
+            handler: async () => {
+                const resolve = this.config.resolveLogicalIdentityCatalog;
+                try {
+                    if (typeof resolve !== "function") throw new LogicalIdentityCatalogError(LOGICAL_IDENTITY_OWNER_UNKNOWN);
+                    return JSON.stringify(await resolve());
+                } catch (error) {
+                    return failureToolResult(error instanceof LogicalIdentityCatalogError ? error
+                        : new LogicalIdentityCatalogError(LOGICAL_IDENTITY_BINDING_UNRESOLVED));
+                }
             },
         });
 
@@ -3708,6 +3797,8 @@ export class ManagedSession {
             },
             handler: async (args: { agent_name?: string; task?: string; model?: string; reasoning_effort?: ReasoningEffort; context_tier?: ContextTier; system_message?: string; tool_names?: string[]; grant?: CapabilityToolGrant; tools?: ToolCeiling; title?: string; lock_title?: boolean; contract?: Record<string, unknown>; workspace?: unknown }) => {
                 if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary("spawn_agent");
+                const childRefusal = childSelectorRefusal(args);
+                if (childRefusal) return childRefusal;
                 if (this.config.toolCompositionTurn) {
                     if (Object.hasOwn(args, "tool_names") && (Object.hasOwn(args, "grant") || Object.hasOwn(args, "tools"))) {
                         return failureToolResult("deprecated tool_names cannot be combined with grant or tools.");
@@ -4043,7 +4134,7 @@ export class ManagedSession {
         });
 
         const SYSTEM_TOOL_NAMES = new Set([
-    "update_canvas","wait", "wait_on_worker", "cron", "cron_at", "ask_user", "report_cycle", "list_available_models", "set_session_model", "send_session_message", "reply_session_message", "show_artifact", "draw_canvas", "read_canvas", "show_canvas", "canvas_kv", "publish_canvas_app", "find_canvas_app", "load_skill", "load_agent", "search_capabilities", "load_agent_guidelines", "list_session_capabilities", "use_package", "spawn_agent", "spawn_workflow", "update_workflow", "read_workflow", "send_workflow_input", "enable_workflows", "message_agent", "check_agents", "wait_for_agents", "list_sessions", "complete_agent", "cancel_agent", "stop_agent_turn", "delete_agent"]);
+    "update_canvas","wait", "wait_on_worker", "cron", "cron_at", "ask_user", "report_cycle", "list_available_models", "list_logical_identities", "set_session_model", "send_session_message", "reply_session_message", "show_artifact", "draw_canvas", "read_canvas", "show_canvas", "canvas_kv", "publish_canvas_app", "find_canvas_app", "load_skill", "load_agent", "search_capabilities", "load_agent_guidelines", "list_session_capabilities", "use_package", "spawn_agent", "spawn_workflow", "update_workflow", "read_workflow", "send_workflow_input", "enable_workflows", "message_agent", "check_agents", "wait_for_agents", "list_sessions", "complete_agent", "cancel_agent", "stop_agent_turn", "delete_agent"]);
 
         // Merge user tools with system tools
         const userTools = this.config.tools ?? [];
@@ -4119,6 +4210,7 @@ export class ManagedSession {
             askUserTool,
             reportCycleTool,
             listModelsTool,
+            listLogicalIdentitiesTool,
             setSessionModelTool,
             regenerateContextTool,
             regenerateAgentTool,
@@ -4178,6 +4270,8 @@ export class ManagedSession {
             ...(workflowMilestone ? SPAWN_WORKFLOW_MILESTONE_TOOL_SPEC : SPAWN_WORKFLOW_TOOL_SPEC),
             handler: async (args: SpawnWorkflowToolArgs, invocation?: { toolCallId?: string }) => {
                 if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary("spawn_workflow");
+                const childRefusal = childSelectorRefusal(args);
+                if (childRefusal) return childRefusal;
                 if (insideWorkflow && args?.start === true && Object.hasOwn(args, "workspace")) return insideWorkflowWorkspaceRefusal;
                 if (typeof args?.yaml !== "string" || !args.yaml.trim()) return "Error: yaml is required.";
                 let workspaceInherited = false;
@@ -4624,6 +4718,10 @@ export class ManagedSession {
             }),
         ] : [];
 
+        // PilotSwarm's own session tools are built-ins: they run as the default identity (identity-registry.ts). User and
+        // attached tools are not marked here.
+        declareBuiltinToolIdentities([...systemToolsForTurn, ...providerToolsForTurn, ...subAgentToolsForTurn, ...createAgentSessionForTurn,
+            ...messageAgentSessionForTurn, ...manageAgentSessionForTurn, ...workspaceToolsForTurn]);
         const allTools: Tool<any>[] = [
             ...wrappedUserTools,
             ...systemToolsForTurn,
@@ -4706,8 +4804,28 @@ export class ManagedSession {
         // The pinned SDK keeps handler registration separate from RPC declarations.
         const handlerRegistry = this.copilotSession as CopilotSession & { registerTools(tools: Tool<any>[]): void };
         if (typeof handlerRegistry.registerTools !== "function") throw new Error("Copilot handler registration is unavailable.");
-        handlerRegistry.registerTools(tools);
+        // Script calls pass the same tool identity check as a turn's, before their handler.
+        handlerRegistry.registerTools(this.guardToolIdentity(tools));
         await this.copilotSession.rpc.tools.initializeAndValidate();
+    }
+
+    /** The trusted caller of this session's tool calls, resolved once from persisted session state (a failure is retried). */
+    private toolCallerIdentity: Promise<string | null> | null = null;
+
+    private resolveToolCaller(): Promise<string | null> {
+        if (this.toolCallerIdentity) return this.toolCallerIdentity;
+        const resolve = this.config.resolveToolCallerIdentity;
+        const pending = (resolve ? Promise.resolve().then(resolve) : Promise.resolve(defaultOnlyCallerIdentity()))
+            .then(id => (typeof id === "string" && id ? id : null), () => null);
+        this.toolCallerIdentity = pending;
+        // An unresolved caller is not cached: the next call reads the stored state again (and fails closed again).
+        void pending.then(id => { if (!id && this.toolCallerIdentity === pending) this.toolCallerIdentity = null; });
+        return pending;
+    }
+
+    /** Wrap handlers with the tool identity check (tool-identity-check.ts); it runs before every other guard and the handler. */
+    private guardToolIdentity<T extends { name: string; handler?: (...args: any[]) => any }>(tools: T[]): T[] {
+        return guardToolIdentityHandlers(tools, { resolveCaller: () => this.resolveToolCaller(), sessionTools: this.config.sessionToolBinding ?? null });
     }
 
     getWorkflowToolSession(): CopilotSession {
@@ -4750,8 +4868,19 @@ export class ManagedSession {
         // registerTools from the public types (it was always @internal) but
         // ships it unchanged in dist/session.js — cast until a public
         // handler-refresh API exists.
-        (this.copilotSession as any).registerTools(this.config.nativeSubagents === "sync"
-            ? guardNativeExternalTools(allTools, this.copilotSession.sessionId, this.config.nativeTaskAccess) : allTools);
+        // An identity session dispatches only allowlisted tools, whatever was declared.
+        // Owner hard rule: any other tool's handler refuses at execution time, so no stamp-credential tool runs.
+        // 3a-2: the guard routes each name for the session's exact caller identity (unresolved: every tool refused).
+        const identityTurnCaller = this.config.identityRestricted === true ? await this.resolveToolCaller() : null;
+        const identityTurnTools = this.config.identityRestricted === true ? guardIdentitySessionToolHandlers(allTools, { durableSessionId: this.sessionId, callerIdentityId: identityTurnCaller, treeCanvasEnabled: this.config.identityTreeCanvas === true, treeWorkflowsEnabled: this.config.identityTreeWorkflows === true,
+            treeFactsEnabled: this.config.identityTreeFacts, treeCanvasKvEnabled: this.config.identityTreeCanvasKv, treeCanvasAppsEnabled: this.config.identityTreeCanvasApps }, this.config.workflowAgentChild === true ? "workflow-agent-step" : "root") : allTools;
+        // An agent's tool ceiling holds at dispatch too: a handler outside it refuses, whatever was registered before.
+        const turnTools = guardAgentCeilingToolHandlers(identityTurnTools, this.config.agentToolCeilingAllowlist);
+        const dispatchTools = this.config.nativeSubagents === "sync"
+            ? guardNativeExternalTools(turnTools, this.copilotSession.sessionId, this.config.nativeTaskAccess) : turnTools;
+        // WO-TOOL-DECL: every call is checked first, for every session: the trusted caller must be allowed to call the
+        // tool, then to run it as its executor (tool-identity-check.ts). The checks above stay, after this one.
+        (this.copilotSession as any).registerTools(this.guardToolIdentity(dispatchTools));
 
         // Collect the final assistant content and all events via on()
         let finalContent: string | undefined;
@@ -6584,6 +6713,7 @@ export class ManagedSession {
 
     updateConfig(config: Partial<ManagedSessionConfig>): void {
         this.config.capabilityServices = config.capabilityServices;
+        this.config.agentToolCeilingAllowlist = config.agentToolCeilingAllowlist;
         this.config.capabilityFingerprint = config.capabilityFingerprint;
         if (config.baseAgentPolicy !== undefined) this.config.baseAgentPolicy = config.baseAgentPolicy;
         if (config.nativeFeatureAllowed !== undefined) this.config.nativeFeatureAllowed = config.nativeFeatureAllowed;
@@ -6605,6 +6735,8 @@ export class ManagedSession {
         if (Object.prototype.hasOwnProperty.call(config, "contextTier")) this.config.contextTier = config.contextTier;
         if (config.providerFingerprint !== undefined) this.config.providerFingerprint = config.providerFingerprint;
         if (config.tools !== undefined) this.config.tools = config.tools;
+        // SESSION-TOOL-BIND: the turn's tools and the view they were composed with move together.
+        if (Object.prototype.hasOwnProperty.call(config, "sessionToolBinding")) this.config.sessionToolBinding = config.sessionToolBinding ?? null;
         if (config.systemMessage !== undefined) this.config.systemMessage = config.systemMessage;
         if (config.turnSystemPrompt !== undefined) this.config.turnSystemPrompt = config.turnSystemPrompt;
         if (config.waitThreshold !== undefined) this.config.waitThreshold = config.waitThreshold;
@@ -6707,4 +6839,17 @@ class SteerTurnState {
         this.settle = null;
         settle();
     }
+}
+
+/**
+ * The turn's handlers under an agent's tool ceiling: a tool the ceiling's allowlist does not name keeps its declaration
+ * slot but its handler refuses, so no callback outside the ceiling runs. No allowlist: the tools unchanged.
+ */
+export function guardAgentCeilingToolHandlers<T extends { name: string; handler?: any }>(tools: T[], allowlist: readonly string[] | undefined): T[] {
+    if (!Array.isArray(allowlist)) return tools;
+    const offered = new Set(allowlist);
+    return tools.map((tool) => offered.has(tool.name) || offered.has(`custom:${tool.name}`) ? tool : {
+        ...tool,
+        handler: async () => { throw new Error(`AGENT_TOOL_CEILING: ${tool.name} is outside this agent's tools.`); },
+    });
 }

@@ -2,6 +2,14 @@ import { randomUUID } from "node:crypto";
 import type { SessionCatalog, SessionRow } from "./cms.js";
 import { formatOwnerLabel } from "./session-owner-utils.js";
 import { agentSender } from "./message-sender.js";
+import { checkSessionInteraction, interactionAllowed, interactionParty, type SessionIdentity } from "./identity-sessions.js";
+import { IDENTITY_REGISTRY_MISMATCH, identityRegistry } from "./identity-registry.js";
+import { parseSessionOrchestrationPatch } from "./orchestration-version.js";
+import {
+    SESSION_MESSAGE_ADMISSION_PREFIX, SESSION_MESSAGE_CHECKED_MIN_VERSION, SESSION_MESSAGE_REFUSALS,
+    type QueuedSessionMessageKind, type SessionMessageRefusal, parseSessionMessageAdmission, queuedMessageClassOf,
+} from "./session-message-admission.js";
+export * from "./session-message-admission.js";
 
 /** FU-9 (1.0.83): a session message is an agent's words, from the sending session. */
 function sessionMessageSender(fromSessionId: string, senderRow: SessionRow | null) {
@@ -21,6 +29,8 @@ export interface InternalSessionMessageRuntime {
     catalog: SessionCatalog;
     duroxideClient: {
         getStatus(orchestrationId: string): Promise<{ status?: string } | null | undefined>;
+        /** The instance's orchestration version; a client without it gets no session message delivered (fail closed). */
+        getInstanceInfo?(orchestrationId: string): Promise<{ orchestrationVersion?: string | null } | null | undefined>;
         enqueueEvent(orchestrationId: string, eventName: string, payload: string): Promise<unknown>;
     };
     /**
@@ -117,12 +127,19 @@ async function validateSessionMessageTarget(
     fromSessionId: string,
     toSessionId: string,
     operationKind: "messages" | "replies",
+    expectsResponse = false,
 ): Promise<SessionRow> {
     if (!fromSessionId || !toSessionId) throw new Error("fromSessionId and toSessionId are required");
     if (fromSessionId === toSessionId) throw new Error("Cannot send a session message to the same session");
 
     const targetRow = await catalog.getSession(toSessionId).catch(() => null);
     if (!targetRow) throw new Error(`Session ${toSessionId.slice(0, 8)} was not found.`);
+    // Identity sessions: no message crosses an identity tree boundary (either side). A lookup failure refuses.
+    await checkSessionInteraction(catalog, fromSessionId, toSessionId, {
+        action: operationKind === "replies" ? "reply_session_message" : "send_session_message",
+        // A message that expects an answer is a request; a reply is a response.
+        kind: operationKind === "replies" ? "response" : expectsResponse ? "request" : "send",
+    });
     if (targetRow.sessionKind === "workflow") {
         throw new Error(`Session ${toSessionId.slice(0, 8)} is a workflow session; it runs a workflow graph and takes no session ${operationKind}.`);
     }
@@ -133,6 +150,224 @@ async function validateSessionMessageTarget(
         throw new Error(`Session ${toSessionId.slice(0, 8)} is completed and cannot accept cross-session ${operationKind}.`);
     }
     return targetRow;
+}
+
+// ── Queued-message admission (session orchestration 1.0.90) ────────────────────────────────────────────────────────
+// TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla (Send, Arrive, Take, Dispatch)
+
+/**
+ * The admission a session message carries in its client message id: its real operation, the identity configuration
+ * that admitted it, and its sending session. The recipient is the session whose queue holds it. A fresh id per message,
+ * so a repeat is suppressed as a duplicate and two replies never collide.
+ */
+export function sessionMessageAdmissionId(kind: QueuedSessionMessageKind, originSessionId: string): string {
+    return `${SESSION_MESSAGE_ADMISSION_PREFIX}${kind}:${identityRegistry().fingerprint}:${originSessionId}:${randomUUID()}`;
+}
+
+type RecheckInput = {
+    recipientSessionId: string;
+    senderSessionId: string | null;
+    admission: ReturnType<typeof parseSessionMessageAdmission>;
+    legacy: { originSessionId: string; kinds: QueuedSessionMessageKind[]; provenOlder: boolean } | null;
+};
+
+/** The parties and operations a recheck decides on, or the refusal decided from the item alone. */
+function recheckSubject(input: RecheckInput): { origin: string; kinds: QueuedSessionMessageKind[] } | SessionMessageRefusal {
+    if (input.admission) {
+        if ("invalid" in input.admission) return SESSION_MESSAGE_REFUSALS.ADMISSION_INVALID;
+        if (!input.senderSessionId || input.admission.originSessionId !== input.senderSessionId) return SESSION_MESSAGE_REFUSALS.ADMISSION_INVALID;
+        if (input.admission.fingerprint !== identityRegistry().fingerprint) return SESSION_MESSAGE_REFUSALS.CONFIGURATION_CHANGED;
+        return { origin: input.admission.originSessionId, kinds: [input.admission.kind] };
+    }
+    if (input.legacy) {
+        if (!input.legacy.provenOlder) return SESSION_MESSAGE_REFUSALS.ADMISSION_MISSING;
+        return { origin: input.legacy.originSessionId, kinds: input.legacy.kinds };
+    }
+    return SESSION_MESSAGE_REFUSALS.ADMISSION_MISSING;
+}
+
+/** The decision on parties already read (null: missing or deleted). Synchronous: nothing can change while it decides. */
+function decideOnParties(subject: { origin: string; kinds: QueuedSessionMessageKind[] }, recipient: string,
+    from: SessionIdentity | null, to: SessionIdentity | null): SessionMessageRefusal | null {
+    if (!from || !to) return SESSION_MESSAGE_REFUSALS.PARTY_UNAVAILABLE;
+    for (const kind of subject.kinds) {
+        if (!interactionAllowed(interactionParty(from, subject.origin), interactionParty(to, recipient), kind)) return SESSION_MESSAGE_REFUSALS.REFUSED;
+    }
+    return null;
+}
+
+/**
+ * Recheck one queued session message for its recipient, now: the admitting configuration (fingerprint), both sessions
+ * live, and the interaction rule for each operation it can be. Never reuses an earlier answer. Returns the fixed refusal,
+ * or null to release it. A legacy (pre-1.0.90) message is rechecked only when proven older (carried by an older
+ * execution); a fresh one without an admission is refused.
+ */
+export async function recheckQueuedSessionMessage(catalog: { getSessionIdentity?(sessionId: string): Promise<SessionIdentity | null> } | null | undefined,
+    input: RecheckInput): Promise<SessionMessageRefusal | null> {
+    const subject = recheckSubject(input);
+    if (typeof subject === "string") return subject;
+    const recipient = input.recipientSessionId;
+    if (!subject.origin || !recipient || subject.origin === recipient || subject.kinds.length === 0) return SESSION_MESSAGE_REFUSALS.PARTY_UNAVAILABLE;
+    if (typeof catalog?.getSessionIdentity !== "function") return SESSION_MESSAGE_REFUSALS.CHECK_UNAVAILABLE;
+    let from: SessionIdentity | null;
+    let to: SessionIdentity | null;
+    try {
+        [from, to] = await Promise.all([catalog.getSessionIdentity(subject.origin), catalog.getSessionIdentity(recipient)]);
+    } catch {
+        return SESSION_MESSAGE_REFUSALS.CHECK_UNAVAILABLE;
+    }
+    // The catalog answers null for a missing or deleted session.
+    return decideOnParties(subject, recipient, from, to);
+}
+
+/** One protected input of a dispatch, as the recipient's queue stored it. */
+export interface QueuedReleaseItem { clientMessageIds: string[]; sender: unknown; prompt: string | null; provenOlder: boolean }
+
+type ReleaseCatalog = {
+    getSessionIdentity?(sessionId: string): Promise<SessionIdentity | null>;
+    getSessionIdentities?(sessionIds: string[]): Promise<Map<string, SessionIdentity>>;
+} | null | undefined;
+
+const RELEASE_ROUNDS = 3;
+
+/**
+ * Every protected input of one dispatch, decided together at one release boundary (1.0.90; identity model step A,
+ * Security round 6). Each item keeps its own provenance and its own allow or deny; one refusal never denies another
+ * item or the turn. Each round reads every party once in one statement and the configuration fingerprint, checks the
+ * Workflow messages against their outbox rows, then reads the parties and the fingerprint again: a change in between
+ * (a deletion, a rebinding, another configuration) starts the round again, and after RELEASE_ROUNDS unsettled rounds
+ * every checked item is refused. The decisions themselves are made synchronously on the second read, with the pair rule
+ * applied to every item (a Workflow message too): nothing can change while one item's allow waits for another's check.
+ * Returns, per item, the fixed refusal or null, and the trusted origin told of a refusal (null when none is known).
+ * TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla Dispatch, ReleaseStash (one boundary: SplitDecision)
+ */
+export async function decideQueuedRelease(catalog: ReleaseCatalog, store: Parameters<typeof recheckQueuedWorkflowMessage>[0],
+    recipientSessionId: string, items: QueuedReleaseItem[]): Promise<Array<{ reason: SessionMessageRefusal | null; origin: string | null }>> {
+    const recipient = recipientSessionId;
+    type Prepared =
+        | { done: SessionMessageRefusal; origin: string | null }
+        | { kind: "message"; subject: { origin: string; kinds: QueuedSessionMessageKind[] } }
+        | { kind: "workflow"; mode: "send" | "request"; workflowSessionId: string; runId: string; nodeExecutionId: string };
+    const prepared: Prepared[] = items.map((item) => {
+        const ids = Array.isArray(item?.clientMessageIds) ? item.clientMessageIds.filter((id): id is string => typeof id === "string") : [];
+        const found = queuedMessageClassOf({ prompt: item?.prompt, sender: item?.sender, clientMessageIds: ids }, recipient);
+        if (found === null || found.class === "quarantine") return { done: SESSION_MESSAGE_REFUSALS.QUARANTINED, origin: null };
+        if (found.class === "workflow") {
+            return { kind: "workflow", mode: found.mode, workflowSessionId: found.workflowSessionId, runId: found.runId, nodeExecutionId: found.nodeExecutionId };
+        }
+        const sender = item?.sender && typeof item.sender === "object" && (item.sender as any).kind === "agent"
+            && typeof (item.sender as any).sessionId === "string" ? (item.sender as any).sessionId as string : null;
+        const admission = found.class === "admitted" ? ids.map(parseSessionMessageAdmission).find((a) => a !== null) ?? null : null;
+        const subject = recheckSubject({
+            recipientSessionId: recipient, senderSessionId: sender, admission,
+            legacy: found.class === "legacy" ? { originSessionId: found.originSessionId, kinds: found.kinds, provenOlder: item?.provenOlder === true } : null,
+        });
+        // An admission naming another session than its stamped sender is refused, and nobody is told.
+        const trusted = found.class === "legacy" ? found.originSessionId : admission && !("invalid" in admission) && admission.originSessionId === sender ? sender : null;
+        if (typeof subject === "string") return { done: subject, origin: trusted };
+        if (!subject.origin || !recipient || subject.origin === recipient || subject.kinds.length === 0) return { done: SESSION_MESSAGE_REFUSALS.PARTY_UNAVAILABLE, origin: trusted };
+        return { kind: "message", subject };
+    });
+    const originOf = (entry: Prepared): string | null => ("done" in entry ? entry.origin : entry.kind === "workflow" ? entry.workflowSessionId : entry.subject.origin);
+    const checked = prepared.filter((entry) => !("done" in entry));
+    if (checked.length === 0) return prepared.map((entry) => ({ reason: (entry as any).done, origin: originOf(entry) }));
+    const unavailable = () => prepared.map((entry) => ({ reason: "done" in entry ? entry.done : SESSION_MESSAGE_REFUSALS.CHECK_UNAVAILABLE, origin: originOf(entry) }));
+    const parties = [...new Set([recipient, ...checked.map((entry) => originOf(entry)!)])];
+    const read = async (): Promise<Map<string, SessionIdentity>> => {
+        if (typeof catalog?.getSessionIdentities === "function") return catalog.getSessionIdentities(parties);
+        if (typeof catalog?.getSessionIdentity !== "function") throw new Error("no identity lookup");
+        const out = new Map<string, SessionIdentity>();
+        for (const [id, identity] of await Promise.all(parties.map(async (id) => [id, await catalog.getSessionIdentity!(id)] as const))) {
+            if (identity) out.set(id, identity);
+        }
+        return out;
+    };
+    const same = (a: Map<string, SessionIdentity>, b: Map<string, SessionIdentity>) =>
+        parties.every((id) => JSON.stringify(a.get(id) ?? null) === JSON.stringify(b.get(id) ?? null));
+    try {
+        for (let round = 0; round < RELEASE_ROUNDS; round += 1) {
+            const fingerprintBefore = identityRegistry().fingerprint;
+            const before = await read();
+            const workflow = new Map<Prepared, SessionMessageRefusal | null>();
+            for (const entry of checked) {
+                if (!("done" in entry) && entry.kind === "workflow") {
+                    workflow.set(entry, await recheckQueuedWorkflowMessage(store, { recipientSessionId: recipient, ...entry }));
+                }
+            }
+            const after = await read();
+            if (identityRegistry().fingerprint !== fingerprintBefore || !same(before, after)) continue;
+            // From here on, synchronous: one decision point for every item.
+            const to = after.get(recipient) ?? null;
+            return prepared.map((entry) => {
+                const origin = originOf(entry);
+                if ("done" in entry) return { reason: entry.done, origin };
+                if (entry.kind === "workflow") {
+                    const stored = workflow.get(entry) ?? null;
+                    if (stored !== null) return { reason: stored, origin };
+                    return { reason: decideOnParties({ origin: entry.workflowSessionId, kinds: [entry.mode] }, recipient,
+                        after.get(entry.workflowSessionId) ?? null, to), origin };
+                }
+                return { reason: decideOnParties(entry.subject, recipient, after.get(entry.subject.origin) ?? null, to), origin };
+            });
+        }
+    } catch {
+        return unavailable();
+    }
+    return unavailable();
+}
+
+/**
+ * A Workflow send's message or a request state's request, at the recipient (1.0.90; Security round 5, finding 2): its
+ * outbox row must name this run, this recipient and this mode, and the delivery must still be allowed now
+ * (store.deliveryReleaseRefusal: both sessions live, admitted under this configuration, the pair allowed). Every call
+ * decides anew. Null releases it.
+ * TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla WfSend, Take, Dispatch (a Workflow message: m.wf)
+ */
+export async function recheckQueuedWorkflowMessage(store: {
+    readOutboxMessage(nodeExecutionId: string): Promise<{ workflowSessionId: string; runId: string; mode: string; recipientSessionId: string } | null>;
+    deliveryReleaseRefusal(nodeExecutionId: string): Promise<string | null>;
+} | null | undefined, input: {
+    recipientSessionId: string; mode: "send" | "request"; workflowSessionId: string; runId: string; nodeExecutionId: string;
+}): Promise<SessionMessageRefusal | null> {
+    if (!store) return SESSION_MESSAGE_REFUSALS.CHECK_UNAVAILABLE;
+    let message: Awaited<ReturnType<typeof store.readOutboxMessage>>;
+    try {
+        message = await store.readOutboxMessage(input.nodeExecutionId);
+    } catch {
+        return SESSION_MESSAGE_REFUSALS.CHECK_UNAVAILABLE;
+    }
+    if (!message || message.workflowSessionId !== input.workflowSessionId || message.runId !== input.runId
+        || message.mode !== input.mode || message.recipientSessionId !== input.recipientSessionId) {
+        return SESSION_MESSAGE_REFUSALS.ADMISSION_INVALID;
+    }
+    let refusal: string | null;
+    try {
+        refusal = await store.deliveryReleaseRefusal(input.nodeExecutionId);
+    } catch (error: any) {
+        // A delivery admitted under another configuration is refused by the store as such (assertAdmittedUnderThisConfiguration).
+        return error?.code === IDENTITY_REGISTRY_MISMATCH ? SESSION_MESSAGE_REFUSALS.CONFIGURATION_CHANGED : SESSION_MESSAGE_REFUSALS.CHECK_UNAVAILABLE;
+    }
+    if (refusal === null) return null;
+    return refusal === "unavailable" ? SESSION_MESSAGE_REFUSALS.PARTY_UNAVAILABLE : SESSION_MESSAGE_REFUSALS.REFUSED;
+}
+
+/** A recipient whose session orchestration drains without the recheck never gets a session message (fail closed). */
+async function assertRecipientChecksQueuedMessages(
+    duroxideClient: InternalSessionMessageRuntime["duroxideClient"], orchestrationId: string, sessionId: string, operation: string,
+): Promise<void> {
+    let version: string | null = null;
+    try {
+        const info = typeof duroxideClient.getInstanceInfo === "function" ? await duroxideClient.getInstanceInfo(orchestrationId) : null;
+        version = typeof info?.orchestrationVersion === "string" && info.orchestrationVersion ? info.orchestrationVersion : null;
+    } catch {
+        version = null;
+    }
+    const patch = parseSessionOrchestrationPatch(version);
+    if (patch === null || patch < parseSessionOrchestrationPatch(SESSION_MESSAGE_CHECKED_MIN_VERSION)!) {
+        throw new Error(`Cannot ${operation} for session ${sessionId.slice(0, 8)}: it runs a session version that does not recheck `
+            + `queued messages (${version ?? "unknown"}; ${SESSION_MESSAGE_CHECKED_MIN_VERSION} or later needed). It moves to the new `
+            + "version after its next turn; send again then.");
+    }
 }
 
 export async function sendInternalSessionMessage(
@@ -154,7 +389,7 @@ export async function sendInternalSessionMessage(
     if (!subject || !body) throw new Error("subject and body are required");
     if (Buffer.byteLength(body, "utf8") > 8192) throw new Error("session message body exceeds 8 KB");
 
-    const targetRow = await validateSessionMessageTarget(runtime.catalog, fromSessionId, toSessionId, "messages");
+    const targetRow = await validateSessionMessageTarget(runtime.catalog, fromSessionId, toSessionId, "messages", input.expectsResponse === true);
     const senderRow = await runtime.catalog.getSession(fromSessionId).catch(() => null);
     const { crossOwner, senderOwnerLabel } = crossOwnerContext(senderRow, targetRow);
     const rate = reserveSessionMessageRate(fromSessionId, toSessionId);
@@ -164,6 +399,7 @@ export async function sendInternalSessionMessage(
 
     const orchestrationId = `session-${toSessionId}`;
     await assertOrchestrationLive(runtime.duroxideClient, orchestrationId, toSessionId, "sendSessionMessage");
+    await assertRecipientChecksQueuedMessages(runtime.duroxideClient, orchestrationId, toSessionId, "sendSessionMessage");
     const requestId = randomUUID();
     const replyInstructions = input.expectsResponse
         ? `\nReceiver instructions:\n` +
@@ -185,7 +421,11 @@ export async function sendInternalSessionMessage(
     await runtime.duroxideClient.enqueueEvent(
         orchestrationId,
         "messages",
-        JSON.stringify({ prompt: message, sender: sessionMessageSender(fromSessionId, senderRow) }),
+        JSON.stringify({
+            prompt: message, sender: sessionMessageSender(fromSessionId, senderRow),
+            // TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla Send (the admission rides with the message)
+            clientMessageIds: [sessionMessageAdmissionId(input.expectsResponse === true ? "request" : "send", fromSessionId)],
+        }),
     );
     return { requestId };
 }
@@ -220,6 +460,7 @@ export async function replyInternalSessionMessage(
 
     const orchestrationId = `session-${toSessionId}`;
     await assertOrchestrationLive(runtime.duroxideClient, orchestrationId, toSessionId, "replySessionMessage");
+    await assertRecipientChecksQueuedMessages(runtime.duroxideClient, orchestrationId, toSessionId, "replySessionMessage");
     const verdict = input.verdict || "answered";
     const relationTag = crossOwner ? " relation=cross-owner" : "";
     const guidance = crossOwner
@@ -233,6 +474,9 @@ export async function replyInternalSessionMessage(
     await runtime.duroxideClient.enqueueEvent(
         orchestrationId,
         "messages",
-        JSON.stringify({ prompt: message, sender: sessionMessageSender(fromSessionId, senderRow) }),
+        JSON.stringify({
+            prompt: message, sender: sessionMessageSender(fromSessionId, senderRow),
+            clientMessageIds: [sessionMessageAdmissionId("response", fromSessionId)],
+        }),
     );
 }

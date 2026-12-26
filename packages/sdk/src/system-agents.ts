@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { IDENTITY_BINDING_REQUIRED, identityBindError, systemRootBinding } from "./identity-registry.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadAgentFiles, systemAgentUUID, systemChildAgentUUID, validateAgentDefinition, type AgentConfig } from "./agent-loader.js";
@@ -198,7 +199,7 @@ function filterPlansForTarget(plans: SystemAgentSessionPlan[], agentId?: string)
 }
 
 export async function startSystemAgents(opts: {
-    catalog: Pick<SessionCatalog, "getSession" | "createSession" | "updateSession">;
+    catalog: Pick<SessionCatalog, "getSession" | "createSession" | "updateSession" | "hasSessionRow" | "detachSystemSessionFromAbsentParent">;
     duroxideClient: any;
     agents: AgentConfig[];
     defaultModel: string;
@@ -224,10 +225,18 @@ export async function startSystemAgents(opts: {
     const results: SystemAgentStartResult[] = [];
 
     for (const plan of plans) {
-        const { agent, sessionId, parentSessionId } = plan;
+        const { agent, sessionId } = plan;
+        let { parentSessionId } = plan;
         const orchestrationId = `session-${sessionId}`;
         try {
             const existingRow = await opts.catalog.getSession(sessionId).catch(() => null);
+            // An agent may name a parent that this deployment does not run (parent: pilotswarm with disableManagementAgents).
+            // No session runs under a parent that never existed, so the agent is a root; a deleted parent still refuses.
+            if (parentSessionId && !opts.agents.some((candidate) => candidate.id === agent.parent)
+                && await opts.catalog.hasSessionRow?.(parentSessionId) === false) {
+                parentSessionId = undefined;
+                if (existingRow?.parentSessionId) await opts.catalog.detachSystemSessionFromAbsentParent?.(sessionId);
+            }
             const needsOrchestrationStart = Boolean(existingRow)
                 && (!existingRow!.orchestrationId || existingRow!.state === "pending");
             if (existingRow && !needsOrchestrationStart) {
@@ -267,7 +276,8 @@ export async function startSystemAgents(opts: {
                     ...(Object.prototype.hasOwnProperty.call(opts, "defaultContextTier")
                         ? { contextTier: opts.defaultContextTier ?? null } : {}),
                     ...(opts.modelResolutionSource ? { modelResolutionSource: opts.modelResolutionSource } : {}),
-                    ...(parentSessionId ? { parentSessionId } : {}),
+                    // A system root resolves its binding deliberately (never an implicit default); none refuses the create.
+                    ...(parentSessionId ? { parentSessionId } : systemRootBindingOrRefuse()),
                     isSystem: true,
                     agentId: agent.id,
                     splash: agent.splash ?? undefined,
@@ -342,4 +352,11 @@ export async function startSystemAgents(opts: {
     }
 
     return results;
+}
+
+/** The system root's exact name and pin (systemRootBinding), or IDENTITY_BINDING_REQUIRED before any write. */
+function systemRootBindingOrRefuse(): { identityId: string; identityPin: string } {
+    const binding = systemRootBinding();
+    if (!binding) throw identityBindError(IDENTITY_BINDING_REQUIRED);
+    return { identityId: binding.identityId, identityPin: binding.identityPin };
 }

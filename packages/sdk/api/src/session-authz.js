@@ -48,6 +48,13 @@ export function systemSessionsReadable(env = (typeof process !== "undefined" ? p
     return String(env?.SESSIONS_SYSTEM_VISIBILITY || "").trim().toLowerCase() !== "admin";
 }
 
+/** The snapshot's typed sharing decision with its identity, when the catalog resolved one (applyIdentitySharing). */
+function typedSharing(snapshot) {
+    const sharing = snapshot?.sharingDecision;
+    if (!sharing || sharing.allowed !== false || typeof snapshot.identityId !== "string" || typeof snapshot.identityLabel !== "string") return {};
+    return { sharing, identityId: snapshot.identityId, identityLabel: snapshot.identityLabel };
+}
+
 function ownerLabel(snapshot) {
     return snapshot?.owner?.displayName || snapshot?.owner?.email || snapshot?.owner?.subject || "another user";
 }
@@ -67,14 +74,38 @@ export function relationFor(snapshot, { isAdmin, adminScope = "unrestricted" } =
  *
  * @param {"session:read"|"session:write"|"session:manage"|"session:destroy"|"session:share"|"session:files"} accessClass
  * @param {SessionAccessSnapshot|null} snapshot  result of getSessionAccess (null = missing/deleted)
- * @param {{isAdmin?: boolean, systemReadable?: boolean}} [opts]
- * @returns {{allowed: boolean, notFound?: boolean, reason?: string, breakGlass?: boolean}}
+ * A share-class operation that cannot widen access (`narrowing`: a visibility change to private, a revocation, removing
+ * a link, or reading the shares to clean them up) is not refused by a no-sharing identity: its owner keeps cleanup.
+ * A refusal of a widening share on such a tree, for a viewer who may see the session, carries `sharing` (the typed
+ * decision of its identity's current policy) when the snapshot has it.
+ *
+ * @param {{isAdmin?: boolean, systemReadable?: boolean, narrowing?: boolean}} [opts]
+ * @returns {{allowed: boolean, notFound?: boolean, reason?: string, breakGlass?: boolean, identity?: boolean, sharing?: object}}
  */
-export function evaluateSessionAccess(accessClass, snapshot, { isAdmin = false, systemReadable = true, adminScope = "unrestricted" } = {}) {
+export function evaluateSessionAccess(accessClass, snapshot, { isAdmin = false, systemReadable = true, adminScope = "unrestricted", narrowing = false } = {}) {
     if (!snapshot) {
         // Missing/deleted session: let the underlying operation produce its
         // own not-found; nothing to protect.
         return { allowed: true };
+    }
+
+    // Identity sessions: bound to their owner's identity. Nobody (the
+    // owner included) can share them; only the identity owner reaches them;
+    // everyone else, admins included (no break-glass), gets not-found.
+    if (snapshot.identityMode === "user") {
+        // Anyone but the identity owner must not learn the session exists.
+        if (snapshot.viewerIsIdentityOwner !== true) return { allowed: false, notFound: true, identity: true };
+        if (accessClass === "session:share" && !narrowing) {
+            return { allowed: false, reason: "Identity sessions cannot be shared.", identity: true, ...typedSharing(snapshot) };
+        }
+        return { allowed: true };
+    }
+
+    // A private identity's tree (its registered sharing policy): nobody shares it. Who cannot read it gets not-found.
+    if (snapshot.sharing === "private" && accessClass === "session:share" && !narrowing) {
+        return snapshot.viewerIsOwner || adminCanAccessResource(isAdmin, adminScope, snapshot.isSystem)
+            ? { allowed: false, reason: "Sharing is disabled for this identity's sessions.", identity: true, ...typedSharing(snapshot) }
+            : { allowed: false, notFound: true };
     }
 
     // Workspace files (the portal's Workspace pane): the session's owner

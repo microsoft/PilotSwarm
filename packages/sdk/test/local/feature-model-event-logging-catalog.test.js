@@ -6,6 +6,7 @@
  * Needs PostgreSQL: PS_TEST_DATABASE_URL.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { PgSessionCatalog } from "../../src/cms.ts";
@@ -22,6 +23,7 @@ const bob = { principal: { provider: "test", subject: "bob" }, isAdmin: false };
 let catalog;
 
 beforeAll(async () => {
+    await ensureTestCatalogSchema(schema, { store: url });
     catalog = await PgSessionCatalog.create(url, schema);
     await catalog.initialize();
     for (const viewer of [alice, bob]) await catalog.setUserProfileSettings(viewer.principal, {});

@@ -74,7 +74,8 @@ delegates to eight. `cms_create_workflow_session` remains insert-only.
 
 Both SQL creation functions lock a supplied parent row `FOR SHARE` before
 reading its root or group. An existing soft-deleted parent is refused with
-`PARENT_DELETED`. An absent parent remains allowed for system-agent bootstrap.
+`PARENT_DELETED`. An absent parent is refused too (migration `0114`): a system
+agent whose configured parent never existed starts as a root.
 The catalog already enforced this rule; direct SQL now does so too.
 This includes a direct SQL call whose own row is already live: naming a
 deleted parent now refuses that call instead of leaving the row unchanged.

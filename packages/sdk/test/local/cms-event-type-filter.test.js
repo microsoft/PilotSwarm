@@ -7,9 +7,10 @@
  */
 
 import { describe, it } from "vitest";
-import { useSuiteEnv } from "../helpers/local-env.js";
+import { useSuiteEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { assert, assertEqual, assertGreaterOrEqual } from "../helpers/assertions.js";
 import { PgSessionCatalogProvider } from "../../src/index.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 180_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -54,12 +55,13 @@ async function seedNoisyStream(env, sessionId, total, stride) {
 describe("CMS session-event type filter", () => {
     it("filters the latest page to the requested event types", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
 
         try {
             await catalog.initialize();
             const sessionId = `filter-latest-${Date.now()}`;
-            await catalog.createSession(sessionId, { model: "gpt-5.4" });
+            await catalog.createSession(sessionId, { model: "gpt-5.4", ...rootBinding() });
             // 600 events, a chat message every 20th → 30 chat messages, and the
             // final 19 events are pure noise (the splash-screen scenario: a raw
             // tail window can contain zero renderable messages).
@@ -94,12 +96,13 @@ describe("CMS session-event type filter", () => {
 
     it("filters forward pages after a cursor", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
 
         try {
             await catalog.initialize();
             const sessionId = `filter-after-${Date.now()}`;
-            await catalog.createSession(sessionId, { model: "gpt-5.4" });
+            await catalog.createSession(sessionId, { model: "gpt-5.4", ...rootBinding() });
             await seedNoisyStream(env, sessionId, 400, 10);
 
             const all = await catalog.getSessionEvents(sessionId, undefined, 1000, CHAT_TYPES);
@@ -117,12 +120,13 @@ describe("CMS session-event type filter", () => {
 
     it("filters backward pages and exhausts cleanly", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
 
         try {
             await catalog.initialize();
             const sessionId = `filter-before-${Date.now()}`;
-            await catalog.createSession(sessionId, { model: "gpt-5.4" });
+            await catalog.createSession(sessionId, { model: "gpt-5.4", ...rootBinding() });
             await seedNoisyStream(env, sessionId, 400, 10);
 
             const all = await catalog.getSessionEvents(sessionId, undefined, 1000, CHAT_TYPES);
@@ -152,12 +156,13 @@ describe("CMS session-event type filter", () => {
 
     it("treats empty/missing type lists as unfiltered", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
 
         try {
             await catalog.initialize();
             const sessionId = `filter-empty-${Date.now()}`;
-            await catalog.createSession(sessionId, { model: "gpt-5.4" });
+            await catalog.createSession(sessionId, { model: "gpt-5.4", ...rootBinding() });
             await seedNoisyStream(env, sessionId, 50, 10);
 
             const viaEmpty = await catalog.getSessionEvents(sessionId, undefined, 1000, []);
@@ -171,6 +176,7 @@ describe("CMS session-event type filter", () => {
 
     it("creates the composite (session_id, event_type, seq) index", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
 
         try {
@@ -192,12 +198,13 @@ describe("CMS session-event type filter", () => {
 
     it("falls back to the unfiltered proc when the DB predates migration 0025", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
 
         try {
             await catalog.initialize();
             const sessionId = `filter-fallback-${Date.now()}`;
-            await catalog.createSession(sessionId, { model: "gpt-5.4" });
+            await catalog.createSession(sessionId, { model: "gpt-5.4", ...rootBinding() });
             await seedNoisyStream(env, sessionId, 40, 10);
 
             // Simulate a pre-0025 database (e.g. a new portal against an old

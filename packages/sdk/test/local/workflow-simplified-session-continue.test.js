@@ -37,6 +37,7 @@ import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
 import { PilotSwarmManagementClient, PilotSwarmClient } from "../helpers/local-workers.js";
 import { createWorkflowAgentNodeHost } from "../../src/workflow/agent-host.ts";
 import { recordSessionEndRequested } from "../../src/session-end-mark.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -96,10 +97,10 @@ describe("review DRR-1: a Workflow agent session's create never brings a deleted
             await client.createSession({ sessionId: id, refuseDeleted: true });
             await catalog.softDeleteSession(id);
             await expect(client.createSession({ sessionId: id, refuseDeleted: true })).rejects.toMatchObject({ code: "SESSION_DELETED" });
-            await expect(catalog.createSession(id, { refuseDeleted: true })).rejects.toMatchObject({ code: "SESSION_DELETED" });
+            await expect(catalog.createSession(id, { refuseDeleted: true, ...rootBinding() })).rejects.toMatchObject({ code: "SESSION_DELETED" });
             expect(await store.isSessionDeleted(id)).toBe(true);
             // Every other caller's create keeps its behaviour: it brings the deleted row back.
-            await catalog.createSession(id, {});
+            await catalog.createSession(id, { ...rootBinding() });
             expect(await store.isSessionDeleted(id)).toBe(false);
         } finally {
             await client.stop();
@@ -141,11 +142,11 @@ describe("review DR2-002: Workflow agent session creates of one id take turns", 
                 };
                 return conn;
             })();
-            first = a.createSession(id, { refuseDeleted: true });
+            first = a.createSession(id, { refuseDeleted: true, ...rootBinding() });
             await reached;
             // B's create of the same id waits while A holds it: it cannot create the row (for a person to delete) under A.
             let secondDone = false;
-            const second = b.createSession(id, { refuseDeleted: true }).then(() => { secondDone = true; }, error => { secondDone = true; throw error; });
+            const second = b.createSession(id, { refuseDeleted: true, ...rootBinding() }).then(() => { secondDone = true; }, error => { secondDone = true; throw error; });
             await pause(1_000);
             expect(secondDone).toBe(false);
             expect(await b.getSession(id)).toBeNull();
@@ -154,8 +155,8 @@ describe("review DR2-002: Workflow agent session creates of one id take turns", 
             await second;
             // Then a person deletes the row: no create with refuseDeleted brings it back.
             await b.softDeleteSession(id);
-            await expect(a.createSession(id, { refuseDeleted: true })).rejects.toMatchObject({ code: "SESSION_DELETED" });
-            await expect(b.createSession(id, { refuseDeleted: true })).rejects.toMatchObject({ code: "SESSION_DELETED" });
+            await expect(a.createSession(id, { refuseDeleted: true, ...rootBinding() })).rejects.toMatchObject({ code: "SESSION_DELETED" });
+            await expect(b.createSession(id, { refuseDeleted: true, ...rootBinding() })).rejects.toMatchObject({ code: "SESSION_DELETED" });
             expect(await a.workflowStore().isSessionDeleted(id)).toBe(true);
         } finally {
             if (release) release();
@@ -188,7 +189,7 @@ describe("session: continue in the store", () => {
             expect(compiled.valid, JSON.stringify(compiled.diagnostics)).toBe(true);
             expect(compiled.ir.nodes.talk.session).toBe("continue");
             const parent = randomUUID();
-            await catalog.createSession(parent, {});
+            await catalog.createSession(parent, { ...rootBinding() });
             const workflowSessionId = randomUUID();
             const runId = randomUUID();
             expect(await catalog.createWorkflowSession(workflowSessionId, { parentSessionId: parent, owner: null,
@@ -406,14 +407,14 @@ async function harness(env, { storeHooks = null, storeBefore = null, beforeCreat
             const message = JSON.stringify({ prompt: request.prompt, clientMessageIds: [request.clientMessageId] });
             // createAlways: as the real host (createChild through a client), the session's catalog row is created on every
             // visit, which brings a soft-deleted row back (migration 0082's cms_create_session).
-            if (createAlways) await catalog.createSession(request.childSessionId, {});
+            if (createAlways) await catalog.createSession(request.childSessionId, { ...rootBinding() });
             if (deferVisible && (await client.getStatus(instanceId)).status === "NotFound") {
-                await catalog.createSession(request.childSessionId, {}).catch(() => {});
+                await catalog.createSession(request.childSessionId, { ...rootBinding() }).catch(() => {});
                 unseen.set(request.childSessionId, [...(unseen.get(request.childSessionId) ?? []), message]);
                 return { spawned: true };
             }
             if ((await client.getStatus(instanceId)).status === "NotFound") {
-                await catalog.createSession(request.childSessionId, {}).catch(() => {});
+                await catalog.createSession(request.childSessionId, { ...rootBinding() }).catch(() => {});
                 await client.startOrchestrationVersioned(instanceId, CHILD, {}, "1.0.0");
             }
             await client.enqueueEvent(instanceId, "messages", message);
@@ -452,7 +453,7 @@ async function harness(env, { storeHooks = null, storeBefore = null, beforeCreat
         notifyParent: async () => { throw new Error("These workflows notify no parent."); },
         deleteSession: async sessionId => catalog.softDeleteSession(sessionId),
         wakeBackstopMs: 500,
-        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.83" },
+        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.90" },
         agentNodes,
     });
     await runtime.start();
@@ -475,7 +476,7 @@ async function harness(env, { storeHooks = null, storeBefore = null, beforeCreat
 /** A parent session and a started run of `yaml` it created, with `vars`. */
 async function started(h, yaml, vars = undefined) {
     const parent = randomUUID();
-    await h.catalog.createSession(parent, {});
+    await h.catalog.createSession(parent, { ...rootBinding() });
     const workflowSessionId = randomUUID();
     const created = await createWorkflow(h.host, {
         workflowSessionId, parentSessionId: parent, yaml, actor: ACTOR, operationId: "start", start: { inputs: {}, ...(vars ? { vars } : {}) },

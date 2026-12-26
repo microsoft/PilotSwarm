@@ -15,6 +15,7 @@ import { useSuiteEnv } from "../helpers/local-env.js";
 import { openWorkflowStore } from "../helpers/workflow-request-fixture.js";
 import { controlWorkflowRun } from "../../src/workflow/service.ts";
 import { saveSessionWorkflowDefinition, startSessionWorkflowDefinition } from "../../src/workflow/session-definitions.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -39,7 +40,7 @@ describe("the owner-session-ended trigger and the runtime take their locks in on
             const host = { catalog: h.catalog, store: h.store,
                 duroxideClient: { startOrchestrationVersioned: async () => {}, getStatus: async () => ({ status: "Running" }), enqueueEvent: async () => {} } };
             const ownerSession = randomUUID();
-            await h.catalog.createSession(ownerSession, { owner: OWNER });
+            await h.catalog.createSession(ownerSession, { owner: OWNER, ...rootBinding() });
             const saved = (await saveSessionWorkflowDefinition(host, { ownerSessionId: ownerSession, name: "waiter", yaml: YAML, expected: null,
                 actor: { kind: "session", sessionId: ownerSession }, operationId: "save-1", by: "session" })).receipt;
             const started = await startSessionWorkflowDefinition(host, { ownerSessionId: ownerSession, definition: { definitionId: saved.definitionId }, inputs: {},
@@ -95,7 +96,7 @@ describe("the owner-session-ended trigger and the runtime take their locks in on
                 duroxideClient: { startOrchestrationVersioned: async () => {}, getStatus: async () => ({ status: "Running" }), enqueueEvent: async () => {} } };
             for (const end of ["cancelled", "completed", "failed"]) {
                 const ownerSession = randomUUID();
-                await h.catalog.createSession(ownerSession, { owner: OWNER });
+                await h.catalog.createSession(ownerSession, { owner: OWNER, ...rootBinding() });
                 const saved = (await saveSessionWorkflowDefinition(host, { ownerSessionId: ownerSession, name: "waiter", yaml: YAML, expected: null,
                     actor: { kind: "session", sessionId: ownerSession }, operationId: "save-1", by: "session" })).receipt;
                 const started = await startSessionWorkflowDefinition(host, { ownerSessionId: ownerSession, definition: { definitionId: saved.definitionId }, inputs: {},

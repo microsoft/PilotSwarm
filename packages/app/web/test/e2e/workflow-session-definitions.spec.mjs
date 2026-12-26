@@ -642,10 +642,11 @@ async function routePackages(page) {
         if (pathname.endsWith("/defaults")) return answer({});
         if (pathname.endsWith("/api/v1/agents")) return answer([{ name: "alpha", title: "Alpha", description: "An agent." }]);
         if (pathname.endsWith("/workflow-definitions/catalog")) return answer([WATCH_CARD]);
-        if (pathname.endsWith("/sessions/for-workflow") && req.method() === "POST") {
+        if (pathname.endsWith("/identities/bindable")) return answer({ identities: [{ id: "default", label: "Default", default: true }] });
+        if (pathname.endsWith("/sessions/for-workflow/with-identity") && req.method() === "POST") {
             state.created.push(req.postDataJSON());
             state.made = true;
-            return answer({ sessionId: COORD_ID, model: "test:test-model", workflowRef: "release-tools/release-watch", title: "release-watch · release-tools" });
+            return answer({ sessionId: COORD_ID, model: "test:test-model", workflowRef: "release-tools/release-watch", title: "release-watch · release-tools", identityId: "default" });
         }
         if (pathname.endsWith("/management/sessions")) return answer({ sessions, hasMore: false, nextCursor: null });
         if (pathname.endsWith("/sessions") && req.method() === "GET") return answer({ sessions, hasMore: false });
@@ -735,7 +736,7 @@ test("stage 2.3: the new-session picker lists a package's Workflow with its card
     await shot(page, "s23-picker-1440");
     await page.getByRole("button", { name: "Create Session", exact: true }).click();
     await expect.poll(() => state.created.length).toBe(1);
-    expect(state.created[0]).toMatchObject({ ref: "release-tools/release-watch", model: "test:test-model" });
+    expect(state.created[0]).toMatchObject({ ref: "release-tools/release-watch", model: "test:test-model", identity: "default" });
     // The session is open, and its row wears the Workflow badge naming its Workflow.
     await expect(page.locator(`.ps-session-list-button[data-session-id="${COORD_ID}"] [data-workflow-ref="release-tools/release-watch"]`).first()).toBeVisible();
     expect(errors).toEqual([]);

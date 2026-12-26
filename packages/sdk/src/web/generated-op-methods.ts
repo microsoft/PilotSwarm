@@ -24,8 +24,11 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "createProvider",
     "createSession",
     "createSessionForAgent",
+    "createSessionForAgentWithIdentity",
     "createSessionForWorkflow",
+    "createSessionForWorkflowWithIdentity",
     "createSessionGroup",
+    "createSessionWithIdentity",
     "createSignalEndpoint",
     "createWebhookBinding",
     "createWebhookConnector",
@@ -42,6 +45,7 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "deleteSession",
     "deleteSessionGroup",
     "deleteSessionWorkflowDefinition",
+    "denyIdentityToken",
     "dismissMotd",
     "downloadArtifact",
     "exportExecutionHistory",
@@ -67,6 +71,8 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "getFleetSkillUsage",
     "getFleetStats",
     "getGraphNamespace",
+    "getIdentityTokenRevokeStatus",
+    "getIdentityTokenStop",
     "getLatestResponse",
     "getLegacyProviderMigrationStatus",
     "getLive",
@@ -120,6 +126,7 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "listAgentWorkerState",
     "listArtifacts",
     "listAuthzAudit",
+    "listBindableIdentities",
     "listChildOutcomes",
     "listCreatableAgents",
     "listCreatableWorkflows",
@@ -127,6 +134,9 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "listFeatureFlags",
     "listFeatureFlagUsers",
     "listGraphNamespaces",
+    "listIdentityTokenRequests",
+    "listIdentityTokens",
+    "listIdentityToolCalls",
     "listKnownUsers",
     "listModels",
     "listMotds",
@@ -168,6 +178,8 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "restartSystemSession",
     "retrySessionWorkspace",
     "revokeAgentPackageEditor",
+    "revokeAllIdentityTokens",
+    "revokeIdentityToken",
     "revokeSessionShare",
     "revokeSignalEndpoint",
     "revokeWebhookBinding",
@@ -190,6 +202,7 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "setClusterFeatureFlag",
     "setCurrentUserGitHubCopilotKey",
     "setCurrentUserProfileSettings",
+    "setIdentityTokenStop",
     "setModelDefault",
     "setMyDefault",
     "setMyFeatureFlag",
@@ -211,6 +224,7 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "stopFactsEmbedder",
     "stopSessionTurn",
     "storeFact",
+    "submitIdentityToken",
     "testWebhookBinding",
     "unsetMyFeatureFlag",
     "unsetUserFeatureFlag",
@@ -395,7 +409,7 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * Create a session. Owner is the authenticated principal; visibility defaults to the deployment default. workspace { root, folder? } sets its working folder.
+     * Create a session. Owner is the authenticated principal; visibility defaults to the deployment default. workspace { root, folder? } sets its working folder. Omit identity here: this route requests the configured default. To name an identity, use createSessionWithIdentity (identity on this route is 400 IDENTITY_SELECTOR_INVALID); identityId is deprecated.
      * @remarks `POST /sessions` — access: `session:create`
      */
     createSession(params: {
@@ -405,6 +419,7 @@ export interface ManagementOps {
         groupId?: any;
         visibility?: any;
         workspace?: any;
+        identityId?: any;
     }): Promise<any>;
 
     /**
@@ -423,6 +438,26 @@ export interface ManagementOps {
         groupId?: any;
         visibility?: any;
         workspace?: any;
+        identityId?: any;
+    }): Promise<any>;
+
+    /**
+     * START-ID: as createSessionForAgent, with one required identity: the exact registered logical name (an explicit "default" is that literal name). Missing, null, empty or malformed identity, or identity with identityId, is 400 IDENTITY_SELECTOR_INVALID / IDENTITY_SELECTOR_CONFLICT before any write. The created root is bound to exactly that name before anything is dispatched; the same session view, with identityId.
+     * @remarks `POST /sessions/for-agent/with-identity` — access: `session:create`
+     */
+    createSessionForAgentWithIdentity(params: {
+        agentName?: any;
+        model?: any;
+        reasoningEffort?: any;
+        contextTier?: any;
+        title?: any;
+        splash?: any;
+        splashMobile?: any;
+        initialPrompt?: any;
+        groupId?: any;
+        visibility?: any;
+        workspace?: any;
+        identity?: any;
     }): Promise<any>;
 
     /**
@@ -437,6 +472,22 @@ export interface ManagementOps {
         groupId?: any;
         visibility?: any;
         originatingSessionId?: any;
+        identityId?: any;
+    }): Promise<any>;
+
+    /**
+     * START-ID: as createSessionForWorkflow, with one required identity: the exact registered logical name (an explicit "default" is that literal name). Missing, null, empty or malformed identity, or identity with identityId, is 400 IDENTITY_SELECTOR_INVALID / IDENTITY_SELECTOR_CONFLICT before any write. The created root is bound to exactly that name before anything is dispatched; the same session view, with identityId.
+     * @remarks `POST /sessions/for-workflow/with-identity` — access: `session:create`
+     */
+    createSessionForWorkflowWithIdentity(params: {
+        ref?: any;
+        model?: any;
+        reasoningEffort?: any;
+        contextTier?: any;
+        groupId?: any;
+        visibility?: any;
+        originatingSessionId?: any;
+        identity?: any;
     }): Promise<any>;
 
     /**
@@ -445,6 +496,20 @@ export interface ManagementOps {
      */
     createSessionGroup(params: {
         input?: any;
+    }): Promise<any>;
+
+    /**
+     * START-ID: as createSession, with one required identity: the exact registered logical name (an explicit "default" is that literal name). Missing, null, empty or malformed identity, or identity with identityId, is 400 IDENTITY_SELECTOR_INVALID / IDENTITY_SELECTOR_CONFLICT before any write. The created root is bound to exactly that name before anything is dispatched; the same session view, with identityId.
+     * @remarks `POST /sessions/with-identity` — access: `session:create`
+     */
+    createSessionWithIdentity(params: {
+        model?: any;
+        reasoningEffort?: any;
+        contextTier?: any;
+        groupId?: any;
+        visibility?: any;
+        workspace?: any;
+        identity?: any;
     }): Promise<any>;
 
     /**
@@ -609,6 +674,17 @@ export interface ManagementOps {
         name?: any;
         operationId?: any;
         originatingSessionId?: any;
+    }): Promise<any>;
+
+    /**
+     * Identity sessions: deny a pending token approval request for exactly that action.
+     * @remarks `POST /sessions/:sessionId/identity-token/deny` — access: `session:write`
+     */
+    denyIdentityToken(params: {
+        sessionId: string;
+        requestId?: any;
+        action?: any;
+        reason?: any;
     }): Promise<any>;
 
     /**
@@ -819,6 +895,18 @@ export interface ManagementOps {
     getGraphNamespace(params: {
         namespace: string;
     }): Promise<any>;
+
+    /**
+     * Identity sessions: the caller's last revoke: "none", "revoking" (the sweep is still removing rows) or "revoked".
+     * @remarks `GET /identity-sessions/tokens/revoke-status` — access: `authed`
+     */
+    getIdentityTokenRevokeStatus(params?: Record<string, never>): Promise<any>;
+
+    /**
+     * Owner sign-in emergency stop: whether user tokens and calls made as users are stopped (stopped, generation, changedAtUtc, changedBy, reason). Admin only; identity sessions must be on. [admin]
+     * @remarks `GET /identity-sessions/stop` — access: `fleet:admin` (admin)
+     */
+    getIdentityTokenStop(params?: Record<string, never>): Promise<any>;
 
     /**
      * Latest turn response payload, if any.
@@ -1254,6 +1342,12 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
+     * The identities the caller may bind a new session to: { identities: [{ id, label, default, description? }] }, default first; description only when the registration gives one. A row adds available: false, unavailableReason and fix only when a bind-time prerequisite fails. Display only: create checks again.
+     * @remarks `GET /identities/bindable` — access: `session:create`
+     */
+    listBindableIdentities(params?: Record<string, never>): Promise<any>;
+
+    /**
      * Child outcomes recorded under a parent session.
      * @remarks `GET /management/sessions/:parentSessionId/child-outcomes` — access: `session:read`
      */
@@ -1303,6 +1397,26 @@ export interface ManagementOps {
         prefix?: string;
         includeArchived?: boolean;
         includeDetails?: boolean;
+    }): Promise<any>;
+
+    /**
+     * Identity sessions: the caller's pending token approval requests from every session they own, including sub-agents and timer sessions, oldest first. Each names the session, its root and parent and the tool call (route template only). Never returns token material, prompt text or titles.
+     * @remarks `GET /identity-sessions/token-requests` — access: `authed`
+     */
+    listIdentityTokenRequests(params?: Record<string, never>): Promise<any>;
+
+    /**
+     * Identity sessions: the caller's connected sessions — each tree that holds the caller's cached token, with approval, expiry and last-use times. Never returns token material.
+     * @remarks `GET /identity-sessions/tokens` — access: `authed`
+     */
+    listIdentityTokens(params?: Record<string, never>): Promise<any>;
+
+    /**
+     * Identity sessions: the identity owner's view of the tool calls made as them in this session's tree, newest first (at most 200): start and end time, tool, target host, resource key, outcome and Workflow step. Never arguments, bodies, tokens, URL paths, call ids or owner fields. Empty when the deployment does not record them (PILOTSWARM_IDENTITY_TOOL_AUDIT off). Anyone else, admins included, gets NOT_FOUND; a managed session gets IDENTITY_TOKEN_NOT_IDENTITY_TREE.
+     * @remarks `GET /sessions/:sessionId/identity-tool-calls` — access: `session:read`
+     */
+    listIdentityToolCalls(params: {
+        sessionId: string;
     }): Promise<any>;
 
     /**
@@ -1677,6 +1791,21 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
+     * Identity sessions: revoke every token approval of the caller, in every tree. Takes effect at once (nothing approved before it is used again); a background sweep then removes the rows. Answers state "revoking". A token already sent to a service is not recalled. Audited as identity_token_revoked.
+     * @remarks `POST /identity-sessions/tokens/revoke-all` — access: `authed`
+     */
+    revokeAllIdentityTokens(params?: Record<string, never>): Promise<any>;
+
+    /**
+     * Identity sessions: revoke the tree's token approvals (every resource of the tree; resource names the audit target). Takes effect at once; a background sweep then removes the rows. Answers state "revoking". Audited as identity_token_revoked.
+     * @remarks `POST /sessions/:sessionId/identity-token/revoke` — access: `session:write`
+     */
+    revokeIdentityToken(params: {
+        sessionId: string;
+        resource?: any;
+    }): Promise<any>;
+
+    /**
      * Revoke a targeted share ({ user: { provider, subject } }), including a stored grant on a system tree. Owner or admin.
      * @remarks `POST /sessions/:sessionId/shares/revoke` — access: `session:share`
      */
@@ -1890,6 +2019,15 @@ export interface ManagementOps {
      */
     setCurrentUserProfileSettings(params: {
         settings?: any;
+    }): Promise<any>;
+
+    /**
+     * Owner sign-in emergency stop: stopped true closes user-token intake (the portal accepts no token, the broker releases none and refuses late approvals) and makes every worker abort its calls made as users within its stop poll (PILOTSWARM_IDENTITY_TOKEN_STOP_POLL_MS, default 15 s), with no restart; false resumes. reason: at most 200 characters. Stored tokens are neither deleted nor revoked. The changer is the signed-in admin. Audited as identity_token_stop. While stopped, calls answer IDENTITY_TOKEN_STOPPED (503). [admin]
+     * @remarks `PUT /identity-sessions/stop` — access: `fleet:admin` (admin)
+     */
+    setIdentityTokenStop(params: {
+        stopped?: any;
+        reason?: any;
     }): Promise<any>;
 
     /**
@@ -2111,6 +2249,17 @@ export interface ManagementOps {
      */
     storeFact(params: {
         input?: any;
+    }): Promise<any>;
+
+    /**
+     * Identity sessions: hand the owner's resource access token to the pending approval request for exactly that action (validated, sealed, single use, TTL <= 2 min). The response never carries the token.
+     * @remarks `POST /sessions/:sessionId/identity-token/submit` — access: `session:write`
+     */
+    submitIdentityToken(params: {
+        sessionId: string;
+        requestId?: any;
+        action?: any;
+        token?: any;
     }): Promise<any>;
 
     /**
@@ -2350,8 +2499,11 @@ export function createManagementOps(
         createProvider: (params: Record<string, unknown> = {}) => callOp("createProvider", params),
         createSession: (params: Record<string, unknown> = {}) => callOp("createSession", params),
         createSessionForAgent: (params: Record<string, unknown> = {}) => callOp("createSessionForAgent", params),
+        createSessionForAgentWithIdentity: (params: Record<string, unknown> = {}) => callOp("createSessionForAgentWithIdentity", params),
         createSessionForWorkflow: (params: Record<string, unknown> = {}) => callOp("createSessionForWorkflow", params),
+        createSessionForWorkflowWithIdentity: (params: Record<string, unknown> = {}) => callOp("createSessionForWorkflowWithIdentity", params),
         createSessionGroup: (params: Record<string, unknown> = {}) => callOp("createSessionGroup", params),
+        createSessionWithIdentity: (params: Record<string, unknown> = {}) => callOp("createSessionWithIdentity", params),
         createSignalEndpoint: (params: Record<string, unknown> = {}) => callOp("createSignalEndpoint", params),
         createWebhookBinding: (params: Record<string, unknown> = {}) => callOp("createWebhookBinding", params),
         createWebhookConnector: (params: Record<string, unknown> = {}) => callOp("createWebhookConnector", params),
@@ -2368,6 +2520,7 @@ export function createManagementOps(
         deleteSession: (params: Record<string, unknown> = {}) => callOp("deleteSession", params),
         deleteSessionGroup: (params: Record<string, unknown> = {}) => callOp("deleteSessionGroup", params),
         deleteSessionWorkflowDefinition: (params: Record<string, unknown> = {}) => callOp("deleteSessionWorkflowDefinition", params),
+        denyIdentityToken: (params: Record<string, unknown> = {}) => callOp("denyIdentityToken", params),
         dismissMotd: (params: Record<string, unknown> = {}) => callOp("dismissMotd", params),
         downloadArtifact: (params: Record<string, unknown> = {}) => callOp("downloadArtifact", params),
         exportExecutionHistory: (params: Record<string, unknown> = {}) => callOp("exportExecutionHistory", params),
@@ -2393,6 +2546,8 @@ export function createManagementOps(
         getFleetSkillUsage: (params: Record<string, unknown> = {}) => callOp("getFleetSkillUsage", params),
         getFleetStats: (params: Record<string, unknown> = {}) => callOp("getFleetStats", params),
         getGraphNamespace: (params: Record<string, unknown> = {}) => callOp("getGraphNamespace", params),
+        getIdentityTokenRevokeStatus: (params: Record<string, unknown> = {}) => callOp("getIdentityTokenRevokeStatus", params),
+        getIdentityTokenStop: (params: Record<string, unknown> = {}) => callOp("getIdentityTokenStop", params),
         getLatestResponse: (params: Record<string, unknown> = {}) => callOp("getLatestResponse", params),
         getLegacyProviderMigrationStatus: (params: Record<string, unknown> = {}) => callOp("getLegacyProviderMigrationStatus", params),
         getLive: (params: Record<string, unknown> = {}) => callOp("getLive", params),
@@ -2446,6 +2601,7 @@ export function createManagementOps(
         listAgentWorkerState: (params: Record<string, unknown> = {}) => callOp("listAgentWorkerState", params),
         listArtifacts: (params: Record<string, unknown> = {}) => callOp("listArtifacts", params),
         listAuthzAudit: (params: Record<string, unknown> = {}) => callOp("listAuthzAudit", params),
+        listBindableIdentities: (params: Record<string, unknown> = {}) => callOp("listBindableIdentities", params),
         listChildOutcomes: (params: Record<string, unknown> = {}) => callOp("listChildOutcomes", params),
         listCreatableAgents: (params: Record<string, unknown> = {}) => callOp("listCreatableAgents", params),
         listCreatableWorkflows: (params: Record<string, unknown> = {}) => callOp("listCreatableWorkflows", params),
@@ -2453,6 +2609,9 @@ export function createManagementOps(
         listFeatureFlags: (params: Record<string, unknown> = {}) => callOp("listFeatureFlags", params),
         listFeatureFlagUsers: (params: Record<string, unknown> = {}) => callOp("listFeatureFlagUsers", params),
         listGraphNamespaces: (params: Record<string, unknown> = {}) => callOp("listGraphNamespaces", params),
+        listIdentityTokenRequests: (params: Record<string, unknown> = {}) => callOp("listIdentityTokenRequests", params),
+        listIdentityTokens: (params: Record<string, unknown> = {}) => callOp("listIdentityTokens", params),
+        listIdentityToolCalls: (params: Record<string, unknown> = {}) => callOp("listIdentityToolCalls", params),
         listKnownUsers: (params: Record<string, unknown> = {}) => callOp("listKnownUsers", params),
         listModels: (params: Record<string, unknown> = {}) => callOp("listModels", params),
         listMotds: (params: Record<string, unknown> = {}) => callOp("listMotds", params),
@@ -2494,6 +2653,8 @@ export function createManagementOps(
         restartSystemSession: (params: Record<string, unknown> = {}) => callOp("restartSystemSession", params),
         retrySessionWorkspace: (params: Record<string, unknown> = {}) => callOp("retrySessionWorkspace", params),
         revokeAgentPackageEditor: (params: Record<string, unknown> = {}) => callOp("revokeAgentPackageEditor", params),
+        revokeAllIdentityTokens: (params: Record<string, unknown> = {}) => callOp("revokeAllIdentityTokens", params),
+        revokeIdentityToken: (params: Record<string, unknown> = {}) => callOp("revokeIdentityToken", params),
         revokeSessionShare: (params: Record<string, unknown> = {}) => callOp("revokeSessionShare", params),
         revokeSignalEndpoint: (params: Record<string, unknown> = {}) => callOp("revokeSignalEndpoint", params),
         revokeWebhookBinding: (params: Record<string, unknown> = {}) => callOp("revokeWebhookBinding", params),
@@ -2516,6 +2677,7 @@ export function createManagementOps(
         setClusterFeatureFlag: (params: Record<string, unknown> = {}) => callOp("setClusterFeatureFlag", params),
         setCurrentUserGitHubCopilotKey: (params: Record<string, unknown> = {}) => callOp("setCurrentUserGitHubCopilotKey", params),
         setCurrentUserProfileSettings: (params: Record<string, unknown> = {}) => callOp("setCurrentUserProfileSettings", params),
+        setIdentityTokenStop: (params: Record<string, unknown> = {}) => callOp("setIdentityTokenStop", params),
         setModelDefault: (params: Record<string, unknown> = {}) => callOp("setModelDefault", params),
         setMyDefault: (params: Record<string, unknown> = {}) => callOp("setMyDefault", params),
         setMyFeatureFlag: (params: Record<string, unknown> = {}) => callOp("setMyFeatureFlag", params),
@@ -2537,6 +2699,7 @@ export function createManagementOps(
         stopFactsEmbedder: (params: Record<string, unknown> = {}) => callOp("stopFactsEmbedder", params),
         stopSessionTurn: (params: Record<string, unknown> = {}) => callOp("stopSessionTurn", params),
         storeFact: (params: Record<string, unknown> = {}) => callOp("storeFact", params),
+        submitIdentityToken: (params: Record<string, unknown> = {}) => callOp("submitIdentityToken", params),
         testWebhookBinding: (params: Record<string, unknown> = {}) => callOp("testWebhookBinding", params),
         unsetMyFeatureFlag: (params: Record<string, unknown> = {}) => callOp("unsetMyFeatureFlag", params),
         unsetUserFeatureFlag: (params: Record<string, unknown> = {}) => callOp("unsetUserFeatureFlag", params),

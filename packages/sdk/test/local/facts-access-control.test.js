@@ -19,6 +19,7 @@ import { describe, it } from "vitest";
 import { PilotSwarmManagementClient } from "../../src/index.ts";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { assert, assertEqual } from "../helpers/assertions.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 60_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -53,6 +54,7 @@ describe("facts access control (management client role scoping)", () => {
         await withMgmt(async (mgmt) => {
             const p = uniq("acl");
             const victimSession = uniq("victim-session");
+            await mgmt._catalog.createSession(victimSession, { model: "m", ...rootBinding() });
             const sharedKey = `${p}/public`;
             const privateKey = `${p}/secret`;
 
@@ -90,6 +92,7 @@ describe("facts access control (management client role scoping)", () => {
         await withMgmt(async (mgmt) => {
             const p = uniq("acl-smuggle");
             const victimSession = uniq("victim-session");
+            await mgmt._catalog.createSession(victimSession, { model: "m", ...rootBinding() });
             await mgmt.storeFact({ key: `${p}/secret`, value: { v: "private" }, shared: false, sessionId: victimSession });
 
             // A crafted query carrying unrestricted/readerSessionId must be ignored:

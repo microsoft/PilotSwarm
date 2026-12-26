@@ -79,6 +79,8 @@ export interface BudgetStashedPrompt {
     attachments?: PromptAttachmentRef[];
     /** 1.0.80: who wrote the held prompt, also stamped on its stash-time user.message. */
     sender?: MessageSender;
+    /** 1.0.90: held by an older execution (input without queuedMessagesSeparated); a queued message among them is quarantined. */
+    olderCarry?: boolean;
 }
 
 /** Session workspaces (1.0.80): the retry state behind a held workspace wait. */
@@ -115,6 +117,8 @@ export interface DurableSessionState {
     /** 1.0.81: the client message ids and sender of the carried pendingPrompt. */
     pendingClientMessageIds?: string[];
     pendingSender?: MessageSender;
+    /** 1.0.90: the pending prompt was carried by an older execution (OrchestrationInput.queuedMessagesSeparated). */
+    pendingPromptOlderCarry?: boolean;
     pendingRequiredTool?: string;
     pendingSystemPrompt?: string;
     runtimeModelNotice?: string;
@@ -527,6 +531,13 @@ export const WORKSPACE_RETRY_WAKE_PROMPT =
     "[SYSTEM: Retrying the workspace that held this session. The user did not send a new message. Continue with your task.]";
 
 /** The system-only turn after the agent's set_session_workspace; the worker adds the changed-cwd note. */
+/**
+ * 1.0.90 (Security round 6): the one wake that runs in place of a queued message an older execution carried merged with
+ * its follow-ups (it cannot be split, so it is quarantined). Fixed text: it names no message and holds none of its text.
+ */
+export const OLDER_CARRY_WAKE_PROMPT =
+    "[SYSTEM: This session continues after an upgrade. Continue with your task.]";
+
 export const WORKSPACE_CHANGED_CONTINUE_PROMPT =
     "[SYSTEM: The working directory changed at your request. Continue your task in the new working directory.]";
 
@@ -758,6 +769,7 @@ export function createInitialState(input: OrchestrationInput, options: DurableSe
             ? validClientMessageIds(input.clientMessageIds)
             : undefined,
         pendingSender: pendingPrompt ? normalizeMessageSender(input.sender) : undefined,
+        pendingPromptOlderCarry: Boolean(pendingPrompt) && (input.queuedMessagesSeparated !== true || input.pendingPromptOlderCarry === true),
         pendingRequiredTool: legacyRetry ? undefined : input.requiredTool,
         pendingSystemPrompt: input.systemPrompt,
         runtimeModelNotice: input.runtimeModelNotice,
@@ -780,7 +792,9 @@ export function createInitialState(input: OrchestrationInput, options: DurableSe
         pendingInputQuestion: input.pendingInputQuestion ?? null,
         waitingForAgentIds: input.waitingForAgentIds ?? null,
         interruptedWaitTimer: input.interruptedWaitTimer ?? null,
-        budgetStash: input.budgetStash ?? null,
+        budgetStash: input.budgetStash
+            ? input.budgetStash.map((entry) => (input.queuedMessagesSeparated === true || entry.olderCarry === true ? entry : { ...entry, olderCarry: true }))
+            : null,
         carriedSteers: input.carriedSteers ? [...input.carriedSteers] : [],
         // 1.0.83: the key of a thrown attempt lives in the owed retry (ownedRetry), which its dispatch takes; no other turn reuses one.
         thrownTurnKey: null,

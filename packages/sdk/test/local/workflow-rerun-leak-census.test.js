@@ -29,7 +29,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { testTime, useSuiteEnv } from "../helpers/local-env.js";
+import { testTime, useSuiteEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { PgSessionCatalog } from "../../src/cms.ts";
 import { registerWorkflow, sessionQueueTransport } from "../../src/workflow/runtime.ts";
 import { saveSessionWorkflowDefinition, startSessionWorkflowDefinition } from "../../src/workflow/session-definitions.ts";
@@ -40,6 +40,7 @@ import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
 import { createSweeperTools } from "../../src/sweeper-tools.ts";
 import { buildPgPoolConfig } from "../../src/pg-pool-factory.ts";
 import { assertNoLeaks, census } from "../helpers/workflow-leak-census.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -568,6 +569,7 @@ async function startRuntimeHarness(env, { wrapStore = null } = {}) {
     try {
         provider = await PostgresProvider.connectWithSchema(env.store, duroxideSchema);
         const client = new Client(provider);
+        await ensureTestCatalogSchema(cmsSchema, { store: env.store });
         catalog = await PgSessionCatalog.create(env.store, cmsSchema);
         await catalog.initialize();
         const rawStore = catalog.workflowStore();
@@ -598,7 +600,7 @@ async function startRuntimeHarness(env, { wrapStore = null } = {}) {
         });
 
         const host = { catalog, store, duroxideClient: client, scripts: true };
-        const baseQueue = { ...sessionQueueTransport(client), version: async () => "1.0.83" };
+        const baseQueue = { ...sessionQueueTransport(client), version: async () => "1.0.90" };
         registerWorkflow(runtime, {
             store,
             catalog,
@@ -639,7 +641,7 @@ async function startRuntimeHarness(env, { wrapStore = null } = {}) {
 
         const createLiveOwner = async () => {
             const ownerId = randomUUID();
-            await catalog.createSession(ownerId, { owner: OWNER });
+            await catalog.createSession(ownerId, { owner: OWNER, ...rootBinding() });
             await client.startOrchestration(`session-${ownerId}`, OWNER_STAND_IN, {});
             await until(`owner ${ownerId} running`, async () => (await client.getStatus(`session-${ownerId}`)).status === "Running");
             return ownerId;

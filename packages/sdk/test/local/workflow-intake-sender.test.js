@@ -179,19 +179,26 @@ describe("workflow durable intake: the deliver activity (inactive)", () => {
         } finally { await h.close(); }
     });
 
-    it("with the capability off, or an older, an unknown or an unreadable recipient version, the copy is plain and the message legacy", { timeout: INTAKE_ACTIVITY_TIMEOUT }, async () => {
+    it("outside the durable intake, only a recipient that rechecks queued messages (1.0.90) gets a plain, legacy copy; an older, unknown or unreadable version is refused with nothing enqueued", { timeout: INTAKE_ACTIVITY_TIMEOUT }, async () => {
         const h = await intakeActivityFixture(getEnv());
         try {
             const cases = [
-                [{ capability: false, version: "1.0.83" }],
-                [{ capability: undefined, version: "1.0.83" }],
-                [{ capability: true, version: "1.0.82" }],
-                [{ capability: true, version: null }],
-                [{ capability: true, version: undefined }],
+                [{ capability: false, version: "1.0.90" }, true],
+                [{ capability: undefined, version: "1.0.90" }, true],
+                [{ capability: false, version: "1.0.83" }, false],
+                [{ capability: undefined, version: "1.0.83" }, false],
+                [{ capability: true, version: "1.0.82" }, false],
+                [{ capability: true, version: null }, false],
+                [{ capability: true, version: undefined }, false],
             ];
-            for (const [index, [options]] of cases.entries()) {
+            for (const [index, [options, delivered]] of cases.entries()) {
                 const exchangeId = await enter(h, index + 1);
                 const d = deliverer(h, options);
+                if (!delivered) {
+                    expect(await d.deliver(exchangeId), JSON.stringify(options)).toMatchObject({ kind: "refused", outcome: "unsupported_contract" });
+                    expect(d.enqueued, JSON.stringify(options)).toEqual([]);
+                    continue;
+                }
                 expect(await d.deliver(exchangeId), JSON.stringify(options)).toMatchObject({ kind: "delivered" });
                 expect(d.enqueued, JSON.stringify(options)).toHaveLength(1);
                 expect(Object.hasOwn(d.enqueued[0].message, "workflowIntake"), JSON.stringify(options)).toBe(false);

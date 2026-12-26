@@ -14,16 +14,19 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { makeRunTurnHarness } from "../helpers/run-turn-activity-harness.mjs";
 import { makeSessionLayout } from "../helpers/snapshot-conformance.js";
 import { FilesystemSessionStore } from "../../src/session-store.ts";
 import { savedTurnVisitFence } from "../../src/session-lifecycle.ts";
+import { parseWorkflowStepKindPolicy, workflowStepKindPolicyFromEnv } from "../../src/workflow/step-kind-policy.ts";
+import { resetIdentityRegistryForTests } from "../../src/identity-registry.ts";
+import { registerRunAsMeIdentities } from "../helpers/run-as-me-src.js";
 
 const AGENT_SESSION = "agent-continued";
 const NX1 = "nx-1111111111111111111111111111111111111111";
 const NX2 = "nx-2222222222222222222222222222222222222222";
-const promptId = nx => `workflow:wf-1:run-1:agent:${nx}`;
+const promptId = nx => `workflow:workflow-1:run-1:agent:${nx}`;
 const control = (seq, kind, text = `${kind}-${seq}`) => ({ seq, kind, text, createdAt: new Date().toISOString() });
 
 /**
@@ -45,9 +48,9 @@ function fenceStore({ visit, requestIds = new Map(), failIds = false }) {
         nodeState: "pending",
         store: {
             readWorkflowLineage: async sessionId => ({ sessionId, level: 2,
-                agentRoot: { childSessionId: AGENT_SESSION, nodeExecutionId: NX2, workflowSessionId: "wf-1", controllingSessionId: "parent", distance: 0 } }),
+                agentRoot: { childSessionId: AGENT_SESSION, nodeExecutionId: NX2, workflowSessionId: "workflow-1", controllingSessionId: "parent", distance: 0 } }),
             readNodeExecution: async () => ({ nodeType: "agent", runId: "run-1", nodeId: "talk", nodeExecutionId: NX2 }),
-            readRun: async () => ({ runId: "run-1", mode: "live", workflowSessionId: "wf-1" }),
+            readRun: async () => ({ runId: "run-1", mode: "live", workflowSessionId: "workflow-1" }),
             // FU-17 (stage 2.1c): an agent state's session reads its tool limit before the turn; this state limits nothing.
             readAgentToolLimit: async () => null,
             // An agent state's session also reads its required tools before the turn (FB-020); this state requires none.
@@ -455,5 +458,73 @@ describe("the turn-to-visit fence of a session that continues", () => {
         expect(calls.filter(([name]) => name === "turnEnd")).toEqual([]);
         expect(h.catalog.completeTurnWriteback).not.toHaveBeenCalled();
     });
-});
 
+    // A turn already queued for an agent step's session (or a session it started) when the deployment tightens
+    // its step-kind policy is checked against the policy of the worker that runs it (after a restart, the new one), before
+    // the model starts. It is refused with no model run and no retry; the orchestration then fails the step's visit.
+    describe("a queued agent-step turn rechecks the step-kind policy before the model starts", () => {
+        // One list for every identity (owner decision STEP-KINDS-IDENTITY), run for a default and an As Me (owner-bound) tree.
+        beforeAll(() => { resetIdentityRegistryForTests(); registerRunAsMeIdentities(); });
+        afterAll(() => resetIdentityRegistryForTests());
+        const tightened = parseWorkflowStepKindPolicy("default=script");
+        const regular = () => ({ identity: "default", binding: "ambient", mode: "default", provider: null, subject: null, rootSessionId: "root" });
+        // An As Me tree with its owner: the identity the registry lists, bound to the signed-in owner of the root.
+        const asMe = () => ({ identity: "user", binding: "owner-token-broker", mode: "user", provider: "test", subject: "alice-owner", rootSessionId: "root" });
+        function restarted({ policy = tightened, identity = regular, distance = 0 } = {}) {
+            const built = harness({ visit: { nodeExecutionId: NX2, open: true, inherited: false } });
+            built.h.sessionManager.workflowStepKinds = policy;
+            built.h.catalog.getSessionIdentity = vi.fn(async (sessionId) => identity(sessionId));
+            built.fence.store.readWorkflowLineage = async (sessionId) => ({ sessionId, level: 2 + distance,
+                agentRoot: { childSessionId: AGENT_SESSION, nodeExecutionId: NX2, workflowSessionId: "workflow-1", controllingSessionId: "parent", distance } });
+            return built;
+        }
+
+        for (const [label, identity] of [["a default", regular], ["an As Me", asMe]]) {
+            it(`${label} tree's agent step: its queued turn is refused under default=script: no model run, not retried`, async () => {
+                const { h } = restarted({ identity });
+                const result = await h.runTurn(AGENT_SESSION, { turnIndex: 3, clientMessageIds: [promptId(NX2)] }, "runTurnV5");
+                expect(result).toMatchObject({ type: "error", retryable: false });
+                expect(result.message).toMatch(/WORKFLOW_STEP_KIND_NOT_ALLOWED/);
+                expect(result.message).toMatch(/agent steps are not allowed: the deployment's PILOTSWARM_WORKFLOW_STEP_KINDS does not allow them/);
+                expect(h.session.runTurn).not.toHaveBeenCalled();
+            });
+        }
+
+        it("an As Me tree's agent step under Workflows off as you is refused, with no model run; a default tree's runs", async () => {
+            // The As Me ("user") identity declares no Workflows (policy.features.workflows false).
+            resetIdentityRegistryForTests(); registerRunAsMeIdentities({ userFeatures: { workflows: false } });
+            const off = workflowStepKindPolicyFromEnv({});
+            const asMeTree = restarted({ policy: off, identity: asMe });
+            const refused = await asMeTree.h.runTurn(AGENT_SESSION, { turnIndex: 3, clientMessageIds: [promptId(NX2)] }, "runTurnV5");
+            expect(refused).toMatchObject({ type: "error", retryable: false });
+            expect(refused.message).toMatch(/WORKFLOW_STEP_KIND_NOT_ALLOWED/);
+            expect(refused.message).toMatch(/policy\.features\.workflows/);
+            expect(asMeTree.h.session.runTurn).not.toHaveBeenCalled();
+            const defaultTree = restarted({ policy: off, identity: regular });
+            expect((await defaultTree.h.runTurn(AGENT_SESSION, { turnIndex: 3, clientMessageIds: [promptId(NX2)] }, "runTurnV5")).type).toBe("completed");
+            expect(defaultTree.h.session.runTurn).toHaveBeenCalledTimes(1);
+            resetIdentityRegistryForTests(); registerRunAsMeIdentities();
+        });
+
+        it("a sub-agent the agent step started is refused the same way", async () => {
+            const { h } = restarted({ distance: 1 });
+            const result = await h.runTurn("agent-sub", { turnIndex: 2, prompt: "[CHILD work]" }, "runTurnV5");
+            expect(result).toMatchObject({ type: "error", retryable: false });
+            expect(h.session.runTurn).not.toHaveBeenCalled();
+        });
+
+        for (const [label, identity] of [["a default", regular], ["an As Me", asMe]]) {
+            it(`${label} tree's agent step runs with the step kinds unset: the worker's own policy from an empty environment, and no policy`, async () => {
+                // PILOTSWARM_WORKFLOW_STEP_KINDS unset: the policy a worker reads (no list, Workflows on as you), checked with the identity.
+                const fromEnv = workflowStepKindPolicyFromEnv({});
+                expect(fromEnv).toEqual({ kinds: null });
+                for (const policy of [fromEnv, null]) {
+                    const allowed = restarted({ policy, identity });
+                    const result = await allowed.h.runTurn(AGENT_SESSION, { turnIndex: 3, clientMessageIds: [promptId(NX2)] }, "runTurnV5");
+                    expect(result.type, JSON.stringify(result)).toBe("completed");
+                    expect(allowed.h.session.runTurn).toHaveBeenCalledTimes(1);
+                }
+            });
+        }
+    });
+});

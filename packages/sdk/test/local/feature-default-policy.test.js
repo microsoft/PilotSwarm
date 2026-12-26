@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { PgSessionCatalog } from "../../src/cms.ts";
@@ -10,6 +11,7 @@ const pool = new pg.Pool({ connectionString: url, max: 2 });
 let catalog;
 
 beforeAll(async () => {
+    await ensureTestCatalogSchema(schema, { store: url });
     catalog = await PgSessionCatalog.create(url, schema);
     await catalog.initialize();
 });

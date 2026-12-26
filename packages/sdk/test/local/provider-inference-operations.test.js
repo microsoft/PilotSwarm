@@ -33,6 +33,23 @@ const SETTLED_INDEX = "provider_inference_operations_settled";
 const LATEST_AT_PIN = "0095";
 const PROVIDER = "pio-provider";
 const MODEL = "pio-provider:decision-1";
+
+/** A root session row as a current writer inserts it: it names its identity and pin for exactly its id (CMS 0114). */
+async function insertRootSession(pool, sessionId, sql, args) {
+    const client = await pool.connect();
+    try {
+        await client.query("BEGIN");
+        await client.query("SELECT set_config('pilotswarm.identity_id', $1, true)", [`default\x1f${sessionId}`]);
+        await client.query("SELECT set_config('pilotswarm.identity_binding', $1, true)", [`${sessionId}\x1fambient`]);
+        await client.query(sql, args);
+        await client.query("COMMIT");
+    } catch (error) {
+        await client.query("ROLLBACK").catch(() => {});
+        throw error;
+    } finally {
+        client.release();
+    }
+}
 const tag = () => randomUUID().replaceAll("-", "").slice(0, 12);
 const registered = (schema) => CMS_MIGRATIONS(schema).find((entry) => entry.name === TABLE);
 
@@ -268,7 +285,7 @@ describe("provider_inference_operations ledger", () => {
         await pool.query(
             `SELECT * FROM "${schema}".cms_provider_create($1,$2,'shared',NULL,$3,NULL,NULL,TRUE)`,
             [providerName, "azure", JSON.stringify({ apiKey: "k" })]);
-        await pool.query(
+        await insertRootSession(pool, sessionId,
             `INSERT INTO "${schema}".sessions (session_id, model, is_system, state) VALUES ($1,$2,FALSE,'idle')`,
             [sessionId, modelQualified]);
         await pool.query(`INSERT INTO "${schema}".session_owners (session_id, user_id) VALUES ($1,$2)`, [sessionId, owner]);
@@ -321,7 +338,7 @@ describe("provider_inference_operations ledger", () => {
         const sharedId = (await pool.query(
             `SELECT provider_instance_id::text AS id FROM "${schema}".provider_instances WHERE name = $1`, [providerName])).rows[0].id;
         const pause = { kind: "hold", provider: "chat-provider" };
-        await pool.query(
+        await insertRootSession(pool, sessionId,
             `INSERT INTO "${schema}".sessions (session_id, model, is_system, state, pause_state)
              VALUES ($1,'chat-provider:chat-model',FALSE,'idle',$2::jsonb)`, [sessionId, JSON.stringify(pause)]);
         await pool.query(`INSERT INTO "${schema}".session_owners (session_id, user_id) VALUES ($1,$2)`, [sessionId, owner]);

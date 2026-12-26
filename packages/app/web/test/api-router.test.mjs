@@ -49,7 +49,8 @@ test("every operation in the table is routable and dispatches by name", async ()
             const response = await fetch(`${baseUrl}/api/v1${path}`, {
                 method: op.method,
                 headers: { "content-type": "application/json" },
-                ...(op.method === "GET" || op.method === "DELETE" ? {} : { body: "{}" }),
+                // START-ID: a named create operation needs its identity before dispatch (the raw-body check).
+                ...(op.method === "GET" || op.method === "DELETE" ? {} : { body: op.name.endsWith("WithIdentity") ? '{"identity":"test-identity"}' : "{}" }),
             });
             assert.equal(response.status, 200, `${op.method} ${path} should bind (${op.name})`);
             const payload = await response.json();
@@ -465,4 +466,143 @@ test("/api/v1 errors keep a workspace conflict's etag, a too-large size, and an 
     } finally {
         await close();
     }
+});
+
+// ── WO-457-IDENTITY-MODEL step A: identity discovery and bind errors on the wire ──
+
+test("identity discovery: private, no-store on success and on failure; the 503 body is fixed, never partial", async () => {
+    const { identityBindError } = await import("pilotswarm-sdk");
+    let fail = false;
+    const { baseUrl, close } = await createHarness({
+        callImpl: (name) => {
+            if (name !== "listBindableIdentities") return { echoed: name };
+            if (fail) throw identityBindError("IDENTITY_BIND_CHECK_UNAVAILABLE");
+            return { identities: [{ id: "cluster", label: "As Cluster", default: true }] };
+        },
+    });
+    try {
+        let response = await fetch(`${baseUrl}/api/v1/identities/bindable`);
+        assert.equal(response.status, 200);
+        assert.equal(response.headers.get("cache-control"), "private, no-store");
+        assert.deepEqual(await response.json(), { ok: true, result: { identities: [{ id: "cluster", label: "As Cluster", default: true }] } });
+        fail = true;
+        response = await fetch(`${baseUrl}/api/v1/identities/bindable`);
+        assert.equal(response.status, 503);
+        assert.equal(response.headers.get("cache-control"), "private, no-store");
+        assert.deepEqual(await response.json(), { ok: false, code: "IDENTITY_BIND_CHECK_UNAVAILABLE", error: "Identity selection is temporarily unavailable." });
+    } finally {
+        await close();
+    }
+});
+
+test("create with an unknown or an unauthorized identityId: identical 403 status and body; a smuggled message never reaches the wire", async () => {
+    const { identityBindError } = await import("pilotswarm-sdk");
+    const { baseUrl, close } = await createHarness({
+        callImpl: (name, params) => {
+            if (name !== "createSession") return { echoed: name };
+            const error = identityBindError("IDENTITY_NOT_BINDABLE");
+            // Whatever text a lower layer attached, the body is rebuilt from the code.
+            if (params.identityId === "user") error.message = "user exists but you may not <b>token=abc</b>";
+            throw error;
+        },
+    });
+    try {
+        const post = async (identityId) => {
+            const response = await fetch(`${baseUrl}/api/v1/sessions`, {
+                method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ identityId }),
+            });
+            return { status: response.status, body: await response.json() };
+        };
+        const unknown = await post("never-registered");
+        const unauthorized = await post("user");
+        assert.deepEqual(unknown, unauthorized);
+        assert.deepEqual(unknown, { status: 403, body: { ok: false, code: "IDENTITY_NOT_BINDABLE", error: "This identity is not available for binding." } });
+    } finally {
+        await close();
+    }
+});
+
+test("RPC: identity bind errors use the same fixed status and body", async () => {
+    const { identityBindError } = await import("pilotswarm-sdk");
+    assert.deepEqual(createJsonRpcError(identityBindError("IDENTITY_UNAVAILABLE")), {
+        status: 409, body: { ok: false, code: "IDENTITY_UNAVAILABLE", error: "Identity setup is incomplete.", fix: "Contact your administrator, then refresh." },
+    });
+    assert.deepEqual(createJsonRpcError(identityBindError("IDENTITY_SELECTOR_CONFLICT")), {
+        status: 400, body: { ok: false, code: "IDENTITY_SELECTOR_CONFLICT", error: "Multiple identity selectors were supplied.", fix: "Send identity alone." },
+    });
+});
+
+// ── Row 9b: a share refused by the session identity's policy ─────────
+
+const SHARE_REASON = "Sharing is off for chats that run as you.";
+const typedShareBody = () => ({
+    ok: false, code: "SHARING_DISABLED_BY_IDENTITY_POLICY", error: SHARE_REASON, identityId: "as-me", identityLabel: "As Me",
+    sharing: { allowed: false, reasonCode: "SHARING_DISABLED_BY_IDENTITY_POLICY", reason: SHARE_REASON },
+});
+
+test("row 9b: /api/v1 answers a policy refusal with the typed 403 body, never cached; other refusals keep their envelope", async () => {
+    const { SharingDisabledError, identityBindError } = await import("pilotswarm-sdk");
+    const refusal = () => new SharingDisabledError("as-me", "As Me",
+        { allowed: false, reasonCode: "SHARING_DISABLED_BY_IDENTITY_POLICY", reason: SHARE_REASON });
+    let next = refusal;
+    const { baseUrl, close } = await createHarness({ callImpl: () => { throw next(); } });
+    const send = async (path, method = "POST", body = {}) => {
+        const response = await fetch(`${baseUrl}/api/v1${path}`, {
+            method, headers: { "content-type": "application/json" }, ...(method === "GET" ? {} : { body: JSON.stringify(body) }),
+        });
+        return { status: response.status, cache: response.headers.get("cache-control"), body: await response.json() };
+    };
+    try {
+        for (const [path, method, body] of [
+            ["/sessions/s1/visibility", "PUT", { visibility: "shared_read" }],
+            ["/sessions/s1/shares", "POST", { user: { provider: "p", subject: "b" }, access: "read" }],
+            ["/management/sessions/s1/canvas-share-link/reset", "POST", { slot: 1 }],
+        ]) {
+            assert.deepEqual(await send(path, method, body), { status: 403, cache: "private, no-store", body: typedShareBody() }, path);
+        }
+        // Unrelated refusals stay distinct: no typed fields, the nested envelope.
+        next = () => Object.assign(new Error("Only the session owner can do this."), { code: "FORBIDDEN", status: 403 });
+        const forbidden = await send("/sessions/s1/shares", "POST", { user: { provider: "p", subject: "b" }, access: "read" });
+        assert.equal(forbidden.status, 403);
+        assert.equal(forbidden.body.error.code, "FORBIDDEN");
+        assert.equal(forbidden.body.sharing, undefined);
+        next = () => Object.assign(new Error("Session not found."), { code: "NOT_FOUND", status: 404 });
+        const hidden = await send("/sessions/s1", "GET");
+        assert.deepEqual(hidden, { status: 404, cache: "private, no-store", body: { ok: false, error: { code: "NOT_FOUND", message: "Session not found." } } });
+        next = () => Object.assign(new Error("IDENTITY_SESSION_DENIED: refused"), { code: "IDENTITY_SESSION_DENIED", status: 403 });
+        const denied = await send("/sessions/s1/visibility", "PUT", { visibility: "shared_read" });
+        assert.equal(denied.body.error.code, "IDENTITY_SESSION_DENIED");
+        assert.equal(denied.body.sharing, undefined);
+        // An unresolved identity: the existing unavailable error, never a policy reason.
+        next = () => identityBindError("IDENTITY_UNAVAILABLE");
+        assert.deepEqual((await send("/sessions/s1/visibility", "PUT", { visibility: "shared_read" })).body,
+            { ok: false, code: "IDENTITY_UNAVAILABLE", error: "Identity setup is incomplete.", fix: "Contact your administrator, then refresh." });
+        // A malformed refusal never passes its fields through.
+        next = () => Object.assign(refusal(), { sharing: { allowed: false, reasonCode: "SHARING_DISABLED_BY_IDENTITY_POLICY", reason: "x".repeat(241) } });
+        assert.equal((await send("/sessions/s1/shares", "POST", { user: { provider: "p", subject: "b" }, access: "read" })).body.sharing, undefined);
+    } finally {
+        await close();
+    }
+});
+
+test("row 9b: session reads, lists, creates and sharing ops are private, no-store; the legacy RPC gives the same typed body", async () => {
+    const { SharingDisabledError } = await import("pilotswarm-sdk");
+    const noStore = new Set(OPERATIONS.filter((op) => op.noStore).map((op) => op.name));
+    for (const name of ["getSession", "listSessions", "listSessionsPage", "getSessionAccess", "createSession", "createSessionForAgent",
+        "createSessionForWorkflow", "setSessionVisibility", "grantSessionShare", "revokeSessionShare", "listSessionShares",
+        "getCanvasShareLink", "resetCanvasShareLink", "removeCanvasShareLink", "listBindableIdentities"]) {
+        assert.ok(noStore.has(name), name);
+    }
+    const { baseUrl, close } = await createHarness({ callImpl: () => ({ sessions: [], hasMore: false }) });
+    try {
+        const response = await fetch(`${baseUrl}/api/v1/management/sessions`);
+        assert.equal(response.status, 200);
+        assert.equal(response.headers.get("cache-control"), "private, no-store");
+    } finally {
+        await close();
+    }
+    const error = new SharingDisabledError("as-me", "As Me", { allowed: false, reasonCode: "SHARING_DISABLED_BY_IDENTITY_POLICY", reason: SHARE_REASON });
+    assert.deepEqual(createJsonRpcError(error), { status: 403, body: typedShareBody() });
+    assert.deepEqual(createJsonRpcError(Object.assign(new Error("not yours"), { code: "FORBIDDEN" })).body,
+        { ok: false, error: { code: "FORBIDDEN", message: "not yours" } });
 });

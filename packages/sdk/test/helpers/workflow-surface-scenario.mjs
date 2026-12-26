@@ -113,7 +113,7 @@ states:
 `;
 }
 
-function makeTestPackageFiles(pkgName, workflowName) {
+export function makeTestPackageFiles(pkgName, workflowName) {
     const b64 = (text) => Buffer.from(text, "utf8").toString("base64");
     const yaml = `apiVersion: pilotswarm.dev/v1
 kind: Workflow

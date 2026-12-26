@@ -23,6 +23,7 @@ import { resolveClusterDecisionCapability, resolveRuntimeDecisionProviderBinding
 import type { DefaultTuple, ProviderCredential, ProviderStore } from "./provider-store.js";
 import { validateDecisionQuestion } from "./workflow/compiler.js";
 import { canonicalJson, type JsonValue } from "./workflow/json.js";
+import { declareBuiltinToolIdentities } from "./identity-registry.js";
 
 export const DECIDE_TOOL_NAME = "decide";
 export const DECIDE_MAX_CALLS_PER_TURN = 20;
@@ -248,16 +249,19 @@ const NEVER = new AbortController().signal;
  */
 export type DecideInvocation = { toolCallId?: string; signal?: AbortSignal; turnSignal?: AbortSignal; countTurnCall?: () => number };
 
-/** The `decide` tool for one session: its declaration and handler in one object, so neither can exist without the other. */
+/**
+ * The `decide` tool for one session: its declaration and handler in one object, so neither can exist without the other.
+ * A PilotSwarm built-in: it runs as the default identity (identity-registry.ts), never credential-free.
+ */
 export function createDecideTool(options: CreateDecideToolOptions): Tool<any> {
     // A call outside a turn (no turn count) counts on this tool's own.
     let ownCalls = 0;
-    return defineTool(DECIDE_TOOL_NAME, {
+    return declareBuiltinToolIdentities(defineTool(DECIDE_TOOL_NAME, {
         description: DECIDE_TOOL_DESCRIPTION,
         parameters: DECIDE_TOOL_PARAMETERS as any,
         handler: async (args: unknown, invocation?: DecideInvocation) => runDecide(options, args,
             { ...invocation, countTurnCall: invocation?.countTurnCall ?? (() => ++ownCalls) }),
-    });
+    }));
 }
 
 /** One `decide` call. Exported for tests; the tool's handler is exactly this. Never throws: every failure is coded. */

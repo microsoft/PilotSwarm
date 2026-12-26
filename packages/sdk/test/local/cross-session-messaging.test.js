@@ -23,11 +23,17 @@ function createRuntime(rows) {
         async getSession(sessionId) {
             return sessions.get(sessionId) ?? null;
         },
+        // Session messaging needs both parties' stored identities: every session here is a root of the registered
+        // default, stored by its name and its built-in (ambient) pin.
+        async getSessionIdentity(sessionId) {
+            return sessions.has(sessionId) ? { mode: "default", provider: null, subject: null, rootSessionId: sessionId, identity: "default", binding: "ambient" } : null;
+        },
     };
     const duroxideClient = {
         async getStatus(orchestrationId) {
             return { status: orchestrationId.startsWith("session-") ? "Running" : "NotFound" };
         },
+        async getInstanceInfo() { return { orchestrationVersion: "1.0.90" }; },
         async enqueueEvent(orchestrationId, eventName, payload) {
             enqueued.push({ orchestrationId, eventName, payload: JSON.parse(payload) });
         },

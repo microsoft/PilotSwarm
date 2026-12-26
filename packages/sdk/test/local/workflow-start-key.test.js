@@ -5,6 +5,7 @@ import { openWorkflowStore } from "../helpers/workflow-request-fixture.js";
 import { saveSessionWorkflowDefinition, startSessionWorkflowDefinition, workflowStartSessionId } from "../../src/workflow/session-definitions.ts";
 import { workflowDefinitionFromTool } from "../../src/workflow/definition-tool.ts";
 import { workflowToolGrant } from "../../src/workflow/tool-policy.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const OWNER = { provider: "test", subject: "workflow-start-key" };
@@ -25,7 +26,7 @@ async function setup(h) {
         getStatus: async () => ({ status: "Running" }), enqueueEvent: async () => {},
     } };
     const session = randomUUID();
-    await h.catalog.createSession(session, { owner: OWNER });
+    await h.catalog.createSession(session, { owner: OWNER, ...rootBinding() });
     const save = async (name, source = yaml(name)) => (await saveSessionWorkflowDefinition(host, {
         ownerSessionId: session, name, yaml: source, expected: null, actor: { kind: "session", sessionId: session },
         operationId: randomUUID(), by: "session",
@@ -87,7 +88,7 @@ describe("idempotent session-scoped Workflow start key (FB-001)", () => {
                 code: "OPERATION_CONFLICT", message: "This key was used for a different Workflow start. Use a new key for another attempt.",
             });
             const anotherSession = randomUUID();
-            await h.catalog.createSession(anotherSession, { owner: OWNER });
+            await h.catalog.createSession(anotherSession, { owner: OWNER, ...rootBinding() });
             const savedElsewhere = (await saveSessionWorkflowDefinition(host, { ownerSessionId: anotherSession, name: "poller", yaml: yaml(),
                 expected: null, actor: { kind: "session", sessionId: anotherSession }, operationId: randomUUID(), by: "session" })).receipt;
             const elsewhere = await start(savedElsewhere.definitionId, { ownerSessionId: anotherSession });

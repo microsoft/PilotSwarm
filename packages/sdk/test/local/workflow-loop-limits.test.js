@@ -5,7 +5,7 @@ import { describe, it, expect } from "vitest";
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { useSuiteEnv, testTime } from "../helpers/local-env.js";
+import { useSuiteEnv, testTime, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { PgSessionCatalogProvider } from "../../src/cms.ts";
 import { registerWorkflow } from "../../src/workflow/runtime.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
@@ -13,6 +13,7 @@ import { saveSessionWorkflowDefinition, startSessionWorkflowDefinition } from ".
 import { sendTypedWorkflowInput } from "../../src/workflow/service.ts";
 import { startSessionWorkflowTest, definitionTestBench, waitSessionWorkflowTest } from "../../src/workflow/definition-test.ts";
 import { parseTestFixtures } from "../../src/workflow/test-mode.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const require = createRequire(import.meta.url);
 const { PostgresProvider, Client, Runtime } = require("duroxide");
@@ -25,6 +26,7 @@ const getEnv = useSuiteEnv(import.meta.url);
 async function startHarness(env) {
     const id = randomUUID().replace(/-/g, "").slice(0, 10);
     const cmsSchema = `wrm_${id}`, duroxideSchema = `wrmd_${id}`;
+    await ensureTestCatalogSchema(cmsSchema, { store: env.store });
     const catalog = await PgSessionCatalogProvider.create(env.store, cmsSchema);
     await catalog.initialize();
     const provider = await PostgresProvider.connectWithSchema(env.store, duroxideSchema);
@@ -78,7 +80,7 @@ describe("Loop limits (Change C: maxVisits and wait.totalSeconds)", () => {
         const h = await startHarness(getEnv());
         try {
             const chat = randomUUID();
-            await h.catalog.createSession(chat, { owner: OWNER });
+            await h.catalog.createSession(chat, { owner: OWNER, ...rootBinding() });
 
             const s1 = await saveSessionWorkflowDefinition(h.host, {
                 ownerSessionId: chat, name: "max-visits-loop", yaml: MAX_VISITS_YAML, expected: null,

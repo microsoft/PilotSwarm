@@ -12,6 +12,7 @@ import { describe, it, expect } from "vitest";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { useSuiteEnv } from "../helpers/local-env.js";
+import { defaultRootIdentity } from "../helpers/root-identity-sql.mjs";
 import { schemaSnapshot, snapshotDifferences } from "../helpers/schema-snapshot.js";
 import { PgSessionCatalog } from "../../src/cms.ts";
 import { CMS_MIGRATIONS } from "../../src/cms-migrations.ts";
@@ -63,6 +64,9 @@ describe("migration 0088: the Workflow schema in one migration", () => {
         const index = `idx_${env.cmsSchema}_sessions_parent`;
         try {
             // 20,000 sessions under 500 parents; the chat of interest has 40 children, 10 of them Workflows.
+            // The parents first, as live roots: a child inherits its identity from its parent.
+            await direct.query(`INSERT INTO ${s}.sessions (session_id, state) SELECT 'parent-' || p, 'running'
+                  FROM generate_series(0, 499) AS p CROSS JOIN LATERAL ${defaultRootIdentity("('parent-' || p)")}`);
             await direct.query(`INSERT INTO ${s}.sessions (session_id, parent_session_id, session_kind, state)
                 SELECT 'child-' || g, 'parent-' || (g % 500), CASE WHEN g % 4 = 0 THEN 'workflow' ELSE 'agent' END, 'running'
                   FROM generate_series(1, 20000) AS g`);

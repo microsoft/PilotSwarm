@@ -6,10 +6,16 @@ import { PilotSwarmWorker } from "../../src/worker.ts";
 import { SessionManager } from "../../src/session-manager.ts";
 import { ManagedSession } from "../../src/managed-session.ts";
 import { capabilityRef } from "../../src/capability-catalog.ts";
+import { cliMcpView } from "../helpers/mcp-launch.mjs";
+// IDENT-MANIFEST: a tool or MCP method without an identity row is offered to nobody (TOOL_UNDECLARED,
+// MCP_TOOL_UNDECLARED). These fixtures declare the rows their deployment would declare, through the public API.
+import { declareMcpToolIdentities, declareToolIdentity, mcpTransportBindingOf, publishMcpToolPolicy, resetIdentityRegistryForTests, sealIdentityRegistry, validateToolIdentityDeclarations } from "../../src/identity-registry.ts";
+import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../src/builtin-tool-names.ts";
 
 const owner = { provider: "test", subject: "capability-owner", email: null, displayName: null };
 const cleanup = [];
 afterEach(async () => { while (cleanup.length) await cleanup.pop()(); });
+afterEach(() => resetIdentityRegistryForTests());
 
 function packageSource() {
     const packageTool = { name: "package_lookup", description: "Look up package data", parameters: { type: "object" },
@@ -33,6 +39,7 @@ async function fixture({ child = false, workerFactory, config: bindingConfig = {
         parentSessionId: child ? "parent-session" : null, rootSessionId: child ? "parent-session" : "capability-session" };
     const rows = new Map([[row.sessionId, row], ["parent-session", { ...row, sessionId: "parent-session", parentSessionId: null }]]);
     const catalog = {
+        getSessionIdentity: async id => ({ mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" }),
         getSession: async id => rows.get(id) ?? null,
         getUserRole: async () => ({ role: "user", seenAt: new Date() }),
         recordEvents: async () => {},
@@ -43,6 +50,18 @@ async function fixture({ child = false, workerFactory, config: bindingConfig = {
             return true;
         },
     };
+    if (!worker) {
+        // Without a worker, the fixture does what a worker does at start: declare, seal, bind the inventory, publish the
+        // MCP catalog. packageSource's tool is not marked as a package tool (held: FIXTURE-MARKPACKAGETOOL), so its row
+        // is "tool:package_lookup". This manager has no deployment MCP list, so its canonical id for package_mcp is the
+        // plain name (SessionManager canonicalMcpServerId).
+        declareToolIdentity("tool:package_lookup", { runAs: "inherit" });
+        declareMcpToolIdentities({ package_mcp: { tools: { read: { runAs: "inherit" } } } });
+        sealIdentityRegistry();
+        validateToolIdentityDeclarations({ builtins: [...new Set([...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])],
+            tools: ["package_lookup"] });
+        publishMcpToolPolicy({ catalog: { package_mcp: mcpTransportBindingOf(source.mcpServers.package_mcp) } });
+    }
     const manager = worker?.sessionManager ?? new SessionManager(undefined, null, {
         frameworkBasePrompt: "legacy base", nativeSubagents: "off", getCapabilitySources: () => [source],
     }, dir);
@@ -53,7 +72,7 @@ async function fixture({ child = false, workerFactory, config: bindingConfig = {
         mkdirSync(join(worker?.config.sessionStateDir ?? dir, config.sessionId), { recursive: true });
         const handle = { sessionId: config.sessionId, disconnect: vi.fn(async () => {}), registerTools: vi.fn(),
             rpc: { tasks: { list: vi.fn(async () => ({ tasks: [] })) } } };
-        opened.push({ config, handle });
+        opened.push({ config: { ...config, mcpServers: cliMcpView(manager, config.mcpServers) }, handle });
         return handle;
     };
     manager.ensureClient = async () => ({ createSession: async config => open(config),
@@ -84,6 +103,7 @@ function restrictedWorker(dir, { allowedAgents, namespace = "fixture", name = "a
     writeFileSync(modelProvidersPath, JSON.stringify({ providers: [
         { id: "fixture", type: "openai", baseUrl: "https://example.test/v1", apiKey: "synthetic", models: ["gpt-test"] },
     ] }));
+    declareMcpToolIdentities({ restricted_mcp: { tools: { read: { runAs: "inherit" } } } });
     const worker = new PilotSwarmWorker({
         pluginDirs: [base], sessionStateDir: join(dir, "sessions"), modelProvidersPath,
     });
@@ -169,6 +189,31 @@ describe("durable package capability lifecycle", () => {
         await expect(h.turn(0)).rejects.toMatchObject({ code: "BOUND_AGENT_PACKAGE_UNAVAILABLE" });
         expect(h.opened).toEqual([]);
         expect(h.state).toEqual({ revision: 0, selections: [] });
+    });
+
+    it("the CLI is given only a local gate address for an HTTP MCP server, never its upstream URL", async () => {
+        const h = await fixture();
+        // What the CLI itself receives, before any test-side mapping (cliMcpView is applied only to h.opened).
+        const raw = [];
+        const ensureClient = h.manager.ensureClient;
+        h.manager.ensureClient = async () => {
+            const client = await ensureClient();
+            return { ...client,
+                createSession: async config => { raw.push(structuredClone({ mcpServers: config.mcpServers ?? {} })); return client.createSession(config); },
+                resumeSession: async (id, config) => { raw.push(structuredClone({ mcpServers: config.mcpServers ?? {} })); return client.resumeSession(id, config); } };
+        };
+        const first = await h.turn(0);
+        await first.config.capabilityServices.use({ source_ref: capabilityRef(h.source.id, h.source.revision, "source"),
+            tools: ["package_lookup"], mcp_servers: ["package_mcp"], expected_revision: 0, request_id: "attach-gate" });
+        await h.turn(1);
+        const cli = raw.at(-1).mcpServers.package_mcp;
+        expect(cli).toMatchObject({ type: "http" });
+        const gate = new URL(cli.url);
+        expect(["127.0.0.1", "localhost", "[::1]"]).toContain(gate.hostname);
+        expect(JSON.stringify(raw)).not.toContain("example.test");
+        expect(cli).not.toHaveProperty("headers");
+        // Only the test-side view maps the gate address back to the published upstream.
+        expect(h.opened.at(-1).config.mcpServers.package_mcp.url).toBe("https://example.test/mcp");
     });
 
     it("keeps discovery tools additive in V1 and rebinds the same session after an exact package selection", async () => {

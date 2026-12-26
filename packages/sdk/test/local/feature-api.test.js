@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, afterAll, describe, it, expect } from "vitest";
+import { ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import express from "express";
@@ -19,6 +20,7 @@ const url = process.env.PS_TEST_DATABASE_URL || "postgresql://postgres:postgres@
 let catalog, server, clients, aliceId, bobId, runtime;
 const pool = new pg.Pool({ connectionString: url });
 beforeAll(async () => {
+    await ensureTestCatalogSchema(schema, { store: url });
     catalog = await PgSessionCatalog.create(url, schema); await catalog.initialize();
     for (const subject of ["admin", "alice", "bob"]) await catalog.setUserProfileSettings({ provider: "test", subject }, {});
     const admin = { principal: { provider: "test", subject: "admin" }, isAdmin: true };

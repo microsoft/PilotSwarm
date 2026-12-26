@@ -39,6 +39,9 @@ import {
     getContextHeaderBadge,
 } from "./context-usage.js";
 import { canonicalSystemTitle } from "./system-titles.js";
+import { identityTokenApprovalDetails, identityTokenServiceLabel } from "./identity-token-prompt.js";
+import { defaultBindableIdentityId, identityPickerView, sessionBoundToNonDefaultIdentity, sessionIdentityLabel,
+    LEGACY_MANAGED_IDENTITY_ID, LEGACY_USER_IDENTITY_ID } from "./identity-ui.js";
 import { isWorkflowSession, WORKFLOW_SESSION_GLYPH } from "./workflow-sessions.js";
 import { isWorkflowChild, sessionGrowsWorkflows, WORKFLOW_OWNER_MARK_TITLE, workflowHighlightedSessionId, workflowNodeSessionTitle, workflowRowTitle, workflowStateOf,
 } from "./workflow-owner.js";
@@ -1390,6 +1393,13 @@ function buildSessionRowView(entry, session, state, totalDescendantCounts, visib
         if (modelLabel) { titleRuns.push({ text: " · ", color: "gray" }); titleRuns.push({ text: modelLabel, color: "green" }); }
     }
 
+    // A session bound to a non-default identity wears a badge next to its title. Tagged so the portal draws a chip.
+    if (sessionBoundToNonDefaultIdentity(session, defaultBindableIdentityId(state))) titleRuns.push(identityBadgeRun(state, session));
+    // A session (or the root of a tree) with a token request waiting for the owner's Allow.
+    if (identityApprovalPending(state, session?.sessionId)) titleRuns.push(identityPendingRun());
+    // A session (or the root of a tree) whose sign-in request expired unanswered: it waits for the owner to wake it.
+    else if (identityApprovalWaiting(state, session?.sessionId)) titleRuns.push(identityWaitingRun());
+
     const collapseBadge = getCollapseBadge(session?.sessionId, entry, totalDescendantCounts, visibleDescendantCounts);
     if (collapseBadge) {
         // Tagged `role: "collapseBadge"` so renderers that clip the title can
@@ -1645,16 +1655,23 @@ function sessionSearchIndex(state) {
     return index;
 }
 
+const IDENTITY_WAITING_FILTER = /(?:^|\s)waiting:me(?=\s|$)/i;
+const IDENTITY_WAITING_FILTER_ALL = /(?:^|\s)waiting:me(?=\s|$)/gi;
+
 function buildSearchedSessionFlat(state, query) {
     const existingFlat = Array.isArray(state.sessions?.flat) ? state.sessions.flat : [];
     if (!query) return existingFlat;
     const cached = searchedSessionFlatCache.get(existingFlat);
     const deps = [state.sessions?.byId, state.sessions?.ownerFilter, state.auth, state.sessions?.orderById,
-        state.sessions?.pinnedIds, (state.sessions?.sortMode && state.sessions.sortMode !== "saved" ? state.sessions.sortSnapshot : state.sessions?.manualOrder), state.sessions?.filterExceptionId];
+        state.sessions?.pinnedIds, (state.sessions?.sortMode && state.sessions.sortMode !== "saved" ? state.sessions.sortSnapshot : state.sessions?.manualOrder), state.sessions?.filterExceptionId,
+        state.identityApprovals?.waiting];
     if (cached?.query === query && sameRowDeps(cached.deps, deps)) return cached.result;
 
     const byId = state.sessions?.byId || {};
-    const parsed = parseSessionSearchQuery(query);
+    // `waiting:me` keeps only sessions waiting on the signed-in owner's approval (and their trees); other words still search.
+    const waitingOnly = IDENTITY_WAITING_FILTER.test(query);
+    const textQuery = waitingOnly ? query.replace(IDENTITY_WAITING_FILTER_ALL, " ").trim() : query;
+    const parsed = parseSessionSearchQuery(textQuery);
     const { expanded, parentById, entryById, baseIndex, bandById, documents } = sessionSearchIndex(state);
 
     const ownerFilter = state.sessions?.ownerFilter;
@@ -1663,7 +1680,8 @@ function buildSearchedSessionFlat(state, query) {
         if (entry.virtual) continue;
         const session = byId[entry.sessionId] || entry.standIn;
         if (!session || !matchesOwnerFilter(session, ownerFilter, state.auth || {}, byId)) continue;
-        const score = scoreSessionSearchDocument(documents.get(entry.sessionId), parsed);
+        if (waitingOnly && !identityApprovalWaiting(state, entry.sessionId)) continue;
+        const score = textQuery ? scoreSessionSearchDocument(documents.get(entry.sessionId), parsed) : 1;
         if (score > 0) directScores.set(entry.sessionId, score);
     }
     const matchedIds = new Set(directScores.keys());
@@ -1932,6 +1950,10 @@ export function selectSessionRows(state) {
             // back a row built before the draw and the marker never appears.
             state.canvas?.bySessionId?.[entry.sessionId],
             state.canvas?.prefs?.[entry.sessionId],
+            identityApprovalPending(state, entry.sessionId),
+            identityApprovalWaiting(state, entry.sessionId),
+            // The identity badge reads its label (and the default) from the last identity list.
+            state.bindableIdentities?.items,
             // Why the session is parked, if it is. `session` above changes
             // identity whenever this does, so this entry is belt and braces —
             // but a row's inputs should be readable off this list, and a
@@ -4448,6 +4470,8 @@ export function selectChatPaneChrome(state, options = {}) {
         ? options.growsWorkflows
         : sessionGrowsWorkflows(state, session.sessionId);
     if (!session.isSystem && growsWorkflows) title.push(workflowOwnerMarkRun());
+    // A session bound to a non-default identity says so beside its title.
+    if (sessionBoundToNonDefaultIdentity(session, defaultBindableIdentityId(state))) title.push(identityBadgeRun(state, session));
 
     const collapseBadge = Number.isFinite(options?.collapseBadgeCount)
         ? (options.collapseBadgeCount > 0 ? { text: `[+${options.collapseBadgeCount}]`, color: "cyan" } : null)
@@ -5503,9 +5527,11 @@ export function selectAdminConsole(state) {
     // hosts; `kind` drives affordances (section rows switch panes, package
     // rows select a package).
     const motdReadable = canReadMotd(state);
-    const section = ["providers", "packages", "workers", "features", "appearance", "webhooks", ...(motdReadable ? ["motd"] : [])].includes(admin.section) ? admin.section : "providers";
+    const connectedAvailable = admin.connectedSessions?.available === true;
+    const section = ["providers", "packages", "workers", "features", "appearance", "webhooks", ...(motdReadable ? ["motd"] : []), ...(connectedAvailable ? ["connected"] : [])].includes(admin.section) ? admin.section : "providers";
     const settingsTree = [
         { id: "appearance", kind: "section", depth: 0, label: "Appearance", selected: section === "appearance" },
+        ...(connectedAvailable ? [{ id: "connected", kind: "section", depth: 0, label: "Connected sessions", selected: section === "connected" }] : []),
         { id: "providers", kind: "section", depth: 0, label: "Model Providers", selected: false },
         { id: "myProviders", kind: "subsection", depth: 1, label: "My Providers", selected: section === "providers" && providerPage === "mine" },
         ...(isAdmin ? [{ id: "sharedProviders", kind: "subsection", depth: 1, label: "Shared Providers", selected: section === "providers" && providerPage === "shared" }] : []),
@@ -6861,7 +6887,9 @@ export function selectStatusBar(state) {
             // Every row is an agent now, so Enter always starts one. The
             // arrows are no longer named because they no longer do anything
             // here — they belong to the search box, where they move the caret.
-            right: "type to search · up/down move · enter start · esc cancel",
+            right: state.ui.modal.identity
+                ? "type to search · up/down move · alt+←/→ identity · enter start · esc cancel"
+                : "type to search · up/down move · enter start · esc cancel",
         };
     }
     if (state.ui.modal?.type === "sessionGroupPicker") {
@@ -8155,6 +8183,72 @@ export function workflowPickerDetailsLines(item, chosenModel = null) {
     ];
 }
 
+// The badge names the bound identity (the view's identityLabel, else the list's label, else the raw id); a legacy row
+// without a label, or one without an id, reads "Not default".
+function identityBadgeRun(state, session) {
+    const id = session?.identityId;
+    const legacy = id === LEGACY_MANAGED_IDENTITY_ID || id === LEGACY_USER_IDENTITY_ID;
+    const label = (session?.identityLabel || !legacy) ? sessionIdentityLabel(state, session) : null;
+    return { text: ` ${label || "Not default"}`, color: "yellow", role: "identityBadge" };
+}
+
+function identityPendingRun() {
+    return { text: " Needs your Allow", color: "red", role: "identityPending" };
+}
+
+function identityWaitingRun() {
+    return { text: " Waiting for you", color: "magenta", role: "identityWaiting" };
+}
+
+/** Whether this session, or a session in its tree, waits on the owner's approval after a request expired unanswered. */
+function identityApprovalWaiting(state, sessionId) {
+    const waiting = state?.identityApprovals?.waiting;
+    if (!sessionId || !Array.isArray(waiting) || waiting.length === 0) return false;
+    return waiting.some((row) => row.sessionId === sessionId || row.rootSessionId === sessionId);
+}
+
+export const IDENTITY_WAITING_BAR_TEXT = "Waiting on your approval";
+export const IDENTITY_WAITING_BAR_BUTTON = "Retry and ask me";
+
+/**
+ * The bar at the bottom of the chat pane while the shown session (or a session in its tree, when the root is shown)
+ * waits on the owner's approval. Its button wakes the waiting session, which asks again with a fresh request.
+ */
+export function selectIdentityWaitingBar(state) {
+    const activeId = state?.sessions?.activeSessionId;
+    const waiting = state?.identityApprovals?.waiting;
+    if (!activeId || !Array.isArray(waiting) || waiting.length === 0) return null;
+    const row = waiting.find((w) => w.sessionId === activeId) || waiting.find((w) => w.rootSessionId === activeId);
+    if (!row) return null;
+    return { sessionId: row.sessionId, text: IDENTITY_WAITING_BAR_TEXT, buttonLabel: IDENTITY_WAITING_BAR_BUTTON };
+}
+
+export const IDENTITY_PARKED_BAR_BUTTON = "Review";
+
+/**
+ * A sign-in request the owner closed without answering. It is still open: the bar names its service and Review shows
+ * its prompt again. The shown session's own request (or its tree's) is preferred; otherwise the oldest one, so a
+ * closed request never waits out of sight.
+ */
+export function selectIdentityParkedBar(state) {
+    const parked = state?.identityApprovals?.parked;
+    if (!Array.isArray(parked) || parked.length === 0) return null;
+    const activeId = state?.sessions?.activeSessionId;
+    const row = parked.find((r) => r.sessionId === activeId || r.rootSessionId === activeId) || parked[0];
+    return {
+        requestId: row.requestId,
+        text: `${identityTokenServiceLabel(row.resource, row.provider)} access request not answered${parked.length > 1 ? ` (${parked.length} waiting)` : ""}`,
+        buttonLabel: IDENTITY_PARKED_BAR_BUTTON,
+    };
+}
+
+/** Whether a queued token approval request comes from this session or from a session in its tree. */
+function identityApprovalPending(state, sessionId) {
+    const queue = state?.identityApprovals?.queue;
+    if (!sessionId || !Array.isArray(queue) || queue.length === 0) return false;
+    return queue.some((request) => request.sessionId === sessionId || request.rootSessionId === sessionId);
+}
+
 export function selectSessionAgentPickerModal(state, maxWidth = 76) {
     const modal = state.ui.modal;
     if (!modal || modal.type !== "sessionAgentPicker") return null;
@@ -8242,8 +8336,20 @@ export function selectSessionAgentPickerModal(state, maxWidth = 76) {
     const selectedItem = items[selectedIndex] || null;
     const selectedModel = modal.sessionOptions?.model || null;
     const selectedReasoningEffort = modal.sessionOptions?.reasoningEffort || null;
+    // The Identity line, and the notice its deployment registered for the chosen identity.
+    const identityView = identityPickerView(modal.identity, selectedItem);
+    const chosenIdentity = identityView?.options.find((row) => row.id === identityView.selectedId) || null;
+    const identityLines = [
+        [{
+            text: chosenIdentity
+                ? `Identity: ${chosenIdentity.label}`
+                : identityView ? `Identity: ${identityView.message || "none chosen"}` : "Identity: the deployment's default",
+            color: identityView?.status === "error" ? "red" : "gray",
+        }],
+        ...(chosenIdentity?.notice ?? []).map((line) => [{ text: line, color: "yellow" }]),
+    ];
     const detailsLines = selectedItem?.kind === "workflow"
-        ? workflowPickerDetailsLines(selectedItem, selectedModel)
+        ? [...workflowPickerDetailsLines(selectedItem, selectedModel), [{ text: "", color: "gray" }], ...identityLines]
         : selectedItem?.kind === "section"
         ? [
             [{ text: selectedItem.title || "Section", color: "white", bold: true }],
@@ -8287,6 +8393,7 @@ export function selectSessionAgentPickerModal(state, maxWidth = 76) {
                 : []),
             ...(selectedModel ? [[{ text: `Model: ${selectedModel}`, color: "gray" }]] : []),
             ...(selectedReasoningEffort ? [[{ text: `Reasoning: ${selectedReasoningEffort}`, color: "gray" }]] : []),
+            ...identityLines,
             [{ text: "", color: "gray" }],
             [{
                 text: selectedItem.description || (
@@ -8314,6 +8421,7 @@ export function selectSessionAgentPickerModal(state, maxWidth = 76) {
         selectedRowIndex: selectedRowIndex >= 0 ? selectedRowIndex : 0,
         detailsTitle: selectedItem?.kind === "workflow" ? "Workflow card" : "Agent Details",
         detailsLines,
+        identity: identityView,
         idealWidth: Math.min(
             Math.max(
                 52,
@@ -9375,6 +9483,14 @@ function buildSessionStatsLines(state, session, maxWidth) {
         { text: "Type     ", color: "cyan", bold: true },
         { text: ownerType, color: ownerType === "user" ? "white" : "gray" },
     ], w));
+    // The bound identity, read-only: a session's binding never changes.
+    const identityLabel = sessionIdentityLabel(state, session);
+    if (identityLabel) {
+        lines.push(fitRuns([
+            { text: "Identity ", color: "cyan", bold: true },
+            { text: identityLabel, color: "white" },
+        ], w));
+    }
     if (summary.agentId) {
         lines.push(fitRuns([
             { text: "Agent    ", color: "cyan", bold: true },
@@ -10544,6 +10660,15 @@ export function selectThemePickerModal(state, maxWidth = 80) {
     };
 }
 
+/** The asking session's title, read from the session list when the prompt renders; never from the request. */
+function identityTokenLiveTitle(state, modal) {
+    const request = modal.identityTokenRequest;
+    const sessionId = request.askingSessionId || request.sessionId;
+    const listed = sessionId ? state.sessions?.byId?.[sessionId] : null;
+    if (listed) return typeof listed.title === "string" ? listed.title : "";
+    return typeof modal.identityTokenSessionTitle === "string" ? modal.identityTokenSessionTitle : "";
+}
+
 export function selectConfirmModal(state) {
     const modal = state.ui.modal;
     if (!modal || modal.type !== "confirm") return null;
@@ -10551,7 +10676,30 @@ export function selectConfirmModal(state) {
         title: modal.title || "Confirm",
         message: modal.message || "Are you sure?",
         confirmLabel: modal.confirmLabel || "Confirm",
+        cancelLabel: modal.cancelLabel || "Cancel",
+        // A sign-in prompt is answered only by its own buttons: a click beside it does nothing, and its cancel button is Deny.
+        closesOnBackdrop: modal.action !== "identityTokenApproval",
+        cancelDenies: modal.action === "identityTokenApproval",
+        details: modal.action === "identityTokenApproval" && modal.identityTokenRequest
+            ? identityTokenApprovalDetails(modal.identityTokenRequest, identityTokenLiveTitle(state, modal))
+            : [],
+        queueText: modal.identityTokenQueue?.total > 1
+            ? `Request ${modal.identityTokenQueue.position} of ${modal.identityTokenQueue.total} waiting for you`
+            : null,
+        countdownText: modal.action === "identityTokenApproval" ? identityTokenCountdownText(modal.identityTokenRequest?.expiresAt) : null,
+        expiresAt: modal.action === "identityTokenApproval" ? (modal.identityTokenRequest?.expiresAt ?? null) : null,
+        errorText: modal.action === "identityTokenApproval" && typeof modal.identityTokenRequest?.retryError === "string"
+            ? modal.identityTokenRequest.retryError
+            : null,
     };
+}
+
+/** Time left to answer a sign-in request, as "Expires in m:ss"; null when the request has no end time. */
+export function identityTokenCountdownText(expiresAt, now = Date.now()) {
+    const end = Number(expiresAt);
+    if (!Number.isFinite(end) || end <= 0) return null;
+    const seconds = Math.max(0, Math.ceil((end - now) / 1000));
+    return `Expires in ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 export const COMPOSER_UPLOAD_INTENT_SESSION_ID = "__composer_default_session__";
 

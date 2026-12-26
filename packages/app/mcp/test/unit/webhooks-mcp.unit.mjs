@@ -8,7 +8,7 @@ function makeCtx(admin) {
     const calls = [];
     const mgmt = {
         async listSessions() { return []; },
-        async getSession(id) { return { sessionId: id, state: "idle" }; },
+        async getSession(id) { return { sessionId: id, identityMode: "default", state: "idle" }; },
         async getDefaultModel() { return "mock:model"; },
         async raiseSignal(sessionId, name, opts) {
             calls.push({ op: "raiseSignal", sessionId, name, opts });

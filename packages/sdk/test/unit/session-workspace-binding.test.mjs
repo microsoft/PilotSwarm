@@ -18,6 +18,7 @@ import {
     withWorkspaceChangeDeny,
 } from "../../dist/session-manager.js";
 import { ManagedSession } from "../../dist/managed-session.js";
+import { assertFileHooksDefault } from "../helpers/identity-mode.mjs";
 import { orchestrationSupportsWorkspaces } from "../../dist/workspace.js";
 
 const WORKSPACE = { schema: 1, root: "a", folder: "repo-x" };
@@ -99,7 +100,7 @@ test("a session without a workspace gets no new SDK keys, its own cwd, and the p
     await h.manager.getOrCreate("plain", { workingDirectory: "/home/app" }, { turnIndex: 0 });
     const sdk = h.calls.at(-1).config;
     assert.equal(sdk.workingDirectory, "/home/app");
-    assert.equal("enableFileHooks" in sdk, false);
+    assertFileHooksDefault(assert, sdk);
     assert.equal("skipCustomInstructions" in sdk, false);
     assert.equal(h.clientArgs.at(-1)[2], undefined, "no workspace root in the pool key");
     assert.equal(h.manager.sessionClientKeys.get("plain").includes("workspace-root"), false);

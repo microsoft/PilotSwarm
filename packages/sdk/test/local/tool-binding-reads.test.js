@@ -5,9 +5,15 @@ import { WORKFLOW_PARENT_CONTEXT_UNAVAILABLE, WorkflowToolAuthorityError } from 
 import { WorkflowPackageCheckError } from "../../src/workflow/package-pins.ts";
 import { PilotSwarmWorker } from "../../src/worker.ts";
 import { join } from "node:path";
+// IDENT-MANIFEST: a deployment tool or MCP method without an identity row is offered to nobody (TOOL_UNDECLARED,
+// MCP_TOOL_UNDECLARED). The fixture declares the rows its deployment would, then binds them to its registered inventory
+// as a worker does at start.
+import { declareMcpToolIdentities, declareToolIdentity, mcpTransportBindingOf, publishMcpToolPolicy, resetIdentityRegistryForTests, sealIdentityRegistry, validateToolIdentityDeclarations } from "../../src/identity-registry.ts";
+import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../src/builtin-tool-names.ts";
 
 const fixtures = [];
 afterEach(async () => { while (fixtures.length) await fixtures.pop().close(); });
+afterEach(() => resetIdentityRegistryForTests());
 
 async function fixture({ named = false, published = false, step = false, mcp = false, policy, sibling = false,
     revision = "one" } = {}) {
@@ -26,6 +32,12 @@ async function fixture({ named = false, published = false, step = false, mcp = f
         h.catalog.getSessionCapabilities = async () => ({ revision: 1,
             selections: [{ sourceId: source.id, tools: [tool.name], mcpServers: ["lookup"] }] });
     }
+    for (const name of source.tools.keys()) declareToolIdentity(`tool:${name}`, { runAs: "inherit" });
+    if (mcp) declareMcpToolIdentities({ lookup: { tools: { read: { runAs: "inherit" } } } });
+    sealIdentityRegistry();
+    validateToolIdentityDeclarations({ builtins: [...new Set([...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])],
+        tools: [...source.tools.keys()] });
+    if (mcp) publishMcpToolPolicy({ catalog: { lookup: mcpTransportBindingOf(source.mcpServers.lookup) } });
     if (published) {
         const version = { semver: "1.0.0", sha256: source.revision };
         h.packages.set(source.id, { packageId: source.id, name: source.name, scope: "shared", enabled: true,
@@ -124,7 +136,8 @@ describe("delegated tool authority read budgets", () => {
         const executor = await h.manager.openWorkflowToolExecutor("script", binding, 0);
         try {
             const catalogReads = h.reads.filter(read => !["listAgentPackages", "getAgentPackage"].includes(read.name));
-            expect(catalogReads).toHaveLength(10);
+            expect(catalogReads).toHaveLength(11);
+            expect(catalogReads.filter(read => read.name === "getSession" && read.id === "parent")).toHaveLength(4);
             expect(catalogReads.filter(read => read.name === "getSessionCreationConfig")).toHaveLength(1);
             expect(catalogReads.filter(read => read.name === "getSessionCapabilities")).toHaveLength(0);
         } finally {
@@ -180,7 +193,8 @@ describe("delegated tool authority read budgets", () => {
         const h = await fixture();
         h.reads.length = 0;
         await h.turn("child", 1);
-        expect(h.reads.filter(read => read.name === "getSessionCreationConfig" || read.id === "parent")).toEqual([]);
+        expect(h.reads.filter(read => read.name === "getSessionCreationConfig" || (read.id === "parent" && read.name !== "getSession"))).toEqual([]);
+        expect(h.reads.filter(read => read.name === "getSession" && read.id === "parent")).toHaveLength(1);
     });
 
     it("the cold admission deduplicates the creation read and does not read a spawn parent", async () => {
@@ -189,7 +203,7 @@ describe("delegated tool authority read budgets", () => {
         h.reads.length = 0;
         await h.turn("child", 1);
         expect(h.reads.filter(read => read.name === "getSessionCreationConfig")).toHaveLength(1);
-        expect(h.reads.filter(read => read.name === "getSession" && read.id === "parent")).toEqual([]);
+        expect(h.reads.filter(read => read.name === "getSession" && read.id === "parent")).toHaveLength(1);
         const creation = h.reads.findIndex(read => read.name === "getSessionCreationConfig");
         expect(h.reads.slice(0, creation).filter(read => read.name === "getSession")).toHaveLength(1);
     });

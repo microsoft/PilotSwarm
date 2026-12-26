@@ -22,7 +22,7 @@ export {
     OWNER_ONLY_ARTIFACT_PATTERN,
     isOwnerOnlyArtifact,
 } from "./src/session-authz.js";
-export { ApiClient } from "./src/api-client.js";
+export { ApiClient, NON_PERSONAL_HEADER } from "./src/api-client.js";
 export { ADMIN_SCOPE_POLICY_VERSION, ADMIN_SCOPES, loadAdminScope, validateAdminScope, adminCanAccessResource, adminCapabilities } from "./src/admin-scope.js";
 export * from "./src/admin-diagnostics.js";
 export { createCanvasLiveMirror, jsonMergePatch } from "./src/canvas-live-mirror.js";
@@ -39,6 +39,7 @@ export {
     isReservedCanvasArtifact,
 } from "./src/canvas-slots.js";
 export { HttpApiTransport } from "./src/http-api-transport.js";
+export { NAMED_CREATE_OPERATIONS, bindCheckUnavailable, namedCreateOutcome, callNamedCreate, sendCreate, readSenderSelector } from "./src/named-create.js";
 export { requireWorkflowRerun, sendsWorkflowRerun } from "./src/workflow-rerun-guard.js";
 export {
     NON_MANAGEMENT_OPERATION_OWNERS,

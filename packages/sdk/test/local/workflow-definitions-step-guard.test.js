@@ -16,6 +16,7 @@ import { canonicalJson } from "../../src/workflow/json.ts";
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
 import { startSessionWorkflowTest } from "../../src/workflow/definition-test.ts";
 import { WORKFLOW_CONTROLLER_VERSION, workflowAgentChildSessionId, workflowLiveControllerInstanceId } from "../../src/workflow/runtime.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -50,7 +51,7 @@ async function stepFixture(env) {
     await catalog.initialize();
     const store = catalog.workflowStore();
     const ownerSession = randomUUID();
-    await catalog.createSession(ownerSession, { owner: OWNER });
+    await catalog.createSession(ownerSession, { owner: OWNER, ...rootBinding() });
     const workflowSessionId = randomUUID();
     const runId = randomUUID();
     const compiled = compileWorkflow(STEP_YAML);

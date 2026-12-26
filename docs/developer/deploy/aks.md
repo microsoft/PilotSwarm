@@ -788,6 +788,20 @@ there, block the address another way (for example, the AKS IMDS restriction)
 or set `PILOTSWARM_WORKFLOW_SCRIPTS=0`. `scripts/deploy-aks.sh` applies both
 files.
 
+To limit the Workflow step kinds, set `PILOTSWARM_WORKFLOW_STEP_KINDS` (for
+example `default=agent,script,decision,spawn`) to the same value on the
+workers, the portal and the MCP server. The list applies to every identity.
+Unset allows every kind; a malformed or blank value, or a retired `managed=` or
+`user=` entry, stops the pod at startup. See
+[Configuration](../reference/configuration.md).
+
+> **Drain old workers first.** Only workers built with this setting enforce
+> it. Drain or replace every worker that does not enforce it (an older image)
+> before you rely on the policy: such a worker still runs every step kind it
+> picks up. Each enforcing worker checks the current value again before a
+> step's effect starts and on each retry, so a step admitted under an older
+> policy is refused once the new value is live.
+
 ### Verify
 
 ```bash
@@ -1029,6 +1043,69 @@ WHERE rerun_of_run_id IS NOT NULL AND status IN ('admitted', 'running', 'paused'
 
 (Prefix the table with the deployment's Workflow schema.) Then stop every
 worker, deploy the older release, and start them. The `0104` columns stay.
+
+### Upgrading to orchestration 1.0.90 (regeneration activities carry the request's mode)
+
+Session orchestration 1.0.90 passes each regeneration's mode (`requestedMode`) to its distill activities; only
+an explicit `"llm"` mode may use a model. A session that was regenerating on 1.0.89 (main's signals release) when the
+new workers start keeps replaying on the frozen 1.0.89: its regeneration completes with the deterministic package (no
+model), and the session moves to 1.0.90 at that regeneration's flip or its next turn. No drain step is needed, except
+for an environment that ran a PR 457 build (below).
+
+### Environments that ran a PR 457 (owner-bound identities) build before the merge with main's signals release
+
+The merged build renumbers two things that a PR 457 build already wrote, so such an environment must be drained and
+reset before it runs the merged build. An environment that ran only main's releases needs nothing extra.
+
+- **Orchestration.** PR 457 builds froze their own 1.0.89 (the queued-message recheck) and ran 1.0.90. In the merged
+  build, 1.0.89 is main's signals tree and the recheck is in 1.0.90. A session that a PR 457 worker recorded at 1.0.89
+  in the middle of a queued-message recheck would replay on main's 1.0.89 and fail as nondeterministic. A session that
+  a PR 457 worker recorded at 1.0.90 has history from a different 1.0.90.
+- **CMS migrations.** PR 457 builds recorded interim identity migrations (0112..0119, later 0113..0121). The final build
+  has main's 0112 webhooks migration and the identity migrations 0114 `logical_identities`, 0115
+  `identity_token_store` and 0116 `identity_eligibility`. A database that recorded an interim build's identity
+  migrations is refused at startup (`IDENTITY_SCHEMA_HISTORY_MIXED`) and must be reset; it is never converted.
+
+Before you upgrade such an environment: stop every worker, then either drain it (no running or pending sessions,
+no queued messages), or reset its session state, CMS schema and duroxide schema. Then deploy the merged build and
+start the workers.
+
+### Store lifecycle jobs (runtime never migrates)
+
+From this release a worker or portal never creates or migrates its stores; it refuses to start on a store that is not
+exactly at its generation (see configuration.md, "Store lifecycle"). Run the store step as a Job from the worker image,
+with the worker's storage settings and a login that owns the schemas:
+
+- a new deployment: `pilotswarm-store init` once (every schema must be absent);
+- an upgrade: stop and exclude the old workloads, then `pilotswarm-store migrate --approved-roles <the job's role and
+  any role allowed to stay connected> [--denied-roles <old runtime logins>] [--identities <module>]`; start the new
+  workers after it reports `done`. `--dry-run` reports what is pending and the exclusion evidence without writing.
+  The first write closes the store (its transition record is not `done`); a refused or interrupted run leaves it
+  closed at the recorded state, and running the same command again resumes it. A rollout job that holds a cluster
+  Lease passes its transition count as `--fencing-token` (each resume a newer one), or calls `migrateStore` with
+  `lease: { token, assertHeld }` so the loss of the Lease stops the writes.
+
+### Upgrading to orchestration 1.0.90 (queued messages rechecked at release)
+
+Session orchestration 1.0.90 rechecks each queued session message and Workflow
+message at its release (identity model step A). The release deploys like any
+other orchestration version release: existing sessions keep replaying on the
+frozen 1.0.88 and move to 1.0.90 after their next turn. While a session is still
+on an older version:
+
+- a session message to it is refused at the sender (send again after its next
+  turn);
+- a Workflow send (outside the durable intake) or a request state's request to
+  it fails `unsupported_contract`, with words that say to send the session a
+  message and start the Workflow again;
+- a session message queued for it before the upgrade without an admission is
+  dropped when it is drained.
+
+No drain step is needed before the upgrade. A queued message that an older
+execution carried as its pending prompt, or held for the budget or workspace
+gate, may have follow-ups merged into its text and cannot be split. 1.0.90
+quarantines it (it is never released) and runs one fixed wake in place of a
+pending one, so the agent continues its task without that text.
 
 ### Rolling Update
 

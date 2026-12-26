@@ -13,8 +13,9 @@ import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
 import { afterAll, afterEach, beforeAll } from "vitest";
 import { createTempSessionLayout } from "./temp-session-layout.js";
-import { resolveStorageConfig, getRuntimeStorageProvider, createFactStoreForUrl, isEnhancedFactStore } from "../../src/index.ts";
+import { resolveStorageConfig, getRuntimeStorageProvider, createFactStoreForUrl, isEnhancedFactStore, initializeNewStore } from "../../src/index.ts";
 import { timeScaleFor, timeScaler } from "./time-scale.js";
+import { runFactsMigrations } from "../../src/facts-migrator.ts";
 import { cleanupConnectPolicy, connectWithRetry, createRefCounted, probeIntervalFor, startConnectionProbe } from "./hdb-connectivity.js";
 
 // ─── Constants ───────────────────────────────────────────────────
@@ -168,6 +169,103 @@ function enhancedFactStoreUrl() {
     return url ?? runtime.url;
 }
 
+// ─── Store initialization ────────────────────────────────────────
+
+/**
+ * Create a test's stores the way a deployment creates a new store: the store initializer (plain CREATE SCHEMA per
+ * schema, then the current generation). Runtime start never creates or migrates a store, so a test schema must be
+ * initialized before a worker, client or catalog opens it. With a HorizonDB runtime the facts store manages its own
+ * schema and is left out.
+ */
+export async function initializeTestStores({ cmsSchema, factsSchema, duroxideSchema, store = DATABASE_URL }) {
+    const pgFacts = TEST_RUNTIME_PROVIDER === "postgres";
+    return initializeNewStore({
+        cms: { connectionString: store, schema: cmsSchema },
+        facts: pgFacts && factsSchema ? { connectionString: store, schema: factsSchema } : null,
+        queue: { connectionString: store, schema: duroxideSchema },
+    });
+}
+
+/**
+ * A test's own session catalog schema (and, when named, its facts schema), created as a new store by the store
+ * initializer; runtime start refuses an absent or empty schema. The schema must not exist yet.
+ */
+export async function initializeTestCatalogSchema(cmsSchema, { factsSchema = null, store = DATABASE_URL } = {}) {
+    return initializeNewStore({
+        cms: { connectionString: store, schema: cmsSchema },
+        facts: factsSchema ? { connectionString: store, schema: factsSchema } : null,
+        queue: null,
+    });
+}
+
+/**
+ * A test's own session catalog schema, created by the store initializer when it does not exist yet (a test that opens
+ * the same schema again, as a restart does, finds it). Test-only convenience: runtime never creates a store.
+ */
+export async function ensureTestCatalogSchema(cmsSchema, { store = DATABASE_URL } = {}) {
+    const client = await connectCleanupClient(store, "schema probe");
+    let exists;
+    try {
+        exists = (await client.query("SELECT 1 FROM pg_namespace WHERE nspname = $1", [cmsSchema])).rows.length === 1;
+    } finally {
+        try { await client.end(); } catch {}
+    }
+    if (!exists) await initializeTestCatalogSchema(cmsSchema, { store });
+}
+
+/**
+ * A test's own PostgreSQL facts schema, installed when it does not exist yet (plain CREATE SCHEMA, then this build's
+ * facts migrations). Test-only: a deployment's facts store comes from the store initializer with its catalog.
+ */
+export async function ensureTestFactsSchema(factsSchema, { store = DATABASE_URL } = {}) {
+    const pg = await import("pg");
+    const pool = new pg.default.Pool({ connectionString: store, max: 1 });
+    try {
+        const exists = (await pool.query("SELECT 1 FROM pg_namespace WHERE nspname = $1", [factsSchema])).rows.length === 1;
+        if (exists) return;
+        await pool.query(`CREATE SCHEMA "${factsSchema.replace(/"/g, '""')}"`);
+        await runFactsMigrations(pool, factsSchema);
+    } finally {
+        await pool.end();
+    }
+}
+
+/**
+ * A fingerprint of a test's schemas: their objects (catalog rows and their versions) and, per table, the row count and
+ * the newest row version, plus sequence positions, and each schema's owner, privileges and default privileges (a
+ * grant on the schema itself changes no object row). Equal fingerprints mean a test left the stores as initialized,
+ * so the next test reuses them instead of dropping and initializing again.
+ */
+const FINGERPRINT_SQL = `
+WITH ns AS MATERIALIZED (SELECT oid, nspname FROM pg_namespace WHERE nspname = ANY($1::text[]))
+SELECT
+  (SELECT string_agg(nspname, ',' ORDER BY nspname) FROM ns) AS schemas,
+  (SELECT string_agg(n.nspname || ':' || n.nspowner::text || ':' || COALESCE(n.nspacl::text, '-'), ',' ORDER BY n.nspname)
+     FROM pg_namespace n JOIN ns ON ns.oid = n.oid) AS nsacl,
+  (SELECT string_agg(ns.nspname || ':' || d.defaclrole::text || ':' || d.defaclobjtype::text || ':' || COALESCE(d.defaclacl::text, '-'), ','
+          ORDER BY 1) FROM pg_default_acl d JOIN ns ON ns.oid = d.defaclnamespace) AS defacl,
+  (SELECT count(*) || '/' || COALESCE(max(c.xmin::text::bigint), 0) FROM pg_class c JOIN ns ON ns.oid = c.relnamespace) AS rels,
+  (SELECT count(*) || '/' || COALESCE(max(p.xmin::text::bigint), 0) FROM pg_proc p JOIN ns ON ns.oid = p.pronamespace) AS procs,
+  (SELECT count(*) || '/' || COALESCE(max(k.xmin::text::bigint), 0) FROM pg_constraint k JOIN ns ON ns.oid = k.connamespace) AS cons,
+  (SELECT count(*) || '/' || COALESCE(max(g.xmin::text::bigint), 0) FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid JOIN ns ON ns.oid = c.relnamespace) AS trigs,
+  (SELECT count(*) || '/' || COALESCE(max(a.xmin::text::bigint), 0) FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN ns ON ns.oid = c.relnamespace) AS atts,
+  (SELECT string_agg(s.schemaname || '.' || s.sequencename || '=' || COALESCE(s.last_value::text, '-'), ',' ORDER BY 1)
+     FROM pg_sequences s WHERE s.schemaname = ANY($1::text[])) AS seqs,
+  (SELECT string_agg(ns.nspname || '.' || c.relname || '=' || (xpath('/row/f/text()', query_to_xml(format(
+          'SELECT count(*)::text || ''/'' || COALESCE(max(xmin::text::bigint), 0)::text AS f FROM %I.%I', ns.nspname, c.relname),
+          false, true, '')))[1]::text, ',' ORDER BY ns.nspname, c.relname)
+     FROM pg_class c JOIN ns ON ns.oid = c.relnamespace WHERE c.relkind IN ('r', 'p')) AS data`;
+
+async function storesFingerprint({ duroxideSchema, cmsSchema, factsSchema }) {
+    const client = await connectCleanupClient(DATABASE_URL, "schema fingerprint");
+    try {
+        const { rows: [row] } = await client.query(FINGERPRINT_SQL, [[duroxideSchema, cmsSchema, factsSchema]]);
+        return JSON.stringify(row);
+    } finally {
+        try { await client.end(); } catch {}
+    }
+}
+
 // ─── Test Environment ────────────────────────────────────────────
 
 /**
@@ -209,17 +307,37 @@ export function createTestEnv(suiteName = "test") {
         }
     }
 
-    async function reset() {
+    // The stores are initialized at once (runtime start never creates them); ready() waits for that. A reset drops and
+    // initializes them again only when the test changed them (fingerprint), so a test that never touched them is cheap.
+    const schemas = { duroxideSchema, cmsSchema, factsSchema };
+    const reusable = !enhancedFactStoreUrl();
+    let initialized = null;
+    let fingerprint = null;
+    const initialize = () => (initialized = (async () => {
+        await initializeTestStores(schemas);
+        fingerprint = reusable ? await storesFingerprint(schemas) : null;
+    })());
+    initialize().catch(() => {});
+
+    async function reset({ final = false } = {}) {
         if (existsSync(baseDir)) {
             await removeDirWithRetries(baseDir);
         }
         mkdirSync(sessionStateDir, { recursive: true });
 
+        await initialized?.catch(() => {});
+        if (!final && fingerprint !== null) {
+            try {
+                if (await storesFingerprint(schemas) === fingerprint) return;
+            } catch {}
+        }
         try {
-            await dropTestSchemas({ duroxideSchema, cmsSchema, factsSchema });
+            await dropTestSchemas(schemas);
         } catch (err) {
             console.warn(`  ⚠️  Schema cleanup warning: ${err.message}`);
         }
+        fingerprint = null;
+        if (!final) await initialize();
     }
 
     return {
@@ -232,11 +350,13 @@ export function createTestEnv(suiteName = "test") {
         timeout: TIMEOUT,
         runId,
         reset,
+        /** Resolves once the stores are initialized (the store initializer); throws if that failed. */
+        ready: () => initialized,
 
         /** Drop schemas and remove temp files. */
         async cleanup() {
             try {
-                await reset();
+                await reset({ final: true });
                 tempLayout.cleanup();
             } finally {
                 if (!probeReleased && probeIntervalFor(TEST_RUNTIME_PROVIDER) > 0) {
@@ -260,6 +380,7 @@ export function useSuiteEnv(moduleUrl, suiteName) {
 
     beforeAll(async () => {
         env = createTestEnv(label);
+        await env.ready();
     });
 
     afterEach(async () => {

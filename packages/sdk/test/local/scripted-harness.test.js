@@ -7,7 +7,7 @@
  *
  * Run: npx vitest run test/local/scripted-harness.test.js
  */
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,11 +19,15 @@ import { requestPosition, scriptTurns } from "../helpers/scripted-model.mjs";
 import { withScriptedModel } from "../helpers/scripted-workers.js";
 import { pinSessionStartVersion, sessionOrchestrationVersion } from "../helpers/pinned-start.mjs";
 import { DURABLE_SESSION_LATEST_VERSION, DURABLE_SESSION_ORCHESTRATION_REGISTRY } from "../../src/orchestration-registry.ts";
+import { resetIdentityRegistryForTests } from "../../src/identity-registry.ts";
+import { declareMcpRows } from "../helpers/tool-rows-src.js";
 
 const TIMEOUT = 180_000;
 const getEnv = useSuiteEnv(import.meta.url);
 
 describe("scripted-model harness", () => {
+    afterEach(() => resetIdentityRegistryForTests());
+
     it("counts runtime 1.0.112 context messages separately from user turns", () => {
         const position = requestPosition({ messages: [
             { role: "system", content: "instructions" },
@@ -45,6 +49,8 @@ describe("scripted-model harness", () => {
         const env = await getEnv();
         const pluginDir = join(env.baseDir, "identity-plugin");
         const callsPath = join(env.baseDir, "mcp-calls.txt");
+        // IDENT-MANIFEST: an MCP method without an identity row is offered to nobody; declare it as a deployment does.
+        declareMcpRows({ notes: ["read_note"] });
         mkdirSync(join(pluginDir, "agents"), { recursive: true });
         writeFileSync(join(pluginDir, "plugin.json"), JSON.stringify({ name: "identity-fixture", version: "1.0.0" }));
         writeFileSync(join(pluginDir, "agents", "analyst.agent.md"),

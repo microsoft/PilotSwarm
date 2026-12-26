@@ -10,11 +10,12 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import crypto from "node:crypto";
 import pg from "pg";
-import { useSuiteEnv } from "../helpers/local-env.js";
+import { useSuiteEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { createManagementClient } from "../helpers/local-workers.js";
 import { withScriptedModel } from "../helpers/scripted-workers.js";
 import { PgSessionCatalog } from "../../src/cms.ts";
 import { WebhookRuntime } from "../../src/webhook-runtime.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -40,6 +41,7 @@ describe("webhooks PostgreSQL integration (migration 0112)", () => {
     beforeAll(async () => {
         schema = `wh0111_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
         pool = new pg.Pool({ connectionString: getEnv().store, max: 4 });
+        await ensureTestCatalogSchema(schema, { store: getEnv().store });
         catalog = await PgSessionCatalog.create(getEnv().store, schema);
         await catalog.initialize();
     }, TIMEOUT);
@@ -54,7 +56,7 @@ describe("webhooks PostgreSQL integration (migration 0112)", () => {
 
     it("capability signal endpoint: mint, uniform 404, HMAC, 410 on deleted session, dedupe, outbox route & explicit disposition", { timeout: TIMEOUT }, async () => {
         const sessionId = crypto.randomUUID();
-        await catalog.createSession(sessionId, { state: "idle", title: "Signal target", owner: ALICE.principal });
+        await catalog.createSession(sessionId, { state: "idle", title: "Signal target", owner: ALICE.principal, ...rootBinding() });
 
         const raised = [];
         const secrets = new Map([["EP_HMAC", "ep-secret-123"]]);
@@ -195,7 +197,7 @@ describe("webhooks PostgreSQL integration (migration 0112)", () => {
                         failFirstCreate = false;
                         throw Object.assign(new Error("transient create failure"), { code: "TRANSIENT_ERR" });
                     }
-                    await catalog.createSession(sessionId, { state: "running", title, owner });
+                    await catalog.createSession(sessionId, { state: "running", title, owner, ...rootBinding() });
                     createdSessions.push(sessionId);
                 },
                 async raiseSignal(sid, name, opts) {
@@ -348,7 +350,7 @@ describe("webhooks PostgreSQL integration (migration 0112)", () => {
         process.on("unhandledRejection", onUnhandled);
         try {
             const sessionId = crypto.randomUUID();
-            await catalog.createSession(sessionId, { state: "idle", title: "Slow target", owner: ADMIN.principal });
+            await catalog.createSession(sessionId, { state: "idle", title: "Slow target", owner: ADMIN.principal, ...rootBinding() });
 
             const runtime = new WebhookRuntime(
                 catalog.webhooks,
@@ -424,7 +426,7 @@ describe("webhooks PostgreSQL integration (migration 0112)", () => {
 
     it("Idempotency-Key retries on exhausted maxUses:1 endpoint return 202 duplicate while fresh keys get uniform 404", { timeout: TIMEOUT }, async () => {
         const sessionId = crypto.randomUUID();
-        await catalog.createSession(sessionId, { state: "idle", title: "Single-use target", owner: ALICE.principal });
+        await catalog.createSession(sessionId, { state: "idle", title: "Single-use target", owner: ALICE.principal, ...rootBinding() });
 
         const runtime = new WebhookRuntime(
             catalog.webhooks,
@@ -485,8 +487,8 @@ describe("webhooks PostgreSQL integration (migration 0112)", () => {
     it("updateBinding enforces connector scope, template state, coalescing kind, and targetSessionId write authorization", { timeout: TIMEOUT }, async () => {
         const aliceSession = crypto.randomUUID();
         const bobSession = crypto.randomUUID();
-        await catalog.createSession(aliceSession, { state: "idle", title: "Alice private", owner: ALICE.principal });
-        await catalog.createSession(bobSession, { state: "idle", title: "Bob private", owner: BOB.principal });
+        await catalog.createSession(aliceSession, { state: "idle", title: "Alice private", owner: ALICE.principal, ...rootBinding() });
+        await catalog.createSession(bobSession, { state: "idle", title: "Bob private", owner: BOB.principal, ...rootBinding() });
 
         const connector = await catalog.webhooks.createConnector(ADMIN, {
             provider: "github",
@@ -616,7 +618,7 @@ describe("webhooks PostgreSQL integration (migration 0112)", () => {
         const coalescedSignals = [];
         const buildSignals = [];
         const buildTargetSession = crypto.randomUUID();
-        await catalog.createSession(buildTargetSession, { state: "idle", title: "ADO build watcher", owner: ALICE.principal });
+        await catalog.createSession(buildTargetSession, { state: "idle", title: "ADO build watcher", owner: ALICE.principal, ...rootBinding() });
 
         const runtime = new WebhookRuntime(
             catalog.webhooks,
@@ -625,7 +627,7 @@ describe("webhooks PostgreSQL integration (migration 0112)", () => {
                 async authorizeSessionWrite() { return true; },
                 async createSessionFromTemplate({ sessionId }) {
                     createdSessions.push(sessionId);
-                    await catalog.createSession(sessionId, { state: "idle", title: "ADO PR session", owner: ALICE.principal });
+                    await catalog.createSession(sessionId, { state: "idle", title: "ADO PR session", owner: ALICE.principal, ...rootBinding() });
                 },
                 async raiseSignal(sid, name, opts) {
                     if (sid === buildTargetSession) buildSignals.push({ sid, name, opts });

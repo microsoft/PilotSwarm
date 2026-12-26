@@ -158,6 +158,7 @@ export const READ_ONLY_IDEMPOTENT_TOOL_NAMES: ReadonlySet<string> = new Set([
     "read_canvas",
     "context_health",
     "list_available_models",
+    "list_logical_identities",
     "list_sessions",
     "check_agents",
     "read_agent_events",

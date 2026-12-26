@@ -5,7 +5,7 @@
  *
  * Run: npx vitest run test/local/mcp-subagent-calls.test.js
  */
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,6 +13,8 @@ import { testTime, useSuiteEnv } from "../helpers/local-env.js";
 import { withScriptedModel } from "../helpers/scripted-workers.js";
 import { capabilityRef } from "../../src/capability-catalog.ts";
 import { resolveWorkflowCapabilitySnapshot } from "../../src/workflow/package-pins.ts";
+import { resetIdentityRegistryForTests } from "../../src/identity-registry.ts";
+import { declareMcpRows, bindPackageSources } from "../helpers/tool-rows-src.js";
 
 const STEP = testTime.ms(60_000);
 const TIMEOUT = testTime.ms(420_000);
@@ -46,10 +48,14 @@ function calls(path) {
 }
 
 describe("sub-agent MCP calls through the real runtime", () => {
+    afterEach(() => resetIdentityRegistryForTests());
+
     it("a named child calls a method of the MCP server that its agent declares", { timeout: TIMEOUT }, async () => {
         const env = await getEnv();
         const pluginDir = join(env.baseDir, "declared-mcp-plugin");
         const callsPath = join(env.baseDir, "declared-mcp-calls.txt");
+        // IDENT-MANIFEST: an MCP method without an identity row is offered to nobody; declare it as a deployment does.
+        declareMcpRows({ notes: ["read_note"] });
         mkdirSync(join(pluginDir, "agents"), { recursive: true });
         writeFileSync(join(pluginDir, "plugin.json"), JSON.stringify({ name: "declared-mcp-fixture", version: "1.0.0" }));
         writeFileSync(join(pluginDir, "agents", "note-reader.agent.md"),
@@ -85,6 +91,7 @@ describe("sub-agent MCP calls through the real runtime", () => {
                 artifacts: [{ kind: "mcp", name: "notes" }], tools: new Map(),
                 mcpServers: { notes: { command: process.execPath, args: [NOTES_MCP, callsPath], tools: ["read_note"] } },
             };
+            bindPackageSources(worker, source);
             const pkg = { packageId: source.id, name: source.name, scope: source.scope, owner: OWNER,
                 enabled: true, active: { sha256: source.revision, semver: "1.0.0" } };
             manager.workerDefaults.getCapabilitySources = () => [source];

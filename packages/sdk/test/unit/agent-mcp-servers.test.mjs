@@ -91,7 +91,7 @@ tools:
     assert.deepEqual(agent.tools, ["bash"]);
 });
 
-test("schemaVersions 2, 3, 4 and 5 load; unknown versions are skipped", () => {
+test("schemaVersions 2 to 6 load; unknown versions are skipped", () => {
     const dir = makeTmpDir("ps-agent-mcp-");
     writeAgent(dir, "v2.agent.md", `
 schemaVersion: 2
@@ -113,13 +113,18 @@ schemaVersion: 5
 version: 1.0.0
 name: v5
 `);
-    writeAgent(dir, "future.agent.md", `
+    writeAgent(dir, "v6.agent.md", `
 schemaVersion: 6
+version: 1.0.0
+name: v6
+`);
+    writeAgent(dir, "future.agent.md", `
+schemaVersion: 7
 version: 1.0.0
 name: future
 `);
     const agents = loadAgentFiles(dir);
-    assert.deepEqual(agents.map((a) => a.name).sort(), ["v2", "v3", "v4", "v5"]);
+    assert.deepEqual(agents.map((a) => a.name).sort(), ["v2", "v3", "v4", "v5", "v6"]);
 });
 
 // ─── 2 + 3. Worker-side catalog resolution ──────────────────────

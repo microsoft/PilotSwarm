@@ -11,6 +11,7 @@ import { openWorkflowStore } from "../helpers/workflow-request-fixture.js";
 import { createWorkflow } from "../../src/workflow/service.ts";
 import { attachSessionPackageWorkflow } from "../../src/workflow/session-definitions.ts";
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -85,7 +86,7 @@ describe("Workflow session definitions: person name lookup, replay safety & SF-2
 
         try {
             const ownerSession = randomUUID();
-            await h.catalog.createSession(ownerSession, { owner: OWNER });
+            await h.catalog.createSession(ownerSession, { owner: OWNER, ...rootBinding() });
 
             // 1. Save a custom definition, start by name with key (no explicit operation_id -> key:<k>), replay by name
             const saved = await mgmt.saveSessionWorkflowDefinition(ownerSession, {

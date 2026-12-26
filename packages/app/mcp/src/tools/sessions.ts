@@ -4,24 +4,87 @@ import { sessionIdShape } from "../session-id.js";
 import type { PilotSwarmSession } from "pilotswarm-sdk";
 import type { ServerContext } from "../context.js";
 import { jsonResult, errorResult, withToolErrors } from "../util/respond.js";
+import { discoveryContext, identityRegistry, identityBindError, fixedIdentityRefusal, readCreateSelector, identityCreateRefusal, IDENTITY_USER_AUTHENTICATION_REQUIRED, IDENTITY_USER_AUTH_SERVICE_ONLY } from "pilotswarm-sdk";
+import { currentPersonalCaller } from "../personal.js";
+
+/**
+ * An identity-selection failure as an MCP tool error: the fixed code, message and fix only, rebuilt from the code (in
+ * process or from the Web API), never the error's own text.
+ */
+export function identityBindResult(error: unknown, extra?: Record<string, unknown>) {
+    const fixed = fixedIdentityRefusal(error);
+    if (!fixed) return null;
+    return errorResult(fixed.message, { code: fixed.code, ...(fixed.fix ? { fix: fixed.fix } : {}), ...(extra ?? {}) });
+}
+
+/** START-ID: the one connection refusal of a connection that is not personal Web API mode (plan rev 3a, "Refusal order"). */
+const connectionRefusal = () => identityBindResult(identityBindError(IDENTITY_USER_AUTHENTICATION_REQUIRED, IDENTITY_USER_AUTH_SERVICE_ONLY))!;
+
+/** Whether the registry's default identity is owner-bound (an omitted selector binds it). */
+function defaultIsOwnerBound(): boolean {
+    try { return identityRegistry().defaultIdentity()?.ownerBound === true; } catch { return false; }
+}
+
+/** MCP binds no owner-bound identity (a service connection asserts no signed-in person): such an id is not bindable here. */
+function mcpRefusesIdentity(id: string | undefined): boolean {
+    return id !== undefined && identityRegistry().get(id)?.ownerBound === true;
+}
 
 // Cache session objects so send_and_wait can reuse them instead of
 // calling resumeSession() which incorrectly assumes the orchestration
 // is already running. Mirrors the host pattern of holding onto sess.
-const sessionCache = new Map<string, PilotSwarmSession>();
+// Handles carry their client's authority. Never reuse them across server contexts.
+const contextCaches = new WeakMap<ServerContext, Map<string, PilotSwarmSession>>();
 
-export function cacheSessionHandle(session: PilotSwarmSession): void {
-    sessionCache.set(session.sessionId, session);
+function cacheFor(ctx: ServerContext): Map<string, PilotSwarmSession> {
+    let cache = contextCaches.get(ctx);
+    if (!cache) {
+        cache = new Map<string, PilotSwarmSession>();
+        contextCaches.set(ctx, cache);
+    }
+    return cache;
+}
+
+export function cacheSessionHandle(ctx: ServerContext, session: PilotSwarmSession): void {
+    cacheFor(ctx).set(session.sessionId, session);
 }
 
 export function registerSessionTools(server: McpServer, ctx: ServerContext) {
+    const sessionCache = cacheFor(ctx);
+    // 0. list_bindable_identities — the identities a new session may bind to here (display only)
+    server.registerTool(
+        "list_bindable_identities",
+        {
+            title: "List Bindable Identities",
+            description: "The identities a new session may bind to over MCP: { identities: [{ id, label, default, description? }] }, default first. "
+                + "Display only: create_session checks again. Owner-bound identities are available only to a personal "
+                + "`pilotswarm auth login` in Web API mode; never over a static credential, a shared connection or direct mode.",
+            inputSchema: {},
+        },
+        async () => {
+            try {
+                const result: any = ctx.webMode
+                    ? await (ctx.client as any).listBindableIdentities()
+                    // REQ16: direct mode has no signed-in person (discoveryContext), so no owner-bound identity.
+                    : identityRegistry().listBindable(null, discoveryContext("mcp", false));
+                const rows = Array.isArray(result?.identities) ? result.identities : [];
+                // REQ16 section M: only a personal login, still on its confirmed account, sees what the portal lists.
+                const personal = ctx.webMode && Boolean(await currentPersonalCaller(ctx));
+                return jsonResult({ identities: personal ? rows : rows.filter((row: any) => !mcpRefusesIdentity(String(row?.id))) });
+            } catch (err: unknown) {
+                return identityBindResult(err) ?? identityBindResult(identityBindError("IDENTITY_BIND_CHECK_UNAVAILABLE"))!;
+            }
+        },
+    );
+
     // 1. create_session — Create a new PilotSwarm session
     server.registerTool(
         "create_session",
         {
             title: "Create Session",
             description: "Create a new PilotSwarm session, optionally bound to a named agent",
-            inputSchema: {
+            // START-ID: passthrough, so the identity selector is read on the arguments as they arrived (nothing stripped first).
+            inputSchema: z.object({
                 model: z.string().optional().describe("Model to use for the session"),
                 agent: z.string().optional().describe("Agent name to bind the session to"),
                 system_message: z.string().optional().describe("Custom system message (direct mode only — the Web API has no carrier for worker-side options)"),
@@ -33,10 +96,48 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                 splash: z.string().optional().describe("Splash text shown in the portal UI (agent-bound sessions only)"),
                 workspace_root: z.string().optional().describe("Session workspaces: a root name the deployment serves; the session works in that root"),
                 workspace_folder: z.string().optional().describe("Session workspaces: a folder relative to workspace_root (needs workspace_root)"),
-            },
+                identity: z.unknown().optional()
+                    .describe("The logical identity to bind the new session to, exactly as registered (list_bindable_identities); an explicit \"default\" is the identity named default. Omitted: the configured default. Owner-bound identities only for a personal pilotswarm auth login in Web API mode"),
+                identity_id: z.unknown().optional().describe("Deprecated: use identity (the same single name; both together are refused)"),
+                identity_mode: z.unknown().optional().describe("Retired: refused. Use identity"),
+            }).passthrough(),
         },
-        async ({ model, agent, system_message, title, prompt, reasoning_effort, context_tier, group_id, splash, workspace_root, workspace_folder }) => {
+        async (args: Record<string, unknown>) => {
+            const { model, agent, system_message, title, prompt, reasoning_effort, context_tier, group_id, splash, workspace_root, workspace_folder } = args as {
+                model?: string; agent?: string; system_message?: string; title?: string; prompt?: string; reasoning_effort?: string;
+                context_tier?: string; group_id?: string; splash?: string; workspace_root?: string; workspace_folder?: string;
+            };
             try {
+                // START-ID refusal order, step 1 (SEC-3): a personal login whose pinned account is not confirmed — at start or
+                // now — gets the fixed missing-login refusal before anything else: no create, reference or follow-up. It never
+                // falls back to a nonpersonal create. A deliberately nonpersonal connection is not affected.
+                const confirmed = ctx.webMode ? await currentPersonalCaller(ctx) : null;
+                if (ctx.personalConnection === true && !confirmed) {
+                    return identityBindResult(identityBindError(IDENTITY_USER_AUTHENTICATION_REQUIRED))!;
+                }
+                // START-ID refusal order, step 2: the selector on the raw arguments (retired identity_mode, override keys,
+                // identity with identity_id, a malformed name, any other spelling), before the connection class or any create.
+                let identity_id: string | undefined;
+                try {
+                    identity_id = readCreateSelector(args, { accepted: ["identity", "identity_id"] }).identityId;
+                } catch (error) {
+                    const refused = identityBindResult(error);
+                    if (refused) return refused;
+                    throw error;
+                }
+                // REQ16 section M: a personal login on its confirmed account lets the portal decide; anything else refuses.
+                // START-ID refusal order: a connection that is not personal gets the one connection refusal for every create
+                // that would not bind, whatever the name class (an owner-bound name or default, here before any call).
+                const personal = Boolean(confirmed);
+                if (!personal && (mcpRefusesIdentity(identity_id) || (identity_id === undefined && defaultIsOwnerBound()))) {
+                    return connectionRefusal();
+                }
+                // The one name travels as identity: in Web mode the web client sends it only on the named create operation
+                // and checks the echo; in direct mode the in-process writer binds it with the MCP bind context.
+                const identity = {
+                    ...(identity_id !== undefined ? { identity: identity_id } : {}),
+                    ...(ctx.webMode ? {} : { identityBindContext: { surface: "mcp", route: agent ? "agent" : "generic", ...(agent ? { agentName: agent } : {}) } }),
+                };
                 if (workspace_folder !== undefined && !workspace_root) {
                     return errorResult("workspace_folder needs workspace_root", {});
                 }
@@ -64,7 +165,8 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                             model,
                             systemMessage: system_message,
                             ...(workspace ? { workspace } : {}),
-                        });
+                            ...identity,
+                        } as any);
                     } else {
                         session = await ctx.client.createSessionForAgent(agent, {
                             model,
@@ -74,6 +176,7 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                             groupId: group_id,
                             splash,
                             ...(workspace ? { workspace } : {}),
+                            ...identity,
                         } as any);
                     }
                 } else {
@@ -84,16 +187,27 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                         contextTier: context_tier,
                         groupId: group_id,
                         ...(workspace ? { workspace } : {}),
+                        ...identity,
                     } as any);
                 }
 
-                // Cache the session object for later use by send_and_wait
-                sessionCache.set(session.sessionId, session);
+                // START-ID (T4): a create made for a confirmed personal caller releases its reference, and runs any follow-up,
+                // only while that caller still holds. Otherwise: the safe 401 with no reference, nothing more, and the actions
+                // already done in `completed`; the committed root stays as it is (no rename, prompt, delete or rebind).
+                const completed: string[] = ["create"];
+                const callerHolds = async () => {
+                    if (!personal) return true;
+                    const now = await currentPersonalCaller(ctx);
+                    return Boolean(now) && now!.provider === confirmed!.provider && now!.subject === confirmed!.subject;
+                };
+                const withheld = () => identityBindResult(identityBindError(IDENTITY_USER_AUTHENTICATION_REQUIRED), { completed: [...completed] })!;
 
                 // Persist title via management client (createSession doesn't accept title)
                 if (title) {
+                    if (!(await callerHolds())) return withheld();
                     try {
                         await ctx.mgmt.renameSession(session.sessionId, title);
+                        completed.push("rename");
                     } catch {
                         // Best-effort — session still created
                     }
@@ -102,13 +216,19 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                 // Fire initial prompt if provided (non-blocking)
                 let promptSent = false;
                 if (prompt) {
+                    if (!(await callerHolds())) return withheld();
                     try {
                         await session.send(prompt);
                         promptSent = true;
+                        completed.push("prompt");
                     } catch {
                         // Best-effort — session still created
                     }
                 }
+                if (!(await callerHolds())) return withheld();
+
+                // Cache the session object for later use by send_and_wait (only once the reference is released)
+                sessionCache.set(session.sessionId, session);
 
                 // Queue-and-monitor semantics: PilotSwarm is a durable async
                 // system. Creation (and any initial prompt) is queued; the
@@ -139,6 +259,12 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                     ],
                 };
             } catch (err: unknown) {
+                // START-ID refusal order: the connection refusal on a connection that is not personal; the generic selection
+                // refusal for the feature being off on a personal one; every other identity refusal as fixed.
+                const personalNow = ctx.webMode && Boolean(await currentPersonalCaller(ctx).catch(() => null));
+                const ordered = identityCreateRefusal(err, { supported: personalNow });
+                const bound = identityBindResult(ordered ?? err);
+                if (bound) return bound;
                 const message = err instanceof Error ? err.message : String(err);
                 return {
                     content: [{
@@ -447,13 +573,22 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
         return (ctx.mgmt as any)[op]?.(...positional);
     };
     const shareError = (err: unknown, session_id: string) => {
-        const detail = err as { code?: unknown; status?: unknown } | null;
+        const detail = err as { code?: unknown; status?: unknown; sharing?: unknown; identityId?: unknown; identityLabel?: unknown } | null;
+        // A share refused by the session identity's policy keeps its typed decision and identity (the server sent them
+        // only to a caller who may see the session).
+        const sharing = detail?.sharing && typeof detail.sharing === "object" && (detail.sharing as { allowed?: unknown }).allowed === false
+            ? detail.sharing : undefined;
         return {
             content: [{ type: "text" as const, text: JSON.stringify({
                 error: err instanceof Error ? err.message : String(err),
                 session_id,
                 ...(typeof detail?.code === "string" ? { code: detail.code } : {}),
                 ...(typeof detail?.status === "number" ? { status: detail.status } : {}),
+                ...(sharing ? {
+                    sharing,
+                    ...(typeof detail?.identityId === "string" ? { identity_id: detail.identityId } : {}),
+                    ...(typeof detail?.identityLabel === "string" ? { identity_label: detail.identityLabel } : {}),
+                } : {}),
             }) }],
             isError: true,
         };

@@ -8,6 +8,11 @@
 export const NON_MANAGEMENT_OPERATION_OWNERS = Object.freeze({
     createSession: { owner: "PilotSwarmClient", file: "packages/sdk/src/client.ts", className: "PilotSwarmClient", method: "createSession", reason: "session creation handle" },
     createSessionForAgent: { owner: "PilotSwarmClient", file: "packages/sdk/src/client.ts", className: "PilotSwarmClient", method: "createSessionForAgent", reason: "agent-bound session creation handle" },
+    // START-ID: the named create operations are reached through the same methods' `identity` option (the web clients send
+    // an explicit name only on these operations).
+    createSessionWithIdentity: { owner: "PilotSwarmClient", file: "packages/sdk/src/client.ts", className: "PilotSwarmClient", method: "createSession", reason: "session creation handle, with identity" },
+    createSessionForAgentWithIdentity: { owner: "PilotSwarmClient", file: "packages/sdk/src/client.ts", className: "PilotSwarmClient", method: "createSessionForAgent", reason: "agent-bound session creation handle, with identity" },
+    createSessionForWorkflowWithIdentity: { owner: "PilotSwarmManagementClient", file: "packages/sdk/src/management-client.ts", className: "PilotSwarmManagementClient", method: "createSessionForWorkflow", reason: "Workflow coordinating session create, with identity" },
     sendSessionEvent: { owner: "PilotSwarmSession", file: "packages/sdk/src/client.ts", className: "PilotSwarmSession", method: "sendEvent", reason: "session event write" },
 
     listArtifacts: { owner: "HttpApiTransport", file: "packages/sdk/api/src/http-api-transport.js", className: "HttpApiTransport", method: "listArtifacts", reason: "session artifact data plane" },
@@ -30,6 +35,17 @@ export const NON_MANAGEMENT_OPERATION_OWNERS = Object.freeze({
     setCurrentUserGitHubCopilotKey: { owner: "WebPilotSwarmManagementClient", file: "packages/sdk/src/web/web-management-client.ts", className: "WebPilotSwarmManagementClient", method: "setUserGitHubCopilotKey", reason: "request principal is server-derived" },
     getLogConfig: { owner: "NodeSdkTransport", file: "packages/app/host/src/node-sdk-transport.js", className: "NodeSdkTransport", method: "getLogConfig", reason: "deployment log integration" },
     getWorkerCount: { owner: "NodeSdkTransport", file: "packages/app/host/src/node-sdk-transport.js", className: "NodeSdkTransport", method: "getWorkerCount", reason: "embedded host process count" },
+
+    submitIdentityToken: { owner: "PortalRuntime", file: "packages/app/web/runtime.js", className: "PortalRuntime", method: "_identityTokenCall", reason: "the portal validates and seals the owner's token server-side; no client method may carry it" },
+    denyIdentityToken: { owner: "PortalRuntime", file: "packages/app/web/runtime.js", className: "PortalRuntime", method: "_identityTokenCall", reason: "owner-tab approval answer, principal-bound in the portal" },
+    revokeIdentityToken: { owner: "PortalRuntime", file: "packages/app/web/runtime.js", className: "PortalRuntime", method: "_identityTokenCall", reason: "owner-bound cache revoke, principal-bound in the portal" },
+    listIdentityTokens: { owner: "PortalRuntime", file: "packages/app/web/runtime.js", className: "PortalRuntime", method: "_identityTokenOwnerCall", reason: "the caller's own connected sessions, principal-bound in the portal" },
+    listIdentityTokenRequests: { owner: "PortalRuntime", file: "packages/app/web/runtime.js", className: "PortalRuntime", method: "_identityTokenOwnerCall", reason: "the caller's own pending approval requests, principal-bound in the portal" },
+    getIdentityTokenRevokeStatus: { owner: "PortalRuntime", file: "packages/app/web/runtime.js", className: "PortalRuntime", method: "_identityTokenOwnerCall", reason: "the caller's own revoke progress, principal-bound in the portal" },
+    listIdentityToolCalls: { owner: "PortalRuntime", file: "packages/app/web/runtime.js", className: "PortalRuntime", method: "_identityToolCallsCall", reason: "the identity owner's own calls in one session tree, principal-bound and projected in the portal" },
+    revokeAllIdentityTokens: { owner: "PortalRuntime", file: "packages/app/web/runtime.js", className: "PortalRuntime", method: "_identityTokenOwnerCall", reason: "the caller's own cached tokens, principal-bound in the portal" },
+    getIdentityTokenStop: { owner: "PortalRuntime", file: "packages/app/web/runtime.js", className: "PortalRuntime", method: "_identityTokenStopCall", reason: "the operator's emergency stop, admin-only in the portal" },
+    setIdentityTokenStop: { owner: "PortalRuntime", file: "packages/app/web/runtime.js", className: "PortalRuntime", method: "_identityTokenStopCall", reason: "the operator's emergency stop, admin-only and stamped with the signed-in admin in the portal" },
 });
 
 export const WEB_MODE_UNSUPPORTED_OPERATION_METHODS = Object.freeze({

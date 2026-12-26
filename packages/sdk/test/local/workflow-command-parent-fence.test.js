@@ -17,6 +17,7 @@ import pg from "pg";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { openWorkflowStore } from "../helpers/workflow-request-fixture.js";
 import { saveSessionWorkflowDefinition, startSessionWorkflowDefinition } from "../../src/workflow/session-definitions.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -44,8 +45,8 @@ describe("a lifecycle command is authorized against the parent the store locks, 
             };
             const oldParent = randomUUID();
             const newParent = randomUUID();
-            await h.catalog.createSession(oldParent, { owner: OWNER });
-            await h.catalog.createSession(newParent, { owner: OWNER });
+            await h.catalog.createSession(oldParent, { owner: OWNER, ...rootBinding() });
+            await h.catalog.createSession(newParent, { owner: OWNER, ...rootBinding() });
 
             const saved = (await saveSessionWorkflowDefinition(host, {
                 ownerSessionId: oldParent, name: "waiter", yaml: YAML, expected: null,
@@ -105,7 +106,7 @@ describe("a lifecycle command is authorized against the parent the store locks, 
                 duroxideClient: { startOrchestrationVersioned: async () => {}, getStatus: async () => ({ status: "Running" }), enqueueEvent: async () => {} },
             };
             const owner = randomUUID();
-            await h.catalog.createSession(owner, { owner: OWNER });
+            await h.catalog.createSession(owner, { owner: OWNER, ...rootBinding() });
             const saved = (await saveSessionWorkflowDefinition(host, {
                 ownerSessionId: owner, name: "waiter", yaml: YAML, expected: null,
                 actor: { kind: "session", sessionId: owner }, operationId: "save-2", by: "session",

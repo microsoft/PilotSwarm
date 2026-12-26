@@ -8,7 +8,8 @@
 import { describe, it, expect } from "vitest";
 import { randomUUID } from "node:crypto";
 import { PgSessionCatalogProvider } from "../../src/index.ts";
-import { useSuiteEnv } from "../helpers/local-env.js";
+import { useSuiteEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 60_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -16,14 +17,15 @@ const getEnv = useSuiteEnv(import.meta.url);
 describe("profile receipts (FU-20)", () => {
     it("an older whole-profile save keeps the newer receipts; other settings are the writer's; a deleted session's entry goes", { timeout: TIMEOUT }, async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
         try {
             const principal = { provider: "test", subject: `receipts-${randomUUID()}` };
             const session = randomUUID();
             const other = randomUUID();
-            await catalog.createSession(session, { owner: principal });
-            await catalog.createSession(other, { owner: principal });
+            await catalog.createSession(session, { owner: principal, ...rootBinding() });
+            await catalog.createSession(other, { owner: principal, ...rootBinding() });
             // Both devices read this.
             const first = { themeId: "dark", canvasPrefs: { [session]: { optedOut: false, lastViewedRev: 1, lastViewedDataRev: 0, lastViewedWorkflowAt: 1_000 } } };
             await catalog.setUserProfileSettings(principal, first);
@@ -52,13 +54,14 @@ describe("profile receipts (FU-20)", () => {
 
     it("two saves at the same moment: neither loses the other's newer receipt", { timeout: TIMEOUT }, async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
         try {
             const principal = { provider: "test", subject: `receipts-race-${randomUUID()}` };
             const a = randomUUID();
             const b = randomUUID();
-            for (const id of [a, b]) await catalog.createSession(id, { owner: principal });
+            for (const id of [a, b]) await catalog.createSession(id, { owner: principal, ...rootBinding() });
             await catalog.setUserProfileSettings(principal, { canvasPrefs: { [a]: { optedOut: false, lastViewedRev: 1, lastViewedDataRev: 0 },
                 [b]: { optedOut: false, lastViewedRev: 1, lastViewedDataRev: 0 } } });
             for (let round = 2; round < 7; round += 1) {

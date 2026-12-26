@@ -547,3 +547,51 @@ test("gap recovery retains the highest tick received during a slow read", async 
     assert.equal(seen.at(-1).seq, 5);
     await client.stop();
 });
+
+test("row 9b: a policy refusal keeps its code, typed decision and identity; a malformed decision is dropped, the code kept", async () => {
+    const reason = "Sharing is off for chats that run as you.";
+    const sharing = { allowed: false, reasonCode: "SHARING_DISABLED_BY_IDENTITY_POLICY", reason };
+    const body = (over = {}) => ({ ok: false, code: "SHARING_DISABLED_BY_IDENTITY_POLICY", error: reason, identityId: "as-me", identityLabel: "As Me", sharing, ...over });
+    const malformed = [
+        { ...sharing, allowed: true }, { ...sharing, reasonCode: "SOMETHING_ELSE" }, { ...sharing, reason: 42 }, { ...sharing, reason: "" },
+        { ...sharing, reason: "x".repeat(241) }, null, "off",
+    ];
+    const { client } = createClient({ responses: [jsonResponse(body(), { status: 403 }), ...malformed.map((s) => jsonResponse(body({ sharing: s }), { status: 403 }))] });
+    await assert.rejects(client.call("grantSessionShare", { sessionId: "s1", user: { provider: "p", subject: "b" }, access: "read" }), (error) => {
+        assert.ok(error instanceof ApiError);
+        assert.equal(error.status, 403);
+        assert.equal(error.code, "SHARING_DISABLED_BY_IDENTITY_POLICY");
+        assert.equal(error.message, reason);
+        assert.deepEqual(error.sharing, sharing);
+        assert.equal(error.identityId, "as-me");
+        assert.equal(error.identityLabel, "As Me");
+        return true;
+    });
+    for (const bad of malformed) {
+        await assert.rejects(client.call("setSessionVisibility", { sessionId: "s1", visibility: "shared_read" }), (error) => {
+            assert.equal(error.code, "SHARING_DISABLED_BY_IDENTITY_POLICY", JSON.stringify(bad));
+            assert.equal(error.sharing, undefined, JSON.stringify(bad));
+            assert.equal(error.identityId, undefined);
+            return true;
+        });
+    }
+});
+
+test("row 9b: older bodies still parse: the nested envelope and the bind body carry no sharing", async () => {
+    const { client } = createClient({ responses: [
+        jsonResponse({ ok: false, error: { code: "IDENTITY_SESSION_DENIED", message: "Identity sessions cannot be shared." } }, { status: 403 }),
+        jsonResponse({ ok: false, code: "IDENTITY_UNAVAILABLE", error: "Identity setup is incomplete.", fix: "Contact your administrator, then refresh." }, { status: 409 }),
+    ] });
+    await assert.rejects(client.call("grantSessionShare", { sessionId: "s1", user: { provider: "p", subject: "b" }, access: "read" }), (error) => {
+        assert.equal(error.code, "IDENTITY_SESSION_DENIED");
+        assert.equal(error.message, "Identity sessions cannot be shared.");
+        assert.equal(error.sharing, undefined);
+        return true;
+    });
+    await assert.rejects(client.call("grantSessionShare", { sessionId: "s1", user: { provider: "p", subject: "b" }, access: "read" }), (error) => {
+        assert.equal(error.code, "IDENTITY_UNAVAILABLE");
+        assert.equal(error.fix, "Contact your administrator, then refresh.");
+        assert.equal(error.sharing, undefined);
+        return true;
+    });
+});

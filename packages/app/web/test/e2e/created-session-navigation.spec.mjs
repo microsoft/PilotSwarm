@@ -23,6 +23,13 @@ for (const mobile of [false, true]) {
             if (path.endsWith("/providers")) return answer({ providers: [{ name: "test", typeId: "test", class: "shared", hasCredential: true, usableByMe: true }] });
             if (path.endsWith("/providers/status")) return answer({ providers: [] });
             if (path.endsWith("/defaults")) return answer({});
+            if (path.endsWith("/identities/bindable")) return answer({ identities: [{ id: "default", label: "Default", default: true }] });
+            if (path.endsWith("/sessions/with-identity") && req.method() === "POST") {
+                expect(req.postDataJSON().identity).toBe("default");
+                creations++;
+                if (!mobile) return new Promise(resolve => { releaseCreate = () => resolve(answer({ sessionId: newId, identityId: "default" })); });
+                return answer({ sessionId: newId, identityId: "default" });
+            }
             if (path.endsWith("/sessions") && req.method() === "POST") {
                 creations++;
                 if (!mobile) return new Promise(resolve => { releaseCreate = () => resolve(answer({ sessionId: newId })); });
@@ -40,6 +47,8 @@ for (const mobile of [false, true]) {
         await page.getByRole("button", { name: "New session — choose model and agent", exact: true }).click();
         await expect(page.getByText("Select model for new session", { exact: true })).toBeVisible();
         await page.keyboard.press("Enter");
+        await expect(page.locator(".ps-identity-readonly")).toContainText("Default");
+        await page.getByRole("button", { name: "Create Session", exact: true }).click();
         await expect.poll(() => creations).toBe(1);
         if (!mobile) {
             // The normal workspace owns New. Switch views while creation is

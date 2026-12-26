@@ -1,3 +1,5 @@
+import { personSignedIn } from "../client-restriction.js";
+
 function normalizeRole(role) {
     const normalized = String(role || "").trim().toLowerCase();
     if (normalized === "admin") return "admin";
@@ -171,6 +173,7 @@ export function getPublicAuthContext(authContext) {
     if (!authContext) {
         return {
             principal: null,
+            personSignedIn: false,
             authorization: {
                 allowed: false,
                 role: null,
@@ -194,6 +197,8 @@ export function getPublicAuthContext(authContext) {
 
     return {
         principal,
+        // REQ16: advisory for clients (pickers, MCP's personal mode); no server decision reads it.
+        personSignedIn: personSignedIn(authContext),
         authorization: {
             allowed: authContext.authorization?.allowed === true,
             role: authContext.authorization?.role ?? null,

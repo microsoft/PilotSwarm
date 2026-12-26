@@ -11,7 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "vitest";
-import { useSuiteEnv } from "../helpers/local-env.js";
+import { useSuiteEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { assert, assertEqual, assertIncludes } from "../helpers/assertions.js";
 import { PgSessionCatalogProvider, PilotSwarmWorker } from "../../src/index.ts";
 import { loadAgentFiles } from "../../src/agent-loader.ts";
@@ -21,6 +21,7 @@ import { selectChatLines, selectActiveChat } from "../../../app/ui/core/src/sele
 import { appReducer } from "../../../app/ui/core/src/reducer.js";
 import { createInitialState } from "../../../app/ui/core/src/state.js";
 import { createStore } from "../../../app/ui/core/src/store.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 180_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -46,6 +47,7 @@ async function directQuery(env, sql, params = []) {
 describe("session splashMobile", () => {
     it("round-trips through create, update, and every read proc", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
 
         try {
@@ -55,6 +57,7 @@ describe("session splashMobile", () => {
                 model: "gpt-5.4",
                 splash: WIDE_ART,
                 splashMobile: MOBILE_ART,
+                ...rootBinding(),
             });
 
             const row = await catalog.getSession(sessionId);
@@ -82,6 +85,7 @@ describe("session splashMobile", () => {
 
     it("falls back to the 8-arg create proc when the DB predates 0026", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
 
         try {
@@ -92,6 +96,7 @@ describe("session splashMobile", () => {
             await directQuery(env, `DROP FUNCTION "${env.cmsSchema}".cms_create_session(TEXT, TEXT, TEXT, TEXT, BOOLEAN, TEXT, TEXT, TEXT, TEXT)`);
             await directQuery(env, `DROP FUNCTION "${env.cmsSchema}".cms_create_session(TEXT, TEXT, TEXT, TEXT, BOOLEAN, TEXT, TEXT, TEXT, TEXT, TEXT)`);
 
+            await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
             const freshCatalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
             try {
                 const sessionId = `splash-mobile-fallback-${Date.now()}`;
@@ -99,6 +104,7 @@ describe("session splashMobile", () => {
                     model: "gpt-5.4",
                     splash: WIDE_ART,
                     splashMobile: MOBILE_ART,
+                    ...rootBinding(),
                 });
                 const row = await freshCatalog.getSession(sessionId);
                 assertEqual(row.splash, WIDE_ART, "fallback create persists the main splash");

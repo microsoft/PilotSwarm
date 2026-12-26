@@ -17,10 +17,11 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import pg from "pg";
-import { DATABASE_URL, TEST_SCHEMA_PREFIX } from "../helpers/local-env.js";
+import { DATABASE_URL, TEST_SCHEMA_PREFIX, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { makeRunTurnHarness } from "../helpers/run-turn-activity-harness.mjs";
 import { PgSessionCatalogProvider } from "../../src/index.ts";
 import { armFaultHold, resetFaultHolds } from "../../src/fault-injection.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 120_000;
 
@@ -73,6 +74,7 @@ beforeAll(async () => {
         store: DATABASE_URL,
         cmsSchema: `${TEST_SCHEMA_PREFIX}_tc_attempt_fence_${randomUUID().replaceAll("-", "").slice(0, 12)}`,
     };
+    await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
     catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
     await catalog.initialize();
     pool = new pg.Pool({ connectionString: env.store, max: 6 });
@@ -97,7 +99,7 @@ afterAll(async () => {
 describe("issue #386: runTurnV4 attempt-scoped CMS writeback fence on PG16", () => {
     it("late writeback from cancelled attempt A leaves retry attempt B active and open to Steer and Stop", { timeout: TIMEOUT }, async () => {
         const sessionId = `tc-386-${randomUUID()}`;
-        await catalog.createSession(sessionId, { model: "m" });
+        await catalog.createSession(sessionId, { model: "m", ...rootBinding() });
         await catalog.updateSession(sessionId, { state: "running" });
 
         const releaseDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-tc-386-"));

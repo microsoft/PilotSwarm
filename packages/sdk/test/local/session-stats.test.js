@@ -12,11 +12,13 @@
  */
 
 import { describe, it, beforeAll } from "vitest";
-import { createTestEnv, preflightChecks, useSuiteEnv } from "../helpers/local-env.js";
+import { createTestEnv, preflightChecks, useSuiteEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { assert, assertEqual } from "../helpers/assertions.js";
 import {
     PgSessionCatalogProvider,
 } from "../../src/index.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
+import { runCmsMigrations } from "../../src/cms-migrator.ts";
 
 const TIMEOUT = 180_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -58,6 +60,7 @@ async function countSummaryRows(env) {
 describe("Suite 1: Migration framework", () => {
     it("Test 1: Fresh database applies all migrations in order", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
@@ -95,7 +98,9 @@ describe("Suite 1: Migration framework", () => {
     it("Test 2: Existing database upgrades without data loss", async () => {
         const env = getEnv();
 
-        // Simulate pre-migration database
+        // Simulate pre-migration database. The suite helper initialized a current store under this name (runtime no
+        // longer creates one), so the premise needs the schema absent first.
+        await directQuery(env, `DROP SCHEMA IF EXISTS "${env.cmsSchema}" CASCADE`);
         await directQuery(env, `CREATE SCHEMA IF NOT EXISTS "${env.cmsSchema}"`);
         await directQuery(env, `
             CREATE TABLE IF NOT EXISTS "${env.cmsSchema}".sessions (
@@ -134,8 +139,18 @@ describe("Suite 1: Migration framework", () => {
             ["test-session-upgrade"],
         );
 
-        // Now run migrations
+        // Runtime start does not migrate it (no recorded history); the migrator does, binding the row once (0114).
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
+        let refused = null;
+        try { await catalog.initialize(); } catch (error) { refused = error; }
+        assertEqual(refused?.code, "STORE_NOT_INITIALIZED", "runtime start refuses the unmigrated database");
+        const { default: pg } = await import("pg");
+        const pool = new pg.Pool({ connectionString: env.store, max: 2 });
+        try {
+            await runCmsMigrations(pool, env.cmsSchema, { identityUpgrade: { identity: "default" } });
+        } finally {
+            await pool.end();
+        }
         await catalog.initialize();
 
         // Verify pre-existing data is intact
@@ -180,11 +195,12 @@ describe("Suite 1: Migration framework", () => {
 describe("Suite 2: Summary row lifecycle", () => {
     it("Test 5: Session creation seeds a zeroed summary row", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
         const sid = `test-seed-${Date.now()}`;
-        await catalog.createSession(sid, { model: "gpt-5.4", agentId: "test-agent" });
+        await catalog.createSession(sid, { model: "gpt-5.4", agentId: "test-agent", ...rootBinding() });
 
         const summary = await catalog.getSessionMetricSummary(sid);
         assert(summary !== null, "Summary row should exist");
@@ -204,11 +220,12 @@ describe("Suite 2: Summary row lifecycle", () => {
 
     it("Test 6: Session deletion marks summary as deleted but retains it", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
         const sid = `test-delete-${Date.now()}`;
-        await catalog.createSession(sid);
+        await catalog.createSession(sid, { ...rootBinding() });
 
         // Add some token usage
         await catalog.upsertSessionMetricSummary(sid, {
@@ -234,11 +251,12 @@ describe("Suite 2: Summary row lifecycle", () => {
 describe("Suite 3: Persistence upserts", () => {
     it("Test 7: Dehydrate updates summary atomically", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
         const sid = `test-dehydrate-${Date.now()}`;
-        await catalog.createSession(sid);
+        await catalog.createSession(sid, { ...rootBinding() });
         await catalog.upsertSessionMetricSummary(sid, {
             snapshotSizeBytes: 12345,
             dehydrationCountIncrement: 1,
@@ -256,11 +274,12 @@ describe("Suite 3: Persistence upserts", () => {
 
     it("Test 8: Hydrate updates summary atomically", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
         const sid = `test-hydrate-${Date.now()}`;
-        await catalog.createSession(sid);
+        await catalog.createSession(sid, { ...rootBinding() });
         await catalog.upsertSessionMetricSummary(sid, {
             hydrationCountIncrement: 1,
             lastHydratedAt: true,
@@ -276,11 +295,12 @@ describe("Suite 3: Persistence upserts", () => {
 
     it("Test 9: Multiple dehydrations increment counter", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
         const sid = `test-multi-dehydrate-${Date.now()}`;
-        await catalog.createSession(sid);
+        await catalog.createSession(sid, { ...rootBinding() });
         for (let i = 0; i < 3; i++) {
             await catalog.upsertSessionMetricSummary(sid, {
                 dehydrationCountIncrement: 1,
@@ -305,11 +325,12 @@ describe("Suite 3: Persistence upserts", () => {
 
     it("Test 10: Lossy handoff updates summary", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
         const sid = `test-lossy-${Date.now()}`;
-        await catalog.createSession(sid);
+        await catalog.createSession(sid, { ...rootBinding() });
         await catalog.upsertSessionMetricSummary(sid, {
             lossyHandoffCountIncrement: 1,
         });
@@ -327,11 +348,12 @@ describe("Suite 3: Persistence upserts", () => {
 describe("Suite 4: Token usage upserts", () => {
     it("Test 11: Token usage increments cumulatively", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
         const sid = `test-tokens-${Date.now()}`;
-        await catalog.createSession(sid);
+        await catalog.createSession(sid, { ...rootBinding() });
 
         await catalog.upsertSessionMetricSummary(sid, {
             tokensInputIncrement: 100,
@@ -352,11 +374,12 @@ describe("Suite 4: Token usage upserts", () => {
 
     it("Test 12: Token usage and persistence are independent", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
         const sid = `test-independence-${Date.now()}`;
-        await catalog.createSession(sid);
+        await catalog.createSession(sid, { ...rootBinding() });
 
         await catalog.upsertSessionMetricSummary(sid, {
             dehydrationCountIncrement: 1,
@@ -384,13 +407,14 @@ describe("Suite 4: Token usage upserts", () => {
 describe("Suite 5: Fleet aggregate reads", () => {
     it("Test 13: Fleet stats aggregate across sessions", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
         const ts = Date.now();
-        await catalog.createSession(`fleet-a1-${ts}`, { agentId: "agent-a", model: "model-x" });
-        await catalog.createSession(`fleet-a2-${ts}`, { agentId: "agent-a", model: "model-y" });
-        await catalog.createSession(`fleet-b1-${ts}`, { agentId: "agent-b", model: "model-x" });
+        await catalog.createSession(`fleet-a1-${ts}`, { agentId: "agent-a", model: "model-x", ...rootBinding() });
+        await catalog.createSession(`fleet-a2-${ts}`, { agentId: "agent-a", model: "model-y", ...rootBinding() });
+        await catalog.createSession(`fleet-b1-${ts}`, { agentId: "agent-b", model: "model-x", ...rootBinding() });
 
         await catalog.upsertSessionMetricSummary(`fleet-a1-${ts}`, { tokensInputIncrement: 100 });
         await catalog.upsertSessionMetricSummary(`fleet-a2-${ts}`, { tokensInputIncrement: 200 });
@@ -407,14 +431,15 @@ describe("Suite 5: Fleet aggregate reads", () => {
 
     it("Test 14: Deleted sessions excluded by default, included with flag", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
         const ts = Date.now();
         const sidLive = `fleet-live-${ts}`;
         const sidDead = `fleet-dead-${ts}`;
-        await catalog.createSession(sidLive, { agentId: "unique-agent-14", model: "unique-model-14" });
-        await catalog.createSession(sidDead, { agentId: "unique-agent-14", model: "unique-model-14" });
+        await catalog.createSession(sidLive, { agentId: "unique-agent-14", model: "unique-model-14", ...rootBinding() });
+        await catalog.createSession(sidDead, { agentId: "unique-agent-14", model: "unique-model-14", ...rootBinding() });
         await catalog.upsertSessionMetricSummary(sidLive, { tokensInputIncrement: 100 });
         await catalog.upsertSessionMetricSummary(sidDead, { tokensInputIncrement: 200 });
         await catalog.softDeleteSession(sidDead);
@@ -436,14 +461,15 @@ describe("Suite 5: Fleet aggregate reads", () => {
 
     it("Test 15: Fleet stats with time-window filter", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
         const ts = Date.now();
         const sidOld = `fleet-old-${ts}`;
         const sidNew = `fleet-new-${ts}`;
-        await catalog.createSession(sidOld, { agentId: "tw-agent", model: "tw-model" });
-        await catalog.createSession(sidNew, { agentId: "tw-agent", model: "tw-model" });
+        await catalog.createSession(sidOld, { agentId: "tw-agent", model: "tw-model", ...rootBinding() });
+        await catalog.createSession(sidNew, { agentId: "tw-agent", model: "tw-model", ...rootBinding() });
         await catalog.upsertSessionMetricSummary(sidOld, { tokensInputIncrement: 100 });
         await catalog.upsertSessionMetricSummary(sidNew, { tokensInputIncrement: 200 });
 
@@ -470,6 +496,7 @@ describe("Suite 5: Fleet aggregate reads", () => {
 
     it("Test 15b: Empty fleet returns zero totals and null earliest date", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
@@ -489,13 +516,14 @@ describe("Suite 5: Fleet aggregate reads", () => {
 describe("Suite 5b: Pruning", () => {
     it("Test 15c: Prune removes deleted summaries older than cutoff", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
         const ts = Date.now();
         const sids = [`prune-a-${ts}`, `prune-b-${ts}`, `prune-c-${ts}`];
         for (const sid of sids) {
-            await catalog.createSession(sid);
+            await catalog.createSession(sid, { ...rootBinding() });
             await catalog.upsertSessionMetricSummary(sid, { tokensInputIncrement: 100 });
             await catalog.softDeleteSession(sid);
         }
@@ -522,12 +550,13 @@ describe("Suite 5b: Pruning", () => {
 
     it("Test 15d: Prune does not touch non-deleted rows", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
         const ts = Date.now();
         const sid = `prune-live-${ts}`;
-        await catalog.createSession(sid);
+        await catalog.createSession(sid, { ...rootBinding() });
 
         const pruned = await catalog.pruneDeletedSummaries(new Date());
         // May be non-zero from other tests' rows; just check our row survives
@@ -544,6 +573,7 @@ describe("Suite 5b: Pruning", () => {
 describe("Suite 6: Descendant / tree aggregates", () => {
     it("Test 16: Session tree stats includes children", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
@@ -551,7 +581,7 @@ describe("Suite 6: Descendant / tree aggregates", () => {
         const parentId = `tree-parent-${ts}`;
         const child1Id = `tree-child1-${ts}`;
         const child2Id = `tree-child2-${ts}`;
-        await catalog.createSession(parentId, { agentId: "parent" });
+        await catalog.createSession(parentId, { agentId: "parent", ...rootBinding() });
         await catalog.createSession(child1Id, { agentId: "child1", parentSessionId: parentId });
         await catalog.createSession(child2Id, { agentId: "child2", parentSessionId: parentId });
 
@@ -571,6 +601,7 @@ describe("Suite 6: Descendant / tree aggregates", () => {
 
     it("Test 17: Session tree stats includes grandchildren", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
@@ -578,7 +609,7 @@ describe("Suite 6: Descendant / tree aggregates", () => {
         const parentId = `gc-parent-${ts}`;
         const childId = `gc-child-${ts}`;
         const grandchildId = `gc-grandchild-${ts}`;
-        await catalog.createSession(parentId);
+        await catalog.createSession(parentId, { ...rootBinding() });
         await catalog.createSession(childId, { parentSessionId: parentId });
         await catalog.createSession(grandchildId, { parentSessionId: childId });
 
@@ -596,13 +627,14 @@ describe("Suite 6: Descendant / tree aggregates", () => {
 
     it("Test 18: Session tree stats includes deleted children", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
         const ts = Date.now();
         const parentId = `del-tree-parent-${ts}`;
         const childId = `del-tree-child-${ts}`;
-        await catalog.createSession(parentId);
+        await catalog.createSession(parentId, { ...rootBinding() });
         await catalog.createSession(childId, { parentSessionId: parentId });
 
         await catalog.upsertSessionMetricSummary(parentId, { tokensInputIncrement: 100 });
@@ -619,11 +651,12 @@ describe("Suite 6: Descendant / tree aggregates", () => {
 
     it("Test 19: Session with no children returns tree = self", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
         const sid = `solo-${Date.now()}`;
-        await catalog.createSession(sid);
+        await catalog.createSession(sid, { ...rootBinding() });
         await catalog.upsertSessionMetricSummary(sid, { tokensInputIncrement: 42 });
 
         const tree = await catalog.getSessionTreeStats(sid);
@@ -641,11 +674,12 @@ describe("Suite 6: Descendant / tree aggregates", () => {
 describe("Suite 7: Denormalization correctness", () => {
     it("Test 20: Summary row captures agent_id and model", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
         const sid = `denorm-${Date.now()}`;
-        await catalog.createSession(sid, { agentId: "test-agent", model: "gpt-5.4" });
+        await catalog.createSession(sid, { agentId: "test-agent", model: "gpt-5.4", ...rootBinding() });
 
         const summary = await catalog.getSessionMetricSummary(sid);
         assertEqual(summary.agentId, "test-agent", "agent_id should match");
@@ -657,13 +691,14 @@ describe("Suite 7: Denormalization correctness", () => {
 
     it("Test 21: Summary row captures parent_session_id", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         await catalog.initialize();
 
         const ts = Date.now();
         const parentId = `denorm-parent-${ts}`;
         const childId = `denorm-child-${ts}`;
-        await catalog.createSession(parentId);
+        await catalog.createSession(parentId, { ...rootBinding() });
         await catalog.createSession(childId, { parentSessionId: parentId });
 
         const summary = await catalog.getSessionMetricSummary(childId);

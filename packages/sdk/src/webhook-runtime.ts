@@ -795,7 +795,7 @@ export class WebhookRuntime {
         if (code === "WEBHOOK_DISABLED" || code === "WEBHOOK_CONNECTOR_DISABLED" || code === "WEBHOOK_BINDING_DISABLED") {
             return "disabled";
         }
-        if (code === "FORBIDDEN" || code === "INVALID_SIGNAL" || code === "SIGNAL_TOO_LARGE") {
+        if (code === "FORBIDDEN" || code === "INVALID_SIGNAL" || code === "SIGNAL_TOO_LARGE" || code === "IDENTITY_SESSION_DENIED") {
             return "rejected";
         }
         return null;
@@ -855,6 +855,8 @@ export class WebhookRuntime {
         if (!stillAuthorized) {
             throw createWebhookError("FORBIDDEN", 403, `Endpoint minter is no longer authorized to write to session ${sessionId.slice(0, 8)}.`);
         }
+        await this.store.assertSignalTarget(sessionId, "Webhook signal");
+        guard();
 
         await this.store.transitionReceipt({
             receiptId: item.receiptId,
@@ -967,6 +969,8 @@ export class WebhookRuntime {
             if (!allowed) {
                 throw createWebhookError("FORBIDDEN", 403, `Binding owner is no longer authorized to write to session ${targetSessionId.slice(0, 8)}.`);
             }
+            await this.store.assertSignalTarget(targetSessionId, "Webhook signal");
+            guard();
             const signalId = `whs_${item.receiptId}`;
             await this.store.transitionReceipt({
                 receiptId: item.receiptId,
@@ -1006,6 +1010,8 @@ export class WebhookRuntime {
             if (!allowed) {
                 throw createWebhookError("FORBIDDEN", 403, `Binding owner is no longer authorized to write to session ${targetSessionId.slice(0, 8)}.`);
             }
+            await this.store.assertSignalTarget(targetSessionId, "Webhook prompt");
+            guard();
             const prompt = renderWebhookPrompt(binding.actionConfig.promptTemplate, event, {
                 bindingName: binding.name,
                 receiptId: item.receiptId,
@@ -1178,6 +1184,7 @@ export class WebhookRuntime {
         if (!allowed) {
             throw createWebhookError("FORBIDDEN", 403, `Binding owner is not authorized to write to coalesced session ${targetSessionId.slice(0, 8)}.`);
         }
+        await this.store.assertSignalTarget(targetSessionId, "Webhook update");
         guard();
 
         if (policy.onMatch === "raise_signal") {

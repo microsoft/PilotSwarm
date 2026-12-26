@@ -11,6 +11,12 @@ import { resetSessionMessageRateLimitsForTests } from "../../src/session-message
 import { makeRunTurnHarness } from "../helpers/run-turn-activity-harness.mjs";
 import { WORKFLOW_ASK_USER_REFUSAL } from "../../src/workflow/input-policy.ts";
 import { SPAWN_WORKFLOW_TOOL_SPEC } from "../../src/workflow/tool-spec.ts";
+import { declareToolIdentity } from "../../src/identity-registry.ts";
+import { DURABLE_SESSION_LATEST_VERSION } from "../../src/orchestration-version.ts";
+
+// IDENT-MANIFEST: a deployment tool without an identity row is offered to nobody and refused (TOOL_UNDECLARED). Declare
+// the rows a deployment declares for the fixture tools these sessions are given.
+for (const name of ["package_catalog", "regular_tool", "read_logs"]) declareToolIdentity(`tool:${name}`, { runAs: "inherit" });
 import {
     answerAsksParent, publishedScheduleActive, turnAskedForAnswer, turnScheduleEffect, workflowAgentReminderText,
 } from "../../src/workflow/agent-reminder.ts";
@@ -2008,6 +2014,9 @@ describe("review S5 (#376): the control bridge's effectful tools take no step af
         vi.spyOn(PilotSwarmManagementClient.prototype, "stop").mockResolvedValue(undefined);
         vi.spyOn(PilotSwarmClient.prototype, "start").mockImplementation(async function () {
             this.duroxideClient = { enqueueEvent: effects.enqueueEvent, getStatus: async () => ({ status: "Running" }) };
+            // Since 21a7ad5d1 a session message is sent only to a recipient on a version that rechecks queued messages;
+            // the live targets run the current version.
+            this.duroxideClient.getInstanceInfo = async () => ({ orchestrationVersion: DURABLE_SESSION_LATEST_VERSION });
         });
         vi.spyOn(PilotSwarmClient.prototype, "stop").mockResolvedValue(undefined);
         vi.spyOn(PilotSwarmClient.prototype, "listSessions").mockImplementation(async () => {

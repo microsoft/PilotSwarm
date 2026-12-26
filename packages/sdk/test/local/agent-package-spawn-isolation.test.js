@@ -27,8 +27,10 @@
  */
 
 import { describe, it, beforeAll, afterAll, expect } from "vitest";
+import { ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { PgSessionCatalog } from "../../dist/cms.js";
 import { registerActivities } from "../../dist/session-proxy.js";
+import { rootBinding } from "../helpers/identity-root.mjs";
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const SCHEMA = `tspawniso_${Date.now().toString(36)}`;
@@ -53,15 +55,16 @@ describe.skipIf(!DATABASE_URL)("agent package privacy at resolution", () => {
     let aliceSession, bobSession, ownerlessSession;
 
     beforeAll(async () => {
+        await ensureTestCatalogSchema(SCHEMA, { store: DATABASE_URL });
         catalog = await PgSessionCatalog.create(DATABASE_URL, SCHEMA);
         await catalog.initialize();
 
         aliceSession = `sess-alice-${Date.now()}`;
         bobSession = `sess-bob-${Date.now()}`;
         ownerlessSession = `sess-none-${Date.now()}`;
-        await catalog.createSession(aliceSession, { model: "m", owner: ALICE });
-        await catalog.createSession(bobSession, { model: "m", owner: BOB });
-        await catalog.createSession(ownerlessSession, { model: "m" });
+        await catalog.createSession(aliceSession, { model: "m", owner: ALICE, ...rootBinding() });
+        await catalog.createSession(bobSession, { model: "m", owner: BOB, ...rootBinding() });
+        await catalog.createSession(ownerlessSession, { model: "m", ...rootBinding() });
 
         // Three agents, exactly as the worker would have loaded them:
         //  - one from ALICE's user-scope package

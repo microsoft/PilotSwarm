@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import pg from "pg";
 import { SqliteProvider } from "duroxide";
-import { DURABLE_SESSION_LATEST_VERSION, PilotSwarmClient, PilotSwarmManagementClient } from "pilotswarm-sdk";
+import { DURABLE_SESSION_LATEST_VERSION, initializeNewStore, PilotSwarmClient, PilotSwarmManagementClient } from "pilotswarm-sdk";
 import { NodeSdkTransport } from "../src/node-sdk-transport.js";
 
 test("NodeSdkTransport shares management storage pools with client and stops client before mgmt", async () => {
@@ -15,6 +15,7 @@ test("NodeSdkTransport shares management storage pools with client and stops cli
 
     const transport = new NodeSdkTransport({ store: "sqlite::memory:", mode: "remote" });
     transport.mgmt = {
+        _catalog: { getSessionIdentity: async () => null },
         async start() {
             order.push("mgmt.start");
         },
@@ -79,6 +80,7 @@ test("NodeSdkTransport.sendMessage rejects failed retired 1.0.80 session with 40
     for (const mode of ["local", "remote"]) {
         const transport = new NodeSdkTransport({ store: "sqlite::memory:", mode });
         transport.mgmt = {
+            _catalog: { getSessionIdentity: async () => null },
             async getSession(sessionId) {
                 return {
                     sessionId,
@@ -104,6 +106,7 @@ test("NodeSdkTransport.sendMessage rejects failed retired 1.0.80 session with 40
 test("NodeSdkTransport.sendMessage preserves generic terminal error on failed current-version session", async () => {
     const transport = new NodeSdkTransport({ store: "sqlite::memory:", mode: "remote" });
     transport.mgmt = {
+        _catalog: { getSessionIdentity: async () => null },
         async getSession(sessionId) {
             return {
                 sessionId,
@@ -127,7 +130,20 @@ test("NodeSdkTransport.sendMessage preserves generic terminal error on failed cu
 test("NodeSdkTransport shares real pg.Pool instances across mgmt and client without premature pool close (M10)", async () => {
     const pgUrl = process.env.DATABASE_URL;
     if (pgUrl && /^postgres(ql)?:\/\//i.test(pgUrl)) {
-        // Full live PostgreSQL verification when DATABASE_URL is provided
+        // Full live PostgreSQL verification when DATABASE_URL is provided. The runtime never creates a store, so this
+        // test creates its own new store first (the store initializer) and points the transport at it.
+        const tag = Math.random().toString(16).slice(2, 10);
+        const schemas = { cms: `m10_${tag}_c`, facts: `m10_${tag}_f`, queue: `m10_${tag}_q` };
+        const saved = {};
+        for (const key of ["PILOTSWARM_CMS_SCHEMA", "PILOTSWARM_FACTS_SCHEMA", "PILOTSWARM_DUROXIDE_SCHEMA"]) saved[key] = process.env[key];
+        await initializeNewStore({
+            cms: { connectionString: pgUrl, schema: schemas.cms },
+            facts: { connectionString: pgUrl, schema: schemas.facts },
+            queue: { connectionString: pgUrl, schema: schemas.queue },
+        });
+        process.env.PILOTSWARM_CMS_SCHEMA = schemas.cms;
+        process.env.PILOTSWARM_FACTS_SCHEMA = schemas.facts;
+        process.env.PILOTSWARM_DUROXIDE_SCHEMA = schemas.queue;
         const transport = new NodeSdkTransport({ store: pgUrl, mode: "remote" });
         try {
             await transport.start();
@@ -148,6 +164,16 @@ test("NodeSdkTransport shares real pg.Pool instances across mgmt and client with
             if (factsPool) assert.equal(factsPool.ended, true, "mgmt.stop() must close owned facts pg.Pool");
         } finally {
             await transport.stop().catch(() => {});
+            for (const [key, value] of Object.entries(saved)) {
+                if (value === undefined) delete process.env[key]; else process.env[key] = value;
+            }
+            const admin = new pg.Client({ connectionString: pgUrl });
+            await admin.connect();
+            try {
+                for (const schema of Object.values(schemas)) await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+            } finally {
+                await admin.end();
+            }
         }
         return;
     }

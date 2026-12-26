@@ -77,6 +77,8 @@ function createCatalog() {
         mgmt: {
             _sharedClientStorage: () => ({ catalog }),
             getSessionAccess: async (sessionId, viewer) => (sessionId !== SESSION ? null : {
+                // An identity-compatible transport: this is an ordinary (default identity) session.
+                identityMode: "default",
                 rootSessionId: SESSION,
                 isSystem: false,
                 visibility: "private",
@@ -84,6 +86,7 @@ function createCatalog() {
                 viewerIsOwner: viewer?.subject === "alice",
                 viewerShareAccess: viewer?.subject === "bob" ? "read" : null,
             }),
+            getSessionIdentities: async (ids) => new Map(ids.map((id) => [id, { mode: "default", provider: null, subject: null, rootSessionId: id }])),
             getLive: async (sessionId, topics) => [...rows.entries()]
                 .filter(([key]) => key.startsWith(`${sessionId}\u0000`))
                 .map(([key, row]) => ({ topic: key.split("\u0000")[1], seq: row.seq, payload: row.payload, updatedBy: row.updatedBy, updatedAt: row.updatedAt }))

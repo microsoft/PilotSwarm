@@ -25,6 +25,7 @@ import { createApiRouter } from "../../../app/web/api/router.js";
 import { NodeSdkTransport } from "../../../app/host/src/node-sdk-transport.js";
 import { createTestEnv } from "../helpers/local-env.js";
 import { withClient } from "../helpers/local-workers.js";
+import { rootBinding } from "../helpers/identity-root.mjs";
 
 const STEERING = "sessions.steering";
 const ALICE = { provider: "test", subject: "alice", displayName: "Alice" };
@@ -56,11 +57,14 @@ function createFakeCatalog({ row = null, add = () => ({ seq: 41, turn: 3 }), out
     const calls = { add: [], eventReads: [], enqueues: [] };
     let outcomeReads = 0;
     const catalog = {
+        getSessionIdentity: async id => ({ mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" }),
         getSession: async () => row,
         updateSession: async () => {},
         getSessionAccess: async (sessionId, viewer) => ({
             sessionId, rootSessionId: sessionId, visibility: "private", viewerShareAccess: null,
             viewerIsOwner: viewer?.subject === ALICE.subject,
+            // Since 382959b5e the portal gates a session only on a snapshot that names its identity mode.
+            identityMode: "default",
         }),
         // Models cms_turn_control_add: a retried request id gets its first
         // answer, then a new Steer is refused when steering is not allowed.
@@ -502,6 +506,7 @@ describe("turn control against real PostgreSQL", () => {
 
     beforeAll(async () => {
         env = createTestEnv("turn_control_mgmt");
+        await env.ready();
         for (const [key, value] of Object.entries({
             PILOTSWARM_CMS_SCHEMA: env.cmsSchema, PILOTSWARM_DUROXIDE_SCHEMA: env.duroxideSchema,
             PILOTSWARM_FACTS_SCHEMA: env.factsSchema, HORIZON_FACTS_SCHEMA: env.factsSchema,
@@ -527,7 +532,7 @@ describe("turn control against real PostgreSQL", () => {
     }, 180_000);
 
     async function runningSession(sessionId, opts = {}) {
-        await catalog.createSession(sessionId, { model: "test:model", owner: ALICE, ...opts });
+        await catalog.createSession(sessionId, { model: "test:model", owner: ALICE, ...opts, ...rootBinding() });
         const started = await catalog.turnStart(sessionId, 0);
         expect(started).toEqual({ stopped: false, controls: [] });
         return sessionId;

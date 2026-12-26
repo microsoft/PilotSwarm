@@ -307,6 +307,87 @@ id is not marked as seen. The session keeps running. Items that fit take
 exactly the same path as before. Other KV values the orchestration writes (the
 latest response, command responses) are not covered by this cap.
 
+### Regeneration activities carry the request's mode (1.0.90)
+
+1.0.90 schedules `runRegenSpawnDistiller` with `requestedMode: "llm"` (reached only for an llm request) and
+`runRegenDistill` with the mode of the request it accepted (`"llm"` or `"deterministic"`). The activities use a
+model only for an explicit `"llm"`; an unmarked input, as every frozen handler (1.0.82–1.0.89) schedules it, gets the
+deterministic package and no distiller session. Duroxide compares each durable call's input on replay, so 1.0.89
+(main's signals release) is frozen in `orchestration_1_0_89/` exactly as main deployed it and in-flight 1.0.89
+sessions keep replaying on it. PR 457 builds had frozen a different 1.0.89 (the queued-message recheck, now in 1.0.90);
+an environment that ran one must be drained or reset before the merged build (`docs/developer/deploy/aks.md`).
+
+### Queued session messages are rechecked (1.0.90)
+
+A session message (`send_session_message`, `reply_session_message`) is checked
+when it is sent, and it carries its admission in a client message id: its
+operation (`send`, `request` or `response`), the identity configuration
+fingerprint that admitted it, and the sending session
+(`session-message-admission.ts`). It is sent only to a session whose
+orchestration is 1.0.90 or later; an older or unknown version gets nothing, so
+no worker drains it without the check. A Workflow send state's message and a
+request state's request are checked when they are queued
+(`store.deliveryReleaseRefusal`); their outbox row is their admission.
+
+What a queued item is comes from the stored item only: its stamped sender (a
+client cannot claim an agent or system sender) and its ids, never from a header
+in its text (`queuedMessageClassOf`). An item is admitted (it carries an
+admission), a Workflow message (its Workflow id and the runtime's Workflow
+sender), legacy (no admission, one session-message header and the agent sender
+that header names), or quarantined: anything else that looks like a session or
+Workflow message without being a person's own words, such as a header with no
+sender or two messages merged into one item by an older execution. A
+quarantined item is never released and never treated as ordinary input.
+
+Readable text is queued only for a recipient that rechecks it at its release: a
+session message is sent only to a 1.0.90 session, and a Workflow send outside
+the durable intake or a request state's request fails `unsupported_contract` for
+an older or unknown recipient, before anything is queued (`releaseCheckedVersion`).
+Nothing is added to such an item's text on arrival (no timer note, resume note or
+child digest), so the item's decision covers all of it.
+
+In 1.0.90 the recipient rechecks each such item in the `recheckSessionMessage`
+activity, each time a fresh call, so an earlier allow is never reused:
+
+- at its arrival (drain and the pre-dispatch sweep), before anything is taken
+  or attached for it and before duplicate suppression;
+- at its release: the FIFO dispatch and every owed retry;
+- at the final release, in `processPrompt`, after the last wait of the turn's
+  preparation and immediately before the turn is dispatched. This covers the
+  turn's own prompt (also a carried pending prompt) and each prompt the budget or
+  workspace gate held (`budgetStash`), at every dispatch that would fold them in.
+  They are decided together at one release boundary (`releaseSessionMessages`,
+  `decideQueuedRelease`), each with its own allow or deny: every party is read in
+  one statement before and after the Workflow messages' outbox checks, a change in
+  between decides again, and the decisions are then made synchronously on that
+  read, so no allow waits on another item's check. Reporting a refusal to its
+  sender reads and writes that session, so after any report the items still
+  allowed are decided again; the release returns only on a decision that refused
+  nothing new, and nothing waits between that decision and the return.
+
+The check reads the catalog then: both sessions live, the configuration the
+same as the admitting one, and the interaction rule for the message's
+operation (for a legacy message, the operations it can be, and only when an
+older execution is proven to have carried it). A Workflow message is rechecked
+against its outbox row: the same run, recipient and mode, and
+`deliveryReleaseRefusal` now. A refused item is dropped alone (it never merges
+with another prompt): nothing enters the recipient's duplicate window, nothing
+is recorded on the recipient, its carried work is given back, and the sending
+session (a Workflow's own session for a Workflow message), when known from
+trusted data and live, gets `session.message_undelivered` with only the fixed
+reason and stage. A quarantined item has no trusted sender, so it is only
+traced on the worker. A follow-up queued behind a carried message
+(`queueFollowup`, a workspace wake) is kept as the next turn's note instead of
+being merged into the message, so a refusal at the final release drops only
+the message's text: the turn still runs once for the note, the held prompts and
+any invocation it carries, as a system-only turn. Every note derived from a
+refused item (a `[SYSTEM: ...]` block in its text) is dropped with it, and a
+queued item's text is never traced. A queued message an older execution carried
+(an input without `queuedMessagesSeparated`) may hold merged follow-ups: it is
+quarantined, and one fixed wake (`OLDER_CARRY_WAKE_PROMPT`) runs in place of a
+pending one. A failed check refuses. TLA+:
+`docs/formal/session-messaging/QueuedSessionMessage.tla`.
+
 ### Prompt timer-interrupt augmentation
 
 When a user prompt arrives while `activeTimer` is set, drain captures the

@@ -9,6 +9,7 @@ const { PostgresProvider, Runtime, Client } = createRequire(import.meta.url)("du
 describe("turn-control capability routing", () => {
     it("old workers cannot execute V4 even when they register its names", async () => {
         const env = createTestEnv("turn_control_route");
+        await env.ready();
         const provider = await PostgresProvider.connectWithSchema(env.store, env.duroxideSchema);
         const client = new Client(provider);
         const executions = [];

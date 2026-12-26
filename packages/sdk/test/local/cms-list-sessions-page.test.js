@@ -3,10 +3,11 @@
  */
 
 import { describe, it } from "vitest";
-import { useSuiteEnv } from "../helpers/local-env.js";
+import { useSuiteEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { createManagementClient } from "../helpers/local-workers.js";
 import { assert, assertEqual, assertNotNull } from "../helpers/assertions.js";
 import { PgSessionCatalogProvider } from "../../src/index.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 180_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -14,6 +15,7 @@ const getEnv = useSuiteEnv(import.meta.url);
 describe("Management session paging", () => {
     it("returns bounded pages with hasMore and cursor metadata", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         let mgmt = null;
 
@@ -22,11 +24,11 @@ describe("Management session paging", () => {
 
             for (const suffix of ["001", "002", "003", "004", "005"]) {
                 const sessionId = `mgmt-page-${Date.now()}-${suffix}`;
-                await catalog.createSession(sessionId, { model: "gpt-5.4" });
+                await catalog.createSession(sessionId, { model: "gpt-5.4", ...rootBinding() });
                 await catalog.updateSession(sessionId, { state: "running" });
             }
             const systemSessionId = `mgmt-page-${Date.now()}-system`;
-            await catalog.createSession(systemSessionId, { model: "gpt-5.4", isSystem: true });
+            await catalog.createSession(systemSessionId, { model: "gpt-5.4", isSystem: true, ...rootBinding() });
 
             mgmt = await createManagementClient(env);
 

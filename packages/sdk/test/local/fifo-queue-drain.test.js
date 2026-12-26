@@ -102,6 +102,9 @@ function harness(overrides = {}) {
             case "manager.getWorkerSessionPolicy": return { policy: null, allowedAgentNames: [] };
             case "manager.resolveAgentConfig": return null;
             case "manager.getOrchestrationStats": return { historySizeBytes: 0 };
+            // 1.0.90: the recipient's recheck of a queued session message; this harness's parties are always allowed.
+            case "manager.recheckSessionMessage": return { allow: true };
+            case "manager.releaseSessionMessages": return { decisions: (effect.args?.[0]?.items ?? []).map(() => ({ allow: true })) };
             default: return undefined;
         }
     }
@@ -400,14 +403,16 @@ describe("FU-9: a person's words and a non-person prompt run as two turns", () =
     // F-FU9-1: the runtime's own enqueue sites stamp their sender, so their real payloads stay apart from a person's words.
     const enqueuedBy = async (send) => {
         const enqueued = [];
-        await send({ enqueueEvent: async (_instance, _queue, payload) => { enqueued.push(JSON.parse(payload)); }, getStatus: async () => ({ status: "Running" }) });
+        await send({ enqueueEvent: async (_instance, _queue, payload) => { enqueued.push(JSON.parse(payload)); }, getStatus: async () => ({ status: "Running" }),
+            getInstanceInfo: async () => ({ orchestrationVersion: "1.0.90" }) });
         return enqueued;
     };
 
     it("F-FU9-1: a queued person's prompt then a send_session_message prompt (its real payload) give two turns", async () => {
         resetSessionMessageRateLimitsForTests();
         const [message] = await enqueuedBy(client => sendInternalSessionMessage({
-            catalog: { getSession: async id => ({ sessionId: id, title: id === "peer" ? "Peer session" : "This session", state: "running" }) },
+            catalog: { getSession: async id => ({ sessionId: id, title: id === "peer" ? "Peer session" : "This session", state: "running" }),
+                getSessionIdentity: async id => ({ mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" }) },
             duroxideClient: client,
         }, { fromSessionId: "peer", toSessionId: "this", subject: "ping", body: "SESSION-MESSAGE-BODY" }));
         const h = harness();

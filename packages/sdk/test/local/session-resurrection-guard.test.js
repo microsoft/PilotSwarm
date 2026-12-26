@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import { PilotSwarmClient } from "../../src/client.ts";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { observeBlocked, openWorkflowStore } from "../helpers/workflow-request-fixture.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
+import { defaultRootIdentity } from "../helpers/root-identity-sql.mjs";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -15,7 +17,9 @@ async function createThrough(h, overload, id, parent) {
     const params = overload === 6
         ? [id, null, parent, false, null, null]
         : [id, null, null, parent, false, null, null, ...Array(overload - 7).fill(null)];
-    return h.q(`SELECT SCHEMA.cms_create_session(${params.map((_, i) => `$${i + 1}`).join(",")})`, params);
+    // A root names its identity in the same transaction, as every current writer does; a child inherits its parent's.
+    const identity = parent === null ? ` FROM ${defaultRootIdentity("$1")}` : "";
+    return h.q(`SELECT SCHEMA.cms_create_session(${params.map((_, i) => `$${i + 1}`).join(",")})${identity}`, params);
 }
 
 async function tree(h, deletedIntermediate = false) {
@@ -24,8 +28,8 @@ async function tree(h, deletedIntermediate = false) {
     const connector = randomUUID();
     const intermediate = deletedIntermediate ? randomUUID() : null;
     const leaf = randomUUID();
-    await h.catalog.createSession(oldRoot, { owner: OWNER });
-    await h.catalog.createSession(newRoot, { owner: OWNER });
+    await h.catalog.createSession(oldRoot, { owner: OWNER, ...rootBinding() });
+    await h.catalog.createSession(newRoot, { owner: OWNER, ...rootBinding() });
     await h.catalog.createSession(connector, { parentSessionId: oldRoot, owner: OWNER });
     if (intermediate) await h.catalog.createSession(intermediate, { parentSessionId: connector, owner: OWNER });
     await h.catalog.createSession(leaf, { parentSessionId: intermediate ?? connector, owner: OWNER });
@@ -99,8 +103,8 @@ describe("FB-046: resurrection must not move a live subtree", () => {
         const h = await openWorkflowStore(getEnv());
         try {
             const a = randomUUID(), b = randomUUID(), child = randomUUID();
-            await h.catalog.createSession(a, { owner: OWNER });
-            await h.catalog.createSession(b, { owner: OWNER });
+            await h.catalog.createSession(a, { owner: OWNER, ...rootBinding() });
+            await h.catalog.createSession(b, { owner: OWNER, ...rootBinding() });
             await createThrough(h, 10, child, a);
             await createThrough(h, 10, child, b);
             expect(await h.q("SELECT parent_session_id FROM SCHEMA.sessions WHERE session_id = $1",
@@ -118,8 +122,8 @@ describe("FB-046: resurrection must not move a live subtree", () => {
         const h = await openWorkflowStore(getEnv());
         try {
             const a = randomUUID(), b = randomUUID(), child = randomUUID(), legacy = randomUUID();
-            await h.catalog.createSession(a, { owner: OWNER });
-            await h.catalog.createSession(b, { owner: OWNER });
+            await h.catalog.createSession(a, { owner: OWNER, ...rootBinding() });
+            await h.catalog.createSession(b, { owner: OWNER, ...rootBinding() });
             await h.catalog.createSession(child, { parentSessionId: a, owner: OWNER });
             await h.catalog.softDeleteSession(child);
             await createThrough(h, overload, child, a);
@@ -143,17 +147,18 @@ describe("FB-046: resurrection must not move a live subtree", () => {
         }
     });
 
-    it.each([6, 7, 8, 9, 10, "workflow"])("allows an absent parent and refuses a deleted parent through %s", { timeout: TIMEOUT }, async overload => {
+    it.each([6, 7, 8, 9, 10, "workflow"])("refuses an absent parent and a deleted parent through %s", { timeout: TIMEOUT }, async overload => {
         const h = await openWorkflowStore(getEnv());
         try {
-            const missing = randomUUID(), parent = randomUUID(), allowed = randomUUID(), refused = randomUUID();
+            const missing = randomUUID(), parent = randomUUID(), orphan = randomUUID(), refused = randomUUID();
             const create = (id, p) => overload === "workflow"
                 ? h.q("SELECT SCHEMA.cms_create_workflow_session($1, $2, '{}'::jsonb)", [id, p])
                 : createThrough(h, overload, id, p);
-            await create(allowed, missing);
-            expect(await h.q("SELECT parent_session_id FROM SCHEMA.sessions WHERE session_id = $1", [allowed]))
-                .toEqual([{ parent_session_id: missing }]);
-            await h.catalog.createSession(parent, { owner: OWNER });
+            // Migration 0114: a child inherits its live parent's identity, so an absent parent is refused too.
+            const absent = await create(orphan, missing).then(() => null, error => error);
+            expect(absent?.message).toContain("IDENTITY_SESSION_DENIED");
+            expect(await h.q("SELECT session_id FROM SCHEMA.sessions WHERE session_id = $1", [orphan])).toEqual([]);
+            await h.catalog.createSession(parent, { owner: OWNER, ...rootBinding() });
             await h.catalog.softDeleteSession(parent);
             const caught = await create(refused, parent).then(() => null, error => error);
             expect(caught).not.toBeNull();
@@ -182,7 +187,7 @@ describe("FB-046: resurrection must not move a live subtree", () => {
         let deleting, creator, creating;
         try {
             const parent = randomUUID(), child = randomUUID();
-            await h.catalog.createSession(parent, { owner: OWNER });
+            await h.catalog.createSession(parent, { owner: OWNER, ...rootBinding() });
             deleting = await h.pool.connect();
             creator = await h.pool.connect();
             await deleting.query("BEGIN");
@@ -213,9 +218,9 @@ describe("FB-046: resurrection must not move a live subtree", () => {
         const h = await openWorkflowStore(getEnv());
         try {
             const root = randomUUID(), child = randomUUID(), other = randomUUID();
-            await h.catalog.createSession(root, { owner: OWNER });
+            await h.catalog.createSession(root, { owner: OWNER, ...rootBinding() });
             await h.catalog.createSession(child, { parentSessionId: root, owner: OWNER });
-            await h.catalog.createSession(other, { owner: OWNER });
+            await h.catalog.createSession(other, { owner: OWNER, ...rootBinding() });
             await h.catalog.softDeleteSession(root);
             const before = await snapshot(h, [root, child]);
             for (const parent of [other, child]) {
@@ -233,8 +238,8 @@ describe("FB-046: resurrection must not move a live subtree", () => {
         let lifetime, mover, moving;
         try {
             const a = randomUUID(), b = randomUUID(), connector = randomUUID(), leaf = randomUUID();
-            await h.catalog.createSession(a, { owner: OWNER });
-            await h.catalog.createSession(b, { owner: OWNER });
+            await h.catalog.createSession(a, { owner: OWNER, ...rootBinding() });
+            await h.catalog.createSession(b, { owner: OWNER, ...rootBinding() });
             await h.catalog.createSession(connector, { parentSessionId: a, owner: OWNER });
             await h.catalog.softDeleteSession(connector);
             lifetime = await h.pool.connect();
@@ -292,8 +297,8 @@ describe("FB-046: resurrection must not move a live subtree", () => {
             const oldRoot = randomUUID(), newRoot = randomUUID(), connector = randomUUID(), leaf = randomUUID();
             const gateKey = `fb046-before-insert:${connector}`;
             const application = `fb046-mover:${connector}`;
-            await h.catalog.createSession(oldRoot, { owner: OWNER });
-            await h.catalog.createSession(newRoot, { owner: OWNER });
+            await h.catalog.createSession(oldRoot, { owner: OWNER, ...rootBinding() });
+            await h.catalog.createSession(newRoot, { owner: OWNER, ...rootBinding() });
             // Pause only this caller's INSERT, after its absent-target read.
             // The production creation functions themselves remain unchanged.
             await h.q(`CREATE FUNCTION SCHEMA.fb046_before_insert() RETURNS trigger AS $$
@@ -345,8 +350,8 @@ describe("FB-046: resurrection must not move a live subtree", () => {
         let winner, loser, losing;
         try {
             const a = randomUUID(), b = randomUUID(), connector = randomUUID(), leaf = randomUUID();
-            await h.catalog.createSession(a, { owner: OWNER });
-            await h.catalog.createSession(b, { owner: OWNER });
+            await h.catalog.createSession(a, { owner: OWNER, ...rootBinding() });
+            await h.catalog.createSession(b, { owner: OWNER, ...rootBinding() });
             winner = await h.pool.connect();
             loser = await h.pool.connect();
             const sql = `SELECT "${h.schema}".cms_create_session($1,NULL,NULL,$2,FALSE,NULL,NULL,NULL,NULL,NULL)`;
@@ -379,13 +384,14 @@ describe("FB-046: resurrection must not move a live subtree", () => {
         let purger, creator, creating;
         try {
             const id = randomUUID();
-            await h.catalog.createSession(id, { owner: OWNER });
+            await h.catalog.createSession(id, { owner: OWNER, ...rootBinding() });
             await h.catalog.softDeleteSession(id);
             purger = await h.pool.connect();
             creator = await h.pool.connect();
             await purger.query("BEGIN");
             await purger.query(`SELECT session_id FROM "${h.schema}".sessions WHERE session_id = $1 FOR UPDATE`, [id]);
-            creating = creator.query(`SELECT "${h.schema}".cms_create_session($1,NULL,NULL,NULL,FALSE,NULL,NULL,NULL,NULL,NULL)`,
+            creating = creator.query(`SELECT "${h.schema}".cms_create_session($1,NULL,NULL,NULL,FALSE,NULL,NULL,NULL,NULL,NULL)
+                FROM ${defaultRootIdentity("$1")}`,
                 [id]).then(() => null, error => error);
             const observed = await observeBlocked(h, creator.processID, purger.processID);
             await purger.query(`DELETE FROM "${h.schema}".sessions WHERE session_id = $1`, [id]);
@@ -414,7 +420,7 @@ describe("FB-046: resurrection must not move a live subtree", () => {
         let create;
         try {
             const parent = randomUUID(), orphan = randomUUID(), grandchild = randomUUID();
-            await h.catalog.createSession(parent, { owner: OWNER });
+            await h.catalog.createSession(parent, { owner: OWNER, ...rootBinding() });
             await h.catalog.createSession(orphan, { parentSessionId: parent, owner: OWNER });
             await h.catalog.updateSession(orphan, { state: "idle", orchestrationId: `session-${orphan}` });
             const messages = [];

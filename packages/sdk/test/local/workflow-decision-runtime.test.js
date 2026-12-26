@@ -65,6 +65,7 @@ import {
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
 import { applyDecisionPolicy, DecisionProviderError } from "../../src/decision-provider.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -452,7 +453,7 @@ describe("workflow decision states: effect execution, attempts and the terminal 
             const ownerSessionId = randomUUID();
             const owner = { provider: "entra", subject: "rerun-decision-owner" };
             const actor = { kind: "user", ...owner };
-            await h.catalog.createSession(ownerSessionId, { owner });
+            await h.catalog.createSession(ownerSessionId, { owner, ...rootBinding() });
             const yaml = CHOICE_YAML.replace(
                 'to_engineering: { type: terminal, outcome: succeeded, output: "${input}" }',
                 'to_engineering: { type: terminal, outcome: succeeded, output: { confidence: "${input.confidence}", probabilities: "${states.route.output.probabilities}", decision: "${input}" } }',
@@ -1079,7 +1080,7 @@ describe("workflow decision states: effect execution, attempts and the terminal 
         const h = await harness(getEnv(), { decisionNodes: fake.decisionNodes });
         try {
             const parentId = randomUUID();
-            await h.catalog.createSession(parentId, {});
+            await h.catalog.createSession(parentId, { ...rootBinding() });
             const context = host => ({ callerSessionId: parentId, host });
             /** A draft of CHOICE_YAML tested with `fixtures`: admitted undispatched, given the model map, then started. */
             const testRun = async (operationId, fixtures) => {

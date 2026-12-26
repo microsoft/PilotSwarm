@@ -1,4 +1,5 @@
 import { API_PREFIX, ApiError, WS_PATH, artifactDownloadPath, buildOperationRequest } from "./protocol.js";
+import { NAMED_CREATE_OPERATIONS, readSenderSelector } from "./named-create.js";
 import { jsonMergePatch } from "./canvas-live-mirror.js";
 
 const RECONNECT_DELAY_MS = 1500;
@@ -25,8 +26,18 @@ async function readErrorEnvelope(response) {
     try {
         const payload = await response.json();
         const error = payload?.error;
-        if (typeof error === "string" && error) message = error;
-        else if (error && typeof error === "object") {
+        if (typeof error === "string" && error) {
+            message = error;
+            // Identity selection failures: { ok: false, code, error, fix? } (fixed code, message and fix).
+            if (typeof payload.code === "string" && payload.code) code = payload.code;
+            if (typeof payload.fix === "string" && payload.fix) extra = { fix: payload.fix };
+            // A share refused by the session identity's policy: its typed decision and identity, kept only when the
+            // decision is well formed (a malformed one is dropped; the code stays).
+            const sharing = sharingDisabledOf(payload.sharing);
+            if (sharing && typeof payload.identityId === "string" && typeof payload.identityLabel === "string") {
+                extra = { ...extra, sharing, identityId: payload.identityId, identityLabel: payload.identityLabel };
+            }
+        } else if (error && typeof error === "object") {
             if (error.message) message = error.message;
             if (error.code) code = error.code;
             if (Array.isArray(error.candidates)) candidates = error.candidates;
@@ -36,6 +47,15 @@ async function readErrorEnvelope(response) {
         }
     } catch {}
     return new ApiError(message, { code, status: response.status, candidates, ...extra });
+}
+
+const SHARING_DISABLED_BY_IDENTITY_POLICY = "SHARING_DISABLED_BY_IDENTITY_POLICY";
+
+/** A well-formed disabled-sharing decision as a fresh frozen object, or null. */
+function sharingDisabledOf(value) {
+    if (!value || typeof value !== "object" || value.allowed !== false || value.reasonCode !== SHARING_DISABLED_BY_IDENTITY_POLICY
+        || typeof value.reason !== "string" || !value.reason.trim() || value.reason.length > 240) return null;
+    return Object.freeze({ allowed: false, reasonCode: SHARING_DISABLED_BY_IDENTITY_POLICY, reason: value.reason });
 }
 
 /** Workspace files: a conflict's current etag (null: the file is gone) and a too-large file's size. */
@@ -53,10 +73,34 @@ function errorExtras(error) {
  * Isomorphic: runs in browsers and Node. `fetch` and `WebSocket` come from
  * the global environment unless injected (`fetchImpl` / `WebSocketImpl`).
  */
+/**
+ * REQ16: a static or shared connection asks the portal to treat it as no signed-in person (an owner-bound identity neither listed nor
+ * created, no root marked personal). The portal honours it only in that restrictive direction.
+ */
+export const NON_PERSONAL_HEADER = "x-pilotswarm-non-personal";
+
+const ORDINARY_CREATES = new Set(Object.keys(NAMED_CREATE_OPERATIONS));
+const NAMED_CREATES = new Set(Object.values(NAMED_CREATE_OPERATIONS));
+
+/** The six create operations' raw selector rules on the client side (the server applies the same ones). */
+function assertCreateParams(name, params) {
+    if (!ORDINARY_CREATES.has(name) && !NAMED_CREATES.has(name)) return;
+    const raw = params && typeof params === "object" ? params : {};
+    const selection = readSenderSelector(raw);
+    const hasIdentity = Object.prototype.hasOwnProperty.call(raw, "identity");
+    if (ORDINARY_CREATES.has(name) && hasIdentity) {
+        throw new ApiError("The identity selector is not accepted on this operation.", { code: "IDENTITY_SELECTOR_INVALID", status: 400, fix: "Use the named create operation with identity." });
+    }
+    if (NAMED_CREATES.has(name) && (!hasIdentity || selection.identity === undefined)) {
+        throw new ApiError("Invalid identity selector.", { code: "IDENTITY_SELECTOR_INVALID", status: 400, fix: "Supply a nonempty logical name in identity." });
+    }
+}
+
 export class ApiClient {
     constructor({
         apiUrl,
         getAccessToken,
+        nonPersonal,
         onUnauthorized,
         onForbidden,
         fetchImpl,
@@ -64,6 +108,8 @@ export class ApiClient {
     } = {}) {
         this.apiUrl = normalizeApiUrl(apiUrl);
         this.getAccessToken = typeof getAccessToken === "function" ? getAccessToken : async () => null;
+        // true, or a function deciding per request (REQ16 Finding 1); a throwing function counts as non-personal.
+        this.nonPersonal = typeof nonPersonal === "function" ? nonPersonal : nonPersonal === true;
         this.onUnauthorized = typeof onUnauthorized === "function" ? onUnauthorized : () => {};
         this.onForbidden = typeof onForbidden === "function" ? onForbidden : () => {};
         this.fetchImpl = fetchImpl || ((...args) => globalThis.fetch(...args));
@@ -100,6 +146,11 @@ export class ApiClient {
         ]);
         const headers = { ...extra };
         if (token) headers.authorization = `Bearer ${token}`;
+        let nonPersonal = this.nonPersonal === true;
+        if (typeof this.nonPersonal === "function") {
+            try { nonPersonal = (await this.nonPersonal()) !== false; } catch { nonPersonal = true; }
+        }
+        if (nonPersonal) headers[NON_PERSONAL_HEADER] = "1";
         return headers;
     }
 
@@ -148,6 +199,9 @@ export class ApiClient {
 
     /** Invoke a protocol operation by name with rpc-shaped params. */
     async call(name, params = {}, { signal } = {}) {
+        // START-ID SEC-2: a create operation's selector is read on the raw params before serialization, which keeps only
+        // declared fields and would otherwise drop a second or retired selector silently. An invalid one sends nothing.
+        assertCreateParams(name, params);
         const { method, path, query, body } = buildOperationRequest(name, params);
         // Avoid URLSearchParams.prototype.size (absent on Safari 16 / iOS 16,
         // which the portal build targets); toString() is universally supported.

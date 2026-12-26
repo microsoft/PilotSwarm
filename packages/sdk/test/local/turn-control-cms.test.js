@@ -10,11 +10,12 @@
 import { describe, it, beforeAll, afterAll, expect } from "vitest";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { DATABASE_URL, TEST_SCHEMA_PREFIX } from "../helpers/local-env.js";
+import { DATABASE_URL, TEST_SCHEMA_PREFIX, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { PgSessionCatalogProvider } from "../../src/index.ts";
 import { CMS_MIGRATIONS } from "../../src/cms-migrations.ts";
 import { runMigrations } from "../../src/pg-migrator.ts";
 import { runCmsMigrations } from "../../src/cms-migrator.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 120_000;
 
@@ -27,7 +28,7 @@ const rid = () => randomUUID();
 
 async function newSession(opts = {}) {
     const id = sid();
-    await catalog.createSession(id, { model: "m", ...opts });
+    await catalog.createSession(id, { model: "m", ...opts, ...rootBinding() });
     return id;
 }
 
@@ -69,6 +70,7 @@ const stop = (s, reason = "Stopped by user", requestId = rid()) => catalog.turnC
 // One schema for the whole file (the suite env resets its schemas after each test).
 beforeAll(async () => {
     env = { store: DATABASE_URL, cmsSchema: `${TEST_SCHEMA_PREFIX}_turn_control_cms_${randomUUID().replaceAll("-", "").slice(0, 12)}` };
+    await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
     catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
     await catalog.initialize();
     pool = new pg.Pool({ connectionString: env.store, max: 4 });
@@ -179,7 +181,7 @@ describe("turn control procedures (migration 0082)", () => {
             const id = rid();
             const old = await add(s, "steer", "guidance", id, true);
             await catalog.softDeleteSession(s);
-            await catalog.createSession(s, { model: "m" });
+            await catalog.createSession(s, { model: "m", ...rootBinding() });
             await catalog.turnStart(s, 0);
             expect(await add(s, "steer", "guidance", id, false)).toEqual({ refused: "steering_disabled" });
             const fresh = await add(s, "steer", "guidance", id, true);
@@ -498,7 +500,7 @@ describe("turn control procedures (migration 0082)", () => {
         const open = await steer(s, "old open");
 
         await catalog.softDeleteSession(s);
-        await catalog.createSession(s, { model: "m" });
+        await catalog.createSession(s, { model: "m", ...rootBinding() });
 
         const row = await sessionRow(s);
         expect(row.turn_high).toBe(-1);
@@ -522,7 +524,7 @@ describe("turn control procedures (migration 0082)", () => {
         await steer(s, "old");
         await catalog.archiveSystemSessionForRestart(s, "completed");
         expect(await sessionRow(s)).toMatchObject({ active_turn_index: null, turn_high: -1 });
-        await catalog.createSession(s, { model: "m", isSystem: true });
+        await catalog.createSession(s, { model: "m", isSystem: true, ...rootBinding() });
         expect(await catalog.turnStart(s, 0)).toEqual({ stopped: false, controls: [] });
         expect((await steer(s, "new")).turn).toBe(0);
     }, TIMEOUT);
@@ -552,7 +554,8 @@ describe("turn control procedures (migration 0082)", () => {
             await q("SELECT SCHEMA.cms_set_active_turn_index($1, 6)", ["legacy"]);
             expect((await q("SELECT to_regproc($1) AS f", [`"${schema}".cms_turn_start`])).rows[0].f).toBe(null);
 
-            await runCmsMigrations(pool, schema);
+            // The row predates the identity migrations: the one-time upgrade binds it to the default, as the catalog does.
+            await runCmsMigrations(pool, schema, { identityUpgrade: { identity: "default" } });
             const upgraded = await PgSessionCatalogProvider.create(env.store, schema);
             await upgraded.initialize();
             try {
@@ -706,7 +709,7 @@ describe("soft delete closes open turn controls (migration 0107)", () => {
             await upgraded.initialize();
             try {
                 const s = sid();
-                await upgraded.createSession(s, { model: "m" });
+                await upgraded.createSession(s, { model: "m", ...rootBinding() });
                 await upgraded.turnStart(s, 1);
                 const open = await upgraded.turnControlAdd(s, "steer", "pending", rid(), null);
                 await upgraded.softDeleteSession(s);
@@ -746,7 +749,7 @@ describe("soft delete closes open turn controls (migration 0107)", () => {
         expect((await outcomes(s))[openStop.seq]).toBeUndefined();
         expect(await closings(s)).toEqual([]);
 
-        await catalog.createSession(s, { model: "m" });
+        await catalog.createSession(s, { model: "m", ...rootBinding() });
 
         const row = await sessionRow(s);
         expect(row.turn_high).toBe(-1);
@@ -946,10 +949,10 @@ describe("attempt-scoped writeback fence (migration 0109)", () => {
             try {
                 // Revive after soft delete resets active_turn_attempt to NULL.
                 const s = sid();
-                await upgraded.createSession(s, { model: "m" });
+                await upgraded.createSession(s, { model: "m", ...rootBinding() });
                 await upgraded.turnStart(s, 1, [], "w1", "old-lifetime-attempt");
                 await upgraded.softDeleteSession(s);
-                await upgraded.createSession(s, { model: "m" });
+                await upgraded.createSession(s, { model: "m", ...rootBinding() });
                 const revived = (await pool.query(
                     `SELECT turn_high, active_turn_index, active_turn_attempt FROM "${schema}".sessions WHERE session_id = $1`,
                     [s],
@@ -958,7 +961,7 @@ describe("attempt-scoped writeback fence (migration 0109)", () => {
 
                 // System session restart archive also resets active_turn_attempt to NULL.
                 const sys = sid();
-                await upgraded.createSession(sys, { model: "m", isSystem: true });
+                await upgraded.createSession(sys, { model: "m", isSystem: true, ...rootBinding() });
                 await upgraded.turnStart(sys, 2, [], "w1", "sys-attempt");
                 await upgraded.archiveSystemSessionForRestart(sys, "completed");
                 const archived = (await pool.query(

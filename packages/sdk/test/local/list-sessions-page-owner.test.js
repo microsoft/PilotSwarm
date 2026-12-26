@@ -12,7 +12,9 @@
  */
 
 import { describe, it, beforeAll, afterAll, expect } from "vitest";
+import { ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { PgSessionCatalog } from "../../dist/cms.js";
+import { rootBinding } from "../helpers/identity-root.mjs";
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const SCHEMA = `t0028_${Date.now().toString(36)}`;
@@ -28,6 +30,7 @@ describe.skipIf(!DATABASE_URL)("cms_list_sessions_page owner join (0028)", () =>
     let catalog;
 
     beforeAll(async () => {
+        await ensureTestCatalogSchema(SCHEMA, { store: DATABASE_URL });
         catalog = await PgSessionCatalog.create(DATABASE_URL, SCHEMA);
         await catalog.initialize(); // runs the full migration chain incl. 0028
     });
@@ -51,6 +54,7 @@ describe.skipIf(!DATABASE_URL)("cms_list_sessions_page owner join (0028)", () =>
             splash: "{cyan-fg}desktop{/cyan-fg}",
             splashMobile: "{cyan-fg}mobile{/cyan-fg}",
             owner: OWNER,
+            ...rootBinding(),
         });
 
         const page = await catalog.listSessionsPage({ limit: 10 });
@@ -67,7 +71,7 @@ describe.skipIf(!DATABASE_URL)("cms_list_sessions_page owner join (0028)", () =>
 
     it("paged list and full list agree on the owner for the same session", async () => {
         const sessionId = `sess-0028b-${Date.now()}`;
-        await catalog.createSession(sessionId, { model: "test-model", owner: OWNER });
+        await catalog.createSession(sessionId, { model: "test-model", owner: OWNER, ...rootBinding() });
 
         const [paged, full] = await Promise.all([
             catalog.listSessionsPage({ limit: 10 }),

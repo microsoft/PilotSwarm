@@ -83,6 +83,7 @@ import { createWorkflowAgentResolver } from "../../src/workflow/agent-resolver.t
 import { createWorkflow, applyWorkflowUpdate } from "../../src/workflow/service.ts";
 import { WORKFLOW_CONTROLLER_VERSION, workflowAgentInstanceId } from "../../src/workflow/runtime.ts";
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 480_000;
 /** Each boundary's own wait: together within TIMEOUT. */
@@ -315,7 +316,7 @@ const REMINDER = "Reminder from the workflow: step 'summarize' is still open.";
 /** Start a published prose-step workflow's live run under a new parent session, as a host's tools would. */
 async function startProseStep(catalog, store, duroxide, timeoutSeconds) {
     const parent = randomUUID();
-    await catalog.createSession(parent, { owner: OWNER });
+    await catalog.createSession(parent, { owner: OWNER, ...rootBinding() });
     const workflowSessionId = randomUUID();
     const created = await createWorkflow({ catalog, store, duroxideClient: duroxide }, {
         workflowSessionId, parentSessionId: parent, yaml: proseWorkflow(timeoutSeconds), actor: ACTOR, operationId: "create", publish: true,
@@ -548,7 +549,7 @@ describe("workflow agent states on a real worker (test-only option, inactive)", 
             try {
                 const store = catalog.workflowStore();
                 const parent = randomUUID();
-                await catalog.createSession(parent, { owner: OWNER });
+                await catalog.createSession(parent, { owner: OWNER, ...rootBinding() });
                 const workflowSessionId = randomUUID();
                 // Published and started as a host's tools would (the worker's controller runs it).
                 const created = await createWorkflow({ catalog, store, duroxideClient: duroxide }, {
@@ -647,7 +648,7 @@ describe("workflow agent states on a real worker (test-only option, inactive)", 
                 const copies = () => running.sessionManager.workerDefaults.agentPromptLookup[reviewer];
                 const versionOf = copy => (!copy ? null : copy.prompt.includes(marker("1.0.0")) ? "1.0.0" : copy.prompt.includes(marker("1.1.0")) ? "1.1.0" : "other");
                 const parent = randomUUID();
-                await catalog.createSession(parent, { owner: OWNER });
+                await catalog.createSession(parent, { owner: OWNER, ...rootBinding() });
                 const workflowSessionId = randomUUID();
                 // Published as a host publishes (a worker's turn, the management client): the named agent is pinned from the
                 // agent registry at the exact revision its owner sees.
@@ -831,7 +832,7 @@ describe("workflow agent states on a real worker (test-only option, inactive)", 
                 const copies = () => running.sessionManager.workerDefaults.agentPromptLookup[reviewer];
                 const versionOf = copy => (!copy ? null : copy.prompt.includes(marker("1.0.0")) ? "1.0.0" : copy.prompt.includes(marker("1.1.0")) ? "1.1.0" : "other");
                 const parent = randomUUID();
-                await catalog.createSession(parent, { owner: OWNER });
+                await catalog.createSession(parent, { owner: OWNER, ...rootBinding() });
                 // Published as a host publishes: the agent pinned from the registry, its interface matched and pinned.
                 const host = { catalog, store, duroxideClient: duroxide, resolveAgent: createWorkflowAgentResolver({ catalog }) };
                 const named = ref => ({ name: reviewer, package: kit, interface: ref });

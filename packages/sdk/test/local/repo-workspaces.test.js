@@ -33,6 +33,10 @@ import { createRepoTools } from "../../examples/repo-workspaces/tools.mjs";
 import { createWorkspaceProvider } from "../../examples/repo-workspaces/index.mjs";
 import { systemText } from "../helpers/scripted-model.mjs";
 import { createManagementClient } from "../helpers/local-workers.js";
+import { declareToolRows } from "../helpers/tool-rows-src.js";
+
+// IDENT-MANIFEST: a tool or MCP method without an identity row is offered to nobody. Declare the rows a deployment declares.
+declareToolRows("create_session_clone", "list_session_clones", "remove_session_clone");
 
 const TIMEOUT = 180_000;
 const getEnv = useSuiteEnv(import.meta.url);

@@ -59,7 +59,7 @@ export async function openOwnerCascadeRuntime(env) {
             authorizeParentNotification: async () => false,
             notifyParent: async () => { throw new Error("These Workflows notify no parent."); },
             deleteSession: id => h.catalog.softDeleteSession(id),
-            sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.83" },
+            sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.90" },
             wakeBackstopMs: 100,
             testPollMs: 50,
         });

@@ -9,6 +9,8 @@ import { createRequire } from "node:module";
 import {
     FilesystemArtifactStore,
     loadAgentFiles,
+    runAsMeCopyKey,
+    runAsMeWorkerFence,
     PilotSwarmClient,
     PilotSwarmManagementClient,
     createSessionBlobStore,
@@ -24,8 +26,12 @@ import {
     workspaceFilesConfigFromEnv,
     canvasCommandsConfigFromEnv,
     workflowScriptsOptionFromEnv,
+    workflowStepKindsOptionFromEnv,
     isRetiredSessionOrchestrationVersion,
     retiredSessionOrchestrationError,
+    checkSessionInteraction,
+    canvasScriptIdentityIds,
+    DEFAULT_IDENTITY_MODE,
 } from "pilotswarm-sdk";
 import { startEmbeddedWorkers, stopEmbeddedWorkers } from "./embedded-workers.js";
 import { createHostWebhookRuntime, readWebhookIngressConfig } from "./webhook-host.js";
@@ -502,6 +508,12 @@ function resolveUserPrincipalFor(transport, principal) {
     return normalizeUserPrincipal(transport.currentUser);
 }
 
+/** The non-secret identity fields of a created session's view, when it has them. */
+function identityFieldsOf(view) {
+    if (!view || typeof view.identityId !== "string") return {};
+    return { identityId: view.identityId, identityLabel: view.identityLabel, identityImmutable: true, ...(view.sharing ? { sharing: view.sharing } : {}) };
+}
+
 export class NodeSdkTransport {
     constructor({ store, mode, currentUser, useManagedIdentity, cmsFactsDatabaseUrl, aadDbUser, workflowCommands } = {}) {
         this.store = store;
@@ -543,6 +555,8 @@ export class NodeSdkTransport {
             ...(workflowCommands !== undefined ? { workflowCommands } : {}),
             // Stage 2.0: whether the workers run script nodes, when this process says (PILOTSWARM_WORKFLOW_SCRIPTS).
             ...workflowScriptsOptionFromEnv(),
+            // The step-kind policy (PILOTSWARM_WORKFLOW_STEP_KINDS); a malformed value stops the portal here.
+            ...workflowStepKindsOptionFromEnv(),
         });
         this.sessionHandles = new Map();
         this._liveEventWakeConnected = false;
@@ -577,6 +591,22 @@ export class NodeSdkTransport {
             return;
         }
         this.currentUser = normalizeUserPrincipal(principal);
+    }
+
+    /**
+     * Who authorizes a contact with an identity
+     * session. The portal always names it (`options.identityAccess`, from the
+     * authenticated request, possibly null); a local host acts as its own
+     * user. Nothing else reaches an identity session.
+     */
+    _identityAccess(options) {
+        if (options && Object.prototype.hasOwnProperty.call(options, "identityAccess")) return options.identityAccess ?? null;
+        const user = this.currentUser;
+        return user?.provider && user?.subject ? { owner: { provider: user.provider, subject: user.subject } } : null;
+    }
+
+    async _assertIdentityContact(sessionId, options, action) {
+        await checkSessionInteraction(this.mgmt?._catalog, { access: this._identityAccess(options) }, sessionId, { action });
     }
 
     getCurrentUserPrincipal() {
@@ -855,6 +885,7 @@ export class NodeSdkTransport {
                         startedBy: Array.isArray(agent.startedBy) && agent.startedBy.length ? agent.startedBy : undefined,
                         supportsDirectStart: typeof agent.supportsDirectStart === "boolean" ? agent.supportsDirectStart : undefined,
                         source: "package",
+                        packageId: pkg.packageId,
                         packageName: pkg.name,
                         // Friendly section header. plugin.json "title" when the
                         // author set one; the DNS-label name otherwise.
@@ -1226,6 +1257,76 @@ export class NodeSdkTransport {
         } : null;
     }
 
+    /** Identity sessions: identity binding of a session (null = missing). Throws when unavailable (fail closed). */
+    async getSessionIdentity(sessionId) {
+        return this.mgmt.getSessionIdentity(sessionId);
+    }
+
+    /** Identity sessions: Map<sessionId, identity> for the given ids. Throws when unavailable (fail closed). */
+    async getSessionIdentities(sessionIds) {
+        return this.mgmt.getSessionIdentities(sessionIds);
+    }
+
+    /** Identity sessions: one token approval request (null = unknown). */
+    async getIdentityTokenRequest(requestId) {
+        return this.mgmt.getIdentityTokenRequest(requestId);
+    }
+
+    /** Identity sessions: write the sealed handoff (or denial) for a pending request. */
+    async writeIdentityTokenHandoff(row) {
+        return this.mgmt.writeIdentityTokenHandoff(row);
+    }
+
+    /** Identity sessions: the owner's cached-token rows (no token material). */
+    async listOwnerIdentityTokens(input) {
+        return this.mgmt.listOwnerIdentityTokens(input);
+    }
+
+    /** Identity sessions: the owner's pending token approval requests (no token material). */
+    async listOwnerIdentityTokenRequests(input) {
+        return this.mgmt.listOwnerIdentityTokenRequests(input);
+    }
+
+    /** Identity sessions: the owner's audit rows of the calls made as them in one session tree (the portal projects them). */
+    async listOwnerIdentityToolCalls(input) {
+        return this.mgmt.listOwnerIdentityToolCalls(input);
+    }
+
+    /** Owner-bound emergency stop: the operator flag. Throws when it cannot be read (callers fail closed). */
+    async getIdentityTokenStopState() {
+        return this.mgmt.getIdentityTokenStopState();
+    }
+
+    /** Owner-bound emergency stop: set or clear it; `by` is the signed-in admin, stamped by the portal. */
+    async setIdentityTokenStopState(input) {
+        return this.mgmt.setIdentityTokenStopState(input);
+    }
+
+    /** Identity sessions: the owner's sessions waiting on their approval (ids, resource and time only). */
+    async listOwnerIdentityTokenWaiting(input) {
+        return this.mgmt.listOwnerIdentityTokenWaiting(input);
+    }
+
+    /** Identity sessions: the owner's wake clears one session's waiting flag. */
+    async clearIdentityTokenWaiting(input) {
+        return this.mgmt.clearIdentityTokenWaiting(input);
+    }
+
+    /** Identity sessions: the owner's revoke marker (one tree, or all); takes effect at once, deletes nothing. */
+    async revokeIdentityTokens(input) {
+        return this.mgmt.revokeIdentityTokens(input);
+    }
+
+    /** Identity sessions: remove the owner's revoked rows (idempotent background sweep). */
+    async sweepRevokedIdentityTokens(input) {
+        return this.mgmt.sweepRevokedIdentityTokens(input);
+    }
+
+    /** Identity sessions: the owner's revoke progress. */
+    async getOwnerIdentityTokenRevokeStatus(input) {
+        return this.mgmt.getOwnerIdentityTokenRevokeStatus(input);
+    }
+
     /** What a person may send to a session by its workflow lineage (workflow agent states refuse human input). */
     async getWorkflowInputPolicy(sessionId) {
         return typeof this.mgmt.getWorkflowInputPolicy === "function" ? this.mgmt.getWorkflowInputPolicy(sessionId) : null;
@@ -1385,7 +1486,7 @@ export class NodeSdkTransport {
         const principal = Object.prototype.hasOwnProperty.call(options ?? {}, "principal") ? options.principal
             : this.currentUser?.provider && this.currentUser?.subject ? { provider: this.currentUser.provider, subject: this.currentUser.subject } : null;
         // The session the command comes from, when the portal passes one on (review SF-2).
-        return this.mgmt.updateWorkflow(sessionId, command, { principal,
+        return this.mgmt.updateWorkflow(sessionId, command, { principal, identityAccess: this._identityAccess(options),
             ...(options?.originatingSessionId !== undefined ? { originatingSessionId: options.originatingSessionId } : {}) });
     }
 
@@ -1393,7 +1494,7 @@ export class NodeSdkTransport {
     async sendWorkflowInput(sessionId, input, options = {}) {
         const principal = Object.prototype.hasOwnProperty.call(options ?? {}, "principal") ? options.principal
             : this.currentUser?.provider && this.currentUser?.subject ? { provider: this.currentUser.provider, subject: this.currentUser.subject } : null;
-        return this.mgmt.sendWorkflowInput(sessionId, input, { principal,
+        return this.mgmt.sendWorkflowInput(sessionId, input, { principal, identityAccess: this._identityAccess(options),
             ...(options?.originatingSessionId !== undefined ? { originatingSessionId: options.originatingSessionId } : {}) });
     }
 
@@ -1406,12 +1507,25 @@ export class NodeSdkTransport {
         return this.mgmt.getWorkflowCapabilities();
     }
 
+    /**
+     * What owner-bound sessions may use here, for the UI: the same fields as the portal bootstrap's userSessions (the
+     * identities whose canvas pages and HTML previews run scripts).
+     */
+    getUserSessionCapabilities() {
+        return { canvasScriptIdentities: canvasScriptIdentityIds() };
+    }
+
+    /** What a session's bound identity declares it may use (policy.features); restrictive when it does not resolve. */
+    async getSessionIdentityFeatures(sessionId) {
+        return this.mgmt.getSessionIdentityFeatures(sessionId);
+    }
+
     async setSessionWorkspace(sessionId, input = {}, options = {}) {
-        return this.mgmt.setSessionWorkspace(sessionId, input, options);
+        return this.mgmt.setSessionWorkspace(sessionId, input, { ...options, identityAccess: this._identityAccess(options) });
     }
 
     async retrySessionWorkspace(sessionId, options = {}) {
-        return this.mgmt.retrySessionWorkspace(sessionId, options);
+        return this.mgmt.retrySessionWorkspace(sessionId, { ...options, identityAccess: this._identityAccess(options) });
     }
 
     async listSessionWorkspaceFolders(sessionId) {
@@ -1427,7 +1541,7 @@ export class NodeSdkTransport {
     }
 
     async regenerateSession(sessionId, options = {}) {
-        return this.mgmt.regenerateSession(sessionId, options);
+        return this.mgmt.regenerateSession(sessionId, { ...options, identityAccess: this._identityAccess(options) });
     }
 
     async getSessionTokensByModel(sessionId) {
@@ -1660,7 +1774,18 @@ export class NodeSdkTransport {
         return model || null;
     }
 
-    async createSession({ model, reasoningEffort, contextTier, owner, groupId, visibility, workspace } = {}) {
+    /**
+     * The identities this host's user may bind a new session to, from the management client's sealed bind rule (the
+     * create checks again). Passed through unchanged for the Identity picker.
+     */
+    async listBindableIdentities() {
+        if (!this.mgmt || typeof this.mgmt.listBindableIdentities !== "function") throw new Error("NodeSdkTransport is not started");
+        const user = this.currentUser;
+        const principal = user?.provider && user?.subject ? { provider: user.provider, subject: user.subject } : null;
+        return this.mgmt.listBindableIdentities(principal);
+    }
+
+    async createSession({ model, reasoningEffort, contextTier, owner, groupId, visibility, workspace, identityId, identityBindContext } = {}) {
         const session = await this.client.createSession({
             ...(model ? { model } : {}),
             ...(reasoningEffort ? { reasoningEffort } : {}),
@@ -1669,6 +1794,8 @@ export class NodeSdkTransport {
             ...(groupId ? { groupId } : {}),
             ...(visibility ? { visibility } : {}),
             ...(workspace != null ? { workspace } : {}),
+            ...(identityId !== undefined ? { identityId } : {}),
+            ...(identityBindContext ? { identityBindContext } : {}),
         });
         this.sessionHandles.set(session.sessionId, session);
         const created = await this.mgmt.getSession(session.sessionId).catch(() => null);
@@ -1677,10 +1804,11 @@ export class NodeSdkTransport {
             model: created?.model || null,
             reasoningEffort: created?.reasoningEffort || reasoningEffort || undefined,
             contextTier: created?.contextTier || contextTier || undefined,
+            ...identityFieldsOf(created),
         };
     }
 
-    async createSessionForAgent(agentName, { sessionId, model, reasoningEffort, contextTier, toolNames, title, splash, splashMobile, initialPrompt, owner, isAdmin, groupId, visibility, workspace } = {}) {
+    async createSessionForAgent(agentName, { sessionId, model, reasoningEffort, contextTier, toolNames, title, splash, splashMobile, initialPrompt, owner, isAdmin, groupId, visibility, workspace, identityId, identityBindContext } = {}) {
         // Registry (package) agents are not in the static baked allowlist —
         // resolve the union, enforce user-scope ownership, then delegate the
         // CANONICAL catalog name (the client's allowlist and the CMS row use
@@ -1700,6 +1828,8 @@ export class NodeSdkTransport {
             ...(groupId ? { groupId } : {}),
             ...(visibility ? { visibility } : {}),
             ...(workspace != null ? { workspace } : {}),
+            ...(identityId !== undefined ? { identityId } : {}),
+            ...(identityBindContext ? { identityBindContext } : {}),
         });
         this.sessionHandles.set(session.sessionId, session);
         const created = await this.mgmt.getSession(session.sessionId).catch(() => null);
@@ -1708,7 +1838,39 @@ export class NodeSdkTransport {
             model: created?.model || null,
             reasoningEffort: created?.reasoningEffort || reasoningEffort || undefined,
             agentName,
+            ...(created?.identityMode === "user" ? { identityMode: "user" } : {}),
+            ...identityFieldsOf(created),
         };
+    }
+
+    /**
+     * The copy a create of `agentName` would start for this viewer, as an eligibility key: the baked (deployment)
+     * agent, else the viewer's own or a shared package copy. Null when the viewer can start none, so a hidden copy reads
+     * like an unknown one.
+     */
+    async runAsMeCopyKey(agentName, owner, isAdmin) {
+        const normalized = normalizeAgentName(agentName);
+        const baked = this.creatableAgents.find((agent) => normalizeAgentName(agent.name) === normalized);
+        if (baked) return runAsMeCopyKey({ name: baked.name });
+        const registry = await this._listRegistryCreatableAgents(owner ?? null, Boolean(isAdmin));
+        const match = registry.find((entry) => normalizeAgentName(entry.name) === normalized);
+        return match?.packageId ? runAsMeCopyKey({ name: match.name, packageId: match.packageId }) : null;
+    }
+
+    /** Whether every live worker runs the owner-bound agent check (fails closed when the registry cannot be read). */
+    async runAsMeWorkerFence() {
+        try {
+            return runAsMeWorkerFence(await this.mgmt.listWorkers(), { now: new Date() });
+        } catch (error) {
+            console.warn(`[transport] worker registry unavailable for the owner-bound fence: ${error?.message || error}`);
+            return { ok: false, reason: "The worker registry cannot be read, so this identity cannot be checked.", blockingWorkers: [] };
+        }
+    }
+
+    /** The owner-bound eligibility snapshot the workers published, or null (read it fail-closed). */
+    async readRunAsMeEligibility() {
+        if (typeof this.mgmt?.readRunAsMeEligibility !== "function") return null;
+        return this.mgmt.readRunAsMeEligibility();
     }
 
 
@@ -1717,6 +1879,7 @@ export class NodeSdkTransport {
     }
 
     async sendMessage(sessionId, prompt, options = {}) {
+        await this._assertIdentityContact(sessionId, options, "sendMessage");
         const session = await this.mgmt.getSession(sessionId);
         if (!session) {
             throw new Error(`Session ${sessionId.slice(0, 8)} was not found.`);
@@ -1768,7 +1931,7 @@ export class NodeSdkTransport {
             // on the very first message — mgmt.sendMessage only enqueues
             // and would silently produce orphan queue messages for fresh
             // sessions.
-            const sessionHandleEnqueue = await this.getSessionHandle(sessionId);
+            const sessionHandleEnqueue = await this.getSessionHandle(sessionId, options);
             await sessionHandleEnqueue.send(prompt, sendOptions);
             return;
         }
@@ -1782,16 +1945,16 @@ export class NodeSdkTransport {
         // state with `orchestration_id = NULL` and the UI stuck on
         // "Working…" forever. Propagate the error so the caller can retry
         // through the full sessionHandle.send path that owns the start.
-        const sessionHandle = await this.getSessionHandle(sessionId);
+        const sessionHandle = await this.getSessionHandle(sessionId, options);
         await sessionHandle.send(prompt, sendOptions);
     }
 
     async sendAnswer(sessionId, answer, options = {}) {
-        await this.mgmt.sendAnswer(sessionId, answer, options);
+        await this.mgmt.sendAnswer(sessionId, answer, { ...options, identityAccess: this._identityAccess(options) });
     }
 
     async sendSessionEvent(sessionId, eventName, data, options = {}) {
-        const sessionHandle = await this.getSessionHandle(sessionId);
+        const sessionHandle = await this.getSessionHandle(sessionId, options);
         // F-FU9-2: the event's own sender is dropped; only the server-stamped one (options.sender) is kept.
         await sessionHandle.sendEvent(eventName, data, options?.sender ? { sender: options.sender } : undefined);
     }
@@ -1808,15 +1971,18 @@ export class NodeSdkTransport {
         return this.mgmt.getLatestResponse(sessionId);
     }
 
-    async cancelPendingMessage(sessionId, clientMessageIds) {
+    async cancelPendingMessage(sessionId, clientMessageIds, options = {}) {
         const ids = Array.isArray(clientMessageIds)
             ? clientMessageIds.filter((id) => typeof id === "string" && id)
             : [];
         if (ids.length === 0) return;
-        await this.mgmt.cancelPendingMessage(sessionId, ids);
+        await this.mgmt.cancelPendingMessage(sessionId, ids, { identityAccess: this._identityAccess(options) });
     }
 
-    async renameSession(sessionId, title, { viewer = null, isAdmin = false } = {}) {
+    async renameSession(sessionId, title, options = {}) {
+        const { viewer = null, isAdmin = false } = options ?? {};
+        const identityAccess = this._identityAccess(options);
+        await this._assertIdentityContact(sessionId, { identityAccess }, "renameSession");
         // The agent's display titles let a title that itself contains ": "
         // ("Ops: Fleet Watcher: …") keep its whole agent name. Looked up as
         // the caller sees the catalog; with no lookup the prefix before the
@@ -1835,29 +2001,29 @@ export class NodeSdkTransport {
         } catch {
             // Best effort: the rename still keeps an agent-id prefix.
         }
-        await this.mgmt.renameSession(sessionId, title, { agentTitles });
+        await this.mgmt.renameSession(sessionId, title, { agentTitles, identityAccess });
     }
 
-    async cancelSession(sessionId) {
-        await this.mgmt.cancelSession(sessionId);
+    async cancelSession(sessionId, options = {}) {
+        await this.mgmt.cancelSession(sessionId, undefined, { identityAccess: this._identityAccess(options) });
     }
 
     async cancelSessionGroup(groupId, reason) {
         await this.mgmt.cancelSessionGroup(groupId, reason);
     }
 
-    async completeSession(sessionId, reason = "Completed by user") {
+    async completeSession(sessionId, reason = "Completed by user", options = {}) {
         // The management call refuses a system session (409
         // SYSTEM_SESSION_PROTECTED). Do not wait for the session to finish.
-        await this.mgmt.completeSession(sessionId, reason, { wait: false });
+        await this.mgmt.completeSession(sessionId, reason, { wait: false, identityAccess: this._identityAccess(options) });
     }
 
     async completeSessionGroup(groupId, options = {}) {
         await this.mgmt.completeSessionGroup(groupId, options);
     }
 
-    async deleteSession(sessionId) {
-        await this.mgmt.deleteSession(sessionId);
+    async deleteSession(sessionId, options = {}) {
+        await this.mgmt.deleteSession(sessionId, undefined, { identityAccess: this._identityAccess(options) });
         this.sessionHandles.delete(sessionId);
     }
 
@@ -1870,6 +2036,7 @@ export class NodeSdkTransport {
             ...("reasoningEffort" in options ? { reasoningEffort: options.reasoningEffort ?? null } : {}),
             ...("contextTier" in options ? { contextTier: options.contextTier ?? null } : {}),
             source: options.source || "ui",
+            identityAccess: this._identityAccess(options),
         });
     }
 
@@ -1877,15 +2044,16 @@ export class NodeSdkTransport {
     // pass through unchanged: a retry must reach the server with the same
     // requestId, and the portal runtime stamps `caller` before this call.
     async stopSessionTurn(sessionId, options = {}) {
-        return this.mgmt.stopSessionTurn(sessionId, options);
+        return this.mgmt.stopSessionTurn(sessionId, { ...options, identityAccess: this._identityAccess(options) });
     }
 
     async steerSessionTurn(sessionId, options = {}) {
         // The portal runtime stamps `caller` from the authenticated request.
         // the host in direct mode adds only its own viewer, so the steering
         // feature resolves for the same person whose features it shows.
-        if (options.caller) return this.mgmt.steerSessionTurn(sessionId, options);
-        return this.mgmt.steerSessionTurn(sessionId, { ...options, caller: { viewer: await this._modelProviderViewer() } });
+        const identityAccess = this._identityAccess(options);
+        if (options.caller) return this.mgmt.steerSessionTurn(sessionId, { ...options, identityAccess });
+        return this.mgmt.steerSessionTurn(sessionId, { ...options, identityAccess, caller: { viewer: await this._modelProviderViewer() } });
     }
 
     async deleteSessionGroup(groupId) {
@@ -2880,11 +3048,14 @@ export class NodeSdkTransport {
         return session ? session.on(event => handler(event)) : this.client.subscribeSessionEvents(sessionId, handler);
     }
 
-    async getSessionHandle(sessionId) {
+    async getSessionHandle(sessionId, options = {}) {
+        // A handle sends and enqueues, so a cached one is no authority: an identity session is checked on every use.
+        const identityAccess = this._identityAccess(options);
+        await this._assertIdentityContact(sessionId, { identityAccess }, "Session handle");
         if (this.sessionHandles.has(sessionId)) {
             return this.sessionHandles.get(sessionId);
         }
-        const session = await this.client.resumeSession(sessionId);
+        const session = await this.client.resumeSession(sessionId, { identityAccess });
         this.sessionHandles.set(sessionId, session);
         return session;
     }

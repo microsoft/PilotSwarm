@@ -7,6 +7,7 @@ import { createTestEnv } from "../helpers/local-env.js";
 describe("temp session layout", () => {
     it("uses a temp base directory and removes it on cleanup", async () => {
         const env = createTestEnv("temp-session-cleanup");
+        await env.ready();
 
         expect(env.baseDir.startsWith(tmpdir())).toBe(true);
         expect(env.baseDir.startsWith(homedir())).toBe(false);

@@ -22,6 +22,7 @@ async function fixture(run, { native = false, modelProviders } = {}) {
     let failure = false;
     const featureCalls = [];
     const catalog = {
+        getSessionIdentity: async id => ({ mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" }),
         getSession: vi.fn(async () => { if (failure) throw new Error("catalog unavailable"); return row; }),
         getUserRole: vi.fn(async () => ({ role, seenAt: new Date() })),
         recordEvents: async () => {},
@@ -179,13 +180,23 @@ describe("session-scoped Copilot tool exclusions", () => {
 describe("native owner resolution", () => {
     // copilot.native_tasks is always on: no user-level Off exists, so an
     // unknown owner no longer needs to fail closed.
-    it.each(["unreadable", "absent", "ownerless"])("native tasks stay on for a %s CMS owner (always-on flag)", async condition => {
+    it.each(["absent", "ownerless"])("native tasks stay on for a %s CMS owner (always-on flag)", async condition => {
         await fixture(async ({ manager, sessionId, options, fail, setRow }) => {
             if (condition === "unreadable") fail(true);
             if (condition === "absent") setRow(null);
             if (condition === "ownerless") setRow({ sessionId, isSystem: false });
             await manager.getOrCreate(sessionId, { model: "gpt-5.6-terra" }, { turnIndex: 0 });
             expect(options[0].excludedTools).not.toContain("task");
+        }, { native: true });
+    });
+
+    // Since 84a5d31fa a turn whose own row cannot be read is refused before any session, so no tools are offered at all.
+    it("an unreadable CMS owner refuses the turn before any session is opened", async () => {
+        await fixture(async ({ manager, sessionId, options, fail }) => {
+            fail(true);
+            await expect(manager.getOrCreate(sessionId, { model: "gpt-5.6-terra" }, { turnIndex: 0 }))
+                .rejects.toMatchObject({ code: "IDENTITY_LOOKUP_UNAVAILABLE" });
+            expect(options).toEqual([]);
         }, { native: true });
     });
 

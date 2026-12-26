@@ -2,6 +2,333 @@
 
 ## Unreleased
 
+### How an identity's sessions run is declared per identity (`policy.session`); tools are decided by exact name
+
+`registerIdentity()` takes a complete `policy.session: { nativeSubagents, customAgents, fileHooks, teardownResume,
+skills, workflowBinding, agents }` (key names exported as `IDENTITY_POLICY_SESSION_KEYS`). Every session reads these keys
+from its bound identity, frozen at seal, warm resume included; the provider kind and `ownerBound` no longer decide them.
+A partial, `null`, unknown or malformed block stops startup (`IDENTITY_REGISTRY_INVALID`, keys only). A registration
+without the block keeps its earlier access, frozen at seal: an owner-bound identity on the owner-token broker keeps the
+Run-as-me restrictions and its earlier tool refusals by exact name, also when `toolScopeOverrides` lists it; every other
+identity keeps the regular session and its earlier built-ins. For a declared identity no credential class decides a call;
+its rows do, and a stamp-class or denied built-in is listed for it only by `toolScopeOverrides`. Applications that opt in
+should correct their `toolScopeOverrides` and declare the block only when the SDK exports `IDENTITY_POLICY_SESSION_KEYS`.
+
+### What a session may use is declared by its identity (`policy.features`); `PILOTSWARM_USER_SESSION_*` is retired
+
+`registerIdentity()` takes `policy.features: { workflows, canvas, canvasScripts, canvasKv, canvasApps, facts }`. A key
+left out takes the regular-session behaviour, except `canvasScripts`: canvas pages and HTML previews run their scripts
+only with an explicit `true`, and are shown as source text otherwise. A session's features come from the identity its
+stored exact name binds under its stored provider pin; a session whose identity does not resolve gets every feature off.
+The features apply where the Run-as-me settings did (owner-bound trees); a restriction declared on another identity stops
+startup (`IDENTITY_REGISTRY_INVALID`). With nothing registered, the implicit default keeps today's behaviour and its
+configuration fingerprint. The portal bootstrap's `userSessions` now carries `canvasScriptIdentities` (the identity ids
+whose pages run scripts) instead of the old flags. **Breaking:** every `PILOTSWARM_USER_SESSION_*` variable (any value,
+empty included) and the `userSessionSettings` worker option stop startup (`USER_SESSION_SETTINGS_RETIRED`, naming the keys,
+never their values); `parseUserSessionSettings`, `configureUserSessionSettings`, `userSessionSettings` and
+`DEFAULT_USER_SESSION_SETTINGS` are no longer exported, and `WorkflowStepKindPolicy` has no `userSessionWorkflows`. Move
+each setting to the owner-bound identity's `policy.features` (for example `features: { canvasKv: false, canvasApps:
+false, facts: "off" }`); interaction across trees is the registered interaction rule.
+
+### A session tree is pinned to its identity's credential provider
+
+A new root stores the provider binding of its identity (CMS migration 0114): a non-secret key of a built-in provider,
+`ambient` or `owner-token-broker` (custom provider binding is disabled). Children inherit it, Workflow runs copy it, and
+it never changes. When a deployment gives the same identity id another provider, its
+existing trees are refused with `503 IDENTITY_LOOKUP_UNAVAILABLE` even when the mode is unchanged (ambient to custom,
+custom A to custom B): at turn start, at child or Workflow step create, before a governed Workflow step, when a tool
+call's caller is resolved and at each owner-token use. Nothing is opened, written or sent. A missing, unknown or
+malformed key refuses too. Storage supplies no key: a root create that names no registered identity and built-in pin
+(an older writer during a rolling upgrade, for example) is refused and writes no row. New roots bind to the provider
+registered at the time; there is no deployment-wide pin.
+
+### Identity migrations in their final form, and the upgrade from main
+
+Runtime start never creates or migrates a store: a worker, client or portal opens the session catalog, facts and
+queue only at exactly its generation and refuses otherwise with a fixed `STORE_*` message, issuing no DDL. New stores
+come from `initializeNewStore` (`pilotswarm-store init`, plain `CREATE SCHEMA` proves newness); existing stores change
+only through the explicit migration `migrateStore` (`pilotswarm-store migrate`), which checks live exclusion on every
+destination and records the transition (`store_transition`) before any change. The record moves forward only
+(`open`, `blocked`, `drained`, `migrating`, `verifying`, `done`) and keeps the store closed to runtime until `done`;
+every write rechecks the database lock, an optional external lease and a monotonic fencing token, and the opening step
+is one transaction. `runCmsMigrations` is no longer exported.
+
+CMS migration 0113 `reader_floor` runs first, in its own transaction: it creates `store_reader_floor` with minimum
+reader generation 2, never lowered. The SDK exports `STORE_READER_GENERATION` (2) and refuses a store whose floor is
+higher (`STORE_READER_FLOOR_TOO_HIGH`), before and after migrating, with nothing changed.
+
+The identity schema is CMS migrations 0114 `logical_identities`, 0115 `identity_token_store` and 0116
+`identity_eligibility`, after main's 0112 and the reader floor. Sessions store the exact identity name, the provider pin and, for an
+owner-bound tree, the owner pair; there is no session mode column, sentinel name or inferred pin. On a database with
+exactly main's history through 0112 (then 0113), 0114 binds the existing sessions once, in one transaction, to the registry's
+default identity with the `ambient` pin, only when that default is on the ambient provider, not owner-bound,
+shareable, declares no wider features or session policy, and no tool or MCP method visible to it runs as an owner-bound
+or non-ambient identity (a deployment without identity configuration has `default`). Otherwise it stops with nothing changed but the reader floor
+(`IDENTITY_UPGRADE_DEFAULT_INCOMPATIBLE`, or `IDENTITY_UPGRADE_UNPROVEN` for other history). Owners, shares,
+visibility, groups, queues and timestamps are unchanged; nothing is rebound later. A database that recorded an interim
+PR 457 build's identity migrations is refused (`IDENTITY_SCHEMA_HISTORY_MIXED`) and must be reset.
+
+### Durable signals and webhooks never target a Run-as-me session
+
+`raiseSignal`, `createSignalEndpoint` and webhook bindings (`raise_signal`, `enqueue_prompt`, created or retargeted) that
+target an owner-bound (Run-as-me) session, or a session whose stored identity cannot be read, are refused with
+`403 IDENTITY_SESSION_DENIED`, also for the session's owner and an administrator. Nothing is created, queued or woken.
+The portal, the management client, the client and the webhook store refuse it. Webhook routing rejects a delivery
+through an endpoint or binding that names such a session before it routes it (receipt `rejected`, error
+`IDENTITY_SESSION_DENIED`). Default sessions are unchanged.
+
+### Independent session creation by logical identity name (`identity`)
+
+A new root names its identity with one free-form `identity` logical name, on dedicated named create operations:
+`createSessionWithIdentity` (`POST /api/v1/sessions/with-identity`), `createSessionForAgentWithIdentity`
+(`/sessions/for-agent/with-identity`) and `createSessionForWorkflowWithIdentity` (`/sessions/for-workflow/with-identity`).
+The ordinary create operations carry omission only: `identity` there is refused before any write
+(`400 IDENTITY_SELECTOR_INVALID`). The name is literal (`"default"` is the registration named default); omission binds
+the configured default. `identityMode` is retired and refused by presence everywhere; `identityId` stays deprecated
+where it was accepted. Selectors are read on the raw input (a repeated key is `400 IDENTITY_SELECTOR_CONFLICT`; owner,
+credential and bind-context overrides are refused), and children (spawn_agent, spawn_workflow and every other child
+path) accept no selector: they inherit. The SDK (`identity` option), the web clients, the portal and MCP `create_session`
+(`identity`) send an explicit name only on the named
+operation, once, and release the session only when it echoes exactly that name; an older server's refusal or any
+unconfirmed outcome is `503 IDENTITY_BIND_CHECK_UNAVAILABLE` with no fallback, retry or delete. New codes:
+`IDENTITY_OWNER_MISMATCH` (403) and `IDENTITY_USER_AUTHENTICATION_REQUIRED` (401/403). See
+[Choosing the identity of a new session](docs/api/reference.md#choosing-the-identity-of-a-new-session).
+
+### `list_logical_identities`: a read-only logical identity catalog
+
+A new PilotSwarm built-in, `list_logical_identities({})`, returns `{ selectable, current }`: the logical identities the
+session's owner may choose for a new session, as `[name, description]` pairs in the order the owner's identity picker
+shows them (rows the picker shows disabled are left out), and the session's bound identity as `[name, description]`.
+`current` is kept when the owner can no longer choose it, even when `selectable` is empty. Both come from persisted
+session state on every call (the tree's owner and the session's binding), the same in sub-agents, Workflow steps and
+scheduled turns; the viewer, a triggering user and the executor are never used. Only logical names and public
+descriptions are returned. It is identity-free and read-only: no credential, no token request, no write, no identity
+change. The owner's picker context is the one the tree's root was created in: migration 0114 stores
+`{ surface, personSignedIn }` on the root (`sessions.identity_bind_context`) from the context the create boundary
+verified; it never changes, and children, Workflow sessions and steps read their root's. A root without one (one bound
+by the upgrade from main) refuses `LOGICAL_IDENTITY_CONTEXT_UNAVAILABLE`; the tool never assumes a surface or a signed-in person.
+
+As Me (any owner-bound identity) is shown only where a person signed in: a portal Entra sign-in, or MCP or the SDK in
+Web API mode after `pilotswarm auth login`. It is hidden for direct-store SDK and MCP callers, the worker's
+agent-created roots and shared or service bearer tokens. The portal decides from the verified token only
+(`personSignedIn`): a delegated token (`scp`, not `idtyp` `app`) from a client that is not restricted, or a local `dev`
+persona; an app-only token, a restricted client, a proxy sign-in and any principal without that stamp are no person.
+Every picker and `list_logical_identities` use the same context (`discoveryContext(surface, personSignedIn)`), so the
+tool lists exactly what the picker of the caller kind that created the root lists. A direct-store
+`listBindableIdentities` never offers As Me, and an SDK or MCP caller cannot claim a person: only the portal's stamp
+is stored as one.
+
+### Why a session cannot be shared: a typed 403 and a visible reason (row 9b)
+
+A private identity may register `policy.sharingDisabledReason` (plain text, 1-240 characters; otherwise "This session’s
+identity policy does not allow sharing."). Session detail, list items, create results and `getSessionAccess` carry a
+readonly `sharing` decision from the current policy of the session's stored identity. **Breaking for callers that match
+the old refusal:** a shared visibility, a new or widened grant, or a new or renewed public canvas link on such a session
+now answers HTTP 403 `{ ok: false, code: "SHARING_DISABLED_BY_IDENTITY_POLICY", error, identityId, identityLabel,
+sharing }` (the RPC, SDK client and MCP tools keep these fields) instead of `IDENTITY_SESSION_DENIED`/`FORBIDDEN` with
+prose; an unresolved identity answers `IDENTITY_UNAVAILABLE` (409). Only a viewer who may see the session gets it;
+everyone else keeps the identical not-found. The owner may now narrow such a session to private, revoke grants and
+remove public links through the portal. Session reads, lists, creates and sharing calls are `private, no-store`. The
+portal keeps Share visible but disabled with the server's reason inline, and decides from `sharing` only, never from the
+identity's mode or label. The reason is display text and is not part of the identity registry fingerprint.
+
+### Run-as-me capability discovery and `use_package` follow the tool's identity row
+
+A Run-as-me session's `search_capabilities` and `list_session_capabilities` no longer return a deployment or package
+tool whose identity row does not admit the session's caller (before, a default-only tool such as a deployment's
+infrastructure reader was listed, though it was never offered). `use_package` in a Run-as-me session decides each named
+tool by the same row and the tool's Run-as-me route: a tool the caller cannot see or cannot run as itself is refused with
+`TOOL_CALLER_DENIED` ("Identity 'user' cannot call '<tool>'."), nothing is attached and the selection revision does not
+change, in the parent and in a Run-as-me child. Before, any tool was refused with `IDENTITY_USER_AUTH_UNAVAILABLE`,
+which read as a sign-in failure. A tool the caller may run (a delegated tool, for example) now attaches as in any
+session. MCP server admission and regular sessions are unchanged.
+
+### A session's identity and owner cannot change after creation
+
+**Breaking for Web API callers:** an update of an existing session (any non-GET session operation, through `/api/v1`
+or the legacy `/api/rpc`) that carries an identity selector (`identity`, `identityId`, `identityMode`, `identityLabel`,
+`logicalIdentity`, `runAs`) is refused as a whole with 409 `IDENTITY_BINDING_IMMUTABLE`
+(`{ ok: false, code, error: "The session identity cannot be changed.", fix: "Create a new independent session." }`),
+and one that carries an owner key (`owner`, `ownerKind`, `provider`, `subject`) with 400 `IDENTITY_SELECTOR_INVALID`
+("The caller cannot set the session owner or credentials."). Both apply at the top level and inside `options`, `patch`
+or `input`, by presence: a value equal to the current binding, `null` or `""` is refused too. Before, these keys were
+dropped silently. Another principal still gets 404 first. Create operations keep their identity inputs. The
+`IDENTITY_BINDING_IMMUTABLE` message is now "The session identity cannot be changed." with that fix on every path.
+
+### A session without the ambient provider never uses the worker's GitHub Copilot token
+
+**Breaking for Run-as-me owners with no stored key:** a session whose identity is owner-bound (Run-as-me, on the
+owner-token broker) no longer runs on the worker's default GitHub Copilot token when its owner has no stored key, or an
+empty one. Turn start refuses it with `GHCP_KEY_MISSING` (400, not retryable, nothing was run). The image (vision)
+check reads model details on the same credential turn start uses: the owner's current key through the session's
+lineage (an ownerless child uses its lineage owner), or the provider's own token. A key or identity that cannot be read,
+or an unregistered identity, refuses the whole turn (`IDENTITY_LOOKUP_UNAVAILABLE`); it never falls back to the worker's
+client or its model-catalog cache, and a model list that answers 401 is not retried on another token. A model of a
+non-GitHub provider without declared vision reports no vision for such a session instead of reading the worker's Copilot
+catalog. Default and ambient-identity sessions are unchanged.
+
+### One tool identity declaration: `{ runAs, visibleTo? }`
+
+**Breaking:** `declareToolIdentity(binding, { runAs, visibleTo? })` replaces `{ callableFrom, runAs, allowedPairs? }`.
+`visibleTo` is the renamed `callableFrom` (the same ids; `[]` still admits nobody). An absent `visibleTo` means every
+configured identity, expanded when the declarations are validated. `runAs` is `"inherit"` or a registered id: `"none"`,
+`"exact:none"` and `"exact:inherit"` are gone, and the ids `inherit` and `none` are reserved. A listed caller runs as the
+declared identity without a pair: `allowedPairs` and the implicit pairs are gone. The retired shape (`callableFrom`,
+both fields mixed, `none`, `exact:`, `allowedPairs`) is refused with `IDENTITY_REGISTRY_INVALID` before anything is
+installed. A binding without a declaration no longer gets a default-only row from the registry. An admitted call always
+names its executor (`runAsIdentityId` is never null). The identity MCP relay no longer has
+`IDENTITY_RELAY_CREDENTIAL_FREE`. Identity-free built-ins now run as the default identity.
+
+**Breaking:** every PilotSwarm and Copilot CLI built-in is visible to every configured identity unless
+`toolScopeOverrides` replaces its list; `read_agent`, `list_agents` and `write_agent` are ordinary overridable built-ins.
+A deployment or package tool without a row is no longer default-only: it is offered to nobody and refused for every
+caller (`TOOL_UNDECLARED`), and the worker logs it. A per-session tool (`setSessionConfig`) takes its `tool:<name>` row only for
+that session: its exact objects are bound per session and per configuration, rechecked on every offer and call,
+invalidated when the session's tools are replaced or removed or the session ends, and never inherited by a child. A tool whose row does not admit a session's caller is not offered to
+that session. Workflow script owner-token tool calls are checked on the tool's row before consent. The Copilot CLI shell
+and file tools run in Run-as-me sessions when their rows admit it.
+
+**Breaking:** MCP identity is declared per method: `declareMcpToolIdentities({ <server>: { tools: { <exact method>:
+{ runAs, visibleTo? } } } })`, the same row as any other tool, keyed by the canonical server id (`pkg:<packageId>/<name>`
+for a package server). The server-level `mcp:<server>` row is gone (`declareToolIdentity("mcp:...")` is refused) and so is
+the default-only fallback: a method without a row is refused for every caller (`MCP_TOOL_UNDECLARED`) and never offered.
+Sessions are offered only the methods their caller's rows admit; a `<server>-<tool>` name two servers could own is
+refused as ambiguous. A STDIO server whose methods declare more than one runAs stops the worker
+(`MCP_STDIO_RUN_AS_CONFLICT`). The bundled app declares its three DeepWiki methods.
+
+**Breaking:** MCP calls go through the worker. The CLI gets a local dispatch-gate endpoint for each HTTP server and a
+launcher shim for each STDIO server, never their URLs, headers or launch definitions. The rows and the loaded catalog's
+transport bindings are validated and published together as one MCP policy; rows naming a deployment server that is not
+loaded are refused. Every `tools/call` is decided on its current row and checked again right before a credential is
+used or anything is forwarded (`MCP_DISPATCH_STALE`); a transport that cannot honor the executor refuses with
+`TOOL_RUN_AS_DENIED`; batches, unknown methods and legacy SSE servers are refused or not offered
+(`MCP_ROUTE_UNSUPPORTED`). STDIO servers run in one worker-owned host per (server, session) with a scrubbed environment
+(only a default-identity host keeps the four `AZURE_*` workload variables), started lazily and reaped with the session.
+A native task's MCP servers are built by the worker from the server's canonical id and published binding, within the
+servers that dispatched for its session and the task's exact `nativeTaskTools` methods: never a server definition, and
+never a copy of the parent's endpoint or launch. A native task reaches an HTTP server only through its own worker gate
+endpoint, limited to the task's methods. **Native tasks have no STDIO MCP for now:** a STDIO server in `nativeTaskTools`
+is omitted from the task's configuration (temporary containment; native STDIO support is an open requirement).
+**Breaking for relay-aware STDIO servers:** each credentialed call carries a grant in `params._meta["pilotswarm/grant"]`,
+and every identity relay frame must name it and the method (`grant`, `tool`); the relay sends nothing without the
+call's live grant (`IDENTITY_RELAY_GRANT_INVALID`) and adds only the executor's credential.
+
+**Breaking:** a tool row binds to the (origin, exact name) of the tools the worker registered at its last inventory
+validation (start, each package refresh). A tool registered later is undeclared until the next validation, and a package
+tool needs its own `package:<packageId>/<name>` row: it never takes a deployment row by its name.
+
+### A logical identity does not change model or provider choice
+
+Changing only a session's logical identity (same owner, provider rows, budget and credentials) no longer changes which
+models and providers it may use. The `decide` tool is a model call made at the provider's own inference boundary: in a
+Run-as-me tree, only the provider's resolution and send leave the tree's credential guard; admission, the ledger claim
+and settle stay in it. Its callers are still the deployment's `toolScopeOverrides` (without an entry, only the default
+identity). Regeneration no longer forces the deterministic package for a Run-as-me session: every identity uses the
+configured distiller, and both distiller paths first admit the distiller model for the session's owner (a provider the
+owner may use; a refused candidate is skipped, never swapped; none admitted sends nothing). `read_transcript_page`
+reads only the archive the worker assigned to the calling distiller, in the same tree.
+`PILOTSWARM_REGEN_DETERMINISTIC_ONLY=1` now stops the in-process distiller too: with it set, no regeneration path sends
+a transcript to any model (before, a deployment that also set `PILOTSWARM_REGEN_LLM_DISTILLER=1` still distilled in
+process). Each regeneration activity now carries the mode of the request the session orchestration accepted
+(`requestedMode`), and only an explicit `"llm"` may use a model: a regeneration requested as deterministic
+(`distillMode: "deterministic"`) sends nothing to any model, and so does unmarked input (a session still on an
+orchestration handler from before this release, 1.0.82–1.0.89): its spawn is refused (`fallback: "unmarked"`) and its
+in-process distill returns the deterministic package. Such a session distills with a model again after its next
+continue-as-new onto the current handler.
+
+**Upgrade:** session orchestration 1.0.90. 1.0.89 (main's signals release) is frozen exactly as deployed
+(`orchestration_1_0_89/`), so a session regenerating on 1.0.89 when the new workers start replays unchanged and
+finishes deterministically; it moves to 1.0.90 at that regeneration's flip or its next turn. No drain step is needed,
+except in an environment that ran a PR 457 build before this release: drain or reset it first (its 1.0.89 sessions and
+its interim CMS identity migrations are refused; `docs/developer/deploy/aks.md`).
+
+### Workflow steps run under the tree's one identity
+
+`PILOTSWARM_WORKFLOW_STEP_KINDS` (`default=<kind>[,<kind>...]`) is one list of the step kinds every session may run,
+the same for every identity, and a Run-as-me tree runs Decision and spawn steps like any other (`PILOTSWARM_USER_SESSION_WORKFLOWS=false`
+still turns its Workflows off). A logical identity does not change which Decision models or providers a Workflow can use:
+every identity uses the shared Decision catalog, and Start pins the model's provider incarnation on the run; every
+delivery, retry and resume calls exactly that incarnation, or refuses with no call (no other model or provider). A spawned child
+Workflow inherits its parent's identity, tree and owner: its claim compares the stored run, the live parent and the
+spawn's binding under the parent's lock before the child row exists, and checks the stored child row again before it
+commits; a deleted, changed or missing parent refuses for good (no child, run or queued work). A Workflow's coordinating root binds its signed-in owner's identity like any root
+(`identityId`; the legacy `identityMode` selector is refused on the Workflow route).
+
+### Overlapping MCP server names in the tool identity check
+
+The pre-tool hook named an MCP tool's server by the longest server name that prefixed the tool's name. With servers
+whose names overlap (`ado` and `ado-rest`), a tool of `ado` named `rest-list` was checked on `ado-rest`'s
+declaration, and a deployment tool named `geneva-report` on server `geneva`'s. The hook now takes only the server
+whose `tools` list offers the rest of the name, leaves a name that several servers may offer (`"*"`) to the exact
+check of the MCP call, and never matches a tool the session holds a handler for to a server.
+
+### An expired delegated token asks for approval again
+
+A call whose stored delegated token has expired no longer tries one silent renewal and then fails with
+`IDENTITY_SIGNIN_EXPIRED`. The worker drops the expired token and opens one approval request for the same tree,
+owner and resource. The call answers `IDENTITY_SIGNIN_PENDING` at once and sends nothing; repeats on any worker reuse
+that request. After the owner approves, the next explicit call sends once with the fresh token. A denied or cancelled
+request stays refused, and no other credential is ever used. Two calls that find the expired token at the same
+moment, on one worker or two, still open one request: the catalog store creates it under the tree lock only while no
+approval for the same tree, owner, resource and target is pending, and otherwise answers with that one.
+
+### Sharing per session identity
+
+Each registered identity's `policy.sharing` now decides sharing for its sessions, not the stored identity mode. A
+`"private"` identity's sessions cannot be shared, and their existing grants and shared visibility no longer give
+anyone access; an `"allowed"` identity shares normally. CMS migration 0114 adds `identity_sharing`, which each process
+writes from its sealed registry at startup, and makes the database share, canvas-link and visibility guards follow it.
+Nothing is revoked: a private identity's stored grants, shared visibility and public canvas links stay, give no
+non-owner a read (the access check, the session lists, the agent session list and every public canvas link read follow
+the current policy; the portal enforces it even with ownership enforcement off), and apply again if the identity is
+allowed later. CMS migration 0114 stores a new session of a private identity's tree as private, whatever visibility its
+create names. A stored identity that does not resolve is private.
+
+### Deployment-defined identities
+
+`default` is the only identity PilotSwarm adds itself. `registerUserIdentity()` and `TRANSITIONAL_USER_IDENTITY_ID`
+were removed, with the transitional interaction rule they carried (`PILOTSWARM_USER_SESSION_INTERACTION` no longer
+decides interaction). A deployment that enables Run-as-me registers its owner-bound identity
+(`ownerTokenBrokerProvider()`, `ownerBound: true`, `sharing: "private"`) with `registerIdentity()`, together with its
+default and its interaction rule. A literal `user` selector binds only when `user` is registered. At turn start every
+session's stored identity id is resolved against the registry, and PilotSwarm rejects removed or mode-incompatible
+identity ids (`IDENTITY_LOOKUP_UNAVAILABLE`) before any effect, also for default-mode sessions and Workflow agent steps:
+the stored id must still be registered, with the stored mode, and with the provider the tree was pinned to (a provider
+change that keeps the mode is refused too; see "A session tree is pinned to its identity's credential provider"). A
+child is not created under a session whose identity id is removed or mode-incompatible. A
+deployment that registers nothing keeps its configuration fingerprint.
+
+### Cross-tree session and Workflow messaging
+
+Messages between different session trees (send, request, response and Workflow input, including queued messages
+released after a resume) now pass a cross-tree step after the owner-bound check: the optional
+`registerInteractionPolicy(rule, { ..., canMessage })` predicate decides by `{ senderIdentityId, targetIdentityId }`;
+without it only default to default crosses trees (`IDENTITY_CROSS_TREE_REFUSED`). Deployments with only the default
+identity are unchanged. Two trees of the same non-default identity, or a transitional `user` tree with
+`PILOTSWARM_USER_SESSION_INTERACTION=open`, can no longer message each other unless `canMessage` allows it. Canvas
+tools reach a parent or explicit ancestor only when its trusted identity row has the writer's tree root and identity.
+
+### Tool identity declarations replace identity scopes
+
+The inert `identityScope` metadata (`IdentityScope`, `declareToolIdentityScopes`, `toolIdentityScope`,
+`AMBIENT_DIRECT_TOOLS`) is replaced by one typed row per tool binding (`builtin:`, `tool:`, `mcp:<server>`):
+`declareToolIdentity(binding, { callableFrom, runAs, allowedPairs? })`. Built-ins, now including `decide`,
+`get_infrastructure_stats` and `scale_workers`, run as the default identity; the new worker option
+`toolScopeOverrides` replaces their caller lists. The worker validates both at startup and refuses to start on a bad
+row or override. Dispatch now enforces them before every tool handler, caller first (`TOOL_CALLER_DENIED`), then
+run-as (`TOOL_RUN_AS_DENIED`), and passes the trusted `callerIdentityId` and `runAsIdentityId` to the handler.
+Copilot CLI built-ins and MCP servers are checked on every call through the pre-tool hooks; an MCP server without a
+declaration admits the default identity only, and a session is not offered a server its identity cannot call. The
+CLI's background-agent tools (`read_agent`, `list_agents`, `write_agent`) are checked as CLI built-ins too and admit the
+default identity only; `toolScopeOverrides` cannot name them.
+The identity MCP relay checks every request of a credentialed server on the same `mcp:<server>` declaration before it
+asks for a credential: a refused caller (`TOOL_CALLER_DENIED`, also for `callableFrom: []`), a credential-free server
+(`runAs: "none"`, `IDENTITY_RELAY_CREDENTIAL_FREE`) and an executor other than the caller (`TOOL_RUN_AS_DENIED`) send
+nothing; an admitted request carries the executor's own token.
+Identity-free built-ins (no credential, tree-local: capability discovery, waits, agents, workflows, canvas) are
+callable from every registered identity and run as none, so a non-default identity can follow the capability discovery
+step the base prompt requires.
+
 ### Copilot integration id on a github provider type
 
 A `github` provider type may set `copilotIntegrationId`. Sessions of that type

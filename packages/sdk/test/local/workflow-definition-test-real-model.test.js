@@ -66,6 +66,7 @@ describe("An agent's test of a revision, on request (stage 2.2), on a real model
         const receipt = { test: "workflow-definition-test-real-model", startedAt: new Date().toISOString(),
             model: { ref: plan.model.ref, effort: plan.effort ?? "the model's default" }, steps: {}, verdict: null };
         const env = createTestEnv("workflow-definition-test-real-model");
+        await env.ready();
         let mgmt = null;
         try {
             // Stage 2.5: a test runs only on a workflow request turn (definition-test.ts requires host.requests), so the session starts

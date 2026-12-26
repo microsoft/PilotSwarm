@@ -30,6 +30,7 @@ import {
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
 import { reportWorkflowAgentTurnFailure } from "../../src/workflow/agent-turn-failure.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -120,7 +121,7 @@ async function harness(env) {
             spawns.push(request);
             const instanceId = `session-${request.childSessionId}`;
             if ((await client.getStatus(instanceId)).status === "NotFound") {
-                await catalog.createSession(request.childSessionId, {}).catch(() => {});
+                await catalog.createSession(request.childSessionId, { ...rootBinding() }).catch(() => {});
                 await client.startOrchestrationVersioned(instanceId, CHILD, {}, "1.0.0");
             }
             await client.enqueueEvent(instanceId, "messages", JSON.stringify({ prompt: request.prompt, clientMessageIds: [request.clientMessageId] }));
@@ -150,7 +151,7 @@ async function harness(env) {
         notifyParent: async () => { throw new Error("These workflows notify no parent."); },
         deleteSession: async sessionId => catalog.softDeleteSession(sessionId),
         wakeBackstopMs: 30_000,
-        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.83" },
+        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.90" },
         agentNodes,
     });
     await runtime.start();
@@ -167,7 +168,7 @@ async function harness(env) {
 
 async function started(h, yaml) {
     const parent = randomUUID();
-    await h.catalog.createSession(parent, {});
+    await h.catalog.createSession(parent, { ...rootBinding() });
     const workflowSessionId = randomUUID();
     const created = await createWorkflow(h.host, { workflowSessionId, parentSessionId: parent, yaml, actor: ACTOR, operationId: "start", start: { inputs: {} } });
     expect(created.receipt.valid, JSON.stringify(created.receipt.diagnostics)).toBe(true);

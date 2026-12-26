@@ -47,6 +47,7 @@ import {
 import { nodeExecutionIdFor, WORKFLOW_TEST_EPOCH } from "../../src/workflow/store.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
 import { openWorkflowStore } from "../helpers/workflow-request-fixture.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -229,7 +230,7 @@ describe("workflow test runs: the store", () => {
         const h = await openWorkflowStore(getEnv());
         try {
             const parent = randomUUID();
-            await h.catalog.createSession(parent, {});
+            await h.catalog.createSession(parent, { ...rootBinding() });
             const yaml = yamlOf(toolsDoc());
             const compiled = compileWorkflow(yaml);
             const workflowSessionId = randomUUID();
@@ -286,7 +287,7 @@ async function harness(env) {
         deleteSession: async sessionId => catalog.softDeleteSession(sessionId),
         wakeBackstopMs: 500,
         testPollMs: 50,
-        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.83" },
+        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.90" },
     });
     await runtime.start();
     return {
@@ -301,7 +302,7 @@ async function harness(env) {
 /** A parent session, a draft workflow of `doc` it created, and its tool calls on it. */
 async function draftOf(h, doc) {
     const parentId = randomUUID();
-    await h.catalog.createSession(parentId, {});
+    await h.catalog.createSession(parentId, { ...rootBinding() });
     const workflowId = randomUUID();
     const created = await createWorkflow(h.host, { workflowSessionId: workflowId, parentSessionId: parentId, yaml: yamlOf(doc), actor: ACTOR, operationId: "create" });
     expect(created.receipt.valid, JSON.stringify(created.receipt.diagnostics)).toBe(true);

@@ -12,7 +12,8 @@ import { durableSessionOrchestration_1_0_85 } from "./orchestration_1_0_85/index
 import { durableSessionOrchestration_1_0_86 } from "./orchestration_1_0_86/index.js";
 import { durableSessionOrchestration_1_0_87 } from "./orchestration_1_0_87/index.js";
 import { durableSessionOrchestration_1_0_88 } from "./orchestration_1_0_88/index.js";
-import { durableSessionOrchestration_1_0_89 } from "./orchestration/index.js";
+import { durableSessionOrchestration_1_0_89 } from "./orchestration_1_0_89/index.js";
+import { durableSessionOrchestration_1_0_90 } from "./orchestration/index.js";
 
 export { DURABLE_SESSION_ORCHESTRATION_NAME, DURABLE_SESSION_LATEST_VERSION } from "./orchestration-version.js";
 
@@ -27,7 +28,8 @@ export const DURABLE_SESSION_ORCHESTRATION_REGISTRY: ReadonlyArray<{
     { version: "1.0.86", handler: durableSessionOrchestration_1_0_86 },
     { version: "1.0.87", handler: durableSessionOrchestration_1_0_87 },
     { version: "1.0.88", handler: durableSessionOrchestration_1_0_88 },
-    { version: DURABLE_SESSION_LATEST_VERSION, handler: durableSessionOrchestration_1_0_89 },
+    { version: "1.0.89", handler: durableSessionOrchestration_1_0_89 },
+    { version: DURABLE_SESSION_LATEST_VERSION, handler: durableSessionOrchestration_1_0_90 },
 ];
 
 export type RetiredSentinelObserver = (info: {

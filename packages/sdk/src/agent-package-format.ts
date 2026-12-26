@@ -1126,6 +1126,14 @@ export async function validateAgentPackageDir(
                 }
             }
         }
+        // schemaVersion 6 (toolCeiling, rootOnly) restricts deployment agents only: a package agent never carries it.
+        agents = agents.filter((agent) => {
+            if ((agent.schemaVersion ?? 1) < 6) return true;
+            const f = path.basename(agent.sourcePath ?? `${agent.name}.agent.md`);
+            err(errors, "unsupported_agent_schema_version",
+                `agents/${f}: schemaVersion ${agent.schemaVersion} is not supported in a package (use 1, 2, 3, 4, or 5)`, `agents/${f}`);
+            return false;
+        });
         const reserved = new Set((opts.reservedAgentNames ?? []).flatMap((n) => agentNameVariants(n)));
         const seenNames = new Map<string, string>();
         for (const agent of agents) {
@@ -1287,6 +1295,10 @@ export async function validateAgentPackageDir(
     // ignores them in packages and an author must not discover that at
     // runtime: "default": true (would join the every-inheriting-agent set)
     // and "allowedAgents" (only a deployment may restrict a server).
+    // "identityContexts", "identityContextsVersion" and "credentialTarget" never
+    // give a package server membership: a worker with an owner-token identity
+    // drops such a server, any other strips them (package servers serve the
+    // default identity only).
     const mcpJsonPath = path.join(rootDir, ".mcp.json");
     const reservedMcp = new Set(opts.reservedMcpServerNames ?? []);
     let mcpServerNames: string[] = [];

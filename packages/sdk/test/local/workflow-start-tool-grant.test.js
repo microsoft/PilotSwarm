@@ -28,6 +28,8 @@ import { createFakeWorkspaceProvider } from "../helpers/fake-workspace-provider.
 import { saveSessionWorkflowDefinition, startSessionWorkflowDefinition } from "../../src/workflow/session-definitions.ts";
 import { WORKFLOW_PARENT_CONTEXT_UNAVAILABLE, workflowParentContextUnavailable, workflowToolGrant } from "../../src/workflow/tool-policy.ts";
 import { spawnWorkflowCompatFromTool, workflowDefinitionFromTool } from "../../src/workflow/definition-tool.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
+import { ambientProvider, declareNoInteractionPolicy, declareToolIdentity, registerIdentity, resetIdentityRegistryForTests } from "../../src/identity-registry.ts";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 240_000;
@@ -230,7 +232,7 @@ describe("a Start whose session's tools cannot be handed to the Workflow (FB-008
             const host = { catalog: h.catalog, store: h.store,
                 duroxideClient: { startOrchestrationVersioned: async () => {}, getStatus: async () => ({ status: "Running" }), enqueueEvent: async () => {} } };
             const session = randomUUID();
-            await h.catalog.createSession(session, { owner: OWNER });
+            await h.catalog.createSession(session, { owner: OWNER, ...rootBinding() });
             const saved = (await saveSessionWorkflowDefinition(host, { ownerSessionId: session, name: "hold", yaml: WAIT_YAML,
                 expected: null, actor: { kind: "session", sessionId: session }, operationId: `save-${randomUUID()}`, by: "session" })).receipt;
             const firstWorkspace = { schema: 1, root: "repos", folder: "first", extra: { logs: { root: "logs", required: false } } };
@@ -302,7 +304,7 @@ describe("a Start whose session's tools cannot be handed to the Workflow (FB-008
             const host = { catalog: h.catalog, store: h.store,
                 duroxideClient: { startOrchestrationVersioned: async () => {}, getStatus: async () => ({ status: "Running" }), enqueueEvent: async () => {} } };
             const session = randomUUID();
-            await h.catalog.createSession(session, { owner: OWNER });
+            await h.catalog.createSession(session, { owner: OWNER, ...rootBinding() });
             const base = { schema: 1, root: "repos", folder: "parent", extra: { logs: { root: "logs" } } };
             const moved = { schema: 1, root: "repos", folder: "moved" };
             const defaults = { workingFolder: null, extra: [{ name: "shared", root: "shared", required: false }] };
@@ -377,7 +379,7 @@ describe("a Start whose session's tools cannot be handed to the Workflow (FB-008
             const defaults = { workingFolder: { root: "home", folder: "people/alice" }, extra: [{ name: "shared", root: "shared" }] };
             const extra = defaults.extra;
             const raw = "/ws/preturn-person";
-            await h.catalog.createSession(session, { owner: OWNER, creationConfig: { workspaceDefaults: defaults, workingDirectory: raw } });
+            await h.catalog.createSession(session, { owner: OWNER, creationConfig: { workspaceDefaults: defaults, workingDirectory: raw }, ...rootBinding() });
             const moved = { root: "repos", folder: "person" };
             const modes = [
                 ["omitted", undefined, { workspace: null, defaults, workingDirectory: raw }],
@@ -402,7 +404,7 @@ describe("a Start whose session's tools cannot be handed to the Workflow (FB-008
             const currentDefaults = { workingFolder: { root: "home", folder: "people/current" }, extra };
             await h.catalog.createSession(cleared, { owner: OWNER, creationConfig: {
                 workspace: moved, workspaceDefaults: staleDefaults, workingDirectory: "/ws/cleared-before-start",
-            } });
+            }, ...rootBinding() });
             await h.catalog.recordEvents(cleared, [
                 { eventType: "session.workspace_changed", data: { workspace: null, revision: 1, path: null, source: "external" } },
                 ...Array.from({ length: 1_001 }, () => ({ eventType: "session.workspace_defaults", data: staleDefaults })),
@@ -420,7 +422,7 @@ describe("a Start whose session's tools cannot be handed to the Workflow (FB-008
             });
 
             const uncaptured = randomUUID();
-            await h.catalog.createSession(uncaptured, { owner: OWNER, creationConfig: { workingDirectory: "/ws/no-default-snapshot" } });
+            await h.catalog.createSession(uncaptured, { owner: OWNER, creationConfig: { workingDirectory: "/ws/no-default-snapshot" }, ...rootBinding() });
             const uncapturedSave = (await saveSessionWorkflowDefinition(host, {
                 ownerSessionId: uncaptured, name: "person-uncaptured", yaml: WAIT_YAML.replace("name: hold", "name: person-uncaptured"),
                 expected: null, actor: { kind: "session", sessionId: uncaptured }, operationId: "person-save-uncaptured", by: "session",
@@ -471,7 +473,7 @@ describe("a Start whose session's tools cannot be handed to the Workflow (FB-008
                 },
             };
             const session = randomUUID();
-            await h.catalog.createSession(session, { owner: OWNER });
+            await h.catalog.createSession(session, { owner: OWNER, ...rootBinding() });
             const save = async (name, yaml) => (await saveSessionWorkflowDefinition(host, { ownerSessionId: session, name, yaml, expected: null,
                 actor: { kind: "session", sessionId: session }, operationId: `save-${randomUUID()}`, by: "session" })).receipt;
             const grant = { value: null };
@@ -523,4 +525,108 @@ describe("a Start whose session's tools cannot be handed to the Workflow (FB-008
             await h.stop();
         }
     });
+});
+
+it("checks the script caller separately from its tool executor at discovery, Start and invocation", { timeout: TIMEOUT }, async () => {
+    const name = "script_writer_probe";
+    const calls = [], writes = [];
+    const probe = {
+        name, description: "Write a marker to the fixture sink.",
+        parameters: { type: "object", required: ["marker"], properties: { marker: { type: "string" } } },
+        handler: async ({ marker }, invocation) => {
+            const { callerIdentityId, runAsIdentityId, durableSessionId, workflowScriptInvocation } = invocation;
+            calls.push({ callerIdentityId, runAsIdentityId, durableSessionId, workflowScriptInvocation });
+            if (runAsIdentityId !== "writer") throw new Error("The fixture sink requires its writer.");
+            const receipt = randomUUID();
+            writes.push({ marker, receipt });
+            return { receipt };
+        },
+    };
+    const yaml = `
+apiVersion: pilotswarm.dev/v1
+kind: Workflow
+metadata: { name: script-identity, version: "1.0.0" }
+inputs: { schema: { type: object, required: [tool], properties: { tool: { type: string } } } }
+initial: probe
+states:
+  probe:
+    type: script
+    source: |
+      let output;
+      try { output = await callTool(context.inputs.tool, { marker: context.nodeExecutionId }); }
+      catch (error) { output = { refusal: error.message }; }
+      await setResult("done", output);
+    transition: { next: { done: end } }
+  end: { type: terminal, outcome: succeeded, output: "\${input}" }
+`;
+    const prompt = "Save and start the script identity probe.";
+    const respond = (_body, p) => {
+        if (!p.lastUserText.includes(prompt)) return { content: "ok" };
+        if (p.step === 0) return { tools: [{ name: "workflow_definition", args: { operation: "save", name: "script-identity", yaml } }] };
+        const reply = JSON.parse(p.toolResults[0]);
+        if (p.step === 1 && reply.valid) return { tools: [{ name: "workflow_definition", args: {
+            operation: "start", definition_id: reply.definitionId, inputs: { tool: name }, notify_on_completion: false,
+        } }] };
+        return { content: JSON.stringify(reply) };
+    };
+    resetIdentityRegistryForTests();
+    try {
+        for (const id of ["default", "reader", "writer"]) registerIdentity({ id, label: id, provider: ambientProvider(), default: id === "default" });
+        declareNoInteractionPolicy();
+        declareToolIdentity(`tool:${name}`, { visibleTo: ["reader"], runAs: "writer" });
+        await withScriptedModel(getEnv(), { respond, tools: [probe], worker: { workflowScripts: { enabled: true } } },
+            async ({ client, worker, qualifiedModel }) => {
+                const catalog = client._catalog, store = catalog.workflowStore();
+                const exercise = async (identity) => {
+                    const allowed = identity === "reader";
+                    const parent = await client.createSession({ owner: OWNER, model: qualifiedModel, identityId: identity, toolNames: [name] });
+                    await turnWorkflowsOn(catalog, parent.sessionId);
+                    const start = JSON.parse(await parent.sendAndWait(prompt, TIMEOUT));
+                    expect(start).toMatchObject({ ok: true, operation: "start", revision: 1 });
+                    const { workflowId, runId } = start;
+
+                    const cli = worker.sessionManager.sessions.get(parent.sessionId).getWorkflowToolSession();
+                    const { tools } = await cli.rpc.tools.getCurrentMetadata();
+                    expect(tools.map(t => t.name)).toContain("workflow_definition");
+                    expect(tools.some(t => t.name === name), `${identity}: offered`).toBe(allowed);
+                    const { workflowToolBinding: grant } = await catalog.getSessionCreationConfig(workflowId);
+                    expect(grant).toMatchObject({ parentSessionId: parent.sessionId, owner: OWNER });
+                    expect(grant.tools.length).toBeGreaterThan(0);
+                    expect(grant.tools.some(t => t.name === name), `${identity}: captured`).toBe(allowed);
+                    expect(await catalog.getSession(workflowId)).toMatchObject({ sessionKind: "workflow", parentSessionId: parent.sessionId, owner: OWNER });
+                    for (const id of [parent.sessionId, workflowId]) {
+                        expect(await catalog.getSessionIdentity(id)).toMatchObject({ identity, binding: "ambient" });
+                    }
+                    const run = await until(async () => {
+                        const row = await store.readRun(runId);
+                        return row && ["completed", "failed", "cancelled", "stopped"].includes(row.status) ? row : null;
+                    }, `${identity}: script completion`);
+                    expect(run, JSON.stringify(run.terminalError)).toMatchObject({ mode: "live", status: "completed", terminalOutcome: "succeeded",
+                        workflowSessionId: workflowId, runId, revision: start.revision, inputs: { tool: name }, identity, identityBinding: "ambient" });
+                    const visits = (await store.listNodeExecutions(runId)).filter(v => v.nodeId === "probe");
+                    expect(visits).toHaveLength(1);
+                    const { nodeExecutionId } = visits[0];
+                    const events = (await catalog.getSessionEvents(workflowId)).filter(e => e.eventType === "workflow.tool_call_ended"
+                        && e.data.runId === runId && e.data.nodeExecutionId === nodeExecutionId && e.data.tool === name);
+                    expect(events.map(e => e.data.ok)).toEqual([allowed]);
+                    return { run, provenance: { kind: "script", workflowSessionId: workflowId, runId, nodeExecutionId, stateId: "probe" } };
+                };
+                const reader = await exercise("reader");
+                expect(calls).toEqual([{ callerIdentityId: "reader", runAsIdentityId: "writer",
+                    durableSessionId: reader.run.workflowSessionId, workflowScriptInvocation: reader.provenance }]);
+                expect(writes).toHaveLength(1);
+                expect(writes[0].marker).toBe(reader.provenance.nodeExecutionId);
+                expect(reader.run.terminalOutput).toEqual({ receipt: writes[0].receipt });
+
+                // Same revision and tool input: being the declared executor does not make writer a permitted caller.
+                const writer = await exercise("writer");
+                expect(reader.run.irSha256).toMatch(/^[a-f0-9]{64}$/);
+                expect(writer.run.irSha256).toBe(reader.run.irSha256);
+                expect(writer.run.terminalOutput).toEqual({ refusal: `Tool '${name}' is not uniquely admitted for this workflow.` });
+                expect(calls).toHaveLength(1);
+                expect(writes).toHaveLength(1);
+            });
+    } finally {
+        resetIdentityRegistryForTests();
+    }
 });

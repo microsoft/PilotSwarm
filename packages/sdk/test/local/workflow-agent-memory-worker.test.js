@@ -40,6 +40,8 @@ import { parseApprovalCommand } from "../../src/workflow/approval.ts";
 import { WORKFLOW_AGENT_REPLY_SETTLE } from "../../src/workflow/agent-node-service.ts";
 import { readWorkflowView } from "../../src/workflow/tools.ts";
 import { FilesystemSessionStore } from "../../src/session-store.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
+import { declareToolRows } from "../helpers/tool-rows-src.js";
 
 const TIMEOUT = 300_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -48,6 +50,8 @@ const ACTOR = { kind: "system", name: "workflow-agent-memory-worker-test" };
 const ENDED = ["completed", "failed", "cancelled", "stopped"];
 const MEMO = "MEMO-1: the secret word is zebra-42.";
 const PROBE = "memory_probe";
+// IDENT-MANIFEST: a tool or MCP method without an identity row is offered to nobody. Declare the rows a deployment declares.
+declareToolRows(PROBE);
 /** The later cycle's prompt says the earlier cycles are in the session; with one lost, it says that one is not available. */
 const ABOVE = "what you did in earlier cycles is above";
 const LOST_CYCLE_1 = "The conversation of cycle 1 is not available";
@@ -147,7 +151,7 @@ async function withFixture(respond, fn) {
 /** Start `yaml` under a new parent session, or under `delegate.parentSessionId` with its captured tool binding. */
 async function startStep({ catalog, duroxide }, yaml, delegate = null) {
     const parent = delegate?.parentSessionId ?? randomUUID();
-    if (!delegate) await catalog.createSession(parent, { owner: OWNER });
+    if (!delegate) await catalog.createSession(parent, { owner: OWNER, ...rootBinding() });
     const workflowSessionId = randomUUID();
     const created = await createWorkflow({ catalog, store: catalog.workflowStore(), duroxideClient: duroxide,
         ...(delegate ? { describeAgentTools: delegate.describeAgentTools } : {}) }, {

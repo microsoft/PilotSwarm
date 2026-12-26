@@ -8,6 +8,7 @@
 // docs/proposals/dev-auth-provider-and-multiuser-test-plan.md. Any holder of
 // the string IS that persona, so the guards below are deliberately strict:
 // never inferred, explicit second opt-in env, and mutual exclusion with Entra.
+import { stampTrustedInteractiveClient } from "../client-restriction.js";
 
 const DEV_BANNER = "DEV AUTH — not for production";
 
@@ -91,7 +92,7 @@ export function createDevAuthProvider({ env = process.env } = {}) {
             if (typeof token !== "string" || !token.startsWith("dev:")) return null;
             const persona = personasById.get(token.slice(4).trim().toLowerCase());
             if (!persona) return null;
-            return {
+            return stampTrustedInteractiveClient({
                 provider: "dev",
                 subject: persona.id,
                 email: persona.email,
@@ -102,7 +103,7 @@ export function createDevAuthProvider({ env = process.env } = {}) {
                 roles: [persona.role],
                 tenantId: null,
                 rawClaims: { dev: true, persona: persona.id },
-            };
+            });
         },
         async getPublicConfig() {
             return {

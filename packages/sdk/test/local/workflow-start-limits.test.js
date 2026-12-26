@@ -12,6 +12,7 @@ import { openWorkflowStore } from "../helpers/workflow-request-fixture.js";
 import {
     saveSessionWorkflowDefinition, startSessionWorkflowDefinition, WORKFLOW_START_MAX_RUNNING_CHILDREN,
 } from "../../src/workflow/session-definitions.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -41,7 +42,7 @@ describe("Start keeps spawn_agent's limits (stage 2.4)", () => {
             const host = { catalog: h.catalog, store: h.store,
                 duroxideClient: { startOrchestrationVersioned: async () => {}, getStatus: async () => ({ status: "Running" }), enqueueEvent: async () => {} } };
             const session = randomUUID();
-            await h.catalog.createSession(session, { owner: OWNER });
+            await h.catalog.createSession(session, { owner: OWNER, ...rootBinding() });
             const id = (await saveSessionWorkflowDefinition(host, { ownerSessionId: session, name: "waiter", yaml: YAML, expected: null,
                 actor: { kind: "session", sessionId: session }, operationId: "save-1", by: "session" })).receipt.definitionId;
             const start = (operationId, extra = {}) => startSessionWorkflowDefinition(host, { ownerSessionId: session, definition: { definitionId: id }, inputs: {},
@@ -86,7 +87,7 @@ describe("Start keeps spawn_agent's limits (stage 2.4)", () => {
             // The depth limit (I9): a caller with no Workflow at level 2 starts its first Workflow at level 2 (Chain #13),
             // while a level-3 caller or a level-2 Workflow starting a child Workflow (Chain #14) is refused WORKFLOW_NESTING_LIMIT.
             const other = randomUUID();
-            await h.catalog.createSession(other, { owner: OWNER });
+            await h.catalog.createSession(other, { owner: OWNER, ...rootBinding() });
             const otherId = (await saveSessionWorkflowDefinition(host, { ownerSessionId: other, name: "waiter", yaml: YAML, expected: null,
                 actor: { kind: "session", sessionId: other }, operationId: "save-2", by: "session" })).receipt.definitionId;
             const firstAtTwo = await startSessionWorkflowDefinition(host, { ownerSessionId: other, definition: { definitionId: otherId }, inputs: {}, actor: ENGINE,

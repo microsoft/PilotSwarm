@@ -11,9 +11,10 @@
 import { describe, it, beforeAll, afterAll, expect } from "vitest";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { DATABASE_URL, TEST_SCHEMA_PREFIX } from "../helpers/local-env.js";
+import { DATABASE_URL, TEST_SCHEMA_PREFIX, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { PgSessionCatalogProvider } from "../../src/index.ts";
 import { LiveTurnControl, TurnControlHub } from "../../src/turn-control.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 60_000;
 
@@ -412,6 +413,7 @@ describe("turn control hub: real PostgreSQL", () => {
     const appName = () => `tc-hub-test-${randomUUID().slice(0, 8)}`;
 
     beforeAll(async () => {
+        await ensureTestCatalogSchema(schema, { store: DATABASE_URL });
         catalog = await PgSessionCatalogProvider.create(DATABASE_URL, schema);
         await catalog.initialize();
         pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
@@ -425,7 +427,7 @@ describe("turn control hub: real PostgreSQL", () => {
 
     async function runningTurn(turn = 1) {
         const sessionId = `hub-${randomUUID()}`;
-        await catalog.createSession(sessionId, { model: "m" });
+        await catalog.createSession(sessionId, { model: "m", ...rootBinding() });
         await catalog.turnStart(sessionId, turn);
         return sessionId;
     }

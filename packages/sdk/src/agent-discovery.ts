@@ -1,4 +1,5 @@
 import { defineTool } from "@github/copilot-sdk";
+import { declareBuiltinToolIdentities } from "./identity-registry.js";
 import { resolveAgentDefinitionForCaller } from "./session-proxy.js";
 import { readWorkflowInterfaceExport } from "./workflow/package-interface.js";
 import type { JsonValue } from "./workflow/json.js";
@@ -146,7 +147,7 @@ export async function listAgentDefinitionsForCaller(opts: {
 }
 
 /** Live getters keep discovery consistent with worker package polling. */
-export function createAgentDiscoveryTool(opts: {
+function createAgentDiscoveryToolUnscoped(opts: {
     getUserAgents: () => any[];
     getSystemAgents: () => any[];
     getCallerOwnerKey: (durableSessionId?: string) => Promise<string | null>;
@@ -177,4 +178,9 @@ export function createAgentDiscoveryTool(opts: {
             return JSON.stringify({ agents, total: agents.length }, null, 2);
         },
     });
+}
+
+/** PilotSwarm built-ins: they run as the default identity, callable from it unless toolScopeOverrides says otherwise (identity-registry.ts). */
+export function createAgentDiscoveryTool(...args: Parameters<typeof createAgentDiscoveryToolUnscoped>): ReturnType<typeof createAgentDiscoveryToolUnscoped> {
+    return declareBuiltinToolIdentities(createAgentDiscoveryToolUnscoped(...args));
 }
