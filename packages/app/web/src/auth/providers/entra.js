@@ -1,4 +1,11 @@
-import { InteractionRequiredAuthError, PublicClientApplication } from "@azure/msal-browser";
+import { BrowserAuthErrorCodes, InteractionRequiredAuthError, PublicClientApplication, UrlString } from "@azure/msal-browser";
+import { ApiError } from "pilotswarm-sdk/api";
+
+const networkErrors = new Set([
+    BrowserAuthErrorCodes.noNetworkConnectivity,
+    BrowserAuthErrorCodes.postRequestFailed,
+    BrowserAuthErrorCodes.getRequestFailed,
+]);
 
 function isMobileBrowser() {
     return /Mobi|Android|iPhone|iPad|iPod/i.test(window.navigator.userAgent || "");
@@ -35,6 +42,7 @@ export function createEntraBrowserAuthProvider() {
         // One deadline for the whole sequence, including callers that join late.
         try {
             let interactionRequired = false;
+            let networkFailure = false;
             for (const step of ["silent", "forceRefresh", "ssoSilent"]) {
                 if (step === "silent" && (flight.forceRefresh || !candidate)) continue;
                 if (step === "forceRefresh" && (interactionRequired || !candidate)) continue;
@@ -60,8 +68,16 @@ export function createEntraBrowserAuthProvider() {
                         subError: code(error?.subError),
                     });
                     if (error === timeout) throw error;
-                    interactionRequired = error instanceof InteractionRequiredAuthError;
+                    interactionRequired ||= error instanceof InteractionRequiredAuthError;
+                    // An iframe timeout alone is ambiguous. After a failed
+                    // network request it is not evidence that sign-in expired.
+                    if (error?.errorCode !== BrowserAuthErrorCodes.monitorWindowTimeout) {
+                        networkFailure = networkErrors.has(error?.errorCode);
+                    }
                 }
+            }
+            if (networkFailure && !interactionRequired) {
+                throw new ApiError("could not renew sign-in", { code: "SIGN_IN_NETWORK", status: 503 });
             }
             return null;
         } finally {
@@ -84,7 +100,9 @@ export function createEntraBrowserAuthProvider() {
     return {
         async initialize(authConfig, onSignIn) {
             // The redirect URI serves this same app inside MSAL's hidden frame.
-            if (window.parent && window.parent !== window) return { account: null, accessToken: null };
+            if (window.parent !== window && UrlString.hashContainsKnownProperties(window.location.hash)) {
+                return { account: null, accessToken: null };
+            }
             const current = generation;
             const clientConfig = authConfig?.client || {};
             scopes = [`${clientConfig.clientId}/.default`];
@@ -139,8 +157,10 @@ export function createEntraBrowserAuthProvider() {
             }
 
             const result = await msal.loginPopup(request);
-            if (generation !== current) return {};
-            if (!sameAccount(workspaceAccount, result.account)) throw new Error("Sign in with the original account.");
+            if (generation !== current || !result?.account) return {};
+            if (!sameAccount(workspaceAccount, result.account)) {
+                throw new ApiError("Sign in with the original account.", { code: "ACCOUNT_MISMATCH", status: 401 });
+            }
             account = result.account;
             return { account, accessToken: result.accessToken || await acquireToken(account), interactive: true };
         },

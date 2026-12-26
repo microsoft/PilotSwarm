@@ -116,7 +116,7 @@ export class ApiClient {
             return token;
         } catch (error) {
             signal?.throwIfAborted();
-            if (error?.code === "SIGN_IN_TIMEOUT") throw error;
+            if (error?.code === "SIGN_IN_TIMEOUT" || error?.code === "SIGN_IN_NETWORK") throw error;
             const unauthorized = forceRefresh || error?.status === 401;
             throw new ApiError("could not renew sign-in", {
                 status: unauthorized ? 401 : 503,
@@ -284,7 +284,7 @@ export class ApiClient {
         this.liveRefetchTargets.clear();
     }
 
-    scheduleReconnect() {
+    scheduleReconnect(forceRefresh = false) {
         if (this.stopped || this.reconnectTimer) return;
         if (this.sessionSubscribers.size === 0
             && this.logSubscribers.size === 0
@@ -292,7 +292,7 @@ export class ApiClient {
             && this.liveSubscribers.size === 0) return;
         this.reconnectTimer = setTimeout(() => {
             this.reconnectTimer = null;
-            this.ensureSocket().catch(() => {});
+            this.ensureSocket(forceRefresh).catch(() => {});
         }, RECONNECT_DELAY_MS);
     }
 
@@ -326,7 +326,7 @@ export class ApiClient {
                 // No close event will fire. Pause on an exhausted renewal,
                 // but keep ordinary network failures on the reconnect path.
                 if (error.status === 401) this.onUnauthorized(this.resumeSocket);
-                else this.scheduleReconnect();
+                else this.scheduleReconnect(forceRefresh && error.code === "SIGN_IN_NETWORK");
                 throw error;
             }
             this.socket = socket;

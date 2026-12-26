@@ -781,6 +781,7 @@ function PortalWorkspace({ auth, portal, shellStyle }) {
 
     React.useEffect(() => {
         let active = true;
+        let startupRetry;
         const start = () => controller.start({ initialSessionId })
             .then(() => {
                 // An artifact deep link opens the chat AND the artifact, side by
@@ -818,6 +819,10 @@ function PortalWorkspace({ auth, portal, shellStyle }) {
             .catch((error) => {
                 if (!active) return;
                 // A rejected bootstrap leaves no running controller to resume.
+                if (error.code === "SIGN_IN_NETWORK") {
+                    startupRetry = setTimeout(start, 4000);
+                    return;
+                }
                 if (auth.provider === "entra" && (error.status === 401 || error.code === "SIGN_IN_TIMEOUT")) {
                     auth.handleUnauthorized(start);
                     return;
@@ -834,6 +839,7 @@ function PortalWorkspace({ auth, portal, shellStyle }) {
         if (initialSessionId) controller.deepLinkLanding = landing.then(() => true, () => false);
         return () => {
             active = false;
+            clearTimeout(startupRetry);
             if (controller.deepLinkLanding) delete controller.deepLinkLanding;
             controller.stop().catch(() => {});
             transport.stop().catch(() => {});

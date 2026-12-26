@@ -50,6 +50,7 @@ export function usePortalAuth(authConfig) {
         let generation = 0;
         let busy = false;
         let pendingSignIn = false;
+        let admissionRetry;
         const reconnects = new Set();
         const initial = {
             ...buildInitialState(authConfig),
@@ -97,6 +98,7 @@ export function usePortalAuth(authConfig) {
         }
 
         async function authorize(load) {
+            clearTimeout(admissionRetry);
             const attempt = ++generation;
             busy = true;
             let account;
@@ -120,7 +122,9 @@ export function usePortalAuth(authConfig) {
                 const { principal, authorization } = await api.request("GET", "/api/auth/me");
                 if (!active || attempt !== generation) return;
                 if (initial.authEnabled && (!principal?.subject || authorization?.allowed !== true)) throw renewalError();
-                if (current.signedIn && current.principal?.subject !== principal?.subject) throw renewalError();
+                if (current.signedIn && current.principal?.subject !== principal?.subject) {
+                    throw new ApiError("Sign in with the original account.", { code: "ACCOUNT_MISMATCH", status: 401 });
+                }
                 update({
                     ...(current.signedIn ? current : { ...initial, ...workspaceActions() }),
                     signedIn: true,
@@ -136,9 +140,16 @@ export function usePortalAuth(authConfig) {
                 if (error.status === 403) {
                     update({ ...initial, signedIn: Boolean(account), account, forbidden: true, error: error.message });
                 } else if (current.signedIn) {
-                    update({ ...current, needsSignIn: true, error: "Sign-in failed. Try again with the original account." });
+                    const message = error.code === "ACCOUNT_MISMATCH"
+                        ? "Sign in with the original account." : "Sign-in did not finish. Try again.";
+                    update({ ...current, needsSignIn: true, error: message });
+                } else if (error.code === "SIGN_IN_NETWORK") {
+                    // Before admission there is no controller polling for recovery.
+                    update({ ...initial, error: "Could not connect. Retrying sign-in." });
+                    admissionRetry = setTimeout(resumeSignIn, 4000);
                 } else {
-                    update({ ...initial, error: error.status === 401 ? null : error.message });
+                    const message = provider && initial.provider === "entra" ? "Sign-in did not finish. Try again." : error.message;
+                    update({ ...initial, error: error.status === 401 ? null : message });
                 }
             } finally {
                 if (active && attempt === generation) {
@@ -160,6 +171,7 @@ export function usePortalAuth(authConfig) {
         }
 
         async function signOut() {
+            clearTimeout(admissionRetry);
             generation++;
             busy = true;
             reconnects.clear();
@@ -178,6 +190,7 @@ export function usePortalAuth(authConfig) {
         });
         return () => {
             active = false;
+            clearTimeout(admissionRetry);
             provider?.dispose?.();
         };
     }, [
