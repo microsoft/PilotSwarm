@@ -451,6 +451,22 @@ test("a definite sign-in requirement overrides an earlier network error", async 
     assert.equal(tab.auth.needsSignIn, true);
 });
 
+test("network recovery before admission still requires a token and a server check", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { fetch } = browser(t, {
+        acquireTokenSilent: rejectWith("no_network_connectivity"),
+        ssoSilent: rejectWith("monitor_window_timeout"),
+    });
+    const tab = await mount(t);
+    assert.equal(tab.auth.signedIn, false);
+    assert.equal(fetch.mock.calls.length, 0);
+    msal.acquireTokenSilent = async () => grant;
+    await act(async () => t.mock.timers.tick(5000));
+    assert.equal(fetch.mock.calls.length, 1);
+    assert.equal(fetch.mock.calls[0].arguments[1].headers.authorization, "Bearer valid");
+    assert.equal(tab.auth.signedIn, true);
+});
+
 test("only a verified identity mismatch asks for the original account", async (t) => {
     const { fetch } = browser(t);
     const tab = await mount(t);
