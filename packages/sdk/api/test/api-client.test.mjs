@@ -193,6 +193,197 @@ function createWsClient({ token = null } = {}) {
     return client;
 }
 
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+test("the public health check never waits for a portal token", async () => {
+    const client = new ApiClient({
+        apiUrl: "https://portal.example.com",
+        getAccessToken: assert.fail,
+        fetchImpl: async (url, options) => {
+            assert.equal(url, `https://portal.example.com${API_PREFIX}/health`);
+            assert.equal(options.headers?.authorization, undefined);
+            return jsonResponse({ ok: true, started: true });
+        },
+    });
+    assert.equal((await client.health()).started, true);
+});
+
+test("a refresh timeout after a 401 neither signs out nor sends a late retry", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const token = Promise.withResolvers();
+    const { client, calls } = createClient({
+        responses: [jsonResponse({}, { status: 401 })],
+        onUnauthorized: assert.fail,
+    });
+    client.getAccessToken = async (options) => options?.forceRefresh ? token.promise : "old";
+    const request = assert.rejects(client.getBootstrap(), /could not renew sign-in/);
+    await settle();
+    t.mock.timers.tick(30_000);
+    await request;
+    token.resolve("late");
+    await settle();
+    assert.equal(calls.length, 1);
+});
+
+test("one forced retry preserves the request and covers both raw downloads and admission", async () => {
+    for (const request of [
+        (api) => api.request("POST", "/example", { headers: { "x-test": "test" }, body: { number: 1 } }),
+        (api) => api.getAuthContext(),
+        (api) => api.getBootstrap(),
+        (api) => api.downloadArtifactResponse("example", "sample.txt"),
+        (api) => api.downloadAgentPackageResponse("example", { semver: "1.0.0" }),
+    ]) {
+        const calls = [];
+        const client = new ApiClient({
+            apiUrl: "https://portal.example.com",
+            getAccessToken: async (options) => options?.forceRefresh ? "new" : "old",
+            onUnauthorized: assert.fail,
+            fetchImpl: async (url, options) => {
+                calls.push({ url, ...options });
+                return jsonResponse({}, { status: calls.length === 1 ? 401 : 200 });
+            },
+        });
+        await request(client);
+        assert.equal(calls.length, 2);
+        assert.equal(calls[0].headers.authorization, "Bearer old");
+        assert.deepEqual(calls[1], { ...calls[0], headers: { ...calls[0].headers, authorization: "Bearer new" } });
+    }
+});
+
+test("a second 401 or a failed forced renewal notifies once, without anonymous replay", async () => {
+    for (const renewed of ["new", null, new Error("unavailable")]) {
+        const events = [];
+        const client = new ApiClient({
+            apiUrl: "https://portal.example.com",
+            getAccessToken: async (options) => {
+                if (!options?.forceRefresh) return "old";
+                events.push("refresh");
+                if (renewed instanceof Error) throw renewed;
+                return renewed;
+            },
+            fetchImpl: async (_, { headers }) => {
+                events.push(headers.authorization);
+                return jsonResponse({}, { status: 401 });
+            },
+            onUnauthorized: () => events.push("unauthorized"),
+        });
+        await assert.rejects(client.getBootstrap(), renewed === "new" ? { status: 401 } : /could not renew sign-in/);
+        assert.deepEqual(events, ["Bearer old", "refresh", ...(renewed === "new" ? ["Bearer new"] : []), "unauthorized"]);
+    }
+});
+
+test("a slow token fails locally at 30 seconds for both transports without signing out", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const client = createWsClient();
+    client.getAccessToken = () => new Promise(() => {});
+    client.onUnauthorized = assert.fail;
+    client.fetchImpl = assert.fail;
+    const requests = [client.getBootstrap(), client.ensureSocket()];
+    const errors = requests.map((request) => assert.rejects(request, /could not renew sign-in/));
+    await settle();
+    t.mock.timers.tick(29_999);
+    await settle();
+    assert.equal(await Promise.race([...requests, "pending"]), "pending");
+    t.mock.timers.tick(1);
+    await Promise.all(errors);
+    assert.equal(FakeWebSocket.instances.length, 0);
+});
+
+test("cancel during forced renewal does not send the retry or signal lost authorization", async () => {
+    const cancel = new AbortController();
+    const started = Promise.withResolvers();
+    const token = Promise.withResolvers();
+    const client = new ApiClient({
+        apiUrl: "https://portal.example.com",
+        getAccessToken: async (options) => {
+            if (!options?.forceRefresh) return "old";
+            started.resolve();
+            return token.promise;
+        },
+        fetchImpl: async (_, { headers }) => {
+            assert.equal(headers.authorization, "Bearer old");
+            return jsonResponse({}, { status: 401 });
+        },
+        onUnauthorized: assert.fail,
+    });
+    const request = client.request("GET", "/example", { signal: cancel.signal });
+    await Promise.race([request, started.promise]);
+    cancel.abort();
+    await assert.rejects(request, { name: "AbortError" });
+    token.resolve("new");
+});
+
+for (const afterOpen of [false, true]) {
+    test(`4401 ${afterOpen ? "after" : "before"} open renews once and resubscribes, even if the retry opens before 4401`, async (t) => {
+        t.mock.timers.enable({ apis: ["setTimeout"] });
+        const client = createWsClient();
+        const events = [];
+        client.getAccessToken = async (options) => {
+            events.push(options?.forceRefresh ? "refresh" : "initial");
+            return options?.forceRefresh ? "new" : "old";
+        };
+        client.onUnauthorized = () => events.push("unauthorized");
+        client.subscribeSession("example", () => {}, () => events.push("replay"));
+        const opening = client.ensureSocket();
+        await settle();
+        const [first] = FakeWebSocket.instances;
+        if (afterOpen) {
+            first.open();
+            await opening;
+        }
+        first.close(4401);
+        await settle();
+        assert.deepEqual(events, ["initial", "refresh"]);
+        const second = FakeWebSocket.instances[1];
+        assert.deepEqual(second.protocols, ["access_token", "new"]);
+        second.open();
+        if (!afterOpen) assert.equal(await opening, second);
+        await settle();
+        assert.deepEqual(second.sent, [{ type: "subscribeSession", sessionId: "example" }]);
+        second.close(4401);
+        t.mock.timers.tick(5000);
+        await settle();
+        assert.deepEqual(events, ["initial", "refresh", ...(afterOpen ? ["replay"] : []), "unauthorized"]);
+        assert.equal(FakeWebSocket.instances.length, 2);
+        await client.stop();
+    });
+}
+
+test("stop during the 4401 refresh prevents a late socket", async () => {
+    const client = createWsClient();
+    const token = Promise.withResolvers();
+    client.getAccessToken = async (options) => options?.forceRefresh ? token.promise : "old";
+    client.onUnauthorized = assert.fail;
+    client.subscribeLogs(() => {});
+    await settle();
+    FakeWebSocket.instances[0].open();
+    await settle();
+    FakeWebSocket.instances[0].close(4401);
+    await client.stop();
+    token.resolve("late");
+    await settle();
+    assert.equal(FakeWebSocket.instances.length, 1);
+});
+
+test("a protected 403 or 4403 never renews", async () => {
+    const client = createWsClient();
+    let forbidden = 0;
+    client.getAccessToken = async (options) => {
+        assert.ok(!options?.forceRefresh);
+        return "token";
+    };
+    client.fetchImpl = async () => jsonResponse({}, { status: 403 });
+    client.onForbidden = () => forbidden++;
+    client.onUnauthorized = assert.fail;
+    await assert.rejects(client.getBootstrap(), { status: 403 });
+    const opening = client.ensureSocket();
+    await settle();
+    FakeWebSocket.instances[0].close(4403);
+    await assert.rejects(opening, { status: 403 });
+    assert.equal(forbidden, 2);
+    await client.stop();
+});
+
 test("subscribeSession connects, subscribes, and dispatches events", async () => {
     const client = createWsClient({ token: "tok" });
     const events = [];
