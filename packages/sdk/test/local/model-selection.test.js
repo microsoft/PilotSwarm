@@ -460,6 +460,7 @@ function createFakeModelSwitchRuntime(timerKind) {
             lastLiveSessionAction: "session-activity",
             pendingToolActions: [],
             carriedSteers: [],
+            recentSignalIds: [],
             subAgents: [],
             nextSummarizeAt: 0,
             activeTimer: {
