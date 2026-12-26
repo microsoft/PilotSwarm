@@ -185,7 +185,8 @@ Notes:
   duplicated external suite.
 - Suite filters are substring matches under packages/sdk/test/local. When
     --with-horizondb is active, they also match provider-level integration tests
-    under packages/horizon-store/test/integration (for example embedder-outcomes).
+    under packages/horizon-store/test/integration (for example embedder-outcomes),
+    and under test/managed-live when the config sets HORIZON_EMBED_PROVIDER=managed.
 - Unknown options fail fast.
 - Every run prints a consolidated phase summary at the end (builds, optional
     node suites, and the SDK Vitest result with file/test counts) plus an
@@ -217,7 +218,11 @@ Notes:
     `npm run test:mcp-server:integration` (or :all).
 - Provider-level HorizonDB tests run only when --with-horizondb or
     --all-providers loads a HorizonDB config and HORIZON_DATABASE_URL is set.
-    Set SKIP_HORIZON_STORE_TESTS=1 to skip that provider-level stage. Filtered
+    Set SKIP_HORIZON_STORE_TESTS=1 to skip that provider-level stage. A config
+    with HORIZON_EMBED_PROVIDER=managed also runs the live ai.embed suite
+    (packages/horizon-store/test/managed-live); http configs never do. Embedder
+    settings come only from .env.horizondb: inherited HORIZON_EMBED_* and
+    PILOTSWARM_EMBED_* shell variables are cleared before it loads. Filtered
     provider-level runs inherit the already-loaded .env.horizondb; they do not
     load packages/horizon-store/.env or fall back to .env. HorizonDB client
     pools default to the provider's throughput-oriented pool cap; override with
@@ -747,6 +752,13 @@ run_external_tests() {
     done
 }
 
+# True when the loaded HorizonDB config selects the managed (ai.embed) embedder.
+horizon_embed_managed() {
+    local provider
+    provider="$(printf '%s' "${HORIZON_EMBED_PROVIDER:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+    [ "$provider" = "managed" ]
+}
+
 # Run the @pilotswarm/horizon-store LIVE integration suite (the provider-level
 # graph / ACL / crawl / harvester / embedder scenarios the SDK gating tests
 # stub out) only when a provider overlay is explicitly enabled. OPT-IN: skipped
@@ -773,6 +785,11 @@ run_horizon_store_tests() {
         display="${targets[*]}"
     else
         targets=(test/integration)
+        # A managed config also needs live ai.embed coverage; http CI never runs it.
+        if horizon_embed_managed; then
+            targets+=(test/managed-live)
+            display="all integration and managed-live tests"
+        fi
     fi
     echo "🧪 Running @pilotswarm/horizon-store integration tests (live HorizonDB): $display"
     (cd "$REPO_ROOT/packages/horizon-store" && npm run --silent build) \
@@ -938,6 +955,9 @@ HORIZONDB_ENV_KEYS=(
     HORIZON_GRAPH_SCHEMA
     HORIZON_GRAPH_REGISTRY_SCHEMA
     HORIZON_NAMESPACE_CACHE_TTL_MS
+    HORIZON_EMBED_PROVIDER
+    HORIZON_EMBED_ALIAS
+    HORIZON_EMBED_TPM_BUDGET
     HORIZON_EMBED_URL
     HORIZON_EMBED_MODEL
     HORIZON_EMBED_DIM
@@ -973,6 +993,12 @@ clear_standalone_horizondb_env() {
     clear_horizondb_env
     local key
     for key in "${HORIZONDB_STANDALONE_ENV_KEYS[@]}"; do
+        unset "$key"
+    done
+    # Embedder settings come only from the standalone file: an inherited
+    # PILOTSWARM_EMBED_* (the SDK's fallback names) or HORIZON_EMBED_* must not
+    # switch the run to another embedder mode or endpoint.
+    for key in $(compgen -v HORIZON_EMBED_) $(compgen -v PILOTSWARM_EMBED_); do
         unset "$key"
     done
 }
@@ -1173,6 +1199,11 @@ if [ ${#SUITE_FILTERS[@]} -gt 0 ]; then
             while IFS= read -r file; do
                 HORIZON_TARGET_FILES+=("${file#$REPO_ROOT/packages/horizon-store/}")
             done < <(find "$REPO_ROOT/packages/horizon-store/test/integration" -type f -name "*${filter}*.test.mjs" | sort)
+            if horizon_embed_managed; then
+                while IFS= read -r file; do
+                    HORIZON_TARGET_FILES+=("${file#$REPO_ROOT/packages/horizon-store/}")
+                done < <(find "$REPO_ROOT/packages/horizon-store/test/managed-live" -type f -name "*${filter}*.test.mjs" | sort)
+            fi
         fi
     done
 

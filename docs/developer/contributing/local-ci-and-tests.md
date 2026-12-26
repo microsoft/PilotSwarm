@@ -148,6 +148,12 @@ the HDB mode does not borrow them from `.env`.
   `HORIZON_EMBED_DIM`, `HORIZON_EMBED_API_KEY_HEADER`: a reachable embedding
   deployment. Complete embedding coverage needs `text-embedding-3-small`,
   1536 dimensions and a second `text-embedding-3-small-v2` deployment alias.
+  The horizon-store integration suites always call this http endpoint. The
+  keyless managed mode (`HORIZON_EMBED_PROVIDER=managed`) has its own live
+  suite, `npm run test:managed-live --workspace=packages/horizon-store`,
+  which needs a cluster with AI model management enabled and the
+  `default-embedding` alias. `scripts/run-tests.sh` runs it in the HorizonDB
+  phase only when `.env.horizondb` sets `HORIZON_EMBED_PROVIDER=managed`.
 
 Your machine needs database firewall access; the database's in-DB embedder also
 needs to reach the embedding endpoint. Coordinate access through your own

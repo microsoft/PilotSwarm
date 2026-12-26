@@ -12,6 +12,9 @@
 #   PLAIN_DATABASE_URL     plain Postgres for fail-fast negatives
 #                          (auto-falls back to the repo root .env's DATABASE_URL)
 #
+# The keyless managed mode (ai.embed) has its own opt-in suite, not run here:
+#   npm run test:managed-live   (HORIZON_EMBED_PROVIDER=managed, a registered alias)
+#
 # A FULL-VALIDATION pass is defined as zero failures AND zero skips (06 §1);
 # by default this script exits non-zero on skips so an incomplete run can't
 # read as green in CI.
@@ -28,7 +31,7 @@ echo "── build ────────────────────�
 npx tsc
 
 echo "── unit (DB-less) ─────────────────────────────────────────────────────"
-node "$VITEST" run test/graph-model.test.mjs test/query-builder.test.mjs
+node "$VITEST" run test/graph-model.test.mjs test/query-builder.test.mjs test/embedder-resilience.test.mjs
 
 echo "── integration (live HorizonDB, concurrent files per vitest.config) ───"
 OUT="$(mktemp)"

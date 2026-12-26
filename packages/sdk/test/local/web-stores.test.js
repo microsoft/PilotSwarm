@@ -142,8 +142,27 @@ describe("web fact store (unit)", () => {
         await store.stopEmbedder("done");
         assertCall(api, "stopFactsEmbedder", { reason: "done" }, "stopEmbedder");
 
+        await store.requeueEmbedFailures({ codes: [1429] });
+        assertCall(api, "requeueEmbedFailures", { codes: [1429] }, "requeueEmbedFailures");
+
         // configureEmbedder carries an embedding endpoint (secrets) — not exposed.
         await expectEnhancedUnsupported(() => store.configureEmbedder({}), "configureEmbedder");
+    });
+
+    it("embedderStatus passes the health fields through and drops `supported`", async () => {
+        const wire = {
+            supported: true, running: 1, instanceId: "i-1", status: "Running",
+            pausedUntil: "2026-01-01T00:00:00.000Z", consecutiveFailures: 2, batchLimit: 32,
+            lastError: { code: 1429, label: "rate_limited", at: null, detail: null },
+            pending: 5, retryQueued: 1, failed: { 1001: 2 },
+        };
+        const store = new WebEnhancedFactStore(spyApi({ getEmbedderStatus: wire }), { search: true, embedder: true });
+        const st = await store.embedderStatus();
+        const { supported: _s, ...expected } = wire;
+        assertEqual(JSON.stringify(st), JSON.stringify({ ...expected, running: true }), "status fields");
+
+        const empty = new WebEnhancedFactStore(spyApi({ getEmbedderStatus: undefined }), { search: true, embedder: true });
+        assertEqual(JSON.stringify(await empty.embedderStatus()), JSON.stringify({ running: false }), "empty status");
     });
 });
 

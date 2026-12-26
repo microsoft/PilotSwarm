@@ -57,6 +57,7 @@ test("interface coverage: every public EnhancedFactStore/GraphInterface method i
         "getSessionFactsStats", "getFactsStatsForSessions", "getSharedFactsStats",
         "searchFacts", "similarFacts", "readUncrawledFacts", "setFactsCrawled",
         "configureEmbedder", "startEmbedder", "stopEmbedder", "embedderStatus",
+        "requeueEmbedFailures",
         "searchGraphNodes", "searchGraphEdges", "graphNeighbourhood",
         "upsertGraphNode", "upsertGraphEdge", "mergeGraphNodes",
         "deleteGraphNode", "deleteGraphEdge", "initialize", "close",

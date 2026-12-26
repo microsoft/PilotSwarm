@@ -92,7 +92,8 @@ One row per email. Defined in
 | `last_crawled_at` | `NULL` ⇒ pending crawl. **This is the harvester work queue.** |
 | `embedding vector(dim)` | `NULL` until the embedder fills it |
 | `embedding_model` | model gate; rows from another model are pending re-embed |
-| `last_embed_error` | `NULL` = eligible/healthy, `-1` = internal single-row retry marker, `> 0` = terminal failure |
+| `last_embed_error` | `NULL` = eligible/healthy, `-1` = retry lane (backed off per row), `> 0` = terminal row failure |
+| `embed_attempts`, `embed_retry_after` | retry-lane attempt count and next attempt time (migration 0015) |
 | `shared`, `agent_id`, `session_id`, `tags` | access-control + provenance (PilotSwarm parity) |
 
 Two partial indexes back the two work queues:
@@ -234,16 +235,21 @@ Two independent `pg_durable` workflows run per schema:
 - `hz-embed-batch-cron:<schema>` embeds ordinary pending rows in array batches.
 - `hz-embed-retry-cron:<schema>` embeds `last_embed_error = -1` rows one at a time.
 
-The batch loop ignores retry and terminal-failure rows. If a batch fails, the
-selected still-current rows are marked `last_embed_error = -1`; the retry loop
-then either writes the embedding or classifies the row with a positive terminal
-error code. Inputs that are clearly oversized are classified deterministically in
-the database: the batch loop routes the selected batch to retry, and the retry
-loop records `1001 input_too_large` without a doomed HTTP call.
+The batch loop ignores retry and terminal-failure rows. Migration 0015 sorts a
+failed call by class. An endpoint failure (401, 403, 404, 429, network or
+timeout) pauses both loops for `Retry-After` or a backoff from 5 seconds to 15
+minutes and leaves the rows queued. An ambiguous failure (5xx, malformed
+response) halves the batch; a head row that fails 3 times alone moves to the
+retry loop (`last_embed_error = -1`), which retries it with a per-row backoff
+from 30 seconds to 1 hour. Only a row failure (`1001`, `1400`) on a row embedded
+alone is terminal. Empty inputs and inputs over 8000 characters are classified
+in the database without a doomed HTTP call. `embedderStatus()` reports the
+pause, batch limit, last error and the pending, retry and failed counts, and
+`requeueEmbedFailures()` puts failed rows back.
 
 The embedder never reads or writes `last_crawled_at`; graph-crawl state remains
 owned by the crawler. Details live in
-[`migrations/0010_minimal_two_loop_embedder.sql`](../migrations/0010_minimal_two_loop_embedder.sql)
+[`migrations/0015_embedder_retryable_failures.sql`](../migrations/0015_embedder_retryable_failures.sql)
 and the canonical proposal note
 [`08-embedding-handling.md`](../../../docs/proposals/enhancedfactstore/08-embedding-handling.md).
 
@@ -473,7 +479,7 @@ together. Logic/SQL errors are never retried.
 |---|---|
 | `HORIZON_DATABASE_URL` | HorizonDB connection (auto-normalized to append `uselibpqcompat=true`) |
 | `GITHUB_TOKEN` / `GH_TOKEN` | Copilot SDK auth (also read from repo `.env` / `gh` keyring) |
-| `HORIZON_EMBED_URL` / `_API_KEY` / `_MODEL` / `_DIM` | real embeddings → enables the gate + hybrid search |
+| `HORIZON_EMBED_URL` / `_API_KEY` / `_MODEL` / `_DIM` | real embeddings → enables the gate + hybrid search (the eval scripts call the http endpoint; they do not use `HORIZON_EMBED_PROVIDER=managed`) |
 | `EVAL_MODEL`, `JUDGE_MODEL`, `GEN_MODEL` | model selection (default `claude-haiku-4.5`) |
 | `HARVEST_SCHEMA` / `HARVEST_GRAPH` | persistent names (resume into an existing build) |
 | `HARVEST_CORPUS` | corpus file (default `pgsql-hackers-real.json`) |

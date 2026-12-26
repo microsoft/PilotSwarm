@@ -23,6 +23,130 @@ to avoid Safari 27.3 layout-shrink and offset-caret regressions (WebKit Bug
 layout height so `--ps-app-top` tracks the full keyboard pan when
 `window.innerHeight` dips below `documentElement.clientHeight` on iOS Safari.
 
+### Keyless managed embeddings for HorizonDB
+
+`pilotswarm-horizon-store` migration 0016 adds a `managed` embedder mode. The
+durable loops call HorizonDB AI model management, `ai.embed(text[], model =>
+alias)`, instead of `df.http`, so no embedding URL or API key is stored. Set
+`HORIZON_EMBED_PROVIDER=managed` (or `PILOTSWARM_EMBED_PROVIDER`), and
+optionally `HORIZON_EMBED_ALIAS` (default `default-embedding`) and
+`HORIZON_EMBED_TPM_BUDGET` (default 60000). URL and key vars are ignored in this
+mode. `HORIZON_EMBED_MODEL` and `_DIM` default to `text-embedding-3-small` and
+1536 for the default alias and are required for any other alias. Keep the model
+label equal to the model behind the alias: facts embedded in http mode keep
+their vectors when you switch. The cluster must have AI model management
+enabled with the alias registered.
+
+Each call is batched to about 16k estimated tokens and at most 100 facts, and
+the loops share the per-minute token budget. Empty and oversized facts are
+marked without a call. Database errors map to the 0015 failure classes: a
+missing alias or wrong dimension pauses as 1404, rate limits are 1429, network
+errors 1599, and an invalid input splits its batch until only that fact is
+marked 1001 (too large) or 1400 (bad request). Errors are caught inside the
+step, so the loops keep running.
+Searches embed the query inside the database with the same alias and fall
+back to lexical results when that call fails or times out. As in http mode, a
+failed call skips the query embed for 30 seconds, and a query the model rejects
+as invalid serves lexical results for that search only. A statement timeout
+counts as a failed call, whether the embedding or the vector search was slow. Each worker uses at
+most half of its database pool for these calls; a search over that limit
+serves lexical results.
+
+`horizonEmbed` / `EmbeddingEndpointConfig` accepts `{ provider: "managed",
+alias, model, dim, tpmBudget? }`, and `manage_embedder` `configure` accepts the
+same with an optional `verify`; a fact store whose capabilities do not include
+`managedEmbedder` offers only http. Managed configuration, reconciliation and
+start are rejected before any change when the `embedding` column's dimension
+differs from `dim`. Embedder status adds `provider`, `configError`,
+`tokensLastMinute` and `tpmBudget`. Azure stamps with
+`HORIZON_EMBED_PROVIDER=managed` need no Foundry embedding deployment (chat
+still runs on Foundry), and a custom alias must set `HORIZON_EMBED_MODEL` and
+`HORIZON_EMBED_DIM`: the deploy scripts default them only for
+`default-embedding`. The http mode is unchanged, apart from the new status
+fields. The Facts Manager agent is 1.11.1.
+
+**Upgrade notes.** 0016 changes the embedder workflow version, so the first
+upgraded worker restarts both loops once and clears their backoff, pause and
+batch-limit state; a paused http embedder calls its endpoint again at once.
+The migration is forward-only: a build without 0016 refuses to start against a
+migrated schema. To leave managed mode, switch the embedder back to http on the
+0016 build (`HORIZON_EMBED_PROVIDER=http` with the URL and key, or
+`configureEmbedder`); facts keep their vectors because the model label does
+not change. After a provider switch, restart the workers and the portal: the
+loops switch at once, but other processes keep embedding search queries with
+the provider they loaded until they restart.
+
+**Tests.** When `.env.horizondb` sets `HORIZON_EMBED_PROVIDER=managed`,
+`scripts/run-tests.sh` also runs the horizon-store managed live suite
+(`test/managed-live`) in the HorizonDB phase; http configs never run it. The
+runners clear inherited `HORIZON_EMBED_*` and `PILOTSWARM_EMBED_*` variables
+before loading the standalone file, so the file alone decides the mode.
+
+### HorizonDB embedder keeps facts it could not embed (#408)
+
+`pilotswarm-horizon-store` migration 0015 stops a throttled, unauthorized or
+unreachable embedding endpoint from marking facts permanently failed. 401,
+403, 404, 429 and network errors pause both embedder loops and leave the facts
+queued. The first such failure waits for the provider's `Retry-After` when it
+sends one, else the backoff; later failures in a row wait at least the backoff
+(5 seconds to 15 minutes), and a success in the other loop does not end the
+pause early. 5xx and malformed responses halve the batch, and a fact that keeps
+failing moves to the retry loop with a per-fact backoff and no attempt limit.
+Only an input the endpoint rejects (1001, or 1400 for a 400/422) fails once it
+is embedded alone; other unlisted 4xx statuses are 9999 and retried. A 429
+whose body mentions a token limit is now a rate limit, not `input_too_large`.
+
+On boot, a worker with `HORIZON_EMBED_*` reconciles the loops instead of
+starting them only when none run: a pair started with the same workflow
+version and endpoint is left alone, and a changed workflow, endpoint or key
+restarts both. Upgrading to this version therefore restarts the loops once.
+A deployment that sets the endpoint only through `configureEmbedder` (no
+`HORIZON_EMBED_*` on its workers) keeps running the old loops until
+`startEmbedder` is called; `getEmbedderStatus` reports
+`workflowUpgradeRequired: true` until then, and `continueOnFailure: false`
+when the installed `pg_durable` cannot keep a loop running after a failed
+pass. `startEmbedder` and stored settings now treat a `batch` below 1 as 1
+(a stored `0` used to start loops that embedded nothing).
+
+`facts_search` in `semantic` or `hybrid` mode now serves lexical hits when the
+query cannot be embedded, and the result carries `degraded: { reason:
+"embedding_failed", effectiveMode: "lexical" }`. An explicit `semantic` search
+used to throw in that case (with no embedder configured it still does).
+`mode` still echoes the requested mode, so read
+`degraded` to learn what ran. Searches skip the endpoint for 30 seconds after
+an endpoint failure (a rejected query does not). `search_skills` passes
+`degraded` through. `getEmbedderStatus` / `read_embedder_status` add the
+pause, batch limit, last error and the pending, retry and failed counts; the
+provider's error text (`lastError.detail`) is returned only to admins through
+the portal, Web API and MCP, while the tuner and Facts Manager tools keep it.
+The new `requeueEmbedFailures` management operation (`POST
+/api/v1/facts/embedder/requeue`, MCP `requeue_embed_failures`,
+`manage_embedder` action `requeue_failed`) puts failed facts back in the
+queue. Without `codes` it requeues every retryable code and 1001; 1400 and the
+retry loop (`-1`) only when named. It does not end a pause: requeued facts wait
+until `pausedUntil` passes. A fact store without it returns
+`FACTS_ENHANCED_UNSUPPORTED` (409). The Facts Manager agent is 1.10.0.
+
+Migration 0015 adds two columns to `facts` and an `embedder_state` table and
+replaces `embedder_workflow`; it needs no data change, and facts that 0010–0014
+marked failed with a retryable code can be requeued with
+`requeueEmbedFailures`.
+
+**Upgrade notes.** 0015 runs in one transaction and rebuilds
+`idx_facts_embed_retry`. Dropping the old index locks `facts` (ACCESS
+EXCLUSIVE) until the transaction commits, so fact reads and writes on that
+schema wait while the new partial index is built, which scans `facts`. On a
+large store, start the first upgraded worker at a quiet time. The migration is
+forward-only: a build without 0015 refuses to start against a migrated schema
+("A newer deployment owns this schema"). Deploy this release by stop, deploy,
+start (`docs/developer/deploy/aks.md`): during a rolling update, an old worker
+that restarts after the first new one has migrated the schema cannot start.
+Roll back by deploying a newer build, or by restoring a database backup taken
+before the upgrade, not by deploying the previous one. 0015 and 0016 each
+commit on their own; if the upgrade stops between or inside them, the schema
+keeps the migrations that committed and the next start finishes the upgrade.
+Rolling upgrades across store versions are tracked in #542.
+
 ## 0.8.27 — 2026-12-20
 
 **Upgrade:** Session orchestration stays `1.0.88` (`1.0.82`–`1.0.87` remain

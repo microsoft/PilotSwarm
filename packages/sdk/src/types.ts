@@ -1973,9 +1973,11 @@ export interface PilotSwarmWorkerOptions {
      */
     enhancedFactsSchema?: string;
     /**
-     * Embedding endpoint for the enhanced provider's durable in-DB embedder.
-     * Sourced from env (`HORIZON_EMBED_*`). When omitted, semantic search returns
-     * nothing for un-embedded facts (lexical still works).
+     * Embedding endpoint for the enhanced provider's durable in-DB embedder:
+     * an HTTP endpoint, or `{ provider: "managed", alias, model, dim }` for
+     * keyless in-database embeddings. Sourced from env (`HORIZON_EMBED_*`).
+     * When omitted, semantic search returns nothing for un-embedded facts
+     * (lexical still works).
      */
     horizonEmbed?: EmbeddingEndpointConfig;
 

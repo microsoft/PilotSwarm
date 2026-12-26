@@ -268,24 +268,42 @@ is an `EnhancedFactStore` **and** `capabilities.search` is true. The embedder
 only affects semantic ranking and prompt wording — with `embedder: false`,
 search still registers and runs in lexical/hybrid mode.
 
-When a batch embed fails, the durable embedder marks those rows with its internal
-retry marker and retries them one by one before selecting fresh batch work. When
-a single row still cannot be embedded, it records a numeric internal
-`last_embed_error` on that fact and continues with later rows. A subsequent
+The durable embedder runs two loops per facts schema: a batch loop for new and
+changed facts and a retry loop that embeds one fact at a time. It sorts each
+failed embed call by class (migration 0015). An **endpoint** failure (401, 403,
+404, 429, network or timeout) pauses both loops and leaves the facts
+untouched. The first failure waits for the provider's `Retry-After` when one
+is sent, else the backoff; each later failure in a row waits at least the
+exponential backoff (5 seconds to 15 minutes), and a success in the other loop
+does not end the pause early. An **ambiguous** failure (5xx, a malformed or
+unknown response) halves the batch; a fact that keeps failing at the head of a
+batch moves to the retry loop, which retries it with a per-fact backoff from
+30 seconds to 1 hour and no attempt limit. Only a **row** failure (input too
+large, or another rejected input) on a fact embedded alone records a terminal
+`last_embed_error`, and the loop continues with later rows. A subsequent
 content change clears the error, putting the row back into normal batched
-embedding. Store users do not need to read this field; it is embedder state.
-Known internal codes are:
+embedding, and `requeueEmbedFailures` puts failed rows back without a content
+change (it does not end a pause). Store users do not need to read this field;
+it is embedder state, and `embedderStatus()` reports the pause, the batch
+limit, the last error and the pending, retry and failed counts. Known internal
+codes are:
 
-| Code | Meaning |
-|------|---------|
-| `1001` | Input too large for the embedding model. |
-| `1400` | Provider rejected the row/request as bad input. |
-| `1401` | Provider authentication failed. |
-| `1403` | Provider authorization failed. |
-| `1429` | Provider rate limited the row request. |
-| `1500` | Provider/server returned a 5xx response. |
-| `1901` | Provider returned a malformed embedding payload. |
-| `9999` | Unknown terminal embedding failure. |
+| Code | Meaning | Class |
+|------|---------|-------|
+| `1001` | Input too large for the embedding model. | row |
+| `1400` | Provider rejected the row/request as bad input (400, 422). | row |
+| `1401` | Provider authentication failed (401, 407). | endpoint |
+| `1403` | Provider authorization failed. | endpoint |
+| `1404` | Embedding model or deployment unavailable (404, 405, 410). | endpoint |
+| `1429` | Provider rate limited the request. | endpoint |
+| `1500` | Provider/server returned a 5xx response. | ambiguous |
+| `1599` | Network error or timeout before a response (408, 499). | endpoint |
+| `1901` | Provider returned a malformed embedding payload. | ambiguous |
+| `9999` | Any other 4xx, or an unknown embedding failure. | ambiguous |
+
+When a semantic or hybrid search cannot embed its query, it returns lexical
+hits with `degraded: { reason: "embedding_failed", effectiveMode: "lexical" }`
+instead of failing.
 
 ### Enhanced retrieval replaces the capped skills push
 

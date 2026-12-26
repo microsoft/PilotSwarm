@@ -163,6 +163,7 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "renameSession",
     "replayWebhookReceipt",
     "republishAgentPackageVersion",
+    "requeueEmbedFailures",
     "resetCanvasShareLink",
     "resetClusterFeatureFlag",
     "restartSystemSession",
@@ -751,7 +752,7 @@ export interface ManagementOps {
     getDefaults(params?: Record<string, never>): Promise<any>;
 
     /**
-     * Durable embedder status. [enhanced]
+     * Durable embedder status; lastError.detail is admin-only. [enhanced]
      * @remarks `GET /facts/embedder` — access: `authed`
      */
     getEmbedderStatus(params?: Record<string, never>): Promise<any>;
@@ -1631,6 +1632,14 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
+     * Put facts whose embedding failed back in the embed queue; optional error codes. [enhanced, admin]
+     * @remarks `POST /facts/embedder/requeue` — access: `fleet:admin` (admin)
+     */
+    requeueEmbedFailures(params: {
+        codes?: any;
+    }): Promise<any>;
+
+    /**
      * Mint-or-rotate the ONE public view token for this canvas. Returns the raw token exactly once; the previous link stops working immediately.
      * @remarks `POST /management/sessions/:sessionId/canvas-share-link/reset` — access: `session:share`
      */
@@ -2048,7 +2057,7 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * Start the durable embedder loop. [enhanced, admin]
+     * Start the durable embedder loops. [enhanced, admin]
      * @remarks `POST /facts/embedder/start` — access: `fleet:admin` (admin)
      */
     startFactsEmbedder(params: {
@@ -2089,7 +2098,7 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * Stop the durable embedder loop. [enhanced, admin]
+     * Stop the durable embedder loops. [enhanced, admin]
      * @remarks `POST /facts/embedder/stop` — access: `fleet:admin` (admin)
      */
     stopFactsEmbedder(params: {
@@ -2489,6 +2498,7 @@ export function createManagementOps(
         renameSession: (params: Record<string, unknown> = {}) => callOp("renameSession", params),
         replayWebhookReceipt: (params: Record<string, unknown> = {}) => callOp("replayWebhookReceipt", params),
         republishAgentPackageVersion: (params: Record<string, unknown> = {}) => callOp("republishAgentPackageVersion", params),
+        requeueEmbedFailures: (params: Record<string, unknown> = {}) => callOp("requeueEmbedFailures", params),
         resetCanvasShareLink: (params: Record<string, unknown> = {}) => callOp("resetCanvasShareLink", params),
         resetClusterFeatureFlag: (params: Record<string, unknown> = {}) => callOp("resetClusterFeatureFlag", params),
         restartSystemSession: (params: Record<string, unknown> = {}) => callOp("restartSystemSession", params),

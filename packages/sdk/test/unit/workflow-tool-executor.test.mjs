@@ -73,7 +73,7 @@ const MCP_CONTROL_LEAVES = ["send_answer", "abort_session", "regenerate_session"
     "import_agent_package", "republish_agent_package_version", "pin_agent_package_version", "set_agent_package_enabled",
     "set_agent_package_scope", "delete_agent_package", "set_cluster_feature_flag", "reset_cluster_feature_flag", "set_user_feature_flag",
     "unset_user_feature_flag", "set_my_feature_flag", "unset_my_feature_flag", "create_motd", "delete_motd", "start_embedder",
-    "stop_embedder", "facts_admin", "scale_workers", "compact_database", "purge_old_events", "purge_orphaned_blobs", "facts_force_purge",
+    "stop_embedder", "requeue_embed_failures", "facts_admin", "scale_workers", "compact_database", "purge_old_events", "purge_orphaned_blobs", "facts_force_purge",
     "facts_purge_tombstones"];
 const mcpTool = leaf => ({ name: `pilotswarm-${leaf}`, namespacedName: `pilotswarm.${leaf}`, mcpServerName: "pilotswarm", mcpToolName: leaf,
     description: leaf, input_schema: { type: "object" } });
