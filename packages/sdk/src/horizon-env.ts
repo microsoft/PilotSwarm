@@ -55,10 +55,11 @@ export interface HorizonEnvConfig {
 }
 
 const TRUE_VALUES = new Set(["1", "true", "yes", "on"]);
+const UNSET_SENTINEL = "__PS_UNSET__";
 
 function trimmed(value: string | undefined): string | undefined {
     const t = value?.trim();
-    return t ? t : undefined;
+    return t && t !== UNSET_SENTINEL ? t : undefined;
 }
 
 /** Assemble the durable embedder endpoint from `HORIZON_EMBED_*`, or `undefined`. */
