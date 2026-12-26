@@ -101,7 +101,10 @@
       "Report",
       "AllowLaterSuccess",
       "ExhaustMode",
-      "HasParent"
+      "HasParent",
+      "ShutdownRule",
+      "OtherMayFail",
+      "Start"
     ],
     "lists": "block",
     "deadlockFirst": false

@@ -11,7 +11,7 @@ import { sameWorkspace, validateWorkspaceText } from "../workspace-check.js";
 import { planHoldRelease } from "../wait-affinity.js";
 import {
     buildShutdownWaitReason,
-    failPendingShutdown,
+    finalizePendingShutdown,
     getChildResultFromStatus,
     getStillRunningAgentIds,
     handleSubAgentAction,
@@ -2077,7 +2077,10 @@ export function* processTimer(
                         const timeoutMessage =
                             `Graceful ${state.pendingShutdown.mode} timed out after ${Math.round(SHUTDOWN_TIMEOUT_MS / 1000)}s ` +
                             `waiting for ${nowRunning.length} child session(s): ${nowRunning.join(", ") || "unknown"}`;
-                        yield* failPendingShutdown(runtime, timeoutMessage);
+                        // Issue 594: the session still ends as asked. A busy child has the command in its queue.
+                        // TLA+: docs/formal/session-orchestration/OwnedRetry.tla ShutdownDeadline
+                        ctx.traceInfo(`[orch] ${timeoutMessage}; ending anyway`);
+                        yield* finalizePendingShutdown(runtime);
                         return;
                     }
 

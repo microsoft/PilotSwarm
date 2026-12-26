@@ -55,6 +55,12 @@ function* restoreActiveTimer(runtime: DurableSessionRuntime): Generator<any, voi
         ...(t.gate === "workspace" ? { gate: "workspace" as const } : {}),
         ...(t.gate === "budget" ? { gate: "budget" as const, budget: true } : {}),
     };
+    // Issue 594: the time between two executions does not move a shutdown's deadline, so its poll is never later than that.
+    // TLA+: docs/formal/session-orchestration/OwnedRetry.tla DeadlinePasses
+    const { activeTimer, pendingShutdown } = runtime.state;
+    if (pendingShutdown && activeTimer.type === "agent-poll") {
+        activeTimer.deadlineMs = Math.min(activeTimer.deadlineMs, pendingShutdown.deadlineAtMs);
+    }
 }
 
 /** Carry over a legacy single-message envelope from older orchestration versions. */
@@ -250,6 +256,14 @@ export function* runLoop(runtime: DurableSessionRuntime): Generator<any, string,
     // again at the start of each execution (no yield when none is owed).
     yield* settleWorkflowTurnFailure(runtime);
 
+    // Issue 594: 1.0.88 let a message interrupt a shutdown: the agent wait ended, the flag stayed, and people used the session
+    // since. It goes on; an owed retry goes first. A live shutdown always has its agent wait.
+    // TLA+: docs/formal/session-orchestration/OwnedRetry.tla StaleStart
+    if (state.pendingShutdown && !state.waitingForAgentIds) {
+        ctx.traceInfo(`[orch] an interrupted ${state.pendingShutdown.mode} was carried over; the session goes on`);
+        state.pendingShutdown = null;
+    }
+
     while (true) {
         state.loopIteration++;
 
@@ -288,7 +302,7 @@ export function* runLoop(runtime: DurableSessionRuntime): Generator<any, string,
         // one stage per loop and dispatch NO turns — queued prompts wait in
         // the FIFO for the reborn session; queued control cmds were just
         // handled by drain (cancel_regen pre-empts between stages).
-        if (state.regen) {
+        if (state.regen && !state.pendingShutdown) {
             // 1.0.82: a regeneration stage bypasses decide; settle a timer
             // released in this pass first, so a failed or cancelled pipeline
             // leaves it armed and a flip captures it.

@@ -221,6 +221,7 @@ picks one of the dequeue modes below:
 | Mode | When | Behavior |
 |---|---|---|
 | **legacy carry-forward** | `state.legacyPendingMessage !== undefined` | replay one already-dequeued message from a pre-v1.0.32 input |
+| **shutdown poll** (1.0.89) | a graceful shutdown is pending and its `agent-poll` timer is due, or a model switch cleared it. Checked before every other mode, and in the pre-dispatch sweep too | end the pass without a dequeue: `decide` polls before another message is taken, so no stream of messages and no earlier intake write holds the deadline back. A fired poll is not put in the FIFO. A pending regeneration does not advance meanwhile |
 | **queued work** (1.0.82) | the FIFO or the stash holds a prompt or an answer while a timer is armed or a digest window is open; or it holds a timer item while the armed timer is idle, cron, cron_at or an ungated wait; never during a graceful shutdown | release the armed timer as a new message would (a cron or wait keeps its remaining time; a cron_at keeps its next fire; an agent wait ends, even when its poll is due; input-grace ends, the question stays open; a gate is asked again by the turn; a due cron, cron_at or plain wait becomes a timer item), then `race(dequeueEvent, scheduleTimer(10ms))`. Checked before carried guidance, so queued work that carries steers keeps its timer's time |
 | **carried guidance** | carry exists and there is no unanswered question, pending shutdown, or gate wait | a pending prompt or queued tool actions take priority; otherwise a non-blocking dequeue collects queued messages (1.0.82: until the queue is empty) and, only when nothing else is queued, an internal carried-only wake |
 | **active-timer race** | `activeTimer` set, OR pending child digest waiting to ripen | `race(dequeueEvent, scheduleTimer(remainingMs))`. Timer-side wins push a `{kind:"timer", timer, firedAtMs}` into the stash |
@@ -237,6 +238,9 @@ Each dequeued message is routed by shape:
 | `{answer, wasFreeform}` | stash `{kind:"answer", answer, wasFreeform}` |
 | `{prompt, bootstrap?, requiredTool?, clientMessageIds?}` | possibly augment with timer-interrupt context, then stash `{kind:"prompt", …}` |
 | else | log and skip |
+
+While a graceful shutdown is pending, a prompt or an answer is not stashed but
+dropped and reported ([§8](#8-graceful-shutdown-cascade)).
 
 After the loop, any items still in the stash are appended to the FIFO via
 `appendToFifo`. In 1.0.82 a stashed timer item whose kind (type, and gate for
@@ -325,6 +329,12 @@ naturally.
 
 ```ts
 function* decide(runtime) {
+    // 1.0.89 — a pending shutdown starts no turn; only its poll runs (section 8).
+    if (state.pendingShutdown) {
+        if (state.activeTimer?.type !== "agent-poll") yield* processTimer(runtime, agentPoll);
+        return true;
+    }
+
     drainLeadingQueuedScheduleActions(runtime);
 
     // Priority 1 — replay queued tool actions (multi-action turn carry-forward).
@@ -732,7 +742,7 @@ dispatches by `timer.type`:
 | `cron` | record `session.cron_fired`; `processPrompt(cronPrompt, bootstrap=true)` (with resume context if `shouldRehydrate`) |
 | `cron_at` | record `session.cron_at_fired` for the scheduled occurrence; fire the wall-clock schedule and re-arm the next occurrence |
 | `idle` | release workspace and worker affinity; the activity's committed snapshot remains authoritative |
-| `agent-poll` | poll each non-terminal child via `getSessionStatus`; if all done, `maybeResolveAgentWaitCompletion`; else if shutting down past deadline, `failPendingShutdown`; else re-arm with shutdown-poll or 30s |
+| `agent-poll` | poll each non-terminal child via `getSessionStatus`; if all done, `maybeResolveAgentWaitCompletion`; else if shutting down past deadline, `finalizePendingShutdown`; else re-arm with shutdown-poll or 30s |
 | `input-grace` | arm the input-required idle hold; its eventual expiry releases affinity |
 
 ---
@@ -815,13 +825,27 @@ flowchart TD
     K[agent-poll timer fires] --> L[poll each child]
     L --> M{all terminal?}
     M -- yes --> N[finalizePendingShutdown]
+    S[last child update arrives] --> N
     N --> O[completeSession or cancelSession]
     M -- no --> P{deadline reached?}
-    P -- yes --> Q[failPendingShutdown]
+    P -- yes --> N
     P -- no --> R[re-arm agent-poll]
+
+    T[prompt or answer arrives] --> U[drop it, record session.fifo_overflow]
 ```
 
 `SHUTDOWN_TIMEOUT_MS = 60s`, `SHUTDOWN_POLL_INTERVAL_MS = 5s`.
+
+A session that has read the command ends; nothing takes it back (1.0.89, issue \#594):
+
+| While the shutdown is pending | What happens |
+|---|---|
+| A prompt or an answer arrives, in `drain` or in the pre-dispatch sweep | It is dropped and reported in `session.fifo_overflow` with the reason `session-ending`. The portal shows it as not delivered. |
+| `decide` | It starts no turn: no queued prompt, timer, tool action, follow-up or owed retry. Only the poll runs. A message that was queued before the command stays in the FIFO and ends with the session. Nothing reports it. |
+| The last child update ends the session | The pass returns at once, so no later command of the pass runs. |
+| An execution starts with a live shutdown | Its poll is restored no later than the shutdown's deadline, so a slow continue-as-new does not move the deadline. |
+| The deadline passes with a child still running | The session ends as asked: completed, cancelled, or deleted with its descendants. After `done` or `cancel`, the child has the command in its queue and ends after its turn. `delete` cancels the child's orchestration, and so its turn, and deletes it. |
+| An execution starts with `pendingShutdown` and no agent wait | 1.0.88 left this state when a message interrupted the wait. `runLoop` clears the flag, and an owed retry goes first. |
 
 `completeSession` / `cancelSession` set `state.orchestrationResult` to the
 termination string (`"done"` / `"cancelled"` / `"deleted"` / `"failed"`).
