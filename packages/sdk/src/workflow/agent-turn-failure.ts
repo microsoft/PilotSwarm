@@ -13,7 +13,7 @@
  * - The visits a turn worked on: a visit's own session (session: new) works on its one visit. A session that continues across its
  *   state's visits works on the visits its turn's prompts name (their client message ids,
  *   `workflow:<wf>:<run>:agent:<nx>`), which must be this session's; a turn whose prompts name none (a timer, a sub-agent's
- *   update) works on the visit of the session's newest prompt that names one (store.readTurnVisit, as the completion and
+ *   update) works on the visit that turn start stored for the session (store.readTurnVisit, as the completion and
  *   reminder fences read it). A state's visits are sequential (a named branch runs its states one at a time, an outer loop
  *   re-enters the parallel state only after the earlier fork's join or cut decided its visits, and For each bodies refuse
  *   continued sessions), so at most one of them is pending: a turn that carried an earlier visit's late prompt and the next
@@ -47,6 +47,8 @@ export interface WorkflowAgentTurnFailureInput {
     sessionId: string;
     clientMessageIds: string[];
     cause: string;
+    /** Issue 584: no turn failed. The session took these prompts from its message queue and could not keep them. */
+    undelivered?: true;
 }
 
 /** The report's answer: the visits it decided now (possibly none), and why none when it decided none. */
@@ -64,10 +66,11 @@ export interface WorkflowAgentTurnFailureWakeClient {
 export function parseWorkflowAgentTurnFailureInput(raw: unknown): WorkflowAgentTurnFailureInput {
     const value = typeof raw === "string" ? JSON.parse(raw) : raw;
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("A turn failure report is { sessionId, clientMessageIds, cause }.");
-    const { sessionId, clientMessageIds, cause } = value as Record<string, unknown>;
+    const { sessionId, clientMessageIds, cause, undelivered } = value as Record<string, unknown>;
     if (typeof sessionId !== "string" || !sessionId) throw new Error("A turn failure report needs the session's sessionId.");
     const ids = Array.isArray(clientMessageIds) ? clientMessageIds.filter((id): id is string => typeof id === "string" && id.length > 0) : [];
-    return { sessionId, clientMessageIds: ids, cause: typeof cause === "string" && cause ? cause : "The turn failed." };
+    return { sessionId, clientMessageIds: ids, cause: typeof cause === "string" && cause ? cause : "The turn failed.",
+        ...(undelivered === true ? { undelivered } : {}) };
 }
 
 /** The visits the failed turn of session `sessionId` worked on (see the module comment); [] when it is no agent state's session. */
@@ -92,12 +95,13 @@ export async function workflowAgentTurnVisits(store: Pick<WorkflowStore, "readAg
  * step the formal model calls ReportDecide). Returns the run's controller to wake when this call decided it, else null.
  */
 export async function decideWorkflowAgentTurnFailure(store: Pick<WorkflowStore, "readNodeExecution" | "readAgentInvocation" | "completeNode" | "readRun">,
-    nodeExecutionId: string, childSessionId: string, cause: string): Promise<{ controllerInstanceId: string; runId: string } | null> {
+    nodeExecutionId: string, childSessionId: string, cause: string, lostPrompt = false): Promise<{ controllerInstanceId: string; runId: string } | null> {
     const invocation = await store.readAgentInvocation(nodeExecutionId);
     if (!invocation || invocation.childSessionId !== childSessionId) return null;
     const node = await store.readNodeExecution(nodeExecutionId);
     if (!node || node.nodeType !== "agent" || node.state !== "pending") return null;
-    const message = `The agent session ${childSessionId} of this step failed, so it cannot complete the step: ${redactThenClip(cause, 1_000)}`;
+    const message = lostPrompt ? cause
+        : `The agent session ${childSessionId} of this step failed, so it cannot complete the step: ${redactThenClip(cause, 1_000)}`;
     const valueText = canonicalJson({ code: "execution_failed", message: redactThenClip(message, 4_000), details: { childSessionId } });
     const result: NodeResultInput = { outcome: "execution_failed", resultKind: "runtime_error", valueText, winner: "controller" };
     const words = workflowErrorWords(valueText);
@@ -105,10 +109,10 @@ export async function decideWorkflowAgentTurnFailure(store: Pick<WorkflowStore, 
         sessionId: invocation.workflowSessionId,
         events: [{ eventType: "workflow.state_failed", data: {
             runId: invocation.runId, nodeExecutionId, stateId: node.nodeId, step: node.ordinal, outcome: "execution_failed", resultKind: "runtime_error",
-            childSessionId, cause: "agent_turn_failed", error: redactErrorThenClip(valueText, 2_000), ...(words ? { errorWords: words } : {}),
+            childSessionId, cause: lostPrompt ? "agent_prompt_lost" : "agent_turn_failed", error: redactErrorThenClip(valueText, 2_000), ...(words ? { errorWords: words } : {}),
         } }],
         update: { touch: true },
-    });
+    }, ...(lostPrompt ? [{ unlessStartedIn: childSessionId }] : []));
     if (!won) return null;
     const run = await store.readRun(invocation.runId);
     return run ? { controllerInstanceId: run.controllerInstanceId, runId: run.runId } : null;
@@ -120,6 +124,7 @@ export async function reportWorkflowAgentTurnFailure(deps: {
     client: WorkflowAgentTurnFailureWakeClient | null;
 }, rawInput: unknown): Promise<WorkflowAgentTurnFailureResult> {
     const input = parseWorkflowAgentTurnFailureInput(rawInput);
+    if (input.undelivered) return reportUndeliveredPrompts(deps, input);
     const { visits, reason } = await workflowAgentTurnVisits(deps.store, input);
     if (reason !== null) return { decided: [], reason };
     const decided: string[] = [];
@@ -127,15 +132,33 @@ export async function reportWorkflowAgentTurnFailure(deps: {
         const won = await decideWorkflowAgentTurnFailure(deps.store, visit, input.sessionId, input.cause);
         if (!won) continue;
         decided.push(visit);
-        if (!deps.client) continue;
-        try {
-            await deps.client.enqueueEvent(won.controllerInstanceId, WORKFLOW_COMMAND_QUEUE,
-                JSON.stringify({ type: "workflow-wake", reason: "agent", runId: won.runId }));
-        } catch {
-            // A hint only: the controller's backstop collection finds the result.
-        }
+        await wakeController(deps.client, won);
     }
     return { decided, reason: decided.length > 0 ? "decided" : "already_decided" };
+}
+
+/** Wake the controller of a decided visit. A hint only: the controller's backstop collection finds the result. */
+async function wakeController(client: WorkflowAgentTurnFailureWakeClient | null, won: { controllerInstanceId: string; runId: string }): Promise<void> {
+    try {
+        await client?.enqueueEvent(won.controllerInstanceId, WORKFLOW_COMMAND_QUEUE, JSON.stringify({ type: "workflow-wake", reason: "agent", runId: won.runId }));
+    } catch { /* a hint */ }
+}
+
+/**
+ * Issue 584: the report of prompts that no turn will ever run. Only the visits that the prompts name can fail, and none that
+ * a turn has started for: what was lost is then a second copy. An older worker knows neither rule and never gets this report
+ * (session-proxy.ts reportWorkflowAgentTurnFailure).
+ */
+async function reportUndeliveredPrompts(deps: Parameters<typeof reportWorkflowAgentTurnFailure>[0], input: WorkflowAgentTurnFailureInput): Promise<WorkflowAgentTurnFailureResult> {
+    const visits = new Set(input.clientMessageIds.map(workflowVisitOfPromptId).filter((id): id is string => id !== null));
+    const decided: string[] = [];
+    for (const visit of visits) {
+        const won = await decideWorkflowAgentTurnFailure(deps.store, visit, input.sessionId, input.cause, true);
+        if (!won) continue;
+        decided.push(visit);
+        await wakeController(deps.client, won);
+    }
+    return { decided, reason: decided.length > 0 ? "decided" : visits.size > 0 ? "already_decided" : "no_visit" };
 }
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));

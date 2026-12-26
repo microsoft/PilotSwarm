@@ -24,6 +24,8 @@
  * enforcement of numbers nobody can currently read.
  */
 
+import { normalizeMessageSender, systemSender } from "./message-sender.js";
+
 export type BudgetPeriod = "day" | "week" | "month";
 
 /** Why a session is waiting. The remedy differs for each, so the words must. */
@@ -222,6 +224,15 @@ export function admissionToWait(
         // state, so it survives a continue-as-new.
         budget: true,
     };
+}
+
+/** Who sends PROVIDER_BUDGET_WAKE_PROMPT (provider-wake.ts). Only the runtime can: a client cannot claim a system sender. */
+export const PROVIDER_WAKE_SENDER = systemSender("provider budget");
+
+/** Whether a queued message is the runtime's provider wake, by its stamped sender, never by its text. */
+export function isProviderWakeSender(sender: unknown): boolean {
+    const from = normalizeMessageSender(sender);
+    return from?.kind === "system" && from.display === PROVIDER_WAKE_SENDER.display;
 }
 
 /**

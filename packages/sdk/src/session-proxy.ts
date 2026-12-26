@@ -1819,9 +1819,12 @@ export function createSessionManagerProxy(
          * 1.0.83 (PR 270): report a Workflow agent session's turn that failed for good, so the visits it worked on that are
          * still pending fail execution_failed and their Workflow is woken (workflow/agent-turn-failure.ts). Routed with
          * the workflow-request tag, which every worker that runs 1.0.83 declares.
+         * 1.0.89 (issue 584): `undelivered` reports prompts that the session lost before any turn. An older worker would take
+         * them for a failed turn's, so that report has the signals tag, which only workers that run 1.0.89 declare.
          */
-        reportWorkflowAgentTurnFailure(input: { sessionId: string; clientMessageIds: string[]; cause: string }) {
-            return routeWorkflowRequestActivity(ctx.scheduleActivity(WORKFLOW_AGENT_TURN_FAILURE_ACTIVITY, input));
+        reportWorkflowAgentTurnFailure(input: { sessionId: string; clientMessageIds: string[]; cause: string; undelivered?: true }) {
+            const task = ctx.scheduleActivity(WORKFLOW_AGENT_TURN_FAILURE_ACTIVITY, input);
+            return input.undelivered ? routeSignalsActivity(task) : routeWorkflowRequestActivity(task);
         },
         /** Persist this session's model metadata in CMS. */
         updateSessionModel(sessionId: string, model: string, reasoningEffort?: string | null, contextTier?: string | null, source?: string | null) {
@@ -2639,6 +2642,7 @@ export function registerActivities(
                     out = {
                         type: "stopped",
                         reason: (result.type === "stopped" ? (result as any).reason : undefined) ?? "Stopped by user",
+                        ...(result.type === "stopped" && result.notRun ? { notRun: true } : {}),
                         ...(reset?.type === "cron" && reset.action === "cancel" ? { queuedActions: [reset] } : {}),
                         ...((result as any).events ? { events: (result as any).events } : {}),
                         ...((result as any).snapshotVersion != null ? { snapshotVersion: (result as any).snapshotVersion } : {}),
@@ -2739,6 +2743,21 @@ export function registerActivities(
                 openingRecorded = typeof row?.turnHigh === "number" && row.turnHigh >= tc.turn;
             }
             return openingRecorded ? { ...result, promptRecorded: true } as TurnResult : result;
+        };
+
+        // Issue 584: a gate refuses the turn before its start, so nothing of it is recorded. In a Workflow agent state's session
+        // the refused prompt can be a visit's task, so the orchestration keeps that turn whole. The Workflow store says whether
+        // the session is one, as it does for a turn that gets past the gates (workflowAgentChild below). A read that fails
+        // fails the attempt (it is retried): no guess.
+        // TLA+: docs/formal/workflow/continued-session/WfTurnVisit.tla Refuse
+        const withWorkflowStep = async (result: TurnResult): Promise<TurnResult> => {
+            if (result.type !== "wait" || !((result as any).gate !== undefined || (result as any).budget === true) || !catalog?.workflowStore) return result;
+            const lineage = await cmsRetryCritical(
+                `runTurn.refusedStep session=${input.sessionId}`,
+                () => catalog!.workflowStore!().readWorkflowLineage(input.sessionId),
+                (msg) => activityCtx.traceInfo(msg),
+            );
+            return lineage?.agentRoot?.distance === 0 ? { ...result, workflowStep: true } as TurnResult : result;
         };
 
         try {
@@ -3161,8 +3180,11 @@ export function registerActivities(
         }
 
         let workflowTurnVisit: WorkflowTurnVisit | null = null;
-        // A named visit starts a new schedule scope; a fenced late turn ends the old one.
-        const resetsWorkflowSchedule = () => Boolean(workflowTurnVisit?.nodeExecutionId
+        // Issue 584: this turn's visit is over, and a later visit has started in the session.
+        let laterVisitStarted = false;
+        // A named visit starts a new schedule scope; a fenced late turn ends the old one. The schedule is the newest started
+        // visit's, so a turn of an earlier one leaves it.
+        const resetsWorkflowSchedule = () => Boolean(workflowTurnVisit?.nodeExecutionId && !laterVisitStarted
             && (!workflowTurnVisit.open || !workflowTurnVisit.inherited));
         // Review S4/S5 (#376): set when this attempt's body exits (runBody); the control-tool bridge checks it.
         let controlBridgeClosed = false;
@@ -5617,6 +5639,14 @@ export function registerActivities(
             };
             const decidedTurnVisit = (): string | null =>
                 workflowTurnVisit?.nodeExecutionId && !workflowTurnVisit.open ? workflowTurnVisit.nodeExecutionId : null;
+            // TLA+: docs/formal/workflow/continued-session/WfTurnVisit.tla LateTurn
+            // Issue 584: whether a later visit than this turn's has started in the session (its turn start stored it).
+            const readLaterVisitStarted = async (): Promise<boolean> => {
+                if (!workflowFenceStore || !workflowTurnVisit?.nodeExecutionId || workflowTurnVisit.inherited) return false;
+                const stored = await cmsRetryCritical(`runTurn.storedVisit session=${input.sessionId}`,
+                    () => workflowFenceStore.readTurnVisit(input.sessionId, []), (msg) => activityCtx.traceInfo(msg));
+                return Boolean(stored?.nodeExecutionId) && stored!.nodeExecutionId !== workflowTurnVisit.nodeExecutionId;
+            };
             // Issue I1 (reviews R3-2, R4-1): the turn's fixed visit (a continued session's turn visit, or a session: new step's
             // own visit, which readTurnVisit does not give) is read again ordered after any decision in flight: readTurnVisit's
             // plain read can see an open visit while a decision of it commits (a retry whose earlier attempt's completion was
@@ -5638,8 +5668,9 @@ export function registerActivities(
                     `runTurn.preTurn turnStart session=${input.sessionId} turn=${tc.turn}`,
                     () => {
                         // TLA+: docs/formal/session-consistency/TurnConsistency.tla TStart
+                        // TLA+: docs/formal/workflow/continued-session/WfTurnVisit.tla Start
                         if (lockCut()) return Promise.resolve(null);
-                        return catalog!.turnStart(input.sessionId, tc.turn, promptRecords, workerNodeId, tc.attemptId);
+                        return catalog!.turnStart(input.sessionId, tc.turn, promptRecords, workerNodeId, tc.attemptId, incomingClientMessageIds);
                     },
                     (msg) => activityCtx.traceInfo(msg),
                 );
@@ -5658,7 +5689,9 @@ export function registerActivities(
                 if (workflowAgentTools && workflowTurnVisit?.nodeExecutionId) workflowAgentTools.nodeExecutionId = workflowTurnVisit.nodeExecutionId;
                 // RT-D2 (C1): the end's fence is the visit this admission uses, set before any path can end the turn.
                 tc.visitFence = workflowTurnVisit ? { visit: workflowTurnVisit.nodeExecutionId } : null;
+                // TLA+: docs/formal/workflow/continued-session/WfTurnVisit.tla Bind, NotRun
                 const decided = await decidedAtAdmission();
+                if (decided) laterVisitStarted = await readLaterVisitStarted();
                 let start = 0;
                 if (lifecycle && (started.stopped || started.controls.length > 0)) {
                     // The saved cursor is read only when needed. A session
@@ -5688,7 +5721,8 @@ export function registerActivities(
                         ? `[turn-control] session=${input.sessionId} turn=${tc.turn} not run: its workflow visit ${decided} is decided`
                         : `[turn-control] session=${input.sessionId} turn=${tc.turn} stopped at turn start`);
                     return { type: "stopped", reason: openStop?.text
-                        || (decided ? `The workflow already ended cycle ${decided}; this turn was not run.` : "Stopped by user") } as TurnResult;
+                        || (decided ? `The workflow already ended cycle ${decided}; this turn was not run.` : "Stopped by user"),
+                        ...(decided ? { notRun: true } : {}) } as TurnResult;
                 }
                 // Fold carried steers (before the prompt; they replace the
                 // carried-steers wake prompt) and steers accepted for this
@@ -5734,7 +5768,7 @@ export function registerActivities(
                     if (lockCut()) return { type: "cancelled" } as TurnResult;
                     notRunAtAdmission = true;
                     activityCtx.traceInfo(`[runTurn] session=${input.sessionId} not run: its workflow visit ${decided} is decided`);
-                    return { type: "stopped", reason: `The workflow already ended cycle ${decided}; this turn was not run.` } as TurnResult;
+                    return { type: "stopped", reason: `The workflow already ended cycle ${decided}; this turn was not run.`, notRun: true } as TurnResult;
                 }
             }
             // Issue I1, review D-2: a later cycle whose earlier cycles' conversation was lost after their report (recorded when
@@ -6707,7 +6741,7 @@ export function registerActivities(
             if (!finalTurnResult) {
                 throw new Error("runTurn completed without a turn result");
             }
-            finalTurnResult = await withOpeningRecord(withIntakeWitness(finalTurnResult));
+            finalTurnResult = await withWorkflowStep(await withOpeningRecord(withIntakeWitness(finalTurnResult)));
             // Stage 2.1 (F3): the notes this turn read are consumed with its success.
             const readNotes = sessionNotes.read?.ids ?? [];
             if (readNotes.length && !["error", "cancelled", "stopped"].includes(finalTurnResult.type) && catalog?.workflowStore) {

@@ -261,7 +261,17 @@ A stop that lets started nodes finish reads **Stopped**; **Cancel now** reads
   row per visit (`child_session_id` is not unique).
   Each turn of a continued agent session works for one visit, its turn visit:
   the open visit its prompt names, or, for a turn a timer or a sub-agent's
-  update starts, the visit of the session's newest visit prompt. A turn whose
+  update starts, the visit that turn start stored for the session
+  (`sessions.workflow_turn_visit`, migration 0113). Turn start stores the
+  newest visit that a turn's prompt ids name, in the transaction that starts
+  the turn, so a prompt that arrives late never moves it back. A turn of an
+  agent state's session (`session: new` too) that a workspace or budget gate
+  refuses is kept whole and starts again as itself when the gate's wait ends;
+  nothing starts before it. Sub-agents' updates in the text of a turn that is
+  not run go with the next turn that starts. A late turn of an ended visit
+  leaves a later visit's `cron` or `cron_at` schedule. A visit whose prompt the
+  session's queue cannot take (it is full, or the prompt is too large) fails
+  with `execution_failed` (issue #584). A turn whose
   visit is already decided does not run (no model call), and neither does a
   turn of a `session: new` step whose own visit is decided (issue I1). The
   turn's visit is read again at admission under a row lock that waits for a

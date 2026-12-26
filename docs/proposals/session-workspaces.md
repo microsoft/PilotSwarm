@@ -849,6 +849,14 @@ they describe the attempt, not the task. If the refused prompt interrupted
 the agent's own wait, that wait is kept and resumes after the turn that
 runs, as the held note tells the model.
 
+**Workflow agent sessions (1.0.89, issue #584).** In the session of a Workflow
+agent state, a refused prompt can be a visit's task, and its message id names
+the visit. The worker marks the refusal with `workflowStep`, and the
+orchestration keeps the turn whole instead of using the stash and
+`workspaceHeldNote`: words, note, ids, sender, images and required tool. It
+starts again as itself, with no wake text. The hold records nothing; turn start
+records the prompt. The budget gate does the same.
+
 **Retry count.** A refusal by the workspace check does not reset the retry
 count, and the count is carried through continue-as-new while the session is
 held. So a retried turn that is held still gets the partial-changes note

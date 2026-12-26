@@ -34,7 +34,7 @@ two (the mark, the command), so that other steps can run between them; `CheckAll
 header). `Inv_OneLive` does not count an agent session whose end command is on its way.
 `RecheckSeesEnding` says whether the spawn's check sees an agent session whose end was asked while one of its turns
 runs (the code: no, its orchestration reads Running until the turn ends). `cases.tsv`, `cases.json` and
-`tlc-templates.json` (159 cases: 140 `WfContinuedSession` [89 before tf1 and i1] + 19 `WfBranchContinuedSession`) are written by
+`tlc-templates.json` (190 cases: 140 `WfContinuedSession` [89 before tf1 and i1] + 19 `WfBranchContinuedSession` + 31 `WfTurnVisit`) are written by
 
     I1_AFIX_HEAD=1e0ea856 I1_MERGE_HEAD=58e4d056 \
     G1B_HEAD=7024ef6f DRR1_HEAD=69d07073 DRR2_HEAD=5451a22e DRR1B_HEAD=7bd79a46 \
@@ -324,3 +324,25 @@ As in `../../session-orchestration/README.md`: `TLA_TOOLS=<dir with tla2tools.ja
 ## Issue #570 (2026-12-20): aborted continued visit cancels active direct child Workflows
 
 `WfContinuedSession.tla` and `WfBranchContinuedSession.tla` add `AllowChildWf` and `ChildWfCancel` (`"none"`, `"fix"`, `"fail-once"`, `"after-mark"`) to model `cancelDirectChildWorkflows` running inside `endContinuedVisit` after `stopTurn` and before `markAgentEndSent` when `end === "cancel"`. See `CORRESPONDENCE-issue570.md` for the action-to-code map, unmodelled asynchronous Start window, and directed TLC results (10 of 10 `#570` cases plus 2 existing regression cases as expected; `159` total cases in `cases.tsv`).
+
+## Issue #584 (2026-12-22): the visit of a turn, and a turn that a gate refuses
+
+`WfTurnVisit.tla` models which visit a turn of the session works for. A turn is taken, passes a gate, starts, reads its visit and runs, and it can fail at each point. A visit's prompt can arrive after a later visit's, or twice.
+
+| Property | Meaning |
+|---|---|
+| `Inv_LiveCycleTurnRuns` | A turn of a cycle that has started and is not over is never dropped. |
+| `Inv_TaskNotLost` | A cycle that is not over keeps its task. |
+| `Inv_NoTurnBeforeTask` | No turn works for a cycle before the model has the cycle's task. |
+| `Inv_NoExpiredTask` | A task held until its cycle was over never runs in a later cycle's turn. |
+| `Inv_ReportOnce` | A sub-agent's report is in one place until the model has read it. |
+| `Inv_NoSpin` | A session between two cycles does not start dropped turns one after another. |
+| `Inv_RunningTurnTakesReports` | When a turn runs, it has every report that a turn which was not run gave back. |
+| `Inv_LiveScheduleKept` | No turn of another cycle removes the schedule of a cycle that is not over. |
+| `Inv_OneCopyWaits` | A cycle's prompt waits in one place only, whatever is delivered again. |
+| `Inv_PackageDelivered` | The first turn that runs in a regenerated conversation brings the resume package. |
+| `Inv_LossReportSparesStarted` | The report of a lost prompt never fails a cycle that a turn has started for, however late it decides. |
+| `Prop_StoredForward` | The stored visit never moves back. |
+| `Prop_TaskReachesModel` | A cycle's task reaches the model, or the cycle is over. |
+
+See `CORRESPONDENCE-issue584.md` for the map to the code and the results (31 of 31 as expected).

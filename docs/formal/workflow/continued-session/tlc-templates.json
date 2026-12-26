@@ -68,5 +68,25 @@
     ],
     "lists": "block",
     "deadlockFirst": false
+  },
+  "WfTurnVisit": {
+    "indent": 4,
+    "constants": [
+      "MaxVisit",
+      "MaxReport",
+      "MaxWait",
+      "MaxFail",
+      "MaxRefuse",
+      "MaxAgain",
+      "QueueCap",
+      "Schedules",
+      "MaxRegen",
+      "Workers",
+      "Split",
+      "Hold",
+      "Fault"
+    ],
+    "lists": "block",
+    "deadlockFirst": false
   }
 }

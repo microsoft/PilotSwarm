@@ -1023,3 +1023,465 @@ describe("workspace gate: extra folders (section 4.10)", () => {
             + 'Your extra folders changed: added "logs" (root "logs", folder "svc", at /ws/logs/svc).');
     });
 });
+
+// Issue 584: in the session of a Workflow agent state, a turn that a gate refuses is kept whole and starts again as itself.
+// The worker's refusal says that the session is one (`workflowStep`, read from the Workflow store).
+describe("a refused turn of a Workflow agent session (issue 584)", () => {
+    beforeEach(() => { mockSession = null; mockManager = null; proxyConfigs = []; });
+
+    const NOW = 1_750_000_000_000;
+    const SENDER = { kind: "system", display: "workflow agent" };
+    const CHILD = { kind: "agent", sessionId: "child-1", display: "tester" };
+    const PROVIDER = { kind: "system", display: "provider budget" };
+    const REPORT = "all 42 tests pass";
+    const [A, B, C] = ["a", "b", "c"].map((digit) => `nx-${digit.repeat(40)}`);
+    const idOf = (visit) => `workflow:wf-1:run-1:agent:${visit}`;
+    const done = (content = "ok") => ran({ type: "completed", content });
+    const failed = () => ({ type: "error", message: "Provider admission could not verify this turn: the store did not answer" });
+    // The worker's answer for a turn whose visit is over (session-proxy.ts).
+    const over = (visit) => ran({ type: "stopped", reason: `The workflow already ended cycle ${visit}; this turn was not run.`, notRun: true });
+    const GATES = [
+        ["workspace", () => ({ ...refusal(), workflowStep: true }), {}],
+        ["budget", () => ({ ...budgetRefusal(), workflowStep: true }), { config: { model: "fixture:model" } }],
+    ];
+    const childReport = (content = REPORT) => ({
+        subAgents: [{ orchId: "session-child-1", sessionId: "child-1", task: "run tests", status: "running" }],
+        pendingChildDigest: { startedAtMs: NOW, ready: false, updates: [{ sessionId: "child-1", updateType: "completed", content, observedAtMs: NOW }] },
+    });
+    const agentInput = (...overrides) => INPUT({ sessionId: "step-session", parentSessionId: "wf-1", ...Object.assign({}, ...overrides) });
+    const cyclePrompt = async (visit, cycle, task = "Do the work.") => {
+        const { workflowAgentCyclePrompt } = await import("../../src/workflow/runtime.ts");
+        return workflowAgentCyclePrompt({
+            workflowSessionId: "wf-1", runId: "run-1", nodeExecutionId: visit, stateId: "work", controllingSessionId: "parent-1",
+            input: { round: cycle }, inputSchema: null, outcomes: ["sleep", "done"], outputSchema: null, schemas: {},
+            deadlineAt: "2026-12-22T14:32:20.000Z", task: { source: "prompt", prompt: task }, continues: true,
+            cycle, variables: {}, changedVariables: [], previous: { outcome: "sleep", resultKind: "agent", output: null, error: null },
+        });
+    };
+    const sendVisit = (visit, text) => prompt(text, { clientMessageIds: [idOf(visit)], sender: SENDER });
+    const message = (text, id) => prompt(text, { clientMessageIds: [id], sender: CHILD });
+    const times = (text, part) => text.split(part).length - 1;
+    /** What the worker gets for one turn, without its snapshot key. */
+    const sent = (turn) => ({ prompt: turn.prompt, bootstrap: turn.bootstrap, turnIndex: turn.turnIndex, opts: { ...turn.opts, snapshot: undefined } });
+    const idsOf = (turn) => turn.opts.clientMessageIds;
+    // A visit's prompt starts with "[SYSTEM: ", so one with a report behind it reaches the model as the turn's note, whole.
+    const taskOf = (cycle) => cycle.slice("[SYSTEM: ".length);
+
+    for (const [gate, refuse, base] of GATES) {
+        it(`${gate} gate: a refused visit's prompt starts again as itself, with the report behind it, once, and the hold records nothing`, async () => {
+            const handler = await latestHandler();
+            const cycle = await cyclePrompt(A, 5);
+            const h = createHarness({ turnResults: [refuse(), refuse(), done(), done()], fireTimers: 2,
+                queue: [sendVisit(A, cycle), { afterTurns: 3, msg: message("anything else?", "m-1") }] });
+            drive(handler(h.ctx, agentInput(base, childReport())), h);
+            expect(h.turns).toHaveLength(4);
+            expect(sent(h.turns[1])).toEqual(sent(h.turns[0]));
+            expect(sent(h.turns[2])).toEqual(sent(h.turns[0]));
+            expect(h.turns[0].opts).toMatchObject({ clientMessageIds: [idOf(A)], sender: SENDER, retryCount: 0 });
+            expect(h.turns[2].prompt).toContain(taskOf(cycle));
+            expect(times(h.turns[2].prompt, REPORT)).toBe(1);
+            // The worker records the prompt when its turn starts.
+            expect(events(h, "user.message")).toEqual([]);
+            // The message that came later is its own turn, with nothing of the first.
+            expect(idsOf(h.turns[3])).toEqual(["m-1"]);
+            expect(h.turns[3].prompt).toBe("anything else?");
+        });
+
+        it(`${gate} gate: a report between two parts of a merged prompt is kept in its place`, async () => {
+            const handler = await latestHandler();
+            const cycle = await cyclePrompt(A, 5);
+            const h = createHarness({ turnResults: [refuse(), done()], fireTimers: 1,
+                queue: [sendVisit(A, cycle), prompt("[SESSION_MESSAGE] one more thing", { clientMessageIds: ["m-1"], sender: SENDER })] });
+            drive(handler(h.ctx, agentInput(base, childReport())), h);
+            expect(h.turns).toHaveLength(2);
+            expect(sent(h.turns[1])).toEqual(sent(h.turns[0]));
+            const text = h.turns[1].prompt;
+            expect(idsOf(h.turns[1])).toEqual([idOf(A), "m-1"]);
+            expect(text.indexOf(cycle)).toBe(0);
+            expect(text.indexOf(REPORT)).toBeGreaterThan(cycle.length);
+            expect(text.indexOf("[SESSION_MESSAGE] one more thing")).toBeGreaterThan(text.indexOf(REPORT));
+            expect(times(text, REPORT)).toBe(1);
+        });
+
+        it(`${gate} gate: a try that fails after the gate opened is retried with the whole turn, also when the gate shuts again`, async () => {
+            const handler = await latestHandler();
+            const cycle = await cyclePrompt(A, 5);
+            const h = createHarness({ turnResults: [refuse(), failed()], queue: [sendVisit(A, cycle)], fireTimers: 1 });
+            const next = drive(handler(h.ctx, agentInput(base, childReport())), h);
+            expect(next.kind).toBe("continueAsNew");
+            const again = createHarness({ turnResults: [refuse(), done()], fireTimers: 2 });
+            drive(handler(again.ctx, next.input), again);
+            expect(again.turns).toHaveLength(2);
+            for (const turn of again.turns) {
+                expect(turn.prompt).toBe(h.turns[0].prompt);
+                expect(turn.opts).toMatchObject({ clientMessageIds: [idOf(A)], sender: SENDER, retryCount: 1 });
+            }
+            expect(times(again.turns[1].prompt, REPORT)).toBe(1);
+            expect(events(h, "user.message").concat(events(again, "user.message"))).toEqual([]);
+        });
+
+        it(`${gate} gate: a visit's prompt that arrives late goes behind the held one, and a second copy of the held one starts no turn`, async () => {
+            const handler = await latestHandler();
+            const [late, held] = [await cyclePrompt(A, 5, "The task of cycle five."), await cyclePrompt(B, 6, "The task of cycle six.")];
+            const h = createHarness({ turnResults: [refuse(), refuse(), done(), over(A)], fireTimers: 4,
+                queue: [sendVisit(B, held), { afterTurns: 1, msg: sendVisit(A, late) }, { afterTurns: 2, msg: sendVisit(B, held) }] });
+            drive(handler(h.ctx, agentInput(base)), h);
+            expect(h.turns.map(idsOf)).toEqual([[idOf(B)], [idOf(B)], [idOf(B)], [idOf(A)]]);
+            expect(sent(h.turns[2])).toEqual(sent(h.turns[0]));
+            expect(h.turns[3].prompt).not.toContain("The task of cycle six.");
+            expect(events(h, "session.message_duplicate_suppressed")).toHaveLength(1);
+        });
+
+        it(`${gate} gate: a visit that is over when the gate opens is not run; the next visit gets its own task and the report, once`, async () => {
+            const handler = await latestHandler();
+            const [first, second] = [await cyclePrompt(A, 5, "The task of cycle five."), await cyclePrompt(B, 6, "The task of cycle six.")];
+            const h = createHarness({ turnResults: [refuse(), over(A), done()], fireTimers: 2,
+                queue: [sendVisit(A, first), { afterTurns: 2, msg: sendVisit(B, second) }] });
+            drive(handler(h.ctx, agentInput(base, childReport())), h);
+            expect(h.turns.map(idsOf)).toEqual([[idOf(A)], [idOf(A)], [idOf(B)]]);
+            expect(times(h.turns[1].prompt, REPORT)).toBe(1);
+            expect(h.turns[2].prompt).toContain(taskOf(second));
+            expect(h.turns[2].prompt).not.toContain("The task of cycle five.");
+            expect(times(h.turns[2].prompt, REPORT)).toBe(1);
+        });
+
+        it(`${gate} gate: the next visit's prompt that waits behind an over one runs with its own task, and the report still reaches the model once`, async () => {
+            const handler = await latestHandler();
+            const [first, second] = [await cyclePrompt(A, 5, "The task of cycle five."), await cyclePrompt(B, 6, "The task of cycle six.")];
+            const h = createHarness({ turnResults: [refuse(), refuse(), over(A), done()], fireTimers: 3,
+                queue: [sendVisit(A, first), { afterTurns: 1, msg: sendVisit(B, second) }] });
+            const next = drive(handler(h.ctx, agentInput(base, childReport())), h);
+            // B's prompt was queued before A's turn gave the report back. B's turn takes it all the same: nothing comes after it.
+            expect(next.kind).toBe("blocked");
+            expect(h.turns.map(idsOf)).toEqual([[idOf(A)], [idOf(A)], [idOf(A)], [idOf(B)]]);
+            expect(h.turns[3].prompt.startsWith(second)).toBe(true);
+            expect(times(h.turns[3].prompt, REPORT)).toBe(1);
+        });
+
+        it(`${gate} gate: a report given back is not told again when the queued prompt holds a newer one of the same sub-agent`, async () => {
+            const handler = await latestHandler();
+            const [first, second] = [await cyclePrompt(A, 5, "The task of cycle five."), await cyclePrompt(B, 6, "The task of cycle six.")];
+            const h = createHarness({ turnResults: [refuse(), refuse(), over(A), done()], fireTimers: 3,
+                queue: [sendVisit(A, first), { afterTurns: 1, msg: prompt("[CHILD_UPDATE from=child-1 type=completed iter=2 state=idle]\nthe newer result") },
+                    { afterTurns: 1, msg: sendVisit(B, second) }] });
+            drive(handler(h.ctx, agentInput(base, childReport())), h);
+            expect(h.turns.map(idsOf)).toEqual([[idOf(A)], [idOf(A)], [idOf(A)], [idOf(B)]]);
+            expect(times(h.turns[3].prompt, "the newer result")).toBe(1);
+            expect(times(h.turns[3].prompt, REPORT)).toBe(0);
+        });
+
+        for (const [order, afterTurns] of [["before the held turn gives its report back", 2], ["after it, right before the next visit's prompt starts", 3]]) {
+            it(`${gate} gate: a second sub-agent reports ${order}: the next visit's first turn still brings the first report`, async () => {
+                const handler = await latestHandler();
+                const [first, second] = [await cyclePrompt(A, 5, "The task of cycle five."), await cyclePrompt(B, 6, "The task of cycle six.")];
+                const h = createHarness({ turnResults: [refuse(), refuse(), over(A), done(), done()], fireTimers: 3,
+                    queue: [sendVisit(A, first), { afterTurns: 1, msg: sendVisit(B, second) },
+                        { afterTurns, msg: prompt("[CHILD_UPDATE from=child-2 type=completed iter=1 state=idle]\nthe second result") }] });
+                const report = childReport();
+                report.subAgents.push({ orchId: "session-child-2", sessionId: "child-2", task: "write docs", status: "running" });
+                drive(handler(h.ctx, agentInput(base, report)), h);
+                expect(h.turns.slice(0, 4).map(idsOf)).toEqual([[idOf(A)], [idOf(A)], [idOf(A)], [idOf(B)]]);
+                expect(times(h.turns[3].prompt, REPORT)).toBe(1);
+                const later = h.turns.slice(3).map((turn) => turn.prompt).join("\n");
+                expect([times(later, REPORT), times(later, "the second result")]).toEqual([1, 1]);
+            });
+        }
+
+        for (const fate of ["dispatched and not run", "cancelled"]) {
+            it(`${gate} gate: a queued prompt with no room for its report's data crosses a continue-as-new and is ${fate}: the report is told once`, async () => {
+                const { MAX_FIFO_ITEM_BYTES } = await import("../../src/orchestration/state.ts");
+                const handler = await latestHandler();
+                const room = MAX_FIFO_ITEM_BYTES - 2_200 - (await cyclePrompt(B, 6, "")).length;
+                const [first, second, third] = [await cyclePrompt(A, 5), await cyclePrompt(B, 6, "x".repeat(room)), await cyclePrompt(C, 7, "The task of cycle seven.")];
+                const setModel = (id, afterTurns) => ({ afterTurns, msg: JSON.stringify({ type: "cmd", cmd: "set_model", id, args: { model: `fixture:${id}` } }) });
+                const h = createHarness({ turnResults: [refuse(), refuse()], queue: [sendVisit(A, first),
+                    { afterTurns: 1, msg: prompt(`[CHILD_UPDATE from=child-1 type=completed iter=1 state=idle]\n${REPORT} ${"r".repeat(1_900)}`) },
+                    { afterTurns: 1, msg: sendVisit(B, second) }, setModel("one", 2)] });
+                const { subAgents } = childReport();
+                const next = drive(handler(h.ctx, agentInput(base, { subAgents })), h);
+                expect(next.kind).toBe("continueAsNew");
+                expect(Object.values(next.input.queuedChildDigests).map((digest) => digest.updates.map((update) => update.sessionId))).toEqual([["child-1"]]);
+                const cancelled = fate === "cancelled";
+                const reborn = createHarness({ fireTimers: 2, turnResults: [over(A), ...(cancelled ? [done()] : [over(B)]), done(), done()],
+                    queue: [...(cancelled ? [{ cancelPending: [idOf(B)] }] : []).map((msg) => ({ msg: JSON.stringify(msg) })), { afterTurns: 2, msg: sendVisit(C, third) }, setModel("two", 3)] });
+                for (const [key, value] of h.kv) reborn.kv.set(key, value);
+                const last = drive(handler(reborn.ctx, next.input), reborn);
+                expect(last.kind).toBe("continueAsNew");
+                expect(last.input.queuedChildDigests).toBeUndefined();
+                const run = reborn.turns.filter((turn) => ![idOf(A), idOf(B)].includes(idsOf(turn)?.[0]));
+                expect(times(run.map((turn) => turn.prompt).join("\n"), REPORT)).toBe(1);
+            });
+        }
+
+        it(`${gate} gate: a report behind a prompt near the queue's size limit is given back on both sides of the limit`, async () => {
+            const { MAX_FIFO_ITEM_BYTES } = await import("../../src/orchestration/state.ts");
+            const handler = await latestHandler();
+            const second = await cyclePrompt(B, 6, "The task of cycle six.");
+            const long = `${REPORT} ${"r".repeat(4_000)}`;
+            for (const [side, room] of [["the item has room for the report's data", 8_000], ["the item has none", 3_000]]) {
+                const first = await cyclePrompt(A, 5, "x".repeat(MAX_FIFO_ITEM_BYTES - room - (await cyclePrompt(A, 5, "")).length - 600));
+                const h = createHarness({ turnResults: [refuse(), over(A), done()], fireTimers: 1,
+                    queue: [sendVisit(A, first), { afterTurns: 2, msg: sendVisit(B, second) }] });
+                drive(handler(h.ctx, agentInput(base, childReport(long))), h);
+                expect(h.turns.map(idsOf), side).toEqual([[idOf(A)], [idOf(A)], [idOf(B)]]);
+                expect(times(h.turns[0].prompt, REPORT), side).toBe(1);
+                expect(times(h.turns[2].prompt, REPORT), side).toBe(1);
+                expect(events(h, "session.fifo_overflow"), side).toEqual([]);
+            }
+        });
+
+        it(`${gate} gate: the result of an agent wait whose turn is refused and then not run goes to the next visit`, async () => {
+            const handler = await latestHandler();
+            const second = await cyclePrompt(B, 6, "The task of cycle six.");
+            const update = prompt(`[CHILD_UPDATE from=child-1 type=completed iter=1 state=idle]\n${REPORT}`);
+            const h = createHarness({ turnResults: [refuse(), over(A), done()], fireTimers: 1,
+                queue: [update, { afterTurns: 2, msg: sendVisit(B, second) }] });
+            const { subAgents } = childReport();
+            drive(handler(h.ctx, agentInput(base, { subAgents, waitingForAgentIds: ["session-child-1"],
+                activeTimerState: { remainingMs: 25_000, originalDurationMs: 30_000, reason: "waiting for 1 agent", type: "agent-poll", agentIds: ["session-child-1"] } })), h);
+            expect(h.turns).toHaveLength(3);
+            expect(h.turns[0].prompt).toContain("Sub-agent completed.");
+            expect(sent(h.turns[1])).toEqual(sent(h.turns[0]));
+            expect(idsOf(h.turns[2])).toEqual([idOf(B)]);
+            expect(times(h.turns[2].prompt, REPORT)).toBe(1);
+        });
+
+        it(`${gate} gate: a held visit's task does not become the session's recurring task when it is not run`, async () => {
+            const handler = await latestHandler();
+            const [first, second] = [await cyclePrompt(A, 5, "The task of cycle five."), await cyclePrompt(B, 6, "The task of cycle six.")];
+            const h = createHarness({ turnResults: [refuse(), over(A), done()], fireTimers: 1,
+                queue: [sendVisit(A, first), { afterTurns: 2, msg: sendVisit(B, second) }] });
+            drive(handler(h.ctx, agentInput(base)), h);
+            expect(idsOf(h.turns[2])).toEqual([idOf(B)]);
+            expect(JSON.stringify(proxyConfigs)).not.toContain("The task of cycle five.");
+            const next = createHarness({ turnResults: [refuse()], queue: [sendVisit(A, first),
+                { afterTurns: 1, msg: JSON.stringify({ type: "cmd", cmd: "set_model", id: "c1", args: { model: "fixture:other" } }) }] });
+            const { input } = drive(handler(next.ctx, agentInput(base)), next);
+            expect(input.taskContext).toBeUndefined();
+            expect(JSON.stringify(input.config)).not.toContain("The task of cycle five.");
+        });
+
+        it(`${gate} gate: two provider wakes, and a prompt and then a wake, in one pass start no turn of their own`, async () => {
+            const { PROVIDER_BUDGET_WAKE_PROMPT } = await import("../../src/provider-budgets.ts");
+            const handler = await latestHandler();
+            const cycle = await cyclePrompt(A, 5);
+            const wake = { afterTurns: 1, msg: prompt(PROVIDER_BUDGET_WAKE_PROMPT, { sender: PROVIDER }) };
+            for (const [queue, after] of [[[wake, wake], []], [[{ afterTurns: 1, msg: message("a word", "m-1") }, wake], [["m-1"]]]]) {
+                const h = createHarness({ turnResults: [refuse(), done(), done()], fireTimers: 0, queue: [sendVisit(A, cycle), ...queue] });
+                drive(handler(h.ctx, agentInput(base)), h);
+                expect(h.turns.map(idsOf)).toEqual([[idOf(A)], [idOf(A)], ...after]);
+                expect(h.turns.slice(1).map((turn) => turn.prompt)).toEqual([cycle, ...after.map(() => "a word")]);
+            }
+        });
+
+        it(`${gate} gate: a second copy of a held or a queued prompt starts no turn, however many messages came between`, async () => {
+            const handler = await latestHandler();
+            const [held, queued] = [await cyclePrompt(A, 5, "The task of cycle five."), await cyclePrompt(B, 6, "The task of cycle six.")];
+            const between = Array.from({ length: 21 }, (_, n) => ({ afterTurns: 1, msg: message(`word ${n}`, `m-${n}`) }));
+            const h = createHarness({ turnResults: [refuse(), refuse(), done(), done(), done()], fireTimers: 1,
+                queue: [sendVisit(A, held), { afterTurns: 1, msg: sendVisit(B, queued) }, ...between,
+                    { afterTurns: 2, msg: sendVisit(A, held) }, { afterTurns: 2, msg: sendVisit(B, queued) }] });
+            drive(handler(h.ctx, agentInput(base)), h);
+            const ids = h.turns.slice(2).flatMap(idsOf);
+            expect(ids.filter((id) => id === idOf(A))).toHaveLength(1);
+            expect(ids.filter((id) => id === idOf(B))).toHaveLength(1);
+            expect(events(h, "session.message_duplicate_suppressed")).toHaveLength(2);
+        });
+
+        it(`${gate} gate: messages that arrive meanwhile wait behind the held turn, one try each, and run together after it`, async () => {
+            const handler = await latestHandler();
+            const cycle = await cyclePrompt(A, 5);
+            const h = createHarness({ turnResults: [refuse(), refuse(), refuse(), done(), done()], fireTimers: 1,
+                queue: [sendVisit(A, cycle), { afterTurns: 1, msg: message("[SESSION_MESSAGE] one", "m-1") }, { afterTurns: 2, msg: message("[SESSION_MESSAGE] two", "m-2") }] });
+            drive(handler(h.ctx, agentInput(base)), h);
+            expect(h.turns.slice(0, 4).map((turn) => turn.prompt)).toEqual(Array(4).fill(cycle));
+            expect(h.turns).toHaveLength(5);
+            // As they are: no note about a timer that the gate, not the agent, had armed.
+            expect(h.turns[4].prompt).toBe("[SESSION_MESSAGE] one\n\n[SESSION_MESSAGE] two");
+            expect(idsOf(h.turns[4])).toEqual(["m-1", "m-2"]);
+        });
+
+        it(`${gate} gate: text that equals a wake sentence is delivered as it is, in a task, in a report and in a message`, async () => {
+            const { PROVIDER_BUDGET_WAKE_PROMPT } = await import("../../src/provider-budgets.ts");
+            const quoted = PROVIDER_BUDGET_WAKE_PROMPT.slice("[SYSTEM: ".length, -1);
+            const handler = await latestHandler();
+            const cycle = await cyclePrompt(A, 5, `Explain this text:\n\n\n${PROVIDER_BUDGET_WAKE_PROMPT}\n\n${quoted}\n\nin one line.`);
+            const h = createHarness({ turnResults: [refuse(), refuse(), done(), done()], fireTimers: 2,
+                queue: [sendVisit(A, cycle), { afterTurns: 1, msg: prompt(`It said: ${quoted}`, { sender: CHILD }) }] });
+            drive(handler(h.ctx, agentInput(base, childReport(`It said:\n\n${quoted}\n\n${REPORT}`))), h);
+            expect(h.turns).toHaveLength(4);
+            expect(sent(h.turns[2])).toEqual(sent(h.turns[0]));
+            expect(h.turns[2].prompt).toContain(taskOf(cycle));
+            expect(times(h.turns[2].prompt, quoted)).toBe(3);
+            expect(h.turns[3].prompt).toBe(`It said: ${quoted}`);
+        });
+
+        it(`${gate} gate: the provider's wake ends the wait and starts no turn of its own`, async () => {
+            const { PROVIDER_BUDGET_WAKE_PROMPT } = await import("../../src/provider-budgets.ts");
+            const handler = await latestHandler();
+            const cycle = await cyclePrompt(A, 5);
+            const h = createHarness({ turnResults: [refuse(), done()], fireTimers: 0,
+                queue: [sendVisit(A, cycle), { afterTurns: 1, msg: prompt(PROVIDER_BUDGET_WAKE_PROMPT, { sender: PROVIDER }) }] });
+            drive(handler(h.ctx, agentInput(base)), h);
+            expect(h.turns.map((turn) => turn.prompt)).toEqual([cycle, cycle]);
+        });
+
+        it(`${gate} gate: a model switch starts the held turn on the new model, with no prompt to go on`, async () => {
+            const handler = await latestHandler();
+            const cycle = await cyclePrompt(A, 5);
+            const h = createHarness({ turnResults: [refuse()], queue: [sendVisit(A, cycle),
+                { afterTurns: 1, msg: JSON.stringify({ type: "cmd", cmd: "set_model", id: "c1", args: { model: "fixture:other" } }) }] });
+            const next = drive(handler(h.ctx, agentInput(base, childReport())), h);
+            expect(next.kind).toBe("continueAsNew");
+            const reborn = createHarness({ turnResults: [done()] });
+            drive(handler(reborn.ctx, next.input), reborn);
+            expect(reborn.turns).toHaveLength(1);
+            expect(idsOf(reborn.turns[0])).toEqual([idOf(A)]);
+            expect(reborn.turns[0].prompt).toContain(taskOf(cycle));
+            expect(reborn.turns[0].prompt).toContain("Runtime model for this turn is fixture:other.");
+            expect(times(reborn.turns[0].prompt, REPORT)).toBe(1);
+        });
+
+        it(`${gate} gate: the agent's own wait, interrupted by a refused report, goes on after the turn that runs`, async () => {
+            const handler = await latestHandler();
+            // The report's window closes after 30 s, then the gate's wait ends.
+            const h = createHarness({ turnResults: [refuse(), done()], fireTimers: 2 });
+            drive(handler(h.ctx, agentInput(base, childReport(), { activeTimerState: { remainingMs: 1_363_000, originalDurationMs: 2_400_000, reason: "sub-agents work", type: "wait" } })), h);
+            expect(h.turns).toHaveLength(2);
+            expect(sent(h.turns[1])).toEqual(sent(h.turns[0]));
+            expect(h.turns[1].prompt).toContain("interrupted your 2400s timer");
+            // The last timer armed is the agent's, not the gate's.
+            expect(h.timers.at(-1)).toBe(1_333_000);
+        });
+
+        it(`${gate} gate: a held opening prompt that was recorded is not recorded again, and keeps its flag`, async () => {
+            const handler = await latestHandler();
+            const h = createHarness({ turnResults: [{ ...refuse(), promptRecorded: true }, done()], fireTimers: 1,
+                queue: [prompt("Start.", { bootstrap: true, sender: SENDER })] });
+            drive(handler(h.ctx, agentInput(base)), h);
+            expect(h.turns).toHaveLength(2);
+            expect(h.turns[0].opts.promptRecorded).toBeUndefined();
+            expect(h.turns[1]).toMatchObject({ prompt: "Start.", bootstrap: true, opts: { promptRecorded: true } });
+            expect(events(h, "user.message")).toEqual([]);
+        });
+
+        it(`${gate} gate: a refused turn keeps its images and its required tool`, async () => {
+            const handler = await latestHandler();
+            const image = { filename: "plan.png", contentType: "image/png", sizeBytes: 12 };
+            const h = createHarness({ turnResults: [refuse(), done()], fireTimers: 1,
+                queue: [prompt("Look at the plan.", { clientMessageIds: [idOf(A)], sender: SENDER, attachments: [image], requiredTool: "submit_plan" })] });
+            drive(handler(h.ctx, agentInput(base)), h);
+            expect(sent(h.turns[1])).toEqual(sent(h.turns[0]));
+            expect(h.turns[1].opts).toMatchObject({ attachments: [image], requiredTool: "submit_plan" });
+        });
+
+        it(`${gate} gate: a session that the store does not name keeps today's stash and record`, async () => {
+            const { workflowStep: _step, ...ordinary } = refuse();
+            const handler = await latestHandler();
+            const h = createHarness({ turnResults: [ordinary, done()], fireTimers: 1,
+                queue: [prompt("hello", { clientMessageIds: ["c-1"] })] });
+            // The id has the shape of an agent state's session: a version 8 UUID that a caller chose.
+            drive(handler(h.ctx, INPUT({ sessionId: "6f9619ff-8b86-8d01-b42d-00cf4fc964ff", ...base })), h);
+            expect(events(h, "user.message").map((event) => event.data)).toEqual([{ content: "hello", clientMessageIds: ["c-1"],
+                ...(gate === "workspace" ? { workspaceQueued: true } : { budgetQueued: true }) }]);
+            expect(h.turns[1].opts.stashedPrompts).toEqual(["hello"]);
+        });
+    }
+
+    it("retry now, and a workspace set or cleared, start the held turn at once with no wake text", async () => {
+        const handler = await latestHandler();
+        const cycle = await cyclePrompt(A, 5);
+        for (const command of [{ cmd: "retry_workspace", args: {} }, { cmd: "set_workspace", args: { expectedRevision: 1, workspace: null } }]) {
+            const h = createHarness({ turnResults: [{ ...refusal(), workflowStep: true }, done()],
+                queue: [sendVisit(A, cycle), { afterTurns: 1, msg: JSON.stringify({ type: "cmd", id: "c1", ...command }) }] });
+            drive(handler(h.ctx, agentInput()), h);
+            expect(h.turns.map((turn) => turn.prompt), command.cmd).toEqual([cycle, cycle]);
+            expect(idsOf(h.turns[1]), command.cmd).toEqual([idOf(A)]);
+        }
+    });
+
+    it("a context regeneration while a turn is held: that turn is the first of the new conversation and starts with the resume package", async () => {
+        const handler = await latestHandler();
+        const cycle = await cyclePrompt(A, 5);
+        const h = createHarness({});
+        const next = drive(handler(h.ctx, agentInput({
+            ownedRetry: { prompt: cycle, bootstrap: false, requiredTool: null, cycleOrigin: null, clientMessageIds: [idOf(A)], sender: SENDER,
+                attachments: [], retryCount: 0, thrownTurnKey: null, fresh: false, refused: true, note: "The report." },
+            regen: { attemptId: "r-1", stage: "distilled", requestedAtMs: NOW, trigger: "operator", bootstrap: "[CONTEXT REGENERATED] Mission: ship." },
+        })), h);
+        expect(next.kind).toBe("continueAsNew");
+        const reborn = createHarness({ turnResults: [done()] });
+        drive(handler(reborn.ctx, next.input), reborn);
+        expect(reborn.turns).toHaveLength(1);
+        expect(reborn.turns[0].opts).toMatchObject({ epochStart: true, clientMessageIds: [idOf(A)] });
+        expect(reborn.turns[0].prompt).toBe(`${cycle}\n\n<system_context>\n[CONTEXT REGENERATED] Mission: ship.\n\nThe report.\n</system_context>`);
+    });
+
+    for (const blobEnabled of [true, false]) {
+        it(`a context regeneration while a turn is held, whose visit ends before it can start: the next visit's turn brings the resume package, once (${blobEnabled ? "with" : "without"} a session store)`, async () => {
+            const handler = await latestHandler();
+            const [first, second] = [await cyclePrompt(A, 5, "The task of cycle five."), await cyclePrompt(B, 6, "The task of cycle six.")];
+            const PACKAGE = "[CONTEXT REGENERATED] Mission: ship.";
+            const h = createHarness({});
+            const { input } = drive(handler(h.ctx, agentInput({ blobEnabled,
+                ownedRetry: { prompt: first, bootstrap: false, requiredTool: null, cycleOrigin: null, clientMessageIds: [idOf(A)], sender: SENDER,
+                    attachments: [], retryCount: 0, thrownTurnKey: null, fresh: false, refused: true, note: "A note of cycle five." },
+                regen: { attemptId: "r-1", stage: "distilled", requestedAtMs: NOW, trigger: "operator", bootstrap: PACKAGE },
+            })), h);
+            // The gate refuses once more; then cycle five is over.
+            const reborn = createHarness({ fireTimers: 1, turnResults: [{ ...refusal(), workflowStep: true }, over(A), { ...done(), snapshotVersion: 1 }, done()],
+                queue: [{ afterTurns: 2, msg: sendVisit(B, second) }, { afterTurns: 3, msg: message("a word", "m-1") }] });
+            drive(handler(reborn.ctx, input), reborn);
+            expect(reborn.turns.map(idsOf)).toEqual([[idOf(A)], [idOf(A)], [idOf(B)], ["m-1"]]);
+            expect(reborn.turns.map((turn) => [turn.opts.epochStart === true, times(turn.prompt, PACKAGE)])).toEqual([[true, 1], [true, 1], [true, 1], [false, 0]]);
+            expect(reborn.turns[2].prompt).toBe(`${second}\n\n<system_context>\n${PACKAGE}\n</system_context>`);
+        });
+    }
+
+    for (const expired of [false, true]) {
+        it(`a context regeneration while the retry of a turn that a gate had refused is owed: the first turn that runs brings the resume package${expired ? ", also when the retry's visit is over" : ""}`, async () => {
+            const handler = await latestHandler();
+            const [first, second] = [await cyclePrompt(A, 5, "The task of cycle five."), await cyclePrompt(B, 6, "The task of cycle six.")];
+            const PACKAGE = "[CONTEXT REGENERATED] Mission: ship.";
+            const h = createHarness({ turnResults: [{ ...refusal(), workflowStep: true }, failed()], queue: [sendVisit(A, first)], fireTimers: 1 });
+            const retry = drive(handler(h.ctx, agentInput({ blobEnabled: true })), h);
+            expect(retry.input.ownedRetry).toMatchObject({ clientMessageIds: [idOf(A)], retryCount: 1 });
+            expect(retry.input.ownedRetry.refused).toBeUndefined();
+            const flip = createHarness({});
+            const { input } = drive(handler(flip.ctx, { ...retry.input,
+                regen: { attemptId: "r-1", stage: "distilled", requestedAtMs: NOW, trigger: "operator", bootstrap: PACKAGE } }), flip);
+            const proven = { ...done(), snapshotVersion: 1 };
+            const reborn = createHarness({ turnResults: expired ? [over(A), proven, done()] : [proven, done()],
+                queue: [{ afterTurns: 1, msg: sendVisit(B, second) }] });
+            drive(handler(reborn.ctx, input), reborn);
+            expect(reborn.turns.map(idsOf)).toEqual([[idOf(A)], [idOf(B)]]);
+            expect(reborn.turns.map((turn) => times(turn.prompt, PACKAGE))).toEqual(expired ? [1, 1] : [1, 0]);
+        });
+    }
+
+    it("an update given back by a turn that was not run starts no turn; it goes with the next update", async () => {
+        const handler = await latestHandler();
+        const report = childReport();
+        report.pendingChildDigest.ready = true;
+        const h = createHarness({ turnResults: [over(A), done()], fireTimers: 3,
+            queue: [{ afterTurns: 1, msg: prompt("[CHILD_UPDATE from=child-1 type=wait iter=2 state=running]\nstill here") }] });
+        const next = drive(handler(h.ctx, agentInput(report)), h);
+        // One turn for the first report. The session then waits for a message with no timer; it does not start the report again.
+        expect(next.kind).toBe("blocked");
+        expect(h.turns).toHaveLength(2);
+        expect(times(h.turns[1].prompt, REPORT)).toBe(1);
+    });
+
+    it("an update given back starts no turn when its sub-agent's late status shows that all are settled", async () => {
+        const handler = await latestHandler();
+        const report = childReport();
+        report.subAgents[0].status = "completed";
+        const { pendingChildDigest: returnedChildDigest, subAgents } = report;
+        const h = createHarness({ turnResults: [done()], fireTimers: 3 });
+        const next = drive(handler(h.ctx, agentInput({ subAgents, returnedChildDigest }, {
+            deferredChildProbes: [{ sessionId: "child-1", updateType: "completed", expectingReport: true }],
+        })), h);
+        expect(next.kind).toBe("blocked");
+        expect(h.turns).toHaveLength(0);
+    });
+});

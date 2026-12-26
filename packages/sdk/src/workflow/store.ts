@@ -30,7 +30,7 @@ import {
     type ParallelBranchState, type ParallelCommit,
 } from "./parallel.js";
 import { SessionDefinitionStore, requireBenchLiveLocked, requireSessionStartLocked } from "./session-definition-store.js";
-import { workflowAgentSessionContinues } from "./agent-ids.js";
+import { workflowAgentSessionContinues, workflowVisitOfPromptId } from "./agent-ids.js";
 import { approvalOwnerIn, recordApprovalIn, WorkflowApprovalStore } from "./approval.js";
 import { workflowControllerFeatures } from "./controller-features.js";
 import { effectiveLevelDetail } from "./input-policy.js";
@@ -987,7 +987,7 @@ export type WorkflowAgentReminderRecord =
 
 /**
  * The visit a turn of a session that continues works for (review RT-1..RT-3, the turn-to-visit fence; readTurnVisit):
- * `nodeExecutionId` (null: the session has no recorded visit prompt), whether that visit is still open (pending), and
+ * `nodeExecutionId` (null: no turn of the session has started for a visit), whether that visit is still open (pending), and
  * whether it was inherited from an earlier turn's prompt (a turn a timer or a sub-agent's update started).
  */
 export interface WorkflowTurnVisit {
@@ -996,13 +996,7 @@ export interface WorkflowTurnVisit {
     inherited: boolean;
 }
 
-/** The node execution a workflow agent visit's prompt id names (`workflow:<wf>:<run>:agent:<nx>`), or null. Pure. */
-export function workflowVisitOfPromptId(clientMessageId: unknown): string | null {
-    if (typeof clientMessageId !== "string" || !clientMessageId.startsWith("workflow:")) return null;
-    const at = clientMessageId.lastIndexOf(":agent:");
-    const id = at > 0 ? clientMessageId.slice(at + ":agent:".length) : "";
-    return /^nx-[0-9a-f]{1,64}$/.test(id) ? id : null;
-}
+export { workflowVisitOfPromptId };
 
 /** The visit a continued session's turn Stop names (`workflow-cycle-stop:<nx>`, with `:sent` after a late send), or null. Pure. */
 export function workflowVisitOfStopRequestId(requestId: unknown): string | null {
@@ -5585,9 +5579,18 @@ export class WorkflowStore {
      * order they commit: a parallel state's join of the first k and its time
      * limit read that order (owner decision join-k-of-n, J1b).
      */
-    async completeNode(nodeExecutionId: string, result: NodeResultInput, projection?: SessionProjection): Promise<{ won: boolean; node: WorkflowNodeExecutionRow }> {
+    async completeNode(nodeExecutionId: string, result: NodeResultInput, projection?: SessionProjection,
+        options: { unlessStartedIn?: string } = {}): Promise<{ won: boolean; node: WorkflowNodeExecutionRow }> {
         return this.transaction(async client => {
-            const live = await this.lockLiveSession(client, await this.workflowOfNode(client, nodeExecutionId));
+            let live = await this.lockLiveSession(client, await this.workflowOfNode(client, nodeExecutionId));
+            if (live && options.unlessStartedIn !== undefined) {
+                // TLA+: docs/formal/workflow/continued-session/WfTurnVisit.tla ReportDecides
+                // Issue 584: not when a turn of this agent session has started for the visit. Turn start (cms_turn_start) stores
+                // the visit under the same row lock, so it comes wholly before this decision or wholly after it, and then it
+                // finds the visit decided. The Workflow's row is locked first, as every pair with its own child session.
+                const { rows } = await client.query(`SELECT workflow_turn_visit FROM ${this.t.sessions} WHERE session_id = $1 FOR UPDATE`, [options.unlessStartedIn]);
+                if (rows[0]?.workflow_turn_visit === nodeExecutionId) live = false;
+            }
             const { rows } = live ? await client.query(
                 `UPDATE ${this.t.nodes}
                     SET state = 'completed', outcome = $2, result_kind = $3,
@@ -7713,10 +7716,11 @@ export class WorkflowStore {
     /**
      * The turn visit of a session that continues (the turn-to-visit fence; review RT-2, RT-3): the visit whose prompt the
      * turn received. `promptClientMessageIds` are the turn's prompt ids: among the visits they name that are this session's,
-     * the open one, else the newest. A turn whose prompt names none of them (a timer, a sub-agent's update) inherits the
-     * visit of this session's newest recorded prompt that names one. Null when the session is not a session that continues (no
+     * the open one, else the newest. A turn whose prompt names none of them (a timer, a sub-agent's update) works for the
+     * visit that turn start stored for the session (issue 584; cms_turn_start, migration 0113). Null when the session is not a session that continues (no
      * invocation, or a visit's own session: session: new is untouched).
      */
+    // TLA+: docs/formal/workflow/continued-session/WfTurnVisit.tla Bind
     async readTurnVisit(childSessionId: string, promptClientMessageIds: readonly string[]): Promise<WorkflowTurnVisit | null> {
         if (!storableId(childSessionId)) return null;
         const { rows: any } = await this.pool.query(
@@ -7734,15 +7738,9 @@ export class WorkflowStore {
         };
         const own = await visitsOf(promptClientMessageIds.map(workflowVisitOfPromptId).filter((id): id is string => id !== null));
         if (own) return { nodeExecutionId: own.id, open: own.open, inherited: false };
-        // Inherited: the newest recorded prompt of this session that names a visit.
-        const { rows: prompts } = await this.pool.query(
-            `SELECT e.data->'clientMessageIds' AS ids FROM ${this.t.sessionEvents} e
-              WHERE e.session_id = $1 AND e.event_type IN ('user.message', 'system.message')
-                AND jsonb_typeof(e.data->'clientMessageIds') = 'array'
-                AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(e.data->'clientMessageIds') x(id) WHERE x.id LIKE 'workflow:%:agent:%')
-              ORDER BY e.seq DESC LIMIT 1`, [childSessionId]);
-        const named = Array.isArray(prompts[0]?.ids) ? (prompts[0].ids as unknown[]).map(workflowVisitOfPromptId).filter((id): id is string => id !== null) : [];
-        const inherited = await visitsOf(named);
+        // A turn whose prompt names none works for the visit turn start stored (migration 0113, cms_turn_start).
+        const { rows: stored } = await this.pool.query(`SELECT workflow_turn_visit FROM ${this.t.sessions} WHERE session_id = $1`, [childSessionId]);
+        const inherited = await visitsOf(stored[0]?.workflow_turn_visit ? [str(stored[0], "workflow_turn_visit")] : []);
         return inherited ? { nodeExecutionId: inherited.id, open: inherited.open, inherited: true } : { nodeExecutionId: null, open: false, inherited: true };
     }
 

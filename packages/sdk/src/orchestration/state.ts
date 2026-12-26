@@ -20,7 +20,7 @@ import {
 } from "./intake-state.js";
 import type { IntakeAttemptDispatch, IntakeStimulus } from "./intake-machine.js";
 import { IntakeShapeError, intakeId, intakeObject } from "../workflow/intake.js";
-import { restoreWorkflowTurnFailure, type WorkflowTurnFailureReport } from "./workflow-turn-failure.js";
+import { restoreWorkflowPromptLoss, restoreWorkflowTurnFailure, type WorkflowPromptLossReport, type WorkflowTurnFailureReport } from "./workflow-turn-failure.js";
 
 export interface ActiveTimer {
     deadlineMs: number;
@@ -196,6 +196,12 @@ export interface DurableSessionState {
     /** Test only: the retry schedule in milliseconds, replacing WORKSPACE_RETRY_SCHEDULE_SECONDS. */
     workspaceRetryScheduleMs?: number[];
     pendingChildDigest: PendingChildDigest | null;
+    /** Issue 584: the child updates that turns which were not run gave back. The next turn that starts takes them. */
+    returnedChildDigest: PendingChildDigest | null;
+    /** Issue 584: the child updates that `pendingPrompt`'s text holds (an agent wait's result), as data. */
+    promptChildDigest: PendingChildDigest | null;
+    /** Issue 584: the child updates of queued prompts too large to carry them (queue.ts markCarriedWork), by the item's key. */
+    queuedChildDigests: Record<string, PendingChildDigest>;
     /** 1.0.82: child status lookups put off behind queued user work (see OrchestrationInput). */
     deferredChildProbes: DeferredChildProbe[];
     pendingShutdown: PendingShutdownState | null;
@@ -239,6 +245,8 @@ export interface DurableSessionState {
      * turn's result is recorded.
      */
     epochStartPending: boolean;
+    /** Issue 584: the resume package of an epoch that starts with an owed turn, sent until that epoch is proven. */
+    epochBootstrap?: string;
     /** In-flight regeneration pipeline (cleared at the flip and on abort). */
     regen: RegenState | null;
     /** iteration at the current epoch's start (min-age gate baseline). */
@@ -293,6 +301,8 @@ export interface DurableSessionState {
      * (workflow-turn-failure.ts): null when none is owed. Carried by every continue-as-new while owed.
      */
     workflowTurnFailure: WorkflowTurnFailureReport | null;
+    /** Issue 584: the owed report of prompts that the session could not queue (workflow-turn-failure.ts). A later turn's success does not drop it. */
+    workflowPromptLoss: WorkflowPromptLossReport | null;
 
     // ── Durable signals (1.0.89) ─────────────────────────────────
     /** Active `wait_for_signal` or `wait_for_any` park. */
@@ -319,6 +329,12 @@ export interface DurableSessionState {
  * sender): the turn activity's result says so. It is absent otherwise (so the
  * owed retry of any other prompt keeps its shape), and in an input that 1.0.87 or older
  * wrote.
+ *
+ * Issue 584 (1.0.89): a turn of a Workflow agent state's session that a gate refused is owed too, whole (`refused`,
+ * turn.ts keepRefusedTurn). Nothing of it was recorded and no model ran, so it starts again as itself: `prompt` is its
+ * words and `note` its system note, kept apart so that neither is parsed again. It is due when no gate's timer is armed
+ * (gateHoldsTurn). `childDigest` (a refused turn or a failed one) is the sub-agents' updates that its text holds, as data:
+ * they are given back when the turn is not run because its visit is over (turn.ts, `stopped`).
  */
 export interface OwnedRetry {
     prompt: string;
@@ -332,11 +348,16 @@ export interface OwnedRetry {
     thrownTurnKey: string | null;
     fresh: boolean;
     promptRecorded?: true;
+    refused?: true;
+    note?: string;
+    childDigest?: PendingChildDigest;
 }
 
 const OWNED_RETRY_KEYS = [
     "prompt", "bootstrap", "requiredTool", "cycleOrigin", "clientMessageIds", "sender", "attachments", "retryCount", "thrownTurnKey", "fresh",
 ] as const;
+/** The fields an owed retry has only when they are set. */
+const OWNED_RETRY_OPTIONAL_KEYS = ["promptRecorded", "refused", "note", "childDigest"] as const;
 
 /**
  * The owed retry that `raw` (an input's `ownedRetry`) carries, checked whole:
@@ -345,9 +366,9 @@ const OWNED_RETRY_KEYS = [
  */
 export function restoreOwnedRetry(raw: unknown, path = "$.ownedRetry"): OwnedRetry | null {
     if (raw === undefined) return null;
-    // Issue 513: `promptRecorded` is the one optional field. Only `true` is stored.
-    const recorded = raw !== null && typeof raw === "object" && Object.hasOwn(raw, "promptRecorded");
-    const value = intakeObject(raw, path, recorded ? [...OWNED_RETRY_KEYS, "promptRecorded"] : OWNED_RETRY_KEYS);
+    const set = OWNED_RETRY_OPTIONAL_KEYS.filter((key) => raw !== null && typeof raw === "object" && Object.hasOwn(raw, key));
+    const value = intakeObject(raw, path, [...OWNED_RETRY_KEYS, ...set]);
+    const [recorded, refused, noted, digested] = OWNED_RETRY_OPTIONAL_KEYS.map((key) => set.includes(key));
     const fail = (field: string, message: string): never => { throw new IntakeShapeError(`${path}.${field}`, message); };
     if (typeof value.prompt !== "string" || value.prompt.length === 0) fail("prompt", "is not a prompt");
     if (typeof value.bootstrap !== "boolean") fail("bootstrap", "is not a boolean");
@@ -366,12 +387,35 @@ export function restoreOwnedRetry(raw: unknown, path = "$.ownedRetry"): OwnedRet
     if (typeof value.fresh !== "boolean") fail("fresh", "is not a boolean");
     if (value.fresh === true && (retryCount !== 0 || thrownTurnKey !== null)) fail("fresh", "is set on a retry with a count or a key");
     if (recorded && value.promptRecorded !== true) fail("promptRecorded", "is not true");
+    if (refused && value.refused !== true) fail("refused", "is not true");
+    if (refused && thrownTurnKey !== null) fail("refused", "is set on a retry with a thrown attempt's key");
+    if (noted && (!refused || typeof value.note !== "string" || value.note.length === 0)) fail("note", "is not the note of a refused turn");
+    const childDigest = digested ? childDigestOf(value.childDigest) ?? fail("childDigest", "is not a list of child updates") : null;
     return {
         prompt: value.prompt as string, bootstrap: value.bootstrap as boolean, requiredTool: value.requiredTool as string | null,
         cycleOrigin: value.cycleOrigin as OwnedRetry["cycleOrigin"], clientMessageIds: [...(ids as string[])], sender,
         attachments: sanitizePromptAttachmentRefs(attachments), retryCount: retryCount as number, thrownTurnKey, fresh: value.fresh as boolean,
         ...(recorded ? { promptRecorded: true as const } : {}),
+        ...(refused ? { refused: true as const } : {}),
+        ...(noted ? { note: value.note as string } : {}),
+        ...(childDigest ? { childDigest } : {}),
     };
+}
+
+/** A child digest read back from JSON (a queued prompt's, an owed retry's); null when it is none or malformed. */
+export function childDigestOf(value: unknown): PendingChildDigest | null {
+    if (!value || typeof value !== "object") return null;
+    const digest = value as PendingChildDigest;
+    return typeof digest.startedAtMs === "number" && Array.isArray(digest.updates) && digest.updates.length > 0
+        && digest.updates.every(entry => entry && typeof entry === "object" && typeof entry.sessionId === "string")
+        ? digest : null;
+}
+
+/** Issue 584: whether a refused turn waits for a gate: it is owed, and the gate's timer is armed. Nothing starts before it. */
+// TLA+: docs/formal/workflow/continued-session/WfTurnVisit.tla Refuse, GateOpens
+// TLA+: docs/formal/session-orchestration/OwnedRetry.tla GateRefuses, GateWaitEnds
+export function gateHoldsTurn(state: DurableSessionState): boolean {
+    return state.ownedRetry?.refused === true && timerGate(state.activeTimer) !== undefined;
 }
 
 /**
@@ -385,9 +429,11 @@ export function restoreOwnedRetry(raw: unknown, path = "$.ownedRetry"): OwnedRet
  * not read: they stay the follow-ups', and the input carries them as any
  * continue-as-new does. `fresh`, a lossy handoff's retry, has count 0 and no
  * key, so it never adopts a saved turn. `promptRecorded` (issue 513): a
- * record step confirmed the opening prompt's record.
+ * record step confirmed the opening prompt's record. `childDigest` (issue
+ * 584): the sub-agents' updates that the prompt's text holds.
  */
-export function ownedRetryOverrides(retry: Partial<OrchestrationInput>, fresh = false, promptRecorded = false): Partial<OrchestrationInput> {
+export function ownedRetryOverrides(retry: Partial<OrchestrationInput>, fresh = false, promptRecorded = false,
+    childDigest: PendingChildDigest | null = null): Partial<OrchestrationInput> {
     const { prompt, bootstrapPrompt, requiredTool, cycleOrigin, clientMessageIds, sender, attachments, retryCount, thrownTurnKey, ...rest } = retry;
     const ownedRetry: OwnedRetry = {
         prompt: prompt ?? "", bootstrap: bootstrapPrompt === true, requiredTool: requiredTool || null, cycleOrigin: cycleOrigin ?? null,
@@ -395,6 +441,7 @@ export function ownedRetryOverrides(retry: Partial<OrchestrationInput>, fresh = 
         attachments: sanitizePromptAttachmentRefs(attachments), retryCount: fresh ? 0 : retryCount ?? 0,
         thrownTurnKey: fresh ? null : thrownTurnKey || null, fresh,
         ...(promptRecorded ? { promptRecorded: true as const } : {}),
+        ...(childDigest ? { childDigest } : {}),
     };
     // Checked whole (an empty prompt fails the execution), as its continue-as-new checks it again.
     return { ...rest, ownedRetry: restoreOwnedRetry(ownedRetry) } as Partial<OrchestrationInput>;
@@ -463,6 +510,21 @@ export interface ReleasedTimerRecord {
     waitingForAgentIds: string[] | null;
 }
 
+/** What a turn attempt starts with: its words, its system note apart from them, and its envelope (turn.ts processPrompt). */
+export interface TurnAttempt {
+    prompt: string;
+    note?: string;
+    bootstrap: boolean;
+    requiredTool?: string;
+    cycleOrigin?: "cron" | "cron_at";
+    clientMessageIds?: string[];
+    sender?: MessageSender;
+    attachments?: PromptAttachmentRef[];
+    retryCount: number;
+    promptRecorded: boolean;
+    childDigest: PendingChildDigest | null;
+}
+
 export interface DurableSessionRuntime {
     ctx: any;
     input: OrchestrationInput;
@@ -500,6 +562,13 @@ export interface DurableSessionRuntime {
      * retry marker; every other attempt sends no earlier key.
      */
     ownedRetryAttempt?: { retryCount: number; thrownTurnKey: string | null };
+    /**
+     * Issue 584: the sub-agents' updates that whoever starts the next turn put into its text, as data. Set right before
+     * processPrompt, which takes it.
+     */
+    turnChildDigest?: PendingChildDigest | null;
+    /** Issue 584: what the turn attempt in flight started with (processPrompt), so that a gate's refusal can keep it whole. */
+    turnAttempt?: TurnAttempt;
     /** 1.0.83 (design 5.5): the attempt in flight that carries the invocation, and what it reported so far; null when it carries none. */
     intakeAttempt?: { invocationId: string; dispatch: IntakeAttemptDispatch | null } | null;
     /** 1.0.89: set by drain() when MAX_DRAIN_PER_TURN was hit during a signal wait, so decide() re-drains for queued Stop/cancel first. */
@@ -798,6 +867,12 @@ export function createInitialState(input: OrchestrationInput, options: DurableSe
             ? [...input.workspaceRetryScheduleMs]
             : undefined,
         pendingChildDigest: clonePendingChildDigest(input.pendingChildDigest),
+        returnedChildDigest: childDigestOf(input.returnedChildDigest),
+        promptChildDigest: childDigestOf(input.promptChildDigest),
+        queuedChildDigests: Object.fromEntries(Object.entries(input.queuedChildDigests ?? {}).flatMap(([key, value]) => {
+            const digest = childDigestOf(value);
+            return digest ? [[key, digest]] : [];
+        })),
         deferredChildProbes: Array.isArray(input.deferredChildProbes)
             ? input.deferredChildProbes
                 .filter((entry) => entry && typeof entry.sessionId === "string" && typeof entry.updateType === "string")
@@ -831,6 +906,7 @@ export function createInitialState(input: OrchestrationInput, options: DurableSe
             ? input.transcriptEpoch
             : 0,
         epochStartPending: input.epochStartPending === true,
+        epochBootstrap: typeof input.epochBootstrap === "string" && input.epochBootstrap ? input.epochBootstrap : undefined,
         regen: input.regen ? { ...input.regen } : null,
         epochStartIteration: typeof input.epochStartIteration === "number" ? input.epochStartIteration : 0,
         lastRegenAtMs: typeof input.lastRegenAtMs === "number" ? input.lastRegenAtMs : 0,
@@ -841,6 +917,7 @@ export function createInitialState(input: OrchestrationInput, options: DurableSe
         ownedRetry,
         intakeArrivalPending: restoreIntakeArrivalPending((input as IntakeCarryingInput).intakeArrivalPending),
         workflowTurnFailure: restoreWorkflowTurnFailure((input as { workflowTurnFailure?: unknown }).workflowTurnFailure),
+        workflowPromptLoss: restoreWorkflowPromptLoss((input as { workflowPromptLoss?: unknown }).workflowPromptLoss),
 
         pendingSignalWait: input.pendingSignalWait
             ? { ...input.pendingSignalWait, names: [...input.pendingSignalWait.names] }

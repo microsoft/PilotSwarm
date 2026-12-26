@@ -13,6 +13,10 @@
 (* lifecycle.ts 486: pending entries are newer; a lifecycle update         *)
 (* outranks a progress note), the notice only while none is pending. The   *)
 (* FIFO and its markers survive continue-as-new (KV).                      *)
+(* Issue 584 (1.0.89, SideKey): a digest marker with no room on the item    *)
+(* goes to the session's state (state.queuedChildDigests) under a key that *)
+(* the item names. It leaves the state when its prompt leaves the queue,   *)
+(* and continue-as-new carries it.                                         *)
 (* Entries: [s |-> update number, r |-> 0 none, 1 progress, 2 lifecycle].  *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences
@@ -31,11 +35,13 @@ CONSTANTS
                   \* "any": skip on any later entry (must fail)
     AllowPassCancel, \* drain's same-pass give-back (giveBackCarriedWork; taken-order chronology)
     PassSkip,     \* "none" (3eebc211); "rank" (b8aa360f): skip what a later stash prompt carries (same rule)
+    SideKey,      \* issue 584: a digest marker that is too large is kept in the state (FALSE: it is dropped)
     SweepCan      \* "none"; "lose": a set_model during the pre-dispatch sweep continues as new while decide
                   \* holds the popped head prompt (the code); "requeue": the head is put back first (proposed fix)
 
 ASSUME Fix \in BOOLEAN /\ AllowBig \in BOOLEAN /\ MaxUpd \in 1..4 /\ MaxGen \in 1..2 /\ MaxPrompts \in 1..3
-ASSUME Fault \in {"none", "merge-prefer-pending", "overwrite-notice", "can-drops-markers", "give-back-on-dispatch"}
+ASSUME Fault \in {"none", "merge-prefer-pending", "overwrite-notice", "can-drops-markers", "give-back-on-dispatch", "can-drops-side", "dispatch-leaves-side"}
+ASSUME SideKey \in BOOLEAN
 ASSUME SweepCan \in {"none", "lose", "requeue"}
 ASSUME AllowPassCancel \in BOOLEAN /\ PassSkip \in {"none", "rank"}
 ASSUME Chrono \in {"pending-newer", "observed"} /\ SkipQueued \in {"none", "rank", "any"}
@@ -46,12 +52,18 @@ Empty == [c \in C |-> None]
 Entries == [s : 0..MaxUpd, r : 0..2]
 MaxLen == IF MaxPrompts = 3 THEN 3 ELSE 2
 
-VARIABLES seq, gen, pd, pn, fifo, prompts, delivered, dlvN, lastLc, cans, gh
-vars == <<seq, gen, pd, pn, fifo, prompts, delivered, dlvN, lastLc, cans, gh>>
+VARIABLES seq, gen, pd, pn, fifo, prompts, delivered, dlvN, lastLc, cans, gh,
+          side      \* the digests kept in the state, by key
+vars == <<seq, gen, pd, pn, fifo, prompts, delivered, dlvN, lastLc, cans, gh, side>>
 
 Init ==
     /\ seq = 0 /\ gen = 0 /\ pd = Empty /\ pn = 0 /\ fifo = <<>> /\ prompts = 0
     /\ delivered = {} /\ dlvN = {} /\ lastLc = [c \in C |-> 0] /\ cans = 0 /\ gh = {}
+    /\ side = [k \in 1..MaxPrompts |-> Empty]
+
+(* The digest that a queued prompt carries: on its item, or in the state.   *)
+Md(it) == IF it.k > 0 THEN side[it.k] ELSE it.md
+DropSide(it) == IF it.k > 0 THEN [side EXCEPT ![it.k] = Empty] ELSE side
 
 (* bufferChildUpdate: a lifecycle update outranks a progress note;          *)
 (* otherwise the newer entry replaces the older.                          *)
@@ -68,7 +80,7 @@ RestoreC(p, q, ch) ==
 Restore(p, q) == RestoreC(p, q, Chrono)
 (* F1(b): a still-queued prompt (in rest) carries a later entry of c.        *)
 LaterQueued(rest, c, q) ==
-    \E i \in 1..Len(rest) : rest[i].md[c].s > q.s /\ (SkipQueued = "any" \/ rest[i].md[c].r >= q.r)
+    \E i \in 1..Len(rest) : Md(rest[i])[c].s > q.s /\ (SkipQueued = "any" \/ Md(rest[i])[c].r >= q.r)
 Carried(rest, c, q) ==
     IF q.r > 0 /\ SkipQueued # "none" /\ LaterQueued(rest, c, q) THEN None ELSE q
 NoticeQueued(rest) == SkipQueued # "none" /\ \E i \in 1..Len(rest) : rest[i].mn > 0
@@ -79,21 +91,25 @@ ChildUpdate ==
          /\ pd' = [pd EXCEPT ![c] = Buffer(pd[c], [s |-> seq + 1, r |-> r])]
          /\ lastLc' = IF r = 2 THEN [lastLc EXCEPT ![c] = seq + 1] ELSE lastLc
     /\ seq' = seq + 1
-    /\ UNCHANGED <<gen, pn, fifo, prompts, delivered, dlvN, cans, gh>>
+    /\ UNCHANGED <<gen, pn, fifo, prompts, delivered, dlvN, cans, gh, side>>
 
 Handoff ==
     /\ gen < MaxGen
     /\ gen' = gen + 1 /\ pn' = gen + 1
-    /\ UNCHANGED <<seq, pd, fifo, prompts, delivered, dlvN, lastLc, cans, gh>>
+    /\ UNCHANGED <<seq, pd, fifo, prompts, delivered, dlvN, lastLc, cans, gh, side>>
 
 (* drain: a prompt takes the pending digest and notice into its text and   *)
 (* is queued; its markers may be dropped for size (digest first).          *)
 DrainPrompt ==
     /\ prompts < MaxPrompts /\ Len(fifo) < MaxLen
     /\ \E big \in (IF AllowBig THEN 0..2 ELSE {0}) :
-         fifo' = Append(fifo, [d |-> pd, n |-> pn,
-                               md |-> IF big >= 1 THEN Empty ELSE pd,
-                               mn |-> IF big = 2 THEN 0 ELSE pn])
+         LET used == {fifo[i].k : i \in 1..Len(fifo)}
+             key == IF SideKey /\ big >= 1 /\ pd # Empty
+                    THEN CHOOSE k \in 1..MaxPrompts : k \notin used /\ \A l \in 1..MaxPrompts : l < k => l \in used ELSE 0
+         IN /\ fifo' = Append(fifo, [d |-> pd, n |-> pn, k |-> key,
+                                     md |-> IF big >= 1 THEN Empty ELSE pd,
+                                     mn |-> IF big = 2 THEN 0 ELSE pn])
+            /\ side' = IF key > 0 THEN [side EXCEPT ![key] = pd] ELSE side
     /\ pd' = Empty /\ pn' = 0 /\ prompts' = prompts + 1
     /\ UNCHANGED <<seq, gen, delivered, dlvN, lastLc, cans, gh>>
 
@@ -112,6 +128,7 @@ Dispatch ==
     /\ fifo' = Tail(fifo)
     /\ pd' = IF Fault = "give-back-on-dispatch"
              THEN [c \in C |-> Restore(pd[c], Head(fifo).md[c])] ELSE pd
+    /\ side' = IF Fault = "dispatch-leaves-side" THEN side ELSE DropSide(Head(fifo))
     /\ UNCHANGED <<seq, gen, pn, prompts, lastLc, cans>>
 
 (* decide-fifo / decide-merge: a tombstone drops the head prompt.          *)
@@ -119,13 +136,14 @@ LateCancel ==
     /\ fifo # <<>>
     /\ LET it == Head(fifo)
            rest == Tail(fifo) IN
-       /\ pd' = IF Fix THEN [c \in C |-> Restore(pd[c], Carried(rest, c, it.md[c]))] ELSE pd
+       /\ pd' = IF Fix THEN [c \in C |-> Restore(pd[c], Carried(rest, c, Md(it)[c]))] ELSE pd
        /\ pn' = IF Fix /\ it.mn > 0 /\ (pn = 0 \/ Fault = "overwrite-notice") /\ ~NoticeQueued(rest) THEN it.mn ELSE pn
-       /\ gh' = gh \cup (IF Fix /\ \E c \in C : it.md[c].r > 0 THEN {"gaveDigest"} ELSE {})
+       /\ gh' = gh \cup (IF Fix /\ \E c \in C : Md(it)[c].r > 0 THEN {"gaveDigest"} ELSE {})
+                   \cup (IF Fix /\ it.k > 0 /\ cans > 0 THEN {"gaveSideAfterCan"} ELSE {})
                    \cup (IF Fix /\ it.mn > 0 /\ pn = 0 /\ ~NoticeQueued(rest) THEN {"gaveNotice"} ELSE {})
-                   \cup (IF Fix /\ \E c \in C : it.md[c].r > 0 /\ Carried(rest, c, it.md[c]) = None THEN {"skipped"} ELSE {})
-                   \cup (IF Fix /\ \E c \in C : it.md[c].r > 0 /\ pd[c].r > 0 THEN {"merged"} ELSE {})
-    /\ fifo' = Tail(fifo)
+                   \cup (IF Fix /\ \E c \in C : Md(it)[c].r > 0 /\ Carried(rest, c, Md(it)[c]) = None THEN {"skipped"} ELSE {})
+                   \cup (IF Fix /\ \E c \in C : Md(it)[c].r > 0 /\ pd[c].r > 0 THEN {"merged"} ELSE {})
+    /\ fifo' = Tail(fifo) /\ side' = DropSide(Head(fifo))
     /\ UNCHANGED <<seq, gen, prompts, delivered, dlvN, lastLc, cans>>
 
 (* drain-stash (queue.ts 951-960): a tombstone drops a prompt still in the  *)
@@ -145,7 +163,7 @@ PassCancel ==
            nx == fifo[k + 1] IN
        /\ pd' = [c \in C |-> RestoreC(pd[c], IF PassLater(c, it.d[c], nx) THEN None ELSE it.d[c], "observed")]
        /\ pn' = IF it.n > 0 /\ pn = 0 /\ ~PassNotice(k, nx) THEN it.n ELSE pn
-       /\ fifo' = SubSeq(fifo, 1, k - 1) \o <<nx>>
+       /\ fifo' = SubSeq(fifo, 1, k - 1) \o <<nx>> /\ side' = DropSide(it)
     /\ UNCHANGED <<seq, gen, prompts, delivered, dlvN, lastLc, cans, gh>>
 
 (* With no prompt queued, the pending digest and notice reach the model    *)
@@ -154,13 +172,14 @@ FlushPending ==
     /\ fifo = <<>> /\ (pn > 0 \/ \E c \in C : pd[c].r > 0)
     /\ Deliver(pd, pn)
     /\ pd' = Empty /\ pn' = 0
-    /\ UNCHANGED <<seq, gen, fifo, prompts, lastLc, cans>>
+    /\ UNCHANGED <<seq, gen, fifo, prompts, lastLc, cans, side>>
 
 ContinueAsNew ==
     /\ cans < 1 /\ cans' = 1
     /\ fifo' = IF Fault = "can-drops-markers"
                THEN [i \in 1..Len(fifo) |-> [fifo[i] EXCEPT !.md = Empty, !.mn = 0]]
                ELSE fifo
+    /\ side' = IF Fault = "can-drops-side" THEN [k \in 1..MaxPrompts |-> Empty] ELSE side
     /\ UNCHANGED <<seq, gen, pd, pn, prompts, delivered, dlvN, lastLc, gh>>
 
 (* decide pops the head prompt from KV (queue.ts 1603, 243-244), then runs *)
@@ -172,7 +191,7 @@ SweepCommandCan ==
     /\ cans' = 1
     /\ fifo' = IF SweepCan = "lose" THEN Tail(fifo) ELSE fifo
     /\ gh' = gh \cup (IF SweepCan = "lose" THEN {"promptLost"} ELSE {"requeued"})
-    /\ UNCHANGED <<seq, gen, pd, pn, prompts, delivered, dlvN, lastLc>>
+    /\ UNCHANGED <<seq, gen, pd, pn, prompts, delivered, dlvN, lastLc, side>>
 
 Quiet == fifo = <<>> /\ pd = Empty /\ pn = 0
 Done == Quiet /\ UNCHANGED vars
@@ -183,7 +202,7 @@ Fairness == WF_vars(Dispatch \/ LateCancel \/ PassCancel) /\ WF_vars(FlushPendin
 LiveSpec == Spec /\ Fairness
 
 -----------------------------------------------------------------------------
-Item == [d : [C -> Entries], n : 0..MaxGen, md : [C -> Entries], mn : 0..MaxGen]
+Item == [d : [C -> Entries], n : 0..MaxGen, md : [C -> Entries], mn : 0..MaxGen, k : 0..MaxPrompts]
 TypeOK == /\ seq \in 0..MaxUpd /\ gen \in 0..MaxGen /\ pd \in [C -> Entries] /\ pn \in 0..MaxGen
           /\ fifo \in Seq(Item) /\ Len(fifo) <= MaxLen /\ prompts \in 0..MaxPrompts /\ cans \in 0..1
 
@@ -195,6 +214,12 @@ Inv_LifecycleKept ==
         \/ <<c, lastLc[c], 2>> \in delivered
         \/ pd[c] = [s |-> lastLc[c], r |-> 2]
         \/ InText(c, lastLc[c], 2)
+(* Issue 584: a digest in the state belongs to one queued prompt, and goes  *)
+(* with it; none stays behind.                                             *)
+Inv_SideHasPrompt == \A k \in 1..MaxPrompts : side[k] # Empty => \E i \in 1..Len(fifo) : fifo[i].k = k
+Inv_SideOnce == \A i, j \in 1..Len(fifo) : i # j /\ fifo[i].k > 0 => fifo[i].k # fifo[j].k
+(* ... and a queued prompt that names a key finds its digest.              *)
+Inv_SideFound == \A i \in 1..Len(fifo) : fifo[i].k > 0 => side[fifo[i].k] = fifo[i].d
 (* No digest entry reaches the model twice.                                *)
 Inv_DeliveredOnce == "dup" \notin gh
 (* The newest rehydration notice is delivered, pending or queued.          *)
@@ -219,5 +244,6 @@ W_NoDigestGiveBack == "gaveDigest" \notin gh
 W_NoNoticeGiveBack == "gaveNotice" \notin gh
 W_NoMerge == "merged" \notin gh
 W_NoSkip == "skipped" \notin gh
+W_NoSideAfterCan == "gaveSideAfterCan" \notin gh
 W_NoRequeue == "requeued" \notin gh
 =============================================================================

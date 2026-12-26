@@ -12,7 +12,8 @@
       "Chrono",
       "SkipQueued",
       "AllowPassCancel",
-      "PassSkip"
+      "PassSkip",
+      "SideKey"
     ],
     "lists": "block",
     "deadlockFirst": false
@@ -25,7 +26,8 @@
       "ProtectRank",
       "PreserveFirst",
       "AttachToPrompt",
-      "RestoreQueuedDigest"
+      "RestoreQueuedDigest",
+      "NotRun"
     ],
     "lists": "block",
     "deadlockFirst": true
@@ -35,7 +37,8 @@
     "constants": [
       "Traffic",
       "Window",
-      "HasClientIds"
+      "HasClientIds",
+      "Queue"
     ],
     "lists": "block",
     "deadlockFirst": true
@@ -47,6 +50,7 @@
       "B",
       "T",
       "MaxPrompts",
+      "MaxSkip",
       "Fault"
     ],
     "lists": "block",
@@ -101,7 +105,8 @@
       "Report",
       "AllowLaterSuccess",
       "ExhaustMode",
-      "HasParent"
+      "HasParent",
+      "Gate"
     ],
     "lists": "block",
     "deadlockFirst": false
@@ -286,7 +291,9 @@
       "ReadCanFail",
       "ForeignHandoff",
       "EarlyError",
-      "Gates"
+      "Gates",
+      "Keep",
+      "MaxKeep"
     ],
     "lists": "block",
     "deadlockFirst": true

@@ -32,6 +32,12 @@
 (* while `customStatus = "error"`, and a later succeeding turn clears      *)
 (* `blockedError` while keeping the durable `session.error` event.         *)
 (* `ExhaustMode = "legacy"` models 1.0.87 before the fix.                  *)
+(* gr1 (2026-12-22, 1.0.89 changed in place, issue #584): a gate refuses a *)
+(* turn before its start. In a Workflow agent state's session the turn is  *)
+(* owed in the same slot (`ownedRetry.refused`, turn.ts keepRefusedTurn),  *)
+(* and the gate's timer holds it (`gateHoldsTurn`): drain does not release *)
+(* that timer for it, and decide starts nothing else meanwhile. Gate =     *)
+(* "drop" is the code before the fix. Gate = "none": no gate refuses.      *)
 (***************************************************************************)
 EXTENDS Naturals
 
@@ -43,24 +49,26 @@ CONSTANTS
     Fault,          \* "none", "other-first", "drop-at-can", "agent-released", "fresh-with-key", "report-early",
                     \* "drop-report-at-can", "omit-blocked-error", "client-wipes-error",
                     \* "stale-blocked-after-success", "drop-blocked-at-can", "notify-parent-early",
-                    \* "omit-parent-notice", "omit-durable-event", "omit-latest-response"
+                    \* "omit-parent-notice", "omit-durable-event", "omit-latest-response", "gate-other-first"
     AllowExhaust,   \* tf1/ex1: the retry may fail with its retries spent (a terminal failure)
     Report,         \* tf1: "none" (no report) or "fix" (a terminal failure of a Workflow visit's turn is reported)
     AllowLaterSuccess, \* tf1/ex1: a later turn succeeds after exhaustion
     ExhaustMode,    \* ex1: "legacy" (1.0.87) or "fix" (1.0.88)
-    HasParent       \* ex1: session is a spawned child with parentSessionId
+    HasParent,      \* ex1: session is a spawned child with parentSessionId
+    Gate            \* gr1: "none", "keep" (1.0.89) or "drop" (before it): what becomes of a turn that a gate refuses
 
 ASSUME TimerKind \in {"none", "wait", "agent"} /\ AllowHandoff \in BOOLEAN /\ AllowShutdown \in BOOLEAN
 ASSUME Mode \in {"1.0.83", "1.0.82"}
 ASSUME Fault \in {"none", "other-first", "drop-at-can", "agent-released", "fresh-with-key", "report-early",
                   "drop-report-at-can", "omit-blocked-error", "client-wipes-error",
                   "stale-blocked-after-success", "drop-blocked-at-can", "notify-parent-early",
-                  "omit-parent-notice", "omit-durable-event", "omit-latest-response"}
+                  "omit-parent-notice", "omit-durable-event", "omit-latest-response", "gate-other-first"}
 ASSUME AllowExhaust \in BOOLEAN /\ Report \in {"none", "fix"} /\ AllowLaterSuccess \in BOOLEAN
 ASSUME ExhaustMode \in {"legacy", "fix"} /\ HasParent \in BOOLEAN
+ASSUME Gate \in {"none", "keep", "drop"}
 
 VARIABLES
-    owed,       \* the owned retry: "none", "fail" (with the thrown key), "fresh" (lossy hand-off)
+    owed,       \* the owned retry: "none", "fail" (with the thrown key), "fresh" (lossy hand-off), "refused" (gr1)
     key,        \* the thrown attempt's key is in state
     prompt,     \* another prompt is queued
     turn,       \* the running turn: "none", "first", "retry", "other"
@@ -80,10 +88,13 @@ VARIABLES
     parentCount,  \* ex1: count of failed child updates sent to parent
     parked,       \* ex1: session reached the park in drain (queue.ts)
     recovered,    \* ex1: a later turn succeeded after terminal exhaustion
+    gated,        \* gr1: a gate's timer holds the refused turn
+    refusals,     \* gr1: turns refused so far
     gh
 vars == <<owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, terminal, rep, repCount,
-          blockedError, customStatus, cmsState, durableEvent, latestResp, parentNotified, parentCount, parked, recovered, gh>>
+          blockedError, customStatus, cmsState, durableEvent, latestResp, parentNotified, parentCount, parked, recovered, gated, refusals, gh>>
 
+grVars == <<gated, refusals>>
 exVars == <<blockedError, customStatus, cmsState, durableEvent, latestResp, parentNotified, parentCount, parked, recovered>>
 
 Init ==
@@ -94,6 +105,7 @@ Init ==
     /\ blockedError = FALSE /\ customStatus = "running" /\ cmsState = "running"
     /\ durableEvent = FALSE /\ latestResp = "none"
     /\ parentNotified = FALSE /\ parentCount = 0 /\ parked = FALSE /\ recovered = FALSE
+    /\ gated = FALSE /\ refusals = 0
 
 (* The first turn fails: its retry is owed (a lossy hand-off: fresh).      *)
 TurnFails ==
@@ -107,19 +119,19 @@ TurnFails ==
     /\ parentNotified' = IF HasParent /\ Fault = "notify-parent-early" THEN TRUE ELSE parentNotified
     /\ parentCount' = IF HasParent /\ Fault = "notify-parent-early" THEN parentCount + 1 ELSE parentCount
     /\ gh' = gh \cup (IF HasParent /\ Fault = "notify-parent-early" THEN {"earlyParentFail"} ELSE {})
-    /\ UNCHANGED <<prompt, timer, cans, shutdown, dispatched, terminal, repCount,
+    /\ UNCHANGED <<grVars, prompt, timer, cans, shutdown, dispatched, terminal, repCount,
                    blockedError, cmsState, durableEvent, latestResp, recovered>>
 
 FirstSucceeds ==
     /\ turn = "first" /\ turn' = "none"
     /\ customStatus' = "running" /\ cmsState' = "idle" /\ latestResp' = "completed"
     /\ blockedError' = FALSE /\ parked' = FALSE
-    /\ UNCHANGED <<owed, key, prompt, timer, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount,
+    /\ UNCHANGED <<grVars, owed, key, prompt, timer, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount,
                    durableEvent, parentNotified, parentCount, recovered>>
 
 PromptArrives ==
     /\ ~prompt /\ prompt' = TRUE
-    /\ UNCHANGED <<owed, key, turn, timer, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount, exVars>>
+    /\ UNCHANGED <<grVars, owed, key, turn, timer, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount, exVars>>
 
 (* Continue-as-new between turns carries the owned retry, owed report,     *)
 (* and blockedError (lifecycle.ts 626).                                    *)
@@ -130,27 +142,27 @@ ContinueAsNew ==
     /\ rep' = IF Fault = "drop-report-at-can" /\ rep = "owed" THEN "none" ELSE rep
     /\ blockedError' = IF Fault = "drop-blocked-at-can" THEN FALSE ELSE blockedError
     /\ parked' = FALSE
-    /\ UNCHANGED <<key, prompt, turn, timer, failed, shutdown, owedCount, dispatched, gh, terminal, repCount,
+    /\ UNCHANGED <<grVars, key, prompt, turn, timer, failed, shutdown, owedCount, dispatched, gh, terminal, repCount,
                    customStatus, cmsState, durableEvent, latestResp, parentNotified, parentCount, recovered>>
 
 BeginShutdown ==
     /\ AllowShutdown /\ ~shutdown /\ shutdown' = TRUE
-    /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, owedCount, dispatched, gh, terminal, rep, repCount, exVars>>
+    /\ UNCHANGED <<grVars, owed, key, prompt, turn, timer, failed, cans, owedCount, dispatched, gh, terminal, rep, repCount, exVars>>
 
 (* drain while a retry is owed: an armed wait is released for it; an agent *)
 (* wait is kept and its poll queued after the retry.                      *)
 DrainForRetry ==
-    /\ Mode = "1.0.83" /\ owed # "none" /\ turn = "none" /\ timer = "armed"
+    /\ Mode = "1.0.83" /\ owed # "none" /\ turn = "none" /\ timer = "armed" /\ ~gated
     /\ timer' = IF TimerKind = "agent" /\ Fault # "agent-released" THEN "pollAfter" ELSE "released"
-    /\ UNCHANGED <<owed, key, prompt, turn, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount, exVars>>
+    /\ UNCHANGED <<grVars, owed, key, prompt, turn, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount, exVars>>
 
 (* decide: the owed retry first (not during a graceful shutdown).         *)
 DispatchRetry ==
-    /\ Mode = "1.0.83" /\ owed # "none" /\ turn = "none" /\ ~shutdown
+    /\ Mode = "1.0.83" /\ owed # "none" /\ turn = "none" /\ ~shutdown /\ ~gated
     /\ turn' = "retry" /\ owed' = "none" /\ dispatched' = dispatched + 1
     /\ customStatus' = "running" /\ parked' = FALSE
     /\ gh' = gh \cup (IF owed = "fresh" /\ key THEN {"freshKey"} ELSE {})
-    /\ UNCHANGED <<key, prompt, timer, failed, cans, shutdown, owedCount, terminal, rep, repCount,
+    /\ UNCHANGED <<grVars, key, prompt, timer, failed, cans, shutdown, owedCount, terminal, rep, repCount,
                    blockedError, cmsState, durableEvent, latestResp, parentNotified, parentCount, recovered>>
 
 (* 1.0.82: the retry is the pending prompt, taken with any queued prompt;  *)
@@ -159,18 +171,18 @@ DispatchRetry82 ==
     /\ Mode = "1.0.82" /\ owed # "none" /\ turn = "none" /\ ~shutdown
     /\ turn' = "retry" /\ owed' = "none" /\ dispatched' = dispatched + 1
     /\ customStatus' = "running" /\ parked' = FALSE
-    /\ UNCHANGED <<key, prompt, timer, failed, cans, shutdown, owedCount, gh, terminal, rep, repCount,
+    /\ UNCHANGED <<grVars, key, prompt, timer, failed, cans, shutdown, owedCount, gh, terminal, rep, repCount,
                    blockedError, cmsState, durableEvent, latestResp, parentNotified, parentCount, recovered>>
 
 (* Another prompt runs (either arriving after park or pre-queued in FIFO). *)
 DispatchOther ==
     /\ prompt /\ turn = "none"
-    /\ (owed = "none" \/ shutdown \/ Fault = "other-first" \/ Mode = "1.0.82")
+    /\ (owed = "none" \/ shutdown \/ Fault = "other-first" \/ Mode = "1.0.82" \/ (Fault = "gate-other-first" /\ gated))
     /\ turn' = "other" /\ prompt' = FALSE
     /\ customStatus' = "running" /\ parked' = FALSE
     /\ gh' = gh \cup (IF owed # "none" /\ ~shutdown /\ Mode = "1.0.83" THEN {"otherFirst"} ELSE {})
                 \cup (IF key /\ Mode = "1.0.82" THEN {"keyMisused"} ELSE {})
-    /\ UNCHANGED <<owed, key, timer, failed, cans, shutdown, owedCount, dispatched, terminal, rep, repCount,
+    /\ UNCHANGED <<grVars, owed, key, timer, failed, cans, shutdown, owedCount, dispatched, terminal, rep, repCount,
                    blockedError, cmsState, durableEvent, latestResp, parentNotified, parentCount, recovered>>
 
 (* A turn ends; the retry's key is spent; a released wait is armed again   *)
@@ -188,7 +200,7 @@ FinishTurn ==
     /\ blockedError' = IF Fault = "stale-blocked-after-success" THEN blockedError ELSE FALSE
     /\ cmsState' = "idle" /\ latestResp' = "completed" /\ parked' = FALSE
     /\ recovered' = IF terminal THEN TRUE ELSE recovered
-    /\ UNCHANGED <<owed, prompt, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount,
+    /\ UNCHANGED <<grVars, owed, prompt, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount,
                    customStatus, durableEvent, parentNotified, parentCount>>
 
 (* tf1/ex1: the retry fails with its retries spent: the turn is terminal.  *)
@@ -210,7 +222,7 @@ RetryExhausted ==
     /\ latestResp' = IF ExhaustMode = "fix" /\ Fault # "omit-latest-response" THEN "error" ELSE latestResp
     /\ parentNotified' = IF ExhaustMode = "fix" /\ HasParent /\ Fault # "omit-parent-notice" THEN TRUE ELSE parentNotified
     /\ parentCount' = IF ExhaustMode = "fix" /\ HasParent /\ Fault # "omit-parent-notice" THEN parentCount + 1 ELSE parentCount
-    /\ UNCHANGED <<owed, prompt, failed, cans, shutdown, owedCount, dispatched, repCount, recovered, gh>>
+    /\ UNCHANGED <<grVars, owed, prompt, failed, cans, shutdown, owedCount, dispatched, repCount, recovered, gh>>
 
 (* drain parks when no turn or queued prompt is ready (queue.ts            *)
 (* 988-998): publishes "error" iff blockedError is set, otherwise "idle".  *)
@@ -218,7 +230,7 @@ Park ==
     /\ turn = "none" /\ owed = "none" /\ ~prompt /\ ~parked
     /\ customStatus' = IF blockedError THEN "error" ELSE "idle"
     /\ parked' = TRUE
-    /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, terminal, rep, repCount,
+    /\ UNCHANGED <<grVars, owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, terminal, rep, repCount,
                    blockedError, cmsState, durableEvent, latestResp, parentNotified, parentCount, recovered, gh>>
 
 (* _getSessionInfo in client.ts reads CMS + customStatus. With the fix     *)
@@ -233,7 +245,7 @@ StatusRead ==
              ELSE IF customStatus = "error" THEN "running" ELSE customStatus
        IN /\ nextCms # cmsState
           /\ cmsState' = nextCms
-    /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, terminal, rep, repCount,
+    /\ UNCHANGED <<grVars, owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, terminal, rep, repCount,
                    blockedError, customStatus, durableEvent, latestResp, parentNotified, parentCount, parked, recovered, gh>>
 
 (* tf1: the report activity reaches the store (its own retries are         *)
@@ -242,7 +254,7 @@ ReportSend ==
     /\ rep = "owed"
     /\ rep' = "sent" /\ repCount' = repCount + 1
     /\ gh' = gh \cup (IF ~terminal THEN {"earlyReport"} ELSE {})
-    /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, terminal, exVars>>
+    /\ UNCHANGED <<grVars, owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, terminal, exVars>>
 
 (* tf1/ex1: a later turn succeeds after exhaustion: drops an owed report   *)
 (* (d3230de4) and clears blockedError + CMS error while keeping the        *)
@@ -254,26 +266,43 @@ LaterSuccess ==
     /\ recovered' = TRUE
     /\ blockedError' = IF Fault = "stale-blocked-after-success" THEN blockedError ELSE FALSE
     /\ cmsState' = "idle" /\ latestResp' = "completed" /\ parked' = FALSE
-    /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, terminal, repCount,
+    /\ UNCHANGED <<grVars, owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, terminal, repCount,
                    customStatus, durableEvent, parentNotified, parentCount, gh>>
 
 TimerFires ==
     /\ timer = "armed" /\ turn = "none" /\ owed = "none"
     /\ timer' = "fired"
-    /\ UNCHANGED <<owed, key, prompt, turn, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount, exVars>>
+    /\ UNCHANGED <<grVars, owed, key, prompt, turn, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount, exVars>>
+
+(* gr1: a gate refuses the turn before its start: no key, no result. Kept, *)
+(* it is owed again and the gate's timer is armed for it; a timer that     *)
+(* drain had released stays released until a turn runs.                    *)
+GateRefuses ==
+    /\ Gate # "none" /\ turn # "none" /\ refusals < 2 /\ ~shutdown
+    /\ refusals' = refusals + 1 /\ turn' = "none" /\ key' = FALSE
+    /\ owed' = IF Gate = "keep" THEN "refused" ELSE owed
+    /\ gated' = (Gate = "keep") /\ owedCount' = owedCount + 1
+    /\ UNCHANGED <<prompt, timer, failed, cans, shutdown, dispatched, gh, terminal, rep, repCount, exVars>>
+
+(* gr1: the gate's timer, a wake or an arrival ends the refused turn's wait.*)
+GateWaitEnds ==
+    /\ gated /\ gated' = FALSE
+    /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount, refusals, exVars>>
 
 Done == turn = "none" /\ rep # "owed" /\ (shutdown \/ (owed = "none" /\ ~prompt /\ parked)) /\ UNCHANGED vars
 
 Next == TurnFails \/ FirstSucceeds \/ PromptArrives \/ ContinueAsNew \/ BeginShutdown \/ DrainForRetry
         \/ DispatchRetry \/ DispatchRetry82 \/ DispatchOther \/ FinishTurn \/ TimerFires \/ Done
-        \/ RetryExhausted \/ Park \/ StatusRead \/ ReportSend \/ LaterSuccess
+        \/ RetryExhausted \/ Park \/ StatusRead \/ ReportSend \/ LaterSuccess \/ GateRefuses \/ GateWaitEnds
 Spec == Init /\ [][Next]_vars
 Fairness == WF_vars(TurnFails \/ FirstSucceeds) /\ WF_vars(DrainForRetry) /\ WF_vars(DispatchRetry) /\ WF_vars(DispatchRetry82)
             /\ WF_vars(DispatchOther) /\ WF_vars(FinishTurn \/ RetryExhausted) /\ WF_vars(Park) /\ WF_vars(TimerFires) /\ WF_vars(ReportSend)
+            /\ WF_vars(GateWaitEnds)
 LiveSpec == Spec /\ Fairness
 
 -----------------------------------------------------------------------------
-TypeOK == /\ owed \in {"none", "fail", "fresh"} /\ turn \in {"none", "first", "retry", "other"}
+TypeOK == /\ owed \in {"none", "fail", "fresh", "refused"} /\ gated \in BOOLEAN /\ refusals \in 0..2
+          /\ turn \in {"none", "first", "retry", "other"}
           /\ timer \in {"none", "armed", "released", "pollAfter", "fired", "lost"}
           /\ {key, prompt, failed, shutdown, terminal, blockedError, durableEvent, parentNotified, parked, recovered} \subseteq BOOLEAN
           /\ cans \in 0..1
@@ -319,6 +348,8 @@ Prop_ExhaustedPersisted ==
     (terminal /\ ~recovered) ~> ((parked /\ customStatus = "error" /\ cmsState = "error" /\ durableEvent) \/ recovered)
 
 W_NoRetry == dispatched = 0
+(* gr1: a refused retry, with another prompt behind it, across a continue-as-new. *)
+W_NoGatedCan == ~(gated /\ prompt /\ cans = 1 /\ failed /\ refusals = 2)
 W_NoPollAfter == timer # "pollAfter"
 W_NoTerminalReport == rep # "sent"
 W_NoDroppedReport == rep # "dropped"

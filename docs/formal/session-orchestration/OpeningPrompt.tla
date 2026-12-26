@@ -50,7 +50,15 @@ EXTENDS Naturals
  * orchestration 1.0.87 or older built (no flag, no promptRecorded): the
  * known limit for a session that started before the upgrade.
  *
- * Fault (Mode "fix" only): "no_recorded", the orchestration never sends
+ * Issue 584 (1.0.89 in place): in the session of a Workflow agent state a
+ * gate's refusal does not end O's attempts (Keep). The hold path writes no
+ * record. The whole turn is owed, with its flag and its bit, and it starts
+ * again as itself when the gate's wait ends (turn.ts keepRefusedTurn). Its
+ * turn start records it. MaxKeep bounds the refusals.
+ *
+ * Fault (Mode "fix" only): "keep_forgets_bit", the kept turn loses the bit;
+ * "keep_records", the hold path writes the record and the kept turn records
+ * too; "no_recorded", the orchestration never sends
  * promptRecorded; "retry_never_records", the worker gives the opening
  * prompt's record to turn start on a first attempt only; "bit_on_return",
  * every returned error sets the bit; "ignores_row", an attempt that ends
@@ -66,11 +74,12 @@ EXTENDS Naturals
  * earlier attempt that still runs on a worker that lost its lock, and
  * starts its turn after a later attempt was refused, is not modelled.
  *)
-CONSTANTS Mode, Fault, MaxRetry, ReadCanFail, ForeignHandoff, EarlyError, Gates
+CONSTANTS Mode, Fault, MaxRetry, ReadCanFail, ForeignHandoff, EarlyError, Gates, Keep, MaxKeep
 
 ASSUME Mode \in {"fix", "returned", "first_only", "transcript"}
 ASSUME Fault \in {"none", "no_recorded", "retry_never_records", "bit_on_return",
-                  "ignores_row", "hold_ignores_bit"}
+                  "ignores_row", "hold_ignores_bit", "keep_forgets_bit", "keep_records"}
+ASSUME Keep \in BOOLEAN /\ MaxKeep \in Nat /\ (Keep => Mode = "fix")
 ASSUME MaxRetry \in Nat /\ ReadCanFail \in BOOLEAN /\ ForeignHandoff \in BOOLEAN
 ASSUME EarlyError \in BOOLEAN /\ Gates \subseteq {"workspace", "budget"}
 \* The gates and the early returned error are the environment of the two newest modes.
@@ -98,11 +107,14 @@ VARIABLES phase,        \* "attempt": O has an attempt to run; "done": O ended; 
           holdWrote,    \* witness: the hold path wrote the record for a later attempt
           holdSkip,     \* witness: the hold path wrote nothing, because the bit said the record exists
           holdSkipRow,  \* witness: the hold path wrote nothing, because the session row said so
+          kept,         \* refusals after which O was kept, to start again as itself
+          keptRecords,  \* witness: a kept turn's own start wrote the record
+          keptSkips,    \* witness: a kept turn started and wrote nothing, because its bit said the record exists
           recR,         \* records of R
           foreign       \* another prompt's lossy handoff happened after O ended
 vars == <<phase, idx, high, retry, mark, told, handoffs, handoffOpen, recO, markedO, lastMarked,
           startedO, succeeded, held, early, retryWrote, earlyWrote, earlyRow, freshSkip, holdWrote,
-          holdSkip, holdSkipRow, recR, foreign>>
+          holdSkip, holdSkipRow, kept, keptRecords, keptSkips, recR, foreign>>
 
 Init ==
     /\ phase = "attempt" /\ idx = 1 /\ high = 0 /\ retry = 0
@@ -111,7 +123,7 @@ Init ==
     /\ succeeded = FALSE /\ held = FALSE /\ early = FALSE
     /\ retryWrote = FALSE /\ earlyWrote = FALSE /\ earlyRow = FALSE /\ freshSkip = FALSE
     /\ holdWrote = FALSE /\ holdSkip = FALSE /\ holdSkipRow = FALSE
-    /\ recR = 0 /\ foreign = FALSE
+    /\ recR = 0 /\ foreign = FALSE /\ kept = 0 /\ keptRecords = FALSE /\ keptSkips = FALSE
 
 \* The transcript holds no message (Mode "transcript": openingPromptRerunState "empty").
 Empty == recO = 0 /\ recR = 0
@@ -170,6 +182,8 @@ Attempt ==
             /\ earlyRow' = (earlyRow \/ (Mode = "fix" /\ out = "error_before" /\ ~told /\ RowKnows))
             /\ freshSkip' = (freshSkip \/ (starts /\ ~wrote /\ told /\ handoffs = 1 /\ retry = 0))
             /\ early' = (early \/ out = "error_before")
+            /\ keptRecords' = (keptRecords \/ (wrote /\ kept > 0))
+            /\ keptSkips' = (keptSkips \/ (starts /\ ~wrote /\ told /\ kept > 0))
             /\ high' = IF starts /\ idx > high THEN idx ELSE high
             /\ startedO' = (startedO \/ starts)
             /\ succeeded' = (succeeded \/ out = "ok")
@@ -191,7 +205,7 @@ Attempt ==
                       /\ handoffs' = IF next = "handoff" THEN handoffs + 1 ELSE handoffs
                       /\ handoffOpen' = IF next = "handoff" THEN TRUE
                                         ELSE IF starts THEN FALSE ELSE handoffOpen
-    /\ UNCHANGED <<held, holdWrote, holdSkip, holdSkipRow, recR, foreign>>
+    /\ UNCHANGED <<held, holdWrote, holdSkip, holdSkipRow, kept, recR, foreign>>
 
 \* The hold path: does it take the record of O for written? g: the gate that refused.
 HoldKnows(g) ==
@@ -204,7 +218,7 @@ HoldKnows(g) ==
 \* (session-proxy.ts withOpeningRecord for a gate's wait; turn.ts holdForWorkspace, the budget
 \* refusal in handleTurnResult, heldPromptRecorded and stashBudgetRefusedPrompt).
 Hold ==
-    /\ phase = "attempt"
+    /\ phase = "attempt" /\ ~Keep
     /\ \E g \in Gates :
          LET writes == ~HoldKnows(g)
          IN /\ recO' = IF writes THEN recO + 1 ELSE recO
@@ -215,7 +229,18 @@ Hold ==
             /\ holdSkipRow' = (holdSkipRow \/ (~writes /\ ~told))
     /\ phase' = "done" /\ held' = TRUE
     /\ UNCHANGED <<idx, high, retry, mark, told, handoffs, handoffOpen, startedO, succeeded, early,
-                   retryWrote, earlyWrote, earlyRow, freshSkip, recR, foreign>>
+                   retryWrote, earlyWrote, earlyRow, freshSkip, kept, keptRecords, keptSkips, recR, foreign>>
+
+\* Issue 584: the gate refuses, and the turn is kept to start again as itself. The refusal's result can carry the bit from
+\* the session row, as an early error's does.
+KeepRefused ==
+    /\ phase = "attempt" /\ Keep /\ Gates # {} /\ kept < MaxKeep /\ kept' = kept + 1
+    /\ told' = IF Fault = "keep_forgets_bit" THEN FALSE ELSE told \/ RowKnows
+    /\ recO' = IF Fault = "keep_records" /\ ~HoldKnows("workspace") THEN recO + 1 ELSE recO
+    /\ markedO' = IF recO' > recO /\ recO = 0 THEN mark ELSE markedO
+    /\ lastMarked' = IF recO' > recO THEN mark ELSE lastMarked
+    /\ UNCHANGED <<phase, idx, high, retry, mark, handoffs, handoffOpen, startedO, succeeded, held, early, retryWrote,
+                   earlyWrote, earlyRow, freshSkip, holdWrote, holdSkip, holdSkipRow, keptRecords, keptSkips, recR, foreign>>
 
 \* Another prompt's attempts lose the connection after O ended, and no turn starts after the
 \* handoff event (audit finding 1, first case).
@@ -224,7 +249,7 @@ ForeignHandoffStep ==
     /\ foreign' = TRUE /\ handoffOpen' = TRUE
     /\ UNCHANGED <<phase, idx, high, retry, mark, told, handoffs, recO, markedO, lastMarked,
                    startedO, succeeded, held, early, retryWrote, earlyWrote, earlyRow, freshSkip,
-                   holdWrote, holdSkip, holdSkipRow, recR>>
+                   holdWrote, holdSkip, holdSkipRow, kept, keptRecords, keptSkips, recR>>
 
 \* The sender of O sends the same text again: a first attempt with no flag, at a new turn index.
 Repeat ==
@@ -234,9 +259,9 @@ Repeat ==
     /\ phase' = "end" /\ high' = high + 1 /\ handoffOpen' = FALSE
     /\ UNCHANGED <<idx, retry, mark, told, handoffs, recO, markedO, lastMarked, startedO, succeeded,
                    held, early, retryWrote, earlyWrote, earlyRow, freshSkip, holdWrote, holdSkip,
-                   holdSkipRow, foreign>>
+                   holdSkipRow, kept, keptRecords, keptSkips, foreign>>
 
-Next == Attempt \/ Hold \/ ForeignHandoffStep \/ Repeat
+Next == Attempt \/ Hold \/ KeepRefused \/ ForeignHandoffStep \/ Repeat
 
 TypeOK ==
     /\ phase \in {"attempt", "done", "end"}
@@ -244,7 +269,8 @@ TypeOK ==
     /\ retry \in 0..MaxRetry /\ handoffs \in 0..1
     /\ recO \in 0..(2 * MaxRetry + 4) /\ recR \in 0..1
     /\ {mark, told, handoffOpen, markedO, lastMarked, startedO, succeeded, held, early, retryWrote,
-        earlyWrote, earlyRow, freshSkip, holdWrote, holdSkip, holdSkipRow, foreign} \subseteq BOOLEAN
+        earlyWrote, earlyRow, freshSkip, holdWrote, holdSkip, holdSkipRow, keptRecords, keptSkips, foreign} \subseteq BOOLEAN
+    /\ kept \in 0..MaxKeep
 
 \* Promises to the reader of a session's transcript.
 \* The opening prompt is never in the transcript twice.
@@ -254,6 +280,8 @@ RecordedWhenStarted == startedO => recO >= 1
 \* Once an attempt of the opening prompt completed, or a gate held the prompt for a later turn,
 \* the transcript holds the prompt exactly once.
 Delivered == (succeeded \/ held) => recO = 1
+\* Issue 584: a turn that a gate refused and that then completed is recorded once, by a turn start.
+KeptRecordedOnce == (kept > 0 /\ succeeded) => recO = 1
 \* The opening prompt's record has the marker.
 OpeningMarked == recO >= 1 => markedO
 \* A later message with the opening prompt's text, from its sender, is recorded.
@@ -267,6 +295,8 @@ Wit_EarlyErrorRetryRecords == ~(earlyWrote /\ succeeded /\ recO = 1)
 Wit_EarlyErrorKnowsByRow == ~(earlyRow /\ succeeded /\ recO = 1)
 Wit_HoldRecordsLaterAttempt == ~(holdWrote /\ recO = 1)
 Wit_HoldSkipsByBit == ~(holdSkip /\ recO = 1)
+Wit_KeptRecords == ~(keptRecords /\ succeeded /\ recO = 1 /\ kept = MaxKeep)
+Wit_KeptSkips == ~(keptSkips /\ succeeded /\ recO = 1)
 Wit_HoldSkipsByRow == ~(holdSkipRow /\ recO = 1)
 
 Spec == Init /\ [][Next]_vars

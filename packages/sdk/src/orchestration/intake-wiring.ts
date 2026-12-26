@@ -110,7 +110,7 @@ import {
     type IntakeHolderSettle,
 } from "./intake-machine.js";
 import { intakeAwaitingRetry } from "./intake-state.js";
-import { flushPendingChildDigestIntoPrompt, publishStatus } from "./lifecycle.js";
+import { publishStatus, takeChildDigestForTurn } from "./lifecycle.js";
 import { INTERNAL_SYSTEM_TURN_PROMPT, touchRecentClientMessageIds, type DurableSessionRuntime } from "./state.js";
 import { appendSystemContext } from "./utils.js";
 
@@ -763,5 +763,5 @@ function releasedTimerNote(runtime: DurableSessionRuntime): string | undefined {
  */
 export function intakeOwnTurnPrompt(runtime: DurableSessionRuntime): string {
     const prompt = appendSystemContext(INTERNAL_SYSTEM_TURN_PROMPT, releasedTimerNote(runtime)) ?? INTERNAL_SYSTEM_TURN_PROMPT;
-    return flushPendingChildDigestIntoPrompt(runtime, prompt) ?? prompt;
+    return takeChildDigestForTurn(runtime, prompt);
 }

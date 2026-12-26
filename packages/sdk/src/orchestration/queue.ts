@@ -1,5 +1,6 @@
 import type { CommandMessage, OrchestrationInput, TurnResult } from "../types.js";
 import { sanitizePromptAttachmentRefs, ATTACHMENTS_MAX_COUNT } from "../types.js";
+import { isProviderWakeSender } from "../provider-budgets.js";
 import { messageSenderKey, normalizeMessageSender, systemSender } from "../message-sender.js";
 import { CARRIED_STEERS_WAKE_PROMPT } from "../turn-control-contract.js";
 import {
@@ -18,6 +19,8 @@ import {
     drainLeadingQueuedScheduleActions,
     flushPendingChildDigestIntoPrompt,
     handleCommand,
+    joinChildDigests,
+    observedChronology,
     promptIdsIntersectCancellation,
     publishStatus,
     queueFollowup,
@@ -39,6 +42,8 @@ import {
     NON_BLOCKING_TIMER_MS,
     PREDISPATCH_CANCEL_SWEEP_MS,
     addCancelledMessageIds,
+    childDigestOf,
+    gateHoldsTurn,
     touchRecentClientMessageIds,
     timerGate,
     type ActiveTimer,
@@ -49,6 +54,7 @@ import {
 import { handleTurnResult, processPrompt, processTimer } from "./turn.js";
 import { validClientMessageIds , noteMessageSender, applySenderAttribution, maybeQueueSharedPreamble } from "./utils.js";
 import { intakeDueAtMs } from "./intake-machine.js";
+import { oweWorkflowPromptLoss, settleWorkflowPromptLoss } from "./workflow-turn-failure.js";
 import { intakeArrival, intakeOwnTurn, intakeOwnTurnPrompt, intakeWantsTurn, latchIntakeTombstones, runIntakeWake } from "./intake-wiring.js";
 import {
     hasReadySignal,
@@ -359,6 +365,9 @@ function* reportUnstoredItems(runtime: DurableSessionRuntime, lostItems: any[], 
             maxItemBytes: MAX_FIFO_ITEM_BYTES,
         },
     }]);
+    // Issue 584: a Workflow visit whose prompt is lost would wait for its deadline. It fails now.
+    yield* oweWorkflowPromptLoss(runtime, lostIds,
+        `The step's prompt was not delivered: ${tooLarge > 0 ? "it is too large for the session's queue" : "the session's queue is full"}.`);
 }
 
 /**
@@ -436,6 +445,7 @@ function giveBackCarriedWork(
             .map((other) => carriedByItem.get(other))
             .filter((work): work is CarriedWork => work !== undefined);
         carriedByItem.delete(item);
+        takeQueuedChildDigest(runtime, item);
         if (carried.digest) {
             const laterEntries = laterWork.flatMap((work) => work.digest?.updates ?? []);
             const kept = carried.digest.updates.filter((entry) => !laterEntries.some((next) =>
@@ -459,14 +469,23 @@ function giveBackCarriedWork(
  * at dispatch, after the pass that queued it, still gives it back. The
  * markers only add to the item's size: when they would make it too large to
  * store, the digest's marker goes first, then the notice's, and the prompt is
- * queued as before (only that late give-back is lost).
+ * queued as before (only the notice's late give-back is lost).
+ *
+ * Issue 584: the digest is never dropped, because a turn that is not run gives
+ * it back too. Without room on the item it stays in the session's state, and
+ * the item names its key.
  */
+// TLA+: docs/formal/session-orchestration/CarriedGiveBack.tla DrainPrompt
 function markCarriedWork(runtime: DurableSessionRuntime, item: any, carried: CarriedWork): void {
     if (carried.rehydrationMessage !== undefined) item.carriedRehydrationMessage = carried.rehydrationMessage;
     if (carried.digest) item.carriedChildDigest = carried.digest;
     if (item.carriedChildDigest && isFifoItemTooLarge(item)) {
         delete item.carriedChildDigest;
-        runtime.ctx.traceInfo(`[drain] the queued prompt is too large to also carry its child digest for a late cancel; queued it without`);
+        const { queuedChildDigests } = runtime.state;
+        const key = String(Math.max(0, ...Object.keys(queuedChildDigests).map(Number)) + 1);
+        queuedChildDigests[key] = carried.digest!;
+        item.carriedChildDigestKey = key;
+        runtime.ctx.traceInfo(`[drain] the queued prompt is too large to also carry its child digest; the session keeps the digest`);
     }
     if (item.carriedRehydrationMessage !== undefined && isFifoItemTooLarge(item)) {
         delete item.carriedRehydrationMessage;
@@ -474,24 +493,30 @@ function markCarriedWork(runtime: DurableSessionRuntime, item: any, carried: Car
     }
 }
 
-/** A child digest as a FIFO item carries it (read back from its JSON); null when the item carries none or a malformed one. */
-function carriedChildDigestOf(value: unknown): PendingChildDigest | null {
-    if (!value || typeof value !== "object") return null;
-    const digest = value as PendingChildDigest;
-    return typeof digest.startedAtMs === "number" && Array.isArray(digest.updates) && digest.updates.length > 0
-        && digest.updates.every(entry => entry && typeof entry === "object" && typeof entry.sessionId === "string")
-        ? digest : null;
+/** Room for a digest's key on a queued prompt (markCarriedWork): there are never more keys than queued prompts. */
+const CHILD_DIGEST_KEY_ROOM = { carriedChildDigestKey: "000000" };
+
+/** The child updates that a queued prompt carries (markCarriedWork), on its item or in the session's state; null when none. */
+function queuedChildDigestOf(runtime: DurableSessionRuntime, item: any): PendingChildDigest | null {
+    return childDigestOf(item?.carriedChildDigest) ?? runtime.state.queuedChildDigests[item?.carriedChildDigestKey] ?? null;
 }
 
-/**
- * 1.0.83 (formal finding so4b F1a): when a child update was observed
- * (bufferChildUpdate sets observedAtMs on every entry; carriedChildDigestOf
- * does not check it). An entry without a time counts as older than every
- * timed one. On an equal time the pending entry counts as newer
- * (restorePendingChildDigest's >=), as before.
- */
-function observedChronology(entry: PendingChildDigest["updates"][number]): number {
-    return typeof entry?.observedAtMs === "number" && Number.isFinite(entry.observedAtMs) ? entry.observedAtMs : 0;
+/** The same for a prompt that leaves the queue: the session's state no longer keeps them. */
+// TLA+: docs/formal/session-orchestration/CarriedGiveBack.tla Dispatch, LateCancel, PassCancel
+function takeQueuedChildDigest(runtime: DurableSessionRuntime, item: any): PendingChildDigest | null {
+    const digest = queuedChildDigestOf(runtime, item);
+    delete runtime.state.queuedChildDigests[item?.carriedChildDigestKey];
+    return digest;
+}
+
+/** The child updates that the prompts of one turn carry, as one digest; null when they carry none. */
+function takeChildDigestOfPrompts(runtime: DurableSessionRuntime, items: readonly any[]): PendingChildDigest | null {
+    let joined: PendingChildDigest | null = null;
+    for (const item of items) {
+        const digest = takeQueuedChildDigest(runtime, item);
+        if (digest) joined = joined ? joinChildDigests(joined, digest, observedChronology) : digest;
+    }
+    return joined;
 }
 
 /**
@@ -515,8 +540,8 @@ function giveBackDroppedPromptWork(runtime: DurableSessionRuntime, item: any, wh
     runningNow: readonly any[] = []): void {
     const { ctx, state } = runtime;
     const laterPrompts = later.filter((other) => other?.kind === "prompt");
-    const laterEntries = laterPrompts.flatMap((other) => carriedChildDigestOf(other.carriedChildDigest)?.updates ?? []);
-    const digest = carriedChildDigestOf(item?.carriedChildDigest);
+    const laterEntries = laterPrompts.flatMap((other) => queuedChildDigestOf(runtime, other)?.updates ?? []);
+    const digest = takeQueuedChildDigest(runtime, item);
     if (digest) {
         const kept = digest.updates.filter((entry) => !laterEntries.some((next) =>
             next.sessionId === entry.sessionId && childUpdateRank(next.updateType) >= childUpdateRank(entry.updateType)));
@@ -540,7 +565,12 @@ function duplicateClientMessageIds(
 ): string[] {
     if (ids.length === 0) return [];
     const recent = new Set(runtime.state.recentClientMessageIds);
-    return ids.filter((id) => recent.has(id) || pendingIds.has(id));
+    // TLA+: docs/formal/workflow/continued-session/WfTurnVisit.tla SendAgain
+    // TLA+: docs/formal/session-orchestration/DeliveryIdentity.tla Receive
+    // Issue 584: a prompt that still waits is known, however many ids came after it. A gate can hold a turn for hours.
+    const waiting = new Set([...(runtime.state.ownedRetry?.clientMessageIds ?? []),
+        ...queuedFifoItems(runtime).flatMap((item) => validClientMessageIds(item?.clientMessageIds))]);
+    return ids.filter((id) => recent.has(id) || pendingIds.has(id) || waiting.has(id));
 }
 
 function* recordDuplicatePrompt(
@@ -650,6 +680,43 @@ function intakeDeadlineFirst(runtime: DurableSessionRuntime): boolean {
     return other === null || other.remainingMs > 0;
 }
 
+/** Issue 584: whether the owed report of a lost prompt is due before the armed timer, the digest window and the intake's write. */
+function promptLossReportFirst(runtime: DurableSessionRuntime): boolean {
+    const { state } = runtime;
+    if (!state.workflowPromptLoss) return false;
+    const dueAtMs = state.workflowPromptLoss.retryAtMs ?? 0;
+    const intakeAtMs = intakeDueAtMs(state.intake);
+    if (intakeAtMs !== null && intakeAtMs <= dueAtMs) return false;
+    const other = nextTimerCandidate(state.activeTimer, state.pendingChildDigest, dueAtMs, {
+        batchMs: childUpdateBatchMs(state.subAgents?.length ?? 0),
+        digestHasError: pendingChildDigestHasError(runtime),
+    });
+    return other === null || other.remainingMs > 0;
+}
+
+/** Issue 584: make the owed report of a lost prompt now, if it is due. A failed one is due again only after its wait. */
+// TLA+: docs/formal/workflow/continued-session/WfTurnVisit.tla ReportLoss
+function* reportDuePromptLoss(runtime: DurableSessionRuntime): Generator<any, void, any> {
+    const { workflowPromptLoss } = runtime.state;
+    if (!workflowPromptLoss) return;
+    const now: number = yield runtime.ctx.utcNow();
+    if ((workflowPromptLoss.retryAtMs ?? now) <= now) yield* settleWorkflowPromptLoss(runtime);
+}
+
+/** Issue 584: the next message, or null after the owed report of a lost prompt came due first and was made again. */
+// TLA+: docs/formal/workflow/continued-session/WfTurnVisit.tla ReportLoss
+function* dequeueOrReportPromptLoss(runtime: DurableSessionRuntime): Generator<any, any, any> {
+    const { ctx, state } = runtime;
+    const now: number = yield ctx.utcNow();
+    const waitMs = Math.max(NON_BLOCKING_TIMER_MS, (state.workflowPromptLoss?.retryAtMs ?? now) - now);
+    const race: any = yield ctx.race(ctx.dequeueEvent("messages"), ctx.scheduleTimer(waitMs));
+    if (race.index === 1) {
+        yield* settleWorkflowPromptLoss(runtime);
+        return null;
+    }
+    return typeof race.value === "string" ? JSON.parse(race.value) : race.value;
+}
+
 /**
  * 1.0.82 (issue 192, R3): queued work runs at once instead of waiting for the
  * armed timer, the next message or the digest window to close.
@@ -664,6 +731,8 @@ function intakeDeadlineFirst(runtime: DurableSessionRuntime): boolean {
 function shouldRunQueuedWorkNow(runtime: DurableSessionRuntime, stash: any[]): boolean {
     const { state } = runtime;
     if (state.pendingShutdown) return false;
+    // Issue 584: what is queued behind a refused turn waits for that turn, not for a timer. An arrival asked the gate once.
+    if (gateHoldsTurn(state)) return false;
     const timer = state.activeTimer;
     const digestOpen = Boolean(state.pendingChildDigest && !state.pendingChildDigest.ready);
     if (!timer && !digestOpen) return false;
@@ -765,6 +834,27 @@ function* releaseTimerForOwnedRetry(runtime: DurableSessionRuntime, stash: any[]
     runtime.ctx.traceInfo("[drain] ownedRetry: the owed retry goes first; the agent wait is kept, and its poll runs after it");
 }
 
+/**
+ * The armed timer fired: it becomes a timer item. A gate's timer that holds a refused turn (issue 584) is only cleared: the
+ * turn is due then, as itself, and needs no wake.
+ */
+function* fireActiveTimer(runtime: DurableSessionRuntime, stash: any[], timer: ActiveTimer, firedAtMs: number): Generator<any, void, any> {
+    const { state } = runtime;
+    if (gateHoldsTurn(state)) {
+        // TLA+: docs/formal/workflow/continued-session/WfTurnVisit.tla GateOpens
+        // TLA+: docs/formal/session-orchestration/OwnedRetry.tla GateWaitEnds
+        if (timer.type === "wait") {
+            yield runtime.manager.recordSessionEvent(runtime.input.sessionId, [{
+                eventType: "session.wait_completed",
+                data: { seconds: Math.round(timer.originalDurationMs / 1000) },
+            }]);
+        }
+    } else {
+        stash.push({ kind: "timer", timer: { ...timer }, firedAtMs });
+    }
+    state.activeTimer = null;
+}
+
 /** Timer items whose only effect is on the hold window; they run no turn. */
 const HOLD_TIMER_TYPES = new Set(["idle", "input-grace"]);
 
@@ -854,6 +944,10 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
     const updateChronology = (entry: object) => digestTakenAt.get(entry) ?? Number.MAX_SAFE_INTEGER;
     let drainedIterations = 0;
 
+    // Issue 584: a report of a lost prompt that is due is made before a pass, here and before the pre-dispatch sweep. The timer
+    // below fires only when no message comes, and each pass takes at most 50 of them.
+    yield* reportDuePromptLoss(runtime);
+
     for (let i = 0; i < MAX_DRAIN_PER_TURN; i++) {
         drainedIterations = i + 1;
         let msg: any = null;
@@ -887,7 +981,7 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
             if (race.index === 1) break;
             msg = typeof race.value === "string" ? JSON.parse(race.value) : race.value;
 
-        } else if (state.ownedRetry !== null && !state.pendingShutdown) {
+        } else if (state.ownedRetry !== null && !state.pendingShutdown && !gateHoldsTurn(state)) {
             // 1.0.83 (ordinary retry ownership; review Q-W2-7): decide sends
             // the owed retry next, so drain never waits for an armed timer or
             // the digest window: it sweeps the queue once, commands first,
@@ -938,6 +1032,11 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
                 msg = typeof raced.value === "string" ? JSON.parse(raced.value) : raced.value;
             }
 
+        } else if ((state.activeTimer || (state.pendingChildDigest && !state.pendingChildDigest.ready) || intakeDueAtMs(state.intake) !== null)
+            && promptLossReportFirst(runtime)) {
+            // Issue 584: the report of a lost prompt is due before the armed timer (a gate's can take hours) and the intake's write.
+            msg = yield* dequeueOrReportPromptLoss(runtime);
+
         } else if (intakeDeadlineFirst(runtime)) {
             // 1.0.83 (design 5.4, N2; review of b92ff04b, P2-3): the intake's
             // due write is the earliest deadline. Drain races the queue for
@@ -978,8 +1077,7 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
                             continue;
                         }
                     } else {
-                        stash.push({ kind: "timer", timer: { ...candidate.timer }, firedAtMs: now });
-                        state.activeTimer = null;
+                        yield* fireActiveTimer(runtime, stash, candidate.timer, now);
                         continue;
                     }
                 } else if (state.pendingChildDigest && state.pendingChildDigest.updates.length > 0) {
@@ -996,8 +1094,7 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
                 if (race.index === 1) {
                     if (candidate.kind === "active" && candidate.timer) {
                         const firedAt: number = yield ctx.utcNow();
-                        stash.push({ kind: "timer", timer: { ...candidate.timer }, firedAtMs: firedAt });
-                        state.activeTimer = null;
+                        yield* fireActiveTimer(runtime, stash, candidate.timer, firedAt);
                     } else if (state.pendingChildDigest && state.pendingChildDigest.updates.length > 0) {
                         state.pendingChildDigest.ready = true;
                         break;
@@ -1033,8 +1130,13 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
             } else {
                 publishStatus(runtime, "idle");
             }
-            const rawMsg: any = yield ctx.dequeueEvent("messages");
-            msg = typeof rawMsg === "string" ? JSON.parse(rawMsg) : rawMsg;
+            // Issue 584: an owed report of a lost prompt is made again also when nothing else wakes the session.
+            if (state.workflowPromptLoss) {
+                msg = yield* dequeueOrReportPromptLoss(runtime);
+            } else {
+                const rawMsg: any = yield ctx.dequeueEvent("messages");
+                msg = typeof rawMsg === "string" ? JSON.parse(rawMsg) : rawMsg;
+            }
 
         } else {
             const msgTask = ctx.dequeueEvent("messages");
@@ -1182,6 +1284,13 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
         }
 
         if (msg.prompt) {
+            if (state.ownedRetry?.refused && isProviderWakeSender(msg.sender)) {
+                // Issue 584: the provider's budget changed. The refused turn asks the gate again; the wake itself starts none,
+                // also when the gate's wait has ended already and that turn is next.
+                ctx.traceInfo(`[drain] a provider wake for a refused turn that is owed`);
+                if (gateHoldsTurn(state)) state.activeTimer = null;
+                continue;
+            }
             const incomingClientMessageIds: string[] = validClientMessageIds(msg.clientMessageIds);
             if (promptIdsIntersectCancellation(runtime, incomingClientMessageIds)) {
                 ctx.traceInfo(`[drain] dropping incoming prompt cancelled by tombstone (ids=${incomingClientMessageIds.join(",")})`);
@@ -1228,7 +1337,11 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
             const priorInterruptedCron = state.interruptedCronTimer;
             const priorWaitingForAgentIds = state.waitingForAgentIds;
 
-            if (state.activeTimer?.type === "wait") {
+            if (gateHoldsTurn(state)) {
+                // Issue 584: the message goes behind the refused turn, as it is. The gate is asked once for its arrival.
+                ctx.traceInfo(`[drain] a prompt arrived behind a refused turn, which asks the ${timerGate(state.activeTimer)} gate again first`);
+                state.activeTimer = null;
+            } else if (state.activeTimer?.type === "wait") {
                 const now: number = yield ctx.utcNow();
                 const remainingMs = Math.max(0, state.activeTimer.deadlineMs - now);
                 const remainingSec = Math.round(remainingMs / 1000);
@@ -1359,7 +1472,7 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
                 } else {
                     withDigest = flushPendingChildDigestIntoPrompt(runtime, userPrompt) ?? userPrompt;
                 }
-                if (isFifoItemTooLarge({ ...baseItem, prompt: withDigest })) {
+                if (isFifoItemTooLarge({ ...baseItem, ...CHILD_DIGEST_KEY_ROOM, prompt: withDigest })) {
                     // 1.0.82 (defect E): the digest stays buffered for a later
                     // turn rather than making this prompt too large to queue.
                     ctx.traceInfo(`[drain] the child digest would make the prompt too large to queue; kept the digest buffered`);
@@ -1715,17 +1828,25 @@ export function* decide(runtime: DurableSessionRuntime): Generator<any, boolean,
         return true;
     }
 
+    // Issue 584: a refused turn waits for its gate, and nothing starts before it: every other turn would be refused too.
+    if (gateHoldsTurn(state)) return false;
+
     // Priority 2a (1.0.83, ordinary retry ownership; reviews D-W2-1, Q-W2-7):
     // the owed retry of a failed turn goes before any other turn, held by no
     // agent wait (drain keeps the wait and queues its poll), but not during a
     // graceful shutdown. Only this dispatch takes the retry's own prompt
     // contract, its count and thrown-turn key and the intake's retry marker
     // (intakeBeforeAttempt); the pending prompt and its fields stay the
-    // follow-ups', which go after it.
+    // follow-ups', which go after it. A turn that a gate refused is owed the
+    // same way (issue 584), with its words and its note apart.
+    // TLA+: docs/formal/workflow/continued-session/WfTurnVisit.tla TakeOwed
+    // TLA+: docs/formal/session-orchestration/OwnedRetry.tla DispatchRetry
     const ownedRetry = state.pendingShutdown ? null : state.ownedRetry;
     if (ownedRetry !== null) {
         state.ownedRetry = null;
         runtime.ownedRetryAttempt = { retryCount: ownedRetry.retryCount, thrownTurnKey: ownedRetry.thrownTurnKey };
+        runtime.turnChildDigest = ownedRetry.childDigest ?? null;
+        if (ownedRetry.refused) runtime.intakeStimulus = "gate_retry";
         yield* processPrompt(
             runtime,
             ownedRetry.prompt,
@@ -1736,6 +1857,7 @@ export function* decide(runtime: DurableSessionRuntime): Generator<any, boolean,
             ownedRetry.sender ?? undefined,
             ownedRetry.attachments.length > 0 ? ownedRetry.attachments : undefined,
             ownedRetry.promptRecorded === true,
+            ownedRetry.refused ? { note: ownedRetry.note } : undefined,
         );
         return true;
     }
@@ -1751,6 +1873,8 @@ export function* decide(runtime: DurableSessionRuntime): Generator<any, boolean,
         const pendingAttachments = state.pendingAttachments;
         const pendingClientMessageIds = state.pendingClientMessageIds;
         const pendingSender = state.pendingSender;
+        runtime.turnChildDigest = state.promptChildDigest;
+        state.promptChildDigest = null;
         state.pendingPrompt = undefined;
         state.bootstrapPrompt = false;
         state.pendingRequiredTool = undefined;
@@ -1796,6 +1920,7 @@ export function* decide(runtime: DurableSessionRuntime): Generator<any, boolean,
         }
     }
     if (next?.kind === "prompt" && Array.isArray(next.clientMessageIds) && next.clientMessageIds.length > 0) {
+        yield* reportDuePromptLoss(runtime);
         yield* sweepMessagesBeforePromptDispatch(runtime);
         if (state.orchestrationResult !== null) return true;
     }
@@ -1887,6 +2012,7 @@ export function* decide(runtime: DurableSessionRuntime): Generator<any, boolean,
                 mergedRequiredTool ??= state.pendingRequiredTool;
                 state.pendingRequiredTool = undefined;
                 runtime.intakeStimulus = "message";
+                runtime.turnChildDigest = takeChildDigestOfPrompts(runtime, [item, ...merged]);
                 yield* processPrompt(
                     runtime,
                     mergedPrompt,
@@ -2007,6 +2133,7 @@ function* processPendingChildDigest(runtime: DurableSessionRuntime): Generator<a
 
     // 1.0.83 (design 5.5): every path below starts the digest's turn; a child update is a message from a session.
     runtime.intakeStimulus = "message";
+    runtime.turnChildDigest = state.pendingChildDigest;
     if (state.activeTimer?.type === "wait") {
         const now: number = yield ctx.utcNow();
         const remainingMs = Math.max(0, state.activeTimer.deadlineMs - now);

@@ -188,7 +188,10 @@ type TurnResultVariant =
     // workspace wait carries the failure `code`, the `workerNodeId` that
     // failed, and the provider's `retryAfterMs`; the orchestration picks the
     // wait length, and `seconds` is only a fallback for older handlers.
-    | ({ type: "wait"; seconds: number; reason: string; preserveWorkerAffinity?: boolean; material?: boolean; budget?: boolean; gate?: "budget" | "workspace"; code?: string; workerNodeId?: string; retryAfterMs?: number; content?: string; events?: CapturedEvent[] } & QueuedTurnActionCarrier)
+    //
+    // `workflowStep` (issue 584), on a gate's refusal only: the session is a Workflow agent state's (the Workflow store
+    // says so), and the orchestration keeps the refused turn whole.
+    | ({ type: "wait"; seconds: number; reason: string; preserveWorkerAffinity?: boolean; material?: boolean; budget?: boolean; gate?: "budget" | "workspace"; code?: string; workerNodeId?: string; retryAfterMs?: number; workflowStep?: true; content?: string; events?: CapturedEvent[] } & QueuedTurnActionCarrier)
     | ({ type: "signal_wait"; mode: import("./session-signals.js").SignalWaitMode; action: "wait" | "cancel"; names?: string[]; timeoutSeconds?: number; reason?: string; content?: string; events?: CapturedEvent[] } & QueuedTurnActionCarrier)
     | ({ type: "cron"; action: "set"; intervalSeconds: number; reason: string; events?: CapturedEvent[] } & QueuedTurnActionCarrier)
     | ({ type: "cron"; action: "cancel"; events?: CapturedEvent[] } & QueuedTurnActionCarrier)
@@ -206,7 +209,8 @@ type TurnResultVariant =
     | ({ type: "set_workspace"; workspace: SessionWorkspace | null; path?: string | null; extraPaths?: Record<string, string>; events?: CapturedEvent[] } & QueuedTurnActionCarrier)
     | ({ type: "set_workspace_extra"; extra: Record<string, SessionWorkspaceExtra | null>; path?: string | null; extraPaths?: Record<string, string>; events?: CapturedEvent[] } & QueuedTurnActionCarrier)
     | { type: "cancelled" }
-    | { type: "stopped"; reason?: string; events?: CapturedEvent[] }
+    // `notRun` (issue 584): the turn's Workflow visit was over when the turn started, so nothing of it reached the model.
+    | { type: "stopped"; reason?: string; notRun?: true; events?: CapturedEvent[] }
     // `transportLoss` (issue 329): the turn ended because its Copilot runtime connection was lost (the runtime
     // exited, or the SDK reported the connection gone when the turn's error was raised). Only ManagedSession sets it,
     // from typed evidence; the activity then drops the warm session and does not commit. The orchestration never
@@ -1386,6 +1390,11 @@ export interface OrchestrationInput {
     transcriptEpoch?: number;
     /** One-shot: the next turn is the first of a fresh epoch (dispatches as runTurn2). */
     epochStartPending?: boolean;
+    /**
+     * 1.0.89 (issue 584): the resume package of a conversation that starts with an owed turn (a refused or a failed one). Every turn is sent it
+     * until the first turn of the epoch is proven.
+     */
+    epochBootstrap?: string;
     /** In-flight regeneration pipeline state, carried across non-flip CANs. */
     regen?: RegenState;
     /** Post-flip boundary record; consumed by the new execution's first drain. */
@@ -1563,6 +1572,21 @@ export interface OrchestrationInput {
             observedAtMs: number;
         }>;
     };
+    /**
+     * 1.0.89 (issue 584): the child updates that turns which were not run gave back. The next turn that starts takes them,
+     * whatever starts it. They open no window and start no turn, and a new update does not join them.
+     */
+    returnedChildDigest?: NonNullable<OrchestrationInput["pendingChildDigest"]>;
+    /**
+     * 1.0.89 (issue 584): the child updates that the text of `prompt` holds, as data (the result of an agent wait). A turn
+     * that is not run gives them back.
+     */
+    promptChildDigest?: NonNullable<OrchestrationInput["pendingChildDigest"]>;
+    /**
+     * 1.0.89 (issue 584): the child updates that a queued prompt's text holds, for each prompt too large to carry them on its
+     * own queue item. The item names its key (`carriedChildDigestKey`).
+     */
+    queuedChildDigests?: Record<string, NonNullable<OrchestrationInput["pendingChildDigest"]>>;
     /**
      * 1.0.82: child updates whose status lookup was put off because user work
      * was queued (the lookup would have delayed it). Settled from the listing

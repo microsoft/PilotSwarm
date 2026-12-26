@@ -8,6 +8,8 @@ import type {
 } from "../types.js";
 import {
     clearPendingChildDigest,
+    joinChildDigests,
+    observedChronology,
     publishStatus,
     queueFollowup,
     writeCommandResponse,
@@ -740,6 +742,34 @@ export function* finalizePendingShutdown(runtime: DurableSessionRuntime): Genera
     yield* cancelSession(runtime, shutdown.reason, shutdown.commandId, shutdown.mode === "delete", shutdown.requestedBy);
 }
 
+/**
+ * Issue 584: the follow-up of an agent wait holds the sub-agents' results as text. Keep them as data too, so that its turn can
+ * give them back when it is not run: for each target the settled status and result that the follow-up tells, and every other
+ * buffered update. A target's buffered update can be an older note: a poll finds how it ended before its update arrives. So the
+ * note never gives the status or the next wake, and gives its summary only when its text is still the newest.
+ */
+function keepAgentWaitResults(runtime: DurableSessionRuntime, targetIds: readonly string[]): void {
+    const { state } = runtime;
+    const buffered = state.pendingChildDigest?.updates ?? [];
+    const told = state.subAgents.filter((agent) => targetIds.includes(agent.orchId)).map((agent) => {
+        const update = buffered.find((entry) => entry.sessionId === agent.sessionId);
+        const { status } = agent;
+        const content = agent.result ?? update?.content;
+        return {
+            sessionId: agent.sessionId,
+            updateType: status === "failed" || status === "cancelled" ? status : "completed",
+            ...(status === "input_required" || status === "waiting" ? {} : { state: status }),
+            ...(content ? { content } : {}),
+            ...(update?.summary && update.content === content ? { summary: update.summary } : {}),
+            observedAtMs: update?.observedAtMs ?? 0,
+        };
+    });
+    const others = buffered.filter((entry) => !told.some((one) => one.sessionId === entry.sessionId));
+    if (told.length + others.length === 0) return;
+    const digest: PendingChildDigest = { startedAtMs: 0, updates: [...told, ...others] };
+    state.promptChildDigest = state.promptChildDigest ? joinChildDigests(state.promptChildDigest, digest, observedChronology) : digest;
+}
+
 export function* maybeResolveAgentWaitCompletion(runtime: DurableSessionRuntime): Generator<any, boolean, any> {
     const { state } = runtime;
     const allSettled = state.waitingForAgentIds?.every((targetId) => {
@@ -756,6 +786,7 @@ export function* maybeResolveAgentWaitCompletion(runtime: DurableSessionRuntime)
     }
 
     queueFollowup(runtime, buildWaitForAgentsFollowup(state.subAgents, state.waitingForAgentIds));
+    keepAgentWaitResults(runtime, state.waitingForAgentIds);
     state.waitingForAgentIds = null;
     clearPendingChildDigest(runtime);
     state.activeTimer = null;
@@ -1226,6 +1257,7 @@ export function* handleSubAgentAction(
 
             if (stillRunning.length === 0) {
                 queueFollowup(runtime, buildWaitForAgentsFollowup(state.subAgents, targetIds));
+                keepAgentWaitResults(runtime, targetIds);
                 return true;
             }
 

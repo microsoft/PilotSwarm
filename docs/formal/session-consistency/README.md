@@ -8,7 +8,7 @@ TLC checks nine promises on it. A TLC pass is a bounded check, not a proof.
 |---|---|
 | Code the model is bound to | `6951613a` (issue 520 guard-only with fixed constant guard message on top of `498c7bf0`; orchestration 1.0.88). |
 | Last TLC run | 2026-12-14 (PST), directed run of 22 edited/new/`BRefuse > 0` cases at `6951613a` (plus 17 unchanged `Head0 = none` / `Fix` directed cases verified at `b48d49b6` and 154 unchanged unreachable cases carried from `e5785173` / `b48d49b6`), TLC 2.19 (`tla2tools.jar` v1.7.4), `-workers 2 -Xmx2g` |
-| Result | 193 cases: 22 of 22 directed cases as expected on `6951613a` (total 59 pass, 134 expected violations), 0 timeouts |
+| Result | 193 cases: 22 of 22 directed cases as expected on `6951613a` (total 59 pass, 134 expected violations), 0 timeouts. 7 more cases for issue #584 (section 4.3): 7 of 7 as expected |
 | Plain-English version | [TurnConsistency.plain.md](TurnConsistency.plain.md) |
 | Promises, written first | [promises.md](promises.md) |
 | Code map | [CORRESPONDENCE-6951613a.md](CORRESPONDENCE-6951613a.md) |
@@ -95,7 +95,8 @@ The full run takes about 22 minutes with two TLC workers. 3 cases take more than
 
 ## 4. The promises and the configurations that check them
 
-Each promise is one or more invariants or action properties. The model has 24 promise checks and `TypeOK`.
+Each promise is one or more invariants or action properties. The model has 26 promise checks and `TypeOK`.
+Two of them (P10) apply only where prompts name a Workflow visit (`Visit` is not `"off"`). The other 24 are the checks of the tables below.
 The table says which findings break each promise on main.
 
 | Promise | Checks in the model | Broken on main by |
@@ -109,6 +110,7 @@ The table says which findings break each promise on main.
 | P7 An unsaved reply has a record | `Inv_UnsavedReplyRecorded` | F2, F5, F9 |
 | P8 A delete leaves nothing open | `Inv_DeleteClosesControls`, `Inv_DeletedRowQuiet` | F13 |
 | P9 A final failure stays visible | `Inv_FailureStaysVisible` | F4d, F4e, F10, F10c |
+| P10 The stored Workflow visit is the newest that a turn was started for (issue #584) | `Inv_StoredVisitIsNewestStarted`, `Prop_StoredVisitForward` | - |
 | Progress: every prompt ends | `Prop_TurnsEnd` under `LiveSpec`, `Inv_OrchWriteLands` | F12 |
 
 Eight notes on what the checks mean:
@@ -170,6 +172,8 @@ What the split does not check:
 - Any budget above the value in the case. Section 10 lists the bounds.
 
 ### 4.2 Results of the last full run
+
+The full run was before issue #584. That change adds the constant `Visit` (`"off"` in every earlier case) and one field of the session row, which turn start writes (migration 0113). Section 4.3 has its cases.
 
 A passing case explored its whole state space. For a violation the count stops at the counterexample.
 
@@ -385,6 +389,23 @@ For the other finding cases the note in `cases.json` says which variants the log
 | `Path_NoStaleErrorText` | `Inv_StaleLeavesNewerRow`: the stale write replaces the give-up's error text | `find.f4e-stale-error-text` |
 | `Prop_Path_NoFatalOverSnapshot` | `Prop_HeadKeepsTurns`: the writer is the commit of the replay's fatal error | `find.f11-fatal-commit-moves-back` |
 | `Path_NoErrorResetToIdle` | `Inv_FailureStaysVisible`: both reads come after the give-up, and the write is `idle` | `find.f10-as-filed` |
+
+### 4.3 Issue #584: turn start also stores the Workflow visit
+
+`TStart` stores the newer of the stored visit and the visit that the turn's prompt names, in the same transaction. A stale start stores nothing. Prompts can come in the visits' order, or a later visit's prompt first.
+Run on 2026-12-22 (TLC 2.19, JDK 21, two workers): 7 of 7 as expected.
+
+| Case | Failures | Expected | Result |
+|---|---|---|---|
+| `visit.in-order` | BCms 2, BLock 1, BCrash 1 | PASS | 10,786,766 generated, 3,959,161 distinct states |
+| `visit.late-first` | BCms 2, BLock 1, BCrash 1 | PASS | the same counts |
+| `visit.mixed` | BCms 1, BLock 1, worker b older | PASS | 182,410 / 83,851 |
+| `fault.visit-last` | none; the last start wins | safety | `Inv_StoredVisitIsNewestStarted` violated |
+| `fault.visit-stale` | BCms 2, BLock 1, BCrash 1; a refused start writes its visit | safety | `Inv_StoredVisitIsNewestStarted` violated |
+| `fault.visit-apart` | none; the visit has a write of its own | safety | `Inv_StoredVisitIsNewestStarted` violated |
+| `wit.visit-hard-starts` | BCms 2, BLock 1, BCrash 1 | reached | one behavior with a stale start, a lost answer and a repeated start |
+
+With `Visit = "off"` the field keeps its first value, so the earlier cases have the states that they had. `tc.calm-warm` (64 states) and `tc.crash-new` (26,662 states) were run again and have the counts of section 4.2.
 
 ## 5. Findings
 

@@ -103,6 +103,11 @@
 (*   F466    #466, in progress: an exhausted retry keeps its error: a      *)
 (*           client's read no longer rewrites the row (FALSE: main)        *)
 (*   OldB    the workers that run a build without the 0109 client          *)
+(*   Visit   issue 584 (migration 0113): turn start also stores the        *)
+(*           Workflow visit that the turn's prompt names. "off": no prompt *)
+(*           names one. "in-order": prompt t names visit t. "late-first":  *)
+(*           prompt 1 names visit 2 and prompt 2 names visit 1, a prompt   *)
+(*           that arrives after a later visit's.                           *)
 (*                                                                         *)
 (* Fault removes one protection of the code, to show that a promise can    *)
 (* fail (see Faults). Fix adds a proposed fix that the code does not have, *)
@@ -135,7 +140,8 @@
 (*  - more than one session, more than two workers, more than MaxTurn      *)
 (*    prompts; turn contents, prompts, results beyond their kind;          *)
 (*  - timers, child sessions, message delivery, steers and carried steers, *)
-(*    the control cursor; the Workflow visit fence and intake;             *)
+(*    the control cursor; the Workflow visit fence (which turns run:       *)
+(*    WfTurnVisit.tla; here only the write of the stored visit) and intake;*)
 (*  - transcript epochs (session regeneration): one epoch, the legacy key  *)
 (*    family, where versioned commits and legacy uploads share one blob;   *)
 (*  - sessions without the lifecycle protocol (no store, or no snapshot    *)
@@ -193,13 +199,15 @@ CONSTANTS
     BStore, BLost, BStale, BCms, BLock, BCrash, BRt, BRefuse, BSweep, BStop, BErr, BDel, BRead,
     F317a, F317b, F317c, F376, F386, F329, F175, F466, F520,
     OldB,
+    Visit,
     Fault,
     Fix         \* proposed fixes that are NOT in the code (see Fixes); {} is the code
 
 W == {"a", "b"}
 Turns == 1..MaxTurn
 Faults == {"none", "no-adopt", "no-cas", "no-store-fence", "commit-stopped", "no-sentinel",
-           "no-wb-fence", "warm-no-compare", "no-drop-on-hydrate", "no-unpub-record"}
+           "no-wb-fence", "warm-no-compare", "no-drop-on-hydrate", "no-unpub-record",
+           "visit-last", "visit-stale", "visit-apart"}
 
 ASSUME MaxTurn \in 1..2 /\ MaxTry \in 1..3
 ASSUME Head0 \in {"none", "ver", "legacy"} /\ Warm0 \in BOOLEAN /\ DiskLoss \in BOOLEAN
@@ -236,6 +244,7 @@ ASSUME {F317a, F317b, F317c, F376, F386, F329, F175, F466, F520} \subseteq BOOLE
 Fixes == {"hydrate-key", "first-reset", "end-state", "fence-start", "fence-end", "fence-run",
           "cond-upload", "read-cond", "del-fence", "giveup-index", "legacy-swap"}
 ASSUME OldB \subseteq W /\ Fault \in Faults /\ Fix \subseteq Fixes
+ASSUME Visit \in {"off", "in-order", "late-first"} /\ (Fault \in {"visit-last", "visit-stale", "visit-apart"} => Visit # "off")
 
 VARIABLES
     \* the orchestration history, reduced
@@ -348,7 +357,7 @@ Init ==
                 [] Head0 = "ver" -> [k |-> "ver", v |-> 1, key |-> NoKey, c |-> Base, res |-> "ok", w |-> 0]
                 [] OTHER -> [k |-> "legacy", v |-> 0, key |-> NoKey, c |-> Base, res |-> "none", w |-> 0]
     /\ prev = NoHead
-    /\ cms = [st |-> "idle", act |-> 0, hi |-> (IF Head0 = "none" THEN 0 ELSE 1), aid |-> 0, wa |-> 0, ws |-> 0, rv |-> 0]
+    /\ cms = [st |-> "idle", act |-> 0, hi |-> (IF Head0 = "none" THEN 0 ELSE 1), aid |-> 0, wa |-> 0, ws |-> 0, rv |-> 0, vis |-> 0]
     /\ stop = [s |-> "none", t |-> 0, p |-> 0]
     /\ unp = {}
     /\ rec = NoRec /\ recp = NoRec
@@ -802,17 +811,27 @@ CmsRun(w) ==
              /\ UNCHANGED <<cms, gh>>
     /\ UNCHANGED <<orchV, d, wm, sw, tch, stoV, stop, unp, rec, recp, cr>>
 
+(* Issue 584: the visit that prompt t names, and the stored visit after    *)
+(* its turn start: the newer of the two, in the order of the visits, never *)
+(* the order of the starts (cms_workflow_newest_visit).                    *)
+VisitOf(t) == CASE Visit = "in-order" -> t [] Visit = "late-first" -> 3 - t [] OTHER -> 0
+NewVisit(t) == IF Fault = "visit-last" \/ VisitOf(t) > cms.vis THEN VisitOf(t) ELSE cms.vis
+(* ghost: the prompts whose turn start was applied *)
+Began(t) == IF Visit = "off" THEN {} ELSE {IF t = 1 THEN "began1" ELSE "began2"}
+
 (* T3, cms_turn_start: refuses an older turn index; else it names this     *)
 (* index as active (and, with 0109, this attempt). A Stop already there    *)
 (* ends the turn without a model run and without a writeback. With the     *)
-(* 0109 client a cancelled attempt sends nothing.                          *)
+(* 0109 client a cancelled attempt sends nothing. With 0113 the same       *)
+(* transaction stores the visit; a refused start stores nothing.           *)
 TStart(w) ==
     /\ at[w].pc = "tstart"
     /\ LET a == at[w]
            newAid == IF Fenced(w) THEN a.id ELSE 0
            changes == cms.act # a.ix \/ cms.hi # a.ix \/ cms.aid # newAid
            newc == [cms EXCEPT !.act = a.ix, !.hi = a.ix, !.aid = newAid, !.wa = Mark(@, a.id, changes),
-                               !.rv = IF changes THEN Rv ELSE @]
+                               !.rv = IF changes THEN Rv ELSE @,
+                               !.vis = IF Fault = "visit-apart" THEN @ ELSE NewVisit(a.t)]
            \* cms_turn_is_stopped: any "stopped" outcome recorded for this turn index, also one that the give-up of an
            \* earlier prompt recorded when every attempt of that prompt threw (the index did not grow)
            stopNow == stop.s \in {"open", "stopped"} /\ stop.t = a.ix
@@ -829,14 +848,19 @@ TStart(w) ==
           ELSE \/ /\ Has("cms") /\ Spend("cms")      \* the call fails after its retries; it was applied or not
                   /\ \E applied \in BOOLEAN :
                         /\ cms' = IF applied /\ lands THEN newc ELSE cms
-                        /\ gh' = IF applied /\ lands THEN gh \cup stale ELSE gh
+                        /\ gh' = IF applied /\ lands
+                                  THEN gh \cup stale \cup Began(a.t) \cup Flag("visitReplyLost", Visit # "off") ELSE gh
                   /\ Thrown(w)
                \/ /\ ~lands                           \* a newer turn already started: this one is stale
                   /\ Thrown(w)
-                  /\ UNCHANGED <<cms, bud, gh>>
+                  /\ cms' = IF Fault = "visit-stale" THEN [cms EXCEPT !.vis = VisitOf(a.t)] ELSE cms
+                  /\ gh' = gh \cup Flag("visitStale", Visit # "off")
+                  /\ UNCHANGED bud
                \/ /\ lands
-                  /\ cms' = newc
-                  /\ gh' = gh \cup stale \cup stray
+                  \* fault "visit-apart": the visit is stored by a write of its own after the start, which can be lost
+                  /\ cms' \in (IF Fault = "visit-apart" THEN {newc, [newc EXCEPT !.vis = NewVisit(a.t)]} ELSE {newc})
+                  /\ gh' = gh \cup stale \cup stray \cup Began(a.t)
+                              \cup Flag("visitTwice", Visit # "off" /\ Began(a.t) \subseteq gh)
                   /\ at' = CASE stopNow /\ a.cut -> [at EXCEPT ![w].pc = "ret", ![w].res = "cancelled"]
                              \* no writeback; the commit step returns it unpublished and records that; the turn end runs
                              [] stopNow /\ ~a.cut -> [at EXCEPT ![w].pc = "unp", ![w].res = "stopped", ![w].hc = "y"]
@@ -1388,7 +1412,8 @@ GhostFlags == {"warmStale", "deadReuse", "tornReuse", "staleOverNewerRow", "stal
                "staleCommit", "fencedWb", "unsavedNoRecord", "blind317", "openFail", "handoff", "handoffThrown",
                "strayStop", "orchWriteFailed", "fatal", "staleLossyDelete", "stopClosedByStale", "ranPastStop",
                "recovAdopt", "staleErrorText", "idleReadAfterGiveUp", "errorToIdleAsFiled", "guardThrew",
-               "guardTry1", "guardTry2", "guardTry3"}
+               "guardTry1", "guardTry2", "guardTry3",
+               "began1", "began2", "visitStale", "visitReplyLost", "visitTwice"}
 TypeOK ==
     /\ oT \in 1..(MaxTurn + 1) /\ oG \in 0..MaxG /\ oIx \in 1..MaxIx /\ oTry \in 0..MaxTry
     /\ hold \in 0..MaxId /\ nid \in 1..(MaxId + 1)
@@ -1409,6 +1434,7 @@ TypeOK ==
     /\ head \in Heads /\ prev \in Heads
     /\ cms.st \in {"idle", "running", "error", "failed"} /\ cms.act \in 0..MaxIx /\ cms.hi \in 0..MaxIx
     /\ cms.aid \in 0..MaxId /\ cms.wa \in 0..(MaxId + 1) /\ cms.ws \in 0..(MaxId + 1) /\ cms.rv \in 0..MaxRv
+    /\ cms.vis \in 0..2
     /\ stop.s \in {"none", "open", "stopped", "late"} /\ stop.t \in 0..MaxIx /\ stop.p \in 0..MaxTurn
     /\ unp \subseteq 1..MaxId
     /\ \A r \in {rec, recp} : r.ix \in 0..MaxIx /\ r.key \in Keys /\ r.q \in BOOLEAN
@@ -1466,6 +1492,17 @@ Inv_StopHitsItsPrompt == "strayStop" \notin gh
 (* (A failed orchestration is left out: a client's read shows it as failed  *)
 (* from the orchestration's own status and repairs the row. Finding F12.)  *)
 Inv_CmsQuietAtEnd == Quiescent /\ ~del /\ ~oDead => (cms.act = 0 /\ cms.st # "running")
+
+(* P10 (issue 584). A turn with no visit of its own works for the stored   *)
+(* visit. It is the newest visit that a turn was started for, whatever the *)
+(* order of the starts, the attempts that failed and the ones that lost    *)
+(* their lock ...                                                          *)
+Started == {t \in Turns : Began(t) \subseteq gh}
+Inv_StoredVisitIsNewestStarted ==
+    Visit # "off" => /\ \A t \in Started : cms.vis >= VisitOf(t)
+                     /\ cms.vis # 0 => \E t \in Started : cms.vis = VisitOf(t)
+(* ... and it never moves back.                                            *)
+Prop_StoredVisitForward == [][cms'.vis >= cms.vis]_cms
 
 (* P5. A stale attempt never changes what a newer attempt (or, later, the  *)
 (* orchestration) last wrote to the row ...                                *)
@@ -1589,6 +1626,8 @@ W_NoRecoveryAdoption == "recovAdopt" \notin gh
 (* The lossy replay's failed creation leaves a folder, and the activity's  *)
 (* common end commits the fatal error as a snapshot.                       *)
 W_NoFatalCommit == ~(head.k = "ver" /\ head.res = "fatal")
+\* Issue 584: one behaviour with a refused stale start, a start whose answer was lost, and a start made again.
+W_NoHardVisitStarts == ~({"visitStale", "visitReplyLost", "visitTwice", "began1", "began2"} \subseteq gh)
 W_NoGuardThrow == "guardThrew" \notin gh
 W_NoGuardGiveUp == ~(rep[1] = "gaveup" /\ {"guardTry1", "guardTry2", "guardTry3"} \subseteq gh
                      /\ head.k = "ver" /\ head.v = 1 /\ head.c = Base)

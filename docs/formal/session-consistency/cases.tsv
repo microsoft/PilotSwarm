@@ -191,3 +191,10 @@ wit.520-stale-lossy-delete	wit.520-stale-lossy-delete.cfg	TurnConsistency
 wit.recovery-adopts	wit.recovery-adopts.cfg	TurnConsistency
 wit.giveup-index-lossy-replay	wit.giveup-index-lossy-replay.cfg	TurnConsistency
 wit.fresh-by-design	wit.fresh-by-design.cfg	TurnConsistency
+visit.in-order	visit.in-order.cfg	TurnConsistency
+visit.late-first	visit.late-first.cfg	TurnConsistency
+visit.mixed	visit.mixed.cfg	TurnConsistency
+fault.visit-last	fault.visit-last.cfg	TurnConsistency
+fault.visit-stale	fault.visit-stale.cfg	TurnConsistency
+fault.visit-apart	fault.visit-apart.cfg	TurnConsistency
+wit.visit-hard-starts	wit.visit-hard-starts.cfg	TurnConsistency
