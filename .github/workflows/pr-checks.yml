@@ -52,7 +52,8 @@ jobs:
   sdk-unit-windows:
     name: Repository build and SDK unit tests (Windows)
     runs-on: windows-latest
-    timeout-minutes: 20
+    # 2x measured 5 min 6 s Windows / 5 min 22 s Linux.
+    timeout-minutes: 11
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -65,6 +66,8 @@ jobs:
         shell: pwsh
         run: Copy-Item .model_providers.example.json .model_providers.json
       - shell: bash
+        # 2x measured 190.5 s Windows / 116.9 s Linux (6.5 min target; integer ceiling).
+        timeout-minutes: 7
         run: npm run test:unit --workspace=pilotswarm-sdk
       - name: Validation campaign unit tests
         run: |
@@ -74,7 +77,8 @@ jobs:
   basic:
     name: Repository policy, build, and unit tests (Linux)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # 2x measured 5 min 6 s Windows / 5 min 22 s Linux.
+    timeout-minutes: 11
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -92,6 +96,8 @@ jobs:
       - name: Install public model catalog for unit tests
         run: cp .model_providers.example.json .model_providers.json
       - name: SDK API and unit tests
+        # 2x measured 190.5 s Windows / 116.9 s Linux (6.5 min target; integer ceiling).
+        timeout-minutes: 7
         run: |
           npm run test:api --workspace=pilotswarm-sdk
           npm run test:unit --workspace=pilotswarm-sdk
