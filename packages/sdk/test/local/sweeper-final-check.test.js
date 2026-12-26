@@ -108,7 +108,9 @@ async function untilLockWait(db, mode, pid, settled, timeoutMs = 20_000) {
     while (Date.now() < deadline) {
         if (done) return false;
         const sql = `SELECT pid, query, wait_event_type, wait_event FROM pg_stat_activity WHERE ${
-            mode === "blocker" ? "$1 = ANY(pg_blocking_pids(pid))" : "pid = $1 AND cardinality(pg_blocking_pids(pid)) > 0"
+            mode === "blocker"
+                // Not a virtualxid wait: that is a CREATE INDEX CONCURRENTLY of another test file (helpers/lock-waits.mjs).
+                ? "wait_event_type = 'Lock' AND wait_event <> 'virtualxid' AND $1 = ANY(pg_blocking_pids(pid))" : "pid = $1 AND cardinality(pg_blocking_pids(pid)) > 0"
         } ORDER BY pid LIMIT 1`;
         const blocked = (await db.query(sql, [pid])).rows[0];
         if (blocked) return blocked;

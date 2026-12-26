@@ -3,6 +3,7 @@ import pg from "pg";
 import { randomUUID } from "node:crypto";
 import { testTime, useSuiteEnv } from "../helpers/local-env.js";
 import { withClient } from "../helpers/local-workers.js";
+import { WAITS_ON_LOCK_OF_1 } from "../helpers/lock-waits.mjs";
 import { canonicalJson, sha256Hex } from "../../src/workflow/json.ts";
 import { WORKFLOW_TOOL_POLICY } from "../../src/workflow/tool-policy.ts";
 import { saveSessionWorkflowDefinition, startSessionWorkflowDefinition } from "../../src/workflow/session-definitions.ts";
@@ -209,7 +210,7 @@ async function blockedBy(pool, blockerPid, timeoutMs = 20_000) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
         const { rows } = await pool.query(
-            "SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) ORDER BY pid LIMIT 1", [blockerPid]);
+            `SELECT pid FROM pg_stat_activity WHERE ${WAITS_ON_LOCK_OF_1} ORDER BY pid LIMIT 1`, [blockerPid]);
         if (rows[0]) return rows[0].pid;
         await new Promise(resolve => setTimeout(resolve, 25));
     }

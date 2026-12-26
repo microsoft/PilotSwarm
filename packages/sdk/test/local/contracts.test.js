@@ -11,6 +11,10 @@
  *   - tool update after session eviction
  *   - worker exposes loaded agents list
  *
+ * The model is scripted: these are contracts of the request that the runtime
+ * sends and of the tools it runs. runtime-paths-real-model.test.js proves that
+ * a real model finds and uses an always-on tool.
+ *
  * Run: node --env-file=../../.env test/local/contracts.test.js
  */
 
@@ -22,10 +26,33 @@ import { withClient, defineTool, PilotSwarmWorker, composeSystemPrompt } from ".
 import { SessionManager } from "../../src/session-manager.ts";
 import { assert, assertEqual, assertIncludes, assertGreaterOrEqual, assertNotNull } from "../helpers/assertions.js";
 import { validateSessionAfterTurn } from "../helpers/cms-helpers.js";
-import { createAddTool, createMultiplyTool, ONEWORD_CONFIG, TOOL_CONFIG, TEST_GPT_MODEL } from "../helpers/fixtures.js";
+import { createAddTool, createMultiplyTool } from "../helpers/fixtures.js";
+import { answersFor, SCRIPTED_MODEL, SCRIPTED_PROVIDER, useScriptedModel } from "../helpers/scripted-suite.mjs";
+import { systemText } from "../helpers/scripted-model.mjs";
 
 const TIMEOUT = 180_000;
 const getEnv = useSuiteEnv(import.meta.url);
+/** The Copilot CLI picks its own tools by the model's name, so the scripted endpoint also serves this one. */
+const GPT_MODEL = "gpt-5.6-terra";
+/** The model calls one tool, then answers with what the tool returned. */
+const callAndRepeat = (name, args) => [{ tools: [{ name, args }] }, (_body, position) => ({ content: position.toolResults.join("\n") })];
+const model = useScriptedModel(import.meta.url, {
+    extraModels: [GPT_MODEL],
+    respond: answersFor({
+        "What is 100 + 200?": callAndRepeat("test_add", { a: 100, b: 200 }),
+        "Add 10 and 20": callAndRepeat("test_add", { a: 10, b: 20 }),
+        "Multiply 3 and 7": callAndRepeat("test_multiply", { a: 3, b: 7 }),
+        "What is 3+3?": [{ content: "6" }],
+        "Use the test_multiply tool to compute 7 * 8": callAndRepeat("test_multiply", { a: 7, b: 8 }),
+        "Wait 1 second": [{ tools: [{ name: "wait", args: { seconds: 1, reason: "contract" } }] }, { content: "Wait done" }],
+        "fetch both the agent code and the caller code": [
+            { tools: [{ name: "agent_secret" }, { name: "caller_secret" }] },
+            (_body, position) => ({ content: position.toolResults.join("\n") }),
+        ],
+        "First turn of the tool list check": [{ content: "first" }],
+        "Second turn of the tool list check": [{ content: "second" }],
+    }),
+});
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const LAYERED_PLUGIN_DIR = path.resolve(__dirname, "../fixtures/prompt-layering-plugin");
 const AGENT_TOOL_MERGE_PLUGIN_DIR = path.resolve(__dirname, "../fixtures/agent-tool-merge-plugin");
@@ -89,6 +116,14 @@ const EXPECTED_ALWAYS_ON_TOOL_NAMES = [
     "publish_canvas_app",
     "find_canvas_app",
     "load_skill",
+    // Declared for these coordinator sessions. A call can still be refused, for example without capability storage.
+    "set_session_model",
+    "regenerate_context",
+    "regenerate_agent",
+    "search_capabilities",
+    "load_agent_guidelines",
+    "list_session_capabilities",
+    "use_package",
 ];
 const EXPECTED_FRAMEWORK_DEFAULT_TOOL_NAMES = [
     ...EXPECTED_FRAMEWORK_ARTIFACT_TOOL_NAMES,
@@ -148,28 +183,6 @@ function canonicalizeToolNames(entries) {
         assert(typeof name === "string" && name.length > 0, "tool metadata should carry a name");
         return name === "multi_tool_use.parallel" ? "parallel" : name;
     }))].sort();
-}
-
-function parseToolNameArray(response) {
-    const trimmed = (response ?? "").trim();
-    try {
-        const parsed = JSON.parse(trimmed);
-        if (Array.isArray(parsed) && parsed.every((value) => typeof value === "string")) {
-            return parsed;
-        }
-    } catch {}
-
-    const start = trimmed.indexOf("[");
-    const end = trimmed.lastIndexOf("]");
-    if (start !== -1 && end !== -1 && end > start) {
-        const candidate = trimmed.slice(start, end + 1);
-        const parsed = JSON.parse(candidate);
-        if (Array.isArray(parsed) && parsed.every((value) => typeof value === "string")) {
-            return parsed;
-        }
-    }
-
-    throw new Error(`Expected a JSON string array response but got: ${JSON.stringify(response)}`);
 }
 
 class FakeCopilotSession {
@@ -314,6 +327,7 @@ async function testRegistryPlusSessionTools(env) {
 
         console.log(`  Add response: "${addResponse}"`);
         assert(addTracker.called, "add tool was not called");
+        assertIncludes(addResponse, "30", "the add result reached the model");
 
         console.log("  Sending: Multiply 3 and 7");
         const mulResponse = await session.sendAndWait(
@@ -325,6 +339,7 @@ async function testRegistryPlusSessionTools(env) {
 
         console.log(`  Multiply response: "${mulResponse}"`);
         assert(mulTracker.called, "multiply tool was not called");
+        assertIncludes(mulResponse, "21", "the multiply result reached the model");
         ("Registry + Per-Session Tools Combined");
     });
 }
@@ -392,7 +407,11 @@ async function testModeReplaceKeepsBase(env) {
         );
         console.log(`  Response: "${response}"`);
 
-        // If the wait tool wasn't available (base prompt removed), this would fail
+        assertEqual(response, "Wait done", "the wait tool ran and the turn went on");
+        const [request] = model().sessionRequests("Wait 1 second");
+        const prompt = systemText(request.body);
+        assertIncludes(prompt, "After waiting, say 'Wait done'", "the caller's system message is in the prompt");
+        assertIncludes(prompt, "# PilotSwarm Agent", "the base prompt stays under mode: replace");
         ("Mode Replace Keeps Base Prompt");
     });
 }
@@ -563,15 +582,9 @@ async function testTopLevelAgentToolMerging(env) {
             pluginDirs: [AGENT_TOOL_MERGE_PLUGIN_DIR],
         },
     }, async (client) => {
-        // MODEL VARIABILITY: the assertions below require the model to actually
-        // call BOTH tools in one turn. That is a behavioral expectation, not a
-        // contract one — the merged toolset is already correct by the time the
-        // prompt is sent. Models that answer with a single call, or narrate the
-        // answer instead of calling, fail here without anything being wrong in
-        // the tool-merging path. Pin a model known to fan out to both tools so a
-        // red here means the merge is broken, not that the model chose one tool.
+        // The scripted model calls both tools in one step. A tool that the merge
+        // lost has no handler, so its call returns no code.
         const session = await client.createSessionForAgent("toolmerge", {
-            model: TEST_GPT_MODEL,
             toolNames: ["caller_secret"],
         });
 
@@ -709,13 +722,13 @@ async function testGenericSessionsInheritFrameworkDefaultToolNames(env) {
     }
 }
 
-// ─── Test: LLM Sees Exact Always-On Toolset ─────────────────────
+// ─── Test: Model Request Carries Exact Always-On Toolset ─────────────────────
 
 // Workflows on demand (owner 2026-11-08T16:55Z; ef41ef20): a new session on a 1.0.83 turn, on a worker with durable
 // capability storage and no Workflow of its own, has Workflows off. It is declared enable_workflows in place of the
 // Workflow tools (spawn_workflow is declared nowhere since then), and its prompt carries the short paragraph, not the
-// guidance. The eval compares the model's list with the live metadata, which carries the CLI's own tools (bash, list_bash,
-// read_bash, stop_bash, …) too; no PilotSwarm change since 6290e66f declares or filters those.
+// guidance. The case compares the tools that the model request declares with the live metadata, which carries the CLI's own
+// tools (bash, list_bash, read_bash, stop_bash, …) too; no PilotSwarm change since 6290e66f declares or filters those.
 const EXPECTED_WORKFLOWS_OFF_TOOL_NAMES = ["enable_workflows"];
 const WORKFLOW_TOOL_NAMES_ABSENT_WHILE_OFF = [
     "workflow_definition",
@@ -727,15 +740,20 @@ const WORKFLOW_TOOL_NAMES_ABSENT_WHILE_OFF = [
     "complete_workflow_node",
 ];
 
-async function testLlmSeesExactAlwaysOnTools(env) {
+/** The CLI's own editing and search tools for each kind of model. */
+const CLI_TOOLS_BY_MODEL = [
+    { kind: "GPT", modelName: GPT_MODEL, present: ["apply_patch", "rg"], absent: ["create", "edit", "grep"] },
+    { kind: "Other", modelName: SCRIPTED_MODEL, present: ["create", "edit", "grep"], absent: ["apply_patch", "rg"] },
+];
+
+async function testModelRequestCarriesExactAlwaysOnTools(env, { modelName, present, absent }) {
     await withClient(env, {
         worker: { pluginDirs: [NO_TOOLS_AGENT_PLUGIN_DIR] },
     }, async (client, worker) => {
-        // This remains an LLM eval against metadata. SDK 1.0.34 exposes the
-        // invocation-only parallel wrapper but omits it from metadata and tool filtering,
-        // so the exception must be stated explicitly.
+        // The request is what the model sees. Asking a model to repeat its tool
+        // names measures its memory: the same request gave different lists.
         const session = await client.createSession({
-            model: TEST_GPT_MODEL,
+            model: `${SCRIPTED_PROVIDER}:${modelName}`,
             agentId: "coordinator",
             excludedTools: ["mcp:*"],
             systemMessage: {
@@ -744,19 +762,18 @@ async function testLlmSeesExactAlwaysOnTools(env) {
                     tool_efficiency: { action: "remove" },
                     last_instructions: { action: "remove" },
                 },
-                content:
-                    "For this interaction only, ignore your normal role and do not call any tools. " +
-                    "The authoritative namespace for this eval is session.rpc.tools.getCurrentMetadata().tools[].name. " +
-                    "The invocation-only parallel / multi_tool_use.parallel wrapper is outside that metadata namespace and must not be reported. " +
-                    "Return exactly one JSON array containing every actual metadata tool name exactly once, using only tool names as strings. " +
-                    "Do not include prose, markdown fences, explanations, or comments.",
+                content: "Tool list contract.",
             },
         });
+        /** The tools that the one model request of a turn declares. */
+        const declaredTools = (prompt) => {
+            const requests = model().sessionRequests().filter((request) => request.body.model === modelName && request.position.lastUserText.includes(prompt));
+            assertEqual(requests.length, 1, `one model request for: ${prompt}`);
+            // apply_patch is a "custom" tool; all others are functions.
+            return canonicalizeToolNames(requests[0].body.tools.map((tool) => tool.function?.name ?? tool.custom?.name));
+        };
 
-        const response1 = await session.sendAndWait(
-            "Return exactly one JSON array containing every session.rpc.tools.getCurrentMetadata().tools[].name exactly once, with no prose. The invocation-only parallel / multi_tool_use.parallel wrapper is outside that metadata namespace and must not be reported.",
-            TIMEOUT,
-        );
+        assertEqual(await session.sendAndWait("First turn of the tool list check.", TIMEOUT), "first", "turn 1 answered");
         const managed = worker.sessionManager.get(session.sessionId);
         assertNotNull(managed, "eval session should be active on the co-located worker");
         const copilotSession = managed.getCopilotSession();
@@ -769,6 +786,8 @@ async function testLlmSeesExactAlwaysOnTools(env) {
                 `required PilotSwarm tool should remain model-visible: ${toolName}`,
             );
         }
+        for (const toolName of present) assert(metadata1.includes(toolName), `the CLI should declare ${toolName} for ${modelName}`);
+        for (const toolName of absent) assert(!metadata1.includes(toolName), `the CLI should not declare ${toolName} for ${modelName}`);
         for (const toolName of EXPECTED_WORKFLOWS_OFF_TOOL_NAMES) {
             assert(metadata1.includes(toolName), `a new session with Workflows off should be declared ${toolName}`);
         }
@@ -776,27 +795,24 @@ async function testLlmSeesExactAlwaysOnTools(env) {
             assert(!metadata1.includes(toolName), `a new session with Workflows off should not be declared ${toolName}`);
         }
         assertEqual(
-            JSON.stringify(canonicalizeToolNames(parseToolNameArray(response1))),
+            JSON.stringify(declaredTools("First turn of the tool list check.")),
             JSON.stringify(metadata1),
-            "LLM-reported tool list should exactly match authoritative metadata on turn 1",
+            "the model request should declare exactly the authoritative metadata on turn 1",
         );
 
-        const response2 = await session.sendAndWait(
-            "Again, return exactly one JSON array containing every session.rpc.tools.getCurrentMetadata().tools[].name exactly once, with no prose. The invocation-only parallel / multi_tool_use.parallel wrapper is outside that metadata namespace and must not be reported.",
-            TIMEOUT,
-        );
+        assertEqual(await session.sendAndWait("Second turn of the tool list check.", TIMEOUT), "second", "turn 2 answered");
         const metadata2 = canonicalizeToolNames(
             (await copilotSession.rpc.tools.getCurrentMetadata()).tools,
         );
         assertEqual(
             JSON.stringify(metadata2),
             JSON.stringify(metadata1),
-            "authoritative model-facing metadata should remain stable across the eval",
+            "authoritative model-facing metadata should remain stable across the turns",
         );
         assertEqual(
-            JSON.stringify(canonicalizeToolNames(parseToolNameArray(response2))),
+            JSON.stringify(declaredTools("Second turn of the tool list check.")),
             JSON.stringify(metadata2),
-            "LLM-reported tool list should exactly match authoritative metadata on turn 2",
+            "the model request should declare exactly the authoritative metadata on turn 2",
         );
     });
 }
@@ -1039,7 +1055,9 @@ describe("Level 8: Contract Tests", () => {
     it("Replace Mode Still Layers Base Prompt", { timeout: TIMEOUT }, async () => {
         await testReplaceSystemMessageKeepsLayering(getEnv());
     });
-    it("LLM Sees Exact Always-On Toolset", { timeout: TIMEOUT }, async () => {
-        await testLlmSeesExactAlwaysOnTools(getEnv());
-    });
+    for (const expected of CLI_TOOLS_BY_MODEL) {
+        it(`Model Request Carries Exact Always-On Toolset (${expected.kind} model)`, { timeout: TIMEOUT }, async () => {
+            await testModelRequestCarriesExactAlwaysOnTools(getEnv(), expected);
+        });
+    }
 });

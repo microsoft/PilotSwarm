@@ -4,6 +4,12 @@
  * Covers: creating sessions with specific GitHub models,
  * verifying model is recorded in CMS, and model persists across turns.
  *
+ * The model-switch scenarios and the default-model case use a scripted model
+ * with two providers: they prove what the runtime does with a switch, so the
+ * model only has to call the tool. "Model Recorded in CMS After Turn",
+ * "Different Models on Same Worker" and "Mid-Session Model Switch" prove with
+ * real models which model served a turn.
+ *
  * Run: npx vitest run test/local/model-selection.test.js
  */
 
@@ -14,13 +20,14 @@ import { createTestEnv, preflightChecks, useSuiteEnv } from "../helpers/local-en
 import { withClient } from "../helpers/local-workers.js";
 import { assertEqual, assertNotNull, assertThrows } from "../helpers/assertions.js";
 import { createCatalog } from "../helpers/cms-helpers.js";
-import { TEST_CLAUDE_MODEL, TEST_GPT_MODEL } from "../helpers/fixtures.js";
+import { TEST_GPT_MODEL, TEST_SECOND_MODEL } from "../helpers/fixtures.js";
 import { ModelProviderRegistry, ManagedSession, PilotSwarmManagementClient, SessionManager } from "../../src/index.ts";
 import { detectFailedModelSwitch } from "../../src/orchestration/turn.ts";
 import { handleTurnResult, processPrompt } from "../../src/orchestration/turn.ts";
 import { handleCommand } from "../../src/orchestration/lifecycle.ts";
 import { emptyIntakeState } from "../../src/orchestration/intake-state.ts";
-import { findConfiguredModel, findSameProviderModel, matchesModel, isCompletedTurnOnModelAfter, assertRootTurnModel } from "../helpers/model-selection.mjs";
+import { answersFor, providerOfRequest, startScriptedCatalog, SCRIPTED_MODEL_REF } from "../helpers/scripted-suite.mjs";
+import { findConfiguredModel, findSameProviderModel, findSwitchTarget, matchesModel, isCompletedTurnOnModelAfter, assertRootTurnModel } from "../helpers/model-selection.mjs";
 
 const TIMEOUT = 180_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -120,10 +127,10 @@ async function testMidSessionModelSwitch(env) {
             const models = mgmt.listModels();
             const originalModel = findConfiguredModel(models, TEST_GPT_MODEL);
             assertNotNull(originalModel, `configured original model for ${TEST_GPT_MODEL}`);
-            const claudeModel = findConfiguredModel(models, TEST_CLAUDE_MODEL);
-            assertNotNull(claudeModel, `configured Claude model for ${TEST_CLAUDE_MODEL}`);
-            const targetModel = claudeModel.qualifiedName;
-            const targetShort = claudeModel.modelName;
+            const secondModel = findConfiguredModel(models, TEST_SECOND_MODEL);
+            assertNotNull(secondModel, `configured second model for ${TEST_SECOND_MODEL}`);
+            const targetModel = secondModel.qualifiedName;
+            const targetShort = secondModel.modelName;
             console.log(`  Switching to ${targetModel}...`);
             await mgmt.setSessionModel(session.sessionId, targetModel);
             console.log("  Management model switch accepted; sending next turn...");
@@ -134,7 +141,7 @@ async function testMidSessionModelSwitch(env) {
             const catalog = await createCatalog(env);
             try {
                 const row = await catalog.getSession(session.sessionId);
-                assertEqual(matchesModel(row.model, claudeModel), true, `model switched to ${targetShort} (got ${row.model})`);
+                assertEqual(matchesModel(row.model, secondModel), true, `model switched to ${targetShort} (got ${row.model})`);
                 const buckets = await catalog.getSessionTokensByModel(session.sessionId);
                 assertEqual(buckets.length >= 2, true, `two model buckets after switch (got ${buckets.length})`);
                 const turns = await catalog.getSessionTurnMetrics(session.sessionId);
@@ -142,7 +149,7 @@ async function testMidSessionModelSwitch(env) {
                 assertEqual(orderedTurns.length >= 2, true, `at least two turn metrics after switch (got ${orderedTurns.length})`);
                 assertEqual(matchesModel(orderedTurns[0].model, originalModel), true, `first turn uses original model (got ${orderedTurns[0].model})`);
                 assertEqual(
-                    matchesModel(orderedTurns[orderedTurns.length - 1].model, claudeModel),
+                    matchesModel(orderedTurns[orderedTurns.length - 1].model, secondModel),
                     true,
                     `next turn uses switched model (got ${orderedTurns[orderedTurns.length - 1].model})`,
                 );
@@ -182,8 +189,30 @@ async function testMidSessionModelSwitch(env) {
  *   - no lossy handoff and a one-shot runtime-model notice injected next prompt
  */
 async function runModelSwitchScenario(env, { initiator, relationship }) {
+    const scripted = await startScriptedCatalog("model-switch", {
+        extraModels: ["scripted-model-two"],
+        providers: ["scripted-other"],
+        respond: answersFor({
+            "Say hello": [{ content: "Hello" }],
+            "Call the set_session_model tool exactly once": [
+                (_body, position) => ({ tools: [{ name: "set_session_model", args: { model: /exact model `([^`]+)`/.exec(position.lastUserText)[1] } }] }),
+                { content: "Switched." },
+            ],
+            "Reply with exactly: READY": [{ content: "READY" }],
+            // The runtime's own prompt after an accepted switch.
+            "Continue": [{ content: "Continuing." }],
+        }),
+    });
+    try {
+        await switchModel(env, scripted, { initiator, relationship });
+    } finally {
+        await scripted.close();
+    }
+}
+
+async function switchModel(env, { modelProvidersPath, model: endpoint }, { initiator, relationship }) {
     await withClient(env, {}, async (client) => {
-        const fromModel = TEST_GPT_MODEL;
+        const fromModel = SCRIPTED_MODEL_REF;
         const session = await client.createSession({ model: fromModel });
         await session.sendAndWait("Say hello", TIMEOUT);
 
@@ -192,7 +221,7 @@ async function runModelSwitchScenario(env, { initiator, relationship }) {
             duroxideSchema: env.duroxideSchema,
             cmsSchema: env.cmsSchema,
             factsSchema: env.factsSchema,
-            modelProvidersPath: env.modelProvidersPath,
+            modelProvidersPath,
         });
         await mgmt.start();
         const catalog = await createCatalog(env);
@@ -203,11 +232,7 @@ async function runModelSwitchScenario(env, { initiator, relationship }) {
             const target = relationship === "same"
                 ? findSameProviderModel(models, from)
                 : models.find((model) => model.providerId && model.providerId !== from.providerId);
-            if (!target) {
-                console.warn(`  ⚠️  SKIP ${initiator}/${relationship}: no ${relationship}-provider target configured for ${from.qualifiedName}. ` +
-                    `Configure a second provider in .model_providers.json to exercise this case end-to-end.`);
-                return;
-            }
+            assertNotNull(target, `${relationship}-provider target for ${from.qualifiedName}`);
             const fromQ = from.qualifiedName;
             const targetQ = target.qualifiedName;
             const crossProvider = from.providerId !== target.providerId;
@@ -232,6 +257,12 @@ async function runModelSwitchScenario(env, { initiator, relationship }) {
 
             const targetShort = target.modelName;
             const fromShort = from.modelName;
+            // Both providers have a model of the same name, so the metric of the turn that asked for the switch matches the
+            // target too. The answer to the runtime's own prompt shows that the continuation ran. Then wait for its end.
+            const { event: continued } = await pollForEvent(catalog, session.sessionId,
+                (event) => event.seq > boundarySeq && event.eventType === "assistant.message" && event.data?.content === "Continuing.", "the automatic continuation's answer");
+            await pollForEvent(catalog, session.sessionId,
+                (event) => event.seq > continued.seq && event.eventType === "session.turn_completed", "the end of the automatic continuation");
             await pollForTurnMetric(
                 catalog,
                 session.sessionId,
@@ -240,7 +271,14 @@ async function runModelSwitchScenario(env, { initiator, relationship }) {
             );
 
             const postResp = await session.sendAndWait("Reply with exactly: READY", TIMEOUT);
-            assertNotNull(postResp, "post-switch turn returned");
+            assertEqual(postResp, "READY", "post-switch turn returned");
+            // Each provider has its own credential, so a request shows which binding the worker used.
+            const routes = (prompt) => endpoint.sessionRequests().filter((request) => request.position.lastUserText.includes(prompt))
+                .map((request) => `${providerOfRequest(request)}:${request.body.model}`);
+            assertEqual(routes("Say hello").join(), fromQ, "the first request goes to the first provider and model");
+            if (initiator === "llm") assertEqual(routes("Call the set_session_model tool")[0], fromQ, "the request that asks for the switch");
+            assertEqual(routes("Continue").join(), targetQ, "the automatic continuation goes to the target provider and model");
+            assertEqual(routes("Reply with exactly: READY").join(), targetQ, "the post-switch request goes to the target provider and model");
 
             const row = await catalog.getSession(session.sessionId);
             assertEqual(matchesModel(row.model, target), true, `CMS model switched to ${targetShort} (got ${row.model})`);
@@ -302,9 +340,50 @@ async function runModelSwitchScenario(env, { initiator, relationship }) {
     });
 }
 
+/** A real model asks for the switch itself: it finds set_session_model and copies the exact id. The scripted cases prove what follows. */
+async function testRealModelSwitchesItself(env) {
+    await withClient(env, {}, async (client, worker) => {
+        const models = worker.modelProviders.allModels;
+        const from = findConfiguredModel(models, TEST_GPT_MODEL);
+        assertNotNull(from, `configured model for ${TEST_GPT_MODEL}`);
+        const target = findSwitchTarget(worker.modelProviders, from, { githubToken: process.env.GITHUB_TOKEN });
+        assertNotNull(target, `a second usable model in the catalog, besides ${from.qualifiedName}`);
+        const session = await client.createSession({ model: from.qualifiedName });
+        const catalog = await createCatalog(env);
+        try {
+            await session.send(
+                `Call the set_session_model tool exactly once to switch this session to the exact model \`${target.qualifiedName}\`. ` +
+                `Use that literal qualified id. Do not ask for confirmation.`,
+            );
+            const { event: changed } = await pollForEvent(catalog, session.sessionId,
+                (event) => event.eventType === "session.model_changed", "session.model_changed");
+            const { events } = await pollForEvent(catalog, session.sessionId,
+                (event) => event.seq > changed.seq && event.eventType === "session.turn_completed", "the end of the turn after the switch");
+            const asked = events.filter((event) => event.eventType === "tool.execution_start" && event.data?.toolName === "set_session_model")
+                .map((event) => event.data?.arguments?.model);
+            assertEqual(asked.join(), target.qualifiedName, "the model called set_session_model once, with the exact id");
+            assertEqual(changed.data?.source, "tool", "the model asked for the switch");
+            assertEqual(matchesModel(changed.data?.newModel, target), true, `the session switched to ${target.qualifiedName} (got ${changed.data?.newModel})`);
+            const served = assertRootTurnModel(events.filter((event) => event.seq > changed.seq), target);
+            console.log(`  After the switch, API usage names ${[...new Set(served)].join(", ")}`);
+        } finally {
+            await catalog.close();
+        }
+    });
+}
+
 async function runControlPlaneModelSwitchFailureScenario(env) {
+    const scripted = await startScriptedCatalog("model-switch-failure", { respond: answersFor({ "Say hello": [{ content: "Hello" }] }) });
+    try {
+        await refuseUnknownModel(env, scripted.modelProvidersPath);
+    } finally {
+        await scripted.close();
+    }
+}
+
+async function refuseUnknownModel(env, modelProvidersPath) {
     await withClient(env, {}, async (client) => {
-        const session = await client.createSession({ model: TEST_GPT_MODEL });
+        const session = await client.createSession({ model: SCRIPTED_MODEL_REF });
         await session.sendAndWait("Say hello", TIMEOUT);
 
         const mgmt = new PilotSwarmManagementClient({
@@ -312,7 +391,7 @@ async function runControlPlaneModelSwitchFailureScenario(env) {
             duroxideSchema: env.duroxideSchema,
             cmsSchema: env.cmsSchema,
             factsSchema: env.factsSchema,
-            modelProvidersPath: env.modelProvidersPath,
+            modelProvidersPath,
         });
         await mgmt.start();
         const catalog = await createCatalog(env);
@@ -327,7 +406,7 @@ async function runControlPlaneModelSwitchFailureScenario(env) {
                 "control-plane invalid model rejected",
             );
             const row = await catalog.getSession(session.sessionId);
-            assertEqual(row.model.includes(TEST_GPT_MODEL), true, `CMS model unchanged after failed CP switch (got ${row.model})`);
+            assertEqual(row.model, SCRIPTED_MODEL_REF, `CMS model unchanged after failed CP switch (got ${row.model})`);
             const after = (await catalog.getSessionEvents(session.sessionId)).filter((e) => e.seq > boundarySeq);
             assertEqual(after.some((e) => e.eventType === "session.model_changed"), false, "failed CP switch should not emit model_changed");
             assertEqual(
@@ -688,7 +767,7 @@ function testModelSwitchInterruptsTimerCommand(timerKind) {
 async function testDifferentModelSameWorker(env) {
     await withClient(env, {}, async (client, worker) => {
         const s1 = await client.createSession({ model: TEST_GPT_MODEL });
-        const s2 = await client.createSession({ model: TEST_CLAUDE_MODEL });
+        const s2 = await client.createSession({ model: TEST_SECOND_MODEL });
         assertNotNull(s1, "session 1 created");
         assertNotNull(s2, "session 2 created");
 
@@ -698,9 +777,9 @@ async function testDifferentModelSameWorker(env) {
             s2.sendAndWait("Say hello", TIMEOUT),
         ]);
         console.log(`  ${TEST_GPT_MODEL} response: "${r1?.slice(0, 60)}"`);
-        console.log(`  ${TEST_CLAUDE_MODEL} response: "${r2?.slice(0, 60)}"`);
+        console.log(`  ${TEST_SECOND_MODEL} response: "${r2?.slice(0, 60)}"`);
         assertNotNull(r1, `got ${TEST_GPT_MODEL} response`);
-        assertNotNull(r2, "got claude response");
+        assertNotNull(r2, `got ${TEST_SECOND_MODEL} response`);
 
         const catalog = await createCatalog(env);
         try {
@@ -709,7 +788,7 @@ async function testDifferentModelSameWorker(env) {
             console.log(`  CMS model 1: "${row1?.model}"`);
             console.log(`  CMS model 2: "${row2?.model}"`);
             const expectedModel1 = worker.modelProviders?.normalize(TEST_GPT_MODEL) ?? TEST_GPT_MODEL;
-            const expectedModel2 = worker.modelProviders?.normalize(TEST_CLAUDE_MODEL) ?? TEST_CLAUDE_MODEL;
+            const expectedModel2 = worker.modelProviders?.normalize(TEST_SECOND_MODEL) ?? TEST_SECOND_MODEL;
             assertEqual(
                 row1.model,
                 expectedModel1,
@@ -718,8 +797,9 @@ async function testDifferentModelSameWorker(env) {
             assertEqual(
                 row2.model,
                 expectedModel2,
-                `session 2 model is ${TEST_CLAUDE_MODEL} (got: ${row2.model})`,
+                `session 2 model is ${TEST_SECOND_MODEL} (got: ${row2.model})`,
             );
+            assertEqual(row1.model === row2.model, false, `the two sessions use different models (both: ${row1.model})`);
         } finally {
             await catalog.close();
         }
@@ -727,6 +807,15 @@ async function testDifferentModelSameWorker(env) {
 }
 
 async function testDefaultModelRecorded(env) {
+    const scripted = await startScriptedCatalog("default-model", { respond: answersFor({ "Say hello": [{ content: "Hello" }] }) });
+    try {
+        await defaultModelRecorded(env, scripted.model);
+    } finally {
+        await scripted.close();
+    }
+}
+
+async function defaultModelRecorded(env, endpoint) {
     await withClient(env, {}, async (client, worker) => {
         // No explicit model — should use the worker's default
         const session = await client.createSession();
@@ -752,11 +841,15 @@ async function testDefaultModelRecorded(env) {
 
         console.log("  Sending prompt with default model...");
         const response = await session.sendAndWait("Say hello", TIMEOUT);
-        assertNotNull(response, "got response");
+        assertEqual(response, "Hello", "got response");
+        assertEqual(
+            `scripted:${endpoint.sessionRequests()[0].body.model}`,
+            worker.modelProviders?.defaultModel,
+            "the model request names the default model",
+        );
 
         const info = await session.getInfo();
         console.log(`  Session info model: "${info?.model}"`);
-        // Default model should be set (either from worker config or SDK default)
     });
 }
 
@@ -1073,13 +1166,16 @@ describeModelSelection("Model Selection", () => {
     it("Mid-Session Model Switch", { timeout: TIMEOUT }, async () => {
         await testMidSessionModelSwitch(getEnv());
     });
+    it("Model Switch — A Real Model Calls the Tool", { timeout: TIMEOUT }, async () => {
+        await testRealModelSwitchesItself(getEnv());
+    });
     it("Model Switch — Control Plane, Same Provider", { timeout: TIMEOUT }, async () => {
         await runModelSwitchScenario(getEnv(), { initiator: "cp", relationship: "same" });
     });
-    it("Model Switch — LLM Tool, Same Provider", { timeout: TIMEOUT, retry: 2 }, async () => {
+    it("Model Switch — LLM Tool, Same Provider", { timeout: TIMEOUT }, async () => {
         await runModelSwitchScenario(getEnv(), { initiator: "llm", relationship: "same" });
     });
-    it("Model Switch — Control Plane, Cross Provider", { timeout: TIMEOUT, retry: 2 }, async () => {
+    it("Model Switch — Control Plane, Cross Provider", { timeout: TIMEOUT }, async () => {
         await runModelSwitchScenario(getEnv(), { initiator: "cp", relationship: "cross" });
     });
     it("Model Switch — LLM Tool, Cross Provider", { timeout: TIMEOUT }, async () => {
@@ -1088,7 +1184,7 @@ describeModelSelection("Model Selection", () => {
     it("Model Switch Failure — Control Plane Invalid Model", { timeout: TIMEOUT }, async () => {
         await runControlPlaneModelSwitchFailureScenario(getEnv());
     });
-    it("Default Model Recorded", { timeout: TIMEOUT, retry: 2 }, async () => {
+    it("Default Model Recorded", { timeout: TIMEOUT }, async () => {
         await testDefaultModelRecorded(getEnv());
     });
     it("Invalid Configured Default Fails Fast", async () => {
@@ -1103,7 +1199,7 @@ describeModelSelection("Model Selection", () => {
     it("Reasoning Effort Metadata", async () => {
         await testReasoningEffortMetadata();
     });
-    it("Management List Models Includes Reasoning Metadata", { retry: 2 }, async () => {
+    it("Management List Models Includes Reasoning Metadata", async () => {
         await testManagementListModelsReasoningMetadata(getEnv());
     });
 });

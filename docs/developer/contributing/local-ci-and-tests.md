@@ -76,13 +76,64 @@ Leave HorizonDB settings out of this file. Then run:
 
 ```bash
 ./scripts/run-tests.sh smoke       # quick live smoke check
-./scripts/run-tests.sh             # complete PostgreSQL suite, eight files at once
+./scripts/run-tests.sh             # complete PostgreSQL suite: eight files at once, then the real-model files
 ```
 
 The full wrapper builds and runs its unit and integration stages. `npm test`
 alone does not reproduce this complete gate. Files run concurrently, so do not
 run two full harnesses against the same database simultaneously. Stop the
 disposable database with `docker stop pilotswarm-test-postgres` when finished.
+
+### When a test may call a real model
+
+Let a test call a real model only when the model's own behavior is part of what
+it proves: that a model follows a prompt, a skill or a tool description, or which
+model served a turn. A scripted answer there would let a broken prompt pass.
+
+Write every other test with the scripted model. (Some older files still call a
+real model without need.) Crash recovery, timers, turn control, event order,
+stored state and the content of a model request do not depend on what a model
+answers. The worker, PostgreSQL, Duroxide and the Copilot CLI stay
+real; only the answers come from the test:
+
+```javascript
+import { answersFor, useScriptedModel } from "../helpers/scripted-suite.mjs";
+
+useScriptedModel(import.meta.url, {
+    respond: answersFor({
+        "What is 2+2?": [{ content: "4" }],
+        "Wait 2 seconds": [{ tools: [{ name: "wait", args: { seconds: 2 } }] }, { content: "Done." }],
+    }),
+});
+```
+
+A prompt or step without an entry fails the turn. The endpoint records each
+request, so a test can check what the runtime sent (`sessionRequests()`).
+
+The files that call a real model are listed in
+`packages/sdk/test/real-model-files.json`. `run-tests.sh` runs them in a second
+step, two at a time, after all other files:
+
+| Rule | Why |
+|---|---|
+| A file that is not in the list cannot reach a real model, through a provider with a base URL or through GitHub Copilot itself. Its request fails and names this rule. | One more test that calls a model by accident uses the token limit of all others. |
+| Two files run at a time, and requests wait in line until the provider's rate headers show room for the first one. One that finds no room in 150 seconds fails its test and says so. A test that fails after a long wait says `MODEL REQUEST WAITED`. | With eight files at a time, a full run asked for more than the provider's limit in most minutes. |
+| A request that the provider refuses fails its test with `MODEL REQUEST REFUSED` and the provider's reason, also when a later try succeeds. It is never a pass or a skip. | Nobody takes the failure for a regression. |
+
+GitHub Copilot sends no token headers, so its requests do not wait; the other
+rules hold for it too. A `typesafe` decision provider must keep its own HTTPS
+address: outside the real-model step it gets one that does not resolve.
+
+To add a test for a real model, put its file in the list, take one sample of
+each behavior, and check stored events and rows, not the model's exact words.
+Name the file `*-real-model.test.js`.
+
+Do not hide a failure with `retry`, a skip or a longer time limit. Wait for the
+event that the test needs, and keep the time limit as a safety stop. The files
+share one database server: look only at your own schema and at locks that your
+own connections hold (`test/helpers/lock-waits.mjs`).
+
+A direct `npx vitest run <file>` uses `vitest.config.js` without the two steps.
 
 For a long-running, flaky, externally dependent, or risky-change campaign that
 checkpoints completed files and supports controlled continuation after triage,
@@ -105,9 +156,16 @@ The effective SDK override is `PS_MODEL_PROVIDERS_PATH` (prefer an absolute
 path; relative paths are resolved from `packages/sdk`). SDK Vitest's default
 overrides `MODEL_PROVIDERS_PATH` alone. Non-Copilot catalogs are not checked
 against Copilot's model list.
-Explicit `PS_TEST_FORCE_MODEL` / `TEST_FORCE_MODEL` and `PS_INTERRUPT_TEST_MODEL`
-selections must resolve in that effective catalog too; forced single-model
-runs still do not qualify multi-model coverage.
+Explicit `PS_TEST_FORCE_MODEL` / `TEST_FORCE_MODEL`, `PS_INTERRUPT_TEST_MODEL`
+and `PS_TEST_SECOND_MODEL` selections must resolve in that effective catalog too;
+forced single-model runs still do not qualify multi-model coverage.
+
+Three tests need a second model, by default `claude-sonnet-5`: two in
+`model-selection` and one in `model-catalog-truth`. Where no provider serves a
+Claude model, set `PS_TEST_SECOND_MODEL` to another model of your catalog, for
+example `azure-openai:gpt-6.1-sol`. It must differ from the first model. Such a
+run does not show that a session can go from a GPT model to a Claude model; the
+GitHub Tests workflow, which leaves the setting out, does.
 
 For credential-free checks only, `node scripts/test-model-summary.mjs --unit-only`
 reports an explicit skip; that is not live qualification. Direct filtered
@@ -117,7 +175,7 @@ and successful `create/getCurrent` do not prove which model served inference.
 model identity to match the requested descriptor, excluding child, sampling,
 compaction and other attributed auxiliary calls.
 
-The live Stop and Steer cases use real native HTTP requests held open by a
+The Stop and Steer cases use real native HTTP requests held open by a
 loopback test service, not shell sleep loops: the default framework prompt
 prohibits shell timers. Request readiness proves the native command is running before controls
 are sent during native work. Steer cases explicitly complete the request after
@@ -126,7 +184,8 @@ the pre-send hold case completes it once the initial request arrives.
 Stop must still terminate that process, meet the two-second bound
 where specified, preserve an earlier turn's detached command, and leave the
 warm session usable. Fixture teardown completes only its own pending requests;
-it does not weaken the production prompt or substitute a scripted model.
+it does not weaken the production prompt. The model of these cases is scripted;
+`runtime-paths-real-model.test.js` proves that a real model reads a steer.
 
 ## 4. Add your own HorizonDB test database
 

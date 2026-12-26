@@ -80,8 +80,14 @@ for(const theme of ['terminal-green','win95','winamp','ms-dos'])test(`${theme}: 
     const f=await fixture(page,theme);
     f.event('tool.execution_start',{toolCallId:'long',toolName:'repo_cache_run',arguments:{command:'Inspect the working tree and compare the active migration with the deployed schema. '.repeat(12)}});
     f.event('tool.execution_start',{toolCallId:'agent',toolName:'wait_for_agents',arguments:{agent_ids:['reviewer','implementer'],reason:'Waiting for independent review'}});
+    const expand=async()=>{
+        for(const run of await page.locator('.ps-activity-run:visible').all())
+            if(await run.getAttribute('open')===null)await run.locator(':scope > summary').click();
+    };
+    // A resize across a layout breakpoint mounts the chat again, with its activity groups closed, some time after the
+    // resize. So open the closed groups before each look, until the new layout holds.
     const check=async()=>{
-        await expect.poll(()=>page.locator('.ps-chat-call:visible > summary').evaluateAll(rows=>{
+        await expect.poll(async()=>{await expand();return page.locator('.ps-chat-call:visible > summary').evaluateAll(rows=>{
             if(rows.length!==2)return false;
             return rows.every(el=>{
                 const text=el.querySelector('.ps-system-notice-summary-text'),r=el.getBoundingClientRect();
@@ -91,20 +97,15 @@ for(const theme of ['terminal-green','win95','winamp','ms-dos'])test(`${theme}: 
                     &&!children.some((c,i)=>i>0&&c.left<children[i-1].right-1)&&r.height<45
                     &&(!text.textContent.includes('repo_cache_run')||text.scrollWidth>text.clientWidth);
             })&&document.documentElement.scrollWidth<=innerWidth+1;
-        })).toBe(true);
+        });}).toBe(true);
     };
     await expect(page.locator('.ps-chat-call')).toHaveCount(2);
-    const expand=async()=>{
-        for(const run of await page.locator('.ps-activity-run:visible').all())
-            if(await run.getAttribute('open')===null)await run.locator(':scope > summary').click();
-    };
-    for(const width of [1600,1024,820,390,320]){await page.setViewportSize({width,height:900});await expand();await check();}
+    for(const width of [1600,1024,820,390,320]){await page.setViewportSize({width,height:900});await check();}
     await page.getByRole('button',{name:'Master of Agents',exact:true}).click();
     await expect(page.locator('.ps-moa-workspace .ps-chat-call')).toHaveCount(2);
-    for(const width of [320,390,820,1024,1600]){await page.setViewportSize({width,height:900});await expand();await check();}
+    for(const width of [320,390,820,1024,1600]){await page.setViewportSize({width,height:900});await check();}
     await page.screenshot({path:`/tmp/chat-calls-${theme}-desktop.png`});
     await page.setViewportSize({width:390,height:844});
-    await expand();
     await check();
     await page.screenshot({path:`/tmp/chat-calls-${theme}-mobile.png`});
     expect(f.errors).toEqual([]);

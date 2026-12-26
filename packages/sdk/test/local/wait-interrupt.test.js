@@ -5,21 +5,29 @@
  * waiting on a durable timer, the agent emits a user-visible text reply
  * before resuming the remaining wait.
  *
- * By default this uses the suite's currently selected/default model, which is
- * how most of the local tests behave. The model can still be overridden per
- * run with PS_INTERRUPT_TEST_MODEL for ad-hoc sweeps without touching the
- * shared model provider config used by parallel tests.
+ * The model is scripted: this case proves that the runtime publishes the reply
+ * and then resumes the timer. runtime-paths-real-model.test.js proves that a
+ * real model answers the message; PS_INTERRUPT_TEST_MODEL selects its model.
  */
 
 import { describe, it, beforeAll } from "vitest";
 import { createTestEnv, preflightChecks, useSuiteEnv } from "../helpers/local-env.js";
 import { withClient, createManagementClient } from "../helpers/local-workers.js";
 import { createCatalog } from "../helpers/cms-helpers.js";
-import { assert } from "../helpers/assertions.js";
+import { assertEqual } from "../helpers/assertions.js";
+import { answersFor, useScriptedModel } from "../helpers/scripted-suite.mjs";
 
 const TIMEOUT = 180_000;
 const getEnv = useSuiteEnv(import.meta.url);
-const INTERRUPT_MODEL = process.env.PS_INTERRUPT_TEST_MODEL || "";
+const REPLY = "Yes, I am here.";
+useScriptedModel(import.meta.url, {
+    respond: answersFor({
+        // First: the prompt that ends a wait repeats the user's request.
+        "wait is now complete": [{ content: "The timer ended." }],
+        "hey are you there?": [{ content: REPLY }],
+        "Start a 20 second timer": [{ content: "The timer started.", tools: [{ name: "wait", args: { seconds: 20, reason: "interrupt regression" } }] }],
+    }),
+});
 
 async function waitForSessionCustomStatus(mgmt, sessionId, predicate, timeoutMs, label) {
     const deadline = Date.now() + timeoutMs;
@@ -78,7 +86,6 @@ async function testInterruptDuringWaitEmitsReply(env) {
     try {
         await withClient(env, { client: { waitThreshold: 0 } }, async (client) => {
             const session = await client.createSession({
-                ...(INTERRUPT_MODEL ? { model: INTERRUPT_MODEL } : {}),
                 systemMessage: {
                     mode: "replace",
                     content:
@@ -90,7 +97,6 @@ async function testInterruptDuringWaitEmitsReply(env) {
                 },
             });
 
-            console.log(`  Using model: ${INTERRUPT_MODEL || "(suite default)"}`);
             console.log("  Sending initial timer prompt...");
             await session.send(
                 'Start a 20 second timer with reason "interrupt regression". ' +
@@ -129,20 +135,10 @@ async function testInterruptDuringWaitEmitsReply(env) {
 
             console.log(`  Assistant message contents: ${JSON.stringify(assistantContents)}`);
 
-            assert(
-                typeof lastAssistantContent === "string" && lastAssistantContent.trim().length > 0,
-                "Expected a non-empty assistant reply after interrupt before resuming wait, " +
-                `got ${JSON.stringify(lastAssistantContent)}. ` +
-                `latestResponse=${JSON.stringify(latestResponse)}`,
-            );
+            assertEqual(lastAssistantContent, REPLY, "the transcript shows the reply before the wait resumes");
 
-            assert(
-                latestResponse?.iteration === 2 &&
-                typeof latestResponse?.content === "string" &&
-                latestResponse.content.trim().length > 0,
-                "Expected response.latest to advance to the interrupt turn with non-empty content, " +
-                `got ${JSON.stringify(latestResponse)}`,
-            );
+            assertEqual(latestResponse?.iteration, 2, "response.latest advances to the interrupt turn");
+            assertEqual(latestResponse?.content, REPLY, "response.latest is the reply to the interrupt");
         });
     } finally {
         await catalog.close();

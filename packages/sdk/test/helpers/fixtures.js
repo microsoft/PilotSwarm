@@ -117,9 +117,13 @@ export const TEST_GPT_MODEL = selectFixtureModel(modelRegistry, [
     "gpt-6-sol",
 ], "gpt-", FORCED_TEST_MODEL);
 
-export const TEST_CLAUDE_MODEL = selectFixtureModel(modelRegistry, [
+/**
+ * The other model of the tests that need two. It is a Claude model, so that these tests also cross from one model API to
+ * another. PS_TEST_SECOND_MODEL names a different one where no provider serves Claude.
+ */
+export const TEST_SECOND_MODEL = selectFixtureModel(modelRegistry, [
     "claude-sonnet-5",
-], "claude-", FORCED_TEST_MODEL);
+], "claude-", FORCED_TEST_MODEL || process.env.PS_TEST_SECOND_MODEL);
 
 /**
  * Resolve a session's snapshot tar in a filesystem store dir. The lifecycle

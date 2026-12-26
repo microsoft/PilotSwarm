@@ -8,7 +8,9 @@
  *
  * PASS: no "No response was returned" error, every notice turn completed once (no retry), the session idle, and at least one
  * repeat answered with nothing and recorded as a quiet empty answer. NOT EXERCISED (fails, named so): the model answered
- * every repeat with text, so the quiet path was not reached. Its answers are recorded, not judged.
+ * every repeat with text or a tool call, so the quiet path was not reached. Its answers are recorded, not judged.
+ * The instruction rules out tools: else the model can keep the list as a fact and look it up before it stays silent, and
+ * a turn with a tool call is not the empty answer that this test is about.
  *
  * It spends model tokens and runs in every full pass, with PS_WORKFLOW_REAL_MODEL_REF
  * (provider:model) and optionally PS_WORKFLOW_REAL_MODEL_EFFORT, on a local worker whose model catalog
@@ -23,6 +25,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { createTestEnv } from "../helpers/local-env.js";
 import { withClient } from "../helpers/local-workers.js";
+import { quietRepeats } from "../helpers/tool-results.mjs";
 import { realModelPlan } from "../helpers/workflow-real-model.mjs";
 import { loadModelProviders } from "../../src/index.ts";
 import { workflowRuntimeSender } from "../../src/workflow/parent-messages.ts";
@@ -35,6 +38,7 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 const INSTRUCTION = "A monitor Workflow will send you the Hacker News top 5 as workflow messages. When the list changes, tell me in one "
     + "short line. When a message repeats the previous list exactly, it needs no reply: say nothing at all, not even \"no change\". "
+    + "Compare it with the list earlier in this conversation, and call no tool. "
     + "Reply to this message with: OK.";
 const TOP = ["Waymark: a durable-execution engine", "How octopuses squeeze through small gaps", "A new Postgres release",
     "Show HN: a terminal spreadsheet", "Why the sky looks blue at noon"];
@@ -76,7 +80,7 @@ describe("a workflow notice that needs no answer, on a real model (owner No resp
                     const turns = (await events(["session.turn_completed"])).slice(before);
                     const quiet = (await events(["session.empty_answer"])).filter(event => event.data?.kind === "workflow_notice").length;
                     receipt.notices.push({ poll, repeat: poll > 1, turns: turns.map(turn => turn.data?.resultType ?? null), quietSoFar: quiet });
-                    if (poll > 1 && quiet > 0) break;
+                    if (quietRepeats(receipt.notices) > 0) break;
                 }
                 const errors = (await events(["session.error"])).map(event => String(event.data?.message ?? ""));
                 const quiet = (await events(["session.empty_answer"])).filter(event => event.data?.kind === "workflow_notice");
@@ -84,14 +88,15 @@ describe("a workflow notice that needs no answer, on a real model (owner No resp
                 receipt.errors = errors;
                 receipt.quietTurns = quiet.length;
                 receipt.answers = answers.map(text => text.slice(0, 200));
+                receipt.tools = (await events(["tool.execution_start"])).map(event => event.data?.toolName);
                 receipt.state = (await client._catalog.getSession(session.sessionId))?.state ?? null;
                 receipt.verdict = errors.some(text => /No response was returned/.test(text)) ? "FAIL: an empty answer was an error"
                     : receipt.notices.some(item => item.turns.length !== 1 || item.turns[0] !== "completed") ? "FAIL: a notice turn failed or was retried"
-                        : quiet.length === 0 ? "NOT EXERCISED: the model answered every repeat with text" : "PASS";
+                        : quietRepeats(receipt.notices) === 0 ? "NOT EXERCISED: the model answered every repeat with text or a tool call" : "PASS";
                 expect(errors.filter(text => /No response was returned/.test(text)), JSON.stringify(receipt)).toEqual([]);
                 for (const item of receipt.notices) expect(item.turns, `notice ${item.poll}: ${JSON.stringify(receipt)}`).toEqual(["completed"]);
                 expect(receipt.state).toBe("idle");
-                expect(quiet.length, `NOT EXERCISED: the model answered every repeat with text: ${JSON.stringify(receipt.answers)}`).toBeGreaterThan(0);
+                expect(quietRepeats(receipt.notices), `NOT EXERCISED: the model answered every repeat with text or a tool call: ${JSON.stringify({ answers: receipt.answers, tools: receipt.tools })}`).toBeGreaterThan(0);
             });
         } finally {
             receipt.endedAt = new Date().toISOString();

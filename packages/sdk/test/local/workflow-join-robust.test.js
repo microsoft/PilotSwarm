@@ -95,6 +95,7 @@ import { canonicalJson } from "../../src/workflow/json.ts";
 import { controlWorkflowRun } from "../../src/workflow/service.ts";
 import { readWorkflowFromTool, readWorkflowView } from "../../src/workflow/tools.ts";
 import { createManagementClient } from "../helpers/local-workers.js";
+import { WAITS_ON_LOCK_OF_1 } from "../helpers/lock-waits.mjs";
 import { formatSeconds, projectWorkflow, workflowBranchNumber } from "../../../app/ui/core/src/workflow-view.js";
 import {
     BRANCH_ROUTE, branchScopeId, registerWorkflow, sessionQueueTransport, WORKFLOW_ACTIVITIES, WORKFLOW_CONTROLLER_VERSION, workflowEffectInstanceId, workflowLiveControllerInstanceId,
@@ -163,7 +164,8 @@ async function lockSession(h, workflowSessionId) {
     const locker = await h.pool.connect();
     await locker.query("BEGIN");
     await locker.query(`SELECT 1 FROM "${h.schema}".sessions WHERE session_id = $1 FOR NO KEY UPDATE`, [workflowSessionId]);
-    return { async release() { try { await locker.query("COMMIT"); } finally { locker.release(); } } };
+    const pid = (await locker.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+    return { pid, async release() { try { await locker.query("COMMIT"); } finally { locker.release(); } } };
 }
 
 /** Arm the store's pool hook: `reached()` says a store transaction asked for the session row lock (HG-1 for SQL). */
@@ -176,9 +178,9 @@ function watchSessionLock(h) {
     return { reached: () => seen.count > 0 || null, stop: () => { h.control.hook = null; } };
 }
 
-/** Some statement of this database waits on a lock (pg_stat_activity). */
-const waitingOnLock = h => until(async () => (await h.q(`SELECT count(*)::int AS n FROM pg_stat_activity
-    WHERE datname = current_database() AND wait_event_type = 'Lock'`))[0].n > 0 || null, "a store statement to wait on the session lock", 5_000);
+/** A statement waits for the session lock that `lock` holds. Other test files wait for locks on the same server. */
+const waitingOnLock = (h, lock) => until(async () => (await h.q(`SELECT count(*)::int AS n FROM pg_stat_activity
+    WHERE ${WAITS_ON_LOCK_OF_1}`, [lock.pid]))[0].n > 0 || null, "a store statement to wait on the session lock", 5_000);
 
 
 /**
@@ -259,7 +261,7 @@ describe("J3 robust joins: the store's commit order and its clock (no controller
                 try {
                     pending = contender();
                     await until(watch.reached, "the contender to ask for the session lock", 5_000);
-                    await waitingOnLock(h);
+                    await waitingOnLock(h, lock);
                     expect(Date.now(), "VOID: the contender was not waiting before the deadline").toBeLessThan(Number(deadline.ms));
                     await until(async () => Date.now() > Number(deadline.ms) + 300 || null, "the deadline to pass while the contender waits", 5_000);
                 } finally {
