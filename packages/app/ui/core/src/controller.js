@@ -14,7 +14,6 @@ import {
 import { UI_COMMANDS, FOCUS_REGIONS, INSPECTOR_TABS, cycleValue } from "./commands.js";
 import { BUDGET_SERIES_DAYS, BUDGET_SERIES_RANGES, CANVAS_SLOT_MAX, canvasKey as canvasPrefKey, canvasSlotOf, isCanvasSlot } from "./state.js";
 import { parseAgentSourceLink } from "./repo-links.js";
-import { importPackageFilesFromLink, readImportedPackageName } from "./repo-import.js";
 import { randomUuid } from "./random-id.js";
 import { MOTD_REFRESH_MS, canReadMotd, motdPrincipal, duplicateMotdDraft, motdDraftWindow, createMotdDraft, motdLocalParts, isMotdMessage, motdRequestId } from "./motd.js";
 import {
@@ -24,8 +23,9 @@ import {
     CHAT_HISTORY_EVENT_TYPES,
     clearLiveTurnFromHistory,
     DEFAULT_HISTORY_EVENT_LIMIT,
-    dedupeChatMessages,
     getNextHistoryEventLimit,
+    insertOvertakenEvents,
+    mergeHistoryEvents,
     parseAskedAndAnsweredExchange,
 } from "./history.js";
 import { applySessionUsageEvent, cloneContextUsageSnapshot } from "./context-usage.js";
@@ -129,6 +129,12 @@ function preserveNativeTaskProgress(history, current, sessionId) {
     }, { sessionId, seq: retained.liveSeq });
 }
 
+/** The window with the events of a server read that a later live event overtook. */
+function withOvertakenEvents(history, events, sessionId) {
+    const complete = insertOvertakenEvents(history, events);
+    return complete === history ? history : preserveNativeTaskProgress(complete, history, sessionId);
+}
+
 /**
  * The copy selector for a package LIST row: which same-named copy it is.
  * Scope shadowing means one name can be a shared package AND a user copy at
@@ -157,6 +163,15 @@ const SESSION_REFRESH_PAGE_LIMIT = 200;
 const OUTBOX_RECHECK_MS = 10_000;
 const OUTBOX_RECHECK_LIMIT = 50;
 const OUTBOX_RECEIPT_EVENT_TYPES = ["user.message", "system.message", "pending_messages.cancelled"];
+// Pages of 200 events read to reach a receipt or to catch up with a silent
+// stream, before the history is loaded again.
+const CATCH_UP_SYNC_PAGES = 5;
+// An open live stream that delivered nothing for this long may be stalled: the
+// socket still reports OPEN, and the client has no heartbeat.
+const LIVE_STREAM_SILENT_MS = 10_000;
+// Outbox phases of a prompt that waits for its turn. A page that starts again
+// shows them again (sentPrompts).
+const WAITING_PROMPT_PHASES = new Set(["pending", "queued", "cancelling", "steering"]);
 const FULLSCREENABLE_PANES = new Set([
     FOCUS_REGIONS.SESSIONS,
     FOCUS_REGIONS.CHAT,
@@ -1953,9 +1968,15 @@ function boundedWorkflowReadError(error) {
 }
 
 export class PilotSwarmUiController {
-    constructor({ store, transport }) {
+    /**
+     * `sentPrompts` (optional) keeps the prompts that wait for their turn for
+     * the next page of a browser tab: { list, put, remove } by owner and
+     * session. Give it to one controller per page.
+     */
+    constructor({ store, transport, sentPrompts = null }) {
         this.store = store;
         this.transport = transport;
+        this.sentPrompts = sentPrompts;
         this.catalogTimer = null;
         this.activeSessionUnsub = null;
         this.activeSessionSubscriptionId = null;
@@ -1966,6 +1987,9 @@ export class PilotSwarmUiController {
         this.sessionHistoryExpansionLoads = new Map();
         this.sessionOrchestrationStatsLoads = new Map();
         this.outboxFlushPromises = new Map();
+        // Per session: the events after `after` may be unread, although a later
+        // live event moved the history's cursor on. `failed`: read them soon.
+        this._unreadEvents = new Map();
         this.logUnsubscribe = null;
         this.promptReferenceSignature = null;
         this.promptReferenceSyncVersion = 0;
@@ -2134,11 +2158,59 @@ export class PilotSwarmUiController {
 
     setSessionOutboxItems(sessionId, items) {
         if (!sessionId) return;
+        const previous = this.getSessionOutbox(sessionId);
         this.dispatch({
             type: "outbox/setSessionItems",
             sessionId,
             items: Array.isArray(items) ? items : [],
         });
+        this.keepSentPrompts(sessionId, previous);
+    }
+
+    /** Keep the waiting prompts where the next page of this tab finds them. */
+    keepSentPrompts(sessionId, previous) {
+        const kept = this.sentPrompts;
+        if (!kept) return;
+        const owner = this._sentPromptOwner();
+        const waiting = this.getSessionOutbox(sessionId).filter((item) => WAITING_PROMPT_PHASES.has(item.phase));
+        for (const item of previous) {
+            if (!waiting.some((candidate) => candidate.id === item.id)) kept.remove(owner, sessionId, item.id);
+        }
+        for (const item of waiting) {
+            if (!previous.includes(item)) kept.put(owner, sessionId, item);
+        }
+    }
+
+    /**
+     * Show the prompts again that waited when an earlier page of this tab
+     * ended. Call it after the history load: a receipt in the history settles
+     * its prompt at once. One whose send was tried and got no answer is
+     * `unconfirmed`: the server may hold it, and may have forgotten its message
+     * id, so only the user can decide to send it again.
+     */
+    restoreSentPrompts(sessionId) {
+        const kept = this.sentPrompts;
+        if (!kept || !sessionId) return;
+        const current = this.getSessionOutbox(sessionId);
+        const restored = kept.list(this._sentPromptOwner(), sessionId)
+            .filter((item) => !current.some((held) => held.id === item.id))
+            .map((item) => (item.phase === "pending"
+                ? { ...item, unconfirmed: item.attempted === true }
+                // A cancel or a steer under way settles by its own event.
+                : { ...item, phase: "queued" }));
+        if (restored.length === 0) return;
+        this.batch(() => {
+            this.setSessionOutboxItems(sessionId, [...restored, ...current]);
+            for (const event of this.getState().history.bySessionId.get(sessionId)?.events || []) {
+                this.reconcileOutboxAgainstEvent(sessionId, event, { exact: true });
+            }
+        });
+        for (const item of restored) this.scheduleOutboxRecheck(sessionId, item.id);
+        this.maybeFlushQueuedOutbox(sessionId);
+    }
+
+    _sentPromptOwner() {
+        return ownerKeyForPrincipal(this.getState().auth?.principal) || "";
     }
 
     buildOutboxItem(prompt, phase = "pending") {
@@ -2155,7 +2227,7 @@ export class PilotSwarmUiController {
     }
 
     getPendingOutboxItems(sessionId) {
-        return this.getSessionOutbox(sessionId).filter((item) => item?.phase === "pending");
+        return this.getSessionOutbox(sessionId).filter((item) => item?.phase === "pending" && !item.unconfirmed);
     }
 
     getQueuedOutboxItems(sessionId) {
@@ -2601,20 +2673,53 @@ export class PilotSwarmUiController {
         const timer = setTimeout(() => {
             this._outboxRecheckTimers.delete(timer);
             const item = this.getSessionOutbox(sessionId).find((entry) => entry.id === itemId);
-            if (item?.phase === "queued") this.recheckOutboxReceipts(sessionId).catch(() => {});
+            if (item?.phase === "queued" || item?.unconfirmed) this.recheckOutboxReceipts(sessionId).catch(() => {});
         }, OUTBOX_RECHECK_MS);
         timer.unref?.();
         this._outboxRecheckTimers.add(timer);
     }
 
-    /** Re-read the session's latest receipts and reconcile the outbox by exact client message id. */
+    /**
+     * Re-read the session's latest receipts and reconcile the outbox by exact
+     * client message id. The receipt of a waiting prompt joins the transcript
+     * first, so the prompt moves there from the strip.
+     */
     async recheckOutboxReceipts(sessionId) {
         if (!sessionId || typeof this.transport.getSessionEventsBefore !== "function") return;
         const rows = await this.transport.getSessionEventsBefore(
             sessionId, Number.MAX_SAFE_INTEGER, OUTBOX_RECHECK_LIMIT, OUTBOX_RECEIPT_EVENT_TYPES,
         );
-        for (const event of Array.isArray(rows) ? rows : []) {
-            this.reconcileOutboxAgainstEvent(sessionId, event, { exact: true });
+        if (this._stopped) return;
+        const receipts = Array.isArray(rows) ? rows : [];
+        const waiting = new Set(this.getSessionOutbox(sessionId).flatMap((item) => item.clientMessageIds || []));
+        this.batch(() => {
+            this.showReceipts(sessionId, receipts.filter((event) => event.eventType !== "pending_messages.cancelled"
+                && [event.data?.clientMessageIds, event.data?.clientMessageId].flat().some((id) => waiting.has(id))));
+            for (const event of receipts) this.reconcileOutboxAgainstEvent(sessionId, event, { exact: true });
+        });
+        if (this._unreadEvents.get(sessionId)?.failed) {
+            await this.syncSessionEvents(sessionId, { maxPages: CATCH_UP_SYNC_PAGES });
+        }
+    }
+
+    /**
+     * Put receipts that were read apart from the history into the transcript.
+     * The events before them may be unread: that is noted, so the next sync
+     * starts there and fills the hole.
+     */
+    showReceipts(sessionId, receipts) {
+        for (const event of receipts) {
+            const history = this.getState().history.bySessionId.get(sessionId);
+            const seqs = (history?.events || []).map((loaded) => loaded.seq).filter(Number.isFinite);
+            const beforeWindow = event.seq < seqs[0];
+            // The user scrolls up to one that older pages will bring.
+            if (seqs.includes(event.seq) || (beforeWindow && history.hasOlderEvents)) continue;
+            const after = seqs.findLast((seq) => seq < event.seq) ?? (beforeWindow ? event.seq : 0);
+            this._unreadEvents.set(sessionId, {
+                after: Math.min(after, this._unreadEvents.get(sessionId)?.after ?? after), failed: true });
+            const merged = mergeHistoryEvents(history, [event]);
+            this.dispatch({ type: "history/set", sessionId, history: preserveNativeTaskProgress(
+                beforeWindow ? { ...merged, hasOlderEvents: true } : merged, history, sessionId) });
         }
     }
 
@@ -3090,6 +3195,7 @@ export class PilotSwarmUiController {
     }
 
     async start({ initialSessionId = null } = {}) {
+        this._stopped = false;
         await this.transport.start();
         const authContext = typeof this.transport.getAuthContext === "function"
             ? this.transport.getAuthContext()
@@ -3156,6 +3262,7 @@ export class PilotSwarmUiController {
     }
 
     async stop() {
+        this._stopped = true;
         this._featureRefreshSerial = (this._featureRefreshSerial || 0) + 1;
         this._featureUserSerial = (this._featureUserSerial || 0) + 1;
         this._catalogBackfillSeq = (this._catalogBackfillSeq || 0) + 1;
@@ -3237,6 +3344,10 @@ export class PilotSwarmUiController {
         this._knownPromptArtifactNames?.delete(sessionId);
         this._reservedPromptArtifactNames?.delete(sessionId);
         this._lastDetailSyncedAt?.delete(sessionId);
+        this._unreadEvents.delete(sessionId);
+        // Also prompts of an earlier page that this one never showed.
+        const owner = this._sentPromptOwner();
+        for (const item of this.sentPrompts?.list(owner, sessionId) || []) this.sentPrompts.remove(owner, sessionId, item.id);
         this.dispatch({ type: "sessions/gone", sessionId });
     }
 
@@ -3266,6 +3377,16 @@ export class PilotSwarmUiController {
             return Boolean(api.socket && api.socket.readyState === openState);
         }
         return true;
+    }
+
+    /**
+     * The active stream is open but delivered nothing lately, and the session
+     * changed since its events were last read. One read per change: a quiet
+     * session costs nothing.
+     */
+    readsBehindSilentStream(sessionId) {
+        return Date.now() - this._liveStreamHeardAt >= LIVE_STREAM_SILENT_MS
+            && sessionUpdatedAtMs(this.getState().sessions.byId[sessionId]) !== this._silentStreamReadAt;
     }
 
     shouldSyncSessionDetail(sessionId) {
@@ -3704,8 +3825,12 @@ export class PilotSwarmUiController {
             if (!isSteadyPoll || forceActiveDetailSync || this.shouldSyncSessionDetail(selected)) {
                 await this.syncSessionDetail(selected).catch(() => {});
             }
-            if (!hasLiveSub || !this.isLiveSessionStreamOpen()) {
+            if (!hasLiveSub || !this.isLiveSessionStreamOpen() || this._unreadEvents.get(selected)?.failed) {
                 await this.syncSessionEvents(selected).catch(() => {});
+            } else if (this.readsBehindSilentStream(selected)) {
+                const changedAt = sessionUpdatedAtMs(this.getState().sessions.byId[selected]);
+                await this.syncSessionEvents(selected, { maxPages: CATCH_UP_SYNC_PAGES })
+                    .then(() => { this._silentStreamReadAt = changedAt; }, () => {});
             }
             // Review UI2-F1: the Workflow button's dot reads the Workflows' models; read changed ones whether or not shown.
             this.refreshWorkflowAttention();
@@ -3875,7 +4000,11 @@ export class PilotSwarmUiController {
         if (newEvents.length === 0) {
             return existingHistory;
         }
-        let history = this.getState().history.bySessionId.get(sessionId) || existingHistory;
+        let history = withOvertakenEvents(
+            this.getState().history.bySessionId.get(sessionId) || existingHistory,
+            newEvents,
+            sessionId,
+        );
         // Events a live update already added are re-reads: exact ids only.
         const appended = new Set();
         for (const event of newEvents) {
@@ -3953,10 +4082,17 @@ export class PilotSwarmUiController {
         // older history (and its cursor) survives switching sessions. Fall
         // back to a full window reload when the delta hits the server's
         // 1000-row page clamp (too far behind to append reliably).
-        const catchUpFrom = Number(existingHistory?.lastSeq) || 0;
+        const unread = this._unreadEvents.get(sessionId);
+        const allRead = () => {
+            if (unread && this._unreadEvents.get(sessionId) === unread) this._unreadEvents.delete(sessionId);
+        };
+        const catchUpFrom = unread?.after ?? (Number(existingHistory?.lastSeq) || 0);
         if (force && catchUpFrom > 0 && Array.isArray(existingHistory?.events) && existingHistory.events.length > 0) {
             const caughtUp = await this.catchUpSessionHistory(sessionId, existingHistory, catchUpFrom);
-            if (caughtUp) return caughtUp;
+            if (caughtUp) {
+                allRead();
+                return caughtUp;
+            }
         }
 
         const loadPromise = (async () => {
@@ -4002,6 +4138,7 @@ export class PilotSwarmUiController {
                 }
             }
             history = preserveNativeTaskProgress(history, current, sessionId);
+            allRead();
             this.batch(() => {
                 this.dispatch({
                     type: "history/set",
@@ -5602,6 +5739,8 @@ export class PilotSwarmUiController {
                     : null;
                 tokenKind = "bearer";
             }
+            // On demand: the portal's startup bundle does not need the importer.
+            const { importPackageFilesFromLink, readImportedPackageName } = await import("./repo-import.js");
             const { files } = await importPackageFilesFromLink(link, {
                 token,
                 tokenKind,
@@ -7147,8 +7286,9 @@ export class PilotSwarmUiController {
                     // Older workers classified a merged internal + user turn
                     // from its leading protocol marker. The preserved IDs are
                     // still an exact receipt. Never text-match a system event:
-                    // its content can quote unrelated pending user input.
-                    this.acknowledgeOutboxPrompt(sessionId, event.eventType === "user.message" && !exact ? content : undefined, id);
+                    // its content can quote unrelated pending user input. Nor
+                    // a message with ids: another tab can send the same text.
+                    this.acknowledgeOutboxPrompt(sessionId, undefined, id);
                 }
             } else if (!exact && event.eventType === "user.message" && typeof content === "string" && content.trim()) {
                 // Fallback: text-match acknowledgement until clientMessageId is
@@ -8716,6 +8856,7 @@ export class PilotSwarmUiController {
                         sessionId,
                         seq: event.liveSeq,
                         createdAt: Date.now(),
+                        updatedAt: event.liveUpdatedAt,
                     }),
                 });
                 return true;
@@ -8901,27 +9042,57 @@ export class PilotSwarmUiController {
     async syncSessionEvents(sessionId, { maxPages = 1 } = {}) {
         if (!sessionId || typeof this.transport.getSessionEvents !== "function") return;
         const SYNC_PAGE = 200;
-        for (let page = 0; page < maxPages; page += 1) {
-            const existing = this.getState().history.bySessionId.get(sessionId);
-            if (!existing?.events) {
-                await this.ensureSessionHistory(sessionId, { force: true });
-                return;
-            }
-            const afterSeq = Number(existing.lastSeq || 0);
+        const lastLoaded = () => Number(this.getState().history.bySessionId.get(sessionId)?.lastSeq || 0);
+        if (!this.getState().history.bySessionId.get(sessionId)?.events) {
+            await this.ensureSessionHistory(sessionId, { force: true });
+            return;
+        }
+        // The live stream can move the history's cursor past events this read
+        // still has to bring, so the read keeps its own. It stays noted until a
+        // read reached the end: the next one then starts there, not at lastSeq.
+        const startedEmpty = lastLoaded() === 0;
+        const unread = { after: this._unreadEvents.get(sessionId)?.after ?? lastLoaded(), failed: false };
+        this._unreadEvents.set(sessionId, unread);
+        for (let page = 1; ; page += 1) {
             let events = null;
             try {
-                events = await this.transport.getSessionEvents(sessionId, afterSeq > 0 ? afterSeq : undefined, SYNC_PAGE);
+                events = await this.transport.getSessionEvents(sessionId, unread.after > 0 ? unread.after : undefined, SYNC_PAGE);
             } catch (error) {
                 if (isSessionGoneError(error)) {
                     this.handleSessionGone(sessionId);
                     return;
                 }
+                unread.failed = true;
                 throw error;
             }
-            if (!Array.isArray(events) || events.length === 0) return;
-            this.mergeSessionEvents(sessionId, events);
-            if (events.length < SYNC_PAGE || maxPages <= 1) return;
+            const rows = Array.isArray(events) ? events : [];
+            // Without a position the server answers its latest page. A full one
+            // has older events behind it: an empty window takes it and notes
+            // that; one that holds an earlier event is loaded again as a whole.
+            const latestPage = unread.after === 0 && rows.length >= SYNC_PAGE;
+            if (latestPage && !startedEmpty) break;
+            this.batch(() => {
+                this.mergeSessionEvents(sessionId, rows);
+                if (latestPage) this.dispatch({ type: "history/set", sessionId, history: {
+                    ...this.getState().history.bySessionId.get(sessionId), hasOlderEvents: true } });
+            });
+            if (rows.length < SYNC_PAGE) {
+                // A newer read inherited the note and decides for itself.
+                if (this._unreadEvents.get(sessionId) === unread) this._unreadEvents.delete(sessionId);
+                return;
+            }
+            unread.after = Number(rows.at(-1).seq);
+            // A live event overtook this read: go on, or the rest is lost.
+            const overtaken = lastLoaded() > unread.after;
+            if (page >= maxPages && !overtaken) {
+                if (maxPages > 1) break;
+                unread.failed = true;
+                return;
+            }
+            if (page >= Math.max(maxPages, CATCH_UP_SYNC_PAGES)) break;
         }
+        // The load starts at the note and clears it; if it fails, the poll repeats it.
+        unread.failed = true;
         await this.ensureSessionHistory(sessionId, { force: true });
     }
 
@@ -8929,6 +9100,9 @@ export class PilotSwarmUiController {
         if (!sessionId || !Array.isArray(events) || events.length === 0) return 0;
         let merged = 0;
         this.batch(() => {
+            const loaded = this.getState().history.bySessionId.get(sessionId);
+            const history = withOvertakenEvents(loaded, events, sessionId);
+            if (history !== loaded) this.dispatch({ type: "history/set", sessionId, history });
             for (const event of events) {
                 if (this.mergeSessionEvent(sessionId, event)) merged += 1;
             }
@@ -8967,7 +9141,11 @@ export class PilotSwarmUiController {
         }
         this.detachActiveSession();
         this.activeSessionSubscriptionId = sessionId;
+        this.restoreSentPrompts(sessionId);
+        this._liveStreamHeardAt = Date.now();
+        this._silentStreamReadAt = sessionUpdatedAtMs(this.getState().sessions.byId[sessionId]);
         this.activeSessionUnsub = this.transport.subscribeSession(sessionId, (event) => {
+            this._liveStreamHeardAt = Date.now();
             this.queueLiveSessionEvent(sessionId, event);
         }, () => {
             // After a reconnect: read the events missed during the gap.
@@ -13669,56 +13847,37 @@ export class PilotSwarmUiController {
                 ? options.eventTypes
                 : undefined;
             if (typeof this.transport.getSessionEventsBefore === "function" && oldestSeq > 0) {
-                history = currentHistory || buildHistoryModel([], { requestedLimit: currentLimit });
-                for (let pageIndex = 0; pageIndex < pagesToLoad; pageIndex += 1) {
-                    const pageOldestSeq = Array.isArray(history?.events) && history.events.length > 0
-                        ? Number(history.events[0]?.seq || 0)
-                        : 0;
-                    if (!history?.hasOlderEvents || pageOldestSeq <= 1) {
-                        history = {
-                            ...history,
-                            hasOlderEvents: false,
-                        };
+                const olderEvents = [];
+                let hasOlderEvents = true;
+                let pageOldestSeq = oldestSeq;
+                let loadedCount = Number(currentHistory.loadedEventCount || 0);
+                for (let pageIndex = 0; pageIndex < pagesToLoad && hasOlderEvents; pageIndex += 1) {
+                    if (loadedCount >= AUTO_HISTORY_EVENT_SOFT_CAP) break;
+                    const page = await this.transport.getSessionEventsBefore(sessionId, pageOldestSeq, pageLimit, eventTypes);
+                    if (!Array.isArray(page) || page.length === 0) {
+                        hasOlderEvents = false;
                         break;
                     }
-                    if (Number(history.loadedEventCount || 0) >= AUTO_HISTORY_EVENT_SOFT_CAP) {
-                        break;
-                    }
-                    const olderEvents = await this.transport.getSessionEventsBefore(sessionId, pageOldestSeq, pageLimit, eventTypes);
-                    if (!Array.isArray(olderEvents) || olderEvents.length === 0) {
-                        history = {
-                            ...history,
-                            hasOlderEvents: false,
-                        };
-                        break;
-                    }
-                    const olderHistory = buildHistoryModel(olderEvents, { requestedLimit: pageLimit });
-                    const combinedEvents = [
-                        ...(olderHistory.events || []),
-                        ...(history?.events || []),
-                    ];
-                    // A page can split an assistant message from its turn
-                    // boundary. Reclassify the combined durable window while
-                    // retaining this visit's preview identity and reasoning.
-                    const existingChatById = new Map((history?.chat || []).map((item) => [item.id, item]));
-                    const combinedHistory = buildHistoryModel(combinedEvents, { requestedLimit: combinedEvents.length });
-                    history = {
-                        ...history,
-                        chat: dedupeChatMessages([
-                            ...combinedHistory.chat.map((item) => ({ ...existingChatById.get(item.id), ...item })),
-                            ...(history?.chat || []).filter((item) => item.liveTurn || item.optimistic),
-                        ]),
-                        activity: [
-                            ...(olderHistory.activity || []),
-                            ...(history?.activity || []),
-                        ],
-                        events: combinedEvents,
-                        lastSeq: history?.lastSeq || history?.events?.[history?.events?.length - 1]?.seq || olderEvents[olderEvents.length - 1]?.seq || 0,
-                        loadedEventLimit: combinedEvents.length,
-                        loadedEventCount: combinedEvents.length,
-                        hasOlderEvents: olderEvents.length >= pageLimit && Number(olderEvents[0]?.seq || 0) > 1,
-                    };
-                    if (!history.hasOlderEvents) break;
+                    olderEvents.unshift(...page);
+                    pageOldestSeq = Number(page[0]?.seq || 0);
+                    loadedCount = currentHistory.events.length + olderEvents.length;
+                    hasOlderEvents = page.length >= pageLimit && pageOldestSeq > 1;
+                }
+                // The session stays live during the reads: merge into the window
+                // as it is now, never write back the one the reads started from.
+                const latest = this.getState().history.bySessionId.get(sessionId);
+                const current = latest?.events ? latest : currentHistory;
+                const currentSeqs = new Set(current.events.map((event) => event.seq));
+                // A window that shares no event with the starting one was loaded
+                // again further on; these pages would leave a hole before it.
+                if (!currentHistory.events.some((event) => Number.isFinite(event.seq) && currentSeqs.has(event.seq))) return;
+                // A page can split an assistant message from its turn boundary;
+                // the merge reclassifies the combined durable window.
+                history = { ...current, hasOlderEvents };
+                if (olderEvents.length > 0) {
+                    history = mergeHistoryEvents(history, [...olderEvents, ...currentHistory.events]);
+                    history.loadedEventLimit = history.events.length;
+                    history.loadedEventCount = history.events.length;
                 }
             } else {
                 const nextLimit = getNextHistoryEventLimit(currentLimit);
@@ -13736,6 +13895,10 @@ export class PilotSwarmUiController {
                     ...buildHistoryModel(events, { requestedLimit: nextLimit }),
                     lastSeq: events[events.length - 1]?.seq || 0,
                 };
+                // Keep what the live stream added during the read.
+                for (const event of this.getState().history.bySessionId.get(sessionId)?.events || []) {
+                    if (event.seq > history.lastSeq) history = appendEventToHistory(history, event);
+                }
             }
             history = preserveNativeTaskProgress(history, this.getState().history.bySessionId.get(sessionId), sessionId);
             this.batch(() => {
