@@ -127,6 +127,16 @@ Resume ==
     /\ UNCHANGED <<pauses, b1, n2, child, ctlDue, storeDue, armed, pc, routed, endFailed, admittedPaused>>
     /\ UNCHANGED newVars
 
+(* For a tool pause, ordinary Resume is disabled. The grant transaction
+   in WfToolReadmission supplies the permit. The collector and branch
+   clocks keep the same behavior as a human pause. *)
+Readmit(permit) ==
+    /\ permit
+    /\ paused /\ ~ended
+    /\ paused' = FALSE
+    /\ UNCHANGED <<pauses, b1, n2, child, ctlDue, storeDue, armed, pc, routed, endFailed, admittedPaused>>
+    /\ UNCHANGED newVars
+
 CtlClock ==
     /\ ~ctlDue /\ ctlDue' = TRUE
     /\ UNCHANGED <<paused, pauses, b1, n2, child, storeDue, armed, pc, routed, endFailed, admittedPaused>>
@@ -366,6 +376,7 @@ Next ==
 (* a resume, the child's completion and a run's end elsewhere are free.   *)
 (* ResumeSpec: a pause is resumed (for "routed after the resume").        *)
 Spec == Init /\ [][Next]_vars
+ToolSpec == Init /\ [][Next \/ Readmit(TRUE)]_vars
 LiveSpec == Spec /\ WF_vars(Controller) /\ WF_vars(CtlClock) /\ WF_vars(StoreClock) /\ WF_vars(PClock)
 ResumeSpec == LiveSpec /\ WF_vars(Resume)
 

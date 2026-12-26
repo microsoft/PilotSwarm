@@ -71,7 +71,12 @@ test("FB-079 read_artifact teaches EOF paging without changing its baseline Work
             name: "read_artifact",
             schemaHash: "61a67cdcf3e28b7c0449e199b31f318cc9878accc62ff7e5753a724ff2ed149e",
         };
-        assert.deepEqual(workflowToolGrant(metadata), baselineGrant);
+        const { schema, contractHash, descriptionHash, ...legacy } = workflowToolGrant(metadata);
+        assert.deepEqual(legacy, baselineGrant);
+        assert.equal(schema.type, "object");
+        assert.deepEqual(Object.keys(schema.properties).sort(), Object.keys(read.parameters.properties).sort());
+        assert.match(contractHash, /^[a-f0-9]{64}$/);
+        assert.match(descriptionHash, /^[a-f0-9]{64}$/);
         assert.equal(resolveWorkflowTool(read.name, [baselineGrant], [metadata]), metadata);
         assert.match(read.description, /offset = nextOffset until eof is true/);
         assert.match(read.description, /truncated may stay true on the last page/);

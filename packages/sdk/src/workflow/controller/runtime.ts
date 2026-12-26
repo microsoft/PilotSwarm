@@ -591,14 +591,15 @@ export function parseElapse(value: unknown): Array<{ nodeExecutionId: string; re
  * whether it is past its deadline, and whether it is paused (adversarial review R2-RT-1; a result recorded before that
  * field existed says not paused, as its controller then read it).
  */
-export function parseCollectedWithStop(value: unknown): { collected: CollectedResult[]; stopping: { deadlineMs: number } | null; expired: boolean; paused: boolean;
+export function parseCollectedWithStop(value: unknown): { collected: CollectedResult[]; stopping: { deadlineMs: number } | null; expired: boolean; paused: boolean; retryTools?: string;
     ended: boolean } {
     const result = record(value, "collect result");
     expect(result.expired === undefined || result.expired === true, "collect expiry is invalid");
     expect(result.paused === undefined || result.paused === true, "collect pause is invalid");
     expect(result.ended === undefined || result.ended === true, "collect end is invalid");
+    const retryTools = result.retryTools === undefined ? undefined : text(result.retryTools, "readmitted plan hash");
     return { collected: parseCollected(result.collected), stopping: parseStopping(result.stopping, "collect stopping"), expired: result.expired === true,
-        paused: result.paused === true, ended: result.ended === true };
+        ...(retryTools ? { retryTools } : {}), paused: result.paused === true && !retryTools, ended: result.ended === true };
 }
 
 /**

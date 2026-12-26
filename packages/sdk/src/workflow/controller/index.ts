@@ -169,7 +169,7 @@ function* failRun(ctx: OrchestrationContext, runId: string, message: string): Ge
 }
 
 /** The controller orchestration (WORKFLOW_CONTROLLER_VERSION): controlRun, and a fault ends its run visibly (failRun). */
-export function* workflowController_1_3_0(ctx: OrchestrationContext, rawInput: unknown): Generator<ScheduledTask, ControllerResult | null, unknown> {
+export function* workflowController_1_4_0(ctx: OrchestrationContext, rawInput: unknown): Generator<ScheduledTask, ControllerResult | null, unknown> {
     let input: ControllerInput;
     try {
         input = parseControllerInput(rawInput);
@@ -329,6 +329,7 @@ function* controlRun(ctx: OrchestrationContext, input: ControllerInput): Generat
     // S7-DX2: a lifecycle command is store state, not a queued message, so continue-as-new may drop unread wakes.
     // FB-064: every continue-as-new moves the run to the latest controller, as the session orchestration does. Duroxide does
     // not replay the target, and every version reads this ControllerInput (it only gains optional fields).
+    // TLA+: docs/formal/workflow/handoff/ControllerHandoff.tla CAN
     const continueAsNew = function* (): Generator<ScheduledTask, null, unknown> {
         yield ctx.continueAsNewVersioned({ v: 1, workflowSessionId: input.workflowSessionId, runId: input.runId, state } satisfies ControllerInput,
             WORKFLOW_CONTROLLER_LATEST_VERSION);
@@ -512,8 +513,8 @@ function* controlRun(ctx: OrchestrationContext, input: ControllerInput): Generat
         yield* endBranch(cursor, first ? "not_started" : "cancelled", nodeExecutionId, false);
     };
     /**
-     * One pass of the paused collector (1a; nothing is admitted and no result is routed until the resume). The
-     * deadlines keep running (adversarial review RT-6 and its verification): the run's (D03), and each pending state's own.
+     * One pass of the paused collector (1a; nothing is admitted and no result is routed until the resume).
+     * Pending state deadlines keep running. The store freezes the run deadline only for a tool pause.
      * A pending state past its deadline is elapsed now (the store's clock decides); a parallel state whose time limit
      * passed is asked for its join (askTimedJoins). An agent state decided while paused (its typed completion, or its
      * deadline) is collected now and its child is ended now; its result is routed after the resume, as any other. Until its
@@ -523,6 +524,7 @@ function* controlRun(ctx: OrchestrationContext, input: ControllerInput): Generat
      * on work and no admission is tried: `seen` is what it collected, which this pass takes instead of collecting again.
      * Returns the controller's result when the run ended (or its controller continued as new), else null.
      */
+    // TLA+: docs/formal/workflow/orchestration/WfPaused.tla PausedCollect, PausedDeadlines
     const pausedPass = function* (seen: CollectedResult[] | null): Generator<ScheduledTask, { result: ControllerResult | null } | null, unknown> {
         publishStatus(ctx, input, plan, state, "waiting");
         // J1d: the owed stops and ends of cut branches are tried again while paused too, at the top of each pass (J1e).
@@ -909,6 +911,20 @@ function* controlRun(ctx: OrchestrationContext, input: ControllerInput): Generat
                 stopping = { deadlineMs: read + finished.remainingMs };
             }
         } else if (collected.length > 0) {
+            // TLA+: docs/formal/workflow/orchestration/WfToolReadmission.tla Retry
+            // Preserve the predecessor and ordinal counters. Other results stay in the store for the refreshed plan.
+            if (collection.retryTools) {
+                for (const result of collected) {
+                    if (result.resultKind !== "runtime_error" || result.outcome !== "tool_changed") continue;
+                    const cursor = state.cursors.find(item => item.pending === result.nodeExecutionId);
+                    if (!cursor) continue; // A parallel deadline cut this branch.
+                    cursor.pending = null;
+                    cursor.deadlineMs = null;
+                    state.steps--;
+                }
+                state.irSha256 = collection.retryTools;
+                return yield* continueAsNew();
+            }
             for (const result of collected) {
                 const owner = state.cursors.find(item => item.pending === result.nodeExecutionId);
                 // A branch a cancellation dropped in this pass: its result goes nowhere (the join, or the time limit's report, says so).

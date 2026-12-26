@@ -95,8 +95,20 @@ CASES = [
   "VIOLATION:W_NoDecisionCross", "Under the hypothetical lenient parser the crossing of a 1.1.0 Decision plan to 1.2.0 is reachable."),
 ]
 
+for admission in range(5):
+    CASES.append((f"ch4.from-{admission}", "design", c(admitted=admission, carry=True, approval=admission >= 1,
+                  decision=admission >= 2, latest=4), SAFE3 + ["Inv_Refresh"], LIVE, "PASS",
+                  f"An execution admitted at 1.{admission}.0 keeps its features on handoff to 1.4.0."))
+CASES.extend([
+    ("mut.ch4-pinned", "mutant", c(admitted=3, target="pinned", latest=4), ["Inv_Refresh"], [],
+     "VIOLATION:Inv_Refresh", "A frozen handler cannot process the retry if it stays pinned."),
+    ("wit.ch4-moves", "witness", c(admitted=3, latest=4), ["W_NoMove"], [],
+     "VIOLATION:W_NoMove", "A frozen 1.3.0 execution can reach the live handler."),
+])
+
 
 def batch(cid):
+    if "ch4" in cid: return "ch4"
     return "ch3" if "ch3" in cid else "ch2"
 
 

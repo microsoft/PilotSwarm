@@ -28,3 +28,10 @@ wit.ch3-100-moves	wit.ch3-100-moves.cfg	ControllerHandoff
 wit.ch3-120-decision	wit.ch3-120-decision.cfg	ControllerHandoff
 wit.ch3-110-decision-fails-at-parse	wit.ch3-110-decision-fails-at-parse.cfg	ControllerHandoff
 wit.ch3-decision-crosses	wit.ch3-decision-crosses.cfg	ControllerHandoff
+ch4.from-0	ch4.from-0.cfg	ControllerHandoff
+ch4.from-1	ch4.from-1.cfg	ControllerHandoff
+ch4.from-2	ch4.from-2.cfg	ControllerHandoff
+ch4.from-3	ch4.from-3.cfg	ControllerHandoff
+ch4.from-4	ch4.from-4.cfg	ControllerHandoff
+mut.ch4-pinned	mut.ch4-pinned.cfg	ControllerHandoff
+wit.ch4-moves	wit.ch4-moves.cfg	ControllerHandoff

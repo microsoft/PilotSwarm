@@ -3,7 +3,7 @@
 (* FB-064: a running Workflow moves to the latest controller at            *)
 (* continue-as-new, as sessions do.                                        *)
 (*                                                                          *)
-(* Versions: 0 = 1.0.0 (frozen), 1 = 1.1.0, 2 = 1.2.0. Latest is 1 at the   *)
+(* Versions: 0 through 4 represent 1.0.0 through 1.4.0. Latest is 1 at the *)
 (* FB-064 head (batches ch1 and ch2) and 2 at the Decision head (ch3),     *)
 (* where 1.1.0 is frozen and 1.2.0 adds the Decision state. A run is        *)
 (* admitted at a version, stored on the run; each execution runs on a      *)
@@ -20,21 +20,21 @@
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
-    Admitted,      \* 0, 1 or 2: the run's stored admission version (at most Latest)
+    Admitted,      \* the run's stored admission version (at most Latest)
     CarryDecl,     \* the plan declares carry (a 1.0.0 run can only through the unsupported path)
     ApprovalDecl,  \* step 2 of the plan is an approval state
-    DecisionDecl,  \* step 3 of the plan is a Decision state (needs N >= 3 and Latest = 2)
+    DecisionDecl,  \* step 3 of the plan is a Decision state (needs N >= 3 and Latest >= 2)
     GateBy,        \* "admission" (design) or "execution" (mutant)
     Target,        \* the continue-as-new target: "latest" (FB-064), "pinned" (before), "down" (mutant)
     N,             \* steps in the plan
     MaxCan,        \* continue-as-new points explored
     LenientParse,  \* hypothetical: the frozen plan parsers accepted a state type they do not know (they do not)
-    Latest,        \* the latest version: 1 (the FB-064 head) or 2 (the 1.2.0 head)
+    Latest,        \* 1 (original), 2 (Decision), or 4 (readmission)
     Feature120     \* code: 1.2.0 has 1.1.0's features (carry and approval); FALSE is a mutant
 
-ASSUME Latest \in {1, 2} /\ Admitted \in 0..Latest /\ GateBy \in {"admission", "execution"}
+ASSUME Latest \in {1, 2, 4} /\ Admitted \in 0..Latest /\ GateBy \in {"admission", "execution"}
 ASSUME Target \in {"latest", "pinned", "down"} /\ Feature120 \in BOOLEAN
-ASSUME DecisionDecl => (Latest = 2 /\ N >= 3)
+ASSUME DecisionDecl => (Latest >= 2 /\ N >= 3)
 
 VARIABLES exec, maxExec, fresh, status, i, snap, shape, cans, approvalActive, decisionActive, decisionExec
 vars == <<exec, maxExec, fresh, status, i, snap, shape, cans, approvalActive, decisionActive, decisionExec>>
@@ -117,10 +117,10 @@ Inv_ApprovalGated == approvalActive => Feature(Admitted)
 Inv_NeverDown == exec = maxExec /\ exec >= Admitted
 \* A run admitted at 1.1.0 or later that declares carry keeps carry routing for its whole life, on any later handler.
 Inv_CarryKept == (CarryDecl /\ Admitted >= 1) => \A k \in Steps : shape[k] \in {"none", "start", "carry"}
-\* A Decision state is dispatched only by a 1.2.0 execution.
-Inv_DecisionOnLatest == decisionActive => decisionExec = 2
-\* A Decision state is dispatched only in a run admitted at 1.2.0.
-Inv_DecisionAdmitted == decisionActive => Admitted = 2
+\* Decision dispatch requires both an eligible handler and a capable admission.
+Inv_DecisionOnLatest == decisionActive => decisionExec >= 2
+Inv_DecisionAdmitted == decisionActive => Admitted >= 2
+Inv_Refresh == Latest = 4 /\ cans > 0 => exec = 4
 Prop_Ends == <>(status # "running")
 
 \* Witnesses (each must be violated).

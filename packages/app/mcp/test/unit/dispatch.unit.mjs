@@ -544,7 +544,7 @@ async function main() {
         const variants = updTool?.inputSchema?.properties?.command?.oneOf;
         const ops = Array.isArray(variants) ? variants.map((v) => v?.properties?.operation?.const) : [];
         record("update_workflow command schema is typed oneOf per operation",
-            JSON.stringify(ops) === JSON.stringify(["pause", "resume", "cancel", "stop", "set_vars", "approval_respond"]),
+            JSON.stringify(ops) === JSON.stringify(["pause", "resume", "cancel", "stop", "set_vars", "approval_respond", "readmit"]),
             JSON.stringify(ops));
 
         const svOk = await client.callTool({

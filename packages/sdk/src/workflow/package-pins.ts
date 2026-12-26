@@ -232,7 +232,7 @@ export function refuseLostWorkflowTool(tool: string, snapshot: WorkflowCapabilit
 
 export async function readWorkflowPackagePins(catalog: SessionCatalog, sessionId: string): Promise<WorkflowPackagePin[]> {
     const creation = await catalog.getSessionCreationConfig?.(sessionId);
-    const binding = readWorkflowToolBinding(creation?.workflowToolBinding);
+    const binding = readWorkflowToolBinding(creation?.workflowReadmissionBinding ?? creation?.workflowToolBinding);
     if (!binding) return [];
     const bindings = [binding, ...Object.keys(binding.agentStepBindings ?? {}).map(id => workflowAgentStepBinding(binding, id))];
     const distinct = new Map<string, WorkflowToolBinding>();

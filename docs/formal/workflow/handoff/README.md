@@ -1,4 +1,10 @@
-# Workflow controller hand-off at continue-as-new (FB-064, then controller 1.2.0), batches ch2 and ch3
+# Workflow controller hand-off at continue-as-new
+
+Batch `ch4` checks that controllers admitted at 1.0.0 through 1.4.0 hand off to 1.4.0 without changing admission features.
+`Inv_Refresh` requires the new handler after a continuation. The pinned-target fault violates it.
+`wit.ch4-moves` reaches the transition from 1.3.0. The [readmission model](../orchestration/CORRESPONDENCE-tools.md) covers retry after this handoff.
+
+## Earlier batches
 
 `ControllerHandoff.tla` checks the FB-064 rule: a running Workflow moves to the latest controller at continue-as-new,
 as sessions do, while the carry and approval gates in the activities stay on the run's admission version. Batch ch3

@@ -13,7 +13,7 @@ const WORKFLOW_MCP_GAP_WORKAROUND =
 
 const WORKFLOW_SKILL_MCP_NOTE =
     "This skill is written for agents inside a PilotSwarm session. Over MCP: load_skill(name) is read_workflow_skill { name }; "
-    + "definitions are workflow_definition with your own operation_id; runs are read_workflow / update_workflow (pause, resume, stop, cancel, set_vars) and send_workflow_input; "
+    + "definitions are workflow_definition with your own operation_id; runs are read_workflow / update_workflow (pause, resume, stop, cancel, set_vars, approval_respond, readmit) and send_workflow_input; "
     + "a re-run from a step (workflow-rerun) is workflow_definition start with rerun_from (omit inputs and workspace), and its plan is read_workflow rerun_plan; "
     + "over MCP a re-run never reuses an answered approval; "
     + "test, recover, respond_session_request and child_workflows are not available, and nothing notifies you: poll read_workflow. "
@@ -369,11 +369,11 @@ export function registerWorkflowTools(server: McpServer, ctx: ServerContext): vo
 
     // Off, update_workflow names stop and no test operation; with test mode on, the test operations too.
     const operations = testMode
-        ? "operation (set_vars, pause, resume, cancel, stop, approval_respond, test, test_respond and test_advance), operation_id "
+        ? "operation (set_vars, pause, resume, cancel, stop, approval_respond, readmit, test, test_respond and test_advance), operation_id "
             + "(repeat it to retry the same command) and the operation's arguments (expected_revision, definition_hash, inputs, vars, "
             + "set, delete, expected_kv_revision, run_id, reason, grace_seconds, approval_id, context_sha256, decision, "
             + "agent_mode, fixtures, scenario, interception_id, response, seconds). "
-        : "operation (set_vars, pause, resume, cancel, stop and approval_respond), operation_id "
+        : "operation (set_vars, pause, resume, cancel, stop, approval_respond and readmit), operation_id "
             + "(repeat it to retry the same command) and the operation's arguments (set, delete, expected_kv_revision, run_id, reason, grace_seconds, "
             + "approval_id, context_sha256, decision). ";
     const cmdOpId = z.string().min(1).max(256).describe("New id per change; reuse unchanged only to retry");
@@ -408,6 +408,14 @@ export function registerWorkflowTools(server: McpServer, ctx: ServerContext): vo
             decision: z.unknown().optional().describe("approved or rejected"),
             reason: z.unknown().optional().describe("Required to reject; otherwise omit it or send null"),
         }).passthrough(),
+        z.object({
+            operation: z.literal("readmit"),
+            operation_id: cmdOpId,
+            run_id: cmdRunId,
+            pause_id: z.string().min(1).describe("Current toolPause.pauseId from read_workflow"),
+            reason: z.string().min(1).max(500).describe("Why the owner accepts the tool change and retry"),
+            revision: z.number().int().positive().optional().describe("Compatible revision of the same definition"),
+        }).strict(),
     ] as const;
     const commandSchema = testMode
         ? z.discriminatedUnion("operation", [
@@ -428,6 +436,7 @@ export function registerWorkflowTools(server: McpServer, ctx: ServerContext): vo
                 "Send one command to a running Workflow, as a person: "
                 + operations
                 + "Persons are refused recover (the parent agent recovers runs). approval_respond answers an approval as its owner when its read row says mayAnswer; the first answer wins. "
+                + "Only the signed-in owner can request readmit with pause_id, reason and optional revision on a tool pause. Earlier calls in that step can repeat. "
                 + `${updateGapWorkaround} `
                 + "Answers the command's receipt. "
                 + "A workflow started under another workflow's agent step takes only pause, stop and cancel; read a workflow with read_workflow "

@@ -10,8 +10,7 @@ EOF: `nextOffset: null`; `truncated` may stay true.
 
 ## workflow_definition
 
-This session's definitions use the YAML's `metadata.name`:
-every save is a new revision, and a Workflow runs the revision it started with.
+Under `metadata.name`, every save is a new revision, and a Workflow runs the revision it started with unless readmitted.
 
 | Operation | Arguments | Result |
 |---|---|---|
@@ -25,21 +24,16 @@ every save is a new revision, and a Workflow runs the revision it started with.
 
 ### Save
 
-- Each script is parsed as a Node ES module without executing it. Syntax
-  errors (for example, a top-level `return`) are errors on the saved
-  revision (`WORKFLOW_SCRIPT_SYNTAX`); that revision cannot start.
-  Source nested too deeply to analyze gets `WORKFLOW_SCRIPT_UNCHECKED`.
+- Save parses Node ES modules without running them. `WORKFLOW_SCRIPT_SYNTAX`
+  blocks Start. Deep nesting gives `WORKFLOW_SCRIPT_UNCHECKED`.
 - Recognizable `Promise.all` or `Promise.allSettled` combinations with
   `callTool` produce `WORKFLOW_TOOLS_CONCURRENT` warnings. Await tool
   calls one at a time (`for...of` for a list). Runtime refuses overlapping
   calls, also indirect ones that Save cannot see, with the same guidance.
-- Save/read answers include `warnings` and `errors`. Save warns when a
-  literal `callTool("name", ...)` needs a tool the session cannot hand to
-  the run, or says it was not checked (no grant at Save); saving does not
-  freeze the grant.
+- Save/read show `warnings` and `errors`. Save flags unavailable literal
+  tool calls or missing checks. Only Start captures the initial grant.
 - A save based on an older revision is refused (`REVISION_STALE`): someone
-  (the person, in the Workflow tab) saved since. Read again and redo your
-  change on the newest revision.
+  (the person, in the Workflow tab) saved since. Read again and redo your change on the newest revision.
 - A revision with errors is saved and comes back with them; it cannot start.
   Fix the YAML and save again on that revision (its `expected_revision`).
   Never save under another name to get past an error, or to change or rerun
@@ -183,6 +177,7 @@ run; to change or start a definition, use `workflow_definition`.
 | `stop` | `reason?`, `grace_seconds?` (0 to 3,600, default 60), `run_id?` | Admits nothing new; admitted work settles; ends `stopped`. |
 | `recover` | `run_id?` | Ends or starts a run that `read_workflow` shows as `needsRecovery`. |
 | `approval_respond` | `run_id`, `approval_id`, `context_sha256`, `decision` (`approved`/`rejected`), `reason?` (to reject) | As the owner; first answer wins. |
+| `readmit` | `pause_id`, `reason`, `revision?` | `tools_changed`: retry can repeat effects. If behavior changes, set `needs_owner: true`, explain and await `approve readmit <pause_id>` or portal approval. |
 
 - `set_vars`: `set` (`{ key: JSON value }`) and `delete` (keys) make one
   atomic change (`null` is a value). A later step reads them as
@@ -302,9 +297,9 @@ Workflow scripts (`callTool("child_workflows", ...)`) and direct agent steps onl
 |---|---|
 | `DEFINITION_INVALID` | The revision has compile errors; read `diagnostics`. |
 | `DEFINITION_IN_USE` | An active Workflow runs it or a `spawn` state names it. Never stop/cancel on your own; ask first or wait. |
-| `WORKFLOW_TOOLS_UNAVAILABLE` | A literal script call needs a tool the captured grant lacks. Read the named state/tool; attach the missing tool. Nothing started. |
+| `WORKFLOW_TOOLS_UNAVAILABLE` | Start: attach the missing tool. If a parallel step still uses the old grant, retry `readmit` after it finishes. |
 | `REVISION_STALE` | Another save won. Read the newest revision and redo your change. |
-| `SEMVER_IMMUTABLE`, `DEFINITION_IMMUTABLE` | A Workflow keeps its revision; it never changes. Save a new revision with `workflow_definition`, then start it. |
+| `SEMVER_IMMUTABLE`, `DEFINITION_IMMUTABLE` | A Workflow keeps its revision unless `readmit` selects a compatible one. Save and start a new revision otherwise. |
 | `OPERATION_CONFLICT` | The `operation_id` belongs to another request. |
 | `LIVE_RUN_EXISTS` | This Workflow already has its live run. To run the definition again, `start` it again: each start is a new Workflow. |
 | `WORKFLOW_YAML_TOO_LARGE`, `REVISION_LIMIT` | YAML exceeds 256 KiB or the definition has 1,000 revisions. Nothing saved. |

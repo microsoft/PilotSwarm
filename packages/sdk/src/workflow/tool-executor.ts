@@ -1,5 +1,6 @@
 import type { CopilotSession } from "@github/copilot-sdk";
-import { resolveWorkflowTool, validateWorkflowToolArguments, type WorkflowToolGrant } from "./tool-policy.js";
+import { admittedWorkflowToolGrant, compareWorkflowTool, resolveWorkflowTool, validateWorkflowToolArguments, workflowToolGrant,
+    type WorkflowToolGrant } from "./tool-policy.js";
 import { WORKFLOW_TOOL_CONCURRENCY_MESSAGE } from "./script-analysis.js";
 
 export interface WorkflowToolExecutor {
@@ -13,6 +14,7 @@ export interface WorkflowToolExecutor {
  */
 export interface WorkflowToolCallObserver {
     started?: (atMs: number) => void;
+    annotation?: (tool: string, hash: string) => Promise<void>;
 }
 
 export interface WorkflowToolExecutorOptions {
@@ -142,6 +144,13 @@ export async function createWorkflowToolExecutor(options: WorkflowToolExecutorOp
                     const current = await options.session.rpc.tools.getCurrentMetadata();
                     if (!current.tools) throw new Error("The Copilot tool catalog is unavailable.");
                     const tool = resolveWorkflowTool(name, options.grants, current.tools, options.excludedTools);
+                    if (observer?.annotation) {
+                        const grant = admittedWorkflowToolGrant(name, options.grants, options.excludedTools);
+                        const now = workflowToolGrant(tool);
+                        if (compareWorkflowTool(grant, now)?.kind === "description") {
+                            await observer.annotation(grant.name, `${now.schemaHash}:${now.descriptionHash ?? ""}`);
+                        }
+                    }
                     validateWorkflowToolArguments(tool.name, args);
                     refuse();
                     const unbind = options.bindInvocation?.(invocationId, tool.name);

@@ -2390,7 +2390,7 @@ export class PilotSwarmManagementClient {
         const definition = view.definition as { state?: unknown; currentRevision?: unknown } | null | undefined;
         const draftRevision = definition?.state === "draft" && typeof definition.currentRevision === "number" ? definition.currentRevision : null;
         const personCommands = await workflowCommandsForPerson(store, sessionId,
-            { runId: shown, draftRevision, published: definition?.state === "published", testMode });
+            { runId: shown, draftRevision, published: definition?.state === "published", testMode, callerIsOwner });
         workflowApprovalAnswers(view, { state, callerIsOwner,
             acceptsAnswer: (personCommands.operations as string[]).includes("approval_respond") });
         return { ...view, personCommands };
@@ -2403,7 +2403,7 @@ export class PilotSwarmManagementClient {
      * WORKFLOW_COMMANDS_UNAVAILABLE, 501, and nothing changes. The command is
      * the update_workflow tool's: `operation`, `operation_id` and the
      * operation's arguments (replace_definition, publish, publish_and_start,
-     * start, set_vars, pause, resume, cancel, approval_respond; stop, and the
+     * start, set_vars, pause, resume, cancel, approval_respond, owner-only readmit; stop, and the
      * test operations while workflow test mode is on), run by the same implementation
      * (human-commands.ts). Authorization is the caller's (the portal gates
      * the session before this runs; the direct client is trusted), and its

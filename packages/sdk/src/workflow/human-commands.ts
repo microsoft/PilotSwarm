@@ -43,7 +43,8 @@ import { parseApprovalCommand } from "./approval.js";
 export const WORKFLOW_HUMAN_BRAKE_OPERATIONS: readonly string[] = ["pause", "stop", "cancel"];
 
 /** A person's operations on every host: the update_workflow tool's, without recover (the agent's path). */
-export const WORKFLOW_HUMAN_OPERATIONS: readonly string[] = [...UPDATE_WORKFLOW_OPERATIONS.definition, ...UPDATE_WORKFLOW_OPERATIONS.run, ...UPDATE_WORKFLOW_OPERATIONS.approval];
+export const WORKFLOW_HUMAN_OPERATIONS: readonly string[] = [...UPDATE_WORKFLOW_OPERATIONS.definition, ...UPDATE_WORKFLOW_OPERATIONS.run,
+    ...UPDATE_WORKFLOW_OPERATIONS.approval, ...UPDATE_WORKFLOW_OPERATIONS.readmission];
 
 /** A person's further operations: stop and the test operations. */
 export const WORKFLOW_HUMAN_MILESTONE_OPERATIONS: readonly string[] = [...UPDATE_WORKFLOW_OPERATIONS.milestone];
@@ -141,7 +142,7 @@ export function workflowCapabilities(options: {
  */
 export async function workflowCommandsForPerson(
     store: Pick<WorkflowStore, "readWorkflowLineage" | "readRun" | "readRevision"> & Partial<Pick<WorkflowStore, "readDefinition">>, workflowSessionId: string,
-    options: { runId: string | null; draftRevision?: number | null; published?: boolean; testMode?: boolean }): Promise<{ [key: string]: JsonValue }> {
+    options: { runId: string | null; draftRevision?: number | null; published?: boolean; testMode?: boolean; callerIsOwner?: boolean }): Promise<{ [key: string]: JsonValue }> {
     // The test operations only while workflow test mode is on (spec 16): off, a screen offers no test control and no test run.
     const testMode = resolveWorkflowTestMode(options.testMode);
     const offered = [...WORKFLOW_HUMAN_OPERATIONS, ...workflowHumanMilestoneOperations(testMode)];
@@ -154,6 +155,9 @@ export async function workflowCommandsForPerson(
     // of-06: only a draft is tested. A published workflow offers no new test; the answers and clock of a test run that
     // began while it was a draft stay offered, so that run can finish.
     const operations = (root ? WORKFLOW_HUMAN_BRAKE_OPERATIONS.filter(operation => offered.includes(operation)) : offered)
+        .filter(operation => operation !== "readmit" || (options.callerIsOwner && run?.workflowSessionId === workflowSessionId
+            && run.mode === "live" && run.status === "paused" && !run.stop && Boolean(run.toolPause)))
+        .filter(operation => operation !== "resume" || !run?.toolPause)
         .filter(operation => !(options.published === true && operation === "test"))
         .filter(operation => !(pinned && (UPDATE_WORKFLOW_OPERATIONS.definition as readonly string[]).includes(operation)));
     const shown = run !== null && run.workflowSessionId === workflowSessionId ? run : null;
@@ -274,6 +278,10 @@ export async function updateWorkflowForPerson(command: unknown,
         if (lineage?.agentRoot) throw workflowHumanInputError(workflowSessionId, "workflow", lineage);
     }
     if (absent) throw absent;
+    if (args.operation === "readmit" && (actor.kind !== "user" || context.originatingSessionId != null || args.needs_owner !== undefined
+        || row.owner?.provider !== actor.provider || row.owner?.subject !== actor.subject)) {
+        throw new WorkflowStoreError("FORBIDDEN", "Only the owner can request readmission in person.");
+    }
     if (args.operation === "approval_respond") {
         // Parsed first, so a malformed answer is WORKFLOW_COMMAND_INVALID on every surface. A caller-supplied originating
         // session is not verified here: only the agent's update_workflow records viaSessionId.
