@@ -8,6 +8,7 @@ surface of a [PilotSwarm](https://github.com/microsoft/PilotSwarm) deployment:
 | `pilotswarm` | Headless CLI (`pilotswarm auth login\|status\|logout`, `pilotswarm agents ...`). `pilotswarm-cli` is an alias. |
 | `pilotswarm-web` | The portal server: hosts the browser UI **and** the deployment's Web API (`/api/v1` + `/api/v1/ws`) — the single integration surface every client rides. |
 | `pilotswarm-mcp` | MCP server exposing PilotSwarm sessions/facts/models to Claude Code, Claude Desktop, Copilot CLI, VS Code, Cursor, or any MCP client. |
+| `pilotswarm-check-web-dist` | Checks a built portal: exits 1 when `index.html` names an `assets/` file the build lacks. With no argument it checks the installed package's `web/dist`. Also importable as `pilotswarm/web/check-dist`. |
 
 Requires **Node 24+**. Everything below assumes you already have a deployment's
 portal URL — that URL is the only thing you need to configure.
