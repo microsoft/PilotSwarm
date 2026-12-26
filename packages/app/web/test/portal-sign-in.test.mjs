@@ -14,14 +14,17 @@ let msal;
 export class PublicClientApplication {
     constructor() { return msal; }
 }
-const hooks = registerHooks({
-    resolve(specifier, context, next) {
-        if (specifier === "@azure/msal-browser") return { url: import.meta.url, shortCircuit: true };
-        return next(specifier, context);
-    },
+let createEntraBrowserAuthProvider;
+test.before(async () => {
+    const hooks = registerHooks({
+        resolve(specifier, context, next) {
+            if (specifier === "@azure/msal-browser") return { url: import.meta.url, shortCircuit: true };
+            return next(specifier, context);
+        },
+    });
+    ({ createEntraBrowserAuthProvider } = await import("../src/auth/providers/entra.js"));
+    hooks.deregister();
 });
-const { createEntraBrowserAuthProvider } = await import("../src/auth/providers/entra.js");
-hooks.deregister();
 
 const config = { enabled: true, provider: "entra", client: { clientId: "portal" } };
 const account = { homeAccountId: "home", localAccountId: "local", tenantId: "tenant", username: "example" };
