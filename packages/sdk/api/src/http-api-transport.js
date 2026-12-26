@@ -1,6 +1,7 @@
 import { ApiClient } from "./api-client.js";
 import { createCanvasLiveMirror } from "./canvas-live-mirror.js";
 import { requireWorkflowRerun, sendsWorkflowRerun } from "./workflow-rerun-guard.js";
+import { CANVAS_COMMENT_KEY_PREFIX, WS_FEATURE_CANVAS_COMMENTS } from "./protocol.js";
 
 /**
  * Flatten an agent-package copy selector into wire params.
@@ -62,9 +63,25 @@ function unsupported(name, hint) {
  * mode; both inject their environment-specific conveniences (artifact
  * save-to-disk / browser download, open-in-app) via `options.host`.
  */
+/** The offered socket features this server takes: canvas comments only when its bootstrap advertises them. */
+function socketFeaturesFor(offered, bootstrap) {
+    if (!Array.isArray(offered)) return [];
+    return offered.filter((feature) => feature !== WS_FEATURE_CANVAS_COMMENTS || bootstrap?.canvasComments === true);
+}
+
 export class HttpApiTransport {
     constructor(options = {}) {
-        this.api = options.api instanceof ApiClient ? options.api : new ApiClient(options);
+        // This transport takes cm/ changes as invalidations and hands them
+        // only to comment state, never to a canvas page: it declares that,
+        // but only to a server whose bootstrap advertises canvas comments
+        // (start), so an older server never gets a hello it does not know.
+        this.socketFeaturesOffered = options.api instanceof ApiClient
+            ? null
+            : (options.socketFeatures ?? [WS_FEATURE_CANVAS_COMMENTS]);
+        this.api = options.api instanceof ApiClient ? options.api : new ApiClient({
+            ...options,
+            socketFeatures: socketFeaturesFor(this.socketFeaturesOffered, null),
+        });
         this.bootstrap = null;
         const host = options.host || {};
         if (host.saveArtifactDownload) this.saveArtifactDownload = host.saveArtifactDownload.bind(null, this);
@@ -81,6 +98,7 @@ export class HttpApiTransport {
     async start() {
         await this.api.start();
         this.bootstrap = await this.api.getBootstrap();
+        if (this.socketFeaturesOffered) this.api.setSocketFeatures(socketFeaturesFor(this.socketFeaturesOffered, this.bootstrap));
     }
 
     async stop() {
@@ -118,6 +136,20 @@ export class HttpApiTransport {
         if (typeof workflows === "object" && !Array.isArray(workflows)) return workflows;
         throw Object.assign(new Error(`The server's bootstrap advertises workflows as ${Array.isArray(workflows) ? "a list" : `a ${typeof workflows}`}, `
             + "not an object, so its workflow support is unknown."), { code: "WORKFLOW_CAPABILITIES_MALFORMED" });
+    }
+
+    /**
+     * Canvas comments as the server advertised them in its bootstrap: its
+     * `canvasComments` field must be exactly true. A server that advertises
+     * nothing (an older one) is unavailable, so the portal fails closed.
+     */
+    async getCanvasCommentsFeature() {
+        return { available: this.bootstrap?.canvasComments === true };
+    }
+
+    /** One canvas comment operation; answers the server's CommentResult. */
+    async canvasComments(sessionId, request) {
+        return this.api.canvasComments(sessionId, request);
     }
 
     /**
@@ -913,6 +945,16 @@ export class HttpApiTransport {
             onResubscribe?.();
         });
         const unsubscribeCanvas = this.api.subscribeCanvasLive(sessionId, (message) => {
+            if (message?.kind === "subscribed") {
+                // Canvas comments: the server now delivers comment
+                // invalidations for this session. A consumer re-lists comments
+                // on this event, so nothing between its last read and this
+                // subscription (a reconnect) is missed.
+                for (const h of this._canvasEmitHandlers?.get(sessionId) || []) {
+                    try { h({ eventType: "session.canvas_comments_resync", sessionId, transient: true }); } catch { /* consumer's problem */ }
+                }
+                return;
+            }
             if (message?.kind === "kv") {
                 // A KV change: not part of the tick mirror (per-key rev, not
                 // the slot seq chain). Surface it as a TRANSIENT event so the
@@ -928,7 +970,9 @@ export class HttpApiTransport {
                             key: String(message.key ?? ""),
                             rev: Number(message.rev) || 0,
                             op: message.op === "delete" ? "delete" : "put",
-                            ...(message.value !== undefined ? { value: message.value } : {}),
+                            // A comment row is an invalidation only: its value never travels here.
+                            ...(message.value !== undefined && !String(message.key ?? "").startsWith(CANVAS_COMMENT_KEY_PREFIX)
+                                ? { value: message.value } : {}),
                         },
                     };
                     for (const h of handlers) {

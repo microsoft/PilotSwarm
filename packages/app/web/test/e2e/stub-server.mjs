@@ -35,7 +35,7 @@ function newestMtime(dir) {
     return newest;
 }
 
-function assertFreshBundle() {
+export function assertFreshBundle() {
     if (!fs.existsSync(DIST)) {
         throw new Error("packages/app/web/dist is missing — run `npm run build:web` (or `npm run test:e2e`, which builds first).");
     }

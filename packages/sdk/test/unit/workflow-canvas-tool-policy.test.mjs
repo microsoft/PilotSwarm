@@ -14,7 +14,7 @@ import { requireWorkflowToolRequirements, workflowToolDiagnostics } from "../../
 import { ManagedSession } from "../../dist/managed-session.js";
 
 const allowed = ["draw_canvas", "update_canvas", "show_canvas", "read_canvas", "canvas_kv"];
-const refused = ["publish_canvas_app", "find_canvas_app"];
+const refused = ["canvas_comment", "publish_canvas_app", "find_canvas_app"];
 const metadata = name => ({ name, description: name, input_schema: { type: "object" } });
 const M3 = 'A Workflow script must name a canvas: pass session_id "parent" (the agent that started this Workflow) or the session id of an agent above it.';
 const M4 = name => `Canvas tool '${name}' cannot run in a Workflow script.`;
@@ -22,7 +22,7 @@ const M5 = name => `Canvas tool '${name}' is not available to this Workflow: the
 /** Names a script might use for a canvas tool other than its bare system name: namespaced, MCP-style and dotted aliases. */
 const namespacedForms = name => [`x/${name}`, `srv/${name}`, `canvas/${name}`, `functions.${name}`, `x.${name}`];
 
-test("D2: seven canvas tools; scripts may call five of them", () => {
+test("D2: eight canvas tools; scripts may call five of them", () => {
     assert.deepEqual([...WORKFLOW_CANVAS_TOOLS].sort(), [...allowed, ...refused].sort());
     assert.deepEqual([...WORKFLOW_SCRIPT_CANVAS_TOOLS].sort(), [...allowed].sort());
     for (const name of [...allowed, ...refused]) {
@@ -124,10 +124,10 @@ test("Review focus 5: a starter holding both a bare and an MCP draw_canvas captu
 test("Amendment 6: a namespaced canvas name, and bare publish_canvas_app and find_canvas_app, get M4 at Start, at live resolution and at admission, whatever the grant holds", () => {
     const source = form => `await callTool(${JSON.stringify(form)}, { session_id: "parent", html: "x" });`;
     const ir = text => ({ nodes: { poll: { id: "poll", type: "script", source: text } } });
-    // Every refused form: the namespaced forms of all seven canvas names, and the two refused bare names themselves.
+    // Every refused form: the namespaced forms of all eight canvas names, and the three refused bare names themselves.
     const refusals = [...allowed, ...refused].flatMap(name => namespacedForms(name).map(form => ({ name, form })))
         .concat(refused.map(name => ({ name, form: name })));
-    assert.equal(refusals.length, 37);
+    assert.equal(refusals.length, 43);
     for (const { name, form } of refusals) {
         const bare = metadata(name);
         const namespaced = form === name ? `x/${name}` : form;

@@ -10,6 +10,7 @@ import { buildSessionTree, isManuallyOrderableSession } from "./session-tree.js"
 import { TERMINAL_SESSION_STATUSES, isTerminalSession, isTerminatedRowId, isVirtualSessionRowId, terminatedRowParentId } from "./terminated-group.js";
 import { FOCUS_REGIONS } from "./commands.js";
 import { DEFAULT_HISTORY_EVENT_LIMIT, dedupeChatMessages } from "./history.js";
+import { canvasCommentsModel } from "./canvas-comments-model.js";
 import { getPromptInputRows } from "./layout.js";
 import { SYSTEM_OWNER_KEY, isSessionListed, ownerKeyForOwner, selectSessionRows } from "./selectors.js";
 import { systemSessionSortOrder } from "./system-titles.js";
@@ -5355,6 +5356,38 @@ function baseReducer(state, action) {
             return { ...state, canvas: { ...state.canvas, bySessionId: next } };
         }
 
+        case "canvasComments/available": {
+            const available = action.available === true;
+            const slice = state.canvasComments || { available: false, bySlotKey: {} };
+            return slice.available === available ? state : { ...state, canvasComments: { ...slice, available } };
+        }
+
+        case "canvasComments/loaded":
+        case "canvasComments/threadUpdated":
+        case "canvasComments/threadRemoved":
+        case "canvasComments/modeUpdated":
+        case "canvasComments/batchUpdated": {
+            // The portal loads the comment model on first use. An action that comes before it is held in `pending`
+            // and applied in order when it loads (canvasComments/modelReady), so no comment change is lost.
+            const model = canvasCommentsModel();
+            if (!model) {
+                const pending = [...(state.canvasComments?.pending || []), action];
+                return { ...state, canvasComments: { ...state.canvasComments, pending } };
+            }
+            const slice = model.reduceCanvasComments(state.canvasComments, action);
+            return slice === state.canvasComments ? state : { ...state, canvasComments: slice };
+        }
+
+        case "canvasComments/modelReady": {
+            const model = canvasCommentsModel();
+            const pending = state.canvasComments?.pending;
+            if (!model || !pending?.length) return state;
+            const { pending: _applied, ...held } = state.canvasComments;
+            let slice = held;
+            for (const queued of pending) slice = model.reduceCanvasComments(slice, queued);
+            return { ...state, canvasComments: slice };
+        }
+
         case "canvas/updated": {
             const sessionId = String(action.sessionId || "").trim();
             const rev = Number(action.rev);
@@ -5413,6 +5446,10 @@ function baseReducer(state, action) {
                             responseContract: action.responseContract && typeof action.responseContract === "object"
                                 ? action.responseContract
                                 : null,
+                            // Canvas comments: the flag belongs to the revision
+                            // (default on); the last clear is remembered.
+                            comments: action.comments !== false,
+                            clearedRev: Math.max(existing.clearedRev || 0, Number(action.clearedRev) || 0),
                         },
                     },
                 },
@@ -5566,6 +5603,8 @@ function baseReducer(state, action) {
                             responseContract: existingRev > rev || !hasMetadata
                                 ? (existing.responseContract ?? null)
                                 : (action.responseContract && typeof action.responseContract === "object" ? action.responseContract : null),
+                            comments: (existing.latestRev || 0) > rev ? existing.comments !== false : action.comments !== false,
+                            clearedRev: Math.max(existing.clearedRev || 0, Number(action.clearedRev) || 0),
                             snapshotLoaded: true,
                         },
                     },

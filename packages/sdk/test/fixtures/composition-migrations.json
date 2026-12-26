@@ -1,7 +1,7 @@
 [
   {
     "path": "src/cms-migrations.ts",
-    "blob": "43aa5bd397a4465b28298c246656df7ccd59650c"
+    "blob": "e59379151c82ab166a870673fad6aac0556a1319"
   },
   {
     "path": "src/facts-migrations.ts",
@@ -284,8 +284,24 @@
     "blob": "f273c23d2dfdeca1eb9ecfaffc34eb9988689635"
   },
   {
+    "path": "src/migrations/0113_diff.md",
+    "blob": "754a98a056a85bfd677a61204cf4a723b9c4e868"
+  },
+  {
+    "path": "src/migrations/0114_diff.md",
+    "blob": "0f4ca9ca89ace24b3340ae077ba26683a54f2c54"
+  },
+  {
     "path": "src/migrations/base-agent-v2-0079.ts",
     "blob": "43e8d89bb3bb63bbfd93992f99d3d93f3ccb8c1d"
+  },
+  {
+    "path": "src/migrations/canvas-comment-budget-0113.ts",
+    "blob": "eaabbcf293e76a95b93481513a3e83608cb96d44"
+  },
+  {
+    "path": "src/migrations/canvas-comment-record-0114.ts",
+    "blob": "62c231124827c14065b60c4377f5f0ad15000d8d"
   },
   {
     "path": "src/migrations/canvas-ten-slots-0095.ts",

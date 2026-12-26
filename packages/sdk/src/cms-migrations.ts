@@ -42,6 +42,8 @@ import { turnControlAttemptFenceMigration } from "./migrations/turn-control-atte
 import { sessionEventsAfterSeqZeroMigration } from "./migrations/session-events-after-seq-zero-0110.js";
 import { providerDeleteMovesSessionsMigration } from "./migrations/provider-delete-moves-sessions-0111.js";
 import { webhooksMigration } from "./migrations/webhooks-0112.js";
+import { canvasCommentBudgetMigration } from "./migrations/canvas-comment-budget-0113.js";
+import { canvasCommentRecordMigration } from "./migrations/canvas-comment-record-0114.js";
 
 /**
  * Return the ordered list of CMS migrations for a given schema.
@@ -464,6 +466,8 @@ export function CMS_MIGRATIONS(schema: string): MigrationEntry[] {
         { version: "0110", name: "session_events_after_seq_zero", sql: sessionEventsAfterSeqZeroMigration(schema) },
         { version: "0111", name: "provider_delete_moves_sessions", sql: providerDeleteMovesSessionsMigration(schema) },
         { version: "0112", name: "webhooks", sql: webhooksMigration(schema) },
+        { version: "0113", name: "canvas_comment_budget", sql: canvasCommentBudgetMigration(schema) },
+        { version: "0114", name: "canvas_comment_record", sql: canvasCommentRecordMigration(schema) },
     ];
 }
 

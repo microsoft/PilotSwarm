@@ -1,4 +1,4 @@
-import { API_PREFIX, ApiError, WS_PATH, artifactDownloadPath, buildOperationRequest } from "./protocol.js";
+import { API_PREFIX, ApiError, WS_PATH, artifactDownloadPath, buildOperationRequest, canvasCommentsPath } from "./protocol.js";
 import { jsonMergePatch } from "./canvas-live-mirror.js";
 
 const RECONNECT_DELAY_MS = 1500;
@@ -53,6 +53,12 @@ function errorExtras(error) {
  * Isomorphic: runs in browsers and Node. `fetch` and `WebSocket` come from
  * the global environment unless injected (`fetchImpl` / `WebSocketImpl`).
  */
+function normalizeSocketFeatures(features) {
+    return Array.isArray(features)
+        ? [...new Set(features.filter((feature) => typeof feature === "string" && feature))]
+        : [];
+}
+
 export class ApiClient {
     constructor({
         apiUrl,
@@ -61,6 +67,7 @@ export class ApiClient {
         onForbidden,
         fetchImpl,
         WebSocketImpl,
+        socketFeatures,
     } = {}) {
         this.apiUrl = normalizeApiUrl(apiUrl);
         this.getAccessToken = typeof getAccessToken === "function" ? getAccessToken : async () => null;
@@ -68,6 +75,8 @@ export class ApiClient {
         this.onForbidden = typeof onForbidden === "function" ? onForbidden : () => {};
         this.fetchImpl = fetchImpl || ((...args) => globalThis.fetch(...args));
         this.WebSocketImpl = WebSocketImpl || globalThis.WebSocket;
+        // Declared in a hello before any subscription on every connection.
+        this.socketFeatures = normalizeSocketFeatures(socketFeatures);
 
         this.socket = null;
         this.socketOpenPromise = null;
@@ -175,6 +184,39 @@ export class ApiClient {
 
     async getBootstrap() {
         return this.request("GET", `${API_PREFIX}/bootstrap`, { authProbe: true });
+    }
+
+    /**
+     * One canvas comment operation (POST /sessions/:sessionId/canvas-comments).
+     * The answer is the CommentResult itself, not the `{ ok, result }`
+     * envelope, so a structured refusal (`{ ok: false, code, error }`) is
+     * returned, not thrown, whatever its status. 401 and any answer that is
+     * not a CommentResult throw ApiError.
+     */
+    async canvasComments(sessionId, request) {
+        const headers = await this.authHeaders({ "content-type": "application/json" });
+        const response = await this.fetchImpl(`${this.apiUrl}${canvasCommentsPath(sessionId)}`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify(request ?? null),
+        });
+        if (response.status === 401) {
+            this.onUnauthorized();
+            throw await readErrorEnvelope(response);
+        }
+        let payload = null;
+        try {
+            payload = await response.json();
+        } catch {}
+        if (payload && typeof payload === "object" && typeof payload.ok === "boolean"
+            && (payload.ok === true || (typeof payload.code === "string" && payload.code))) {
+            return payload;
+        }
+        const error = payload?.error;
+        throw new ApiError(
+            (typeof error === "object" ? error?.message : error) || response.statusText || `HTTP ${response.status}`,
+            { code: (typeof error === "object" && error?.code) || (response.status === 404 ? "NOT_FOUND" : "INTERNAL_ERROR"), status: response.status },
+        );
     }
 
     /** Raw artifact download; returns the Response for streaming/blob use. */
@@ -323,6 +365,16 @@ export class ApiClient {
                         for (const handler of this.logSubscribers) handler(message.entry);
                         return;
                     }
+                    // The server registered a canvas subscription. Live changes
+                    // flow from here on, so a consumer that keeps derived state
+                    // (canvas comments) re-reads it now and misses nothing.
+                    if (message.type === "subscribedCanvas" && message.sessionId) {
+                        const handlers = this.canvasSubscribers.get(message.sessionId);
+                        if (handlers) {
+                            for (const handler of handlers) handler({ kind: "subscribed", sessionId: message.sessionId });
+                        }
+                        return;
+                    }
                     if (message.type === "canvasLive") {
                         const handlers = this.canvasSubscribers.get(message.sessionId);
                         if (handlers) {
@@ -393,6 +445,9 @@ export class ApiClient {
 
             const isReconnect = this.hasConnected;
             this.hasConnected = true;
+            // The hello goes first, so the server knows the features before
+            // any subscription delivers an event. An older server ignores it.
+            if (this.socketFeatures.length) this.socketSend({ type: "hello", features: this.socketFeatures });
             this.resubscribeAll(isReconnect);
             return socket;
         })();
@@ -404,6 +459,18 @@ export class ApiClient {
                 this.socketOpenPromise = null;
             }
         }
+    }
+
+    /**
+     * Replace the features the hello declares. An open connection says hello
+     * again at once when the list is not empty; the server applies a later
+     * hello to the subscriptions it already holds.
+     */
+    setSocketFeatures(features) {
+        const next = normalizeSocketFeatures(features);
+        const changed = next.length !== this.socketFeatures.length || next.some((feature, i) => feature !== this.socketFeatures[i]);
+        this.socketFeatures = next;
+        if (changed && next.length) this.socketSend({ type: "hello", features: next });
     }
 
     socketSend(message) {

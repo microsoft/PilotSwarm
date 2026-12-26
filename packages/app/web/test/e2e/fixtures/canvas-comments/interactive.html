@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Interactive page</title>
+<style>body{font:15px system-ui,sans-serif;margin:16px}button{font:inherit;padding:6px 12px}</style></head>
+<body>
+<p data-k="intro">Click the button to count. The page keeps its own clicks and keys.</p>
+<p><button id="inc" type="button">Count</button> <span id="count">0</span></p>
+<p><label>Name <input id="name"></label></p>
+<p data-k="card" id="card">A card that toggles when clicked.</p>
+<script>
+  window.log = [];
+  let n = 0;
+  document.getElementById("inc").addEventListener("click", () => { n++; document.getElementById("count").textContent = String(n); });
+  document.getElementById("card").addEventListener("click", (e) => { window.log.push("card:" + e.defaultPrevented); e.currentTarget.classList.toggle("on"); });
+  document.addEventListener("mousedown", (e) => window.log.push("mousedown:" + e.target.localName));
+  document.addEventListener("keydown", (e) => { if (e.key === "Enter") window.log.push("enter:" + e.defaultPrevented); });
+</script>
+</body>
+</html>

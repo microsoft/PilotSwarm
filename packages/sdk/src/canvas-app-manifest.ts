@@ -123,6 +123,11 @@ export interface CanvasAppManifest {
      * every call against this block, read from the drawn document.
      */
     workspace?: CanvasWorkspaceDeclaration;
+    /**
+     * Canvas comments: `false` turns them off for this page (an app with its own comment system). Absent or `true`
+     * keeps them on. The draw event and the session canvas record carry the flag.
+     */
+    comments?: boolean;
 }
 
 export interface CanvasAppInterface {
@@ -334,6 +339,10 @@ export function extractCanvasAppManifest(html: string): { manifest: CanvasAppMan
     const workspace = normalizeCanvasWorkspaceManifest(raw.workspace);
     if (workspace.error) return { manifest: null, error: `CANVAS-APP-MANIFEST workspace: ${workspace.error}` };
     if (workspace.workspace) manifest.workspace = workspace.workspace;
+    if (raw.comments !== undefined) {
+        if (typeof raw.comments !== "boolean") return { manifest: null, error: "CANVAS-APP-MANIFEST comments must be true or false" };
+        manifest.comments = raw.comments;
+    }
     return { manifest };
 }
 
@@ -354,6 +363,7 @@ export function canvasAppCard(manifest: CanvasAppManifest | null): Record<string
     if (manifest.interface) card.interface = manifest.interface;
     if (manifest.tags) card.tags = manifest.tags;
     if (manifest.workspace) card.workspace = manifest.workspace;
+    if (manifest.comments === false) card.comments = false;
     return Object.keys(card).length > 0 ? card : undefined;
 }
 

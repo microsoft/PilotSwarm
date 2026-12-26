@@ -133,8 +133,9 @@ Patch rules (RFC 7386 merge patch, applied server-side):
 
 ### Shared dashboards (sub-agents writing the parent's canvas)
 
-Every canvas tool takes `session_id` targeting an ANCESTOR session —
-parent, grandparent, root; never siblings or strangers. The pattern for a
+Every canvas tool except `canvas_comment` takes `session_id` targeting an
+ANCESTOR session — parent, grandparent, root; never siblings or strangers.
+`canvas_comment` works on the session's own canvas only. The pattern for a
 parent with N children keeping one dashboard live:
 
 1. Parent draws the shell once with a `tiles` region per child.
@@ -323,6 +324,40 @@ Hover tooltips are worth the code — they are how a dense chart stays readable
 without labelling every mark. Keep them cheap: one absolutely-positioned div,
 moved on `mousemove`, hidden on `mouseleave`. Skip zoom, pan, and filtering
 unless asked; they add a lot of script for something the user did not request.
+
+## People comment on your canvas
+
+People can comment on any canvas in the portal, and send you their comments as
+one `[canvas-comments]` message. Answer with the `canvas_comment` tool. It works
+on this session's own canvas only: unlike the other canvas tools, it has no
+`session_id`. To keep their comments in place:
+
+- Give sections, tables, table rows and charts a stable `id`, and keep it
+  when you redraw.
+- Give every diagram an `id`. Wrap each node, its shape and its labels, in
+  `<g id="..." data-part="...">`. For HTML boxes, put `data-part` on the
+  box. Then people can comment on a whole box, and the comment stays exact
+  when you redraw. Without it, people can comment only on one label or on the
+  whole diagram.
+
+      <svg id="lifecycle" viewBox="0 0 620 280" role="img" aria-label="Request lifecycle">
+        <g id="n-orchestrator" data-part="orchestrator">
+          <rect x="245" y="42" width="130" height="76" rx="13"/>
+          <text x="310" y="73">Orchestrator</text>
+          <text x="310" y="94">routes durable work</text>
+        </g>
+      </svg>
+
+- Cards and panels take comments with no extra markup: a `div`, `section`,
+  `article` or similar block that holds text and no smaller block is a part,
+  for example `<div class="kpi"><strong>4.7 / 5</strong><span>CSAT</span></div>`.
+  A block with an `aria-label` (or `aria-labelledby`) is a group that takes
+  comments too. Buttons, links and form fields never get a comment button.
+- A card without an `id` or `data-part` keeps its comments only while its
+  text stays the same. Give a card that you will update an `id` (or
+  `data-part`), so its comments stay on it as "Text changed".
+- After a redraw that changed a commented part, `reanchor` or `resolve` the
+  thread. The `canvas-apps` skill has the details.
 
 ## Self-check before you show it
 

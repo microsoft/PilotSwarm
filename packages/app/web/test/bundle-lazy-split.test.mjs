@@ -48,8 +48,11 @@ test("built index.html splits heavy lazy surfaces out of eager startup chunks", 
         );
     }
 
+    // 1,870,000: main was at 1,845,393 bytes when canvas comments landed. Comments add about 14 KB of startup code that
+    // must load eagerly (the controller's comment operations, the socket and route plumbing, and the pane shell); the
+    // comment layer and UI core's comment model are lazy chunks.
     assert.ok(
-        totalRawBytes < 1_850_000,
-        `Expected eager startup JS raw bytes < 1,850,000 (down from 2,528,196 baseline), got ${totalRawBytes} (${eagerFiles.join(", ")})`,
+        totalRawBytes < 1_870_000,
+        `Expected eager startup JS raw bytes < 1,870,000 (down from 2,528,196 baseline; main 1,845,393 plus about 14 KB of eager canvas comment code), got ${totalRawBytes} (${eagerFiles.join(", ")})`,
     );
 });

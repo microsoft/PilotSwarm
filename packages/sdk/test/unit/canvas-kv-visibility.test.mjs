@@ -27,7 +27,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 
 import * as canvasOperations from "../../dist/canvas-operations.js";
-import { CANVAS_KV_LIST_PAGE, CANVAS_KV_MAX_KEYS } from "../../dist/canvas-kv.js";
+import { CANVAS_KV_LIST_PAGE, CANVAS_KV_MAX_KEYS, CANVAS_COMMENT_THREAD_MAX_KEYS } from "../../dist/canvas-kv.js";
 
 // A namespace import, so a missing export fails its own assertions rather than the whole file.
 const { AGENT_STEP_LIST_MAX_PAGES, createCanvasOperations, visibleToAgentStep } = canvasOperations;
@@ -70,11 +70,13 @@ const sha256 = (text) => createHash("sha256").update(text, "utf8").digest("hex")
  */
 function kvWorld({ extra = [], seed = true } = {}) {
     const state = {
-        lineage: "agent-step", lineageReads: [], listCalls: 0, getCalls: 0, writes: [], afterList: null,
+        lineage: "agent-step", lineageReads: [], listCalls: 0, excludes: [], getCalls: 0, writes: [], afterList: null,
         doc: AGENT_DOC, docSha: sha256(AGENT_DOC), docBinary: false, live: "on", liveReads: 0, docReads: 0,
     };
     const rows = new Map();
-    const row = (key, by) => rows.set(`${P}:1:${key}`, { key, value: by ? { v: key, by, at: "t" } : { v: key }, rev: 1, updatedAt: "t" });
+    const row = (key, by) => rows.set(`${P}:1:${key}`, {
+        key, value: by ? { v: key, by, at: "t", ...(key.startsWith("cm/") ? { src: "cm" } : {}) } : { v: key }, rev: 1, updatedAt: "t",
+    });
     if (seed) {
         row("a/1", USER_BY);
         row("a/2", AGENT_BY);
@@ -99,13 +101,15 @@ function kvWorld({ extra = [], seed = true } = {}) {
         async getSession(id) { return sessions[id] ?? null; },
         async getCanvasKvSettings() { return { kvAccess: "owner", kvManifest: null, latestRev: 1 }; },
         async canvasKvGet(sid, slot, key) { state.getCalls += 1; return rows.get(`${sid}:${slot}:${key}`) ?? null; },
-        async canvasKvList(sid, slot, prefix, limit, after) {
+        async canvasKvList(sid, slot, prefix, limit, after, exclude = null) {
             state.listCalls += 1;
+            state.excludes.push(exclude);
             if (state.listCalls > 100) throw new Error("unbounded: the store was read more than 100 times");
             const page = [...rows.values()]
                 .filter((r) => rows.get(`${sid}:${slot}:${r.key}`) === r)
                 .filter((r) => !prefix || r.key.startsWith(prefix))
                 .filter((r) => !after || r.key > after)
+                .filter((r) => !exclude || !r.key.startsWith(exclude))
                 .sort((a, b) => (a.key < b.key ? -1 : 1))
                 .slice(0, limit);
             state.afterList?.(page, { put: row, del: (key) => rows.delete(`${P}:1:${key}`) });
@@ -273,9 +277,38 @@ function churnHidden(world, from) {
     };
 }
 
-test("agent step: the list page budget is the key quota's pages plus one", () => {
-    assert.equal(AGENT_STEP_LIST_MAX_PAGES, Math.floor(CANVAS_KV_MAX_KEYS / CANVAS_KV_LIST_PAGE) + 2);
-    assert.equal(AGENT_STEP_LIST_MAX_PAGES, 7);
+test("agent step: the list page budget covers the app and comment-thread key quotas, plus one page", () => {
+    assert.equal(AGENT_STEP_LIST_MAX_PAGES, Math.floor((CANVAS_KV_MAX_KEYS + CANVAS_COMMENT_THREAD_MAX_KEYS) / CANVAS_KV_LIST_PAGE) + 2);
+    assert.equal(AGENT_STEP_LIST_MAX_PAGES, 9);
+});
+
+test("agent step: cm/ rows are hidden before paging, even rows an agent wrote; get reports them not found", async () => {
+    // Agent-written comment rows sort between a/5 and the agent row z/1.
+    const threads = Array.from({ length: 250 }, (_, i) => [`cm/t/${String(i).padStart(3, "0")}`, AGENT_BY]);
+    const world = kvWorld({ extra: [["cm/mode", AGENT_BY], ...threads, ["z/1", AGENT_BY]] });
+    const kv = world.ops().canvasKv;
+    const pages = await walk(kv, { limit: 1 });
+    assert.deepEqual(pages.map((p) => p.entries.map((e) => e.key)), [["a/2"], ["a/5"], ["z/1"]]);
+    for (const page of pages) assertNoHidden(page, ["cm/mode", ...threads.map(([key]) => key)]);
+    assert.ok(world.state.excludes.length > 0 && world.state.excludes.every((x) => x === "cm/"), "the store query excludes cm/");
+    const before = world.state.listCalls;
+    assert.deepEqual((await kv({ op: "list", session_id: P })).entries.map((e) => e.key), ["a/2", "a/5", "z/1"]);
+    assert.equal(world.state.listCalls - before, 1, "hidden comment rows cost no store pages");
+    const getsBefore = world.state.getCalls;
+    assert.deepEqual(await kv({ op: "get", key: "cm/t/000", session_id: P }), { found: false, key: "cm/t/000" });
+    assert.deepEqual(await kv({ op: "get", key: "cm/mode", session_id: P }), { found: false, key: "cm/mode" });
+    assert.equal(world.state.getCalls, getsBefore, "a hidden comment row is never read");
+
+    // Outside an agent step the agent reads comment rows raw, with the marker.
+    world.state.lineage = "outside";
+    const raw = await kv({ op: "get", key: "cm/t/000", session_id: P });
+    assert.equal(raw.found, true);
+    assert.equal(raw.src, "cm");
+    const all = await kv({ op: "list", prefix: "cm/", limit: 5, session_id: P });
+    assert.deepEqual(all.entries.map((e) => e.key), ["cm/mode", "cm/t/000", "cm/t/001", "cm/t/002", "cm/t/003"]);
+    // A script reads them too.
+    world.state.lineage = "agent-step";
+    assert.equal((await world.ops(S, "script").canvasKv({ op: "get", key: "cm/mode", session_id: P })).found, true);
 });
 
 test("agent step: a list whose hidden rows keep changing between page reads stops at the page budget with an error", async () => {

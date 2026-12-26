@@ -737,6 +737,14 @@ export function createInitialState({ mode = "local", branding = null, docs = nul
             // bring their canvas surface forward.
             flipSeq: 0,
         },
+        // Canvas comments per session and slot (canvas-comments.js), kept
+        // here rather than in the canvas frame, so threads stay listed when
+        // the canvas is cleared and the frame unmounts. `available`: the
+        // server advertised the feature; the portal fails closed without it.
+        canvasComments: {
+            available: false,
+            bySlotKey: {},
+        },
         logs: {
             available: false,
             availabilityReason: "Log tailing disabled: no K8S_CONTEXT configured in the env file.",

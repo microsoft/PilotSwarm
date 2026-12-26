@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Request lifecycle, grouped</title>
+<style>
+html, body { margin: 0; background: #0d1117; color: #e6edf3; font: 15px/1.45 system-ui, sans-serif; }
+body { padding: 16px 56px 16px 16px; }
+svg { display: block; width: 620px; max-width: 100%; height: auto; }
+.node { fill: #161b22; stroke: #30363d; stroke-width: 1.5; }
+.node2 { fill: #1c2d41; stroke: #79c0ff; stroke-width: 1.5; }
+.label { fill: #e6edf3; font: 600 15px system-ui, sans-serif; text-anchor: middle; }
+.sub { fill: #8b949e; font: 12px system-ui, sans-serif; text-anchor: middle; }
+.edge { stroke: #56d364; stroke-width: 2; fill: none; }
+.back { stroke: #ffa657; stroke-dasharray: 5 4; }
+</style>
+</head>
+<body>
+<p data-k="intro">How a request moves through the system.</p>
+<svg id="lifecycle" data-k="diagram" viewBox="0 0 620 280" role="img" aria-label="Request lifecycle flow diagram"><defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#56d364"/></marker></defs><line class="edge" x1="160" y1="80" x2="239" y2="80" marker-end="url(#arrow)"/><line class="edge" x1="375" y1="80" x2="454" y2="80" marker-end="url(#arrow)"/><path class="edge" d="M525 118 V210 H381" marker-end="url(#arrow)"/><line class="edge back" x1="310" y1="172" x2="310" y2="124" marker-end="url(#arrow)"/>
+<g id="n-operator" data-part="operator" data-k="operator"><rect class="node" data-k="operator-rect" x="30" y="42" width="130" height="76" rx="13"/><text class="label" data-k="operator-label" x="95" y="73">Operator</text><text class="sub" data-k="operator-sub" x="95" y="94">submits request</text></g>
+<g id="n-orch" data-part="orch" data-k="orch"><rect class="node2" data-k="orch-rect" x="245" y="42" width="130" height="76" rx="13"/><text class="label" data-k="orch-label" x="310" y="73">Orchestrator</text><text class="sub" data-k="orch-sub" x="310" y="94">routes durable work</text></g>
+<g id="n-worker" data-part="worker" data-k="worker"><rect class="node" data-k="worker-rect" x="460" y="42" width="130" height="76" rx="13"/><text class="label" data-k="worker-label" x="525" y="73">Worker</text><text class="sub" data-k="worker-sub" x="525" y="94">executes the turn</text></g>
+<g id="n-checkpoint" data-part="checkpoint" data-k="checkpoint"><rect class="node" data-k="checkpoint-rect" x="245" y="172" width="130" height="76" rx="13"/><text class="label" data-k="checkpoint-label" x="310" y="203">Checkpoint</text><text class="sub" data-k="checkpoint-sub" x="310" y="224">persist or schedule</text></g>
+</svg>
+</body>
+</html>

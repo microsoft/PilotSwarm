@@ -30,9 +30,29 @@ const lazySurfacesBrowserPlugin = {
   },
 };
 
+// Canvas comments: the browser loads UI core's comment model on first use.
+// The UI core entry exports only the comment basics here, and the model
+// loader becomes the browser one (dynamic import), so the model and the
+// comment layer stay out of the startup bundle.
+const canvasCommentsBasicsPath = fileURLToPath(new URL("../ui/core/src/canvas-comments-basics.js", import.meta.url));
+const canvasCommentsModelBrowserPath = fileURLToPath(new URL("../ui/core/src/canvas-comments-model.browser.js", import.meta.url));
+
+const canvasCommentsBrowserPlugin = {
+  name: "pilotswarm-canvas-comments-browser",
+  enforce: "pre",
+  resolveId(source, importer) {
+    const from = importer ? importer.replace(/\\/g, "/") : "";
+    if (!from.includes("/ui/core/src/")) return null;
+    if (source === "./canvas-comments-model.js") return canvasCommentsModelBrowserPath;
+    if (source === "./canvas-comments.js" && from.endsWith("/ui/core/src/index.js")) return canvasCommentsBasicsPath;
+    return null;
+  },
+};
+
 export default defineConfig({
   plugins: [
     lazySurfacesBrowserPlugin,
+    canvasCommentsBrowserPlugin,
     react(),
     license({
       // The portal's package.json is one level up (packages/app).
