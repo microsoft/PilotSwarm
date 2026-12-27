@@ -22,6 +22,11 @@ other type keep the runtime's default id. The catalog load refuses the field
 on a non-`github` type and refuses a malformed value. See
 `docs/developer/reference/configuration.md`.
 
+### Phone taps while the page still loads
+
+On a phone, a tap on the Canvas or Workflow button is no longer lost while the page still loads, and a pane that was opened then
+stays open.
+
 ### Safari 27.3 mobile composer viewport pan and layout height
 
 Removed `interactive-widget=resizes-content` from the portal viewport meta tag
