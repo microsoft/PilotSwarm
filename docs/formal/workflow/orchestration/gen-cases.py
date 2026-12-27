@@ -354,20 +354,29 @@ def g_tools(plan, limit, k=1, conc=1, fault="none"):
                 Cmd='"direct"', AllowLoseHint=False, Fault=f'"{fault}"', Elsewhere='"a9f60db7"',
                 OtherEnds='{"tool_retry"}')
 G_TOOL_INVS = ["TypeOK", "Inv_StepsBound", "Inv_OrdinalMonotone", "Inv_ToolRetryNoFailureRoute",
-               "Inv_StepsMatchBusiness", "Inv_NoRouteWhilePaused", "Inv_NoProtocolFault"]
+               "Inv_StepsMatchBusiness", "Inv_NoRouteWhilePaused", "Inv_NoProtocolFault",
+               "Inv_ToolPauseFrozenClock", "Inv_NoReadmitAfterStop"]
 CASES += [
     ("tools.graph-linear", "WfGraph", "reviewed", "Spec", g_tools("linear", 2),
-     G_TOOL_INVS, [], "PASS", "Controller 1.4.0 refunds steps on tool retry while keeping ordinals monotone within Limit=2."),
+     G_TOOL_INVS, [], "PASS", "Controller 1.4.0 refunds steps on tool retry, freezes the run deadline during tool pause, and blocks readmit after stop."),
     ("tools.graph-par", "WfGraph", "reviewed", "Spec", g_tools("par", 5, k=2, conc=2),
-     G_TOOL_INVS + ["Inv_JoinAccountsAll", "Inv_BranchConfined"], [], "PASS", "Parallel branch tool retry refunds steps and keeps ordinals distinct."),
+     G_TOOL_INVS + ["Inv_JoinAccountsAll", "Inv_BranchConfined"], [], "PASS", "Parallel branch tool retry refunds steps, keeps ordinals distinct, and leaves branch decisions independent of tool pause."),
     ("tools.graph-catchf", "WfGraph", "reviewed", "Spec", g_tools("catchf", 3),
      G_TOOL_INVS + ["Inv_CatchAllOnce"], [], "PASS", "A tool_changed refusal never enters a state failure route."),
     ("tools.graph-no-refund", "WfGraph", "comparison", "Spec", g_tools("linear", 2, fault="tool_no_refund"),
      ["Inv_StepsMatchBusiness"], [], "safety", "Fault: omitting steps-- charges the interrupted visit against Limit."),
     ("tools.graph-routes-error", "WfGraph", "comparison", "Spec", g_tools("catchf", 3, fault="tool_routes_error"),
      ["Inv_ToolRetryNoFailureRoute"], [], "safety", "Fault: routing tool_changed through ordinary Route enters the failure route."),
+    ("tools.graph-clock-runs", "WfGraph", "comparison", "Spec", g_tools("linear", 2, fault="tool_clock_runs"),
+     ["Inv_ToolPauseFrozenClock"], [], "safety", "Fault: allowing runDue during tool pause expires the frozen run."),
+    ("tools.graph-readmit-stopped", "WfGraph", "comparison", "Spec", g_tools("linear", 2, fault="tool_readmit_stopped"),
+     ["Inv_NoReadmitAfterStop"], [], "safety", "Fault: omitting the stop guard on Readmit readmits a stopping run."),
     ("wit.tools-graph-retry", "WfGraph", "witness", "Spec", g_tools("linear", 2),
      ["Wit_GraphToolRetry"], [], "safety", "Witness: run completes within Limit=2 after a tool retry with nextOrd > steps."),
+    ("wit.tools-graph-deadline-wake", "WfGraph", "witness", "Spec", g_tools("linear", 2),
+     ["Wit_ToolPauseDeadlineWake"], [], "safety", "Witness: a paused wake fires while toolPaused, returns not_due, and the run later readmits and completes."),
+    ("wit.tools-graph-stop-before-readmit", "WfGraph", "witness", "Spec", g_tools("linear", 2),
+     ["Wit_StopBeforeReadmit"], [], "safety", "Witness: a stop before readmission blocks Readmit and settles the tool-paused run to stopped."),
 ]
 def e_tools(n=2, fault="none", end=False, td_fail=False, shutdown=False):
     return dict(N=n, Dep=False, AllowTeardownFail=td_fail, AllowShutdown=shutdown, AllowRevoke=False,
@@ -376,19 +385,22 @@ def e_tools(n=2, fault="none", end=False, td_fail=False, shutdown=False):
                 AllowLate=False, ListingRace=False)
 E_TOOL_INVS = ["TypeOK", "Inv_NoCallForClosedOwner", "Inv_NoCallOnForeignSession",
                "Inv_NoSetupAfterFailedTeardown", "Inv_NoMixedGrant"]
+E_TOOL_LIVE = ["Prop_DrainingServed", "Prop_WaitersServed"]
 CASES += [
-    ("tools.exec-drain-safety", "WfExecShare", "reviewed", "Spec", e_tools(),
-     E_TOOL_INVS, [], "PASS", "Replacement grant waits in draining until the old share releases and wakes it, then re-reads the share."),
-    ("tools.exec-drain-two", "WfExecShare", "reviewed", "Spec", e_tools(n=3),
-     E_TOOL_INVS, [], "PASS", "Two replacement callers wake after drain; the second re-reads and joins the first replacement share."),
-    ("tools.exec-drain-abort", "WfExecShare", "reviewed", "Spec", e_tools(end=True, td_fail=True),
-     E_TOOL_INVS, [], "PASS", "Cancellation and failed teardown while a replacement waits preserve grant isolation and the barrier."),
-    ("tools.exec-drain-shutdown", "WfExecShare", "reviewed", "Spec", e_tools(end=True, td_fail=True, shutdown=True),
-     E_TOOL_INVS, [], "PASS", "Worker shutdown wakes draining waiters and refuses them without deadlock or mixed grants."),
+    ("tools.exec-drain-safety", "WfExecShare", "reviewed", "LiveSpec", e_tools(),
+     E_TOOL_INVS, E_TOOL_LIVE, "PASS", "Replacement grant waits in draining until the old share releases and wakes it, then re-reads the share and resolves."),
+    ("tools.exec-drain-two", "WfExecShare", "reviewed", "LiveSpec", e_tools(n=3),
+     E_TOOL_INVS, E_TOOL_LIVE, "PASS", "Two replacement callers wake after drain; the second re-reads and joins the first replacement share and both resolve."),
+    ("tools.exec-drain-abort", "WfExecShare", "reviewed", "LiveSpec", e_tools(end=True, td_fail=True),
+     E_TOOL_INVS, E_TOOL_LIVE, "PASS", "Cancellation and failed teardown while a replacement waits preserve grant isolation, the barrier, and draining resolution."),
+    ("tools.exec-drain-shutdown", "WfExecShare", "reviewed", "LiveSpec", e_tools(end=True, td_fail=True, shutdown=True),
+     E_TOOL_INVS, E_TOOL_LIVE, "PASS", "Worker shutdown wakes draining waiters and resolves them as refused without deadlock or mixed grants."),
     ("tools.exec-no-drain", "WfExecShare", "comparison", "Spec", e_tools(fault="no_drain_wait"),
      ["Inv_NoMixedGrant"], [], "safety", "Fault: reserving a replacement share without waiting for drain mixes grants."),
     ("wit.tools-exec-replace", "WfExecShare", "witness", "Spec", e_tools(),
-     ["Wit_DrainThenReplace"], [], "safety", "Witness: owner 1 finishes under grant 1, releases and wakes owner 2, then owner 2 runs under grant 2."),
+     ["Wit_DrainThenReplace"], [], "safety", "Witness: owner 2 actually enters draining behind owner 1, wakes via DrainWake after release, and completes under grant 2."),
+    ("wit.tools-exec-shutdown", "WfExecShare", "witness", "Spec", e_tools(shutdown=True),
+     ["Wit_DrainShutdown"], [], "safety", "Witness: Shutdown wakes a draining replacement waiter while owner 1 still holds the old share, refusing owner 2."),
 ]
 
 def val(v):

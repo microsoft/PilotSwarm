@@ -44,14 +44,31 @@ are never part of the durable session event log.
 
 ## Auth
 
-`getAccessToken` is called before every request and WebSocket connect, with
-`{ forceRefresh: true }` on a forced renewal retry. On HTTP 401 with a
-renewable Bearer token, the client forces renewal and retries the request once;
-if that retry still fails with 401 (or token renewal fails with 401), it
-invokes `onUnauthorized`. On WebSocket close code 4401 with a renewable token
-(when not already a forced-refresh attempt), the client tries once more to
-reconnect after a forced token renewal; if that retry fails or the token is not
-renewable, it invokes `onUnauthorized(resumeSocket)` and suppresses automatic
-reconnection. HTTP 403 and WebSocket close code 4403 invoke `onForbidden` (and
-4403 suppresses reconnection without retrying). Deployment auth mode is
-discovered from the public `GET /api/v1/auth/config` (`api.getAuthConfig()`).
+Public endpoints (`GET /api/v1/health` via `api.health()` and
+`GET /api/v1/auth/config` via `api.getAuthConfig()`) bypass `getAccessToken`.
+
+Protected HTTP requests (`request`, `call`, and `downloadArtifactResponse`) and
+WebSocket connects call `getAccessToken()`, passing `{ forceRefresh: true }` on
+a forced renewal retry:
+
+- **HTTP 401 and renewal:** On HTTP 401 with a renewable Bearer token, the
+  client forces renewal and retries once. If that retry still returns 401, if
+  token acquisition fails with status 401 (for example an exhausted forced
+  renewal), or if the token is not renewable, the client invokes
+  `onUnauthorized` (unless the request was aborted). Transport, timeout, and
+  non-401 token errors (`SIGN_IN_TIMEOUT`, `SIGN_IN_NETWORK`,
+  `TOKEN_UNAVAILABLE`) throw without invoking `onUnauthorized`.
+- **HTTP 403:** `onForbidden` is invoked only for admission probes
+  (`getAuthContext()` / `GET /api/v1/auth/me` and `getBootstrap()` /
+  `GET /api/v1/bootstrap`). Ordinary operation calls and artifact downloads
+  throw the 403 `ApiError` inline without calling `onForbidden`.
+- **WebSocket 4401 / 4403 and transport failures:** On WebSocket close code
+  4401 with a renewable token (when not already a forced-refresh attempt), the
+  client tries once more to reconnect after a forced token renewal. If that
+  retry fails with status 401 or close code 4401, or the token is not
+  renewable, the client invokes `onUnauthorized(resumeSocket)` and suppresses
+  automatic reconnection. If token acquisition or forced socket renewal fails
+  due to a transport or network error (such as `SIGN_IN_NETWORK`), the client
+  schedules another reconnect rather than invoking `onUnauthorized`. WebSocket
+  close code 4403 invokes `onForbidden` and suppresses automatic reconnection
+  without retrying.

@@ -82,7 +82,7 @@ Path C in detail:
 
 The browser cannot find out whether a send without an answer arrived. A missing receipt proves nothing, because the prompt can still wait on the server. The server remembers only 20 message ids, so a copy could run twice. That decision stays with the user.
 
-A kept prompt is removed when it leaves the strip, when the server refuses it, or after 24 hours. It is also removed when the user may no longer read the session. Closing the tab removes all of them.
+A kept prompt is removed when it leaves the strip, when the server refuses it, or when the user may no longer read the session. Prompts older than 24 hours are not restored and are deleted lazily when `list(owner, sessionId)` reads that session; if the tab stays open on another session, older text can remain in `sessionStorage` until then. Closing the tab removes all of them.
 
 **Panels.** The portal can show several sessions side by side in panels. A panel and the main chat share the strip, but each has its own transcript. The first one that shows a prompt gives its receipt to the others, so the prompt moves to every transcript at once. Each then reads what it still misses.
 
@@ -158,7 +158,7 @@ No server route, event, SQL object or setting is added.
 | Strip notice | "The page reloaded before the server answered. If this message does not run, copy it, cancel it and send it again." | `packages/app/ui/core/src/selectors.js` |
 | Tests | Three unit test files and one browser spec | See `test-spec.md` |
 
-Stored in the tab's `sessionStorage`, one key for each waiting prompt, for at most 24 hours:
+Stored in the tab's `sessionStorage`, one key for each waiting prompt (restored only while under 24 hours old; expired entries are removed lazily when that session is next listed, or when the tab closes):
 
 | Part | Content |
 |---|---|

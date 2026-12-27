@@ -317,10 +317,15 @@ tools.graph-par	tools.graph-par.cfg	WfGraph
 tools.graph-catchf	tools.graph-catchf.cfg	WfGraph
 tools.graph-no-refund	tools.graph-no-refund.cfg	WfGraph
 tools.graph-routes-error	tools.graph-routes-error.cfg	WfGraph
+tools.graph-clock-runs	tools.graph-clock-runs.cfg	WfGraph
+tools.graph-readmit-stopped	tools.graph-readmit-stopped.cfg	WfGraph
 wit.tools-graph-retry	wit.tools-graph-retry.cfg	WfGraph
+wit.tools-graph-deadline-wake	wit.tools-graph-deadline-wake.cfg	WfGraph
+wit.tools-graph-stop-before-readmit	wit.tools-graph-stop-before-readmit.cfg	WfGraph
 tools.exec-drain-safety	tools.exec-drain-safety.cfg	WfExecShare
 tools.exec-drain-two	tools.exec-drain-two.cfg	WfExecShare
 tools.exec-drain-abort	tools.exec-drain-abort.cfg	WfExecShare
 tools.exec-drain-shutdown	tools.exec-drain-shutdown.cfg	WfExecShare
 tools.exec-no-drain	tools.exec-no-drain.cfg	WfExecShare
 wit.tools-exec-replace	wit.tools-exec-replace.cfg	WfExecShare
+wit.tools-exec-shutdown	wit.tools-exec-shutdown.cfg	WfExecShare

@@ -8,15 +8,15 @@
 | Prepared chain commit | `9966a4d168941942d8255f7dcc011a95d68db647` |
 | Signed pull requests | 8, merged in order: `#537`, `#604`, `#591`, `#612`, `#586`, `#602`, `#596`, `#603` |
 | Test stability fixes | 2 (`workflow-sweeper-recover.test.js`, `workflow-parent-notification.test.js`) |
-| Portal loading fixes | 11 commits (six product files, four new test files, four test fixes, changelog) |
+| Portal loading fixes | 11 commits plus one audit correction in three of their commit file sets |
 | Database migrations | 1 additive migration: `0113` (from `#586` / `#580`) |
 | Session and Workflow runtimes | Session orchestration `1.0.89` (in place); Workflow controller `1.4.0` (`1.3.0` frozen) |
 | Excluded pull requests | None |
 | Owner | `@affandar` |
 
 This batch combines eight signed pull requests, two test fixes, and eleven portal loading fixes on `origin/main`.
-The eight pull requests ship byte-for-byte as signed, with only document and formal-model additions on top of `9966a4d16`.
-All targeted builds, unit suites, local PostgreSQL 16 tests, real-model tests, Playwright browser specs, and directed TLC checks passed on this head.
+The eight signed pull requests ship byte-for-byte as signed with no product code edits.
+Audit round 2 updates documents, two formal models, and three portal loading fixes in their own commit files.
 
 ## Glossary
 
@@ -39,14 +39,14 @@ Their rows link directly to their pull requests.
 | Fixes `#590` | Portal keeps a sent prompt on screen until the transcript shows it | `#591` | [design](../issue-590/design-spec.md), [impl](../issue-590/impl-spec.md), [test](../issue-590/test-spec.md), [report](../issue-590/implementation-report.md) | Sent prompts vanished during stream stalls, older history loads, reconnects, or reloads. The fix keeps waiting prompts visible and saves them in tab storage until confirmed. |
 | Issue `#606` | Portal keeps the workspace open while renewing Entra sign-in | `#612` | [PR `#612`](https://github.com/microsoft/PilotSwarm/pull/612) | A failed or slow token renewal sent tokenless requests and closed the open workspace. The fix shares one quiet renewal per tab, retries once, and keeps the workspace open. |
 | Issue `#580` | Workflows pause on incompatible tool changes and support audited readmission | `#586` | [design](../issue-580/design-spec.md), [impl](../issue-580/impl-spec.md), [test](../issue-580/test-spec.md), [report](../issue-580/implementation-report.md) | Harmless tool edits stopped Workflows, and breaking edits routed steps to failure or lost work. The fix allows compatible edits, pauses on incompatible calls, and supports audited retry. |
-| Fixes `#594` | A session that was told to end always ends | `#602` | [design](../issue-594/design-spec.md), [impl](../issue-594/impl-spec.md), [test](../issue-594/test-spec.md), [report](../issue-594/implementation-report.md) | Ending a session with busy sub-agents stalled on new messages or failed at 60 seconds. The fix blocks new turns, reports dropped arriving messages, and finishes cleanly at 60 seconds. |
+| Fixes `#594` | A session that was told to end always ends | `#602` | [design](../issue-594/design-spec.md), [impl](../issue-594/impl-spec.md), [test](../issue-594/test-spec.md), [report](../issue-594/implementation-report.md) | Ending a session with busy sub-agents stalled on new messages or failed after the 60-second child wait. After reading the command, the fix blocks new turns, caps waiting on busy children at 60 seconds, and notifies messages it reads and drops. |
 | Part of `#595` | Fix 13 local tests broken by durable signals (by `@andrewkcchung`) | `#596` | [PR `#596`](https://github.com/microsoft/PilotSwarm/pull/596) | Thirteen local tests failed on `main` after durable signals changed fake state and activity names. The fix updates those five test files with no product code change. |
 | Part of `#597` | Make local test runs fail only when the change under test is wrong | `#603` | [design](../issue-597/design-spec.md), [impl](../issue-597/impl-spec.md), [test](../issue-597/test-spec.md), [report](../issue-597/implementation-report.md) | Random test failures came from needless live calls, shared rate limits, and loose timing. The fix moves non-model tests to a scripted model and isolates real-model files two at a time. |
 
 ## Additions on top of the signed pull requests
 
-Besides the eight signed merges, the batch carries two test fixes, eleven portal loading commits, and document/model updates.
-No other product code was changed.
+Besides the eight signed merges, the batch carries two test fixes, eleven portal loading commits, and audit updates.
+No product code of any signed pull request was changed.
 
 | Commit(s) | Scope | What changed |
 | --- | --- | --- |
@@ -54,13 +54,13 @@ No other product code was changed.
 | `adda10a30` | `workflow-parent-notification.test.js` | Waits for the published error status before sending the next user message. |
 | `1223598a2` | Phone toolbar tap while loading | Keeps the button frame mounted so a tap is not lost when a dot appears. |
 | `d99f0c25c` | Phone pane opened before first session | Treats the first loaded session as initial load, not a session switch that closes panes. |
-| `5ab86fbcf` | Desktop column opened before first session | Keeps a column toggled before the first session active when that session loads. |
-| `6b9a0c611` | Back right after a session click | Records the pending click before handling Back so navigation steps back one session. |
-| `b6b220ed4` | Focus after a package action | Retries focus handoff for up to 120 frames when the pressed button leaves late. |
+| `5ab86fbcf` + audit fix | Desktop column opened before first session | Keeps a partial override until the profile arrives so untouched stored columns and widths survive. |
+| `6b9a0c611` + audit fix | Back right after a session click | Records a pending gesture before replacing it so shortcut and toolbar Back clicks step back one session. |
+| `b6b220ed4` + audit fix | Focus after a package action | Captures the initiating control before awaiting and completes focus handoff on the committed removal render. |
 | `a8b56e5eb` | Narrow Workflow header for another day | Switches header text to a grid layout so dates from another day shrink instead of overflowing. |
-| `31c31dd8f` | Changelog entry | Documents the phone toolbar and pane fixes while a page still loads. |
+| `31c31dd8f` + audit fix | Changelog entry | Documents both phone and desktop portal fixes while a page still loads. |
 | `67b1a93b1`..`9966a4d16` | Four browser test fixes + new tests | Fixes timing and timezone sensitivity in `motd`, `workflow-tab`, `workspace-pane`, and `workflow-rerun` without changing expectations. |
-| Post-`9966a4d16` commit | Docs and formal models only | Applies audit doc fixes (`#533`, `#580`, `#594`, `#597`, API README), extends `WfExecShare` and `WfGraph`, updates `CHANGELOG.md`, and adds this README. |
+| Audit doc/model commits | Docs, models, and three portal commits | Applies audit doc fixes (`#533`, `#580`, `#590`, `#594`, `#597`, API README), extends `WfExecShare` and `WfGraph`, and repairs the three portal fixes above. |
 
 ## Session orchestration and Workflow controller files touched
 
@@ -90,8 +90,8 @@ The owner accepted the gaps below for this batch on 27 December 2026 so the eigh
 | `#606` | A prompt sent while interactive sign-in is needed or quiet renewal fails is lost (same as `main`, though the workspace stays open). | Accepted by the owner for this batch; a follow-up issue tracks this. |
 | `#606` | `packages/sdk/api/index.d.ts` still omits the optional arguments passed to `getAccessToken` and `onUnauthorized`; zero-argument callbacks stay valid. | Accepted by the owner for this batch; a follow-up issue tracks this. |
 | `#606` | Automated tests use a fake Entra client; a live Entra sign-in was not exercised. | Test coverage limit |
-| `#594` | Messages queued before the end command or right behind the last sub-agent report are not reported. Messages still waiting at the 60-second limit are not reported either. | Accepted by the owner for this batch; a follow-up issue tracks this. |
-| `#590` | Five known defects remain in its [implementation report](../issue-590/implementation-report.md). Not checked on a real phone or deployed portal. | Documented in issue `#590` |
+| `#594` | The 60-second limit caps waiting on busy children after the end command is read; a running turn or late child command can finish later. Messages queued before the end command, right behind the last sub-agent report, or still waiting when the 60-second child wait ends are not reported. | Accepted by the owner for this batch; a follow-up issue tracks this. |
+| `#590` | Five known defects remain in its [implementation report](../issue-590/implementation-report.md). Not checked on a real phone or deployed portal. The 24-hour cutoff limits restoration and deletes expired entries lazily when that session is listed or when the tab closes. | Documented in issue `#590`; stricter retention policy left for owner decision |
 
 ## Rules relaxed
 
@@ -104,45 +104,56 @@ Every other existing test, migration, orchestration version, and public surface 
 | PR `#604` | None | No rule relaxed. |
 | `#590` (`#591`) | None | No rule relaxed. |
 | `#606` (`#612`) | None | Adds cases to `packages/sdk/api/test/api-client.test.mjs` with zero deleted lines. |
-| `#580` (`#586`) | Additive migration, controller version, existing tests | Adds migration `0113` and controller `1.4.0` (`1.3.0` frozen). Updates the exact test and fixture files listed in [issue-580 impl-spec](../issue-580/impl-spec.md). |
+| `#580` (`#586`) | Additive migration, controller version, existing tests | Adds migration `0113` and controller `1.4.0` (`1.3.0` frozen). Updates the exact test and fixture files listed in [issue-580 impl-spec](../issue-580/impl-spec.md), including `webapi-e2e.test.js` (`1.3.0` to `1.4.0`). |
 | `#594` (`#602`) | One test edit, in-place `1.0.89`, documented limits | Updates one test in `child-update-batching.test.js` (`fails` to `completes` at 60s). Edits `1.0.89` in place because no release tag holds it. |
 | `#595` (`#596`, `@andrewkcchung`) | Existing test edits | Tests only. Updates 13 expectations across `bound-agent-backfill`, `model-selection`, `orchestration-composition-rebuild`, `orchestration-workspace-compat`, and `portal-artifacts-binary`. |
 | `#597` (`#603`) | Existing test edits | Tests, helpers, `run-tests.sh`, Vitest config, and contributor guide only. Includes one mechanical edit outside the three approvals: `scripts/eval-model-failure-rates.mjs` changes one report label (`TEST_CLAUDE_MODEL` to `TEST_SECOND_MODEL`). |
 | Coordinator fixes | Two existing test fixes | Adds a wait in `workflow-sweeper-recover.test.js` and passes `client` plus a status wait in `workflow-parent-notification.test.js`. No expectation changes. |
-| Portal loading fixes | Four browser test fixes | Adjusts timezone or waits in `motd.spec.mjs`, `workflow-tab.spec.mjs`, `workspace-pane.spec.mjs`, and `workflow-rerun.spec.mjs` (plus a default parameter and header test). No expectation changes. |
-| Audit doc/model fixes | Docs and models only | Updates docs for `#533`, `#580`, `#594`, `#597`, `packages/sdk/api/README.md`, and `WfExecShare` / `WfGraph` under `docs/formal/workflow/orchestration`. Zero product code changed. |
+| Portal loading fixes | Four browser test fixes + one audit correction | Adjusts timezone or waits in `motd.spec.mjs`, `workflow-tab.spec.mjs`, `workspace-pane.spec.mjs`, and `workflow-rerun.spec.mjs` (plus a default parameter and header test). Audit round 2 corrected `6b9a0c611`, `5ab86fbcf`, and `b6b220ed4` in their own files only. |
+| Audit doc/model fixes | Docs and models only | Updates docs for `#533`, `#580`, `#590`, `#594`, `#597`, `packages/sdk/api/README.md`, and `WfExecShare` / `WfGraph` under `docs/formal/workflow/orchestration`. Zero signed-PR product code changed. |
 
 ## Formal models
 
 All three touched formal packets passed `check-packet.sh` with matching `SHA256SUMS`.
-Exhaustive TLC matched every case expectation on the final head.
+Exhaustive TLC matched every case expectation on the round-2 head.
 
 | Packet | Touched module(s) | Packet check | Directed cases run | Result |
 | --- | --- | --- | --- | --- |
-| `docs/formal/session-orchestration` | `OwnedRetry` (`#594`) | 388 cases, `SHA256SUMS` OK | 59 / 59 (includes 24 new) | All matched (`PASS`, `safety`, `liveness`) |
-| `docs/formal/workflow/handoff` | `ControllerHandoff` (`#580`) | 37 cases, `SHA256SUMS` OK | 37 / 37 (includes 7 new `ch4`) | All matched (`PASS`, `VIOLATION`) |
-| `docs/formal/workflow/orchestration` | `WfPaused`, `WfToolReadmission`, `WfGraph`, `WfExecShare` (`#580`) | 326 cases, `SHA256SUMS` OK | 32 / 32 `tools` batch (1 + 19 + 6 + 6) plus 6 / 6 existing `WfGraph`/`WfExecShare` spot-check | All matched (`PASS`, `safety`) |
+| `docs/formal/session-orchestration` | `OwnedRetry` (`#594`) | 388 cases, `SHA256SUMS` OK | 59 / 59 on unchanged `00f26f40e` (includes 24 new) | All matched (`PASS`, `safety`, `liveness`) |
+| `docs/formal/workflow/handoff` | `ControllerHandoff` (`#580`) | 37 cases, `SHA256SUMS` OK | 37 / 37 on unchanged `00f26f40e` (includes 7 new `ch4`) | All matched (`PASS`, `VIOLATION`) |
+| `docs/formal/workflow/orchestration` | `WfPaused`, `WfToolReadmission`, `WfGraph`, `WfExecShare` (`#580`) | 331 cases, `SHA256SUMS` OK | 37 / 37 `tools` batch (1 + 19 + 10 + 7) plus 11 / 11 existing `WfGraph` / `WfExecShare` regression cases on round-2 head | All matched (`PASS`, `safety`) |
 
-Annotation verification across all modified `packages/` files checked 132 existing `TLA+:` comments with 0 errors.
-Four product-file annotations for the extended `WfExecShare` and `WfGraph` actions were intentionally omitted to keep product code untouched (`session-manager.ts` drain/release/shutdown and `workflow/controller/index.ts` `retryTools`).
+Annotation verification across modified `packages/` files checked 132 existing `TLA+:` comments with 0 errors.
+Four product-file annotations for the extended `WfExecShare` and `WfGraph` actions were intentionally omitted to keep signed-PR product code untouched (`session-manager.ts` drain/release/shutdown and `workflow/controller/index.ts` `retryTools`).
 
-## Command checks and targeted tests
+## Command checks and targeted tests (round-2 head)
 
-Every check below ran on this batch head (prepared code `9966a4d16` plus the document and formal-model commit).
+Every check below ran on the round-2 head after all portal, formal-model, and documentation fixes.
 
 | Check | Result | Detail |
+| --- | --- | --- |
+| Build, lint, and privacy check | Passed | `npm run build`, `npm run lint`, and `node scripts/check-repository-privacy.mjs` (0 findings). |
+| Repository wording guard | Passed | 3 passed, 0 failed. |
+| Startup bundle budget (`bundle-lazy-split.test.mjs`) | Passed | Eager JavaScript is 1,847,045 raw bytes (2,955 bytes below the 1,850,000-byte limit). |
+| Portal sign-in (`portal-sign-in.test.mjs`) | Passed | 23 passed, 0 failed. |
+| SDK API and unit suites | Passed | `test:api`: 80 passed. `test:unit`: 3,606 passed, 0 failed, 1 skipped (Windows-only). |
+| App UI and Web suites | Passed | `test:ui`: 2,234 passed (including `view-before-session.test.mjs` and `session-views.test.mjs`: 11 passed). `test:web`: 380 passed, 0 failed, 22 skipped. |
+| Affected Playwright specs (`TZ=UTC`, 4 workers) | Passed | `back-after-click` (20/20 over 10 repeats, shortcut and toolbar Back), `desktop-pane-while-loading` (1/1), `view-navigation` and `workflow-session-definitions` (138/138), plus `R6 focus` 5x repeat (40/40). |
+| Formal packet `workflow/orchestration` | Passed | `check-packet.sh` OK (331 cases); SANY + exhaustive TLC 48/48 matched (37 `tools` + 11 regression). |
+
+## Unchanged SDK checks from prior head (`00f26f40e`)
+
+Zero files under `packages/sdk/src/`, `packages/sdk/test/`, `packages/app/mcp/`, or `deploy/` changed between `00f26f40e` and the round-2 head.
+
+| Check on `00f26f40e` | Result | Detail |
 | --- | --- | --- |
 | Release tags vs orchestration `1.0.89` | Passed | Newest tag `v0.8.27` holds `1.0.88`. Zero `v*` tags hold `1.0.89`. |
 | Workflow controller `1.3.0` freeze | Passed | `controller_1_3_0/index.ts` matches `origin/main` `controller/index.ts`; `runtime.ts` pins `"1.3.0"`. |
 | Real-model file list | Passed | All 54 files in `packages/sdk/test/real-model-files.json` exist; every new real-model test is listed. |
-| Build, lint, and privacy check | Passed | `npm run build`, `npm run lint`, and `node scripts/check-repository-privacy.mjs` (0 findings). |
-| Startup bundle budget (`bundle-lazy-split.test.mjs`) | Passed | Eager JavaScript is 1,846,355 raw bytes (3,645 bytes below the 1,850,000-byte limit). |
-| Portal sign-in (`portal-sign-in.test.mjs`) | Passed | 23 passed, 0 failed. |
-| SDK API and unit suites | Passed | `test:api`: 80 passed. `test:unit`: 3,606 passed, 0 failed, 1 skipped (Windows-only). |
-| App UI, Web, MCP, and deploy scripts | Passed | `test:ui`: 2,234 passed. `test:web`: 380 passed, 22 skipped. `test:mcp`: 4 passed. `test:deploy-scripts`: 405 passed, 43 skipped. |
+| MCP and deploy script suites | Passed | `test:mcp`: 4 passed. `test:deploy-scripts`: 405 passed, 43 skipped. |
 | Targeted non-real-model PG16 tests | Passed | 49 files, 1,043 passed, 0 failed. |
-| Targeted real-model PG16 tests | Passed | 6 files (`model-selection`, `bound-agent-backfill`, `model-catalog-truth`, `runtime-paths-real-model`, `webapi-e2e`, `workflow-notice-empty-answer-real-model`), 55 passed, 0 failed. |
-| Targeted Playwright browser tests (`TZ=UTC`) | Passed | 14 specs covering `#590`, `#597`, and all 11 portal loading commits: 527 passed, 0 failed, 1 skipped. |
+| Targeted real-model PG16 tests | Passed | 6 files, 55 passed, 0 failed. |
+| Remaining Playwright specs (`TZ=UTC`) | Passed | 14 specs total on `00f26f40e`: 527 passed, 0 failed, 1 skipped. |
 
 ## Excluded pull requests
 

@@ -25,8 +25,10 @@ in-flight child loads.
 
 A sent prompt stays in the pending strip until the transcript shows it or the
 user cancels it, including across stalled live streams, older history loads,
-reconnects, and same-tab page reloads (retained in `sessionStorage` for up to 24
-hours). Five known defects remain in `docs/botdocs/issue-590/implementation-report.md`.
+reconnects, and same-tab page reloads (saved in tab `sessionStorage` and
+restored for prompts under 24 hours old; expired entries for a session are
+removed lazily when that session is next listed, or when the tab closes). Five
+known defects remain in `docs/botdocs/issue-590/implementation-report.md`.
 
 ### Portal keeps the workspace open while renewing Entra sign-in (#606)
 
@@ -50,13 +52,16 @@ a Workflow; re-running a Workflow after a readmission is currently refused.
 
 ### A session that was told to end always ends (#594)
 
-After `done`, `cancel`, or `delete`, a session waiting on busy sub-agents blocks
-new turns, drops arriving messages with a not-delivered notice, and ends in the
-requested terminal state within about 60 seconds instead of stalling or being
-marked failed. Session orchestration `1.0.89` is updated in place (no release
-tag holds `1.0.89`). Known limits: messages queued before the end command,
-messages right behind the last sub-agent report, and messages still waiting when
-the session ends at its 60-second limit are not reported as not delivered.
+Once an end command (`done`, `cancel`, or `delete`) is read, a session with busy
+sub-agents blocks new turns, sends a not-delivered notice for messages it reads
+and drops, and limits waiting on busy children to 60 seconds before ending in
+the requested terminal state instead of stalling or being marked failed. An
+active turn can delay reading the end command, and a child command started near
+the 60-second wait limit may finish slightly after it. Session orchestration
+`1.0.89` is updated in place (no release tag holds `1.0.89`). Known limits:
+messages queued before the end command, messages right behind the last sub-agent
+report, and messages still waiting when the 60-second child wait ends are not
+reported as not delivered.
 
 ### Local test suite reliability and durable-signal test fixes (#595, #597)
 
@@ -79,10 +84,16 @@ other type keep the runtime's default id. The catalog load refuses the field
 on a non-`github` type and refuses a malformed value. See
 `docs/developer/reference/configuration.md`.
 
-### Phone taps while the page still loads
+### Portal interactions while the page still loads
 
-On a phone, a tap on the Canvas or Workflow button is no longer lost while the page still loads, and a pane that was opened then
-stays open.
+On a phone, a tap on the Canvas or Workflow button is no longer lost while the
+page still loads, and a pane opened then stays open. On desktop, a column
+toggled before the first session loads stays open without overwriting untouched
+stored columns or pane widths when the profile arrives; clicking Back right
+after a session click (by shortcut or toolbar button) steps back one session;
+focus handoff after a package action completes when the button leaves the DOM
+rather than on a frame timer; and narrow Workflow headers shrink dates from
+another day without overflowing.
 
 ### Portal panes, navigation, focus, and Workflow header while a page still loads
 

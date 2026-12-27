@@ -286,6 +286,9 @@ export function useViewNavigation(controller, moa) {
                 if (!["Enter", " ", "Escape", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "Tab", "j", "k"].includes(event.key)) return;
             }
             clearTimeout(timer);
+            // Record an earlier gesture whose timer has not run yet before replacing it
+            // (for example a session click right before a toolbar Back click).
+            gesture.current?.record();
             const before = capture(controller, latest.current);
             const token = {}; gesture.current = token;
             token.record = () => {

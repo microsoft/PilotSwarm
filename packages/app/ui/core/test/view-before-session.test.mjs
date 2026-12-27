@@ -17,15 +17,22 @@ for (const order of [["profile", "click", "session"], ["click", "profile", "sess
     test(`the canvas opened before the first session stays open: ${order.join(", ")}`, () => {
         const st = createStore(appReducer, createInitialState());
         st.dispatch({ type: "ui/sessionViewDevice", device: "desktop" });
-        const settings = { desktopPanes: { canvasOpen: false, diagnosticsOpen: false, zen: false }, sessionViews: { a: view({ layout: { canvasPaneAdjust: 60 } }), b: view() } };
+        const settings = { desktopPanes: { canvasOpen: false, diagnosticsOpen: false, zen: false }, sessionViews: { a: view({ diagnosticsOpen: true, layout: { canvasPaneAdjust: 60 } }), b: view() } };
         for (const step of order) STEPS[step](st, settings);
         assert.equal(st.getState().ui.canvasOpen, true);
+        assert.equal(st.getState().ui.diagnosticsOpen, true, "untouched stored column stays open");
+        assert.equal(st.getState().ui.layout.canvasPaneAdjust, 60, "saved canvas width is preserved");
         assert.equal(st.getState().ui.sessionViews.a.desktop.canvasOpen, true, "recorded for that session");
+        assert.equal(st.getState().ui.sessionViews.a.desktop.diagnosticsOpen, true, "recorded view keeps untouched column");
+        assert.equal(st.getState().ui.sessionViews.a.desktop.layout.canvasPaneAdjust, 60, "recorded view keeps saved width");
         // Only for the first session.
         st.dispatch({ type: "sessions/selected", sessionId: "b" });
         assert.equal(st.getState().ui.canvasOpen, false);
+        assert.equal(st.getState().ui.diagnosticsOpen, false);
         st.dispatch({ type: "sessions/selected", sessionId: "a" });
         assert.equal(st.getState().ui.canvasOpen, true);
+        assert.equal(st.getState().ui.diagnosticsOpen, true);
+        assert.equal(st.getState().ui.layout.canvasPaneAdjust, 60);
     });
 }
 
