@@ -18629,7 +18629,10 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
     // survives toggling. A session switch remounts fresh via the key below.
     const [mobileCanvasEverOpened, setMobileCanvasEverOpened] = React.useState(false);
     const [desktopCanvasEverOpened, setDesktopCanvasEverOpened] = React.useState(false);
+    const paneSessionRef = React.useRef(null);
     React.useEffect(() => {
+        const previousSessionId = paneSessionRef.current;
+        paneSessionRef.current = canvasShellView.sessionId || null;
         const pending = mobilePendingPaneRef.current;
         mobilePendingPaneRef.current = null;
         setDesktopCanvasEverOpened(false);
@@ -18641,6 +18644,8 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
             setMobilePane(pending.pane);
             return;
         }
+        // The page just opened its first session: a pane that the person opened before that stays.
+        if (!previousSessionId) return;
         setMobilePane((current) => (current === "canvas" ? (paneBeforeCanvasRef.current || "workspace") : current));
         setMobileCanvasEverOpened(false);
     }, [canvasShellView.sessionId]);

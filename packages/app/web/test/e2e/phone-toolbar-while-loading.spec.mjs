@@ -44,3 +44,12 @@ test("a tap counts when the button gets its dot between the press and the releas
     await page.mouse.up();
     await expect(workflowButton(page, "Hide the Workflow tab")).toBeVisible();
 });
+
+test("a pane opened before the first session stays open when the session comes", async ({ page }) => {
+    const sendSessions = await openBeforeSessions(page);
+    await workflowButton(page, "Workflow").click();
+    await expect(workflowButton(page, "Hide the Workflow tab")).toBeVisible();
+    sendSessions();
+    // The session's own Workflow shows in the pane.
+    await expect(page.locator(".ps-wf-tab").filter({ visible: true })).toContainText("nightly-report");
+});
