@@ -262,6 +262,8 @@ export function useViewNavigation(controller, moa) {
     const move = React.useCallback(delta => {
         const history = data.current?.history;
         if (!history) return;
+        // A click just before this one is still to be recorded (its timer has not run): without it, its place would be lost.
+        gesture.current?.record();
         gesture.current = null;
         settle(history, controller.getState(), true);
         if (!history.destination(delta)) { publish(); return; }
@@ -286,7 +288,7 @@ export function useViewNavigation(controller, moa) {
             clearTimeout(timer);
             const before = capture(controller, latest.current);
             const token = {}; gesture.current = token;
-            timer = setTimeout(() => {
+            token.record = () => {
                 if (gesture.current !== token || !data.current) return;
                 gesture.current = null;
                 const after = capture(controller, latest.current), history = data.current.history;
@@ -295,7 +297,8 @@ export function useViewNavigation(controller, moa) {
                 history.replace(before);
                 if (viewKey(before) !== viewKey(after)) generation.current++;
                 history.visit(after); publish();
-            }, 0);
+            };
+            timer = setTimeout(token.record, 0);
         };
         document.addEventListener("click", begin, true);
         window.addEventListener("keydown", begin, true);
