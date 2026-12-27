@@ -95,6 +95,26 @@ describe("horizonConfigFromEnv", () => {
         expect(horizonConfigFromEnv({ ...base, HORIZON_EMBED_BEARER: "true" }).horizonEmbed?.bearer).toBe(true);
     });
 
+    it("treats the __PS_UNSET__ deploy sentinel as unset", () => {
+        const base = { HORIZON_DATABASE_URL: "postgres://h/facts" };
+        const embedBase = { ...base, HORIZON_EMBED_URL: "https://e/embeddings", HORIZON_EMBED_MODEL: "text-embedding-3-small", HORIZON_EMBED_DIM: "1536" };
+
+        expect(horizonConfigFromEnv({ ...embedBase, HORIZON_EMBED_URL: "__PS_UNSET__", HORIZON_EMBED_API_KEY_HEADER: "api-key" }).horizonEmbed).toBeUndefined();
+        expect(horizonConfigFromEnv({ ...embedBase, HORIZON_EMBED_URL: "  __PS_UNSET__  " }).horizonEmbed).toBeUndefined();
+        expect(horizonConfigFromEnv({ ...embedBase, HORIZON_EMBED_MODEL: "__PS_UNSET__" }).horizonEmbed).toBeUndefined();
+
+        const optUnset = { HORIZON_EMBED_API_KEY: "__PS_UNSET__", HORIZON_EMBED_API_KEY_HEADER: "__PS_UNSET__", HORIZON_EMBED_BEARER: "__PS_UNSET__" };
+        expect(horizonConfigFromEnv({ ...embedBase, ...optUnset }).horizonEmbed).toEqual({ url: "https://e/embeddings", model: "text-embedding-3-small", dim: 1536 });
+
+        expect(horizonConfigFromEnv({ HORIZON_DATABASE_URL: "__PS_UNSET__", HORIZON_GRAPH_DATABASE_URL: "__PS_UNSET__" })).toEqual({});
+        const graphEnv = {
+            ...base,
+            HORIZON_FACTS_SCHEMA: "__PS_UNSET__", HORIZON_GRAPH_DATABASE_URL: "postgres://h/graph",
+            HORIZON_GRAPH_SCHEMA: "__PS_UNSET__", HORIZON_GRAPH_REGISTRY_SCHEMA: "__PS_UNSET__", HORIZON_NAMESPACE_CACHE_TTL_MS: "__PS_UNSET__",
+        };
+        expect(horizonConfigFromEnv(graphEnv)).toEqual({ enhancedFactsDatabaseUrl: "postgres://h/facts", graphDatabaseUrl: "postgres://h/graph" });
+    });
+
     it("wires the opt-in graph only when its own URL is present", () => {
         const withoutGraph = horizonConfigFromEnv({ HORIZON_DATABASE_URL: "postgres://h/facts" });
         expect(withoutGraph.graphDatabaseUrl).toBeUndefined();
