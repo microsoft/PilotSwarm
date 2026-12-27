@@ -11,6 +11,63 @@ failed with "timeout exceeded when trying to connect". Now `createSession` needs
 one connection only. Sessions from the portal, sub-agents and Workflow steps have
 a creation config and were not affected.
 
+### Single-child lookups and bounded child reads (#533)
+
+Single-child in-turn tools (`delete_agent`, `cancel_agent`, `complete_agent`,
+`stop_agent_turn`, `message_agent`, `regenerate_agent`) now resolve their target
+with a direct `getSession` lookup instead of scanning every catalog session and
+sibling. Direct children of one parent are queried through
+`PgSessionCatalog.listChildSessions`, explicit `wait_for_agents` IDs resolve in
+one load, concurrent child reads are capped at 8, and parallel tool calls share
+in-flight child loads.
+
+### Portal keeps a sent prompt on screen until the transcript shows it (#590)
+
+A sent prompt stays in the pending strip until the transcript shows it or the
+user cancels it, including across stalled live streams, older history loads,
+reconnects, and same-tab page reloads (retained in `sessionStorage` for up to 24
+hours). Five known defects remain in `docs/botdocs/issue-590/implementation-report.md`.
+
+### Portal keeps the workspace open while renewing Entra sign-in (#606)
+
+Protected portal requests, downloads, admission checks, and WebSocket connects
+share one quiet Entra token renewal per tab, retry once on HTTP 401 or WebSocket
+4401 after forced renewal, and keep the open workspace and unsent draft in place
+while showing a **Sign in again** bar when interactive sign-in is needed. Known
+gap: a prompt sent while interactive sign-in is needed or while quiet renewal
+fails is still lost (as on `main`), and `packages/sdk/api/index.d.ts` does not
+yet list the new optional callback arguments.
+
+### Workflows pause on incompatible tool changes and support audited readmission (#580)
+
+Compatible tool schema edits no longer fail running Workflows. An incompatible
+tool call pauses the run before the step can take a failure route, notifies the
+coordinator (`tools_changed`), and lets the coordinator or owner review the
+change and `readmit` the interrupted step without losing completed work. Adds
+additive CMS migration `0113` and Workflow controller `1.4.0` (`1.3.0` stays
+frozen). Upgrade all workers before changing a tool incompatibly or readmitting
+a Workflow; re-running a Workflow after a readmission is currently refused.
+
+### A session that was told to end always ends (#594)
+
+After `done`, `cancel`, or `delete`, a session waiting on busy sub-agents blocks
+new turns, drops arriving messages with a not-delivered notice, and ends in the
+requested terminal state within about 60 seconds instead of stalling or being
+marked failed. Session orchestration `1.0.89` is updated in place (no release
+tag holds `1.0.89`). Known limits: messages queued before the end command,
+messages right behind the last sub-agent report, and messages still waiting when
+the session ends at its 60-second limit are not reported as not delivered.
+
+### Local test suite reliability and durable-signal test fixes (#595, #597)
+
+Updates 13 local tests across five files to match durable signals expectations
+(PR #596 by `@andrewkcchung`) and removes common causes of random local test
+failures (#597): affected non-model tests now use a scripted model, live-model
+files listed in `packages/sdk/test/real-model-files.json` run two at a time
+behind a shared rate-limit gateway that flags refusals as
+`MODEL REQUEST REFUSED`, and `PS_TEST_SECOND_MODEL` configures the second model
+when no provider serves Claude.
+
 ### Copilot integration id on a github provider type
 
 A `github` provider type may set `copilotIntegrationId`. Sessions of that type
@@ -26,6 +83,16 @@ on a non-`github` type and refuses a malformed value. See
 
 On a phone, a tap on the Canvas or Workflow button is no longer lost while the page still loads, and a pane that was opened then
 stays open.
+
+### Portal panes, navigation, focus, and Workflow header while a page still loads
+
+On desktop, a column opened or closed before the first session becomes active
+stays as the user set it when that session loads. Pressing Back right after
+clicking another session records the pending click first so Back moves one
+session instead of two. After a package action whose button leaves several
+frames late, focus moves to the next control instead of dropping. A Workflow
+header for a run that started on another day now fits inside a narrow pane
+without overflowing.
 
 ### Safari 27.3 mobile composer viewport pan and layout height
 

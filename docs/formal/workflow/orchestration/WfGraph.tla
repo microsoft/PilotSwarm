@@ -64,19 +64,22 @@ CONSTANTS
     OtherEnds       \* r3: subset of {"owner_session", "delete_after", "retry"} (see the header)
 
 Faults == {"none", "no_limit", "branch_catchall", "join_early", "no_dropped",
-           "catchall_twice", "store_admits_stopping", "fix_pause_on_collect", "srt1", "srt1b"}
+           "catchall_twice", "store_admits_stopping", "fix_pause_on_collect", "srt1", "srt1b",
+           "tool_no_refund", "tool_routes_error"}
 ASSUME Fault \in Faults
 ASSUME Cmd \in {"queue", "direct"} /\ AllowLoseHint \in BOOLEAN
 ASSUME Limit \in Nat \ {0} /\ K \in Nat \ {0} /\ Conc \in 1..K
 ASSUME Plan \in {"linear", "catch", "catchf", "loop", "par", "parc"}
-ASSUME Elsewhere \in {"command", "any", "a9f60db7"} /\ OtherEnds \subseteq {"owner_session", "delete_after", "retry"}
+ASSUME Elsewhere \in {"command", "any", "a9f60db7"} /\ OtherEnds \subseteq {"owner_session", "delete_after", "retry", "tool_retry"}
 
 NONE == "none"
 \* S7-DX3 (9a8d0f66) and every later head: a store answer `elsewhere` goes to endedElsewhere
 DX3 == Elsewhere \in {"any", "a9f60db7"}
 \* R3-GR1 fix (5a7be64b, in a9f60db7): observeEnd calls the end the deletion's only when the deletion ended the run
 GR1 == Elsewhere = "a9f60db7"
-Ids == 1..(Limit + 1)
+AllowToolRetry == "tool_retry" \in OtherEnds
+MaxToolRetries == IF AllowToolRetry THEN 1 ELSE 0
+Ids == 1..(Limit + 1 + MaxToolRetries)
 Branches == 1..K
 Scopes == 0..K
 \* "owner_session_cancelled": the store's status is cancelled; the model tells it from a command's end
@@ -151,14 +154,17 @@ VARIABLES
     \* r3 (S7-DX3)
     wfDel,       \* the workflow session is deleted (observeEnd reads this mark)
     childEnded,  \* afterEnd (endAgents) ran after the run's end
-    loserNotice  \* history: a notice was decided by the requester of a command that did not end the run (N-2)
+    loserNotice, \* history: a notice was decided by the requester of a command that did not end the run (N-2)
+    \* controller 1.4.0 tool-change retry (issue #580): ordinals are monotone while steps refunds interrupted visits
+    nextOrd, toolPaused, toolRetried, toolRoutedErr
 
 storeVars == <<ne, runSt, stopReq, stopDue, runDue, cmdq, pauses>>
 ctlVars == <<pc, cur, par, steps, caEntered, stopping, batch, dropped, ctx>>
 histVars == <<caCount, fault, joinBad, escaped, admittedStopping, notified, pausedRoute, pausedEnd>>
 cmdVars == <<accepted, cmdEnd, admittedAfterAccept, collectedAfterEnd>>
 r3Vars == <<wfDel, childEnded, loserNotice>>
-vars == <<storeVars, ctlVars, histVars, cmdVars, r3Vars>>
+toolVars == <<nextOrd, toolPaused, toolRetried, toolRoutedErr>>
+vars == <<storeVars, ctlVars, histVars, cmdVars, r3Vars, toolVars>>
 
 NoNe == [st |-> "free", node |-> NONE, scope |-> 0, out |-> NONE, win |-> NONE]
 NoCur == [on |-> FALSE, node |-> NONE, pend |-> 0, pred |-> 0]
@@ -178,6 +184,7 @@ Init ==
     /\ caCount = 0 /\ fault = NONE /\ joinBad = FALSE
     /\ escaped = FALSE /\ admittedStopping = FALSE /\ notified = 0
     /\ wfDel = FALSE /\ childEnded = FALSE /\ loserNotice = FALSE
+    /\ nextOrd = 0 /\ toolPaused = FALSE /\ toolRetried = 0 /\ toolRoutedErr = FALSE
 
 ----------------------------------------------------------------------------
 (* Every end of the run: the run's status and every pending node          *)
@@ -243,7 +250,7 @@ TakeCommand ==
               /\ loserNotice' = (loserNotice \/ (Elsewhere = "command" /\ Cmd = "queue"))
     /\ UNCHANGED <<stopReq, stopDue, runDue, pauses, cur, par, steps, caEntered, stopping, batch,
                    dropped, ctx, caCount, fault, joinBad, escaped, admittedStopping, pausedRoute, pausedEnd,
-                   notified, wfDel, childEnded>>
+                   notified, wfDel, childEnded, toolVars>>
 
 (* Branches of p start while fewer than Conc run (startBranches).         *)
 Room(c) == Conc - Cardinality({b \in Branches : c[b].on})
@@ -264,7 +271,7 @@ AllEnded(p) == \A b \in Branches : p.res[b] # NONE
 Admit(s) ==
     /\ pc = "loop" /\ ~stopping
     /\ cur[s].on /\ cur[s].pend = 0
-    /\ steps < Limit + 1
+    /\ steps < Limit + 1 /\ nextOrd < Limit + 1 + MaxToolRetries
     \* S-RT1 (07c29b05): at its limit, 1.9.0 reads the run first; an ended, expired, stopping or paused run is not ended by it
     /\ IF steps >= Limit /\ Fault # "no_limit"
           /\ ~(Fault = "srt1" /\ (runSt \notin Live \/ runDue \/ stopReq \/ runSt = "paused"))
@@ -272,24 +279,25 @@ Admit(s) ==
               /\ IF runSt \in Live
                    THEN EndRunTx("failed") /\ pc' \in OwnEndPcs
                    ELSE UNCHANGED <<runSt, ne>> /\ pc' = FoundEndedPc
-              /\ UNCHANGED <<cur, par, steps, caEntered, stopping, ctx, caCount, admittedStopping, escaped>>
+              /\ UNCHANGED <<cur, par, steps, nextOrd, caEntered, stopping, ctx, caCount, admittedStopping, escaped>>
        ELSE IF runSt \notin Live
          THEN \* another end decided the run: endedElsewhere (r3: pc "observe").
               /\ pc' = "observe"
-              /\ UNCHANGED <<runSt, ne, cur, par, steps, caEntered, stopping, ctx, caCount, admittedStopping, escaped>>
+              /\ UNCHANGED <<runSt, ne, cur, par, steps, nextOrd, caEntered, stopping, ctx, caCount, admittedStopping, escaped>>
        ELSE IF runDue
          THEN \* expireRun: the store ends the run failed (timed_out), then reportEnded (a retry reports it too: byDeadline).
               /\ EndRunTx("failed") /\ pc' = "children"
-              /\ UNCHANGED <<cur, par, steps, caEntered, stopping, ctx, caCount, admittedStopping, escaped>>
+              /\ UNCHANGED <<cur, par, steps, nextOrd, caEntered, stopping, ctx, caCount, admittedStopping, escaped>>
        ELSE IF stopReq /\ Fault # "store_admits_stopping"
          THEN /\ stopping' = TRUE /\ pc' = "collect"
-              /\ UNCHANGED <<runSt, ne, cur, par, steps, caEntered, ctx, caCount, admittedStopping, escaped>>
+              /\ UNCHANGED <<runSt, ne, cur, par, steps, nextOrd, caEntered, ctx, caCount, admittedStopping, escaped>>
        ELSE IF runSt = "paused"
          THEN /\ pc' = "paused"
-              /\ UNCHANGED <<runSt, ne, cur, par, steps, caEntered, stopping, ctx, caCount, admittedStopping, escaped>>
-       ELSE LET id == steps + 1
+              /\ UNCHANGED <<runSt, ne, cur, par, steps, nextOrd, caEntered, stopping, ctx, caCount, admittedStopping, escaped>>
+       ELSE LET id == nextOrd + 1
                 n == cur[s].node
-            IN /\ steps' = id
+            IN /\ nextOrd' = id
+               /\ steps' = steps + 1
                /\ caEntered' = (caEntered \/ n = CatchAll)
                /\ caCount' = caCount + (IF n = CatchAll THEN 1 ELSE 0)
                /\ admittedStopping' = (admittedStopping \/ stopReq)
@@ -316,7 +324,7 @@ Admit(s) ==
                             /\ par' = [p0 EXCEPT !.next = NextAfterStart(p0, c0)]
                             /\ UNCHANGED <<pc, ctx>>
     /\ UNCHANGED <<stopReq, stopDue, runDue, cmdq, pauses, batch, dropped, fault, joinBad, pausedRoute,
-                   notified, wfDel, childEnded, loserNotice>>
+                   notified, wfDel, childEnded, loserNotice, toolPaused, toolRetried, toolRoutedErr>>
     \* the node limit's end only: the run's deadline still ends a paused run (expireRun), as the design says
     /\ pausedEnd' = (pausedEnd \/ (runSt = "paused" /\ runSt' = "failed" /\ steps >= Limit /\ ~runDue))
 
@@ -325,7 +333,7 @@ PassDone ==
     /\ pc = "loop"
     /\ (stopping \/ \A s \in Scopes : ~cur[s].on \/ cur[s].pend # 0)
     /\ pc' = "collect"
-    /\ UNCHANGED <<storeVars, cur, par, steps, caEntered, stopping, batch, dropped, ctx, histVars, r3Vars>>
+    /\ UNCHANGED <<storeVars, cur, par, steps, caEntered, stopping, batch, dropped, ctx, histVars, r3Vars, toolVars>>
 
 ----------------------------------------------------------------------------
 (* A root terminal: finish. An invalid output goes to the catch-all      *)
@@ -358,7 +366,7 @@ Finish ==
     /\ ctx' = NoCtx
     /\ UNCHANGED <<stopReq, stopDue, runDue, cmdq, pauses, par, steps, stopping, batch, dropped,
                    caCount, fault, joinBad, escaped, admittedStopping, pausedRoute, pausedEnd,
-                   notified, wfDel, childEnded, loserNotice>>
+                   notified, wfDel, childEnded, loserNotice, toolVars>>
 
 ----------------------------------------------------------------------------
 (* A branch ended (endBranch in the controller): record how and drop its *)
@@ -401,7 +409,7 @@ EndBranchAt ==
                       /\ good = FALSE
             /\ BranchEnd(s, IF good THEN "t_ok" ELSE "t_bad", good, ctx.ret)
     /\ UNCHANGED <<runSt, stopReq, stopDue, runDue, cmdq, pauses, steps, caEntered, stopping, batch,
-                   histVars, r3Vars>>
+                   histVars, r3Vars, toolVars>>
 
 (* cancelBranches: the other branches' pending states are decided         *)
 (* cancelled (winner fail_fast); a result stored first is kept.           *)
@@ -412,7 +420,7 @@ CancelBranches ==
                                ELSE ne[i]]
     /\ pc' = IF AllEnded(par) \/ Fault = "join_early" THEN "join" ELSE ctx.ret
     /\ UNCHANGED <<runSt, stopReq, stopDue, runDue, cmdq, pauses, cur, par, steps, caEntered, stopping,
-                   batch, dropped, ctx, histVars, r3Vars>>
+                   batch, dropped, ctx, histVars, r3Vars, toolVars>>
 
 (* join (all_required): when every branch ended, the parallel state is   *)
 (* decided once: joined when every branch ended at its terminal with      *)
@@ -429,7 +437,7 @@ Join ==
     /\ par' = NoPar
     /\ pc' = ctx.ret
     /\ UNCHANGED <<runSt, stopReq, stopDue, runDue, cmdq, pauses, cur, steps, caEntered, stopping, batch,
-                   dropped, ctx, caCount, fault, escaped, admittedStopping, notified, pausedRoute, pausedEnd, r3Vars>>
+                   dropped, ctx, caCount, fault, escaped, admittedStopping, notified, pausedRoute, pausedEnd, r3Vars, toolVars>>
 
 ----------------------------------------------------------------------------
 (* Step 2: collect the stored results of every pending node execution,   *)
@@ -445,10 +453,17 @@ Collect ==
           ELSE IF runSt \in Live /\ runDue
             THEN /\ EndRunTx("failed") /\ pc' = "children"
                  /\ UNCHANGED <<batch, stopping, dropped, pausedRoute>>
-          ELSE IF runSt = "paused" /\ ~stopping /\ ~stopReq /\ Fault \in {"fix_pause_on_collect", "srt1"}
-            THEN \* the fix of R2-RT-1 (batch S, not yet in code): the collection reads the paused status
+          ELSE IF runSt = "paused" /\ ~stopping /\ ~stopReq /\ (Fault \in {"fix_pause_on_collect", "srt1"} \/ AllowToolRetry)
+            THEN \* the fix of R2-RT-1 / controller 1.4.0 tool pause: the collection reads the paused status
                  /\ pc' = "paused"
                  /\ UNCHANGED <<batch, stopping, dropped, runSt, ne, pausedRoute>>
+          ELSE IF AllowToolRetry /\ runSt = "running" /\ ~stopping /\ ~stopReq
+                  /\ (\E i \in got : ne[i].out = "tool_changed") /\ Fault # "tool_routes_error"
+            THEN \* controller 1.4.0 retryTools (controller/index.ts:916-926): retry only tool_changed visits
+                 /\ batch' = {i \in got : ne[i].out = "tool_changed"}
+                 /\ dropped' = {}
+                 /\ pc' = "retry_tools"
+                 /\ UNCHANGED <<stopping, runSt, ne, pausedRoute>>
           ELSE IF runSt = "paused" /\ Fault = "srt1b"
             THEN \* S-RT1b (c4481682), 1.8.0: a paused run's collection returns no result; the loop is unchanged
                  /\ batch' = {}
@@ -464,7 +479,7 @@ Collect ==
                  /\ pausedRoute' = (pausedRoute \/ (runSt = "paused" /\ ~stopping' /\ got # {}))
                  /\ UNCHANGED <<runSt, ne>>
     /\ UNCHANGED <<stopReq, stopDue, runDue, cmdq, pauses, cur, par, steps, caEntered, ctx,
-                   caCount, fault, joinBad, escaped, admittedStopping, pausedEnd, notified, r3Vars>>
+                   caCount, fault, joinBad, escaped, admittedStopping, pausedEnd, notified, r3Vars, toolVars>>
 
 (* 2a. Stopping: collected results settle their cursors and go nowhere.   *)
 (* When no work (other than a parallel state's own join) is pending, or  *)
@@ -484,18 +499,33 @@ Settle ==
                ELSE /\ pc' = "wait"
                     /\ UNCHANGED <<runSt, ne>>
     /\ UNCHANGED <<stopReq, stopDue, runDue, cmdq, pauses, par, steps, caEntered, stopping, dropped, ctx,
-                   caCount, fault, joinBad, escaped, admittedStopping, pausedRoute, pausedEnd, notified, r3Vars>>
+                   caCount, fault, joinBad, escaped, admittedStopping, pausedRoute, pausedEnd, notified, r3Vars, toolVars>>
 
 (* Route one collected result; the code routes the batch in its order.   *)
 (* In a branch, an error no route takes ends the branch, never at the    *)
 (* catch-all. At the root, an unhandled runtime error goes to the        *)
 (* catch-all while it has not run; a route to the catch-all after it ran,*)
 (* or no route at all, fails the run (finishRun).                         *)
+(* Controller 1.4.0 retryTools (controller/index.ts:916-926): clear each   *)
+(* tool_changed cursor's pending id and refund state.steps while keeping  *)
+(* nextOrd (ordinals) monotone, then continueAsNew back to loop.          *)
+RetryTools ==
+    /\ pc = "retry_tools"
+    /\ LET hit == {s \in Scopes : cur[s].on /\ cur[s].pend \in batch}
+       IN /\ cur' = [s \in Scopes |-> IF s \in hit THEN [cur[s] EXCEPT !.pend = 0] ELSE cur[s]]
+          /\ steps' = IF Fault = "tool_no_refund" THEN steps ELSE steps - Cardinality(hit)
+          /\ caCount' = caCount - Cardinality({s \in hit : cur[s].node = CatchAll})
+          /\ batch' = {}
+          /\ pc' = "loop"
+    /\ UNCHANGED <<storeVars, par, caEntered, stopping, dropped, ctx,
+                   fault, joinBad, escaped, admittedStopping, notified, pausedRoute, pausedEnd, r3Vars, toolVars>>
+
 Advance(s, n, i) == [on |-> TRUE, node |-> n, pend |-> 0, pred |-> i]
 AfterRoute == IF batch' = {} THEN "loop" ELSE "route"
 
 Route(i) ==
     /\ pc = "route" /\ i \in batch
+    /\ toolRoutedErr' = (toolRoutedErr \/ ne[i].out = "tool_changed")
     /\ LET own == Owner(i)
            out == ne[i].out
        IN IF own = {}
@@ -547,7 +577,7 @@ Route(i) ==
                                       /\ UNCHANGED <<runSt, ne, par, dropped, ctx>>
                   /\ escaped' = (escaped \/ (s # 0 /\ cur'[s].on /\ cur'[s].node \notin BodyNodes))
     /\ UNCHANGED <<stopReq, stopDue, runDue, cmdq, pauses, steps, stopping, caCount, joinBad, admittedStopping, pausedRoute, pausedEnd,
-                   notified, r3Vars>>
+                   notified, r3Vars, nextOrd, toolPaused, toolRetried>>
 
 (* Step 3: nothing is ready: wait for a wake, a command or the nearest   *)
 (* deadline (one durable race; the backstop timer always ends it). At or *)
@@ -559,7 +589,7 @@ WaitEnds ==
          ELSE /\ pc' = "loop" /\ UNCHANGED <<runSt, ne>>
     /\ UNCHANGED <<stopReq, stopDue, runDue, cmdq, pauses, cur, par, steps, caEntered, stopping, batch,
                    dropped, ctx, caCount, fault, joinBad, escaped, admittedStopping, pausedRoute, pausedEnd,
-                   notified, r3Vars>>
+                   notified, r3Vars, toolVars>>
 
 (* 1a. Paused: wait for a command, the backstop or the run's deadline,   *)
 (* then try the admission again.                                          *)
@@ -570,7 +600,7 @@ PausedWakes ==
          ELSE /\ pc' = "loop" /\ UNCHANGED <<runSt, ne>>
     /\ UNCHANGED <<stopReq, stopDue, runDue, cmdq, pauses, cur, par, steps, caEntered, stopping, batch,
                    dropped, ctx, caCount, fault, joinBad, escaped, admittedStopping, pausedRoute, pausedEnd,
-                   notified, r3Vars>>
+                   notified, r3Vars, toolVars>>
 
 ----------------------------------------------------------------------------
 (* r3 (S7-DX3): the post-end steps.                                        *)
@@ -581,7 +611,7 @@ CtlKeep == <<storeVars, cur, par, steps, caEntered, stopping, batch, dropped, ct
 Observe ==
     /\ pc = "observe"
     /\ pc' = IF ObservedReports THEN "children" ELSE "childrenonly"
-    /\ UNCHANGED <<CtlKeep, histVars, r3Vars>>
+    /\ UNCHANGED <<CtlKeep, histVars, r3Vars, toolVars>>
 
 (* afterEnd: endAgents ends the children of the decided agent states      *)
 (* (repeat-safe; a child it cannot end is traced, not retried here).       *)
@@ -589,13 +619,13 @@ AfterEnd ==
     /\ pc = "children"
     /\ childEnded' = TRUE
     /\ pc' = "notify"
-    /\ UNCHANGED <<CtlKeep, histVars, wfDel, loserNotice>>
+    /\ UNCHANGED <<CtlKeep, histVars, wfDel, loserNotice, toolVars>>
 
 AfterEndOnly ==
     /\ pc = "childrenonly"
     /\ childEnded' = TRUE
     /\ pc' = "ended"
-    /\ UNCHANGED <<CtlKeep, histVars, wfDel, loserNotice>>
+    /\ UNCHANGED <<CtlKeep, histVars, wfDel, loserNotice, toolVars>>
 
 (* notifyParent (its own checks, its idempotence and its delivery are     *)
 (* WfParent's), then the final status is published and the controller    *)
@@ -604,7 +634,7 @@ Notify ==
     /\ pc = "notify"
     /\ Report
     /\ pc' = "ended"
-    /\ UNCHANGED <<CtlKeep, caCount, fault, joinBad, escaped, admittedStopping, pausedRoute, pausedEnd, r3Vars>>
+    /\ UNCHANGED <<CtlKeep, caCount, fault, joinBad, escaped, admittedStopping, pausedRoute, pausedEnd, r3Vars, toolVars>>
 
 ----------------------------------------------------------------------------
 (* The environment.                                                        *)
@@ -612,9 +642,13 @@ Notify ==
 (* (compare-and-swap from pending: it loses to every earlier decision).   *)
 Decide(i) ==
     /\ ne[i].st = "pending" /\ Kind(ne[i].node) = "work"
-    /\ \E out \in {"ok", "alt", "boom"} :
-         ne' = [ne EXCEPT ![i] = [@ EXCEPT !.st = "done", !.out = out, !.win = "effect"]]
-    /\ UNCHANGED <<runSt, stopReq, stopDue, runDue, cmdq, pauses, ctlVars, histVars, r3Vars>>
+    /\ \/ /\ \E out \in {"ok", "alt", "boom"} :
+                ne' = [ne EXCEPT ![i] = [@ EXCEPT !.st = "done", !.out = out, !.win = "effect"]]
+          /\ UNCHANGED <<runSt, toolPaused, toolRetried>>
+       \/ /\ AllowToolRetry /\ toolRetried < MaxToolRetries /\ runSt = "running" /\ ~stopReq
+          /\ ne' = [ne EXCEPT ![i] = [@ EXCEPT !.st = "done", !.out = "tool_changed", !.win = "tool_changed"]]
+          /\ runSt' = "paused" /\ toolPaused' = TRUE /\ toolRetried' = toolRetried + 1
+    /\ UNCHANGED <<stopReq, stopDue, runDue, cmdq, pauses, ctlVars, histVars, r3Vars, nextOrd, toolRoutedErr>>
 
 (* A cancel or done is accepted (an accepted done also ends the run       *)
 (* cancelled, reason Stopped). "queue": it is only queued for the         *)
@@ -628,45 +662,50 @@ SendCancel ==
     /\ Cmd = "queue" => pc # "ended"
     /\ cmdq' = "cancel"
     /\ IF Cmd = "direct" THEN EndRunTx("cancelled") ELSE UNCHANGED <<ne, runSt>>
-    /\ UNCHANGED <<stopReq, stopDue, runDue, pauses, ctlVars, histVars, r3Vars>>
+    /\ UNCHANGED <<stopReq, stopDue, runDue, pauses, ctlVars, histVars, r3Vars, toolVars>>
 
 (* A queued message is lost: continue-as-new carries at most 100 unread  *)
 (* messages (S7-DX2 dropped the drain), or it is never read in time.      *)
 LoseHint ==
     /\ AllowLoseHint /\ cmdq # NONE
     /\ cmdq' = NONE
-    /\ UNCHANGED <<ne, runSt, stopReq, stopDue, runDue, pauses, ctlVars, histVars, r3Vars>>
+    /\ UNCHANGED <<ne, runSt, stopReq, stopDue, runDue, pauses, ctlVars, histVars, r3Vars, toolVars>>
 
 RequestStop ==
     /\ AllowStop /\ runSt \in Live /\ ~stopReq
     /\ stopReq' = TRUE
-    /\ UNCHANGED <<ne, runSt, stopDue, runDue, cmdq, pauses, ctlVars, histVars, r3Vars>>
+    /\ UNCHANGED <<ne, runSt, stopDue, runDue, cmdq, pauses, ctlVars, histVars, r3Vars, toolVars>>
 
 StopGraceEnds ==
     /\ stopReq /\ ~stopDue
     /\ stopDue' = TRUE
-    /\ UNCHANGED <<ne, runSt, stopReq, runDue, cmdq, pauses, ctlVars, histVars, r3Vars>>
+    /\ UNCHANGED <<ne, runSt, stopReq, runDue, cmdq, pauses, ctlVars, histVars, r3Vars, toolVars>>
 
 RunDeadline ==
     /\ AllowDeadline /\ ~runDue
     /\ runDue' = TRUE
-    /\ UNCHANGED <<ne, runSt, stopReq, stopDue, cmdq, pauses, ctlVars, histVars, r3Vars>>
+    /\ UNCHANGED <<ne, runSt, stopReq, stopDue, cmdq, pauses, ctlVars, histVars, r3Vars, toolVars>>
 
 Pause ==
     /\ AllowPause /\ runSt = "running" /\ pauses = 0
     /\ runSt' = "paused" /\ pauses' = 1
-    /\ UNCHANGED <<ne, stopReq, stopDue, runDue, cmdq, ctlVars, histVars, r3Vars>>
+    /\ UNCHANGED <<ne, stopReq, stopDue, runDue, cmdq, ctlVars, histVars, r3Vars, toolVars>>
 
 Resume ==
-    /\ runSt = "paused"
+    /\ runSt = "paused" /\ ~toolPaused
     /\ runSt' = "running"
-    /\ UNCHANGED <<ne, stopReq, stopDue, runDue, cmdq, pauses, ctlVars, histVars, r3Vars>>
+    /\ UNCHANGED <<ne, stopReq, stopDue, runDue, cmdq, pauses, ctlVars, histVars, r3Vars, toolVars>>
+
+Readmit ==
+    /\ runSt = "paused" /\ toolPaused
+    /\ runSt' = "running" /\ toolPaused' = FALSE
+    /\ UNCHANGED <<ne, stopReq, stopDue, runDue, cmdq, pauses, ctlVars, histVars, r3Vars, nextOrd, toolRetried, toolRoutedErr>>
 
 Delete ==
     /\ AllowDelete /\ runSt \in Live
     /\ EndRunTx("deleted")
     /\ wfDel' = TRUE
-    /\ UNCHANGED <<stopReq, stopDue, runDue, cmdq, pauses, ctlVars, histVars, childEnded, loserNotice>>
+    /\ UNCHANGED <<stopReq, stopDue, runDue, cmdq, pauses, ctlVars, histVars, childEnded, loserNotice, toolVars>>
 
 (* r3 "owner_session": the session that owns the workflow completed, was cancelled or *)
 (* failed (migrations 0107, 0109): its trigger ends the active run        *)
@@ -675,7 +714,7 @@ Delete ==
 OwnerSessionEnds ==
     /\ "owner_session" \in OtherEnds /\ runSt \in Live
     /\ EndRunTx("owner_session_cancelled")
-    /\ UNCHANGED <<stopReq, stopDue, runDue, cmdq, pauses, ctlVars, histVars, r3Vars>>
+    /\ UNCHANGED <<stopReq, stopDue, runDue, cmdq, pauses, ctlVars, histVars, r3Vars, toolVars>>
 
 (* r3 "delete_after": the workflow is deleted after its run ended (a       *)
 (* delete on an ended run soft-deletes the session and keeps the run's    *)
@@ -684,20 +723,20 @@ DeleteEnded ==
     /\ AllowDelete /\ "delete_after" \in OtherEnds
     /\ runSt \in Ended /\ ~wfDel
     /\ wfDel' = TRUE
-    /\ UNCHANGED <<ne, runSt, stopReq, stopDue, runDue, cmdq, pauses, ctlVars, histVars, childEnded, loserNotice>>
+    /\ UNCHANGED <<ne, runSt, stopReq, stopDue, runDue, cmdq, pauses, ctlVars, histVars, childEnded, loserNotice, toolVars>>
 
 (* The controller ended: stutter (a terminal state, not a deadlock).      *)
 Done == pc = "ended" /\ UNCHANGED vars
 
 Controller ==
     \/ TakeCommand \/ PassDone \/ Finish \/ EndBranchAt \/ CancelBranches \/ Join
-    \/ Collect \/ Settle \/ WaitEnds \/ PausedWakes
+    \/ Collect \/ RetryTools \/ Settle \/ WaitEnds \/ PausedWakes
     \/ Observe \/ AfterEnd \/ AfterEndOnly \/ Notify
     \/ \E s \in Scopes : Admit(s)
     \/ \E i \in Ids : Route(i)
 Environment ==
     \/ \E i \in Ids : Decide(i)
-    \/ SendCancel \/ LoseHint \/ RequestStop \/ StopGraceEnds \/ RunDeadline \/ Pause \/ Resume \/ Delete
+    \/ SendCancel \/ LoseHint \/ RequestStop \/ StopGraceEnds \/ RunDeadline \/ Pause \/ Resume \/ Readmit \/ Delete
     \/ OwnerSessionEnds \/ DeleteEnded
 
 (* The S7-DX2 history of every step. A command's end is the only end with *)
@@ -722,7 +761,7 @@ Fairness ==
     /\ WF_vars(Observe /\ H) /\ WF_vars(AfterEnd /\ H) /\ WF_vars(AfterEndOnly /\ H) /\ WF_vars(Notify /\ H)
     /\ \A s \in Scopes : WF_vars(Admit(s) /\ H)
     /\ \A i \in Ids : WF_vars(Route(i) /\ H) /\ WF_vars(Decide(i) /\ H)
-    /\ WF_vars(Resume /\ H) /\ WF_vars(StopGraceEnds /\ H)
+    /\ WF_vars(RetryTools /\ H) /\ WF_vars(Resume /\ H) /\ WF_vars(Readmit /\ H) /\ WF_vars(StopGraceEnds /\ H)
 
 Spec == Init /\ [][Next]_vars
 LiveSpec == Spec /\ Fairness
@@ -730,13 +769,14 @@ LiveSpec == Spec /\ Fairness
 ----------------------------------------------------------------------------
 TypeOK ==
     /\ runSt \in Live \cup Ended
-    /\ pc \in {"loop", "collect", "settle", "route", "endbranch", "cancelbr", "join", "finish", "wait", "paused", "ended",
+    /\ pc \in {"loop", "collect", "retry_tools", "settle", "route", "endbranch", "cancelbr", "join", "finish", "wait", "paused", "ended",
               "observe", "children", "childrenonly", "notify"}
     /\ steps \in 0..(Limit + 1)
     /\ batch \subseteq Ids /\ dropped \subseteq Ids
     /\ notified \in Nat
     /\ {accepted, cmdEnd, admittedAfterAccept, collectedAfterEnd} \subseteq BOOLEAN
-    /\ {wfDel, childEnded, loserNotice} \subseteq BOOLEAN
+    /\ {wfDel, childEnded, loserNotice, toolPaused, toolRoutedErr} \subseteq BOOLEAN
+    /\ nextOrd \in 0..(Limit + 1 + MaxToolRetries) /\ toolRetried \in 0..MaxToolRetries
 
 (* Safety rules.                                                           *)
 Inv_StepsBound == steps <= Limit
@@ -774,6 +814,11 @@ Inv_ReportOnlyEnded == notified > 0 => runSt \in Ended
 Inv_ReportAfterChildren == notified > 0 => childEnded
 Inv_DeletedNotReported == runSt = "deleted" => notified = 0
 Inv_NoticeFollowsWinner == ~loserNotice
+(* Controller 1.4.0 tool-change retry invariants (issue #580).            *)
+Inv_OrdinalMonotone == nextOrd >= steps /\ (\A i \in Ids : i > nextOrd => ne[i].st = "free")
+Inv_ToolRetryNoFailureRoute == ~toolRoutedErr
+Inv_StepsMatchBusiness == ~stopping => steps = Cardinality({i \in Ids : ne[i].st # "free" /\ (ne[i].win # "tool_changed" \/ i \in PendingIds)})
+Wit_GraphToolRetry == ~(toolRetried > 0 /\ pc = "ended" /\ runSt = "completed" /\ nextOrd > steps)
 
 (* Liveness.                                                               *)
 Prop_ControllerEnds == <>(pc = "ended")

@@ -23,7 +23,7 @@ Round 1 originally added an optional `cmsRow` prefetch on `PilotSwarmClient._get
 
 ## Test Commands and Results
 
-All tests ran on `pse-devws10` inside `/workspace/tasks/pilotswarm-issue-533` with ambient `PG*` and `AZURE_*` unset and a disposable PostgreSQL 16 instance (`max_connections = 2000`).
+All tests ran on Linux with Node 24, ambient `PG*` and `AZURE_*` unset, and a disposable local PostgreSQL 16 instance (`max_connections = 2000`).
 
 | Command | Scope | Result |
 |---|---|---|

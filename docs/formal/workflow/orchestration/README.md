@@ -486,3 +486,7 @@ PASS); other codes are setup or model errors. Every settings file states
 `CHECK_DEADLOCK TRUE`: a stuck state that is not a final state is reported.
 Case ids are lowercase (`^[a-z0-9.-]+$`). A TLC pass is a bounded check, not a
 proof.
+
+### Component model tool-readmission cases (`batch = "tools"`)
+
+Twelve directed cases extend `WfGraph` (6 cases: monotone ordinals, step refund, no failure route) and `WfExecShare` (6 cases: replacement-share drain wait, peer re-read/join, cancellation, failed teardown, and shutdown wake). `WfAgent` is unchanged. See `CORRESPONDENCE-tools.md`.

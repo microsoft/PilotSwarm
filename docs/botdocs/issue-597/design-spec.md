@@ -237,7 +237,7 @@ One rule is relaxed: `existing-test-edit`. The owner, @affandar, approved it twi
 
 A flaky test cannot be fixed without an edit of it.
 
-The first approval names what may be edited. That is the files of the issue, the two files with `retry: 2`, and files that read server-wide state in the same way. It also names the two browser cases, and the helpers and configuration of the real-model step. The second one adds `model-catalog-truth`, `helpers/fixtures.js` and one unit test of the check before a run. No other existing test changed.
+The first approval names what may be edited. That is the files of the issue, the two files with `retry: 2`, and files that read server-wide state in the same way. It also names the two browser cases, and the helpers and configuration of the real-model step. The second one adds `model-catalog-truth`, `helpers/fixtures.js` and one unit test of the check before a run. Apart from those approvals, `scripts/eval-model-failure-rates.mjs` has one mechanical edit: one line of its report writes `TEST_SECOND_MODEL` in place of `TEST_CLAUDE_MODEL`, with no check changed. No other existing test changed.
 
 "Scripted" means that the test now uses the scripted model. The worker, PostgreSQL, Duroxide and the Copilot CLI stay real. A check that is not named here is unchanged. The numbers in the last column are the causes in section (d).
 

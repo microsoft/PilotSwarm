@@ -312,3 +312,15 @@ tools.cas	tools.cas.cfg	WfToolReadmission
 tools.cut	tools.cut.cfg	WfToolReadmission
 wit.tools-retry	wit.tools-retry.cfg	WfToolReadmission
 wit.tools-both	wit.tools-both.cfg	WfToolReadmission
+tools.graph-linear	tools.graph-linear.cfg	WfGraph
+tools.graph-par	tools.graph-par.cfg	WfGraph
+tools.graph-catchf	tools.graph-catchf.cfg	WfGraph
+tools.graph-no-refund	tools.graph-no-refund.cfg	WfGraph
+tools.graph-routes-error	tools.graph-routes-error.cfg	WfGraph
+wit.tools-graph-retry	wit.tools-graph-retry.cfg	WfGraph
+tools.exec-drain-safety	tools.exec-drain-safety.cfg	WfExecShare
+tools.exec-drain-two	tools.exec-drain-two.cfg	WfExecShare
+tools.exec-drain-abort	tools.exec-drain-abort.cfg	WfExecShare
+tools.exec-drain-shutdown	tools.exec-drain-shutdown.cfg	WfExecShare
+tools.exec-no-drain	tools.exec-no-drain.cfg	WfExecShare
+wit.tools-exec-replace	wit.tools-exec-replace.cfg	WfExecShare

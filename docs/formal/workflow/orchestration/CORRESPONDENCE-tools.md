@@ -53,3 +53,12 @@ The checks assume stable recipient deduplication for the delivery window. They d
 The model does not parse schemas, reason about changes in business meaning, or simulate tool side effects.
 `WfExecShare` covers same-grant serialization and cleanup. This model covers the grant boundary, not native cleanup internals or multiple successive upgrades.
 The PostgreSQL and worker cases exercise those boundaries separately.
+
+## Component model extensions
+
+In addition to `WfToolReadmission`, two component models cover their own state spaces for the code in this change (`WfAgent` is unchanged; agent tool refusal is a known gap):
+
+| Component model | Added actions | Code | Directed cases |
+|---|---|---|---|
+| `WfGraph` | `Admit` (monotone `nextOrd` separate from `steps`), `Decide` (`tool_changed`), `Readmit`, `Collect` (`retry_tools`), `RetryTools` (`steps` refund) | `workflow/controller/index.ts:916-926`, `workflow/runtime.ts:2898` | `tools.graph-linear`, `tools.graph-par`, `tools.graph-catchf`, `tools.graph-no-refund`, `tools.graph-routes-error`, `wit.tools-graph-retry` |
+| `WfExecShare` | `Open` (`draining` wait on differing `shareKey`), `DrainWake` (re-check barrier, re-read share), `Leave` and `Shutdown` (`woken` signal) | `session-manager.ts:6552-6568, 6761, 5813` | `tools.exec-drain-safety`, `tools.exec-drain-two`, `tools.exec-drain-abort`, `tools.exec-drain-shutdown`, `tools.exec-no-drain`, `wit.tools-exec-replace` |

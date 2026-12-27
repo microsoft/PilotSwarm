@@ -118,7 +118,8 @@ Callers see one changed result: at 60 seconds the command succeeds, where it ret
 | Status reads: put-off lookups | A sub-agent's report that came behind queued prompts has its status read after their turn. During a shutdown it is read at once, because that turn never comes. One read for each such sub-agent, and only once. |
 | Clock reads | One before each message that the session takes during a shutdown, to see whether the poll is due. |
 | Queue reads | None. In a shutdown, a due poll now ends the pass, where the session looked at the queue again before. |
-| Fields, flags, settings, exports, events, stored columns | None |
+| Public fields, flags, settings, exports, events, stored columns | None |
+| Test-only exports | `packages/sdk/test/helpers/orchestration-clock.mjs` exports `LATEST`, `FIRE`, `atOnce`, `elapse`, and `driveSession`. |
 
 `failPendingShutdown` has no caller in the product now. The existing test `turn-control-orchestration.test.js` calls it, so it stays.
 

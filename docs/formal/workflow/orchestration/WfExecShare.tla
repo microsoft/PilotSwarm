@@ -59,15 +59,16 @@ CONSTANTS N, Dep, AllowTeardownFail, AllowShutdown, AllowRevoke, AllowScriptEnd,
           Code, AllowUnsettled, AllowUnattributed, AllowBoundary, AllowListingFail,
           AllowLate, ListingRace
 
-ASSUME N \in 1..3 /\ Dep \in BOOLEAN /\ Fault \in {"none", "no_dequeue_recheck", "no_barrier_recheck"}
-ASSUME Code \in {"proposedE1b", "8dd3eae1", "412f7b00", "9a8d0f66"}
-ASSUME (AllowUnsettled \/ AllowUnattributed \/ AllowBoundary) => Code \in {"8dd3eae1", "412f7b00", "9a8d0f66"}
-ASSUME AllowListingFail => Code \in {"412f7b00", "9a8d0f66"}
+ASSUME N \in 1..3 /\ Dep \in BOOLEAN /\ Fault \in {"none", "no_dequeue_recheck", "no_barrier_recheck", "no_drain_wait"}
+ASSUME Code \in {"proposedE1b", "8dd3eae1", "412f7b00", "9a8d0f66", "replace"}
+ASSUME (AllowUnsettled \/ AllowUnattributed \/ AllowBoundary) => Code \in {"8dd3eae1", "412f7b00", "9a8d0f66", "replace"}
+ASSUME AllowListingFail => Code \in {"412f7b00", "9a8d0f66", "replace"}
 ASSUME AllowLate \in BOOLEAN /\ ListingRace \in BOOLEAN
-ASSUME (AllowLate \/ ListingRace) => Code \in {"412f7b00", "9a8d0f66"}
-Impl == Code \in {"8dd3eae1", "412f7b00", "9a8d0f66"}
-E1C == Code \in {"412f7b00", "9a8d0f66"}   \* ownership by task id first
-E1D == Code = "9a8d0f66"                     \* barrier causes; whole-turn close; late task cancelled at once
+ASSUME (AllowLate \/ ListingRace) => Code \in {"412f7b00", "9a8d0f66", "replace"}
+Impl == Code \in {"8dd3eae1", "412f7b00", "9a8d0f66", "replace"}
+E1C == Code \in {"412f7b00", "9a8d0f66", "replace"}   \* ownership by task id first
+E1D == Code \in {"9a8d0f66", "replace"}               \* barrier causes; whole-turn close; late task cancelled at once
+ReplaceMode == Code = "replace"                        \* issue #580: owner 1 uses grant key 1, owners >= 2 use replacement key 2
 R3 == E1D \/ AllowLate \/ ListingRace       \* r3 refinements on (FALSE: every r2 case unchanged)
 Users == 1..N
 
@@ -96,13 +97,18 @@ VARIABLES
     ltask,     \* the task that call started, not yet claimed: "none", "own" (readable start), "nostart"
     pend,      \* 9a8d0f66: tasks given by a listing to a released owner, their cancel still to come
     cfail,     \* owners whose task cancel failed (R3 only)
-    cw         \* ListingRace: owners whose close found their call executing
+    cw,        \* ListingRace: owners whose close found their call executing
+    \* issue #580 replacement-share drain wait (session-manager.ts:6552-6568, 6761, 5813)
+    shareKey,  \* 0 = none, 1 = prior grant, 2 = replacement grant
+    woken,     \* draining waiters whose old.drained() promise resolved (last release or shutdown)
+    mixedGrant \* history: replacement reserved a share while old grant still held it
 
 attrVars == <<ubg, xbg, lastCaller, crossKill>>
 r3Vars == <<causes, lateRun, lst, ltask, pend, cfail, cw>>
+repVars == <<shareKey, woken, mixedGrant>>
 vars == <<pc, share, owners, tearing, gen, live, mine, q, running, submitted, called, bg,
           failedTD, tdFails, shutting, revoked, ended, badCall, broken, setupAfterFail, ubg, xbg, lastCaller, crossKill,
-          causes, lateRun, lst, ltask, pend, cfail, cw>>
+          causes, lateRun, lst, ltask, pend, cfail, cw, shareKey, woken, mixedGrant>>
 
 Init ==
     /\ pc = [u \in Users |-> "idle"] /\ share = "none" /\ owners = 0 /\ tearing = FALSE
@@ -112,6 +118,7 @@ Init ==
     /\ badCall = FALSE /\ broken = {} /\ setupAfterFail = FALSE
     /\ ubg = {} /\ xbg = {} /\ lastCaller = 0 /\ crossKill = FALSE
     /\ causes = {} /\ lateRun = {} /\ lst = 0 /\ ltask = "none" /\ pend = {} /\ cfail = {} /\ cw = {}
+    /\ shareKey = 0 /\ woken = {} /\ mixedGrant = FALSE
 
 \* The barrier is up while any cause is there (old codes: while the slot is full).
 Barrier == causes # {}
@@ -127,60 +134,93 @@ Holds(r) == live /\ mine[r] = gen               \* the share's lease r joined st
 \* execution, and for the whole turn only when the close found the call executing.
 Waits(u) == running = u \/ (lst = u /\ (E1D \/ u \in cw))
 \* An owner leaves the share; the last one starts the teardown of a set-up session.
+KeyOf(u) == IF ReplaceMode /\ u >= 2 THEN 2 ELSE 1
 Leave ==
     /\ owners' = owners - 1
-    /\ IF owners = 1 THEN share' = "none" /\ tearing' = (tearing \/ share = "ready") ELSE UNCHANGED <<share, tearing>>
+    /\ IF owners = 1
+         THEN /\ share' = "none" /\ shareKey' = 0
+              /\ woken' = woken \cup {v \in Users : pc[v] = "draining" /\ KeyOf(v) # shareKey}
+              /\ tearing' = (tearing \/ share = "ready")
+         ELSE UNCHANGED <<share, shareKey, woken, tearing>>
 
 Open(u) ==
     /\ pc[u] = "idle" /\ u \notin ended
     /\ IF Blocked
-         THEN pc' = Set(pc, u, "refused") /\ UNCHANGED <<share, owners>>
-         ELSE /\ pc' = Set(pc, u, "wait") /\ owners' = owners + 1
-              /\ share' = IF share = "none" THEN "setting" ELSE share
+         THEN pc' = Set(pc, u, "refused") /\ UNCHANGED <<share, owners, shareKey, woken, mixedGrant>>
+         ELSE IF share # "none" /\ shareKey # KeyOf(u)
+           THEN IF Fault = "no_drain_wait"
+                  THEN /\ pc' = Set(pc, u, "wait") /\ owners' = owners + 1
+                       /\ mixedGrant' = TRUE /\ UNCHANGED <<share, shareKey, woken>>
+                  ELSE /\ pc' = Set(pc, u, "draining") /\ woken' = woken \ {u}
+                       /\ UNCHANGED <<share, owners, shareKey, mixedGrant>>
+           ELSE /\ pc' = Set(pc, u, "wait") /\ owners' = owners + 1
+                /\ IF share = "none"
+                     THEN share' = "setting" /\ shareKey' = KeyOf(u)
+                     ELSE UNCHANGED <<share, shareKey>>
+                /\ UNCHANGED <<woken, mixedGrant>>
     /\ UNCHANGED <<tearing, gen, live, mine, q, running, submitted, called, bg, failedTD, tdFails, shutting, revoked, ended, badCall, broken, setupAfterFail, attrVars, r3Vars>>
+
+(* Replacement caller wakes after old.drained() fires (last release or shutdown),
+   re-checks refuseIfBlocked(), and re-reads workflowToolShares.get(sessionId). *)
+DrainWake(u) ==
+    /\ pc[u] = "draining" /\ u \in woken /\ u \notin ended
+    /\ woken' = woken \ {u}
+    /\ IF Blocked
+         THEN pc' = Set(pc, u, "refused") /\ UNCHANGED <<share, owners, shareKey>>
+         ELSE IF share = "none"
+           THEN /\ pc' = Set(pc, u, "wait") /\ owners' = 1
+                /\ share' = "setting" /\ shareKey' = KeyOf(u)
+         ELSE IF shareKey = KeyOf(u)
+           THEN /\ pc' = Set(pc, u, "wait") /\ owners' = owners + 1
+                /\ UNCHANGED <<share, shareKey>>
+         ELSE /\ pc' = Set(pc, u, "refused") /\ UNCHANGED <<share, owners, shareKey>>
+    /\ UNCHANGED <<tearing, gen, live, mine, q, running, submitted, called, bg, failedTD, tdFails, shutting, revoked, ended, badCall, broken, setupAfterFail, attrVars, r3Vars, mixedGrant>>
 
 SetupShare ==
     /\ share = "setting" /\ ~tearing /\ (~Blocked \/ Fault = "no_barrier_recheck")
     /\ share' = "ready" /\ gen' = gen + 1 /\ live' = TRUE /\ setupAfterFail' = (setupAfterFail \/ failedTD)
-    /\ UNCHANGED <<pc, owners, tearing, mine, q, running, submitted, called, bg, failedTD, tdFails, shutting, revoked, ended, badCall, broken, attrVars, r3Vars>>
+    /\ UNCHANGED <<pc, owners, tearing, mine, q, running, submitted, called, bg, failedTD, tdFails, shutting, revoked, ended, badCall, broken, attrVars, r3Vars, repVars>>
 
 Wake(u) ==         \* after the wait the barrier is re-checked; AllowLate: then the catalog check
     /\ pc[u] = "wait" /\ (share = "ready" \/ (Blocked /\ Fault # "no_barrier_recheck"))
     /\ IF Blocked /\ Fault # "no_barrier_recheck"
          THEN pc' = Set(pc, u, "refused") /\ Leave /\ UNCHANGED mine
          ELSE /\ pc' = Set(pc, u, IF AllowLate THEN "checking" ELSE "active")
-              /\ mine' = Set(mine, u, gen) /\ UNCHANGED <<owners, share, tearing>>
-    /\ UNCHANGED <<gen, live, q, running, submitted, called, bg, failedTD, tdFails, shutting, revoked, ended, badCall, broken, setupAfterFail, attrVars, r3Vars>>
+              /\ mine' = Set(mine, u, gen) /\ UNCHANGED <<owners, share, shareKey, woken, tearing>>
+    /\ UNCHANGED <<gen, live, q, running, submitted, called, bg, failedTD, tdFails, shutting, revoked, ended, badCall, broken, setupAfterFail, attrVars, r3Vars, mixedGrant>>
 
 CheckDone(u) ==    \* the catalog check ends in time; the barrier is checked again (E1-R3)
     /\ pc[u] = "checking"
     /\ IF Blocked
          THEN pc' = Set(pc, u, "refused") /\ Leave
-         ELSE pc' = Set(pc, u, "active") /\ UNCHANGED <<owners, share, tearing>>
-    /\ UNCHANGED <<gen, live, mine, q, running, submitted, called, bg, failedTD, tdFails, shutting, revoked, ended, badCall, broken, setupAfterFail, attrVars, r3Vars>>
+         ELSE pc' = Set(pc, u, "active") /\ UNCHANGED <<owners, share, shareKey, woken, tearing>>
+    /\ UNCHANGED <<gen, live, mine, q, running, submitted, called, bg, failedTD, tdFails, shutting, revoked, ended, badCall, broken, setupAfterFail, attrVars, r3Vars, mixedGrant>>
 
 CheckLate(u) ==    \* the catalog check outlives its deadline: a cause (lateWorkflowWork), the opening fails
     /\ pc[u] = "checking" /\ AllowLate
     /\ pc' = Set(pc, u, "refused") /\ Leave
     /\ lateRun' = lateRun \cup {u}
     /\ causes' = IF E1D THEN causes \cup {u} ELSE {u}
-    /\ UNCHANGED <<gen, live, mine, q, running, submitted, called, bg, failedTD, tdFails, shutting, revoked, ended, badCall, broken, setupAfterFail, attrVars, lst, ltask, pend, cfail, cw>>
+    /\ UNCHANGED <<gen, live, mine, q, running, submitted, called, bg, failedTD, tdFails, shutting, revoked, ended, badCall, broken, setupAfterFail, attrVars, lst, ltask, pend, cfail, cw, mixedGrant>>
 
 LateEnds ==        \* the late check ends: its own cause is lifted (old codes: only if the slot still holds it)
     /\ \E u \in lateRun :
          /\ lateRun' = lateRun \ {u}
          /\ causes' = IF E1D THEN causes \ {u} ELSE IF causes = {u} THEN {} ELSE causes
-    /\ UNCHANGED <<pc, share, owners, tearing, gen, live, mine, q, running, submitted, called, bg, failedTD, tdFails, shutting, revoked, ended, badCall, broken, setupAfterFail, attrVars, lst, ltask, pend, cfail, cw>>
+    /\ UNCHANGED <<pc, share, owners, tearing, gen, live, mine, q, running, submitted, called, bg, failedTD, tdFails, shutting, revoked, ended, badCall, broken, setupAfterFail, attrVars, lst, ltask, pend, cfail, cw, repVars>>
 
 Abort(u) ==
-    /\ pc[u] = "wait" /\ u \in ended
-    /\ pc' = Set(pc, u, "aborted") /\ Leave
-    /\ UNCHANGED <<gen, live, mine, q, running, submitted, called, bg, failedTD, tdFails, shutting, revoked, ended, badCall, broken, setupAfterFail, attrVars, r3Vars>>
+    /\ pc[u] \in {"wait", "draining"} /\ u \in ended
+    /\ pc' = Set(pc, u, "aborted")
+    /\ IF pc[u] = "wait"
+         THEN Leave
+         ELSE woken' = woken \ {u} /\ UNCHANGED <<owners, share, shareKey, tearing>>
+    /\ UNCHANGED <<gen, live, mine, q, running, submitted, called, bg, failedTD, tdFails, shutting, revoked, ended, badCall, broken, setupAfterFail, attrVars, r3Vars, mixedGrant>>
 
 Submit(u) ==
     /\ pc[u] = "active" /\ ~submitted[u]
     /\ q' = Append(q, u) /\ submitted' = Set(submitted, u, TRUE)
-    /\ UNCHANGED <<pc, share, owners, tearing, gen, live, mine, running, called, bg, failedTD, tdFails, shutting, revoked, ended, badCall, broken, setupAfterFail, attrVars, r3Vars>>
+    /\ UNCHANGED <<pc, share, owners, tearing, gen, live, mine, running, called, bg, failedTD, tdFails, shutting, revoked, ended, badCall, broken, setupAfterFail, attrVars, r3Vars, repVars>>
 
 Dequeue ==         \* one turn at a time (its listing and late cancel included); the dequeue re-checks its owner
     /\ running = 0 /\ lst = 0 /\ pend = {} /\ q # <<>>
@@ -191,7 +231,7 @@ Dequeue ==         \* one turn at a time (its listing and late cancel included);
                THEN /\ running' = h /\ badCall' = (badCall \/ ~ok)
                     /\ broken' = IF live /\ mine[h] = gen THEN broken ELSE broken \cup {h}
                ELSE UNCHANGED <<running, badCall, broken>>
-    /\ UNCHANGED <<pc, share, owners, tearing, gen, live, mine, submitted, called, bg, failedTD, tdFails, shutting, revoked, ended, setupAfterFail, attrVars, r3Vars>>
+    /\ UNCHANGED <<pc, share, owners, tearing, gen, live, mine, submitted, called, bg, failedTD, tdFails, shutting, revoked, ended, setupAfterFail, attrVars, r3Vars, repVars>>
 
 (* The call ends; it may leave background work. Without ListingRace the  *)
 (* listing after it is part of this step; 9a8d0f66 gives a task of a      *)
@@ -212,7 +252,7 @@ CallEnds ==
                    /\ ubg' = IF kind = "unattributed" THEN ubg \cup {running} ELSE ubg
                    /\ xbg' = IF kind = "boundary" THEN xbg \cup {<<running, lastCaller>>} ELSE xbg
               /\ UNCHANGED <<lst, ltask>>
-    /\ UNCHANGED <<pc, share, owners, tearing, gen, live, mine, q, submitted, failedTD, tdFails, shutting, revoked, ended, badCall, broken, setupAfterFail, crossKill, causes, lateRun, cfail, cw>>
+    /\ UNCHANGED <<pc, share, owners, tearing, gen, live, mine, q, submitted, failedTD, tdFails, shutting, revoked, ended, badCall, broken, setupAfterFail, crossKill, causes, lateRun, cfail, cw, repVars>>
 
 (* ListingRace: the listing after the call. Listed: the new id is the     *)
 (* caller's (9a8d0f66: if the caller is released, its cancel comes at     *)
@@ -231,7 +271,7 @@ Listed ==
                /\ pend' = IF claimed /\ E1D /\ Gone(r) THEN pend \cup {r} ELSE pend
                /\ ubg' = IF unclaimed THEN ubg \cup {r} ELSE ubg
     /\ lst' = 0 /\ ltask' = "none"
-    /\ UNCHANGED <<pc, share, owners, tearing, gen, live, mine, q, running, submitted, called, failedTD, tdFails, shutting, revoked, ended, badCall, broken, setupAfterFail, xbg, lastCaller, crossKill, causes, lateRun, cfail, cw>>
+    /\ UNCHANGED <<pc, share, owners, tearing, gen, live, mine, q, running, submitted, called, failedTD, tdFails, shutting, revoked, ended, badCall, broken, setupAfterFail, xbg, lastCaller, crossKill, causes, lateRun, cfail, cw, repVars>>
 
 (* 9a8d0f66 (E1c-R2): the turn cancels the task it gave to a released     *)
 (* owner; a failed cancel adds a cause while the share's lease holds.      *)
@@ -243,7 +283,7 @@ LateCancel ==
                /\ bg' = bg \cup {r} /\ cfail' = cfail \cup {r}
                /\ failedTD' = TRUE /\ tdFails' = 1
                /\ causes' = IF Holds(r) THEN R0 ELSE causes
-    /\ UNCHANGED <<pc, share, owners, tearing, gen, live, mine, q, running, submitted, called, shutting, revoked, ended, badCall, broken, setupAfterFail, ubg, xbg, lastCaller, crossKill, lateRun, lst, ltask, cw>>
+    /\ UNCHANGED <<pc, share, owners, tearing, gen, live, mine, q, running, submitted, called, shutting, revoked, ended, badCall, broken, setupAfterFail, ubg, xbg, lastCaller, crossKill, lateRun, lst, ltask, cw, repVars>>
 
 (* An owner closes (its script ends, or its work is done). With Dep,     *)
 (* owner 1 closes only after owner 2's call, and each after its own call. *)
@@ -253,7 +293,7 @@ Close(u) ==
     /\ pc' = Set(pc, u, "closing")
     /\ running' = IF running = u /\ ~Impl THEN 0 ELSE running      \* aborts only its own running call (8dd3eae1: it ends later)
     /\ cw' = IF ListingRace /\ running = u THEN cw \cup {u} ELSE cw
-    /\ UNCHANGED <<share, owners, tearing, gen, live, mine, q, submitted, called, bg, failedTD, tdFails, shutting, revoked, ended, badCall, broken, setupAfterFail, attrVars, causes, lateRun, lst, ltask, pend, cfail>>
+    /\ UNCHANGED <<share, owners, tearing, gen, live, mine, q, submitted, called, bg, failedTD, tdFails, shutting, revoked, ended, badCall, broken, setupAfterFail, attrVars, causes, lateRun, lst, ltask, pend, cfail, repVars>>
 
 (* 8dd3eae1: a call still waiting does not hold the release (its turn    *)
 (* runs nothing); a running call is waited for, or (AllowUnsettled) not   *)
@@ -274,7 +314,7 @@ Release(u) ==      \* after its calls settle: cancel its background work, leave 
                /\ causes' = R0 /\ cfail' = IF R3 THEN cfail \cup {u} ELSE cfail
                /\ UNCHANGED <<bg, xbg, crossKill, ltask>>
     /\ pc' = Set(pc, u, "done") /\ Leave
-    /\ UNCHANGED <<gen, live, mine, q, running, submitted, called, shutting, revoked, ended, badCall, broken, setupAfterFail, ubg, lastCaller, lateRun, lst, pend, cw>>
+    /\ UNCHANGED <<gen, live, mine, q, running, submitted, called, shutting, revoked, ended, badCall, broken, setupAfterFail, ubg, lastCaller, lateRun, lst, pend, cw, mixedGrant>>
 
 Teardown ==        \* the full cancel takes every task (R3: attributed ones too); a failure adds a cause
     /\ tearing
@@ -286,36 +326,37 @@ Teardown ==        \* the full cancel takes every task (R3: attributed ones too)
        \/ /\ AllowTeardownFail /\ tdFails = 0 /\ failedTD' = TRUE /\ tdFails' = 1 /\ causes' = R0
           /\ UNCHANGED <<live, ubg, bg, xbg, pend, ltask>>
     /\ tearing' = FALSE
-    /\ UNCHANGED <<pc, share, owners, gen, mine, q, running, submitted, called, shutting, revoked, ended, badCall, broken, setupAfterFail, lastCaller, crossKill, lateRun, lst, cfail, cw>>
+    /\ UNCHANGED <<pc, share, owners, gen, mine, q, running, submitted, called, shutting, revoked, ended, badCall, broken, setupAfterFail, lastCaller, crossKill, lateRun, lst, cfail, cw, repVars>>
 
 BgEndsX ==         \* 8dd3eae1: a task outside its owner's attribution ends on its own
     /\ \/ \E b \in ubg : ubg' = ubg \ {b} /\ UNCHANGED xbg
        \/ \E e \in xbg : xbg' = xbg \ {e} /\ UNCHANGED ubg
-    /\ UNCHANGED <<pc, share, owners, tearing, gen, live, mine, q, running, submitted, called, bg, failedTD, tdFails, shutting, revoked, ended, badCall, broken, setupAfterFail, lastCaller, crossKill, r3Vars>>
+    /\ UNCHANGED <<pc, share, owners, tearing, gen, live, mine, q, running, submitted, called, bg, failedTD, tdFails, shutting, revoked, ended, badCall, broken, setupAfterFail, lastCaller, crossKill, r3Vars, repVars>>
 
 BgEnds ==
     /\ \E b \in bg : bg' = bg \ {b}
-    /\ UNCHANGED <<pc, share, owners, tearing, gen, live, mine, q, running, submitted, called, failedTD, tdFails, shutting, revoked, ended, badCall, broken, setupAfterFail, attrVars, r3Vars>>
+    /\ UNCHANGED <<pc, share, owners, tearing, gen, live, mine, q, running, submitted, called, failedTD, tdFails, shutting, revoked, ended, badCall, broken, setupAfterFail, attrVars, r3Vars, repVars>>
 
 ScriptEnds(u) ==
-    /\ AllowScriptEnd /\ u \notin ended /\ pc[u] \in {"idle", "wait"}
+    /\ AllowScriptEnd /\ u \notin ended /\ pc[u] \in {"idle", "wait", "draining"}
     /\ ended' = ended \cup {u}
-    /\ UNCHANGED <<pc, share, owners, tearing, gen, live, mine, q, running, submitted, called, bg, failedTD, tdFails, shutting, revoked, badCall, broken, setupAfterFail, attrVars, r3Vars>>
+    /\ UNCHANGED <<pc, share, owners, tearing, gen, live, mine, q, running, submitted, called, bg, failedTD, tdFails, shutting, revoked, badCall, broken, setupAfterFail, attrVars, r3Vars, repVars>>
 
-Shutdown ==
+Shutdown ==        \* session-manager.ts:5813 wakes draining waiters on shutdown
     /\ AllowShutdown /\ ~shutting /\ shutting' = TRUE
-    /\ UNCHANGED <<pc, share, owners, tearing, gen, live, mine, q, running, submitted, called, bg, failedTD, tdFails, revoked, ended, badCall, broken, setupAfterFail, attrVars, r3Vars>>
+    /\ woken' = woken \cup {v \in Users : pc[v] = "draining"}
+    /\ UNCHANGED <<pc, share, owners, tearing, gen, live, mine, q, running, submitted, called, bg, failedTD, tdFails, revoked, ended, badCall, broken, setupAfterFail, attrVars, r3Vars, shareKey, mixedGrant>>
 
 Revoke(u) ==
     /\ AllowRevoke /\ revoked = {} /\ revoked' = {u}
-    /\ UNCHANGED <<pc, share, owners, tearing, gen, live, mine, q, running, submitted, called, bg, failedTD, tdFails, shutting, ended, badCall, broken, setupAfterFail, attrVars, r3Vars>>
+    /\ UNCHANGED <<pc, share, owners, tearing, gen, live, mine, q, running, submitted, called, bg, failedTD, tdFails, shutting, ended, badCall, broken, setupAfterFail, attrVars, r3Vars, repVars>>
 
 Done ==
     /\ \A u \in Users : pc[u] \in {"done", "refused", "aborted"} \/ (pc[u] = "idle" /\ u \in ended)
     /\ ~tearing /\ running = 0 /\ q = <<>>
     /\ UNCHANGED vars
 
-OwnerStep(u) == Open(u) \/ Wake(u) \/ CheckDone(u) \/ CheckLate(u) \/ Abort(u) \/ Submit(u) \/ Close(u) \/ Release(u)
+OwnerStep(u) == Open(u) \/ DrainWake(u) \/ Wake(u) \/ CheckDone(u) \/ CheckLate(u) \/ Abort(u) \/ Submit(u) \/ Close(u) \/ Release(u)
 Next == (\E u \in Users : OwnerStep(u) \/ ScriptEnds(u) \/ Revoke(u))
         \/ SetupShare \/ Dequeue \/ CallEnds \/ Listed \/ LateCancel \/ LateEnds \/ Teardown \/ BgEnds \/ BgEndsX \/ Shutdown \/ Done
 
@@ -326,7 +367,8 @@ LiveSpec == Spec /\ (\A u \in Users : WF_vars(OwnerStep(u)))
 
 ----------------------------------------------------------------------------
 TypeOK ==
-    /\ pc \in [Users -> {"idle", "wait", "checking", "active", "closing", "done", "refused", "aborted"}]
+    /\ pc \in [Users -> {"idle", "draining", "wait", "checking", "active", "closing", "done", "refused", "aborted"}]
+    /\ shareKey \in 0..2 /\ woken \subseteq Users /\ mixedGrant \in BOOLEAN
     /\ share \in {"none", "setting", "ready"} /\ owners \in 0..N /\ tearing \in BOOLEAN
     /\ gen \in 0..N /\ live \in BOOLEAN /\ mine \in [Users -> 0..N]
     /\ Range(q) \subseteq Users /\ running \in 0..N /\ bg \subseteq Users
@@ -385,4 +427,7 @@ Wit_TaskBeforeCancel == pend = {}
 Prop_BarrierResolved == Barrier ~> (~Barrier \/ (owners = 0 /\ ~tearing))
 (* A raised barrier is cleared (only late-work causes are lifted here).    *)
 Prop_BarrierCleared == Barrier ~> ~Barrier
+(* Issue #580: replacement share waits for drain before reserving; no mixed grants. *)
+Inv_NoMixedGrant == ~mixedGrant /\ (\A u \in Users : pc[u] \in {"wait", "checking", "active", "closing"} => shareKey = KeyOf(u))
+Wit_DrainThenReplace == ~(ReplaceMode /\ pc[2] = "done" /\ called[2] /\ called[1])
 =============================================================================

@@ -87,8 +87,19 @@ Freeze 1.3.0. Keep historical hashes, replay fixtures and brake permissions. The
 
 ## What this adds
 
-The run stores the pause, remaining budget, grant and audit. The interrupted visit identifies the immutable comparison.
-Only a fresh grant can resume a tool pause. A second refusal cannot decide the same visit twice.
+The run stores the pause, remaining budget, grant, and audit.
+The interrupted visit holds the immutable comparison, and only a fresh grant resumes a tool pause.
+
+| Kind | Addition | Scope and read condition |
+|---|---|---|
+| SQL migration `0113` | `workflow_runs.tool_pause`, `tool_budget`, `tool_audit`; `workflow_node_executions.tool_change`, `tool_notice_sent` | Additive columns on existing tables. Populated only when a live run observes tool changes or pauses. |
+| Session creation config | `workflowReadmissionBinding` (removes `workflowToolLabels` on readmission) | Replaces the effective Workflow tool grant on readmission. Checked on tool calls and replacement-share drain. |
+| Tool grant fields | Normalized `schema`, `contractHash`, `descriptionHash` | Stored on each admitted grant at Start or readmission. Used by `compareWorkflowTool` and `checkWorkflowContract`. |
+| Controller and effect fields | Controller `1.4.0` (`1.3.0` frozen), `retryTools`, script outcome `tool_changed`, error `WORKFLOW_TOOL_CHANGED` | Returned by collection when a running run without stop has a `tool_changed` visit to retry. |
+| `readmit` command | `update_workflow` `operation: "readmit"` (`pause_id`, `reason`, optional `run_id`, `revision`, `needs_owner`) | Rejects `approved`; host derives approval from actor or owner reply. `needs_owner` is coordinator-only; human surfaces forbid it. |
+| Notice | Parent message `type=tools_changed` with `state`, `pause`, `stateId`, `pauseId`, `removed`, `changes`, and `read` (`workflow_id`, `run_id`, `execution_id`) | Uses stable `clientMessageId` (`workflow-tools:<executionId>`) and `workflowRuntimeSender("tools_changed")`. Falls back to compact payload above the queue byte limit. |
+| Read fields | Run fields `pauseReason`, `toolPause`, `toolAudit`; visit field `execution.toolChange` | Returned by `read_workflow` when a tool pause, audit entry, or tool comparison exists. |
+| Extra reads | `countToolInterruptions` on admission; live tool metadata check via `resolveWorkflowTool` / `captureWorkflowTools` | `countToolInterruptions` runs at admission only when the run has a `readmit` audit entry. Live tool metadata is checked on tool resolution and readmission. |
 
 ## Source References
 

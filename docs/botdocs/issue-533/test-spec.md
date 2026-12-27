@@ -45,7 +45,7 @@ This test plan covers two new regression test files, the SDK unit suite, and sev
 
 ## Exact Commands
 
-Run on the assigned dev builder pod (`pse-devws10`) inside `/workspace/tasks/pilotswarm-issue-533` after `source /workspace/env.sh` and unsetting `PG*` and `AZURE_*`:
+Run from the repository root on Linux with Node 24 after unsetting ambient `PG*` and `AZURE_*`:
 
 ```bash
 # 1. Build, lint, privacy, annotations, and full SDK unit suite
@@ -63,8 +63,8 @@ GITHUB_TOKEN=placeholder node ../../node_modules/vitest/vitest.mjs run \
   test/local/retry-exhaustion-state.test.js \
   test/local/parent-child-handoff.test.js
 
-# 3. Real PG16 targeted suites (against disposable /workspace/pg/pilotswarm-issue-533)
-DATABASE_URL="postgresql://postgres@127.0.0.1:55633/pilotswarm_test" \
+# 3. Real PG16 targeted suites (against a disposable local PostgreSQL 16 database)
+DATABASE_URL="postgresql://postgres@127.0.0.1:5432/pilotswarm_test" \
 GITHUB_TOKEN=placeholder \
   node ../../node_modules/vitest/vitest.mjs run \
   test/local/cms-list-child-sessions.test.js \
