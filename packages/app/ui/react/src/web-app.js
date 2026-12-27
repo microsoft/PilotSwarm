@@ -12902,7 +12902,7 @@ function Toolbar({ controller, mobile, moa = null, viewNavigation = null, canvas
 
     const renderButton = (def) => {
         const button = React.createElement(IconButton, {
-            key: def.badge ? undefined : def.key,
+            key: def.key,
             icon: def.icon,
             label: def.label,
             onClick: def.onClick,
@@ -12911,7 +12911,9 @@ function Toolbar({ controller, mobile, moa = null, viewNavigation = null, canvas
         });
         // Defs with corner markers wrap in the positioning span: yellow
         // top-right = unseen changes, green bottom-left = canvas has content.
-        return (def.badge || def.loadedDot)
+        // They wrap without a marker too: a span that comes and goes makes a
+        // new button, and a tap that began on the old one is lost.
+        return "badge" in def
             ? React.createElement("span", { key: def.key, className: "ps-canvas-toggle" },
                 button,
                 def.loadedDot ? React.createElement("span", { className: "ps-canvas-loaded-dot", "aria-hidden": "true" }) : null,
