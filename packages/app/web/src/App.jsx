@@ -11,6 +11,7 @@ import { jsonMergePatch } from "pilotswarm-sdk/api";
 import { getTheme, matchesMobileViewport } from "pilotswarm/ui-core";
 import { selectSessionFilterExceptionNotice, selectStatusBar } from "pilotswarm/ui-core";
 import { BrowserPortalTransport } from "./browser-transport.js";
+import { createSentPromptStore } from "./lib/sent-prompt-store.js";
 import { usePortalAuth } from "./auth-client.js";
 import { PILOTSWARM_PORTAL_VERSION_LABEL } from "./version.js";
 import { createHeaderAccent } from "./header-accent.js";
@@ -746,6 +747,8 @@ function PortalWorkspace({ auth, portal, shellStyle }) {
         // A layered deployment ships its own agent-authoring guide; the link
         // in the Add/Update package dialog follows it.
         docs: portal?.docs || null,
+        // This controller only: panels mirror its waiting prompts.
+        sentPrompts: createSentPromptStore(),
     }), [portal?.branding?.splash, portal?.branding?.splashMobile, portal?.branding?.title, portal?.docs, transport]);
     const moa = useMoa(controller);
     // A workflow has no mobile zen (batch 6, f-02): opening one, from zen or otherwise, closes it, so the workflow shows in
