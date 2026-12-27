@@ -329,6 +329,85 @@ R3_START = len(CASES)
 R4_START = R3_START + len(R3_GRAPH) + len(R3_PARENT) + len(R3_PAUSED) + len(R3_EXECSHARE)
 TF_START = R4_START + len(R3_IMPL)
 CASES = r3_paused_patch(CASES + R3_GRAPH + R3_PARENT + R3_PAUSED + R3_EXECSHARE + R3_IMPL + TF_AGENT)
+TOOLS_START = len(CASES)
+CASES.append(("tools.paused", "WfPaused", "reviewed", "ToolSpec",
+              w("a9f60db7", complete=True, endfail=True, first=False, timed=True, endelse=True, cutfail=True),
+              W_INV_R3, [], "PASS", "Only readmission releases a tool pause. Other deadlines and child ends continue."))
+tool_faults = {"old": "NoFailureRoute", "duplicate": "OneNotice", "clock": "BudgetPreserved",
+               "consent": "OwnerRequired", "stale": "RejectStale", "proposal": "LatestProposal",
+               "audit": "RetryRecorded", "limit": "RetryFits", "drain": "ShareSafe", "cache": "ShareSafe",
+               "discard": "NoLostRefusal", "drop": "NoticeOwed", "parent": "ParentCurrent", "widen": "WithinParent",
+               "cas": "SingleWinner", "cut": "ShareSafe"}
+CASES.append(("tools.readmit", "WfToolReadmission", "reviewed", "Spec", dict(Fault='"none"'),
+              ["TypeOK", *dict.fromkeys(tool_faults.values())], [], "PASS", "Concurrent visits, competing captures, lost replies and a controller handoff."))
+for fault, promise in tool_faults.items():
+    CASES.append(("tools." + fault, "WfToolReadmission", "comparison", "Spec", dict(Fault=f'"{fault}"'),
+                  [promise], [], "safety", f"The {fault} fault breaks {promise}."))
+CASES.append(("wit.tools-retry", "WfToolReadmission", "witness", "Spec", dict(Fault='"none"'),
+              ["Witness"], [], "safety", "Both workers saw the pause. The approved retry ran after handoff and its sibling succeeded."))
+CASES.append(("wit.tools-both", "WfToolReadmission", "witness", "Spec", dict(Fault='"none"'),
+              ["BothWitness"], [], "safety", "Two refusals share a pause and both retry. A delayed notice reaches the receiver."))
+# Component-model directed cases for issue #580 (WfGraph and WfExecShare only; WfAgent is unchanged).
+def g_tools(plan, limit, k=1, conc=1, fault="none"):
+    return dict(Plan=f'"{plan}"', Limit=limit, K=k, Conc=conc, FailFast=False,
+                AllowCancel=True, AllowStop=True, AllowPause=True, AllowDeadline=True, AllowDelete=False,
+                Cmd='"direct"', AllowLoseHint=False, Fault=f'"{fault}"', Elsewhere='"a9f60db7"',
+                OtherEnds='{"tool_retry"}')
+G_TOOL_INVS = ["TypeOK", "Inv_StepsBound", "Inv_OrdinalMonotone", "Inv_ToolRetryNoFailureRoute",
+               "Inv_StepsMatchBusiness", "Inv_NoRouteWhilePaused", "Inv_NoFailWhilePaused", "Inv_NoProtocolFault",
+               "Inv_ToolPauseFrozenClock", "Inv_NoReadmitAfterStop"]
+CASES += [
+    ("tools.graph-linear", "WfGraph", "reviewed", "Spec", g_tools("linear", 2),
+     G_TOOL_INVS, [], "PASS", "Controller 1.4.0 refunds steps on tool retry, waits on pause at Limit, freezes the run deadline during tool pause, and blocks readmit after stop."),
+    ("tools.graph-par", "WfGraph", "reviewed", "Spec", g_tools("par", 5, k=2, conc=2),
+     G_TOOL_INVS + ["Inv_JoinAccountsAll", "Inv_BranchConfined"], [], "PASS", "Tight-limit parallel branch tool retry refunds steps, keeps ordinals distinct, and waits on pause at Limit=5."),
+    ("tools.graph-catchf", "WfGraph", "reviewed", "Spec", g_tools("catchf", 3),
+     G_TOOL_INVS + ["Inv_CatchAllOnce"], [], "PASS", "A tool_changed refusal never enters a state failure route."),
+    ("tools.graph-no-refund", "WfGraph", "comparison", "Spec", g_tools("linear", 2, fault="tool_no_refund"),
+     ["Inv_StepsMatchBusiness"], [], "safety", "Fault: omitting steps-- charges the interrupted visit against Limit."),
+    ("tools.graph-routes-error", "WfGraph", "comparison", "Spec", g_tools("catchf", 3, fault="tool_routes_error"),
+     ["Inv_ToolRetryNoFailureRoute"], [], "safety", "Fault: routing tool_changed through ordinary Route enters the failure route."),
+    ("tools.graph-clock-runs", "WfGraph", "comparison", "Spec", g_tools("linear", 2, fault="tool_clock_runs"),
+     ["Inv_ToolPauseFrozenClock"], [], "safety", "Fault: allowing runDue during tool pause expires the frozen run."),
+    ("tools.graph-readmit-stopped", "WfGraph", "comparison", "Spec", g_tools("linear", 2, fault="tool_readmit_stopped"),
+     ["Inv_NoReadmitAfterStop"], [], "safety", "Fault: omitting the stop guard on Readmit readmits a stopping run."),
+    ("tools.graph-limit-paused", "WfGraph", "comparison", "Spec", g_tools("linear", 2, fault="tool_limit_before_pause"),
+     ["Inv_NoFailWhilePaused"], [], "safety", "Fault: applying the step limit before reading paused status fails a paused run at Limit=2."),
+    ("wit.tools-graph-retry", "WfGraph", "witness", "Spec", g_tools("linear", 2),
+     ["Wit_GraphToolRetry"], [], "safety", "Witness: run completes within Limit=2 after a tool retry with nextOrd > steps."),
+    ("wit.tools-graph-deadline-wake", "WfGraph", "witness", "Spec", g_tools("linear", 2),
+     ["Wit_ToolPauseDeadlineWake"], [], "safety", "Witness: a paused wake fires while toolPaused, returns not_due, and the run later readmits and completes."),
+    ("wit.tools-graph-stop-before-readmit", "WfGraph", "witness", "Spec", g_tools("linear", 2),
+     ["Wit_StopBeforeReadmit"], [], "safety", "Witness: a stop before readmission blocks Readmit and settles the tool-paused run to stopped."),
+    ("wit.tools-graph-pause-at-limit", "WfGraph", "witness", "Spec", g_tools("linear", 2),
+     ["Wit_ToolLimitWaitsOnPause"], [], "safety", "Witness: after a tool retry, a paused run at steps = Limit waits in paused instead of failing."),
+    ("wit.tools-graph-par-retry", "WfGraph", "witness", "Spec", g_tools("par", 6, k=2, conc=2),
+     ["Wit_ParBranchRetryComplete"], [], "safety", "Witness: at Limit=6, one parallel branch retries tool_changed, both BT terminals succeed, P joins, and T completes without repeating the sibling."),
+]
+def e_tools(n=2, fault="none", end=False, td_fail=False, shutdown=False):
+    return dict(N=n, Dep=False, AllowTeardownFail=td_fail, AllowShutdown=shutdown, AllowRevoke=False,
+                AllowScriptEnd=end, Fault=f'"{fault}"', Code='"replace"',
+                AllowUnsettled=False, AllowUnattributed=False, AllowBoundary=False, AllowListingFail=False,
+                AllowLate=False, ListingRace=False)
+E_TOOL_INVS = ["TypeOK", "Inv_NoCallForClosedOwner", "Inv_NoCallOnForeignSession",
+               "Inv_NoSetupAfterFailedTeardown", "Inv_NoMixedGrant"]
+E_TOOL_LIVE = ["Prop_DrainingServed", "Prop_WaitersServed"]
+CASES += [
+    ("tools.exec-drain-safety", "WfExecShare", "reviewed", "LiveSpec", e_tools(),
+     E_TOOL_INVS, E_TOOL_LIVE, "PASS", "Replacement grant waits in draining until the old share releases and wakes it, then re-reads the share and resolves."),
+    ("tools.exec-drain-two", "WfExecShare", "reviewed", "LiveSpec", e_tools(n=3),
+     E_TOOL_INVS, E_TOOL_LIVE, "PASS", "Two replacement callers wake after drain; the second re-reads and joins the first replacement share and both resolve."),
+    ("tools.exec-drain-abort", "WfExecShare", "reviewed", "LiveSpec", e_tools(end=True, td_fail=True),
+     E_TOOL_INVS, E_TOOL_LIVE, "PASS", "Cancellation and failed teardown while a replacement waits preserve grant isolation, the barrier, and draining resolution."),
+    ("tools.exec-drain-shutdown", "WfExecShare", "reviewed", "LiveSpec", e_tools(end=True, td_fail=True, shutdown=True),
+     E_TOOL_INVS, E_TOOL_LIVE, "PASS", "Worker shutdown wakes draining waiters and resolves them as refused without deadlock or mixed grants."),
+    ("tools.exec-no-drain", "WfExecShare", "comparison", "Spec", e_tools(fault="no_drain_wait"),
+     ["Inv_NoMixedGrant"], [], "safety", "Fault: reserving a replacement share without waiting for drain mixes grants."),
+    ("wit.tools-exec-replace", "WfExecShare", "witness", "Spec", e_tools(),
+     ["Wit_DrainThenReplace"], [], "safety", "Witness: owner 2 actually enters draining behind owner 1, wakes via DrainWake after release, and completes under grant 2."),
+    ("wit.tools-exec-shutdown", "WfExecShare", "witness", "Spec", e_tools(shutdown=True),
+     ["Wit_DrainShutdown"], [], "safety", "Witness: Shutdown wakes a draining replacement waiter while owner 1 still holds the old share, refusing owner 2."),
+]
 
 def val(v):
     if isinstance(v, bool): return "TRUE" if v else "FALSE"
@@ -339,13 +418,14 @@ IDS = [c[0] for c in CASES]
 R2E_START = IDS.index("parent.zombie-holder-a10")
 STARTS = [(R2E_START, "r2e"), (IDS.index("exec.e1c-safety"), "r2f"), (IDS.index("parent.zombie-holder-recover-late-a10"), "r2g"),
           (IDS.index("graph.pause-pending-par"), "o3"), (IDS.index("graph.srt1-par"), "o4"), (IDS.index("graph.dx2-linear"), "o5"),
-          (R3_START, "r3"), (R4_START, "r4"), (TF_START, "tf1")]
+          (R3_START, "r3"), (R4_START, "r4"), (TF_START, "tf1"), (TOOLS_START, "tools")]
 def batch_of(n):
     b = "r2d"
     for start, name in STARTS:
         if n >= start: b = name
     return b
 def head_of(cid, mod, consts, b):
+    if b == "tools": return "design"
     if b == "tf1": return TF_HEAD
     if "Code" in consts: return str(consts["Code"]).strip('"')   # r4: Code "a9f60db7" -> head a9f60db7
     if str(consts.get("Elsewhere", '"command"')).strip('"') == "a9f60db7": return "a9f60db7"   # r4: WfGraph at a9f60db7

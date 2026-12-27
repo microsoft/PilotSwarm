@@ -13116,5 +13116,1480 @@
    "properties": [],
    "deadlock": true
   }
+ },
+ {
+  "id": "tools.paused",
+  "module": "WfPaused",
+  "mode": "reviewed",
+  "spec": "ToolSpec",
+  "config": "tools.paused.cfg",
+  "head": "design",
+  "properties": [
+   "TypeOK",
+   "Inv_NoAdmissionWhilePaused",
+   "Inv_NoChildAfterTimeoutRouted",
+   "Inv_NoRouteWhilePaused",
+   "Inv_NoRouteAfterEnd",
+   "Inv_TimedJoinCut",
+   "Inv_ParallelRoutedAfterCut",
+   "Inv_CutNotRouted"
+  ],
+  "expected": "PASS",
+  "note": "Only readmission releases a tool pause. Other deadlines and child ends continue.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.paused (reviewed; expected PASS): Only readmission releases a tool pause. Other deadlines and child ends continue.",
+   "spec": "ToolSpec",
+   "constants": {
+    "Code": "\"a9f60db7\"",
+    "AllowResume": "FALSE",
+    "AllowChildComplete": "TRUE",
+    "AllowEndFail": "TRUE",
+    "PauseFirst": "FALSE",
+    "TimedJoin": "TRUE",
+    "AllowEndElsewhere": "TRUE",
+    "AllowCutFail": "TRUE",
+    "AllowPause": "TRUE"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_NoAdmissionWhilePaused",
+    "Inv_NoChildAfterTimeoutRouted",
+    "Inv_NoRouteWhilePaused",
+    "Inv_NoRouteAfterEnd",
+    "Inv_TimedJoinCut",
+    "Inv_ParallelRoutedAfterCut",
+    "Inv_CutNotRouted"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.readmit",
+  "module": "WfToolReadmission",
+  "mode": "reviewed",
+  "spec": "Spec",
+  "config": "tools.readmit.cfg",
+  "head": "design",
+  "properties": [
+   "TypeOK",
+   "NoFailureRoute",
+   "OneNotice",
+   "BudgetPreserved",
+   "OwnerRequired",
+   "RejectStale",
+   "LatestProposal",
+   "RetryRecorded",
+   "RetryFits",
+   "ShareSafe",
+   "NoLostRefusal",
+   "NoticeOwed",
+   "ParentCurrent",
+   "WithinParent",
+   "SingleWinner"
+  ],
+  "expected": "PASS",
+  "note": "Concurrent visits, competing captures, lost replies and a controller handoff.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.readmit (reviewed; expected PASS): Concurrent visits, competing captures, lost replies and a controller handoff.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "NoFailureRoute",
+    "OneNotice",
+    "BudgetPreserved",
+    "OwnerRequired",
+    "RejectStale",
+    "LatestProposal",
+    "RetryRecorded",
+    "RetryFits",
+    "ShareSafe",
+    "NoLostRefusal",
+    "NoticeOwed",
+    "ParentCurrent",
+    "WithinParent",
+    "SingleWinner"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.old",
+  "module": "WfToolReadmission",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.old.cfg",
+  "head": "design",
+  "properties": [
+   "NoFailureRoute"
+  ],
+  "expected": "safety",
+  "note": "The old fault breaks NoFailureRoute.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.old (comparison; expected safety): The old fault breaks NoFailureRoute.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"old\""
+   },
+   "invariants": [
+    "NoFailureRoute"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.duplicate",
+  "module": "WfToolReadmission",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.duplicate.cfg",
+  "head": "design",
+  "properties": [
+   "OneNotice"
+  ],
+  "expected": "safety",
+  "note": "The duplicate fault breaks OneNotice.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.duplicate (comparison; expected safety): The duplicate fault breaks OneNotice.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"duplicate\""
+   },
+   "invariants": [
+    "OneNotice"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.clock",
+  "module": "WfToolReadmission",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.clock.cfg",
+  "head": "design",
+  "properties": [
+   "BudgetPreserved"
+  ],
+  "expected": "safety",
+  "note": "The clock fault breaks BudgetPreserved.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.clock (comparison; expected safety): The clock fault breaks BudgetPreserved.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"clock\""
+   },
+   "invariants": [
+    "BudgetPreserved"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.consent",
+  "module": "WfToolReadmission",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.consent.cfg",
+  "head": "design",
+  "properties": [
+   "OwnerRequired"
+  ],
+  "expected": "safety",
+  "note": "The consent fault breaks OwnerRequired.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.consent (comparison; expected safety): The consent fault breaks OwnerRequired.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"consent\""
+   },
+   "invariants": [
+    "OwnerRequired"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.stale",
+  "module": "WfToolReadmission",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.stale.cfg",
+  "head": "design",
+  "properties": [
+   "RejectStale"
+  ],
+  "expected": "safety",
+  "note": "The stale fault breaks RejectStale.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.stale (comparison; expected safety): The stale fault breaks RejectStale.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"stale\""
+   },
+   "invariants": [
+    "RejectStale"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.proposal",
+  "module": "WfToolReadmission",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.proposal.cfg",
+  "head": "design",
+  "properties": [
+   "LatestProposal"
+  ],
+  "expected": "safety",
+  "note": "The proposal fault breaks LatestProposal.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.proposal (comparison; expected safety): The proposal fault breaks LatestProposal.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"proposal\""
+   },
+   "invariants": [
+    "LatestProposal"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.audit",
+  "module": "WfToolReadmission",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.audit.cfg",
+  "head": "design",
+  "properties": [
+   "RetryRecorded"
+  ],
+  "expected": "safety",
+  "note": "The audit fault breaks RetryRecorded.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.audit (comparison; expected safety): The audit fault breaks RetryRecorded.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"audit\""
+   },
+   "invariants": [
+    "RetryRecorded"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.limit",
+  "module": "WfToolReadmission",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.limit.cfg",
+  "head": "design",
+  "properties": [
+   "RetryFits"
+  ],
+  "expected": "safety",
+  "note": "The limit fault breaks RetryFits.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.limit (comparison; expected safety): The limit fault breaks RetryFits.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"limit\""
+   },
+   "invariants": [
+    "RetryFits"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.drain",
+  "module": "WfToolReadmission",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.drain.cfg",
+  "head": "design",
+  "properties": [
+   "ShareSafe"
+  ],
+  "expected": "safety",
+  "note": "The drain fault breaks ShareSafe.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.drain (comparison; expected safety): The drain fault breaks ShareSafe.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"drain\""
+   },
+   "invariants": [
+    "ShareSafe"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.cache",
+  "module": "WfToolReadmission",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.cache.cfg",
+  "head": "design",
+  "properties": [
+   "ShareSafe"
+  ],
+  "expected": "safety",
+  "note": "The cache fault breaks ShareSafe.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.cache (comparison; expected safety): The cache fault breaks ShareSafe.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"cache\""
+   },
+   "invariants": [
+    "ShareSafe"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.discard",
+  "module": "WfToolReadmission",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.discard.cfg",
+  "head": "design",
+  "properties": [
+   "NoLostRefusal"
+  ],
+  "expected": "safety",
+  "note": "The discard fault breaks NoLostRefusal.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.discard (comparison; expected safety): The discard fault breaks NoLostRefusal.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"discard\""
+   },
+   "invariants": [
+    "NoLostRefusal"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.drop",
+  "module": "WfToolReadmission",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.drop.cfg",
+  "head": "design",
+  "properties": [
+   "NoticeOwed"
+  ],
+  "expected": "safety",
+  "note": "The drop fault breaks NoticeOwed.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.drop (comparison; expected safety): The drop fault breaks NoticeOwed.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"drop\""
+   },
+   "invariants": [
+    "NoticeOwed"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.parent",
+  "module": "WfToolReadmission",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.parent.cfg",
+  "head": "design",
+  "properties": [
+   "ParentCurrent"
+  ],
+  "expected": "safety",
+  "note": "The parent fault breaks ParentCurrent.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.parent (comparison; expected safety): The parent fault breaks ParentCurrent.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"parent\""
+   },
+   "invariants": [
+    "ParentCurrent"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.widen",
+  "module": "WfToolReadmission",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.widen.cfg",
+  "head": "design",
+  "properties": [
+   "WithinParent"
+  ],
+  "expected": "safety",
+  "note": "The widen fault breaks WithinParent.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.widen (comparison; expected safety): The widen fault breaks WithinParent.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"widen\""
+   },
+   "invariants": [
+    "WithinParent"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.cas",
+  "module": "WfToolReadmission",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.cas.cfg",
+  "head": "design",
+  "properties": [
+   "SingleWinner"
+  ],
+  "expected": "safety",
+  "note": "The cas fault breaks SingleWinner.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.cas (comparison; expected safety): The cas fault breaks SingleWinner.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"cas\""
+   },
+   "invariants": [
+    "SingleWinner"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.cut",
+  "module": "WfToolReadmission",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.cut.cfg",
+  "head": "design",
+  "properties": [
+   "ShareSafe"
+  ],
+  "expected": "safety",
+  "note": "The cut fault breaks ShareSafe.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.cut (comparison; expected safety): The cut fault breaks ShareSafe.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"cut\""
+   },
+   "invariants": [
+    "ShareSafe"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.tools-retry",
+  "module": "WfToolReadmission",
+  "mode": "witness",
+  "spec": "Spec",
+  "config": "wit.tools-retry.cfg",
+  "head": "design",
+  "properties": [
+   "Witness"
+  ],
+  "expected": "safety",
+  "note": "Both workers saw the pause. The approved retry ran after handoff and its sibling succeeded.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "wit.tools-retry (witness; expected safety): Both workers saw the pause. The approved retry ran after handoff and its sibling succeeded.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "Witness"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.tools-both",
+  "module": "WfToolReadmission",
+  "mode": "witness",
+  "spec": "Spec",
+  "config": "wit.tools-both.cfg",
+  "head": "design",
+  "properties": [
+   "BothWitness"
+  ],
+  "expected": "safety",
+  "note": "Two refusals share a pause and both retry. A delayed notice reaches the receiver.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "wit.tools-both (witness; expected safety): Two refusals share a pause and both retry. A delayed notice reaches the receiver.",
+   "spec": "Spec",
+   "constants": {
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "BothWitness"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.graph-linear",
+  "module": "WfGraph",
+  "mode": "reviewed",
+  "spec": "Spec",
+  "config": "tools.graph-linear.cfg",
+  "head": "design",
+  "properties": [
+   "TypeOK",
+   "Inv_StepsBound",
+   "Inv_OrdinalMonotone",
+   "Inv_ToolRetryNoFailureRoute",
+   "Inv_StepsMatchBusiness",
+   "Inv_NoRouteWhilePaused",
+   "Inv_NoFailWhilePaused",
+   "Inv_NoProtocolFault",
+   "Inv_ToolPauseFrozenClock",
+   "Inv_NoReadmitAfterStop"
+  ],
+  "expected": "PASS",
+  "note": "Controller 1.4.0 refunds steps on tool retry, waits on pause at Limit, freezes the run deadline during tool pause, and blocks readmit after stop.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.graph-linear (reviewed; expected PASS): Controller 1.4.0 refunds steps on tool retry, waits on pause at Limit, freezes the run deadline during tool pause, and blocks readmit after stop.",
+   "spec": "Spec",
+   "constants": {
+    "Plan": "\"linear\"",
+    "Limit": "2",
+    "K": "1",
+    "Conc": "1",
+    "FailFast": "FALSE",
+    "AllowCancel": "TRUE",
+    "AllowStop": "TRUE",
+    "AllowPause": "TRUE",
+    "AllowDeadline": "TRUE",
+    "AllowDelete": "FALSE",
+    "Cmd": "\"direct\"",
+    "AllowLoseHint": "FALSE",
+    "Fault": "\"none\"",
+    "Elsewhere": "\"a9f60db7\"",
+    "OtherEnds": "{\"tool_retry\"}"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_StepsBound",
+    "Inv_OrdinalMonotone",
+    "Inv_ToolRetryNoFailureRoute",
+    "Inv_StepsMatchBusiness",
+    "Inv_NoRouteWhilePaused",
+    "Inv_NoFailWhilePaused",
+    "Inv_NoProtocolFault",
+    "Inv_ToolPauseFrozenClock",
+    "Inv_NoReadmitAfterStop"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.graph-par",
+  "module": "WfGraph",
+  "mode": "reviewed",
+  "spec": "Spec",
+  "config": "tools.graph-par.cfg",
+  "head": "design",
+  "properties": [
+   "TypeOK",
+   "Inv_StepsBound",
+   "Inv_OrdinalMonotone",
+   "Inv_ToolRetryNoFailureRoute",
+   "Inv_StepsMatchBusiness",
+   "Inv_NoRouteWhilePaused",
+   "Inv_NoFailWhilePaused",
+   "Inv_NoProtocolFault",
+   "Inv_ToolPauseFrozenClock",
+   "Inv_NoReadmitAfterStop",
+   "Inv_JoinAccountsAll",
+   "Inv_BranchConfined"
+  ],
+  "expected": "PASS",
+  "note": "Tight-limit parallel branch tool retry refunds steps, keeps ordinals distinct, and waits on pause at Limit=5.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.graph-par (reviewed; expected PASS): Tight-limit parallel branch tool retry refunds steps, keeps ordinals distinct, and waits on pause at Limit=5.",
+   "spec": "Spec",
+   "constants": {
+    "Plan": "\"par\"",
+    "Limit": "5",
+    "K": "2",
+    "Conc": "2",
+    "FailFast": "FALSE",
+    "AllowCancel": "TRUE",
+    "AllowStop": "TRUE",
+    "AllowPause": "TRUE",
+    "AllowDeadline": "TRUE",
+    "AllowDelete": "FALSE",
+    "Cmd": "\"direct\"",
+    "AllowLoseHint": "FALSE",
+    "Fault": "\"none\"",
+    "Elsewhere": "\"a9f60db7\"",
+    "OtherEnds": "{\"tool_retry\"}"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_StepsBound",
+    "Inv_OrdinalMonotone",
+    "Inv_ToolRetryNoFailureRoute",
+    "Inv_StepsMatchBusiness",
+    "Inv_NoRouteWhilePaused",
+    "Inv_NoFailWhilePaused",
+    "Inv_NoProtocolFault",
+    "Inv_ToolPauseFrozenClock",
+    "Inv_NoReadmitAfterStop",
+    "Inv_JoinAccountsAll",
+    "Inv_BranchConfined"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.graph-catchf",
+  "module": "WfGraph",
+  "mode": "reviewed",
+  "spec": "Spec",
+  "config": "tools.graph-catchf.cfg",
+  "head": "design",
+  "properties": [
+   "TypeOK",
+   "Inv_StepsBound",
+   "Inv_OrdinalMonotone",
+   "Inv_ToolRetryNoFailureRoute",
+   "Inv_StepsMatchBusiness",
+   "Inv_NoRouteWhilePaused",
+   "Inv_NoFailWhilePaused",
+   "Inv_NoProtocolFault",
+   "Inv_ToolPauseFrozenClock",
+   "Inv_NoReadmitAfterStop",
+   "Inv_CatchAllOnce"
+  ],
+  "expected": "PASS",
+  "note": "A tool_changed refusal never enters a state failure route.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.graph-catchf (reviewed; expected PASS): A tool_changed refusal never enters a state failure route.",
+   "spec": "Spec",
+   "constants": {
+    "Plan": "\"catchf\"",
+    "Limit": "3",
+    "K": "1",
+    "Conc": "1",
+    "FailFast": "FALSE",
+    "AllowCancel": "TRUE",
+    "AllowStop": "TRUE",
+    "AllowPause": "TRUE",
+    "AllowDeadline": "TRUE",
+    "AllowDelete": "FALSE",
+    "Cmd": "\"direct\"",
+    "AllowLoseHint": "FALSE",
+    "Fault": "\"none\"",
+    "Elsewhere": "\"a9f60db7\"",
+    "OtherEnds": "{\"tool_retry\"}"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_StepsBound",
+    "Inv_OrdinalMonotone",
+    "Inv_ToolRetryNoFailureRoute",
+    "Inv_StepsMatchBusiness",
+    "Inv_NoRouteWhilePaused",
+    "Inv_NoFailWhilePaused",
+    "Inv_NoProtocolFault",
+    "Inv_ToolPauseFrozenClock",
+    "Inv_NoReadmitAfterStop",
+    "Inv_CatchAllOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.graph-no-refund",
+  "module": "WfGraph",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.graph-no-refund.cfg",
+  "head": "design",
+  "properties": [
+   "Inv_StepsMatchBusiness"
+  ],
+  "expected": "safety",
+  "note": "Fault: omitting steps-- charges the interrupted visit against Limit.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.graph-no-refund (comparison; expected safety): Fault: omitting steps-- charges the interrupted visit against Limit.",
+   "spec": "Spec",
+   "constants": {
+    "Plan": "\"linear\"",
+    "Limit": "2",
+    "K": "1",
+    "Conc": "1",
+    "FailFast": "FALSE",
+    "AllowCancel": "TRUE",
+    "AllowStop": "TRUE",
+    "AllowPause": "TRUE",
+    "AllowDeadline": "TRUE",
+    "AllowDelete": "FALSE",
+    "Cmd": "\"direct\"",
+    "AllowLoseHint": "FALSE",
+    "Fault": "\"tool_no_refund\"",
+    "Elsewhere": "\"a9f60db7\"",
+    "OtherEnds": "{\"tool_retry\"}"
+   },
+   "invariants": [
+    "Inv_StepsMatchBusiness"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.graph-routes-error",
+  "module": "WfGraph",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.graph-routes-error.cfg",
+  "head": "design",
+  "properties": [
+   "Inv_ToolRetryNoFailureRoute"
+  ],
+  "expected": "safety",
+  "note": "Fault: routing tool_changed through ordinary Route enters the failure route.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.graph-routes-error (comparison; expected safety): Fault: routing tool_changed through ordinary Route enters the failure route.",
+   "spec": "Spec",
+   "constants": {
+    "Plan": "\"catchf\"",
+    "Limit": "3",
+    "K": "1",
+    "Conc": "1",
+    "FailFast": "FALSE",
+    "AllowCancel": "TRUE",
+    "AllowStop": "TRUE",
+    "AllowPause": "TRUE",
+    "AllowDeadline": "TRUE",
+    "AllowDelete": "FALSE",
+    "Cmd": "\"direct\"",
+    "AllowLoseHint": "FALSE",
+    "Fault": "\"tool_routes_error\"",
+    "Elsewhere": "\"a9f60db7\"",
+    "OtherEnds": "{\"tool_retry\"}"
+   },
+   "invariants": [
+    "Inv_ToolRetryNoFailureRoute"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.graph-clock-runs",
+  "module": "WfGraph",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.graph-clock-runs.cfg",
+  "head": "design",
+  "properties": [
+   "Inv_ToolPauseFrozenClock"
+  ],
+  "expected": "safety",
+  "note": "Fault: allowing runDue during tool pause expires the frozen run.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.graph-clock-runs (comparison; expected safety): Fault: allowing runDue during tool pause expires the frozen run.",
+   "spec": "Spec",
+   "constants": {
+    "Plan": "\"linear\"",
+    "Limit": "2",
+    "K": "1",
+    "Conc": "1",
+    "FailFast": "FALSE",
+    "AllowCancel": "TRUE",
+    "AllowStop": "TRUE",
+    "AllowPause": "TRUE",
+    "AllowDeadline": "TRUE",
+    "AllowDelete": "FALSE",
+    "Cmd": "\"direct\"",
+    "AllowLoseHint": "FALSE",
+    "Fault": "\"tool_clock_runs\"",
+    "Elsewhere": "\"a9f60db7\"",
+    "OtherEnds": "{\"tool_retry\"}"
+   },
+   "invariants": [
+    "Inv_ToolPauseFrozenClock"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.graph-readmit-stopped",
+  "module": "WfGraph",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.graph-readmit-stopped.cfg",
+  "head": "design",
+  "properties": [
+   "Inv_NoReadmitAfterStop"
+  ],
+  "expected": "safety",
+  "note": "Fault: omitting the stop guard on Readmit readmits a stopping run.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.graph-readmit-stopped (comparison; expected safety): Fault: omitting the stop guard on Readmit readmits a stopping run.",
+   "spec": "Spec",
+   "constants": {
+    "Plan": "\"linear\"",
+    "Limit": "2",
+    "K": "1",
+    "Conc": "1",
+    "FailFast": "FALSE",
+    "AllowCancel": "TRUE",
+    "AllowStop": "TRUE",
+    "AllowPause": "TRUE",
+    "AllowDeadline": "TRUE",
+    "AllowDelete": "FALSE",
+    "Cmd": "\"direct\"",
+    "AllowLoseHint": "FALSE",
+    "Fault": "\"tool_readmit_stopped\"",
+    "Elsewhere": "\"a9f60db7\"",
+    "OtherEnds": "{\"tool_retry\"}"
+   },
+   "invariants": [
+    "Inv_NoReadmitAfterStop"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.graph-limit-paused",
+  "module": "WfGraph",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.graph-limit-paused.cfg",
+  "head": "design",
+  "properties": [
+   "Inv_NoFailWhilePaused"
+  ],
+  "expected": "safety",
+  "note": "Fault: applying the step limit before reading paused status fails a paused run at Limit=2.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.graph-limit-paused (comparison; expected safety): Fault: applying the step limit before reading paused status fails a paused run at Limit=2.",
+   "spec": "Spec",
+   "constants": {
+    "Plan": "\"linear\"",
+    "Limit": "2",
+    "K": "1",
+    "Conc": "1",
+    "FailFast": "FALSE",
+    "AllowCancel": "TRUE",
+    "AllowStop": "TRUE",
+    "AllowPause": "TRUE",
+    "AllowDeadline": "TRUE",
+    "AllowDelete": "FALSE",
+    "Cmd": "\"direct\"",
+    "AllowLoseHint": "FALSE",
+    "Fault": "\"tool_limit_before_pause\"",
+    "Elsewhere": "\"a9f60db7\"",
+    "OtherEnds": "{\"tool_retry\"}"
+   },
+   "invariants": [
+    "Inv_NoFailWhilePaused"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.tools-graph-retry",
+  "module": "WfGraph",
+  "mode": "witness",
+  "spec": "Spec",
+  "config": "wit.tools-graph-retry.cfg",
+  "head": "design",
+  "properties": [
+   "Wit_GraphToolRetry"
+  ],
+  "expected": "safety",
+  "note": "Witness: run completes within Limit=2 after a tool retry with nextOrd > steps.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "wit.tools-graph-retry (witness; expected safety): Witness: run completes within Limit=2 after a tool retry with nextOrd > steps.",
+   "spec": "Spec",
+   "constants": {
+    "Plan": "\"linear\"",
+    "Limit": "2",
+    "K": "1",
+    "Conc": "1",
+    "FailFast": "FALSE",
+    "AllowCancel": "TRUE",
+    "AllowStop": "TRUE",
+    "AllowPause": "TRUE",
+    "AllowDeadline": "TRUE",
+    "AllowDelete": "FALSE",
+    "Cmd": "\"direct\"",
+    "AllowLoseHint": "FALSE",
+    "Fault": "\"none\"",
+    "Elsewhere": "\"a9f60db7\"",
+    "OtherEnds": "{\"tool_retry\"}"
+   },
+   "invariants": [
+    "Wit_GraphToolRetry"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.tools-graph-deadline-wake",
+  "module": "WfGraph",
+  "mode": "witness",
+  "spec": "Spec",
+  "config": "wit.tools-graph-deadline-wake.cfg",
+  "head": "design",
+  "properties": [
+   "Wit_ToolPauseDeadlineWake"
+  ],
+  "expected": "safety",
+  "note": "Witness: a paused wake fires while toolPaused, returns not_due, and the run later readmits and completes.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "wit.tools-graph-deadline-wake (witness; expected safety): Witness: a paused wake fires while toolPaused, returns not_due, and the run later readmits and completes.",
+   "spec": "Spec",
+   "constants": {
+    "Plan": "\"linear\"",
+    "Limit": "2",
+    "K": "1",
+    "Conc": "1",
+    "FailFast": "FALSE",
+    "AllowCancel": "TRUE",
+    "AllowStop": "TRUE",
+    "AllowPause": "TRUE",
+    "AllowDeadline": "TRUE",
+    "AllowDelete": "FALSE",
+    "Cmd": "\"direct\"",
+    "AllowLoseHint": "FALSE",
+    "Fault": "\"none\"",
+    "Elsewhere": "\"a9f60db7\"",
+    "OtherEnds": "{\"tool_retry\"}"
+   },
+   "invariants": [
+    "Wit_ToolPauseDeadlineWake"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.tools-graph-stop-before-readmit",
+  "module": "WfGraph",
+  "mode": "witness",
+  "spec": "Spec",
+  "config": "wit.tools-graph-stop-before-readmit.cfg",
+  "head": "design",
+  "properties": [
+   "Wit_StopBeforeReadmit"
+  ],
+  "expected": "safety",
+  "note": "Witness: a stop before readmission blocks Readmit and settles the tool-paused run to stopped.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "wit.tools-graph-stop-before-readmit (witness; expected safety): Witness: a stop before readmission blocks Readmit and settles the tool-paused run to stopped.",
+   "spec": "Spec",
+   "constants": {
+    "Plan": "\"linear\"",
+    "Limit": "2",
+    "K": "1",
+    "Conc": "1",
+    "FailFast": "FALSE",
+    "AllowCancel": "TRUE",
+    "AllowStop": "TRUE",
+    "AllowPause": "TRUE",
+    "AllowDeadline": "TRUE",
+    "AllowDelete": "FALSE",
+    "Cmd": "\"direct\"",
+    "AllowLoseHint": "FALSE",
+    "Fault": "\"none\"",
+    "Elsewhere": "\"a9f60db7\"",
+    "OtherEnds": "{\"tool_retry\"}"
+   },
+   "invariants": [
+    "Wit_StopBeforeReadmit"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.tools-graph-pause-at-limit",
+  "module": "WfGraph",
+  "mode": "witness",
+  "spec": "Spec",
+  "config": "wit.tools-graph-pause-at-limit.cfg",
+  "head": "design",
+  "properties": [
+   "Wit_ToolLimitWaitsOnPause"
+  ],
+  "expected": "safety",
+  "note": "Witness: after a tool retry, a paused run at steps = Limit waits in paused instead of failing.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "wit.tools-graph-pause-at-limit (witness; expected safety): Witness: after a tool retry, a paused run at steps = Limit waits in paused instead of failing.",
+   "spec": "Spec",
+   "constants": {
+    "Plan": "\"linear\"",
+    "Limit": "2",
+    "K": "1",
+    "Conc": "1",
+    "FailFast": "FALSE",
+    "AllowCancel": "TRUE",
+    "AllowStop": "TRUE",
+    "AllowPause": "TRUE",
+    "AllowDeadline": "TRUE",
+    "AllowDelete": "FALSE",
+    "Cmd": "\"direct\"",
+    "AllowLoseHint": "FALSE",
+    "Fault": "\"none\"",
+    "Elsewhere": "\"a9f60db7\"",
+    "OtherEnds": "{\"tool_retry\"}"
+   },
+   "invariants": [
+    "Wit_ToolLimitWaitsOnPause"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.tools-graph-par-retry",
+  "module": "WfGraph",
+  "mode": "witness",
+  "spec": "Spec",
+  "config": "wit.tools-graph-par-retry.cfg",
+  "head": "design",
+  "properties": [
+   "Wit_ParBranchRetryComplete"
+  ],
+  "expected": "safety",
+  "note": "Witness: at Limit=6, one parallel branch retries tool_changed, both BT terminals succeed, P joins, and T completes without repeating the sibling.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "wit.tools-graph-par-retry (witness; expected safety): Witness: at Limit=6, one parallel branch retries tool_changed, both BT terminals succeed, P joins, and T completes without repeating the sibling.",
+   "spec": "Spec",
+   "constants": {
+    "Plan": "\"par\"",
+    "Limit": "6",
+    "K": "2",
+    "Conc": "2",
+    "FailFast": "FALSE",
+    "AllowCancel": "TRUE",
+    "AllowStop": "TRUE",
+    "AllowPause": "TRUE",
+    "AllowDeadline": "TRUE",
+    "AllowDelete": "FALSE",
+    "Cmd": "\"direct\"",
+    "AllowLoseHint": "FALSE",
+    "Fault": "\"none\"",
+    "Elsewhere": "\"a9f60db7\"",
+    "OtherEnds": "{\"tool_retry\"}"
+   },
+   "invariants": [
+    "Wit_ParBranchRetryComplete"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.exec-drain-safety",
+  "module": "WfExecShare",
+  "mode": "reviewed",
+  "spec": "LiveSpec",
+  "config": "tools.exec-drain-safety.cfg",
+  "head": "design",
+  "properties": [
+   "TypeOK",
+   "Inv_NoCallForClosedOwner",
+   "Inv_NoCallOnForeignSession",
+   "Inv_NoSetupAfterFailedTeardown",
+   "Inv_NoMixedGrant",
+   "Prop_DrainingServed",
+   "Prop_WaitersServed"
+  ],
+  "expected": "PASS",
+  "note": "Replacement grant waits in draining until the old share releases and wakes it, then re-reads the share and resolves.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.exec-drain-safety (reviewed; expected PASS): Replacement grant waits in draining until the old share releases and wakes it, then re-reads the share and resolves.",
+   "spec": "LiveSpec",
+   "constants": {
+    "N": "2",
+    "Dep": "FALSE",
+    "AllowTeardownFail": "FALSE",
+    "AllowShutdown": "FALSE",
+    "AllowRevoke": "FALSE",
+    "AllowScriptEnd": "FALSE",
+    "Fault": "\"none\"",
+    "Code": "\"replace\"",
+    "AllowUnsettled": "FALSE",
+    "AllowUnattributed": "FALSE",
+    "AllowBoundary": "FALSE",
+    "AllowListingFail": "FALSE",
+    "AllowLate": "FALSE",
+    "ListingRace": "FALSE"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_NoCallForClosedOwner",
+    "Inv_NoCallOnForeignSession",
+    "Inv_NoSetupAfterFailedTeardown",
+    "Inv_NoMixedGrant"
+   ],
+   "properties": [
+    "Prop_DrainingServed",
+    "Prop_WaitersServed"
+   ],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.exec-drain-two",
+  "module": "WfExecShare",
+  "mode": "reviewed",
+  "spec": "LiveSpec",
+  "config": "tools.exec-drain-two.cfg",
+  "head": "design",
+  "properties": [
+   "TypeOK",
+   "Inv_NoCallForClosedOwner",
+   "Inv_NoCallOnForeignSession",
+   "Inv_NoSetupAfterFailedTeardown",
+   "Inv_NoMixedGrant",
+   "Prop_DrainingServed",
+   "Prop_WaitersServed"
+  ],
+  "expected": "PASS",
+  "note": "Two replacement callers wake after drain; the second re-reads and joins the first replacement share and both resolve.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.exec-drain-two (reviewed; expected PASS): Two replacement callers wake after drain; the second re-reads and joins the first replacement share and both resolve.",
+   "spec": "LiveSpec",
+   "constants": {
+    "N": "3",
+    "Dep": "FALSE",
+    "AllowTeardownFail": "FALSE",
+    "AllowShutdown": "FALSE",
+    "AllowRevoke": "FALSE",
+    "AllowScriptEnd": "FALSE",
+    "Fault": "\"none\"",
+    "Code": "\"replace\"",
+    "AllowUnsettled": "FALSE",
+    "AllowUnattributed": "FALSE",
+    "AllowBoundary": "FALSE",
+    "AllowListingFail": "FALSE",
+    "AllowLate": "FALSE",
+    "ListingRace": "FALSE"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_NoCallForClosedOwner",
+    "Inv_NoCallOnForeignSession",
+    "Inv_NoSetupAfterFailedTeardown",
+    "Inv_NoMixedGrant"
+   ],
+   "properties": [
+    "Prop_DrainingServed",
+    "Prop_WaitersServed"
+   ],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.exec-drain-abort",
+  "module": "WfExecShare",
+  "mode": "reviewed",
+  "spec": "LiveSpec",
+  "config": "tools.exec-drain-abort.cfg",
+  "head": "design",
+  "properties": [
+   "TypeOK",
+   "Inv_NoCallForClosedOwner",
+   "Inv_NoCallOnForeignSession",
+   "Inv_NoSetupAfterFailedTeardown",
+   "Inv_NoMixedGrant",
+   "Prop_DrainingServed",
+   "Prop_WaitersServed"
+  ],
+  "expected": "PASS",
+  "note": "Cancellation and failed teardown while a replacement waits preserve grant isolation, the barrier, and draining resolution.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.exec-drain-abort (reviewed; expected PASS): Cancellation and failed teardown while a replacement waits preserve grant isolation, the barrier, and draining resolution.",
+   "spec": "LiveSpec",
+   "constants": {
+    "N": "2",
+    "Dep": "FALSE",
+    "AllowTeardownFail": "TRUE",
+    "AllowShutdown": "FALSE",
+    "AllowRevoke": "FALSE",
+    "AllowScriptEnd": "TRUE",
+    "Fault": "\"none\"",
+    "Code": "\"replace\"",
+    "AllowUnsettled": "FALSE",
+    "AllowUnattributed": "FALSE",
+    "AllowBoundary": "FALSE",
+    "AllowListingFail": "FALSE",
+    "AllowLate": "FALSE",
+    "ListingRace": "FALSE"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_NoCallForClosedOwner",
+    "Inv_NoCallOnForeignSession",
+    "Inv_NoSetupAfterFailedTeardown",
+    "Inv_NoMixedGrant"
+   ],
+   "properties": [
+    "Prop_DrainingServed",
+    "Prop_WaitersServed"
+   ],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.exec-drain-shutdown",
+  "module": "WfExecShare",
+  "mode": "reviewed",
+  "spec": "LiveSpec",
+  "config": "tools.exec-drain-shutdown.cfg",
+  "head": "design",
+  "properties": [
+   "TypeOK",
+   "Inv_NoCallForClosedOwner",
+   "Inv_NoCallOnForeignSession",
+   "Inv_NoSetupAfterFailedTeardown",
+   "Inv_NoMixedGrant",
+   "Prop_DrainingServed",
+   "Prop_WaitersServed"
+  ],
+  "expected": "PASS",
+  "note": "Worker shutdown wakes draining waiters and resolves them as refused without deadlock or mixed grants.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.exec-drain-shutdown (reviewed; expected PASS): Worker shutdown wakes draining waiters and resolves them as refused without deadlock or mixed grants.",
+   "spec": "LiveSpec",
+   "constants": {
+    "N": "2",
+    "Dep": "FALSE",
+    "AllowTeardownFail": "TRUE",
+    "AllowShutdown": "TRUE",
+    "AllowRevoke": "FALSE",
+    "AllowScriptEnd": "TRUE",
+    "Fault": "\"none\"",
+    "Code": "\"replace\"",
+    "AllowUnsettled": "FALSE",
+    "AllowUnattributed": "FALSE",
+    "AllowBoundary": "FALSE",
+    "AllowListingFail": "FALSE",
+    "AllowLate": "FALSE",
+    "ListingRace": "FALSE"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_NoCallForClosedOwner",
+    "Inv_NoCallOnForeignSession",
+    "Inv_NoSetupAfterFailedTeardown",
+    "Inv_NoMixedGrant"
+   ],
+   "properties": [
+    "Prop_DrainingServed",
+    "Prop_WaitersServed"
+   ],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tools.exec-no-drain",
+  "module": "WfExecShare",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.exec-no-drain.cfg",
+  "head": "design",
+  "properties": [
+   "Inv_NoMixedGrant"
+  ],
+  "expected": "safety",
+  "note": "Fault: reserving a replacement share without waiting for drain mixes grants.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.exec-no-drain (comparison; expected safety): Fault: reserving a replacement share without waiting for drain mixes grants.",
+   "spec": "Spec",
+   "constants": {
+    "N": "2",
+    "Dep": "FALSE",
+    "AllowTeardownFail": "FALSE",
+    "AllowShutdown": "FALSE",
+    "AllowRevoke": "FALSE",
+    "AllowScriptEnd": "FALSE",
+    "Fault": "\"no_drain_wait\"",
+    "Code": "\"replace\"",
+    "AllowUnsettled": "FALSE",
+    "AllowUnattributed": "FALSE",
+    "AllowBoundary": "FALSE",
+    "AllowListingFail": "FALSE",
+    "AllowLate": "FALSE",
+    "ListingRace": "FALSE"
+   },
+   "invariants": [
+    "Inv_NoMixedGrant"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.tools-exec-replace",
+  "module": "WfExecShare",
+  "mode": "witness",
+  "spec": "Spec",
+  "config": "wit.tools-exec-replace.cfg",
+  "head": "design",
+  "properties": [
+   "Wit_DrainThenReplace"
+  ],
+  "expected": "safety",
+  "note": "Witness: owner 2 actually enters draining behind owner 1, wakes via DrainWake after release, and completes under grant 2.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "wit.tools-exec-replace (witness; expected safety): Witness: owner 2 actually enters draining behind owner 1, wakes via DrainWake after release, and completes under grant 2.",
+   "spec": "Spec",
+   "constants": {
+    "N": "2",
+    "Dep": "FALSE",
+    "AllowTeardownFail": "FALSE",
+    "AllowShutdown": "FALSE",
+    "AllowRevoke": "FALSE",
+    "AllowScriptEnd": "FALSE",
+    "Fault": "\"none\"",
+    "Code": "\"replace\"",
+    "AllowUnsettled": "FALSE",
+    "AllowUnattributed": "FALSE",
+    "AllowBoundary": "FALSE",
+    "AllowListingFail": "FALSE",
+    "AllowLate": "FALSE",
+    "ListingRace": "FALSE"
+   },
+   "invariants": [
+    "Wit_DrainThenReplace"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.tools-exec-shutdown",
+  "module": "WfExecShare",
+  "mode": "witness",
+  "spec": "Spec",
+  "config": "wit.tools-exec-shutdown.cfg",
+  "head": "design",
+  "properties": [
+   "Wit_DrainShutdown"
+  ],
+  "expected": "safety",
+  "note": "Witness: Shutdown wakes a draining replacement waiter while owner 1 still holds the old share, refusing owner 2.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "wit.tools-exec-shutdown (witness; expected safety): Witness: Shutdown wakes a draining replacement waiter while owner 1 still holds the old share, refusing owner 2.",
+   "spec": "Spec",
+   "constants": {
+    "N": "2",
+    "Dep": "FALSE",
+    "AllowTeardownFail": "FALSE",
+    "AllowShutdown": "TRUE",
+    "AllowRevoke": "FALSE",
+    "AllowScriptEnd": "FALSE",
+    "Fault": "\"none\"",
+    "Code": "\"replace\"",
+    "AllowUnsettled": "FALSE",
+    "AllowUnattributed": "FALSE",
+    "AllowBoundary": "FALSE",
+    "AllowListingFail": "FALSE",
+    "AllowLate": "FALSE",
+    "ListingRace": "FALSE"
+   },
+   "invariants": [
+    "Wit_DrainShutdown"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
  }
 ]

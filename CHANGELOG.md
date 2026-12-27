@@ -2,6 +2,78 @@
 
 ## Unreleased
 
+### Creating a session needs one database connection
+
+`createSession` held one database connection and could wait for a second one from
+the same pool. Creations without a creation config that started together, right
+after the start of a process, could block each other. After 10 seconds they
+failed with "timeout exceeded when trying to connect". Now `createSession` needs
+one connection only. Sessions from the portal, sub-agents and Workflow steps have
+a creation config and were not affected.
+
+### Single-child lookups and bounded child reads (#533)
+
+Single-child in-turn tools (`delete_agent`, `cancel_agent`, `complete_agent`,
+`stop_agent_turn`, `message_agent`, `regenerate_agent`) now resolve their target
+with a direct `getSession` lookup instead of scanning every catalog session and
+sibling. Direct children of one parent are queried through
+`PgSessionCatalog.listChildSessions`, explicit `wait_for_agents` IDs resolve in
+one load, concurrent per-child lookups and enrichment are capped at 8 (with the
+shared parent-list query coalesced separately), and parallel tool calls share
+in-flight child loads.
+
+### Portal keeps a sent prompt on screen until the transcript shows it (#590)
+
+A sent prompt stays in the pending strip until the transcript shows it or the
+user cancels it, including across stalled live streams, older history loads,
+reconnects, and same-tab page reloads (saved in tab `sessionStorage` and
+restored for prompts under 24 hours old; expired entries for a session are
+removed lazily when that session is next listed, or when the tab closes). Five
+known defects remain in `docs/botdocs/issue-590/implementation-report.md`.
+
+### Portal keeps the workspace open while renewing Entra sign-in (#606)
+
+Protected portal requests, downloads, admission checks, and WebSocket connects
+share one quiet Entra token renewal per tab, retry once on HTTP 401 or WebSocket
+4401 after forced renewal, and keep the open workspace and unsent draft in place
+while showing a **Sign in again** bar when interactive sign-in is needed. Known
+gap: a prompt sent while interactive sign-in is needed or while quiet renewal
+fails is still lost (as on `main`), and `packages/sdk/api/index.d.ts` does not
+yet list the new optional callback arguments.
+
+### Workflows pause on incompatible tool changes and support audited readmission (#580)
+
+Compatible tool schema edits no longer fail running Workflows. An incompatible
+tool call pauses the run before the step can take a failure route, notifies the
+coordinator (`tools_changed`), and lets the coordinator or owner review the
+change and `readmit` the interrupted step without losing completed work. Adds
+additive CMS migration `0113` and Workflow controller `1.4.0` (`1.3.0` stays
+frozen). Upgrade all workers before changing a tool incompatibly or readmitting
+a Workflow; re-running a Workflow after a readmission is currently refused.
+
+### A session that was told to end always ends (#594)
+
+Once an end command (`done`, `cancel`, or `delete`) is read, a session with busy
+sub-agents blocks new turns, sends a not-delivered notice for messages it reads
+and drops, and limits waiting on busy children to 60 seconds before ending in
+the requested terminal state instead of stalling or being marked failed. An
+active turn can delay reading the end command, and a child command started near
+the 60-second wait limit may finish slightly after it. Session orchestration
+`1.0.89` is updated in place (no release tag holds `1.0.89`). Known limits:
+messages queued before the end command, messages right behind the last sub-agent
+report, and messages still waiting when the 60-second child wait ends are not
+reported as not delivered.
+
+### Local test suite reliability and durable-signal test fixes (#595, #597)
+
+Updates 13 local tests across five files to match durable signals expectations
+(PR #596 by `@andrewkcchung`) and removes common causes of random local test
+failures (#597): affected non-model tests now use a scripted model, live-model
+files listed in `packages/sdk/test/real-model-files.json` run two at a time
+behind a shared rate-limit gateway that flags refusals as
+`MODEL REQUEST REFUSED`, and `PS_TEST_SECOND_MODEL` configures the second model
+when no provider serves Claude.
+
 ### Copilot integration id on a github provider type
 
 A `github` provider type may set `copilotIntegrationId`. Sessions of that type
@@ -12,6 +84,20 @@ the image-support model lookup and the opt-in LLM distiller. Sessions of every
 other type keep the runtime's default id. The catalog load refuses the field
 on a non-`github` type and refuses a malformed value. See
 `docs/developer/reference/configuration.md`.
+
+### Portal interactions while the page still loads
+
+On a phone, a tap on the Canvas or Workflow button is no longer lost while the
+page still loads, and a pane opened then stays open. On desktop, a column
+opened or closed before the first session becomes active stays as set when that
+session loads without overwriting untouched stored columns or pane widths when
+the profile arrives; pressing Back right after clicking another session (by
+shortcut or toolbar button) records the pending click first so Back steps back
+one session instead of two (deferring the redraw during that flush so clicking
+a radio button label still selects the radio button); focus handoff after a
+package action completes on the committed DOM removal rather than a frame
+timer; and a Workflow header for a run from another day shrinks inside a narrow
+pane without overflowing.
 
 ### Safari 27.3 mobile composer viewport pan and layout height
 

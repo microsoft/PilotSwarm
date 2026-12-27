@@ -12902,7 +12902,7 @@ function Toolbar({ controller, mobile, moa = null, viewNavigation = null, canvas
 
     const renderButton = (def) => {
         const button = React.createElement(IconButton, {
-            key: def.badge ? undefined : def.key,
+            key: def.key,
             icon: def.icon,
             label: def.label,
             onClick: def.onClick,
@@ -12911,7 +12911,9 @@ function Toolbar({ controller, mobile, moa = null, viewNavigation = null, canvas
         });
         // Defs with corner markers wrap in the positioning span: yellow
         // top-right = unseen changes, green bottom-left = canvas has content.
-        return (def.badge || def.loadedDot)
+        // They wrap without a marker too: a span that comes and goes makes a
+        // new button, and a tap that began on the old one is lost.
+        return "badge" in def
             ? React.createElement("span", { key: def.key, className: "ps-canvas-toggle" },
                 button,
                 def.loadedDot ? React.createElement("span", { className: "ps-canvas-loaded-dot", "aria-hidden": "true" }) : null,
@@ -18311,7 +18313,7 @@ function AdminGhcpSection({ view, draftRef, onBeginEdit, onCancelEdit, onClear, 
                     }, view.loading ? "Refreshing..." : "Refresh")));
 }
 
-export function createWebPilotSwarmController({ transport, mode = "remote", branding = null, docs = null } = {}) {
+export function createWebPilotSwarmController({ transport, mode = "remote", branding = null, docs = null, sentPrompts = null } = {}) {
     clearBrowserPreferenceCache();
     // Rich prose is the right default on a desktop transcript; on a phone the
     // terminal view fits far more per screen and does not reflow wide content.
@@ -18329,7 +18331,7 @@ export function createWebPilotSwarmController({ transport, mode = "remote", bran
     // Only the initial device default. A saved value for this device wins
     // when the profile loads, including an explicit mobile opt-out.
     store.dispatch({ type: "ui/touchScale", enabled: isNarrowViewport });
-    return new PilotSwarmUiController({ store, transport });
+    return new PilotSwarmUiController({ store, transport, sentPrompts });
 }
 
 export function PilotSwarmWebApp({ controller, suspended = false, moa = null, viewNavigation = null }) {
@@ -18627,7 +18629,10 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
     // survives toggling. A session switch remounts fresh via the key below.
     const [mobileCanvasEverOpened, setMobileCanvasEverOpened] = React.useState(false);
     const [desktopCanvasEverOpened, setDesktopCanvasEverOpened] = React.useState(false);
+    const paneSessionRef = React.useRef(null);
     React.useEffect(() => {
+        const previousSessionId = paneSessionRef.current;
+        paneSessionRef.current = canvasShellView.sessionId || null;
         const pending = mobilePendingPaneRef.current;
         mobilePendingPaneRef.current = null;
         setDesktopCanvasEverOpened(false);
@@ -18639,6 +18644,8 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
             setMobilePane(pending.pane);
             return;
         }
+        // The page just opened its first session: a pane that the person opened before that stays.
+        if (!previousSessionId) return;
         setMobilePane((current) => (current === "canvas" ? (paneBeforeCanvasRef.current || "workspace") : current));
         setMobileCanvasEverOpened(false);
     }, [canvasShellView.sessionId]);

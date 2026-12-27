@@ -29,7 +29,7 @@ import { createApiRouter } from "../api/router.js";
 
 import { PortalRuntime, portalRuntimeOptions } from "../runtime.js";
 
-const EVERY_HOST = ["replace_definition", "publish", "publish_and_start", "start", "set_vars", "pause", "resume", "cancel", "approval_respond"];
+const EVERY_HOST = ["replace_definition", "publish", "publish_and_start", "start", "set_vars", "pause", "resume", "cancel", "approval_respond", "readmit"];
 const MILESTONE = ["stop", "test", "test_respond", "test_advance"];
 
 /**
@@ -99,9 +99,9 @@ test("with a person's commands on, it advertises the controller version and the 
     delete process.env.PILOTSWARM_WORKFLOW_TEST_MODE;
     try {
         for (const [config, controllerVersion, operations] of [
-            [{ workflowCommands: {} }, "1.3.0", [...EVERY_HOST, "stop"]],
-            [{ workflowCommands: { testMode: false } }, "1.3.0", [...EVERY_HOST, "stop"]],
-            [{ workflowCommands: { testMode: true } }, "1.3.0", [...EVERY_HOST, ...MILESTONE]],
+            [{ workflowCommands: {} }, "1.4.0", [...EVERY_HOST, "stop"]],
+            [{ workflowCommands: { testMode: false } }, "1.4.0", [...EVERY_HOST, "stop"]],
+            [{ workflowCommands: { testMode: true } }, "1.4.0", [...EVERY_HOST, ...MILESTONE]],
         ]) {
             const h = await bootstrapHarness({ config });
             try {

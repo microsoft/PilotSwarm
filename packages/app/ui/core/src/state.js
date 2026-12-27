@@ -522,6 +522,7 @@ export function createInitialState({ mode = "local", branding = null, docs = nul
             // the defaults over a stored view before it has seen it).
             sessionViews: {},
             sessionViewsLoaded: false,
+            viewBeforeSession: null,
             sessionViewDevice: null,
             statsViewMode: "session",
             prompt: "",

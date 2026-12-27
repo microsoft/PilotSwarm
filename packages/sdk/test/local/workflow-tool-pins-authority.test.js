@@ -136,7 +136,7 @@ describe("FB-032 deployment compatibility", () => {
             first.description = "Changed description.";
             await expect(authorize("store_fact")).resolves.toBeDefined();
             await expect(authorize("first")).resolves.toBeDefined();
-            first.parameters = { type: "object", properties: { changed: { type: "string" } } };
+            first.parameters = { type: "object", properties: { changed: { type: "string" } }, required: ["changed"] };
             await expect(authorize("first")).rejects.toThrow("Tool 'first' is unavailable or its contract changed");
             source.tools.delete("first");
             await expect(authorize("first")).rejects.toThrow("Tool 'first' is unavailable");

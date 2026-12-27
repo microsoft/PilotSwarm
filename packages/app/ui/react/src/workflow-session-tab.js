@@ -315,68 +315,107 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
             // S2UI-F3: as the picker chooses it, so a selected or remembered Workflow does not keep the locked one on screen.
             if (onChooseDefinition) onChooseDefinition(result.receipt.definitionId, "definition");
             else setTab(sessionDefinitionChoice(result.receipt.definitionId, { view: "definition" }).patch);
-        } else setPackageNotice(sessionRefusal("Copy refused", result, "no copy was made."));
+            return true;
+        }
+        setPackageNotice(sessionRefusal("Copy refused", result, "no copy was made."));
+        return false;
     };
     const useNewer = async () => {
         setPackageBusy("update");
         setPackageNotice(null);
         const result = await controller.updateSessionWorkflowPackage(ownerId, { definitionId: definition.definitionId });
         setPackageBusy(null);
-        if (result?.ok) setTab({ sessionRevision: "newest" });
-        else setPackageNotice(sessionRefusal("Update refused", result, "the newer version was not taken."));
+        if (result?.ok) {
+            setTab({ sessionRevision: "newest" });
+            return true;
+        }
+        setPackageNotice(sessionRefusal("Update refused", result, "the newer version was not taken."));
+        return false;
     };
     // Review R4-3, R5-1, R6-1, R6-2: this row owns the focus after a package action (Make a copy, Use it for the next
-    // Workflow; from Package on a phone, a button of its own elsewhere). The action takes a ticket { definitionId,
-    // fromRevision, expectedRevision } (Use newer: the revision it adds; Make a copy: fromRevision). When it settles, one
-    // frame later, the focus moves only if every condition holds:
-    //   the row          | still mounted and connected, for the ticket's definition     | else: nothing
-    //   its revision     | fromRevision or expectedRevision                              | else: nothing
+    // Workflow; from Package on a phone, a button of its own elsewhere). The action captures its initiating control before
+    // awaiting and completes the handoff on the committed render where that control leaves the DOM, only if every condition holds:
+    //   the row          | still mounted and connected, for the ticket's definition     | else: cancelled
+    //   its revision     | fromRevision or expectedRevision                              | else: cancelled
     //   the focus        | none, the body, or a removed element (Package, Use newer)     | on any connected element: left alone
     // and then goes to the first of Package, Make a copy, Use newer, the Rev picker that is in this row. The ticket is
-    // cancelled on unmount (a copy shown, another definition) and on a change to any other revision.
+    // cancelled on refusal, unmount, superseding action, an intentional focus move, or a change to another definition/revision.
     const rowRef = React.useRef(null);
     const handoff = React.useRef(null);
     const shownNow = React.useRef(null);
     shownNow.current = { definitionId: definition.definitionId, revision };
-    const cancelHandoff = () => {
+    const cancelHandoff = React.useCallback(() => {
         const pending = handoff.current;
         handoff.current = null;
-        if (pending?.frame && typeof window !== "undefined") window.cancelAnimationFrame(pending.frame);
-    };
-    React.useEffect(() => cancelHandoff, []);
-    React.useEffect(() => {
-        const pending = handoff.current;
-        if (pending && (pending.definitionId !== definition.definitionId
-            || (revision !== pending.fromRevision && revision !== pending.expectedRevision))) cancelHandoff();
-    }, [definition.definitionId, revision]);
-    const runPackageAction = async (action, expectedRevision = revision) => {
+        pending?.cleanup?.();
+    }, []);
+    const completeHandoff = React.useCallback(() => {
+        const ticket = handoff.current;
+        if (!ticket?.settled || typeof document === "undefined") return;
+        const row = rowRef.current;
+        const shown = shownNow.current;
+        if (!row?.isConnected || shown.definitionId !== ticket.definitionId) { cancelHandoff(); return; }
+        if (shown.revision !== ticket.fromRevision && shown.revision !== ticket.expectedRevision) { cancelHandoff(); return; }
+        const active = document.activeElement;
+        if (active && active !== document.body && active.isConnected && active !== ticket.initiating) { cancelHandoff(); return; }
+        if (ticket.initiating?.isConnected) {
+            if (ticket.expectedRevision !== ticket.fromRevision && shown.revision === ticket.expectedRevision) cancelHandoff();
+            return;
+        }
         cancelHandoff();
-        const ticket = { definitionId: definition.definitionId, fromRevision: revision, expectedRevision, frame: 0 };
+        if (active && active !== document.body && active.isConnected) return;
+        const target = ["[data-action='package']", "[data-action='copy']", "[data-action='use-newer']", ".ps-wf-picker.is-revision select"]
+            .map(selector => row.querySelector(`${selector}:not([hidden] *)`)).find(Boolean);
+        target?.focus();
+    }, [cancelHandoff]);
+    React.useEffect(() => cancelHandoff, [cancelHandoff]);
+    React.useLayoutEffect(() => {
+        const pending = handoff.current;
+        if (!pending) return;
+        if (pending.definitionId !== definition.definitionId
+            || (revision !== pending.fromRevision && revision !== pending.expectedRevision)) {
+            cancelHandoff();
+            return;
+        }
+        if (pending.settled) completeHandoff();
+    });
+    const runPackageAction = async (action, expectedRevision = revision, actionName = null, trigger = null) => {
+        cancelHandoff();
+        const row = rowRef.current;
+        const active = typeof document !== "undefined" ? document.activeElement : null;
+        const initiating = active && active !== document.body && row?.contains(active)
+            ? active
+            : (trigger && row?.contains(trigger) ? trigger
+                : (actionName ? row?.querySelector(`[data-action='package'], [data-action='${actionName}']`) ?? null : null));
+        const ticket = { definitionId: definition.definitionId, fromRevision: revision, expectedRevision, initiating, settled: false, cleanup: null };
+        if (typeof document !== "undefined") {
+            const onFocusIn = event => {
+                if (handoff.current !== ticket) return;
+                const target = event.target;
+                if (target && target !== document.body && target !== ticket.initiating) cancelHandoff();
+            };
+            document.addEventListener("focusin", onFocusIn, true);
+            ticket.cleanup = () => document.removeEventListener("focusin", onFocusIn, true);
+        }
         handoff.current = ticket;
-        await action();
-        if (handoff.current !== ticket || typeof window === "undefined") return;
-        ticket.frame = window.requestAnimationFrame(() => {
-            if (handoff.current !== ticket) return;
-            handoff.current = null;
-            const row = rowRef.current;
-            const shown = shownNow.current;
-            if (!row?.isConnected || shown.definitionId !== ticket.definitionId) return;
-            if (shown.revision !== ticket.fromRevision && shown.revision !== ticket.expectedRevision) return;
-            const active = document.activeElement;
-            if (active && active !== document.body && active.isConnected) return;
-            const target = ["[data-action='package']", "[data-action='copy']", "[data-action='use-newer']", ".ps-wf-picker.is-revision select"]
-                .map(selector => row.querySelector(`${selector}:not([hidden] *)`)).find(Boolean);
-            target?.focus();
-        });
+        let ok = false;
+        try {
+            ok = Boolean(await action());
+        } finally {
+            if (handoff.current === ticket && !ok) cancelHandoff();
+        }
+        if (handoff.current !== ticket) return;
+        ticket.settled = true;
+        completeHandoff();
     };
     // Use it for the next Workflow adds the definition's next revision.
     const newerRevision = definition.revisions.reduce((top, item) => Math.max(top, item.revision ?? 0), 0) + 1;
     const packageActions = [
         packageWords && mayChange ? { action: "copy", label: "Make a copy", glyph: "copy", disabled: packageBusy !== null,
-            onClick: () => runPackageAction(copy),
+            onClick: event => runPackageAction(copy, revision, "copy", event?.currentTarget),
             title: packageBusy === "copy" ? "Making a copy…" : `make an editable copy of ${definition.name} in this session, at revision 1` } : null,
         packageWords?.update && mayChange ? { action: "use-newer", label: "Use it for the next Workflow", glyph: "use-newer", disabled: packageBusy !== null,
-            onClick: () => runPackageAction(useNewer, newerRevision), title: packageBusy === "update" ? "Taking it…"
+            onClick: event => runPackageAction(useNewer, newerRevision, "use-newer", event?.currentTarget), title: packageBusy === "update" ? "Taking it…"
                 : `${packageWords.update}: Workflows already started keep the version they started with` } : null,
     ].filter(Boolean);
     const removeButton = commands ? h(WorkflowToolButton, { label: "Delete…", glyph: "delete", "data-action": "delete", disabled: !deleteEnabled, title: deleteTitle,

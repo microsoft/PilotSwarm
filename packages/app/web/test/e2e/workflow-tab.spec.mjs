@@ -330,7 +330,10 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
         const fitted = await settledView(graph);
         await controls.getByRole("button", { name: "Zoom in", exact: true }).click();
         await expect.poll(async () => (await viewportOf()).scale).toBeGreaterThan(fitted.scale * 1.05);
+        // Each click starts at the scale of that moment, so the movement before it has to end first.
+        await settledView(graph);
         await controls.getByRole("button", { name: "Zoom out", exact: true }).click();
+        await settledView(graph);
         await controls.getByRole("button", { name: "Zoom out", exact: true }).click();
         await expect.poll(async () => (await viewportOf()).scale).toBeLessThan(fitted.scale * 0.95);
         await controls.getByRole("button", { name: "Fit to screen", exact: true }).click();
@@ -788,14 +791,15 @@ const FIXTURE_READ_MODEL = {
 test("a workflow's read model failure is shown beside its graph, and Retry reads it again", async ({ page }) => {
     const errors = [];
     page.on("pageerror", collectPageErrors(errors));
-    let failReads = true;
+    // While the page loads, the portal reads several times: a read succeeds only once the person has pressed Retry.
+    const retryPressed = () => page.evaluate(() => window.retryPressed === true);
     let reads = 0;
     await routeApi(page, {
         workflowEvents: FIXTURE_EVENTS,
         workflowState: { title: "Workflow: watch-flow", status: "running" },
-        onReadWorkflow: (route) => {
+        onReadWorkflow: async (route) => {
             reads += 1;
-            return failReads
+            return !await retryPressed()
                 ? route.fulfill({ status: 503, json: { ok: false, error: { code: "SERVICE_UNAVAILABLE", message: "The workflow store is not reachable." } } })
                 : route.fulfill({ json: { ok: true, result: FIXTURE_READ_MODEL } });
         },
@@ -815,7 +819,7 @@ test("a workflow's read model failure is shown beside its graph, and Retry reads
     await shot(page, "read-model-failed");
     const failed = reads;
     expect(failed).toBeGreaterThan(0);
-    failReads = false;
+    await page.evaluate(() => document.addEventListener("click", ({ target }) => { if (target.closest("button")?.textContent === "Retry") window.retryPressed = true; }, true));
     await alert.getByRole("button", { name: "Retry", exact: true }).click();
     await expect(alert).toHaveCount(0);
     await expect(pollState).toHaveText("✓changed");

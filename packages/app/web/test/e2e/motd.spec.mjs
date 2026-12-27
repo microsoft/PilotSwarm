@@ -176,7 +176,8 @@ test("an empty current-message reply does not break the portal", async ({ page }
 // note and button) is 1 px smaller; the desktop keeps its sizes.
 for (const [sizeName, size, touch] of DIALOG_SIZES.filter(([name]) => name !== "320x640")) {
     test(`dialog shell Message of the day at ${sizeName}: ${touch ? "each text 1 px smaller" : "sizes as before"}`, async ({ browser }) => {
-        const context = await browser.newContext({ viewport: size, hasTouch: touch, isMobile: touch });
+        // The sizes are looked up by the text, and the text has a date: the same zone everywhere.
+        const context = await browser.newContext({ viewport: size, hasTouch: touch, isMobile: touch, timezoneId: "UTC" });
         const page = await context.newPage();
         const f = await fixture(page, { current: message({ bodyMd: "## Welcome\n### Today\nUse the portal.", toAt: "2090-01-01T00:00:00Z" }) });
         try {

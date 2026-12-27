@@ -4,6 +4,7 @@ import type { CapabilityState } from "../capability-catalog.js";
 import type { SerializableSessionConfig, SessionOwnerInfo } from "../types.js";
 import { sessionApprovalForPermissionRequest } from "../permissions.js";
 import type { WorkflowPackageLabel } from "./package-pins.js";
+import { isJsonObject, type JsonValue } from "./json.js";
 import { CANVAS_SLOT_ERROR, WORKFLOW_SCRIPT_MUST_NAME_CANVAS, normalizeCanvasSlot } from "../canvas-support.js";
 
 export const WORKFLOW_TOOL_POLICY = "node-parent-tools-v1" as const;
@@ -15,6 +16,10 @@ export interface WorkflowToolGrant {
     mcpServerName?: string;
     mcpToolName?: string;
     schemaHash: string;
+    /** Absent on hash-only admissions. Keep schemaHash for legacy readers and strict spawn grants. */
+    schema?: JsonValue;
+    contractHash?: string;
+    descriptionHash?: string;
 }
 
 export interface WorkflowAgentStepBinding {
@@ -67,6 +72,20 @@ export interface WorkflowAgentToolContext {
 
 export class WorkflowToolAuthorityError extends Error {}
 
+export type WorkflowToolChange = {
+    tool: string;
+    kind: "removed" | "unknown" | "incompatible" | "description" | "compatible" | "added";
+    admitted: JsonValue;
+    current: JsonValue;
+};
+
+export class WorkflowToolChangedError extends WorkflowToolAuthorityError {
+    readonly code = "WORKFLOW_TOOL_CHANGED";
+    constructor(readonly changes: WorkflowToolChange[], message = `Tool '${changes[0].tool}' is unavailable or its contract changed since workflow admission.`) {
+        super(message);
+    }
+}
+
 /**
  * The refusal when the calling session has no live tool context on this worker to hand to a workflow (no warm session, or
  * none recorded for it). spawn_workflow answers it with this code and these words, which an agent can relay as they are.
@@ -97,7 +116,9 @@ export function readWorkflowToolBinding(value: unknown): WorkflowToolBinding | n
         || !("capabilities" in value) || !value.capabilities || typeof value.capabilities !== "object"
         || !("selections" in value.capabilities) || !Array.isArray(value.capabilities.selections)
         || !("tools" in value) || !Array.isArray(value.tools)
-        || !value.tools.every(tool => tool && typeof tool.name === "string" && typeof tool.schemaHash === "string")
+        || !value.tools.every(tool => tool && typeof tool.name === "string" && typeof tool.schemaHash === "string"
+            && (tool.schema === undefined ? tool.contractHash === undefined
+                : tool.contractHash === createHash("sha256").update(canonical(tool.schema)).digest("hex")))
         || !("sourceRevisions" in value) || !value.sourceRevisions || typeof value.sourceRevisions !== "object"
         || !("excludedTools" in value) || !Array.isArray(value.excludedTools)
         || !("boundAgentFingerprint" in value) || typeof value.boundAgentFingerprint !== "string") {
@@ -167,6 +188,12 @@ export function readWorkflowToolBinding(value: unknown): WorkflowToolBinding | n
         }
     }
     return value as WorkflowToolBinding;
+}
+
+/** A nested Start inherits its immediate parent's grant, not that parent's state-specific snapshots. */
+export function workflowChildBinding(parent: WorkflowToolBinding, parentSessionId: string): WorkflowToolBinding {
+    const { agentStepBindings: _drop, ...base } = parent;
+    return { ...base, parentSessionId };
 }
 
 export function workflowAgentStepBinding(binding: WorkflowToolBinding, stateId: string): WorkflowToolBinding {
@@ -296,13 +323,76 @@ function canonical(value: unknown): string {
     return JSON.stringify(value);
 }
 
-export function workflowToolGrant(tool: Pick<WorkflowToolMetadata, "name" | "namespacedName" | "mcpServerName" | "mcpToolName"> & { input_schema?: unknown }): WorkflowToolGrant {
+const annotations = new Set(["description", "title", "examples", "$comment"]);
+const schemaMaps = new Set(["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"]);
+const schemaFields = new Set(["items", "additionalProperties", "additionalItems", "propertyNames", "not", "if", "then", "else",
+    "contains", "unevaluatedItems", "unevaluatedProperties", "contentSchema", "oneOf", "anyOf", "allOf", "prefixItems"]);
+
+// Only schema positions contain annotations. A property called "title" and a const object's "description" are data.
+function normalizedSchema(value: JsonValue): JsonValue {
+    if (Array.isArray(value)) return value.map(normalizedSchema);
+    if (!isJsonObject(value)) return value;
+    return Object.fromEntries(Object.entries(value).filter(([key]) => !annotations.has(key)).map(([key, field]) => [
+        key, schemaMaps.has(key) && isJsonObject(field)
+            ? Object.fromEntries(Object.entries(field).map(([name, child]) => [name, normalizedSchema(child)]))
+            : schemaFields.has(key) ? normalizedSchema(field) : field,
+    ]));
+}
+
+// Widen only positive positions. In particular, widening a oneOf arm can invalidate an existing value.
+function compatibleSchema(before: JsonValue, after: JsonValue): boolean {
+    if (canonical(before) === canonical(after)) return true;
+    if (!isJsonObject(before) || !isJsonObject(after)) return false;
+    for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+        const a = before[key], b = after[key];
+        if (canonical(a) === canonical(b) && Object.hasOwn(before, key) === Object.hasOwn(after, key)) continue;
+        if (key === "properties" && isJsonObject(b) && (a === undefined || isJsonObject(a))) {
+            if (!Object.entries(a ?? {}).every(([name, old]) => Object.hasOwn(b, name) && compatibleSchema(old, b[name]))) return false;
+        } else if (key === "enum" && Array.isArray(a) && Array.isArray(b)) {
+            const allowed = new Set(b.map(canonical));
+            if (a.some(item => !allowed.has(canonical(item)))) return false;
+        } else if ((key === "items" || key === "additionalProperties") && isJsonObject(a) && isJsonObject(b)) {
+            if (!compatibleSchema(a, b)) return false;
+        } else if ((key === "allOf" || key === "anyOf" || key === "prefixItems") && Array.isArray(a) && Array.isArray(b)) {
+            if (a.length !== b.length || !a.every((schema, index) => compatibleSchema(schema, b[index]))) return false;
+        } else return false;
+    }
+    return true;
+}
+
+export function compareWorkflowTool(grant: WorkflowToolGrant, current?: WorkflowToolGrant): WorkflowToolChange | null {
+    if (current && grant.schemaHash === current.schemaHash) {
+        if (!grant.descriptionHash || !current.descriptionHash || grant.descriptionHash === current.descriptionHash) return null;
+        return { tool: grant.name, kind: "description", admitted: grant.schema ?? null, current: current.schema ?? null };
+    }
+    const admitted = grant.schema ?? null;
+    const kind = !current ? "removed"
+        : grant.schema === undefined && workflowToolGrantHashMatches(grant, current.schemaHash) ? "description"
+        : grant.schema === undefined || current.schema === undefined ? "unknown"
+            : grant.contractHash === current.contractHash && canonical(admitted) === canonical(current.schema) ? "description"
+                : compatibleSchema(admitted, current.schema) ? "compatible" : "incompatible";
+    return { tool: grant.name, kind, admitted, current: current?.schema ?? null };
+}
+
+export function checkWorkflowContract(grant: WorkflowToolGrant, current?: WorkflowToolGrant): WorkflowToolChange | null {
+    const change = compareWorkflowTool(grant, current);
+    if (change && change.kind !== "compatible" && change.kind !== "description") throw new WorkflowToolChangedError([change]);
+    return change;
+}
+
+export function workflowToolGrant(tool: Pick<WorkflowToolMetadata, "name" | "namespacedName" | "mcpServerName" | "mcpToolName"> & {
+    input_schema?: unknown; description?: string;
+}): WorkflowToolGrant {
+    const full = canonical(tool.input_schema ?? {});
+    const schema = normalizedSchema(JSON.parse(full));
     return {
         name: tool.name,
         ...(tool.namespacedName ? { namespacedName: tool.namespacedName } : {}),
         ...(tool.mcpServerName ? { mcpServerName: tool.mcpServerName } : {}),
         ...(tool.mcpToolName ? { mcpToolName: tool.mcpToolName } : {}),
-        schemaHash: createHash("sha256").update(canonical(tool.input_schema ?? {})).digest("hex"),
+        schemaHash: createHash("sha256").update(full).digest("hex"),
+        ...(typeof tool.description === "string" ? { descriptionHash: createHash("sha256").update(tool.description).digest("hex") } : {}),
+        schema, contractHash: createHash("sha256").update(canonical(schema)).digest("hex"),
     };
 }
 
@@ -345,7 +435,7 @@ function isExcluded(tool: WorkflowToolGrant, exclusions: readonly string[]): boo
 }
 
 export function captureWorkflowTools(tools: WorkflowToolMetadata[], exclusions: readonly string[] = []): WorkflowToolGrant[] {
-    return tools.filter(tool => allowedWorkflowTool(tool) && !isExcluded(workflowToolGrant(tool), exclusions)).map(workflowToolGrant);
+    return tools.filter(allowedWorkflowTool).map(workflowToolGrant).filter(tool => !isExcluded(tool, exclusions));
 }
 
 export function resolveWorkflowTool(
@@ -363,8 +453,18 @@ export function resolveWorkflowTool(
         && tool.namespacedName === grant.namespacedName
         && tool.mcpServerName === grant.mcpServerName
         && tool.mcpToolName === grant.mcpToolName);
-    if (matches.length !== 1 || !workflowToolGrantHashMatches(grant, workflowToolGrant(matches[0]).schemaHash)) {
-        throw new Error(`Tool '${name}' is unavailable or its contract changed since workflow admission.`);
+    try {
+        checkWorkflowContract(grant, matches.length === 1 ? workflowToolGrant(matches[0]) : undefined);
+    } catch (error) {
+        if (!(error instanceof WorkflowToolChangedError)) throw error;
+        for (const other of grants) {
+            if (other === grant || !allowedWorkflowTool(other) || isExcluded(other, exclusions)) continue;
+            const live = offered.find(candidate => candidate.name === other.name && candidate.namespacedName === other.namespacedName
+                && candidate.mcpServerName === other.mcpServerName && candidate.mcpToolName === other.mcpToolName);
+            const change = compareWorkflowTool(other, live ? workflowToolGrant(live) : undefined);
+            if (change && change.kind !== "description") error.changes.push(change);
+        }
+        throw error;
     }
     return matches[0];
 }

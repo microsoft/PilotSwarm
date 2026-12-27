@@ -35,6 +35,8 @@ import { approvalOwnerIn, recordApprovalIn, WorkflowApprovalStore } from "./appr
 import { workflowControllerFeatures } from "./controller-features.js";
 import { effectiveLevelDetail } from "./input-policy.js";
 import { promptSafeJson } from "./parent-messages.js";
+import { changedGrants, describeToolChanges } from "./tool-changes.js";
+import type { WorkflowToolBinding, WorkflowToolChange } from "./tool-policy.js";
 import {
     WORKFLOW_RERUN_MAX_COPY_BYTES,
     type MappedRerunExecution,
@@ -250,6 +252,8 @@ export interface WorkflowRunRow {
     kvRevision: number;
     /** While paused: the status a resume returns to. */
     pausedFrom: "admitted" | "running" | null;
+    toolPause?: JsonObject;
+    toolAudit?: JsonObject[];
     /** The controller version the run was admitted for (migration 0088); null for a run admitted before it. */
     controllerVersion: string | null;
     /** The run's accepted stop (migration 0088), written once; null when none was requested. */
@@ -263,7 +267,7 @@ export interface WorkflowRunRow {
     testScenario: string | null;
     /**
      * The run's deadline (migration 0088; limits.timeoutSeconds): the run's clock when it began (a test
-     * run's virtual clock) plus those seconds; null for a run without one. It is not paused with the run.
+     * run's virtual clock) plus those seconds. A tool pause moves its remaining time to tool_budget.
      */
     deadlineAt: Date | null;
     /**
@@ -323,6 +327,8 @@ export interface WorkflowDecisionInferenceSummary {
 }
 
 export interface WorkflowNodeExecutionRow {
+    toolChange?: JsonObject;
+    toolNoticeSent?: boolean;
     nodeExecutionId: string;
     runId: string;
     scopeId: string;
@@ -645,6 +651,10 @@ function runFrom(row: Row): WorkflowRunRow {
     if (mode !== "live" && mode !== "test") throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `Unknown run mode ${mode}.`);
     if (!isRunStatus(status)) throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `Unknown run status ${status}.`);
     if (testAgentMode !== null && testAgentMode !== "mocked" && testAgentMode !== "real") throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `Unknown test agent mode ${testAgentMode}.`);
+    if (row.tool_pause != null && (!isJsonObject(row.tool_pause) || typeof row.tool_pause.pauseId !== "string"
+        || (row.tool_pause.reason !== "tool_changed" && row.tool_pause.reason !== "needs_owner"))) {
+        throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", "Invalid stored tool pause.");
+    }
     return {
         runId: str(row, "run_id"), workflowSessionId: str(row, "workflow_session_id"), mode,
         revision: int(row, "revision"), yamlSha256: str(row, "yaml_sha256"), irSha256: str(row, "ir_sha256"),
@@ -654,6 +664,8 @@ function runFrom(row: Row): WorkflowRunRow {
         terminalOutput: jsonOrNull(row, "terminal_output"), terminalError: redactWorkflowErrorValue(jsonOrNull(row, "terminal_error")),
         createdAt: date(row, "created_at"), updatedAt: date(row, "updated_at"), finishedAt: dateOrNull(row, "finished_at"),
         kv: parseStoredJson(str(row, "kv"), "kv"), kvRevision: int(row, "kv_revision"), pausedFrom: pausedFromOf(row),
+        ...(status === "paused" && isJsonObject(row.tool_pause) ? { toolPause: row.tool_pause } : {}),
+        ...(Array.isArray(row.tool_audit) && row.tool_audit.length && row.tool_audit.every(isJsonObject) ? { toolAudit: row.tool_audit } : {}),
         controllerVersion: strOrNull(row, "controller_version"), stop: stopOf(row), virtualNow: dateOrNull(row, "virtual_now"),
         testScenario: strOrNull(row, "test_scenario"), deadlineAt: dateOrNull(row, "deadline_at"),
         testAgentPins: jsonOrNull(row, "test_agent_pins"),
@@ -700,6 +712,7 @@ function nodeFrom(row: Row): WorkflowNodeExecutionRow {
     if (state !== "pending" && state !== "completed") throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `Unknown node state ${state}.`);
     if (resultKind !== null && resultKind !== "business" && resultKind !== "runtime_error") throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `Unknown result kind ${resultKind}.`);
     return {
+        ...(row.tool_change ? { toolChange: JSON.parse(str(row, "tool_change")), toolNoticeSent: row.tool_notice_sent === true } : {}),
         nodeExecutionId: str(row, "node_execution_id"), runId: str(row, "run_id"), scopeId: str(row, "scope_id"),
         nodeId: str(row, "node_id"), ordinal: int(row, "ordinal"), nodeType: str(row, "node_type"),
         predecessorId: strOrNull(row, "predecessor_id"), arrivalRoute: strOrNull(row, "arrival_route"),
@@ -3742,6 +3755,9 @@ export class WorkflowStore {
                     `UPDATE ${this.t.runs} SET status = 'paused', paused_from = status, updated_at = now() WHERE run_id = $1 RETURNING *`, [run.runId]));
             } else {
                 if (run.status !== "paused") throw new WorkflowStoreError("RUN_NOT_PAUSED", `Run ${run.runId} is not paused (${run.status}).`, { status: run.status });
+                // TLA+: docs/formal/workflow/orchestration/WfPaused.tla Resume, Readmit
+                // TLA+: docs/formal/workflow/orchestration/WfToolReadmission.tla Manual, Resume
+                if (run.toolPause) throw new WorkflowStoreError("WORKFLOW_TOOL_CHANGED", "This pause requires readmit, not resume.");
                 ({ rows } = await client.query(
                     `UPDATE ${this.t.runs} SET status = paused_from, paused_from = NULL, updated_at = now() WHERE run_id = $1 RETURNING *`, [run.runId]));
             }
@@ -5561,10 +5577,184 @@ export class WorkflowStore {
         });
     }
 
-    /**
-     * Whether a run has work that still awaits its result: a pending node execution other than a parallel state's own
-     *, which waits on its branches' node executions and is not work.
-     */
+    /** A new ordinal fences the previous executor, but an interrupted visit did not use a business visit. */
+    async countToolInterruptions(runId: string, scopeId: string, nodeId: string, ordinal: number): Promise<number> {
+        const { rows } = await this.pool.query(`SELECT count(*)::integer AS interruptions FROM ${this.t.nodes}
+            WHERE run_id=$1 AND scope_id=$2 AND node_id=$3 AND ordinal<$4 AND winner='tool_changed'`,
+        [runId, scopeId, nodeId, ordinal]);
+        return int(rows[0], "interruptions");
+    }
+
+    // TLA+: docs/formal/workflow/orchestration/WfToolReadmission.tla Refuse
+    async pauseForToolChange(executionId: string, binding: WorkflowToolBinding, changes: WorkflowToolChange[], childId?: string): Promise<boolean> {
+        const visit = await this.readNodeExecution(executionId);
+        if (!visit || visit.state !== "pending") return false;
+        const observed = await this.readRun(visit.runId);
+        if (!observed || observed.mode !== "live") return false;
+        const ir = await this.readRevisionIr(observed.workflowSessionId, observed.revision, observed.irSha256);
+        const details = describeToolChanges(ir, visit.nodeId, binding, changes);
+        return this.transaction(async client => {
+            const id = observed.workflowSessionId;
+            if (!await this.lockLiveSession(client, id)) return false;
+            const run = await this.lockRun(client, visit.runId);
+            if (run.stop || (run.status !== "running" && run.status !== "paused")) return false;
+            if (childId) {
+                const { rows } = await client.query(`SELECT 1 FROM ${this.t.agentInvocations}
+                    WHERE node_execution_id = $1 AND child_session_id = $2 AND workflow_session_id = $3`, [executionId, childId, id]);
+                if (!rows.length) return false;
+            }
+            const at = await this.lockedClockText(client);
+            const error = { code: "WORKFLOW_TOOL_CHANGED", message: `Tool '${changes[0].tool}' changed since admission.`,
+                details: { tool: changes[0].tool, kind: changes[0].kind } };
+            const decided = await client.query(`UPDATE ${this.t.nodes} SET state='completed', outcome='tool_changed',
+                result_kind='runtime_error', winner='tool_changed', completed_at=$2, error=$3, tool_change=$4
+                WHERE node_execution_id=$1 AND state='pending' AND node_type=$5 AND (deadline_at IS NULL OR deadline_at > $2)
+                AND EXISTS (SELECT 1 FROM ${this.t.runs} WHERE run_id=$6 AND (deadline_at IS NULL OR deadline_at > $2))`,
+            [executionId, at, canonicalJson(error), canonicalJson({ ...details, pauseId: run.toolPause?.pauseId ?? executionId }),
+                childId ? "agent" : "script", run.runId]);
+            if (!decided.rowCount) return false;
+            if (!run.toolPause) {
+                const pause = { reason: "tool_changed", pauseId: executionId, stateId: visit.nodeId,
+                    tools: changes.map(change => ({ tool: change.tool, kind: change.kind })) };
+                await client.query(`UPDATE ${this.t.runs} SET status='paused', paused_from='running', tool_pause=$2,
+                    tool_budget=deadline_at-$3::timestamptz, deadline_at=NULL, updated_at=$3 WHERE run_id=$1`,
+                [run.runId, JSON.stringify(pause), at]);
+                await this.project(client, { sessionId: id, update: { state: "waiting", touch: true },
+                    events: [{ eventType: "workflow.paused", data: { runId: run.runId, ...pause } }] }, run);
+            }
+            return true;
+        });
+    }
+
+    async recordToolAnnotation(executionId: string, tool: string, hash: string): Promise<void> {
+        await this.transaction(async client => {
+            const id = await this.workflowOfNode(client, executionId);
+            if (!await this.lockLiveSession(client, id)) return;
+            const entry = { kind: "description", tool, hash };
+            await client.query(`UPDATE ${this.t.runs} r SET tool_audit = tool_audit || jsonb_build_array(
+                $2::jsonb || jsonb_build_object('at',clock_timestamp(),'executionId',$1::text))
+                FROM ${this.t.nodes} n WHERE n.node_execution_id=$1 AND n.run_id=r.run_id AND n.state='pending'
+                AND NOT r.tool_audit @> jsonb_build_array($2::jsonb)`, [executionId, JSON.stringify(entry)]);
+        });
+    }
+
+    async markToolNoticeSent(executionId: string): Promise<void> {
+        await this.pool.query(`UPDATE ${this.t.nodes} SET tool_notice_sent=TRUE
+            WHERE node_execution_id=$1 AND tool_change IS NOT NULL`, [executionId]);
+    }
+
+    // TLA+: docs/formal/workflow/orchestration/WfToolReadmission.tla Escalate, Approve, Readmit
+    async applyToolReadmission(input: {
+        workflowId: string; runId: string; pauseId: string; operationId: string; requestHash: string; actor: WorkflowActor;
+        coordinator: string; reason: string; action: "escalate" | "request" | "readmit"; approved: boolean; portalRequestId?: string;
+        prior: WorkflowToolBinding; fresh?: WorkflowToolBinding; parentGrant?: WorkflowToolBinding;
+        revision?: { number: number; yaml: string; compiled: WorkflowCompileResult };
+    }): Promise<JsonObject> {
+        const { workflowId, coordinator, actor, operationId, prior, fresh, revision } = input;
+        return this.transaction(async client => {
+            const refuse = (): never => { throw new WorkflowStoreError("FORBIDDEN", "Readmission requires the original owner and a live coordinator."); };
+            const owner = prior.owner;
+            const same = (candidate: AuthoritySession["owner"] | undefined) =>
+                candidate?.provider === owner.provider && candidate?.subject === owner.subject;
+            if (actor.kind === "system" || (actor.kind === "user" ? !same(actor) : actor.sessionId !== coordinator)) refuse();
+            const parent = await client.query(`SELECT state, is_system, deleted_at FROM ${this.t.sessions} WHERE session_id=$1 FOR SHARE`, [coordinator]);
+            if (!parent.rows[0] || parent.rows[0].is_system || parent.rows[0].deleted_at
+                || ["completed", "cancelled", "failed"].includes(parent.rows[0].state)
+                || !same(await approvalOwnerIn(client, this.schema, coordinator))) refuse();
+            const initialRow = await client.query(`SELECT * FROM ${this.t.definitions} WHERE workflow_session_id=$1`, [workflowId]);
+            const initial = initialRow.rows[0] ? definitionFrom(initialRow.rows[0]) : null;
+            if (initial?.sessionDefinitionId) {
+                await requireSessionStartLocked(client, this.schema, { ownerSessionId: coordinator, definitionId: initial.sessionDefinitionId,
+                    revision: revision?.number ?? initial.sessionRevision! }, revision?.compiled.yamlSha256 ?? initial.publishedYamlSha256!);
+            }
+            const pair = await this.lockSessionPair(client, workflowId, prior.parentSessionId);
+            if (!pair.workflow || pair.workflow.deleted || pair.workflow.parentSessionId !== prior.parentSessionId || !same(pair.workflow.owner)
+                || !pair.other || pair.other.deleted || !same(pair.other.owner) || pair.definition?.parentSessionId !== prior.parentSessionId) refuse();
+            if (!same(await approvalOwnerIn(client, this.schema, workflowId))) refuse();
+            if (coordinator !== prior.parentSessionId) {
+                // The pair lock holds the immediate parent's row through the child's grant replacement.
+                const immediate = await client.query(`SELECT state,
+                    COALESCE(creation_config->'workflowReadmissionBinding',creation_config->'workflowToolBinding')=$2::jsonb AS same_grant
+                    FROM ${this.t.sessions} WHERE session_id=$1 AND session_kind='workflow'`, [prior.parentSessionId, JSON.stringify(input.parentGrant)]);
+                if (!immediate.rows[0] || ["completed", "cancelled", "failed"].includes(immediate.rows[0].state)
+                    || (input.action === "readmit" && immediate.rows[0].same_grant !== true)
+                    || !same(await approvalOwnerIn(client, this.schema, prior.parentSessionId))) refuse();
+            }
+            const definition = await this.lockDefinition(client, workflowId);
+            const stored = await client.query(`SELECT kind, request_sha256, receipt FROM ${this.t.operations}
+                WHERE workflow_session_id=$1 AND operation_id=$2`, [workflowId, operationId]);
+            if (stored.rows[0]) {
+                if (stored.rows[0].kind !== "readmit" || stored.rows[0].request_sha256 !== input.requestHash) {
+                    throw new WorkflowStoreError("OPERATION_CONFLICT", "This operation ID was used for a different request.");
+                }
+                return { ...JSON.parse(stored.rows[0].receipt), replayed: true };
+            }
+            const run = await this.lockRun(client, input.runId);
+            const pause = run.toolPause;
+            if (run.workflowSessionId !== workflowId || run.mode !== "live" || run.status !== "paused" || run.stop
+                || !pause || pause.pauseId !== input.pauseId) throw new WorkflowStoreError("RUN_NOT_PAUSED", "This tool pause is no longer active.");
+            // TLA+: docs/formal/workflow/orchestration/WfToolReadmission.tla Readmit
+            // A script releases its native share before recording its result. While paused, no new visits can enter.
+            if (input.action !== "escalate") {
+                const busy = await client.query(`SELECT 1 FROM ${this.t.nodes} WHERE run_id=$1
+                    AND state='pending' AND node_type IN ('script','agent') LIMIT 1`, [run.runId]);
+                if (busy.rowCount) throw new WorkflowStoreError("WORKFLOW_TOOLS_UNAVAILABLE",
+                    "A parallel script or agent is still using the old grant. Retry readmission when it finishes. The run remains paused.");
+            }
+            const at = await this.lockedClockText(client);
+            const reason = redactThenClip(input.reason, 500);
+            const receipt: JsonObject = { workflowId, runId: run.runId, pauseId: input.pauseId, operation: "readmit", status: "paused" };
+            if (input.action === "escalate") {
+                if (pause.reason !== "tool_changed" || actor.kind !== "agent" || pause.ownerRequest) refuse();
+                await client.query(`UPDATE ${this.t.runs} SET tool_pause=$2, updated_at=$3 WHERE run_id=$1`,
+                    [run.runId, JSON.stringify({ ...pause, reason: "needs_owner", proposal: reason, revision: revision?.number ?? null }), at]);
+                receipt.pauseReason = "needs_owner";
+            } else if (input.action === "request") {
+                if (actor.kind !== "user") refuse();
+                if (pause.reason === "needs_owner" && (pause.revision ?? null) !== (revision?.number ?? null)) refuse();
+                receipt.pending = true;
+                await client.query(`UPDATE ${this.t.runs} SET tool_pause=$2, updated_at=$3 WHERE run_id=$1`,
+                    [run.runId, JSON.stringify({ ...pause, ownerRequest: { operationId, coordinator, reason, revision: revision?.number ?? null } }), at]);
+            } else {
+                if (!fresh || !same(fresh.owner) || fresh.parentSessionId !== prior.parentSessionId) return refuse();
+                const pending = isJsonObject(pause.ownerRequest) ? pause.ownerRequest : null;
+                if (pending?.operationId !== input.portalRequestId || (pending && (actor.kind !== "user"
+                    || pending.reason !== reason || pending.revision !== (revision?.number ?? null)))) {
+                    throw new WorkflowStoreError("OPERATION_CONFLICT", "The owner request changed during readmission.");
+                }
+                if (pause.reason === "needs_owner" && (!input.approved || (pause.revision ?? null) !== (revision?.number ?? null))) refuse();
+                const next = revision ? definition.currentRevision + 1 : run.revision;
+                if (revision) {
+                    if (!definition.sessionDefinitionId || revision.number <= (definition.sessionRevision ?? 0)) {
+                        throw new WorkflowStoreError("REVISION_CONFLICT", "Choose a newer compatible revision of the same definition.");
+                    }
+                    await this.insertRevision(client, workflowId, next, revision.yaml, revision.compiled, actor);
+                    await client.query(`UPDATE ${this.t.definitions} SET current_revision=$2, published_revision=$2, session_revision=$3,
+                        published_ir_sha256=$4, published_yaml_sha256=$5, semver=$6, updated_at=$7 WHERE workflow_session_id=$1`,
+                    [workflowId, next, revision.number, revision.compiled.irSha256, revision.compiled.yamlSha256, revision.compiled.version, at]);
+                }
+                const audit = { kind: "readmit", actor: await this.eventActorIn(client, actor), reason, at, pauseId: input.pauseId,
+                    fromHash: run.irSha256, toHash: revision?.compiled.irSha256 ?? run.irSha256, revision: revision?.number ?? definition.sessionRevision,
+                    changes: changedGrants(prior, fresh) };
+                const updated = await client.query(`UPDATE ${this.t.sessions}
+                    SET creation_config=jsonb_set(creation_config - 'workflowToolLabels', '{workflowReadmissionBinding}', $2::jsonb)
+                    WHERE session_id=$1 AND COALESCE(creation_config->'workflowReadmissionBinding',creation_config->'workflowToolBinding')=$3::jsonb`,
+                [workflowId, JSON.stringify(fresh), JSON.stringify(prior)]);
+                if (!updated.rowCount) throw new WorkflowStoreError("WORKFLOW_TOOL_CHANGED", "The grant changed during readmission.");
+                await client.query(`UPDATE ${this.t.runs} SET status='running', paused_from=NULL, tool_pause=NULL,
+                    deadline_at=$2::timestamptz + tool_budget, tool_budget=NULL, updated_at=$2,
+                    tool_audit=tool_audit || jsonb_build_array($3::jsonb), revision=$4, ir_sha256=$5, yaml_sha256=$6 WHERE run_id=$1`,
+                [run.runId, at, JSON.stringify(audit), next, audit.toHash, revision?.compiled.yamlSha256 ?? run.yamlSha256]);
+                receipt.status = "running";
+                await this.project(client, { sessionId: workflowId, update: { state: "running", touch: true },
+                    events: [{ eventType: "workflow.resumed", data: { runId: run.runId, reason, actor: audit.actor, readmitted: true } }] }, run);
+            }
+            await this.recordReceipt(client, workflowId, operationId, "readmit", input.requestHash, receipt);
+            return receipt;
+        });
+    }
+
+    /** A parallel state's own pending row waits on its branches and is not itself pending work. */
     async hasPendingNodes(runId: string): Promise<boolean> {
         const { rows } = await this.pool.query(
             `SELECT EXISTS (SELECT 1 FROM ${this.t.nodes} WHERE run_id = $1 AND state = 'pending' AND node_type <> 'parallel') AS pending`, [runId]);
@@ -5585,6 +5775,7 @@ export class WorkflowStore {
      * order they commit: a parallel state's join of the first k and its time
      * limit read that order (owner decision join-k-of-n, J1b).
      */
+    // TLA+: docs/formal/workflow/orchestration/WfToolReadmission.tla Finish
     async completeNode(nodeExecutionId: string, result: NodeResultInput, projection?: SessionProjection): Promise<{ won: boolean; node: WorkflowNodeExecutionRow }> {
         return this.transaction(async client => {
             const live = await this.lockLiveSession(client, await this.workflowOfNode(client, nodeExecutionId));
@@ -8953,6 +9144,8 @@ export class WorkflowStore {
             const live = await this.lockLiveSession(client, await this.workflowOfRun(client, input.runId));
             const run = await this.lockRun(client, input.runId);
             if (!live || !ACTIVE_RUN_STATUSES.includes(run.status)) return { result: "inactive" as const, run };
+            // TLA+: docs/formal/workflow/orchestration/WfToolReadmission.tla Clock
+            if (run.toolPause) return { result: "not_due" as const, remainingMs: 30_000 };
             if (run.deadlineAt === null) throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `Run ${run.runId} has no deadline to expire.`);
             const { rows: clock } = await client.query(
                 `SELECT reading.at >= run.deadline_at AS due,

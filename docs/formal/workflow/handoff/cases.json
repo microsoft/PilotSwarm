@@ -1336,5 +1336,371 @@
    "properties": [],
    "deadlock": true
   }
+ },
+ {
+  "id": "ch4.from-0",
+  "module": "ControllerHandoff",
+  "group": "design",
+  "spec": "Spec",
+  "config": "ch4.from-0.cfg",
+  "invariants": [
+   "TypeOK",
+   "Inv_GateHolds",
+   "Inv_NoCarryNull",
+   "Inv_ApprovalGated",
+   "Inv_NeverDown",
+   "Inv_CarryKept",
+   "Inv_DecisionOnLatest",
+   "Inv_DecisionAdmitted",
+   "Inv_Refresh"
+  ],
+  "properties": [
+   "Prop_Ends"
+  ],
+  "expected": "PASS",
+  "deadlock": true,
+  "note": "An execution admitted at 1.0.0 keeps its features on handoff to 1.4.0.",
+  "batch": "ch4",
+  "head": "design",
+  "tlc": {
+   "comment": "ch4.from-0 (ch4; expected PASS): An execution admitted at 1.0.0 keeps its features on handoff to 1.4.0.",
+   "spec": "Spec",
+   "constants": {
+    "Admitted": "0",
+    "CarryDecl": "TRUE",
+    "ApprovalDecl": "FALSE",
+    "DecisionDecl": "FALSE",
+    "GateBy": "\"admission\"",
+    "Target": "\"latest\"",
+    "N": "3",
+    "MaxCan": "2",
+    "LenientParse": "FALSE",
+    "Latest": "4",
+    "Feature120": "TRUE"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_GateHolds",
+    "Inv_NoCarryNull",
+    "Inv_ApprovalGated",
+    "Inv_NeverDown",
+    "Inv_CarryKept",
+    "Inv_DecisionOnLatest",
+    "Inv_DecisionAdmitted",
+    "Inv_Refresh"
+   ],
+   "properties": [
+    "Prop_Ends"
+   ],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ch4.from-1",
+  "module": "ControllerHandoff",
+  "group": "design",
+  "spec": "Spec",
+  "config": "ch4.from-1.cfg",
+  "invariants": [
+   "TypeOK",
+   "Inv_GateHolds",
+   "Inv_NoCarryNull",
+   "Inv_ApprovalGated",
+   "Inv_NeverDown",
+   "Inv_CarryKept",
+   "Inv_DecisionOnLatest",
+   "Inv_DecisionAdmitted",
+   "Inv_Refresh"
+  ],
+  "properties": [
+   "Prop_Ends"
+  ],
+  "expected": "PASS",
+  "deadlock": true,
+  "note": "An execution admitted at 1.1.0 keeps its features on handoff to 1.4.0.",
+  "batch": "ch4",
+  "head": "design",
+  "tlc": {
+   "comment": "ch4.from-1 (ch4; expected PASS): An execution admitted at 1.1.0 keeps its features on handoff to 1.4.0.",
+   "spec": "Spec",
+   "constants": {
+    "Admitted": "1",
+    "CarryDecl": "TRUE",
+    "ApprovalDecl": "TRUE",
+    "DecisionDecl": "FALSE",
+    "GateBy": "\"admission\"",
+    "Target": "\"latest\"",
+    "N": "3",
+    "MaxCan": "2",
+    "LenientParse": "FALSE",
+    "Latest": "4",
+    "Feature120": "TRUE"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_GateHolds",
+    "Inv_NoCarryNull",
+    "Inv_ApprovalGated",
+    "Inv_NeverDown",
+    "Inv_CarryKept",
+    "Inv_DecisionOnLatest",
+    "Inv_DecisionAdmitted",
+    "Inv_Refresh"
+   ],
+   "properties": [
+    "Prop_Ends"
+   ],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ch4.from-2",
+  "module": "ControllerHandoff",
+  "group": "design",
+  "spec": "Spec",
+  "config": "ch4.from-2.cfg",
+  "invariants": [
+   "TypeOK",
+   "Inv_GateHolds",
+   "Inv_NoCarryNull",
+   "Inv_ApprovalGated",
+   "Inv_NeverDown",
+   "Inv_CarryKept",
+   "Inv_DecisionOnLatest",
+   "Inv_DecisionAdmitted",
+   "Inv_Refresh"
+  ],
+  "properties": [
+   "Prop_Ends"
+  ],
+  "expected": "PASS",
+  "deadlock": true,
+  "note": "An execution admitted at 1.2.0 keeps its features on handoff to 1.4.0.",
+  "batch": "ch4",
+  "head": "design",
+  "tlc": {
+   "comment": "ch4.from-2 (ch4; expected PASS): An execution admitted at 1.2.0 keeps its features on handoff to 1.4.0.",
+   "spec": "Spec",
+   "constants": {
+    "Admitted": "2",
+    "CarryDecl": "TRUE",
+    "ApprovalDecl": "TRUE",
+    "DecisionDecl": "TRUE",
+    "GateBy": "\"admission\"",
+    "Target": "\"latest\"",
+    "N": "3",
+    "MaxCan": "2",
+    "LenientParse": "FALSE",
+    "Latest": "4",
+    "Feature120": "TRUE"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_GateHolds",
+    "Inv_NoCarryNull",
+    "Inv_ApprovalGated",
+    "Inv_NeverDown",
+    "Inv_CarryKept",
+    "Inv_DecisionOnLatest",
+    "Inv_DecisionAdmitted",
+    "Inv_Refresh"
+   ],
+   "properties": [
+    "Prop_Ends"
+   ],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ch4.from-3",
+  "module": "ControllerHandoff",
+  "group": "design",
+  "spec": "Spec",
+  "config": "ch4.from-3.cfg",
+  "invariants": [
+   "TypeOK",
+   "Inv_GateHolds",
+   "Inv_NoCarryNull",
+   "Inv_ApprovalGated",
+   "Inv_NeverDown",
+   "Inv_CarryKept",
+   "Inv_DecisionOnLatest",
+   "Inv_DecisionAdmitted",
+   "Inv_Refresh"
+  ],
+  "properties": [
+   "Prop_Ends"
+  ],
+  "expected": "PASS",
+  "deadlock": true,
+  "note": "An execution admitted at 1.3.0 keeps its features on handoff to 1.4.0.",
+  "batch": "ch4",
+  "head": "design",
+  "tlc": {
+   "comment": "ch4.from-3 (ch4; expected PASS): An execution admitted at 1.3.0 keeps its features on handoff to 1.4.0.",
+   "spec": "Spec",
+   "constants": {
+    "Admitted": "3",
+    "CarryDecl": "TRUE",
+    "ApprovalDecl": "TRUE",
+    "DecisionDecl": "TRUE",
+    "GateBy": "\"admission\"",
+    "Target": "\"latest\"",
+    "N": "3",
+    "MaxCan": "2",
+    "LenientParse": "FALSE",
+    "Latest": "4",
+    "Feature120": "TRUE"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_GateHolds",
+    "Inv_NoCarryNull",
+    "Inv_ApprovalGated",
+    "Inv_NeverDown",
+    "Inv_CarryKept",
+    "Inv_DecisionOnLatest",
+    "Inv_DecisionAdmitted",
+    "Inv_Refresh"
+   ],
+   "properties": [
+    "Prop_Ends"
+   ],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ch4.from-4",
+  "module": "ControllerHandoff",
+  "group": "design",
+  "spec": "Spec",
+  "config": "ch4.from-4.cfg",
+  "invariants": [
+   "TypeOK",
+   "Inv_GateHolds",
+   "Inv_NoCarryNull",
+   "Inv_ApprovalGated",
+   "Inv_NeverDown",
+   "Inv_CarryKept",
+   "Inv_DecisionOnLatest",
+   "Inv_DecisionAdmitted",
+   "Inv_Refresh"
+  ],
+  "properties": [
+   "Prop_Ends"
+  ],
+  "expected": "PASS",
+  "deadlock": true,
+  "note": "An execution admitted at 1.4.0 keeps its features on handoff to 1.4.0.",
+  "batch": "ch4",
+  "head": "design",
+  "tlc": {
+   "comment": "ch4.from-4 (ch4; expected PASS): An execution admitted at 1.4.0 keeps its features on handoff to 1.4.0.",
+   "spec": "Spec",
+   "constants": {
+    "Admitted": "4",
+    "CarryDecl": "TRUE",
+    "ApprovalDecl": "TRUE",
+    "DecisionDecl": "TRUE",
+    "GateBy": "\"admission\"",
+    "Target": "\"latest\"",
+    "N": "3",
+    "MaxCan": "2",
+    "LenientParse": "FALSE",
+    "Latest": "4",
+    "Feature120": "TRUE"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_GateHolds",
+    "Inv_NoCarryNull",
+    "Inv_ApprovalGated",
+    "Inv_NeverDown",
+    "Inv_CarryKept",
+    "Inv_DecisionOnLatest",
+    "Inv_DecisionAdmitted",
+    "Inv_Refresh"
+   ],
+   "properties": [
+    "Prop_Ends"
+   ],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "mut.ch4-pinned",
+  "module": "ControllerHandoff",
+  "group": "mutant",
+  "spec": "Spec",
+  "config": "mut.ch4-pinned.cfg",
+  "invariants": [
+   "Inv_Refresh"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Inv_Refresh",
+  "deadlock": true,
+  "note": "A frozen handler cannot process the retry if it stays pinned.",
+  "batch": "ch4",
+  "head": "design",
+  "tlc": {
+   "comment": "mut.ch4-pinned (ch4; expected VIOLATION:Inv_Refresh): A frozen handler cannot process the retry if it stays pinned.",
+   "spec": "Spec",
+   "constants": {
+    "Admitted": "3",
+    "CarryDecl": "FALSE",
+    "ApprovalDecl": "FALSE",
+    "DecisionDecl": "FALSE",
+    "GateBy": "\"admission\"",
+    "Target": "\"pinned\"",
+    "N": "3",
+    "MaxCan": "2",
+    "LenientParse": "FALSE",
+    "Latest": "4",
+    "Feature120": "TRUE"
+   },
+   "invariants": [
+    "Inv_Refresh"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.ch4-moves",
+  "module": "ControllerHandoff",
+  "group": "witness",
+  "spec": "Spec",
+  "config": "wit.ch4-moves.cfg",
+  "invariants": [
+   "W_NoMove"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:W_NoMove",
+  "deadlock": true,
+  "note": "A frozen 1.3.0 execution can reach the live handler.",
+  "batch": "ch4",
+  "head": "design",
+  "tlc": {
+   "comment": "wit.ch4-moves (ch4; expected VIOLATION:W_NoMove): A frozen 1.3.0 execution can reach the live handler.",
+   "spec": "Spec",
+   "constants": {
+    "Admitted": "3",
+    "CarryDecl": "FALSE",
+    "ApprovalDecl": "FALSE",
+    "DecisionDecl": "FALSE",
+    "GateBy": "\"admission\"",
+    "Target": "\"latest\"",
+    "N": "3",
+    "MaxCan": "2",
+    "LenientParse": "FALSE",
+    "Latest": "4",
+    "Feature120": "TRUE"
+   },
+   "invariants": [
+    "W_NoMove"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
  }
 ]

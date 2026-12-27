@@ -2,7 +2,8 @@
  * Level 2/3: wait affinity behavior.
  *
  * Verifies that long waits rotate affinity by default, but preserve it when
- * the LLM opts in with preserveWorkerAffinity=true.
+ * the LLM opts in with preserveWorkerAffinity=true. The model is scripted: the
+ * cases prove what the runtime does with the wait that the model asked for.
  */
 
 import { describe, it, beforeAll } from "vitest";
@@ -12,9 +13,19 @@ import { withClient, createManagementClient } from "../helpers/local-workers.js"
 import { assert, assertEqual, assertNotNull } from "../helpers/assertions.js";
 import { planWaitHandling } from "../../src/wait-affinity.ts";
 import { ManagedSession } from "../../src/managed-session.ts";
+import { answersFor, useScriptedModel } from "../helpers/scripted-suite.mjs";
 
 const TIMEOUT = 180_000;
 const getEnv = useSuiteEnv(import.meta.url);
+useScriptedModel(import.meta.url, {
+    respond: answersFor({
+        // First: the prompt that ends a wait repeats the user's request.
+        "5 second wait is now complete": [{ content: "done" }],
+        "baseline-ready-test": [{ content: "ready" }],
+        "default-wait-test": [{ tools: [{ name: "wait", args: { seconds: 5, reason: "default wait test" } }] }],
+        "preserve-wait-test": [{ tools: [{ name: "wait_on_worker", args: { seconds: 5, reason: "preserve wait test" } }] }],
+    }),
+});
 
 async function getSessionInfo(mgmt, sessionId) {
     const cmdId = randomUUID();
@@ -73,7 +84,7 @@ async function testLongWaitRotatesAffinity(env) {
             });
 
             const ready = await session.sendAndWait("baseline-ready-test", TIMEOUT);
-            assert(ready?.toLowerCase().includes("ready"), `Expected ready response but got: ${ready}`);
+            assertEqual(ready, "ready", "baseline turn");
             const before = await getSessionInfo(mgmt, session.sessionId);
             assertNotNull(fullAffinityKey(before), "baseline affinity key present");
 
@@ -85,7 +96,7 @@ async function testLongWaitRotatesAffinity(env) {
             );
 
             const response = await session.wait(TIMEOUT);
-            assert(response?.toLowerCase().includes("done"), `Expected done response but got: ${response}`);
+            assertEqual(response, "done", "the turn after the wait");
 
             const after = await getSessionInfo(mgmt, session.sessionId);
             assertNotNull(fullAffinityKey(after), "post-wait affinity key present");
@@ -124,7 +135,7 @@ async function testLongWaitPreservesAffinity(env) {
             });
 
             const ready = await session.sendAndWait("baseline-ready-test", TIMEOUT);
-            assert(ready?.toLowerCase().includes("ready"), `Expected ready response but got: ${ready}`);
+            assertEqual(ready, "ready", "baseline turn");
             const before = await getSessionInfo(mgmt, session.sessionId);
             assertNotNull(fullAffinityKey(before), "baseline affinity key present");
 
@@ -137,7 +148,7 @@ async function testLongWaitPreservesAffinity(env) {
             );
 
             const response = await session.wait(TIMEOUT);
-            assert(response?.toLowerCase().includes("done"), `Expected done response but got: ${response}`);
+            assertEqual(response, "done", "the turn after the wait");
 
             const after = await getSessionInfo(mgmt, session.sessionId);
             assertNotNull(fullAffinityKey(after), "post-wait affinity key present");

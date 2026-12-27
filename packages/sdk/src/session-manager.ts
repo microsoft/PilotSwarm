@@ -54,7 +54,7 @@ import { createToolFactsAccessor } from "./tool-facts-accessor.js";
 import { createScriptSessionTools } from "./workflow/session-tools.js";
 import { createCanvasOperations } from "./canvas-operations.js";
 import { canonicalJson } from "./workflow/json.js";
-import { WORKFLOW_TOOL_POLICY, WorkflowToolAuthorityError, captureWorkflowTools, isWorkflowCanvasTool, isWorkflowControlTool, readWorkflowToolBinding, workflowAgentStepBinding, workflowParentContextUnavailable, workflowToolPermission, workflowToolAliases, workflowToolGrant, workflowToolGrantHashMatches,
+import { WORKFLOW_TOOL_POLICY, WorkflowToolAuthorityError, WorkflowToolChangedError, checkWorkflowContract, compareWorkflowTool, captureWorkflowTools, isWorkflowCanvasTool, isWorkflowControlTool, readWorkflowToolBinding, workflowAgentStepBinding, workflowParentContextUnavailable, workflowToolPermission, workflowToolAliases, workflowToolGrant, workflowToolGrantHashMatches,
     type WorkflowToolBinding, type WorkflowToolGrant, type WorkflowAgentToolContext } from "./workflow/tool-policy.js";
 import { captureWorkflowAgentStepBinding, workflowAgentGrantedToolNames, workflowAgentSelections, workflowAgentToolOffer, type WorkflowAgentToolOffer } from "./workflow/agent-tools.js";
 import { CapabilityGrantError, isCapabilityToolGrant, isToolCeiling } from "./tool-grant.js";
@@ -594,6 +594,12 @@ function toolDeclarationForFingerprint(tool: Tool<any>): Omit<Tool<unknown>, "ha
         idempotent: (tool as any).idempotent,
         exposure: (tool as any).exposure,
     };
+}
+
+function declaredWorkflowGrant(tool: Tool): WorkflowToolGrant {
+    const declaration = toolDeclarationForFingerprint(tool);
+    return workflowToolGrant({ name: tool.name, description: tool.description,
+        input_schema: declaration.parameters ?? { type: "object", properties: {} } });
 }
 
 const SHARED_WORKSPACE_SUBAGENT_CONTEXT =
@@ -1188,6 +1194,9 @@ interface WorkflowToolShare {
     bindingKey: string;
     /** Open executors and openings in progress; the last one to close tears the share down. */
     owners: number;
+    /** An authorized replacement waits only for a cut visit's outstanding cleanup. */
+    draining?: Promise<void>;
+    drained?: () => void;
     /** The end of the share's last tool call: calls run one at a time on the shared session. */
     tail: Promise<void>;
     ready: Promise<WorkflowToolSessionReady>;
@@ -1204,8 +1213,7 @@ const WORKFLOW_TOOL_SETUP_DEADLINE_MS = 60_000;
 const WORKFLOW_TOOL_TASK_LIST_MS = 5_000;
 
 function workflowToolBindingKey(binding: WorkflowToolBinding): string {
-    return JSON.stringify([binding.parentSessionId, binding.policy, binding.boundAgentFingerprint, binding.tools.map(tool => tool.name).sort(),
-        [...(binding.excludedTools ?? [])].sort()]);
+    return capabilityHash(binding);
 }
 
 /** Run `call` after the share's previous tool call has ended, whatever its result. */
@@ -3375,6 +3383,9 @@ export class SessionManager {
         this.sessionLastTouchedAt.set(sessionId, Date.now());
         let agentBinding: WorkflowToolBinding | null = null;
         let agentBindingRefusal: string | null = null;
+        const earlierVisit = this.workflowParentAgentTools.get(sessionId);
+        const newVisit = options?.workflowAgentTools && earlierVisit && earlierVisit.nodeExecutionId !== options.workflowAgentTools.nodeExecutionId;
+        if (newVisit) this.workflowBindingRecords.delete(sessionId);
         const spawnBinding = readWorkflowToolBinding(serializableConfig.toolGrant);
         let admissionRow: Awaited<ReturnType<SessionCatalog["getSession"]>> | undefined;
         if (options?.workflowAgentTools) {
@@ -4013,9 +4024,13 @@ export class SessionManager {
         const memorySource = spawnBinding ? this.inMemoryCapabilitySource(spawnBinding) : null;
         const getSources = () => [...this.workflowSources(workflowSnapshot),
             ...(memorySource ? [memorySource] : [])];
-        const workflowSelections = (binding: WorkflowToolBinding) => binding.capabilities.selections.map(selection =>
-            getSources().find(source => source.id === selection.sourceId)?.source === "static"
-                ? { ...selection, sourceRef: undefined } : selection);
+        const workflowSelections = (binding: WorkflowToolBinding) => binding.capabilities.selections.map(selection => {
+            const source = getSources().find(item => item.id === selection.sourceId);
+            if (source?.source !== "static") return selection;
+            // bindCapabilities rejects a whole selection on one missing export. The call guard owns that refusal.
+            return { ...selection, sourceRef: undefined, tools: selection.tools.filter(name => source.tools.has(name)),
+                mcpServers: selection.mcpServers.filter(name => Object.hasOwn(source.mcpServers, name)) };
+        });
         const capabilityCatalog = new CapabilityCatalog(getSources, this.factStore, this.workerDefaults.reservedFactPrefixes ?? []);
         const capabilityAgent: McpAllowlistAgent | null = boundAgentCopy?.descriptor ? {
             name: boundAgentCopy.descriptor.name,
@@ -4090,7 +4105,8 @@ export class SessionManager {
                         finally { checkOpen(); }
                     });
                     checkOpen();
-                    this.checkWorkflowTool(agentBinding, workflowSnapshot, tool.name);
+                    await this.checkAgentToolContract(sessionId, agentBinding, workflowSnapshot, tool.name, Boolean(spawnBinding));
+                    checkOpen();
                     const active = bindCapabilities(getSources(), agentBinding.owner,
                         workflowAgentSelections(agentBinding, getSources(), originalTools, originalMcp,
                             capabilityAgent, config.workflowToolLimit, agentGranted),
@@ -4432,7 +4448,8 @@ export class SessionManager {
                     };
                     const snapshot = await retryWorkflowPackageCheck(tool?.name ?? aliases[0]!, readSnapshot);
                     checkOpen();
-                    if (tool) this.checkWorkflowTool(permissionBinding, snapshot, tool.name);
+                    if (tool) await this.checkAgentToolContract(sessionId, permissionBinding, snapshot, tool.name, Boolean(spawnBinding), tool);
+                    checkOpen();
                     const sourceId = declaredSource ?? (tool
                         ? snapshot?.labels.toolSources[tool.name] ?? permissionBinding.toolSources?.[tool.name] : undefined);
                     if (sourceId) {
@@ -4608,7 +4625,8 @@ export class SessionManager {
                 );
                 await this._cancelAndDisconnect(sessionId, existing, "an epoch start");
                 this._forgetWarmSession(sessionId);
-            } else if (bindingChanged || inheritedPolicyChanged || existing.requiresModelRebind(config)) {
+            } else if (bindingChanged || inheritedPolicyChanged || existing.requiresModelRebind(config)
+                || (newVisit && (await bindingRecord?.read)?.workflowReadmissionBinding)) {
                 console.warn(
                     `[SessionManager] model or agent configuration changed for ${sessionId}; ` +
                     `disconnecting warm Copilot session so it can resume with the updated configuration.`,
@@ -5792,6 +5810,7 @@ export class SessionManager {
             }
         }
         this.workflowToolGeneration += 1;
+        for (const share of this.workflowToolShares.values()) share.drained?.();
         this.workflowToolShares.clear();
         // An earlier generation's teardowns never hold back a later generation's shares.
         this.workflowToolTeardowns.clear();
@@ -5911,9 +5930,10 @@ export class SessionManager {
         const metadata = await cli.rpc.tools.getCurrentMetadata();
         if (!metadata.tools) throw new Error("The parent's Copilot tool catalog is not initialized.");
         const excludedTools = [...(config.excludedTools ?? [])];
-        const tools = captureWorkflowTools(metadata.tools, excludedTools).filter(tool => !fullConfig?.workflowToolLimit
+        const admitted = captureWorkflowTools(metadata.tools, excludedTools).filter(tool => !fullConfig?.workflowToolLimit
             || workflowToolAliases(tool).some(name => fullConfig.workflowToolLimit!.includes(name)
                 || fullConfig.workflowToolLimit!.includes(`custom:${name}`)));
+        const tools = forSpawn ? admitted.map(({ schema: _schema, contractHash: _hash, descriptionHash: _description, ...grant }) => grant) : admitted;
         const parentAgentTools = this.workflowParentAgentTools.get(parentSessionId);
         const parentGrant = parentAgentTools ? await this.readWorkflowAgentBinding(parentSessionId, parentAgentTools)
             : readWorkflowToolBinding(fullConfig?.toolGrant);
@@ -6075,10 +6095,7 @@ export class SessionManager {
                 if (!provider && matches.length > 1) {
                     throw new CapabilityGrantError(`Declared tool '${name}' is ambiguous across accessible packages.`);
                 }
-                if (provider) declared.push({ sourceId: provider.id, tool: workflowToolGrant({
-                    name, input_schema: toolDeclarationForFingerprint(provider.tools.get(name)!).parameters
-                        ?? { type: "object", properties: {} },
-                }) });
+                if (provider) declared.push({ sourceId: provider.id, tool: declaredWorkflowGrant(provider.tools.get(name)!) });
             }
             const identity = agent ? { name: agent.name, namespace: agent.namespace, packageId: agent.packageId,
                 packageScope: agent.packageScope } : null;
@@ -6215,7 +6232,7 @@ export class SessionManager {
     }
 
     private checkRecordedWorkflowBinding(creation: Record<string, unknown> | null, binding: WorkflowToolBinding, spawned: boolean): void {
-        const root = readWorkflowToolBinding(spawned ? creation?.toolGrant : creation?.workflowToolBinding);
+        const root = readWorkflowToolBinding(spawned ? creation?.toolGrant : creation?.workflowReadmissionBinding ?? creation?.workflowToolBinding);
         const recorded = !spawned && root && binding.agentStepStateId ? workflowAgentStepBinding(root, binding.agentStepStateId) : root;
         if ((spawned && !recorded) || (recorded && canonicalJson(recorded) !== canonicalJson(JSON.parse(JSON.stringify(binding))))) {
             throw new WorkflowToolAuthorityError("Workflow tool binding changed.");
@@ -6285,7 +6302,52 @@ export class SessionManager {
         finally { if (target.pending === pending) delete target.pending; }
     }
 
-    private checkWorkflowTool(binding: WorkflowToolBinding, snapshot: WorkflowCapabilitySnapshot | null, tool: string): void {
+    private async checkAgentToolContract(sessionId: string, binding: WorkflowToolBinding, snapshot: WorkflowCapabilitySnapshot | null,
+        tool: string, spawned: boolean, method?: WorkflowToolGrant): Promise<void> {
+        const visit = !spawned && this.workflowParentAgentTools.get(sessionId);
+        const managed = this.sessions.get(sessionId);
+        try {
+            let annotation = this.checkWorkflowTool(binding, snapshot, tool, !visit);
+            if (visit && method?.mcpServerName) {
+                const metadata = await managed?.getWorkflowToolSession().rpc.tools.getCurrentMetadata();
+                if (!metadata?.tools) throw new WorkflowToolAuthorityError("The Copilot tool catalog is unavailable.");
+                const matches = metadata.tools.filter(item => item.name === method.name && item.namespacedName === method.namespacedName
+                    && item.mcpServerName === method.mcpServerName && item.mcpToolName === method.mcpToolName);
+                const current = matches.length === 1 ? workflowToolGrant(matches[0]) : undefined;
+                if (checkWorkflowContract(method, current)?.kind === "description" && current) {
+                    annotation = `${current.schemaHash}:${current.descriptionHash ?? ""}`;
+                }
+            }
+            if (visit && annotation) await this.sessionCatalog!.workflowStore!().recordToolAnnotation(visit.nodeExecutionId, tool, annotation);
+        } catch (error) {
+            if (visit && error instanceof WorkflowToolChangedError) {
+                const creation = await this.readWorkflowBindingRecord(sessionId, visit.workflowSessionId);
+                const root = readWorkflowToolBinding(creation?.workflowReadmissionBinding ?? creation?.workflowToolBinding);
+                const won = await this.sessionCatalog!.workflowStore!().pauseForToolChange(visit.nodeExecutionId, root ?? binding, error.changes, sessionId);
+                if (won && this.workflowParentAgentTools.get(sessionId)?.nodeExecutionId === visit.nodeExecutionId) managed?.decideWorkflowVisit();
+            }
+            throw error;
+        }
+    }
+
+    // Only inspect unrelated declarations for a notice, never as a condition of a successful call.
+    private describeStaticChanges(error: WorkflowToolChangedError, binding: WorkflowToolBinding,
+        snapshot: WorkflowCapabilitySnapshot | null): WorkflowToolChangedError {
+        const sources = this.workflowSources(snapshot);
+        const reported = new Set(error.changes.map(change => change.tool));
+        for (const grant of binding.tools) {
+            if (reported.has(grant.name) || grant.mcpServerName) continue;
+            const provider = snapshot?.labels.toolSources[grant.name] ?? binding.toolSources?.[grant.name];
+            if (!provider?.startsWith("static:")) continue;
+            const source = sources.find(item => item.id === provider && visibleCapabilitySource(item, binding.owner));
+            const tool = source?.tools.get(grant.name);
+            const change = compareWorkflowTool(grant, tool && declaredWorkflowGrant(tool));
+            if (change && change.kind !== "description") error.changes.push(change);
+        }
+        return error;
+    }
+
+    private checkWorkflowTool(binding: WorkflowToolBinding, snapshot: WorkflowCapabilitySnapshot | null, tool: string, strict = false): string | undefined {
         const grant = binding.tools.find(candidate => workflowToolAliases(candidate).includes(tool));
         const name = grant?.name ?? tool;
         if (snapshot) refuseLostWorkflowTool(name, snapshot);
@@ -6297,22 +6359,31 @@ export class SessionManager {
         // Preserve the static namesake check even when a published source owns this grant.
         const namesake = sources.filter(candidate => candidate.source === "static")
             .map(candidate => candidate.tools.get(name)).find(Boolean);
-        const namesakeHash = namesake ? workflowToolGrant({ name,
-            input_schema: toolDeclarationForFingerprint(namesake).parameters ?? { type: "object", properties: {} } }).schemaHash : null;
-        if (namesakeHash && !workflowToolGrantHashMatches(grant, namesakeHash)) {
-            throw new WorkflowToolAuthorityError(`Tool '${name}' is unavailable or its contract changed since workflow admission.`);
-        }
+        const check = (declaration: Tool | undefined, exact: boolean) => {
+            const current = declaration && declaredWorkflowGrant(declaration);
+            if (exact && (!current || !workflowToolGrantHashMatches(grant, current.schemaHash))) {
+                throw new WorkflowToolAuthorityError(`Tool '${name}' is unavailable or its contract changed since workflow admission.`);
+            }
+            if (exact) return;
+            try {
+                if (checkWorkflowContract(grant, current)?.kind === "description" && current) {
+                    return `${current.schemaHash}:${current.descriptionHash ?? ""}`;
+                }
+            } catch (error) {
+                if (error instanceof WorkflowToolChangedError) throw this.describeStaticChanges(error, binding, snapshot);
+                throw error;
+            }
+        };
         const source = provider ? sources.find(candidate => candidate.id === provider)
             : sources.find(candidate => candidate.source === "static" && candidate.tools.has(name));
         const current = source?.tools.get(name);
-        const currentHash = current ? workflowToolGrant({ name,
-            input_schema: toolDeclarationForFingerprint(current).parameters ?? { type: "object", properties: {} } }).schemaHash : null;
-        if ((source && !grant.mcpServerName && !visibleCapabilitySource(source, binding.owner))
-            || (provider && !source && !grant.mcpServerName)
-            || (!grant.mcpServerName && ((provider && !current)
-                || (currentHash && !workflowToolGrantHashMatches(grant, currentHash))))) {
+        const annotation = namesake && namesake !== current ? check(namesake, strict) : undefined;
+        if (grant.mcpServerName) return annotation;
+        if (source && !visibleCapabilitySource(source, binding.owner)) {
             throw new WorkflowToolAuthorityError(`Tool '${name}' is unavailable or its contract changed since workflow admission.`);
         }
+        if (provider || current) return check(current, strict) ?? annotation;
+        return annotation;
     }
 
     private async readWorkflowAgentBinding(sessionId: string, context: WorkflowAgentToolContext,
@@ -6322,7 +6393,7 @@ export class SessionManager {
             throw new WorkflowToolAuthorityError("Workflow agent tool authority is unavailable.");
         }
         const creation = await this.readWorkflowBindingRecord(sessionId, context.workflowSessionId);
-        const binding = readWorkflowToolBinding(creation?.workflowToolBinding);
+        const binding = readWorkflowToolBinding(creation?.workflowReadmissionBinding ?? creation?.workflowToolBinding);
         if (binding?.agentStepTools !== "selections") return null;
         if (!catalog.workflowStore) throw new WorkflowToolAuthorityError("Workflow agent tool authority is unavailable.");
         const store = catalog.workflowStore();
@@ -6333,7 +6404,25 @@ export class SessionManager {
             || invocation?.childSessionId !== sessionId || invocation.workflowSessionId !== context.workflowSessionId
             || !node || node.state !== "pending") throw new WorkflowToolAuthorityError("Workflow agent visit is no longer available.");
         const scoped = workflowAgentStepBinding(binding, node.nodeId);
-        await this.authorizeWorkflowTools(context.workflowSessionId, scoped, undefined, true, false, sessionId);
+        try {
+            const snapshot = await this.authorizeWorkflowTools(context.workflowSessionId, scoped, undefined, true, false, sessionId);
+            // A removed export cannot reach a handler. Detect that loss before constructing the visit's tool list.
+            for (const grant of scoped.tools) {
+                const sourceId = scoped.toolSources?.[grant.name];
+                if (sourceId?.startsWith("static:")) {
+                    const source = this.workflowSources(snapshot).find(item => item.id === sourceId);
+                    if (grant.mcpServerName) {
+                        const server = source?.mcpServers[grant.mcpServerName];
+                        if (!server || (grant.mcpToolName && server.tools && !server.tools.includes("*") && !server.tools.includes(grant.mcpToolName))) {
+                            checkWorkflowContract(grant);
+                        }
+                    } else if (!source?.tools.has(grant.name)) this.checkWorkflowTool(scoped, snapshot, grant.name);
+                }
+            }
+        } catch (error) {
+            if (error instanceof WorkflowToolChangedError) await store.pauseForToolChange(context.nodeExecutionId, binding, error.changes, sessionId);
+            throw error;
+        }
         onChild?.(child);
         return scoped;
     }
@@ -6360,18 +6449,20 @@ export class SessionManager {
             try { copy = resolveBoundAgentCopy(this.workerDefaults, binding.config, agentOwnerKey(owner)); }
             catch (error) {
                 if (!(error instanceof BoundAgentPackageUnavailableError)) throw error;
-                throw new WorkflowToolAuthorityError("The parent's deployment agent is no longer available.");
+                if (!binding.tools.length) throw new WorkflowToolAuthorityError("The parent's deployment agent is no longer available.");
+                throw new WorkflowToolChangedError(binding.tools.map(grant =>
+                    ({ tool: grant.name, admitted: grant.schema ?? null, current: null, kind: "removed" })),
+                "The parent's deployment agent is no longer available.");
             }
             const additions = binding.config.namedAgentToolAdditions ?? [];
             const captured = (binding.config.toolNames ?? []).filter(name =>
                 !(this.workerDefaults.frameworkBaseToolNames ?? []).includes(name)
                 && !(this.workerDefaults.appDefaultToolNames ?? []).includes(name) && !additions.includes(name));
-            const unchanged = binding.packagePins !== undefined
-                ? this.workflowAgentFingerprint(binding.config, owner) === binding.boundAgentFingerprint
-                : copy?.packageId === binding.config.boundAgentPackageId
-                    && capabilityHash([...(copy?.toolNames ?? [])].sort()) === capabilityHash([...captured].sort());
-            if (!copy || !unchanged) {
-                throw new WorkflowToolAuthorityError("The parent's deployment agent tool names changed after workflow admission.");
+            const removed = binding.tools.filter(grant => captured.includes(grant.name) && !copy?.toolNames?.includes(grant.name));
+            if (removed.length) {
+                throw this.describeStaticChanges(new WorkflowToolChangedError(removed.map(grant =>
+                    ({ tool: grant.name, admitted: grant.schema ?? null, current: null, kind: "removed" })),
+                "The parent's deployment agent tool names changed after workflow admission."), binding, null);
             }
         }
         const retained = creation?.workflowToolLabels as WorkflowToolLabels | undefined;
@@ -6382,7 +6473,7 @@ export class SessionManager {
             snapshot.labels = await this.sessionCatalog.saveWorkflowToolLabels(sessionId, binding, snapshot.labels);
             if (creation) creation.workflowToolLabels = snapshot.labels;
         }
-        if (tool) this.checkWorkflowTool(binding, snapshot, tool);
+        if (tool) this.checkWorkflowTool(binding, snapshot, tool, spawned);
         onAdmissionRow?.(child);
         return snapshot;
     }
@@ -6396,7 +6487,7 @@ export class SessionManager {
             const row = await catalog.getSession(id);
             if (!row || row.deletedAt || row.parentSessionId !== parentSessionId || row.sessionKind !== "workflow") continue;
             const creation = await catalog.getSessionCreationConfig?.(id);
-            const binding = readWorkflowToolBinding(creation?.workflowToolBinding);
+            const binding = readWorkflowToolBinding(creation?.workflowReadmissionBinding ?? creation?.workflowToolBinding);
             if (!binding || binding.parentSessionId !== parentSessionId || !binding.sourceRevisions[packageId]) continue;
             const run = (await store.listRuns(id)).find(candidate => ["admitted", "running", "paused"].includes(candidate.status));
             if (!run) continue;
@@ -6458,8 +6549,29 @@ export class SessionManager {
         refuseIfBlocked();
         const bindingKey = workflowToolBindingKey(binding);
         let share = this.workflowToolShares.get(sessionId);
+        if (share && share.bindingKey !== bindingKey && invocation?.workflowSessionId === sessionId && options.signal) {
+            // A cancelled visit can be terminal before its cleanup releases the native session.
+            // TLA+: docs/formal/workflow/orchestration/WfToolReadmission.tla Drain
+            const old = share;
+            const creation = await untilAborted(withinDeadline(
+                this.sessionCatalog?.getSessionCreationConfig?.(sessionId) ?? Promise.resolve(null),
+                "workflow readmission", deadline, () => undefined), options.signal);
+            refuseIfBlocked();
+            const replacement = readWorkflowToolBinding(creation?.workflowReadmissionBinding);
+            if (replacement && workflowToolBindingKey(replacement) === bindingKey) {
+                if (old.owners > 0) {
+                    old.draining ??= new Promise<void>(resolve => { old.drained = resolve; });
+                    await untilAborted(old.draining, options.signal);
+                }
+                refuseIfBlocked();
+                share = this.workflowToolShares.get(sessionId);
+            }
+        }
         if (share && share.bindingKey !== bindingKey) throw new Error("A workflow tool executor with other tools is already active.");
         if (!share) {
+            // A failed setup can leave an admission record without a warm session to forget it.
+            // TLA+: docs/formal/workflow/orchestration/WfToolReadmission.tla Open
+            this.workflowBindingRecords.delete(sessionId);
             const previous = this.workflowToolTeardowns.get(sessionId) ?? Promise.resolve();
             const created: WorkflowToolShare = {
                 bindingKey, owners: 0, tail: Promise.resolve(), ready: null as unknown as Promise<WorkflowToolSessionReady>,
@@ -6646,6 +6758,7 @@ export class SessionManager {
         share.owners -= 1;
         if (share.owners > 0) return;
         if (this.workflowToolShares.get(sessionId) === share) this.workflowToolShares.delete(sessionId);
+        share.drained?.();
         const teardown = (async () => {
             const ready = await share.ready.catch(() => null);
             // A late setup's session is torn down by its own end (setUpWorkflowToolShare).

@@ -1312,6 +1312,9 @@ export interface SessionCatalog {
     /** List all non-deleted sessions, newest first. */
     listSessions(placement?: { provider: string; subject: string } | null): Promise<SessionRow[]>;
 
+    /** List all non-deleted direct child sessions of one parent, newest first. */
+    listChildSessions?(parentSessionId: string): Promise<SessionRow[]>;
+
     /** List one bounded page of sessions, newest first. */
     listSessionsPage(opts?: {
         limit?: number;
@@ -1984,7 +1987,10 @@ export class PgSessionCatalog implements SessionCatalog {
         // A 42883 mid-transaction aborts it, so probe the newer overloads'
         // existence up front (once) instead of catch-and-retry inside BEGIN.
         const useVisibilityCreate = await this.supportsVisibilityCreate();
-        const useCreationConfig = Boolean(opts?.creationConfig) && await this.supportsCreationConfig();
+        // This too, before the transaction has its connection: creations that start together would each hold one and wait
+        // for another, until the pool's connection timeout.
+        const supportsCreationConfig = await this.supportsCreationConfig();
+        const useCreationConfig = Boolean(opts?.creationConfig) && supportsCreationConfig;
         const useSplashMobileCreate = !useVisibilityCreate && Boolean(opts?.splashMobile) && await this.supportsSplashMobileCreate();
         const providerModel = opts?.model ?? null;
         const validateProviderModel = Boolean(providerModel && opts?.modelResolutionSource)
@@ -2042,7 +2048,7 @@ export class PgSessionCatalog implements SessionCatalog {
                 );
             }
 
-            if (await this.supportsCreationConfig()) {
+            if (supportsCreationConfig) {
                 // The create procedure locks even a conflicting row. Keep a workflow's
                 // first grant/input immutable across concurrent creates and retries.
                 // The caller learns the row is not its own by reading it back
@@ -2413,6 +2419,59 @@ export class PgSessionCatalog implements SessionCatalog {
         return rows.map(rowToSessionRow);
     }
 
+    async listChildSessions(parentSessionId: string): Promise<SessionRow[]> {
+        const s = `"${this.sql.schema}"`;
+        const { rows } = await this.pool.query(
+            `SELECT
+                sess.session_id,
+                sess.orchestration_id,
+                sess.title,
+                sess.title_locked,
+                sess.state,
+                sess.model,
+                sess.reasoning_effort,
+                NULL::text AS group_id,
+                sess.short_summary,
+                sess.summary_state,
+                sess.summary_updated_at,
+                sess.created_at,
+                sess.updated_at,
+                sess.last_active_at,
+                sess.deleted_at,
+                sess.current_iteration,
+                sess.last_error,
+                sess.parent_session_id,
+                sess.wait_reason,
+                sess.is_system,
+                sess.agent_id,
+                sess.splash,
+                u.provider AS owner_provider,
+                u.subject AS owner_subject,
+                u.email AS owner_email,
+                u.display_name AS owner_display_name,
+                sess.splash_mobile,
+                sess.visibility,
+                sess.root_session_id,
+                sess.transcript_epoch,
+                sess.last_regenerated_at,
+                sess.active_turn_index,
+                sess.turn_high,
+                sess.session_kind,
+                sess.service_kind,
+                sess.service_of,
+                sess.workflow_ref,
+                sess.context_tier,
+                sess.model_resolution_source
+               FROM ${s}.sessions sess
+               LEFT JOIN ${s}.session_owners so ON so.session_id = sess.session_id
+               LEFT JOIN ${s}.users u ON u.user_id = so.user_id
+              WHERE sess.parent_session_id = $1 AND sess.deleted_at IS NULL
+              ORDER BY sess.updated_at DESC, sess.session_id DESC`,
+            [parentSessionId],
+        );
+        return rows.map(rowToSessionRow);
+    }
+
     async listSessionsPage(opts?: {
         limit?: number;
         cursorUpdatedAt?: Date | null;
@@ -2533,7 +2592,7 @@ export class PgSessionCatalog implements SessionCatalog {
             const { rows } = await client.query(
                 `SELECT creation_config FROM "${this.sql.schema}".sessions WHERE session_id=$1 FOR UPDATE`, [sessionId]);
             const creation = rows[0]?.creation_config;
-            if (!creation || canonicalJson(creation.workflowToolBinding) !== canonicalJson(JSON.parse(JSON.stringify(binding)))) {
+            if (!creation || canonicalJson(creation.workflowReadmissionBinding ?? creation.workflowToolBinding) !== canonicalJson(JSON.parse(JSON.stringify(binding)))) {
                 throw new Error("Workflow tool binding changed during label recovery.");
             }
             const previous = creation.workflowToolLabels as import("./workflow/package-pins.js").WorkflowToolLabels | undefined;
