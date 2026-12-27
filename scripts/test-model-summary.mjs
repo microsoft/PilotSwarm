@@ -68,6 +68,7 @@ export async function validateTestModels({ catalog, env = process.env, unitOnly 
     for (const [setting, model] of [
         ["PS_TEST_FORCE_MODEL/TEST_FORCE_MODEL", env.PS_TEST_FORCE_MODEL || env.TEST_FORCE_MODEL],
         ["PS_INTERRUPT_TEST_MODEL", env.PS_INTERRUPT_TEST_MODEL],
+        ["PS_TEST_SECOND_MODEL", env.PS_TEST_SECOND_MODEL],
     ]) {
         if (model && !registry.getDescriptor(model)) {
             throw new ModelPreflightError("TEST_MODEL_NOT_CONFIGURED",

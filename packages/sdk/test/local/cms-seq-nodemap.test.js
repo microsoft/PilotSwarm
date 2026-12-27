@@ -6,15 +6,26 @@
  * - session.turn_started / session.turn_completed events
  * - session event ordering by seq (immune to clock skew)
  * - Management client getSessionEvents() API
+ *
+ * The model is scripted: these cases check the events of a turn, not the answer.
  */
 
 import { describe, it, beforeAll } from "vitest";
 import { createTestEnv, preflightChecks } from "../helpers/local-env.js";
 import { withClient } from "../helpers/local-workers.js";
-import { assert, assertNotNull, assertIncludes } from "../helpers/assertions.js";
+import { assert, assertEqual } from "../helpers/assertions.js";
 import { createCatalog, waitForEventCount, getEvents } from "../helpers/cms-helpers.js";
+import { answersFor, useScriptedModel } from "../helpers/scripted-suite.mjs";
 
 const TIMEOUT = 120_000;
+useScriptedModel(import.meta.url, {
+    respond: answersFor({
+        "What is 2+2?": [{ content: "4" }],
+        "Say hello": [{ content: "Hello" }],
+        "What is the capital of France?": [{ content: "Paris" }],
+        "What is 3+3?": [{ content: "6" }],
+    }),
+});
 
 // ─── Phase 1a: worker_node_id on CMS events ──────────────────────
 
@@ -26,7 +37,7 @@ async function testWorkerNodeIdOnEvents(env) {
         console.log("  Sending: What is 2+2?");
         const response = await session.sendAndWait("What is 2+2?", TIMEOUT);
         console.log(`  Response: "${response?.slice(0, 60)}"`);
-        assertNotNull(response, "Should get a response");
+        assertEqual(response, "4", "Should get a response");
 
         // Check CMS events have workerNodeId populated
         const catalog = await createCatalog(env);
@@ -58,7 +69,7 @@ async function testTurnEvents(env) {
         console.log("  Sending: Say hello");
         const response = await session.sendAndWait("Say hello", TIMEOUT);
         console.log(`  Response: "${response?.slice(0, 60)}"`);
-        assertNotNull(response, "Should get a response");
+        assertEqual(response, "Hello", "Should get a response");
 
         const catalog = await createCatalog(env);
 
@@ -100,7 +111,7 @@ async function testEventSeqOrdering(env) {
         console.log("  Sending: What is the capital of France?");
         const response = await session.sendAndWait("What is the capital of France?", TIMEOUT);
         console.log(`  Response: "${response?.slice(0, 60)}"`);
-        assertNotNull(response, "Should get a response");
+        assertEqual(response, "Paris", "Should get a response");
 
         const catalog = await createCatalog(env);
         await waitForEventCount(catalog, session.sessionId, "session.turn_completed", 1, 10_000);
@@ -130,9 +141,8 @@ async function testEventSeqOrdering(env) {
         assert(turnStartIdx >= 0, "Should have session.turn_started");
         assert(turnEndIdx >= 0, "Should have session.turn_completed");
         assert(turnStartIdx < turnEndIdx, "turn_started should come before turn_completed");
-        if (assistantMsgIdx >= 0) {
-            assert(assistantMsgIdx < turnEndIdx, "assistant.message should come before turn_completed");
-        }
+        assert(assistantMsgIdx >= 0, "Should have assistant.message");
+        assert(assistantMsgIdx < turnEndIdx, "assistant.message should come before turn_completed");
 
         await catalog.close();
     });
@@ -148,7 +158,7 @@ async function testMgmtGetSessionEvents(env) {
         console.log("  Sending: What is 3+3?");
         const response = await session.sendAndWait("What is 3+3?", TIMEOUT);
         console.log(`  Response: "${response?.slice(0, 60)}"`);
-        assertNotNull(response, "Should get a response");
+        assertEqual(response, "6", "Should get a response");
 
         // Use management client to read events (same API the host will use)
         const { PilotSwarmManagementClient } = await import("pilotswarm-sdk");

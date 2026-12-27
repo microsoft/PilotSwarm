@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { createCatalog, waitForEventCount, waitForSessionState } from "../helpers/cms-helpers.js";
 import { withScriptedModel } from "../helpers/scripted-workers.js";
-import { withClient, defineTool } from "../helpers/local-workers.js";
+import { defineTool } from "../helpers/local-workers.js";
 import { patchSessionStartInput } from "../helpers/pinned-start.mjs";
 import { CARRIED_STEERS_WAKE_PROMPT } from "../../src/turn-control-contract.ts";
 import { stopTurnQueueName } from "../../src/types.ts";
@@ -72,10 +72,15 @@ function realControlMethods(catalog) {
 }
 
 describe("B2 live orchestration turn controls after A4", () => {
-    it("CMS Stop ends a real model turn idle with its cron kept and no duplicate system message", { timeout: TIMEOUT }, async () => {
+    // The model only has to call the blocking tool. stop-turn-live.test.js proves a Stop on a real model.
+    it("CMS Stop ends a turn on the real CLI idle with its cron kept and no duplicate system message", { timeout: TIMEOUT }, async () => {
         const env = getEnv();
         const block = blockingTool();
-        await withClient(env, { tools: [block.tool] }, async client => {
+        await withScriptedModel(env, {
+            tools: [block.tool],
+            respond: (_body, position) => position.lastUserText.includes("Call tc_b_block now") && position.step === 0
+                ? { tools: [{ name: "tc_b_block", args: {} }] } : { content: "success" },
+        }, async ({ client }) => {
             const catalog = await createCatalog(env);
             const sessionId = randomUUID();
             const patch = patchSessionStartInput(client, input => ({

@@ -6,17 +6,21 @@
  *   - recovered sessions remain usable after lossy replay
  *   - stale CMS error rows self-heal when the orchestration is still running
  *
+ * The model is scripted: each case injects a loss and checks the recovery.
+ *
  * Run: npx vitest run test/local/session-failures.test.js
  */
 
 import { describe, it, beforeAll } from "vitest";
 import { preflightChecks, useSuiteEnv } from "../helpers/local-env.js";
 import { PilotSwarmClient, PilotSwarmWorker, createManagementClient, withClient } from "../helpers/local-workers.js";
-import { assert, assertEqual, assertIncludes, assertNotNull } from "../helpers/assertions.js";
+import { assert, assertEqual, assertNotNull } from "../helpers/assertions.js";
 import { createCatalog, waitForSessionState } from "../helpers/cms-helpers.js";
 import { MEMORY_CONFIG, ONEWORD_CONFIG } from "../helpers/fixtures.js";
 import { dirname, join } from "node:path";
 import { rmSync } from "node:fs";
+import { answersFor, useScriptedModel } from "../helpers/scripted-suite.mjs";
+import { messageText } from "../helpers/scripted-model.mjs";
 
 const TIMEOUT = 180_000;
 // The first turn after worker A stops runs on worker B only after duroxide locks
@@ -28,6 +32,20 @@ const TIMEOUT = 180_000;
 // a latency check. Lower it once those issues are fixed.
 const HANDOFF_TURN_TIMEOUT = TIMEOUT;
 const getEnv = useSuiteEnv(import.meta.url);
+useScriptedModel(import.meta.url, {
+    respond: answersFor({
+        "State may have been lost": [{ content: "I will check each step." }],
+        "You may have lost some state": [{ content: "I will continue carefully." }],
+        "Say OK": [{ content: "OK" }],
+        "Reply with a short acknowledgement": [{ content: "Acknowledged." }],
+        "What is 2+2?": [{ content: "4" }],
+        // Only a conversation that still holds the first prompt can give the code back.
+        "What code did I ask you to remember?": [(body) => ({
+            content: body.messages.filter((message) => message.role === "user").map((message) => /exact code: (\w+)/.exec(messageText(message))?.[1]).find(Boolean) ?? "no code",
+        })],
+        "Remember this exact code": [{ content: "Remembered." }],
+    }),
+});
 
 // Capture progress before teardown removes the isolated schema. A response
 // deadline alone cannot distinguish queue/lease delay from failed recovery or
@@ -126,7 +144,7 @@ async function testMissingStateRecoversViaLossyReplay(env) {
             "State may have been lost. Explain briefly how you will proceed carefully.",
             HANDOFF_TURN_TIMEOUT,
         );
-        assert(response && response.length > 0, "lossy replay should still return a response");
+        assertEqual(response, "I will check each step.", "lossy replay should still return a response");
 
         const row = await waitForSessionState(catalog, recovered.sessionId, ["idle"], 30_000);
         assertEqual(row.state, "idle", "CMS should recover back to idle");
@@ -168,10 +186,10 @@ async function testRecoveredSessionsAcceptFutureMessages(env) {
             "You may have lost some state. In one short sentence, say you will continue carefully.",
             HANDOFF_TURN_TIMEOUT,
         );
-        assert(first && first.length > 0, "recovery turn should succeed");
+        assertEqual(first, "I will continue carefully.", "recovery turn should succeed");
 
         const second = await resumed.sendAndWait("Say OK if you can still continue.", 30_000);
-        assert(second && second.length > 0, "client should still accept follow-up messages after recovery");
+        assertEqual(second, "OK", "client should still accept follow-up messages after recovery");
 
         await mgmt.sendMessage(recovered.sessionId, "Reply with a short acknowledgement.");
     } catch (error) {
@@ -241,7 +259,7 @@ async function testLiveSessionLossRecoversFromWarmState(env) {
 
             const response = await session.sendAndWait("What code did I ask you to remember?", TIMEOUT);
             assert(injected, "test should inject a live-session loss exactly once");
-            assertIncludes(response, "RECOVER91", "recovered session should still preserve durable memory");
+            assertEqual(response, "RECOVER91", "recovered session should still preserve durable memory");
 
             const row = await waitForSessionState(catalog, session.sessionId, ["idle"], 15_000);
             assertEqual(row.state, "idle", "recovered session should return to idle");

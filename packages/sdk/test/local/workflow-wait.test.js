@@ -28,6 +28,7 @@ import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { testTime, useSuiteEnv } from "../helpers/local-env.js";
+import { WAITS_ON_LOCK_OF_1 } from "../helpers/lock-waits.mjs";
 import { PgSessionCatalog } from "../../src/cms.ts";
 import { compileWorkflow, parseWorkflowIr, WORKFLOW_IR_VERSION } from "../../src/workflow/compiler.ts";
 import { createWorkflow } from "../../src/workflow/service.ts";
@@ -461,7 +462,7 @@ describe("workflow wait states", () => {
             expect(held).toEqual({ status: "running", kv_revision: 1 });
             release();
             const blocked = await until(async () => (await observer.query(
-                "SELECT pid, xact_start FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", [holderPid])).rows[0] ?? null,
+                `SELECT pid, xact_start FROM pg_stat_activity WHERE ${WAITS_ON_LOCK_OF_1}`, [holderPid])).rows[0] ?? null,
             "the admission's transaction to wait for the run row");
             const heldFrom = Date.now();
             await until(async () => Date.now() - heldFrom >= 2_500, "the lock window");
