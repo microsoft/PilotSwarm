@@ -1,6 +1,48 @@
 # Changelog
 
-## Unreleased
+## 0.8.28 — 2026-12-27
+
+**Upgrade: stop every worker, deploy, then start them. Do not roll the
+workers, and upgrade the portal and workers together.** New sessions start at
+session orchestration 1.0.89, and a worker of 0.8.27 does not have it. Version
+1.0.88 is frozen in `orchestration_1_0_88/`. Versions 1.0.82–1.0.88 stay
+registered for replay and upgrade at continue-as-new. New Workflows start at
+Workflow controller 1.4.0. Version 1.3.0 is frozen in
+`workflow/controller_1_3_0/`, and versions 1.0.0–1.3.0 stay registered for
+replay. CMS migrations 0112 and 0113 run when the first new worker starts.
+Migration 0112 adds the tables, indexes and procedures for durable signals and
+webhooks. Migration 0113 adds columns to `workflow_runs` and
+`workflow_node_executions`. Neither changes an existing table, column or
+procedure; keep both in place on rollback. A session at 1.0.89 and a Workflow
+at controller 1.4.0 do not run on 0.8.27. Webhooks stay off until
+`PILOTSWARM_WEBHOOKS_ENABLED=true` is set.
+
+### Durable signals, explicit races and authenticated webhooks (#25, #535)
+
+A session can wait for a named, typed event from outside without polling and
+without model turns. The agent tool `wait_for_signal` takes the oldest matching
+signal, or parks the session until one arrives or a timeout passes.
+`wait_for_any` is a race with one winner, in this order: Stop or cancel, user
+input, a matching signal, the timeout. Raise a signal with
+`session.raiseSignal` or `mgmt.raiseSignal`, with
+`POST /api/v1/sessions/:sessionId/signals/:name`, or with the MCP tool
+`raise_signal`. A session buffers at most 32 signals, drops the oldest beyond
+that, and ignores a repeated `signalId`. Signals need session orchestration
+`1.0.89`: a session that started on 0.8.27 answers `409 SIGNALS_UNSUPPORTED`
+until it moves to `1.0.89` at continue-as-new. A Workflow session does not
+accept signals (`INVALID_SIGNAL`).
+
+Webhooks are public ingress under `/hooks/...`, off by default. Set
+`PILOTSWARM_WEBHOOKS_ENABLED=true` and `PILOTSWARM_WEBHOOK_PUBLIC_ORIGIN` to
+turn them on. The agent tool `create_signal_webhook` then mints a revocable URL
+that raises one signal in its session (`POST /hooks/s/:token`). Connectors for
+GitHub and Azure DevOps take `POST /hooks/c/:connectorId`, check
+`X-Hub-Signature-256` or HTTP Basic credentials, and run one fixed action:
+create a session from an approved template, raise a signal, or enqueue a
+prompt. Secrets come from `PILOTSWARM_WEBHOOK_SECRET_<REF>` and are never
+stored in the database. Adds additive CMS migration `0112`. See
+`docs/developer/building/durable-signals.md` and
+`docs/developer/building/webhooks.md`.
 
 ### Creating a session needs one database connection
 
@@ -73,6 +115,22 @@ files listed in `packages/sdk/test/real-model-files.json` run two at a time
 behind a shared rate-limit gateway that flags refusals as
 `MODEL REQUEST REFUSED`, and `PS_TEST_SECOND_MODEL` configures the second model
 when no provider serves Claude.
+
+### `read_agent_events` keeps a long tool record's fields and pages without gaps (#592)
+
+`read_agent_events` cut a tool record above 4,096 characters as text and lost
+its tool name, call ID and success value. A shortened tool start or completion
+now carries `toolCall` with those values from the stored record, and names the
+fields it left out in `toolCall.omittedFields`. A page above 64 KB dropped its
+newest events, which `prevCursor` could never reach. It now keeps the newest
+events that fit, and `prevCursor` is the oldest event returned.
+
+### Only `set_session_model` can report a refused model switch (#605)
+
+After a turn, a session looked for the words of a refused model switch in the
+result of every tool. A session that only read a file with these words got an
+extra turn with a wrong notice. Now only the results of `set_session_model` are
+read.
 
 ### Copilot integration id on a github provider type
 
