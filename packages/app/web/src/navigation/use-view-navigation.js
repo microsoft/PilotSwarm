@@ -288,10 +288,11 @@ export function useViewNavigation(controller, moa) {
             clearTimeout(timer);
             // Record an earlier gesture whose timer has not run yet before replacing it
             // (for example a session click right before a toolbar Back click).
-            gesture.current?.record();
+            // Not drawn yet: a click on a label brings a second one on its radio button, and React has not seen that choice.
+            gesture.current?.record({ draw: false });
             const before = capture(controller, latest.current);
             const token = {}; gesture.current = token;
-            token.record = () => {
+            token.record = ({ draw = true } = {}) => {
                 if (gesture.current !== token || !data.current) return;
                 gesture.current = null;
                 const after = capture(controller, latest.current), history = data.current.history;
@@ -299,9 +300,10 @@ export function useViewNavigation(controller, moa) {
                 // into visits. Background state becomes the current view only.
                 history.replace(before);
                 if (viewKey(before) !== viewKey(after)) generation.current++;
-                history.visit(after); publish();
+                history.visit(after);
+                if (draw) publish();
             };
-            timer = setTimeout(token.record, 0);
+            timer = setTimeout(() => token.record(), 0);
         };
         document.addEventListener("click", begin, true);
         window.addEventListener("keydown", begin, true);
