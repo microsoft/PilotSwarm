@@ -93,9 +93,11 @@ opened or closed before the first session becomes active stays as set when that
 session loads without overwriting untouched stored columns or pane widths when
 the profile arrives; pressing Back right after clicking another session (by
 shortcut or toolbar button) records the pending click first so Back steps back
-one session instead of two; focus handoff after a package action completes on
-the committed DOM removal rather than a frame timer; and a Workflow header for
-a run from another day shrinks inside a narrow pane without overflowing.
+one session instead of two (deferring the redraw during that flush so clicking
+a radio button label still selects the radio button); focus handoff after a
+package action completes on the committed DOM removal rather than a frame
+timer; and a Workflow header for a run from another day shrinks inside a narrow
+pane without overflowing.
 
 ### Safari 27.3 mobile composer viewport pan and layout height
 

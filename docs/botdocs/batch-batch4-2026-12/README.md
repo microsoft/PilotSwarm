@@ -8,7 +8,7 @@
 | Prepared chain commit | `9966a4d168941942d8255f7dcc011a95d68db647` |
 | Signed pull requests | 8, merged in order: `#537`, `#604`, `#591`, `#612`, `#586`, `#602`, `#596`, `#603` |
 | Test stability fixes | 2 (`workflow-sweeper-recover.test.js`, `workflow-parent-notification.test.js`) |
-| Portal loading fixes | 11 commits plus one audit correction in three of their commit file sets |
+| Portal loading fixes | 11 commits plus audit corrections in three of their commit file sets and one label-click fix (`d678a349f`) |
 | Database migrations | 1 additive migration: `0113` (from `#586` / `#580`) |
 | Session and Workflow runtimes | Session orchestration `1.0.89` (in place); Workflow controller `1.4.0` (`1.3.0` frozen) |
 | Excluded pull requests | None |
@@ -17,6 +17,7 @@
 This batch combines eight signed pull requests, two test fixes, and eleven portal loading fixes on `origin/main`.
 The eight signed pull requests ship byte-for-byte as signed with no product code edits.
 Audit rounds 2 and 3 update documents, two formal models, and three portal loading fixes in their own commit files.
+Commit `d678a349f` adds a coordinator-approved follow-up to `6b9a0c611` so flushing a pending navigation gesture defers its redraw during radio-button label clicks.
 
 ## Glossary
 
@@ -55,7 +56,7 @@ No product code of any signed pull request was changed.
 | `1223598a2` | Phone toolbar tap while loading | Keeps the button frame mounted so a tap is not lost when a dot appears. |
 | `d99f0c25c` | Phone pane opened before first session | Treats the first loaded session as initial load, not a session switch that closes panes. |
 | `5ab86fbcf` + audit fix | Desktop column opened before first session | Keeps a partial override until the profile arrives so untouched stored columns and widths survive. |
-| `6b9a0c611` + audit fix | Back right after a session click | Records a pending gesture before replacing it so shortcut and toolbar Back clicks step back one session. |
+| `6b9a0c611` + `350c7089a` + `d678a349f` | Back right after a session click | Records a pending gesture before replacing it so shortcut and toolbar Back step back one session. Defers redraw during that flush so radio-button label clicks keep working. |
 | `b6b220ed4` + audit fix | Focus after a package action | Captures the initiating control before awaiting and completes focus handoff on the committed removal render. |
 | `a8b56e5eb` | Narrow Workflow header for another day | Switches header text to a grid layout so dates from another day shrink instead of overflowing. |
 | `31c31dd8f` + audit fix | Changelog entry | Documents both phone and desktop portal fixes while a page still loads. |
@@ -109,21 +110,29 @@ Every other existing test, migration, orchestration version, and public surface 
 | `#595` (`#596`, `@andrewkcchung`) | Existing test edits | Tests only. Updates 13 expectations across `bound-agent-backfill`, `model-selection`, `orchestration-composition-rebuild`, `orchestration-workspace-compat`, and `portal-artifacts-binary`. |
 | `#597` (`#603`) | Existing test edits | Tests, helpers, `run-tests.sh`, Vitest config, and contributor guide only. Includes one mechanical edit outside the three approvals: `scripts/eval-model-failure-rates.mjs` changes one report label (`TEST_CLAUDE_MODEL` to `TEST_SECOND_MODEL`). |
 | Coordinator fixes | Two existing test fixes | Adds a wait in `workflow-sweeper-recover.test.js` and passes `client` plus a status wait in `workflow-parent-notification.test.js`. No expectation changes. |
-| Portal loading fixes | Four browser test fixes + one audit correction | Adjusts timezone or waits in `motd.spec.mjs`, `workflow-tab.spec.mjs`, `workspace-pane.spec.mjs`, and `workflow-rerun.spec.mjs` (plus a default parameter and header test). Audit round 2 corrected `6b9a0c611`, `5ab86fbcf`, and `b6b220ed4` in their own files only. |
+| Portal loading fixes | Four browser test fixes + portal corrections | Adjusts timezone or waits in `motd.spec.mjs`, `workflow-tab.spec.mjs`, `workspace-pane.spec.mjs`, and `workflow-rerun.spec.mjs`. Audit round 2 corrected `6b9a0c611`, `5ab86fbcf`, and `b6b220ed4`; commit `d678a349f` adds the coordinator-approved radio-button label fix in `use-view-navigation.js`. |
 | Audit doc/model fixes | Docs and models only | Updates docs for `#533`, `#580`, `#590`, `#594`, `#597`, `packages/sdk/api/README.md`, and `WfExecShare` / `WfGraph` under `docs/formal/workflow/orchestration`. Zero signed-PR product code changed. |
 
 ## Formal models
 
 Each table below reports results from one commit head only.
-Checksum verification ran on the round-3 head for all three packets; TLC runs are separated by the commit exercised.
+Checksum verification ran on the final round-3 head for all three packets; TLC runs are separated by the commit exercised.
 
-### Packet checksums and TLC runs on this head (round 3)
+### Packet checksums on this head (round 3 final)
 
-| Packet | Touched module(s) | Check on round-3 head | Result |
+| Packet | Status since last TLC head | Check on final round-3 head | Result |
 | --- | --- | --- | --- |
 | `docs/formal/session-orchestration` | Unchanged since `00f26f40e` | `check-packet.sh` (388 cases, `SHA256SUMS`) | Passed |
 | `docs/formal/workflow/handoff` | Unchanged since `00f26f40e` | `check-packet.sh` (37 cases, `SHA256SUMS`) | Passed |
-| `docs/formal/workflow/orchestration` | `WfPaused`, `WfToolReadmission`, `WfGraph`, `WfExecShare` (`#580`) | `check-packet.sh` (334 cases, `SHA256SUMS`) and SANY. Exhaustive TLC: 40 / 40 `tools` batch (1 + 19 + 13 + 7) and 6 / 6 historical `WfGraph` / `WfExecShare` cases. | All 46 matched (`PASS`, `safety`) |
+| `docs/formal/workflow/orchestration` | Unchanged since `4dcaee2ff` | `check-packet.sh` (334 cases, `SHA256SUMS`) | Passed |
+
+### Unchanged TLC runs carried forward from `4dcaee2ff`
+
+Zero files under `docs/formal/workflow/orchestration` changed after `4dcaee2ff`.
+
+| Packet | Touched module(s) | Directed cases run on `4dcaee2ff` | Result |
+| --- | --- | --- | --- |
+| `docs/formal/workflow/orchestration` | `WfPaused`, `WfToolReadmission`, `WfGraph`, `WfExecShare` (`#580`) | SANY plus exhaustive TLC: 40 / 40 `tools` batch (1 + 19 + 13 + 7) and 6 / 6 historical `WfGraph` / `WfExecShare` cases. | All 46 matched (`PASS`, `safety`) |
 
 ### Unchanged TLC runs carried forward from `00f26f40e`
 
@@ -140,29 +149,41 @@ Four product-file annotations for the extended `WfExecShare` and `WfGraph` actio
 ## Command checks and targeted tests
 
 Each table below records checks measured on one commit head.
-Zero files under `packages/` changed between `350c7089a` and the round-3 head.
+After `350c7089a`, only `packages/app/web/src/navigation/use-view-navigation.js` changed under `packages/` (commit `d678a349f`).
 
-### Checks run on this head (round 3)
+### Checks run on this head (round 3 final)
 
-| Check on round-3 head | Result | Detail |
+| Check on final round-3 head | Result | Detail |
 | --- | --- | --- |
 | Privacy check | Passed | `node scripts/check-repository-privacy.mjs` (0 findings). |
 | Repository wording guard | Passed | 3 passed, 0 failed. |
 | Spec style linter | Passed | `check-spec-style.mjs` returned 0 findings on edited specs and this README. |
-| Formal packet checksums and directed TLC | Passed | All 3 packets pass `check-packet.sh`; `workflow/orchestration` SANY + TLC 46/46 matched. |
+| Formal packet checksums | Passed | All 3 packets pass `check-packet.sh` (388, 37, 334 cases). |
 
-### Unchanged build, unit, and Playwright checks from `350c7089a`
+### Web build, unit, and complete browser suite on `d678a349f`
+
+Zero files under `packages/` changed after `d678a349f`.
+
+| Check on `d678a349f` | Result | Detail |
+| --- | --- | --- |
+| Web build and SDK lint | Passed | `npm run build:web --workspace=pilotswarm` and `npm run lint`. |
+| Startup bundle budget (`bundle-lazy-split.test.mjs`) | Passed | Eager JavaScript is 1,847,077 raw bytes (2,923 bytes below the 1,850,000-byte limit). |
+| Portal sign-in (`portal-sign-in.test.mjs`) | Passed | 23 passed, 0 failed. |
+| App UI and Web unit suites | Passed | `test:ui`: 2,234 passed. `test:web`: 380 passed, 0 failed, 22 skipped. |
+| Complete Playwright suite: default / Chromium (`TZ=UTC`, 6 workers, excl F6) | Passed | 105 spec files (includes 22 built-in WebKit multi-browser tests): 1,397 passed, 0 failed, 1 skipped (maximized 844x390 header test in `workflow-rerun.spec.mjs`). All 5 MOTD specs passed. |
+| Playwright F6 alone: Chromium (`TZ=UTC`, 1 worker) | Passed | `session-list-full-names.spec.mjs` F6: 1 passed, 0 failed (max keystroke paint 21 ms vs 100 ms budget). |
+| Playwright WebKit opt-in suite (`PS_TEST_BROWSER=webkit`, `TZ=UTC`, 6 workers, excl F6) | 4 failed | 39 specs: 370 passed, 4 failed, 36 skipped. Two load-timing flakes (`mobile-focus.spec.mjs` Zen picker and `nested-activity-scroll.spec.mjs` wheel test) passed on 1-worker retry. `session-list-full-names.spec.mjs` F3 requires Chromium CDP (`newCDPSession`). `session-terminated-group.spec.mjs` owner-filter test failed on a pre-existing `openMixed` test-harness race where page 1 debounced `POST /me/profile/settings` overwrites `profile.settings` before page 2 loads. |
+| Playwright F6 alone: WebKit (`PS_TEST_BROWSER=webkit`, `TZ=UTC`, 1 worker) | 1 failed | `session-list-full-names.spec.mjs` F6 requires Chromium CDP (`newCDPSession` is Chromium-only). |
+
+### Unchanged SDK API and unit checks from `350c7089a`
+
+Zero files under `packages/sdk/` changed after `350c7089a`.
 
 | Check on `350c7089a` | Result | Detail |
 | --- | --- | --- |
-| Build and lint | Passed | `npm run build` and `npm run lint`. |
-| Startup bundle budget (`bundle-lazy-split.test.mjs`) | Passed | Eager JavaScript is 1,847,045 raw bytes (2,955 bytes below the 1,850,000-byte limit). |
-| Portal sign-in (`portal-sign-in.test.mjs`) | Passed | 23 passed, 0 failed. |
 | SDK API and unit suites | Passed | `test:api`: 80 passed. `test:unit`: 3,606 passed, 0 failed, 1 skipped (Windows-only). |
-| App UI and Web suites | Passed | `test:ui`: 2,234 passed (`view-before-session` + `session-views`: 11 passed). `test:web`: 380 passed, 0 failed, 22 skipped. |
-| Affected Playwright specs (`TZ=UTC`, 4 workers) | Passed | `back-after-click` (20/20 over 10 repeats, shortcut and toolbar Back), `desktop-pane-while-loading` (1/1), `view-navigation` and `workflow-session-definitions` (138/138), plus `R6 focus` 5x repeat (40/40). |
 
-### Unchanged SDK and remaining Playwright checks from `00f26f40e`
+### Unchanged SDK checks from `00f26f40e`
 
 Zero files under `packages/sdk/src/`, `packages/sdk/test/`, `packages/app/mcp/`, or `deploy/` changed after `00f26f40e`.
 
@@ -174,7 +195,6 @@ Zero files under `packages/sdk/src/`, `packages/sdk/test/`, `packages/app/mcp/`,
 | MCP and deploy script suites | Passed | `test:mcp`: 4 passed. `test:deploy-scripts`: 405 passed, 43 skipped. |
 | Targeted non-real-model PG16 tests | Passed | 49 files, 1,043 passed, 0 failed. |
 | Targeted real-model PG16 tests | Passed | 6 files, 55 passed, 0 failed. |
-| Remaining Playwright specs (`TZ=UTC`) | Passed | 14 specs total on `00f26f40e`: 527 passed, 0 failed, 1 skipped. |
 
 ## Excluded pull requests
 
