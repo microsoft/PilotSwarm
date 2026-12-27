@@ -174,10 +174,21 @@ describe("a workflow's parent session when the run ends", () => {
     });
 
     it("a model that says nothing to it anyway: the person's next message is still answered", { timeout: TIMEOUT }, async () => {
-        await sessionWithEndedWorkflow(getEnv(), () => ({}), async ({ session, turns, answers }) => {
+        await sessionWithEndedWorkflow(getEnv(), () => ({}), async ({ client, session, turns, answers }) => {
             // Settled either way: one quiet turn, or three failed ones (the empty-answer diagnostic and its retries).
             expect([1, 3]).toContain(turns.length);
             expect(answers, JSON.stringify(answers)).toContain("Started it.");
+            // After the third failed turn, the session's error becomes its latest answer, and a later status shows the number of that
+            // answer. A message sent before this status would get the old error as its answer.
+            if (turns.length === 3) {
+                const orchestration = `session-${session.sessionId}`;
+                await until(async () => {
+                    const latest = await client._getLatestResponse(orchestration);
+                    const { customStatus } = await client.duroxideClient.getStatus(orchestration);
+                    const shown = typeof customStatus === "string" ? JSON.parse(customStatus) : customStatus;
+                    return latest?.type === "error" && shown?.responseVersion >= latest.version;
+                }, "the status with the session's error");
+            }
             expect(await session.sendAndWait(LATER, TIMEOUT)).toBe("Yes.");
         });
     });
