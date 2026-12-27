@@ -1329,11 +1329,16 @@ function openWorkflowTab(state, { phone = true, keepDisplayMode = false, auto = 
 // Desktop only (the phone has no columns; its layout is untouched), and only
 // once the profile has been read, so the defaults cannot be recorded over a
 // stored view the tab has not seen yet.
+//
+// A column that the person opens or closes while no session is active yet (the
+// list still loads) is kept in viewBeforeSession, and counts for the session
+// that comes. Without it, that session's stored view undoes the click.
 function reconcileSessionView(prev, next, action) {
-    const ui = next.ui;
-    if (ui.sessionViewDevice !== "desktop") return next;
+    if (next.ui.sessionViewDevice !== "desktop") return next;
     const active = next.sessions.activeSessionId || null;
-    if (!active || next.sessions.byId?.[active]?.isGroup) return next;
+    if (!active) return keepViewBeforeSession(prev, next, action);
+    if (next.sessions.byId?.[active]?.isGroup) return next;
+    const ui = giveViewToSession(next.ui, active);
     const prevActive = prev.sessions.activeSessionId || null;
     // A profile read (the first one included) re-applies the active
     // session's view from the merged map. Local edits made before the read
@@ -1345,7 +1350,7 @@ function reconcileSessionView(prev, next, action) {
     if (active !== prevActive) {
         // Before the read there is nothing to apply on a switch; the stored
         // view lands with the read.
-        if (!ui.sessionViewsLoaded) return next;
+        if (!ui.sessionViewsLoaded) return ui === next.ui ? next : { ...next, ui };
         return { ...next, ui: applySessionViewToUi(ui, ui.sessionViews?.[active]?.desktop || defaultSessionView()) };
     }
     const current = sessionViewFromUi(ui);
@@ -1359,6 +1364,25 @@ function reconcileSessionView(prev, next, action) {
             sessionViews: { ...(ui.sessionViews || {}), [active]: entry },
         },
     };
+}
+
+function keepViewBeforeSession(prev, next, action) {
+    const current = sessionViewFromUi(next.ui);
+    const kept = next.ui.viewBeforeSession;
+    if (action.type === "profileSettings/apply") {
+        return kept ? { ...next, ui: applySessionViewToUi(next.ui, { ...current, ...kept }) } : next;
+    }
+    const before = sessionViewFromUi(prev.ui);
+    const changed = ["canvasOpen", "diagnosticsOpen", "zen"].filter((key) => current[key] !== before[key]);
+    if (!changed.length) return next;
+    return { ...next, ui: { ...next.ui, viewBeforeSession: { ...kept, ...Object.fromEntries(changed.map((key) => [key, current[key]])), at: Date.now() } } };
+}
+
+function giveViewToSession(ui, sessionId) {
+    if (!ui.viewBeforeSession) return ui;
+    const stored = ui.sessionViews?.[sessionId];
+    const desktop = { ...(stored?.desktop || defaultSessionView()), ...ui.viewBeforeSession };
+    return { ...ui, viewBeforeSession: null, sessionViews: { ...(ui.sessionViews || {}), [sessionId]: { ...stored, desktop } } };
 }
 
 function sessionViewFromUi(ui) {
