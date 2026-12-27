@@ -28,6 +28,8 @@ import {
 const h = React.createElement;
 const EMPTY = Object.freeze({});
 const EMPTY_EVENTS = Object.freeze([]);
+/** How many frames a package action's pressed button may stay on the page before the row stops waiting to move the focus. */
+const HANDOFF_FRAMES = 120;
 
 /**
  * Review 21:15Z: a refused save, copy, update or delete begins with what was not done ("Revision not saved: …", "Copy
@@ -334,6 +336,8 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
     //   the focus        | none, the body, or a removed element (Package, Use newer)     | on any connected element: left alone
     // and then goes to the first of Package, Make a copy, Use newer, the Rev picker that is in this row. The ticket is
     // cancelled on unmount (a copy shown, another definition) and on a change to any other revision.
+    // The pressed button can leave the page some frames later than the action settles: while the focus is still on it, the
+    // next frames look again (HANDOFF_FRAMES at most; a refused action leaves the focus there).
     const rowRef = React.useRef(null);
     const handoff = React.useRef(null);
     const shownNow = React.useRef(null);
@@ -355,8 +359,13 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
         handoff.current = ticket;
         await action();
         if (handoff.current !== ticket || typeof window === "undefined") return;
-        ticket.frame = window.requestAnimationFrame(() => {
+        const pressed = document.activeElement;
+        const look = framesLeft => window.requestAnimationFrame(() => {
             if (handoff.current !== ticket) return;
+            if (framesLeft > 0 && pressed !== document.body && pressed?.isConnected && document.activeElement === pressed) {
+                ticket.frame = look(framesLeft - 1);
+                return;
+            }
             handoff.current = null;
             const row = rowRef.current;
             const shown = shownNow.current;
@@ -368,6 +377,7 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
                 .map(selector => row.querySelector(`${selector}:not([hidden] *)`)).find(Boolean);
             target?.focus();
         });
+        ticket.frame = look(HANDOFF_FRAMES);
     };
     // Use it for the next Workflow adds the definition's next revision.
     const newerRevision = definition.revisions.reduce((top, item) => Math.max(top, item.revision ?? 0), 0) + 1;
