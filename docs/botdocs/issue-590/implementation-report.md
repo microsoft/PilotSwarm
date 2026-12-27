@@ -25,7 +25,7 @@ A sent prompt could be in neither the pending strip nor the transcript, although
 | A. Receipt re-check after 10 seconds | It puts the receipt into the transcript first. The next sync fills the events before it. |
 | A. Open but silent stream | The catalog poll reads events after 10 seconds of silence, once for each change of the session row. |
 | B. Older history | Older pages are merged into the current transcript, so events that arrived meanwhile stay. |
-| C. Page reload | Waiting prompts are kept in the tab's `sessionStorage` for at most 24 hours. A send whose answer was lost is shown with a notice and is never sent again by itself. |
+| C. Page reload | Waiting prompts are kept in the tab's `sessionStorage` and restored only while under 24 hours old; expired entries for a session are deleted lazily when `list(owner, sessionId)` reads that session, or when the tab closes. A send whose answer was lost is shown with a notice and is never sent again by itself. |
 | D. Reconnect (found during the work) | A read keeps its own position. An event that a later live event overtook is inserted at its place. |
 | Panels | The first view that shows a prompt gives its receipt to the others. |
 

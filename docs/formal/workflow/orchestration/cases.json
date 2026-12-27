@@ -13701,15 +13701,16 @@
    "Inv_ToolRetryNoFailureRoute",
    "Inv_StepsMatchBusiness",
    "Inv_NoRouteWhilePaused",
+   "Inv_NoFailWhilePaused",
    "Inv_NoProtocolFault",
    "Inv_ToolPauseFrozenClock",
    "Inv_NoReadmitAfterStop"
   ],
   "expected": "PASS",
-  "note": "Controller 1.4.0 refunds steps on tool retry, freezes the run deadline during tool pause, and blocks readmit after stop.",
+  "note": "Controller 1.4.0 refunds steps on tool retry, waits on pause at Limit, freezes the run deadline during tool pause, and blocks readmit after stop.",
   "batch": "tools",
   "tlc": {
-   "comment": "tools.graph-linear (reviewed; expected PASS): Controller 1.4.0 refunds steps on tool retry, freezes the run deadline during tool pause, and blocks readmit after stop.",
+   "comment": "tools.graph-linear (reviewed; expected PASS): Controller 1.4.0 refunds steps on tool retry, waits on pause at Limit, freezes the run deadline during tool pause, and blocks readmit after stop.",
    "spec": "Spec",
    "constants": {
     "Plan": "\"linear\"",
@@ -13735,6 +13736,7 @@
     "Inv_ToolRetryNoFailureRoute",
     "Inv_StepsMatchBusiness",
     "Inv_NoRouteWhilePaused",
+    "Inv_NoFailWhilePaused",
     "Inv_NoProtocolFault",
     "Inv_ToolPauseFrozenClock",
     "Inv_NoReadmitAfterStop"
@@ -13757,6 +13759,7 @@
    "Inv_ToolRetryNoFailureRoute",
    "Inv_StepsMatchBusiness",
    "Inv_NoRouteWhilePaused",
+   "Inv_NoFailWhilePaused",
    "Inv_NoProtocolFault",
    "Inv_ToolPauseFrozenClock",
    "Inv_NoReadmitAfterStop",
@@ -13764,10 +13767,10 @@
    "Inv_BranchConfined"
   ],
   "expected": "PASS",
-  "note": "Parallel branch tool retry refunds steps, keeps ordinals distinct, and leaves branch decisions independent of tool pause.",
+  "note": "Tight-limit parallel branch tool retry refunds steps, keeps ordinals distinct, and waits on pause at Limit=5.",
   "batch": "tools",
   "tlc": {
-   "comment": "tools.graph-par (reviewed; expected PASS): Parallel branch tool retry refunds steps, keeps ordinals distinct, and leaves branch decisions independent of tool pause.",
+   "comment": "tools.graph-par (reviewed; expected PASS): Tight-limit parallel branch tool retry refunds steps, keeps ordinals distinct, and waits on pause at Limit=5.",
    "spec": "Spec",
    "constants": {
     "Plan": "\"par\"",
@@ -13793,6 +13796,7 @@
     "Inv_ToolRetryNoFailureRoute",
     "Inv_StepsMatchBusiness",
     "Inv_NoRouteWhilePaused",
+    "Inv_NoFailWhilePaused",
     "Inv_NoProtocolFault",
     "Inv_ToolPauseFrozenClock",
     "Inv_NoReadmitAfterStop",
@@ -13817,6 +13821,7 @@
    "Inv_ToolRetryNoFailureRoute",
    "Inv_StepsMatchBusiness",
    "Inv_NoRouteWhilePaused",
+   "Inv_NoFailWhilePaused",
    "Inv_NoProtocolFault",
    "Inv_ToolPauseFrozenClock",
    "Inv_NoReadmitAfterStop",
@@ -13852,6 +13857,7 @@
     "Inv_ToolRetryNoFailureRoute",
     "Inv_StepsMatchBusiness",
     "Inv_NoRouteWhilePaused",
+    "Inv_NoFailWhilePaused",
     "Inv_NoProtocolFault",
     "Inv_ToolPauseFrozenClock",
     "Inv_NoReadmitAfterStop",
@@ -14022,6 +14028,46 @@
   }
  },
  {
+  "id": "tools.graph-limit-paused",
+  "module": "WfGraph",
+  "mode": "comparison",
+  "spec": "Spec",
+  "config": "tools.graph-limit-paused.cfg",
+  "head": "design",
+  "properties": [
+   "Inv_NoFailWhilePaused"
+  ],
+  "expected": "safety",
+  "note": "Fault: applying the step limit before reading paused status fails a paused run at Limit=2.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "tools.graph-limit-paused (comparison; expected safety): Fault: applying the step limit before reading paused status fails a paused run at Limit=2.",
+   "spec": "Spec",
+   "constants": {
+    "Plan": "\"linear\"",
+    "Limit": "2",
+    "K": "1",
+    "Conc": "1",
+    "FailFast": "FALSE",
+    "AllowCancel": "TRUE",
+    "AllowStop": "TRUE",
+    "AllowPause": "TRUE",
+    "AllowDeadline": "TRUE",
+    "AllowDelete": "FALSE",
+    "Cmd": "\"direct\"",
+    "AllowLoseHint": "FALSE",
+    "Fault": "\"tool_limit_before_pause\"",
+    "Elsewhere": "\"a9f60db7\"",
+    "OtherEnds": "{\"tool_retry\"}"
+   },
+   "invariants": [
+    "Inv_NoFailWhilePaused"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
   "id": "wit.tools-graph-retry",
   "module": "WfGraph",
   "mode": "witness",
@@ -14136,6 +14182,86 @@
    },
    "invariants": [
     "Wit_StopBeforeReadmit"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.tools-graph-pause-at-limit",
+  "module": "WfGraph",
+  "mode": "witness",
+  "spec": "Spec",
+  "config": "wit.tools-graph-pause-at-limit.cfg",
+  "head": "design",
+  "properties": [
+   "Wit_ToolLimitWaitsOnPause"
+  ],
+  "expected": "safety",
+  "note": "Witness: after a tool retry, a paused run at steps = Limit waits in paused instead of failing.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "wit.tools-graph-pause-at-limit (witness; expected safety): Witness: after a tool retry, a paused run at steps = Limit waits in paused instead of failing.",
+   "spec": "Spec",
+   "constants": {
+    "Plan": "\"linear\"",
+    "Limit": "2",
+    "K": "1",
+    "Conc": "1",
+    "FailFast": "FALSE",
+    "AllowCancel": "TRUE",
+    "AllowStop": "TRUE",
+    "AllowPause": "TRUE",
+    "AllowDeadline": "TRUE",
+    "AllowDelete": "FALSE",
+    "Cmd": "\"direct\"",
+    "AllowLoseHint": "FALSE",
+    "Fault": "\"none\"",
+    "Elsewhere": "\"a9f60db7\"",
+    "OtherEnds": "{\"tool_retry\"}"
+   },
+   "invariants": [
+    "Wit_ToolLimitWaitsOnPause"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.tools-graph-par-retry",
+  "module": "WfGraph",
+  "mode": "witness",
+  "spec": "Spec",
+  "config": "wit.tools-graph-par-retry.cfg",
+  "head": "design",
+  "properties": [
+   "Wit_ParBranchRetryComplete"
+  ],
+  "expected": "safety",
+  "note": "Witness: at Limit=6, one parallel branch retries tool_changed, both BT terminals succeed, P joins, and T completes without repeating the sibling.",
+  "batch": "tools",
+  "tlc": {
+   "comment": "wit.tools-graph-par-retry (witness; expected safety): Witness: at Limit=6, one parallel branch retries tool_changed, both BT terminals succeed, P joins, and T completes without repeating the sibling.",
+   "spec": "Spec",
+   "constants": {
+    "Plan": "\"par\"",
+    "Limit": "6",
+    "K": "2",
+    "Conc": "2",
+    "FailFast": "FALSE",
+    "AllowCancel": "TRUE",
+    "AllowStop": "TRUE",
+    "AllowPause": "TRUE",
+    "AllowDeadline": "TRUE",
+    "AllowDelete": "FALSE",
+    "Cmd": "\"direct\"",
+    "AllowLoseHint": "FALSE",
+    "Fault": "\"none\"",
+    "Elsewhere": "\"a9f60db7\"",
+    "OtherEnds": "{\"tool_retry\"}"
+   },
+   "invariants": [
+    "Wit_ParBranchRetryComplete"
    ],
    "properties": [],
    "deadlock": true

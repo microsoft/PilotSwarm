@@ -65,7 +65,8 @@ CONSTANTS
 
 Faults == {"none", "no_limit", "branch_catchall", "join_early", "no_dropped",
            "catchall_twice", "store_admits_stopping", "fix_pause_on_collect", "srt1", "srt1b",
-           "tool_no_refund", "tool_routes_error", "tool_clock_runs", "tool_readmit_stopped"}
+           "tool_no_refund", "tool_routes_error", "tool_clock_runs", "tool_readmit_stopped",
+           "tool_limit_before_pause"}
 ASSUME Fault \in Faults
 ASSUME Cmd \in {"queue", "direct"} /\ AllowLoseHint \in BOOLEAN
 ASSUME Limit \in Nat \ {0} /\ K \in Nat \ {0} /\ Conc \in 1..K
@@ -274,9 +275,11 @@ Admit(s) ==
     /\ pc = "loop" /\ ~stopping
     /\ cur[s].on /\ cur[s].pend = 0
     /\ steps < Limit + 1 /\ nextOrd < Limit + 1 + MaxToolRetries
-    \* S-RT1 (07c29b05): at its limit, 1.9.0 reads the run first; an ended, expired, stopping or paused run is not ended by it
+    \* S-RT1 (07c29b05) / controller 1.4.0 (controller/index.ts:637-649): at its limit, read the run first;
+    \* an ended, expired, stopping or paused run is not ended by it (historical cases keep Fault = "srt1" opt-in)
     /\ IF steps >= Limit /\ Fault # "no_limit"
-          /\ ~(Fault = "srt1" /\ (runSt \notin Live \/ runDue \/ stopReq \/ runSt = "paused"))
+          /\ ~((Fault = "srt1" \/ (AllowToolRetry /\ Fault # "tool_limit_before_pause"))
+               /\ (runSt \notin Live \/ (runDue /\ (~toolPaused \/ Fault = "tool_clock_runs")) \/ stopReq \/ runSt = "paused"))
          THEN \* limit_exceeded: finishRun ends the run failed, then reportEnded; an ended run is its answer `elsewhere` (r3).
               /\ IF runSt \in Live
                    THEN EndRunTx("failed") /\ pc' \in OwnEndPcs
@@ -836,6 +839,15 @@ Inv_NoReadmitAfterStop == ~readmittedAfterStop
 Wit_GraphToolRetry == ~(toolRetried > 0 /\ pc = "ended" /\ runSt = "completed" /\ nextOrd > steps)
 Wit_ToolPauseDeadlineWake == ~(toolPausedWake /\ toolRetried > 0 /\ pc = "ended" /\ runSt = "completed")
 Wit_StopBeforeReadmit == ~(toolPaused /\ stopReq /\ runSt = "stopped" /\ pc = "ended")
+Wit_ToolLimitWaitsOnPause == ~(toolRetried > 0 /\ steps >= Limit /\ runSt = "paused" /\ pc = "paused")
+Wit_ParBranchRetryComplete ==
+    ~( /\ Plan = "par" /\ toolRetried = 1 /\ pc = "ended" /\ runSt = "completed"
+       /\ (\E p \in Ids : ne[p].node = "P" /\ ne[p].out = "joined")
+       /\ (\A b \in Branches : \E t \in Ids : ne[t].node = "BT" /\ ne[t].scope = b /\ ne[t].out = "succ")
+       /\ (\E b \in Branches :
+              /\ Cardinality({i \in Ids : ne[i].node = "B" /\ ne[i].scope = b}) = 2
+              /\ (\E r \in Ids : ne[r].node = "B" /\ ne[r].scope = b /\ ne[r].win = "tool_changed")
+              /\ (\A o \in Branches \ {b} : Cardinality({i \in Ids : ne[i].node = "B" /\ ne[i].scope = o}) = 1)))
 
 (* Liveness.                                                               *)
 Prop_ControllerEnds == <>(pc = "ended")

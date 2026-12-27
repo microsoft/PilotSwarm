@@ -16,7 +16,7 @@
 
 This batch combines eight signed pull requests, two test fixes, and eleven portal loading fixes on `origin/main`.
 The eight signed pull requests ship byte-for-byte as signed with no product code edits.
-Audit round 2 updates documents, two formal models, and three portal loading fixes in their own commit files.
+Audit rounds 2 and 3 update documents, two formal models, and three portal loading fixes in their own commit files.
 
 ## Glossary
 
@@ -34,7 +34,7 @@ Their rows link directly to their pull requests.
 
 | Issue | Title | PR | Documents | What went wrong and what the fix does |
 | --- | --- | --- | --- | --- |
-| Fixes `#533` | Single-child lookups and bounded child reads | `#537` | [design](../issue-533/design-spec.md), [impl](../issue-533/impl-spec.md), [test](../issue-533/test-spec.md), [report](../issue-533/implementation-report.md) | Parallel child tools scanned every catalog session and drained the worker pool. The fix resolves single children directly, caps concurrent reads at eight, and shares active loads. |
+| Fixes `#533` | Single-child lookups and bounded child reads | `#537` | [design](../issue-533/design-spec.md), [impl](../issue-533/impl-spec.md), [test](../issue-533/test-spec.md), [report](../issue-533/implementation-report.md) | Parallel child tools scanned every catalog session and drained the worker pool. The fix resolves single children directly, caps concurrent per-child reads at eight alongside a separately coalesced parent-list query, and shares active loads. |
 | None | Creating a session needs one database connection, not two | `#604` | [PR `#604`](https://github.com/microsoft/PilotSwarm/pull/604) | Concurrent session creations without a creation config deadlocked a small pool after 10 seconds. The fix checks the schema column before taking a transaction connection. |
 | Fixes `#590` | Portal keeps a sent prompt on screen until the transcript shows it | `#591` | [design](../issue-590/design-spec.md), [impl](../issue-590/impl-spec.md), [test](../issue-590/test-spec.md), [report](../issue-590/implementation-report.md) | Sent prompts vanished during stream stalls, older history loads, reconnects, or reloads. The fix keeps waiting prompts visible and saves them in tab storage until confirmed. |
 | Issue `#606` | Portal keeps the workspace open while renewing Entra sign-in | `#612` | [PR `#612`](https://github.com/microsoft/PilotSwarm/pull/612) | A failed or slow token renewal sent tokenless requests and closed the open workspace. The fix shares one quiet renewal per tab, retries once, and keeps the workspace open. |
@@ -114,36 +114,57 @@ Every other existing test, migration, orchestration version, and public surface 
 
 ## Formal models
 
-All three touched formal packets passed `check-packet.sh` with matching `SHA256SUMS`.
-Exhaustive TLC matched every case expectation on the round-2 head.
+Each table below reports results from one commit head only.
+Checksum verification ran on the round-3 head for all three packets; TLC runs are separated by the commit exercised.
 
-| Packet | Touched module(s) | Packet check | Directed cases run | Result |
-| --- | --- | --- | --- | --- |
-| `docs/formal/session-orchestration` | `OwnedRetry` (`#594`) | 388 cases, `SHA256SUMS` OK | 59 / 59 on unchanged `00f26f40e` (includes 24 new) | All matched (`PASS`, `safety`, `liveness`) |
-| `docs/formal/workflow/handoff` | `ControllerHandoff` (`#580`) | 37 cases, `SHA256SUMS` OK | 37 / 37 on unchanged `00f26f40e` (includes 7 new `ch4`) | All matched (`PASS`, `VIOLATION`) |
-| `docs/formal/workflow/orchestration` | `WfPaused`, `WfToolReadmission`, `WfGraph`, `WfExecShare` (`#580`) | 331 cases, `SHA256SUMS` OK | 37 / 37 `tools` batch (1 + 19 + 10 + 7) plus 11 / 11 existing `WfGraph` / `WfExecShare` regression cases on round-2 head | All matched (`PASS`, `safety`) |
+### Packet checksums and TLC runs on this head (round 3)
+
+| Packet | Touched module(s) | Check on round-3 head | Result |
+| --- | --- | --- | --- |
+| `docs/formal/session-orchestration` | Unchanged since `00f26f40e` | `check-packet.sh` (388 cases, `SHA256SUMS`) | Passed |
+| `docs/formal/workflow/handoff` | Unchanged since `00f26f40e` | `check-packet.sh` (37 cases, `SHA256SUMS`) | Passed |
+| `docs/formal/workflow/orchestration` | `WfPaused`, `WfToolReadmission`, `WfGraph`, `WfExecShare` (`#580`) | `check-packet.sh` (334 cases, `SHA256SUMS`) and SANY. Exhaustive TLC: 40 / 40 `tools` batch (1 + 19 + 13 + 7) and 6 / 6 historical `WfGraph` / `WfExecShare` cases. | All 46 matched (`PASS`, `safety`) |
+
+### Unchanged TLC runs carried forward from `00f26f40e`
+
+Zero files under `docs/formal/session-orchestration` or `docs/formal/workflow/handoff` changed after `00f26f40e`.
+
+| Packet | Touched module(s) | Directed cases run on `00f26f40e` | Result |
+| --- | --- | --- | --- |
+| `docs/formal/session-orchestration` | `OwnedRetry` (`#594`) | 59 / 59 (includes 24 new) | All matched (`PASS`, `safety`, `liveness`) |
+| `docs/formal/workflow/handoff` | `ControllerHandoff` (`#580`) | 37 / 37 (includes 7 new `ch4`) | All matched (`PASS`, `VIOLATION`) |
 
 Annotation verification across modified `packages/` files checked 132 existing `TLA+:` comments with 0 errors.
 Four product-file annotations for the extended `WfExecShare` and `WfGraph` actions were intentionally omitted to keep signed-PR product code untouched (`session-manager.ts` drain/release/shutdown and `workflow/controller/index.ts` `retryTools`).
 
-## Command checks and targeted tests (round-2 head)
+## Command checks and targeted tests
 
-Every check below ran on the round-2 head after all portal, formal-model, and documentation fixes.
+Each table below records checks measured on one commit head.
+Zero files under `packages/` changed between `350c7089a` and the round-3 head.
 
-| Check | Result | Detail |
+### Checks run on this head (round 3)
+
+| Check on round-3 head | Result | Detail |
 | --- | --- | --- |
-| Build, lint, and privacy check | Passed | `npm run build`, `npm run lint`, and `node scripts/check-repository-privacy.mjs` (0 findings). |
+| Privacy check | Passed | `node scripts/check-repository-privacy.mjs` (0 findings). |
 | Repository wording guard | Passed | 3 passed, 0 failed. |
+| Spec style linter | Passed | `check-spec-style.mjs` returned 0 findings on edited specs and this README. |
+| Formal packet checksums and directed TLC | Passed | All 3 packets pass `check-packet.sh`; `workflow/orchestration` SANY + TLC 46/46 matched. |
+
+### Unchanged build, unit, and Playwright checks from `350c7089a`
+
+| Check on `350c7089a` | Result | Detail |
+| --- | --- | --- |
+| Build and lint | Passed | `npm run build` and `npm run lint`. |
 | Startup bundle budget (`bundle-lazy-split.test.mjs`) | Passed | Eager JavaScript is 1,847,045 raw bytes (2,955 bytes below the 1,850,000-byte limit). |
 | Portal sign-in (`portal-sign-in.test.mjs`) | Passed | 23 passed, 0 failed. |
 | SDK API and unit suites | Passed | `test:api`: 80 passed. `test:unit`: 3,606 passed, 0 failed, 1 skipped (Windows-only). |
-| App UI and Web suites | Passed | `test:ui`: 2,234 passed (including `view-before-session.test.mjs` and `session-views.test.mjs`: 11 passed). `test:web`: 380 passed, 0 failed, 22 skipped. |
+| App UI and Web suites | Passed | `test:ui`: 2,234 passed (`view-before-session` + `session-views`: 11 passed). `test:web`: 380 passed, 0 failed, 22 skipped. |
 | Affected Playwright specs (`TZ=UTC`, 4 workers) | Passed | `back-after-click` (20/20 over 10 repeats, shortcut and toolbar Back), `desktop-pane-while-loading` (1/1), `view-navigation` and `workflow-session-definitions` (138/138), plus `R6 focus` 5x repeat (40/40). |
-| Formal packet `workflow/orchestration` | Passed | `check-packet.sh` OK (331 cases); SANY + exhaustive TLC 48/48 matched (37 `tools` + 11 regression). |
 
-## Unchanged SDK checks from prior head (`00f26f40e`)
+### Unchanged SDK and remaining Playwright checks from `00f26f40e`
 
-Zero files under `packages/sdk/src/`, `packages/sdk/test/`, `packages/app/mcp/`, or `deploy/` changed between `00f26f40e` and the round-2 head.
+Zero files under `packages/sdk/src/`, `packages/sdk/test/`, `packages/app/mcp/`, or `deploy/` changed after `00f26f40e`.
 
 | Check on `00f26f40e` | Result | Detail |
 | --- | --- | --- |

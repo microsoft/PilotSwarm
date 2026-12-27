@@ -354,13 +354,13 @@ def g_tools(plan, limit, k=1, conc=1, fault="none"):
                 Cmd='"direct"', AllowLoseHint=False, Fault=f'"{fault}"', Elsewhere='"a9f60db7"',
                 OtherEnds='{"tool_retry"}')
 G_TOOL_INVS = ["TypeOK", "Inv_StepsBound", "Inv_OrdinalMonotone", "Inv_ToolRetryNoFailureRoute",
-               "Inv_StepsMatchBusiness", "Inv_NoRouteWhilePaused", "Inv_NoProtocolFault",
+               "Inv_StepsMatchBusiness", "Inv_NoRouteWhilePaused", "Inv_NoFailWhilePaused", "Inv_NoProtocolFault",
                "Inv_ToolPauseFrozenClock", "Inv_NoReadmitAfterStop"]
 CASES += [
     ("tools.graph-linear", "WfGraph", "reviewed", "Spec", g_tools("linear", 2),
-     G_TOOL_INVS, [], "PASS", "Controller 1.4.0 refunds steps on tool retry, freezes the run deadline during tool pause, and blocks readmit after stop."),
+     G_TOOL_INVS, [], "PASS", "Controller 1.4.0 refunds steps on tool retry, waits on pause at Limit, freezes the run deadline during tool pause, and blocks readmit after stop."),
     ("tools.graph-par", "WfGraph", "reviewed", "Spec", g_tools("par", 5, k=2, conc=2),
-     G_TOOL_INVS + ["Inv_JoinAccountsAll", "Inv_BranchConfined"], [], "PASS", "Parallel branch tool retry refunds steps, keeps ordinals distinct, and leaves branch decisions independent of tool pause."),
+     G_TOOL_INVS + ["Inv_JoinAccountsAll", "Inv_BranchConfined"], [], "PASS", "Tight-limit parallel branch tool retry refunds steps, keeps ordinals distinct, and waits on pause at Limit=5."),
     ("tools.graph-catchf", "WfGraph", "reviewed", "Spec", g_tools("catchf", 3),
      G_TOOL_INVS + ["Inv_CatchAllOnce"], [], "PASS", "A tool_changed refusal never enters a state failure route."),
     ("tools.graph-no-refund", "WfGraph", "comparison", "Spec", g_tools("linear", 2, fault="tool_no_refund"),
@@ -371,12 +371,18 @@ CASES += [
      ["Inv_ToolPauseFrozenClock"], [], "safety", "Fault: allowing runDue during tool pause expires the frozen run."),
     ("tools.graph-readmit-stopped", "WfGraph", "comparison", "Spec", g_tools("linear", 2, fault="tool_readmit_stopped"),
      ["Inv_NoReadmitAfterStop"], [], "safety", "Fault: omitting the stop guard on Readmit readmits a stopping run."),
+    ("tools.graph-limit-paused", "WfGraph", "comparison", "Spec", g_tools("linear", 2, fault="tool_limit_before_pause"),
+     ["Inv_NoFailWhilePaused"], [], "safety", "Fault: applying the step limit before reading paused status fails a paused run at Limit=2."),
     ("wit.tools-graph-retry", "WfGraph", "witness", "Spec", g_tools("linear", 2),
      ["Wit_GraphToolRetry"], [], "safety", "Witness: run completes within Limit=2 after a tool retry with nextOrd > steps."),
     ("wit.tools-graph-deadline-wake", "WfGraph", "witness", "Spec", g_tools("linear", 2),
      ["Wit_ToolPauseDeadlineWake"], [], "safety", "Witness: a paused wake fires while toolPaused, returns not_due, and the run later readmits and completes."),
     ("wit.tools-graph-stop-before-readmit", "WfGraph", "witness", "Spec", g_tools("linear", 2),
      ["Wit_StopBeforeReadmit"], [], "safety", "Witness: a stop before readmission blocks Readmit and settles the tool-paused run to stopped."),
+    ("wit.tools-graph-pause-at-limit", "WfGraph", "witness", "Spec", g_tools("linear", 2),
+     ["Wit_ToolLimitWaitsOnPause"], [], "safety", "Witness: after a tool retry, a paused run at steps = Limit waits in paused instead of failing."),
+    ("wit.tools-graph-par-retry", "WfGraph", "witness", "Spec", g_tools("par", 6, k=2, conc=2),
+     ["Wit_ParBranchRetryComplete"], [], "safety", "Witness: at Limit=6, one parallel branch retries tool_changed, both BT terminals succeed, P joins, and T completes without repeating the sibling."),
 ]
 def e_tools(n=2, fault="none", end=False, td_fail=False, shutdown=False):
     return dict(N=n, Dep=False, AllowTeardownFail=td_fail, AllowShutdown=shutdown, AllowRevoke=False,

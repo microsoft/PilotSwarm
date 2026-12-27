@@ -77,7 +77,7 @@ Single-child tools read only the named child row and check its parent. Multi-chi
 
 ## What the Fix Does Not Cover
 
-- **Cross-turn or cross-session concurrency.** The read concurrency cap of 8 is per turn activity (and per `listChildSessions` activity call). For example, if 20 independent parent sessions on one worker all call `check_agents` simultaneously, total concurrent reads across sessions can reach 160.
+- **Cross-turn and parent-list concurrency.** The 8-slot cap covers per-child lookups and enrichment per turn activity. The shared parent-list query runs outside that cap and can overlap 8 per-child reads. Across 20 sessions calling `check_agents` together, concurrent per-child reads can reach 160.
 - **Unfiltered `list_sessions` tool calls.** Calling `list_sessions` still reads the session catalog through `sdkClient.listSessions()`. For example, a session calling `list_sessions` with no filters on a 10,000-session deployment still fetches all rows.
 - **Stored-procedure migration for `#208`.** This change adds a direct parameterized query on `PgSessionCatalog.listChildSessions` using the existing `idx_<schema>_sessions_parent` index from migration 0088. It does not add a new CMS stored procedure or migration.
 - **Per-child `getSession` and `getChildOutcome` during full child listings.** Each live child in `check_agents` or the `listChildSessions` activity still runs `_getSessionInfo(id)` followed by `getChildOutcome(id)` inside the 8-slot limiter. That preserves row-to-status freshness and terminal outcome visibility.

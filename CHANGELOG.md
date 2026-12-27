@@ -18,7 +18,8 @@ Single-child in-turn tools (`delete_agent`, `cancel_agent`, `complete_agent`,
 with a direct `getSession` lookup instead of scanning every catalog session and
 sibling. Direct children of one parent are queried through
 `PgSessionCatalog.listChildSessions`, explicit `wait_for_agents` IDs resolve in
-one load, concurrent child reads are capped at 8, and parallel tool calls share
+one load, concurrent per-child lookups and enrichment are capped at 8 (with the
+shared parent-list query coalesced separately), and parallel tool calls share
 in-flight child loads.
 
 ### Portal keeps a sent prompt on screen until the transcript shows it (#590)
@@ -88,22 +89,13 @@ on a non-`github` type and refuses a malformed value. See
 
 On a phone, a tap on the Canvas or Workflow button is no longer lost while the
 page still loads, and a pane opened then stays open. On desktop, a column
-toggled before the first session loads stays open without overwriting untouched
-stored columns or pane widths when the profile arrives; clicking Back right
-after a session click (by shortcut or toolbar button) steps back one session;
-focus handoff after a package action completes when the button leaves the DOM
-rather than on a frame timer; and narrow Workflow headers shrink dates from
-another day without overflowing.
-
-### Portal panes, navigation, focus, and Workflow header while a page still loads
-
-On desktop, a column opened or closed before the first session becomes active
-stays as the user set it when that session loads. Pressing Back right after
-clicking another session records the pending click first so Back moves one
-session instead of two. After a package action whose button leaves several
-frames late, focus moves to the next control instead of dropping. A Workflow
-header for a run that started on another day now fits inside a narrow pane
-without overflowing.
+opened or closed before the first session becomes active stays as set when that
+session loads without overwriting untouched stored columns or pane widths when
+the profile arrives; pressing Back right after clicking another session (by
+shortcut or toolbar button) records the pending click first so Back steps back
+one session instead of two; focus handoff after a package action completes on
+the committed DOM removal rather than a frame timer; and a Workflow header for
+a run from another day shrinks inside a narrow pane without overflowing.
 
 ### Safari 27.3 mobile composer viewport pan and layout height
 

@@ -489,4 +489,4 @@ proof.
 
 ### Component model tool-readmission cases (`batch = "tools"`)
 
-Seventeen directed cases extend `WfGraph` (10 cases: monotone ordinals, step refund, no failure route, frozen tool-pause deadline with `not_due` wake, and stop guard before readmission) and `WfExecShare` (7 cases: replacement-share drain wait, liveness resolution `Prop_DrainingServed`, peer re-read/join, cancellation, failed teardown, and shutdown wake with non-vacuity witnesses). `WfAgent` is unchanged. See `CORRESPONDENCE-tools.md`.
+Twenty directed cases extend `WfGraph` (13 cases: monotone ordinals, step refund, no failure route, pause-before-limit admission order, frozen tool-pause deadline with `not_due` wake, stop guard before readmission, and a six-step parallel branch retry completion witness) and `WfExecShare` (7 cases: replacement-share drain wait, liveness resolution `Prop_DrainingServed`, peer re-read/join, cancellation, failed teardown, and shutdown wake with non-vacuity witnesses). `WfAgent` is unchanged. See `CORRESPONDENCE-tools.md`.
