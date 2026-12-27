@@ -1191,7 +1191,7 @@ export class PilotSwarmWorker {
             if (!this._catalog?.getSessionCreationConfig) throw new Error("Workflow tool-policy storage is unavailable.");
             const config = await this._catalog.getSessionCreationConfig(sessionId);
             const { readWorkflowToolBinding } = await import("./workflow/tool-policy.js");
-            return readWorkflowToolBinding(config?.workflowToolBinding);
+            return readWorkflowToolBinding(config?.workflowReadmissionBinding ?? config?.workflowToolBinding);
         };
         const authorizeWorkflowParentNotification = async (sessionId: string, parentSessionId: string) => {
             if (!this._catalog) throw new Error("Workflow parent catalog is unavailable.");

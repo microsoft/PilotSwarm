@@ -155,5 +155,13 @@
     ],
     "lists": "block",
     "deadlockFirst": false
+  },
+  "WfToolReadmission": {
+    "indent": 4,
+    "constants": [
+      "Fault"
+    ],
+    "lists": "block",
+    "deadlockFirst": false
   }
 }

@@ -6,7 +6,8 @@ import { resolveEffectiveSpawnOwner, type SessionCatalog } from "../cms.js";
 import type { SessionOwnerInfo, WorkflowWorkspace } from "../types.js";
 import type { ClusterDecisionCapability, RuntimeDecisionProviderBinding } from "../provider-catalog.js";
 import { CapabilityGrantError } from "../tool-grant.js";
-import type { WorkflowToolBinding } from "./tool-policy.js";
+import { readWorkflowToolBinding, workflowChildBinding, workflowToolAliases, type WorkflowToolBinding } from "./tool-policy.js";
+import { workflowParentNotifier } from "./parent-delivery.js";
 import { requireWorkflowToolRequirements } from "./tool-requirements.js";
 import {
     compileWorkflow, declaredSemver, WORKFLOW_API_VERSION, WORKFLOW_ENDED_CONTRACT, WORKFLOW_MAX_YAML_BYTES,
@@ -87,6 +88,8 @@ export { WORKFLOW_INPUT_TTL_SECONDS } from "./store.js";
  */
 
 export interface WorkflowHost {
+    captureReadmission?: () => Promise<WorkflowToolBinding>;
+    ownerConfirmation?: { provider: string; subject: string; pauseId: string };
     readPackagePins?: (workflowSessionId: string) => Promise<import("./package-pins.js").WorkflowPackagePin[]>;
     catalog: Pick<SessionCatalog, "getSession" | "getSessionCreationConfig" | "createWorkflowSession">
         & Partial<Pick<SessionCatalog, "getChildOutcome" | "softDeleteSession" | "getSessionCapabilities">>;
@@ -1331,6 +1334,186 @@ export type WorkflowRunCommand =
 
 /** The grace a stop gives a run's admitted work to settle when the request names none (design D03; at most WORKFLOW_STOP_MAX_GRACE_SECONDS). */
 export const WORKFLOW_STOP_DEFAULT_GRACE_SECONDS = 60;
+
+/** A paused visit can change its call, not its input, routes, deadlines, agent identity or the completed prefix. */
+function compatibleRevision(ir: WorkflowIR, stateId: string): string {
+    const copy = structuredClone(ir);
+    const step = copy.nodes[stateId];
+    if (step?.type === "script") step.source = "";
+    if (step?.type === "agent" && "prompt" in step.invoke) step.invoke.prompt = "";
+    copy.version = "";
+    return canonicalJson(copy);
+}
+
+export interface ReadmitCommand {
+    operationId: string;
+    pauseId: string;
+    runId: string | null;
+    reason: string;
+    revision?: number;
+    needsOwner?: boolean;
+}
+
+/** A portal command records consent. Only the coordinating session's worker may supply the new grant. */
+export async function readmitWorkflow(host: WorkflowHost, workflowId: string, command: ReadmitCommand, actor: WorkflowActor,
+    portalRequestId?: string): Promise<{ [key: string]: JsonValue }> {
+    requireOperationId(command.operationId);
+    const run = await commandRun(host, workflowId, command.runId);
+    const requestHash = jsonSha256({ actor, command, portalRequestId: portalRequestId ?? null });
+    const receipt = await host.store.readOperationReceipt(workflowId, command.operationId, "readmit", requestHash);
+    const definition = await host.store.readDefinition(workflowId);
+    const creation = await host.catalog.getSessionCreationConfig?.(workflowId);
+    const prior = readWorkflowToolBinding(creation?.workflowReadmissionBinding ?? creation?.workflowToolBinding);
+    if (!prior || !definition?.parentSessionId || prior.parentSessionId !== definition.parentSessionId || prior.inMemory) {
+        throw new WorkflowStoreError("FORBIDDEN", "This Workflow has no durable parent grant to refresh.");
+    }
+    const owner = prior.owner;
+    let coordinator = prior.parentSessionId;
+    const seen = new Set<string>();
+    for (;;) {
+        const session = await host.catalog.getSession(coordinator);
+        if (seen.has(coordinator) || !session || session.deletedAt || session.isSystem || ["completed", "cancelled", "failed"].includes(session.state ?? "")
+            || session.owner?.provider !== owner.provider || session.owner?.subject !== owner.subject) {
+            throw new WorkflowStoreError("FORBIDDEN", "The original coordinating session is unavailable or its owner changed.");
+        }
+        if (session.sessionKind !== "workflow") break;
+        seen.add(coordinator);
+        if (!session.parentSessionId) throw new WorkflowStoreError("FORBIDDEN", "This Workflow has no coordinator.");
+        coordinator = session.parentSessionId;
+    }
+    if (actor.kind === "system" || (actor.kind === "user" ? actor.provider !== owner.provider || actor.subject !== owner.subject
+        : actor.sessionId !== coordinator)) throw new WorkflowStoreError("FORBIDDEN", "Only the owner or coordinator may readmit this run.");
+    const wakeOwnerRequest = async () => {
+        const result = await workflowParentNotifier(host.duroxideClient)(coordinator,
+            "The owner requested Workflow readmission. Check the run before reporting its status.",
+            { kind: "system", display: "workflow readmission" }, `workflow-readmit:${command.pauseId}:${sha256Hex(command.operationId)}`);
+        if (!result.delivered) throw new WorkflowStoreError("WORKFLOW_PARENT_CONTEXT_UNAVAILABLE", "The coordinator cannot process this request now.");
+    };
+    if (isJsonObject(receipt)) {
+        if (receipt.pending && isJsonObject(run.toolPause?.ownerRequest)
+            && run.toolPause.ownerRequest.operationId === command.operationId) await wakeOwnerRequest();
+        if (receipt.status === "running" && run.status === "running") await wakeRun(host, run, "readmit");
+        return { ...receipt, replayed: true };
+    }
+    const pause = run.toolPause;
+    if (run.mode !== "live" || run.stop || run.status !== "paused" || !pause || pause.pauseId !== command.pauseId
+        || typeof pause.stateId !== "string") throw new WorkflowStoreError("RUN_NOT_PAUSED", "This tool pause is no longer active.");
+    // TLA+: docs/formal/workflow/orchestration/WfToolReadmission.tla Approve, Probe
+    const approval = host.ownerConfirmation;
+    const approved = actor.kind === "user" || (approval?.pauseId === command.pauseId
+        && approval.provider === owner.provider && approval.subject === owner.subject);
+    if (pause.reason === "needs_owner" && (!approved || command.needsOwner)) {
+        throw new WorkflowStoreError("FORBIDDEN", `Ask the owner to reply "approve readmit ${command.pauseId}" or use the portal.`);
+    }
+    const request = actor.kind === "user" && !portalRequestId;
+    if (pause.reason === "needs_owner" && command.revision !== undefined && pause.revision !== command.revision) {
+        throw new WorkflowStoreError("REVISION_CONFLICT", "The proposed revision does not match this approval.");
+    }
+    if (!request && isJsonObject(pause.ownerRequest) && pause.ownerRequest.operationId !== portalRequestId) {
+        throw new WorkflowStoreError("OPERATION_CONFLICT", "A different owner request is pending for this pause.");
+    }
+    const original = await host.store.readRevisionIr(workflowId, run.revision, run.irSha256);
+    let revision: { number: number; yaml: string; compiled: WorkflowCompileResult } | undefined;
+    const target = command.revision ?? pause.revision;
+    if (target != null) {
+        if (typeof target !== "number" || !definition.sessionDefinitionId || !Number.isSafeInteger(target) || target <= (definition.sessionRevision ?? 0)) {
+            throw new WorkflowStoreError("REVISION_CONFLICT", "Choose a newer revision of the same session definition.");
+        }
+        const saved = await host.store.sessionDefinitions.readRevision(definition.sessionDefinitionId, target);
+        if (!saved?.valid || saved.package) throw new WorkflowStoreError("DEFINITION_INVALID", "Choose a valid, editable revision.");
+        const compiled = compileWorkflow(saved.yaml);
+        if (!compiled.valid || !compiled.ir || compiled.yamlSha256 !== saved.yamlSha256
+            || compatibleRevision(original, pause.stateId) !== compatibleRevision(compiled.ir, pause.stateId)) {
+            throw new WorkflowStoreError("REVISION_CONFLICT", "Only the paused step's script or inline prompt and the version label can change.");
+        }
+        revision = { number: target, yaml: saved.yaml, compiled };
+    }
+    const ir = revision?.compiled.ir ?? original;
+    let fresh: WorkflowToolBinding | undefined;
+    let parentGrant: WorkflowToolBinding | undefined;
+    if (!request && !command.needsOwner) {
+        if (!host.captureReadmission) throw new WorkflowStoreError("WORKFLOW_PARENT_CONTEXT_UNAVAILABLE", "The parent tool catalog is not available.");
+        const captured = await host.captureReadmission();
+        if (captured.parentSessionId !== coordinator || captured.owner.provider !== owner.provider || captured.owner.subject !== owner.subject
+            || captured.config.boundAgentPackageId !== prior.config.boundAgentPackageId || captured.config.boundAgentName !== prior.config.boundAgentName
+            || captured.config.boundAgentSource !== prior.config.boundAgentSource || captured.inMemory
+            || canonicalJson(captured.config.workspace ?? null) !== canonicalJson(prior.config.workspace ?? null)
+            || canonicalJson(captured.config.workspaceDefaults ?? null) !== canonicalJson(prior.config.workspaceDefaults ?? null)) {
+            throw new WorkflowStoreError("FORBIDDEN", "The owner, agent or workspace does not match Start.");
+        }
+        requireWorkflowScripts(host, ir, "start");
+        validateRunInputs(ir, revision?.compiled.irSha256 ?? run.irSha256, run.inputs);
+        const stored = readStoredAgentModels(run.agentModels);
+        if ("error" in stored) throw new WorkflowStoreError("AGENT_MODELS_INVALID", stored.error);
+        const models = await startAgentModels(host, stored.models, ir, "the paused revision", true);
+        await startCatalogCheck(host, models, ir, async () => owner);
+        const providers = await startDecisionProviderBindings(host, models, ir);
+        if (workflowDecisionProviderBindingsText(providers) !== (run.decisionProviderBindings ?? null)
+            || await publicationAgentPins(host, ir, coordinator) !== (definition.publishedAgentPins ? canonicalJson(definition.publishedAgentPins) : null)) {
+            throw new WorkflowStoreError("REVISION_CONFLICT", "An agent or Decision pin changed.");
+        }
+        if ((await host.readPackagePins?.(workflowId))?.some(pin => pin.state === "unavailable")) {
+            throw new WorkflowStoreError("WORKFLOW_TOOLS_UNAVAILABLE", "A pinned package is unavailable.");
+        }
+        fresh = { ...captured, parentSessionId: prior.parentSessionId, agentStepTools: "selections" };
+        if (coordinator !== prior.parentSessionId) {
+            // TLA+: docs/formal/workflow/orchestration/WfToolReadmission.tla Probe
+            const parent = await host.catalog.getSessionCreationConfig?.(prior.parentSessionId);
+            const held = readWorkflowToolBinding(parent?.workflowReadmissionBinding ?? parent?.workflowToolBinding);
+            if (!held || held.inMemory || held.owner.provider !== owner.provider || held.owner.subject !== owner.subject) {
+                throw new WorkflowStoreError("FORBIDDEN", "The parent Workflow grant is unavailable.");
+            }
+            parentGrant = held;
+            // Inherit exactly as at spawn, refreshing only contracts still offered by the same provider.
+            fresh = workflowChildBinding(held, prior.parentSessionId);
+            fresh.agentStepTools = "selections";
+            fresh.excludedTools = [...new Set([...held.excludedTools, ...captured.excludedTools])];
+            const excluded = new Set(fresh.excludedTools);
+            fresh.tools = captured.tools.filter(tool => !workflowToolAliases(tool).some(name => excluded.has(name))
+                && held.tools.some(old => old.name === tool.name && old.namespacedName === tool.namespacedName
+                    && old.mcpServerName === tool.mcpServerName && old.mcpToolName === tool.mcpToolName
+                    && held.toolSources?.[old.name] === captured.toolSources?.[tool.name]));
+            for (const [source, digest] of Object.entries(held.sourceRevisions)) {
+                if (!source.startsWith("static:") && captured.sourceRevisions[source] !== digest) {
+                    throw new WorkflowStoreError("WORKFLOW_TOOLS_UNAVAILABLE", "The parent Workflow package pin is unavailable.");
+                }
+            }
+        }
+        if (prior.workspace) fresh.workspace = prior.workspace;
+        const offers = await workflowAgentOffers(host, ir, fresh, coordinator);
+        requireWorkflowToolRequirements(ir, fresh, ir.name, offers);
+        fresh.agentStepBindings = Object.fromEntries(Object.entries(offers).flatMap(([id, offer]) => offer.binding ? [[id, offer.binding]] : []));
+        for (const [id, grant] of Object.entries({ ...prior.agentStepBindings, "": prior })) {
+            const next = id ? fresh.agentStepBindings[id] : fresh;
+            for (const [source, digest] of Object.entries(grant.sourceRevisions)) {
+                if (!source.startsWith("static:") && next?.sourceRevisions[source] !== digest) {
+                    throw new WorkflowStoreError("WORKFLOW_TOOLS_UNAVAILABLE", "Readmission cannot replace a pinned package.");
+                }
+            }
+        }
+    }
+    const applied = await host.store.applyToolReadmission({ workflowId, runId: run.runId, pauseId: command.pauseId, actor, coordinator,
+        reason: command.reason, operationId: command.operationId, requestHash, prior, fresh, parentGrant, revision, approved, portalRequestId,
+        action: request ? "request" : command.needsOwner ? "escalate" : "readmit" });
+    if (request) await wakeOwnerRequest();
+    else await wakeRun(host, run, "readmit");
+    return applied;
+}
+
+export async function processOwnerReadmission(host: WorkflowHost, sessionId: string, messageId: string): Promise<void> {
+    const match = /^workflow-readmit:(nx-[a-f0-9]{40}):([a-f0-9]{64})$/.exec(messageId);
+    if (!match) return;
+    const node = await host.store.readNodeExecution(match[1]);
+    const run = node && await host.store.readRun(node.runId);
+    const request = run?.toolPause?.ownerRequest;
+    if (!run || run.toolPause?.pauseId !== match[1] || !isJsonObject(request) || request.coordinator !== sessionId
+        || typeof request.operationId !== "string" || sha256Hex(request.operationId) !== match[2] || typeof request.reason !== "string") return;
+    const owner = (await host.catalog.getSession(sessionId))?.owner;
+    if (!owner) throw new WorkflowStoreError("FORBIDDEN", "The coordinator no longer has an owner.");
+    await readmitWorkflow(host, run.workflowSessionId, { operationId: `apply-${match[2]}`, pauseId: match[1], runId: run.runId,
+        reason: request.reason, ...(typeof request.revision === "number" ? { revision: request.revision } : {}) },
+    { kind: "user", provider: owner.provider, subject: owner.subject }, request.operationId);
+}
 
 /** The run a run command targets: the named run of this workflow, or its live run. */
 async function commandRun(host: Pick<WorkflowHost, "store">, workflowSessionId: string, runId: string | null): Promise<WorkflowRunRow> {

@@ -7,6 +7,7 @@ import path from "node:path";
 import type { AddressInfo } from "node:net";
 import { killProcessGroup, killProcessTree } from "../process-tree.js";
 import { assertJsonValue, WorkflowJsonError } from "./json.js";
+import { WorkflowToolChangedError } from "./tool-policy.js";
 import { retryWorkflowPackageCheck, WorkflowPackageToolError, WorkflowTemporaryToolError } from "./package-pins.js";
 
 /** The script state the runner runs: its id, its source (a Node ES module) and its timeout. */
@@ -221,6 +222,7 @@ async function __psPost(route, body) {
     if (!payload.ok) {
         const error = new Error(payload.error);
         if (typeof payload.code === "string") error.code = payload.code;
+        if (payload.toolChange) error.toolChange = payload.toolChange;
         if (typeof payload.failureId === "string") __psApply(__psFailureSet, __psFailures, [error, payload.failureId]);
         throw error;
     }
@@ -496,7 +498,9 @@ export async function runScriptNode(request: RunScriptNodeRequest): Promise<RunS
                 }
                 const code = typeof (error as { code?: unknown })?.code === "string" ? (error as { code: string }).code : undefined;
                 toolCalls.push({ name, ok: false, durationMs: Date.now() - callStarted, error: reportedError });
-                reply(200, { ok: false, error: reportedError, ...(code ? { code } : {}), ...(failureId ? { failureId } : {}) });
+                const change = error instanceof WorkflowToolChangedError ? error.changes[0] : null;
+                reply(200, { ok: false, error: reportedError, ...(code ? { code } : {}), ...(failureId ? { failureId } : {}),
+                    ...(change ? { toolChange: { tool: change.tool, kind: change.kind } } : {}) });
             }
             return;
         }
