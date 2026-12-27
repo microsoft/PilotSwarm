@@ -14,6 +14,73 @@
 
 import type { EmbeddingEndpointConfig } from "./config.js";
 
+const MIN_RESPONSE_BYTES = 1024 * 1024;
+const BYTES_PER_FLOAT_ALLOWANCE = 64;
+const RESPONSE_OVERHEAD_BYTES = 64 * 1024;
+const MAX_ERROR_BODY_BYTES = 2048;
+const MAX_ERROR_DETAIL_CHARS = 200;
+
+function maxResponseBytes(inputCount: number, dim: number): number {
+    return Math.max(MIN_RESPONSE_BYTES, inputCount * dim * BYTES_PER_FLOAT_ALLOWANCE + RESPONSE_OVERHEAD_BYTES);
+}
+
+function parseContentLength(header: string | null): number | null {
+    if (!header) return null;
+    const trimmed = header.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const value = Number(trimmed);
+    return value >= 0 ? value : null;
+}
+
+function concatChunks(chunks: Uint8Array[], total: number): Uint8Array {
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+        merged.set(chunk, offset);
+        offset += chunk.byteLength;
+    }
+    return merged;
+}
+
+async function readBodyCapped(res: Response, maxBytes: number, truncate: boolean): Promise<string> {
+    if (!res.body) {
+        const text = await res.text();
+        if (truncate) return text.slice(0, MAX_ERROR_DETAIL_CHARS);
+        if (new TextEncoder().encode(text).byteLength > maxBytes) {
+            throw new Error(`embedding endpoint response too large: exceeds ${maxBytes} byte limit`);
+        }
+        return text;
+    }
+
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value || value.byteLength === 0) continue;
+            const remaining = maxBytes - total;
+            if (value.byteLength > remaining) {
+                if (truncate) {
+                    if (remaining > 0) chunks.push(value.subarray(0, remaining));
+                    total = maxBytes;
+                    await reader.cancel().catch(() => {});
+                    break;
+                }
+                await reader.cancel().catch(() => {});
+                throw new Error(`embedding endpoint response too large: exceeds ${maxBytes} byte limit`);
+            }
+            chunks.push(value);
+            total += value.byteLength;
+        }
+    } finally {
+        reader.releaseLock();
+    }
+
+    return new TextDecoder().decode(concatChunks(chunks, total));
+}
+
 export class EmbeddingClient {
     constructor(private readonly cfg: EmbeddingEndpointConfig) {
         if (!cfg?.url) throw new Error("EmbeddingClient requires an endpoint url.");
@@ -54,15 +121,22 @@ export class EmbeddingClient {
             clearTimeout(timer);
         }
         if (!res.ok) {
-            const detail = await res.text().catch(() => "");
-            throw new Error(`embedding endpoint ${res.status}: ${detail.slice(0, 200)}`);
+            const detail = await readBodyCapped(res, MAX_ERROR_BODY_BYTES, true).catch(() => "");
+            throw new Error(`embedding endpoint ${res.status}: ${detail.slice(0, MAX_ERROR_DETAIL_CHARS)}`);
         }
-        const json: any = await res.json();
+        const maxBytes = maxResponseBytes(texts.length, this.cfg.dim);
+        const contentLength = parseContentLength(res.headers.get("content-length"));
+        if (contentLength !== null && contentLength > maxBytes) {
+            await res.body?.cancel().catch(() => {});
+            throw new Error(`embedding endpoint response too large: ${contentLength} bytes exceeds ${maxBytes} byte limit`);
+        }
+        const rawBody = await readBodyCapped(res, maxBytes, false);
+        const json = JSON.parse(rawBody) as { data?: Array<{ embedding?: unknown }> } | null;
         const data = json?.data;
         if (!Array.isArray(data) || data.length === 0) {
             throw new Error("embedding endpoint returned no data[]");
         }
-        const out = data.map((d: any) => {
+        return data.map((d) => {
             const emb = d?.embedding;
             if (!Array.isArray(emb)) throw new Error("embedding endpoint item missing embedding[]");
             if (emb.length !== this.cfg.dim) {
@@ -70,7 +144,6 @@ export class EmbeddingClient {
             }
             return emb as number[];
         });
-        return out;
     }
 }
 
