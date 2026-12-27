@@ -863,8 +863,9 @@ test("a save keeps CRLF line ends and a byte-order mark", async ({ page }) => {
     await page.keyboard.press("End");
     await page.keyboard.type(" // b");
     await page.getByRole("button", { name: "Save", exact: true }).click();
-    await expect.poll(() => [...folder.nodes.get("bom.cs").bytes.subarray(0, 3)]).toEqual([0xEF, 0xBB, 0xBF]);
-    expect(folder.nodes.get("bom.cs").bytes.subarray(3).toString("utf8")).toBe("class A {} // b\n");
+    // The file has its mark before the save too, so the text says when the save is there.
+    await expect.poll(() => folder.nodes.get("bom.cs").bytes.subarray(3).toString("utf8")).toBe("class A {} // b\n");
+    expect([...folder.nodes.get("bom.cs").bytes.subarray(0, 3)]).toEqual([0xEF, 0xBB, 0xBF]);
 });
 
 test("text typed while a save is on its way stays, even after opening another file", async ({ page }) => {
