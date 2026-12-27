@@ -19,7 +19,7 @@ import {
 import { findCanvasApp } from "./canvas-app-catalog.js";
 import { createCanvasOperations } from "./canvas-operations.js";
 import type { SessionStateStore } from "./session-store.js";
-import { resolveEffectiveSpawnOwner, type SessionCatalog } from "./cms.js";
+import { resolveEffectiveSpawnOwner, type SessionCatalog, type SessionRow } from "./cms.js";
 import { recordSessionEndRequested } from "./session-end-mark.js";
 import { admissionToWait, PROVIDER_BUDGET_WAKE_PROMPT, PROVIDER_REMOVED_MODEL_SOURCE } from "./provider-budgets.js";
 import { applySessionWorkspaceSelection, applyWorkspaceDefaults, capturedWorkspaceDefaultsRecord, checkWorkspaceForSpawn, defaultsRecordOf, orchestrationSupportsWorkspaces, prepareWorkspace, prepareWorkspaceExtras, readDefaultsRecord, resolveWorkspaceDefaults, sameDefaultsRecord, workflowWorkspaceDefaults, workflowWorkspaceDefaultsSnapshot, WORKSPACE_PARTIAL_CHANGES_NOTE, workspaceOpenedKey } from "./workspace.js";
@@ -36,7 +36,7 @@ import { loadAdminScope } from "../api/src/admin-scope.js";
 import { parseAgentFqn } from "./agent-fqn.js";
 import { decideSessionControl } from "./agent-manager-tools.js";
 import type { StorageConfig } from "./storage-config.js";
-import { SESSION_STATE_MISSING_PREFIX, INTAKE_ENDED_BEFORE_SEND_MESSAGE, sanitizePromptAttachmentRefs, IMAGE_ATTACHMENT_CONTENT_TYPES, ATTACHMENT_MAX_BYTES, ATTACHMENTS_MAX_TOTAL_BYTES, type AbortTurnResult, type PromptAttachmentRef, type ManagedSessionConfig, type SerializableSessionConfig, type TurnResult, type TurnOptions, type OrchestrationInput, type LateSteer, type TurnEndKind, type TurnStartRecord, type TurnControl } from "./types.js";
+import { SESSION_STATE_MISSING_PREFIX, INTAKE_ENDED_BEFORE_SEND_MESSAGE, sanitizePromptAttachmentRefs, IMAGE_ATTACHMENT_CONTENT_TYPES, ATTACHMENT_MAX_BYTES, ATTACHMENTS_MAX_TOTAL_BYTES, type AbortTurnResult, type PilotSwarmSessionInfo, type PromptAttachmentRef, type ManagedSessionConfig, type SerializableSessionConfig, type TurnResult, type TurnOptions, type OrchestrationInput, type LateSteer, type TurnEndKind, type TurnStartRecord, type TurnControl } from "./types.js";
 import type { ArtifactStore } from "./session-store.js";
 import type { ManagedSession } from "./managed-session.js";
 import type { AgentConfig } from "./agent-loader.js";
@@ -112,6 +112,7 @@ import { applyOperatorCommandToWorkflow, applySessionCommandToWorkflow } from ".
 import { composeIntakePrompt, intakeExposedWitness, parseIntakeTurnField, type IntakeTurnField } from "./workflow/intake.js";
 import { admitWorkflowIntake, WorkflowIntakeAdmissionError } from "./workflow/intake-admission.js";
 import type { SpawnWorkflowToolArgs } from "./workflow/tool-spec.js";
+import { isWorkflowTestBench } from "./workflow/test-bench.js";
 
 const SYSTEM_AGENT_IDS = new Set(["pilotswarm", "sweeper", "resourcemgr", "facts-manager"]);
 
@@ -743,6 +744,174 @@ export function collectContractViolations(contractJson: Record<string, unknown> 
     }
 
     return violations;
+}
+
+const DIRECT_CHILD_READ_CONCURRENCY = 8;
+
+type ConcurrencyLimiter = <T>(fn: () => Promise<T>) => Promise<T>;
+
+function createConcurrencyLimiter(limit: number): ConcurrencyLimiter {
+    const cap = Math.max(1, limit);
+    let active = 0;
+    const queue: Array<() => void> = [];
+    const acquire = (): Promise<void> => {
+        if (active < cap) {
+            active++;
+            return Promise.resolve();
+        }
+        return new Promise<void>((resolve) => {
+            queue.push(() => {
+                active++;
+                resolve();
+            });
+        });
+    };
+    const release = () => {
+        active--;
+        const next = queue.shift();
+        if (next) next();
+    };
+    return async <T>(fn: () => Promise<T>): Promise<T> => {
+        await acquire();
+        try {
+            return await fn();
+        } finally {
+            release();
+        }
+    };
+}
+
+type RawDirectChildEntry =
+    | { fromCatalog: true; row: SessionRow }
+    | { fromCatalog: false; info: PilotSwarmSessionInfo };
+
+interface DirectChildSessionEntry {
+    orchId: string;
+    sessionId: string;
+    title: string | undefined;
+    status: string;
+    iterations: number;
+    parentSessionId: string | undefined;
+    isSystem: boolean;
+    agentId: string | undefined;
+    sessionKind: string;
+    result: string | undefined;
+    resultSource?: string;
+    contract: Record<string, unknown> | undefined;
+    contractStatus: string | undefined;
+    verdict: string | undefined;
+    contractViolations: unknown[] | undefined;
+    error: string | undefined;
+}
+
+function getClientCatalog(sdkClient: PilotSwarmClient): SessionCatalog | null {
+    return typeof (sdkClient as any)._getCatalog === "function"
+        ? ((sdkClient as any)._getCatalog() ?? null)
+        : null;
+}
+
+async function loadDirectChildRows(
+    sdkClient: PilotSwarmClient,
+    parentSessionId: string,
+): Promise<RawDirectChildEntry[]> {
+    const clientCatalog = getClientCatalog(sdkClient);
+    if (clientCatalog && typeof clientCatalog.listChildSessions === "function") {
+        const rows = await clientCatalog.listChildSessions(parentSessionId);
+        return rows
+            .filter((row) => !row.deletedAt && !isWorkflowTestBench(row))
+            .map((row) => ({ fromCatalog: true as const, row }));
+    }
+    if (clientCatalog && typeof clientCatalog.listSessions === "function") {
+        const rows = await clientCatalog.listSessions();
+        return rows
+            .filter((row) => !row.deletedAt && !isWorkflowTestBench(row) && row.parentSessionId === parentSessionId)
+            .map((row) => ({ fromCatalog: true as const, row }));
+    }
+    const sessions = await sdkClient.listSessions();
+    return sessions
+        .filter((s) => s.parentSessionId === parentSessionId)
+        .map((info) => ({ fromCatalog: false as const, info }));
+}
+
+function directChildEntryFromRow(row: SessionRow): DirectChildSessionEntry {
+    return {
+        orchId: `session-${row.sessionId}`,
+        sessionId: row.sessionId,
+        title: row.title ?? undefined,
+        status: row.state ?? "pending",
+        iterations: row.currentIteration ?? 0,
+        parentSessionId: row.parentSessionId ?? undefined,
+        isSystem: row.isSystem ?? false,
+        agentId: row.agentId ?? undefined,
+        sessionKind: row.sessionKind ?? "agent",
+        result: undefined,
+        contract: undefined,
+        contractStatus: undefined,
+        verdict: undefined,
+        contractViolations: undefined,
+        error: row.lastError ?? undefined,
+    };
+}
+
+async function enrichDirectChildEntry(
+    sdkClient: PilotSwarmClient,
+    entry: RawDirectChildEntry,
+    catalog: SessionCatalog | null | undefined,
+    includeResultSource: boolean,
+    includeOutcome: boolean,
+): Promise<DirectChildSessionEntry> {
+    const sessionId = entry.fromCatalog ? entry.row.sessionId : entry.info.sessionId;
+    const info = await sdkClient._getSessionInfo(
+        sessionId,
+        includeResultSource ? { includeResultSource: true } : undefined,
+    );
+    const outcome = includeOutcome && catalog && typeof catalog.getChildOutcome === "function"
+        ? await catalog.getChildOutcome(sessionId).catch(() => null)
+        : null;
+    const title = entry.fromCatalog ? (entry.row.title ?? undefined) : entry.info.title;
+    const iterations = entry.fromCatalog ? entry.row.currentIteration : entry.info.iterations;
+    const parentSessionId = entry.fromCatalog ? (entry.row.parentSessionId ?? undefined) : entry.info.parentSessionId;
+    const rowIsSystem = entry.fromCatalog ? (entry.row.isSystem || undefined) : entry.info.isSystem;
+    const agentId = entry.fromCatalog ? (entry.row.agentId ?? undefined) : entry.info.agentId;
+    const sessionKind = entry.fromCatalog ? entry.row.sessionKind : (entry.info as any).sessionKind;
+    const outcomeResult = normalizeJsonObject(outcome?.resultJson?.current);
+    const contractCurrent = normalizeJsonObject(outcome?.contractJson?.current);
+    return {
+        orchId: `session-${sessionId}`,
+        sessionId,
+        title: info.title ?? title,
+        status: info.status,
+        iterations: info.iterations ?? iterations ?? 0,
+        parentSessionId,
+        isSystem: rowIsSystem ?? info.isSystem ?? false,
+        agentId: agentId ?? info.agentId,
+        sessionKind: sessionKind ?? info.sessionKind ?? "agent",
+        result: outcome?.summary ?? (typeof outcomeResult?.summary === "string" ? outcomeResult.summary : info.result),
+        ...(includeResultSource ? {
+            resultSource: outcome?.summary != null || typeof outcomeResult?.summary === "string"
+                ? "child_outcome" : info.resultSource,
+        } : {}),
+        contract: contractCurrent ?? undefined,
+        contractStatus: outcome?.contractJson ? "contracted" : undefined,
+        verdict: outcome?.verdict ?? undefined,
+        contractViolations: Array.isArray(outcomeResult?.contractViolations) ? outcomeResult.contractViolations : undefined,
+        error: info.error,
+    };
+}
+
+async function loadDirectChildSessionsWithClient(
+    sdkClient: PilotSwarmClient,
+    parentSessionId: string,
+    catalog: SessionCatalog | null | undefined,
+    includeResultSource: boolean,
+    limitRun: ConcurrencyLimiter,
+    loadRows: () => Promise<RawDirectChildEntry[]> = () => loadDirectChildRows(sdkClient, parentSessionId),
+): Promise<DirectChildSessionEntry[]> {
+    const directChildren = await loadRows();
+    if (directChildren.length === 0) return [];
+    return await Promise.all(directChildren.map((entry) => limitRun(() =>
+        enrichDirectChildEntry(sdkClient, entry, catalog, includeResultSource, true),
+    )));
 }
 
 export function buildResultJson(resultInput: unknown, child: { sessionId: string; parentSessionId?: string }, contractJson: Record<string, unknown> | null, existingResultJson: Record<string, unknown> | null, fallbackVerdict: string, missingResultCode?: string): { resultJson: Record<string, unknown>; verdict: string; summary: string; violations: Array<Record<string, unknown>>; strictBlocked: boolean } {
@@ -3647,48 +3816,110 @@ export function registerActivities(
                 getCallerOwnerKey: getCallerOwnerKeyInline,
             });
 
-        const loadDirectChildSessions = async () => {
-            const sdkClient = await getInlineClient();
-            const sessions = await sdkClient.listSessions();
-            const directChildren = sessions.filter(s => s.parentSessionId === input.sessionId);
-            return await Promise.all(directChildren.map(async (child) => {
-                const info = await sdkClient._getSessionInfo(child.sessionId);
-                const outcome = catalog ? await catalog.getChildOutcome(child.sessionId).catch(() => null) : null;
-                const outcomeResult = normalizeJsonObject(outcome?.resultJson?.current);
-                const contractCurrent = normalizeJsonObject(outcome?.contractJson?.current);
-                return {
-                    orchId: `session-${child.sessionId}`,
-                    sessionId: child.sessionId,
-                    title: info.title ?? child.title,
-                    status: info.status,
-                    iterations: info.iterations ?? child.iterations ?? 0,
-                    parentSessionId: child.parentSessionId,
-                    isSystem: child.isSystem ?? info.isSystem ?? false,
-                    agentId: child.agentId ?? info.agentId,
-                    sessionKind: (child as any).sessionKind ?? info.sessionKind ?? "agent",
-                    result: outcome?.summary ?? (typeof outcomeResult?.summary === "string" ? outcomeResult.summary : info.result),
-                    contract: contractCurrent ?? undefined,
-                    contractStatus: outcome?.contractJson ? "contracted" : undefined,
-                    verdict: outcome?.verdict ?? undefined,
-                    contractViolations: Array.isArray(outcomeResult?.contractViolations) ? outcomeResult.contractViolations : undefined,
-                    error: info.error,
-                };
-            }));
+        const childReadLimit = createConcurrencyLimiter(DIRECT_CHILD_READ_CONCURRENCY);
+        let inFlightDirectChildRows: Promise<RawDirectChildEntry[]> | null = null;
+        let inFlightDirectChildren: Promise<DirectChildSessionEntry[]> | null = null;
+        const inFlightManagedChildren = new Map<string, Promise<DirectChildSessionEntry>>();
+
+        const loadDirectChildRowsCoalesced = (sdkClient?: PilotSwarmClient): Promise<RawDirectChildEntry[]> => {
+            if (inFlightDirectChildRows) return inFlightDirectChildRows;
+            let pending!: Promise<RawDirectChildEntry[]>;
+            pending = (async () => {
+                try {
+                    const client = sdkClient ?? await getInlineClient();
+                    return await loadDirectChildRows(client, input.sessionId);
+                } finally {
+                    if (inFlightDirectChildRows === pending) inFlightDirectChildRows = null;
+                }
+            })();
+            inFlightDirectChildRows = pending;
+            return pending;
         };
 
-        const resolveManagedChild = async (agentId: string) => {
-            const targetOrchId = agentId.startsWith("session-") ? agentId : `session-${agentId}`;
-            const children = await loadDirectChildSessions();
-            const child = children.find(entry => entry.orchId === targetOrchId);
-            if (!child) {
-                throw new Error(
-                    `agent "${targetOrchId}" not found. Known agents: ${children.filter(entry => !entry.isSystem).map(entry => entry.orchId).join(", ") || "none"}`,
-                );
+        const loadDirectChildSessions = (): Promise<DirectChildSessionEntry[]> => {
+            if (inFlightDirectChildren) return inFlightDirectChildren;
+            let pending!: Promise<DirectChildSessionEntry[]>;
+            pending = (async () => {
+                try {
+                    const sdkClient = await getInlineClient();
+                    return await loadDirectChildSessionsWithClient(
+                        sdkClient,
+                        input.sessionId,
+                        catalog,
+                        false,
+                        childReadLimit,
+                        () => loadDirectChildRowsCoalesced(sdkClient),
+                    );
+                } finally {
+                    if (inFlightDirectChildren === pending) inFlightDirectChildren = null;
+                }
+            })();
+            inFlightDirectChildren = pending;
+            return pending;
+        };
+
+        const formatKnownChildOrchIds = (entries: readonly RawDirectChildEntry[]): string =>
+            entries
+                .filter((entry) => !(entry.fromCatalog ? entry.row.isSystem : entry.info.isSystem))
+                .map((entry) => `session-${entry.fromCatalog ? entry.row.sessionId : entry.info.sessionId}`)
+                .join(", ") || "none";
+
+        const resolveManagedChild = async (
+            agentId: string,
+            opts?: { includeLiveStatus?: boolean },
+        ): Promise<DirectChildSessionEntry> => {
+            const targetSessionId = agentId.startsWith("session-") ? agentId.slice("session-".length) : agentId;
+            const targetOrchId = `session-${targetSessionId}`;
+            const includeLiveStatus = opts?.includeLiveStatus === true;
+            const cacheKey = `${includeLiveStatus ? "live" : "row"}:${targetSessionId}`;
+            const existing = inFlightManagedChildren.get(cacheKey);
+            if (existing) return await existing;
+
+            const pending = (async (): Promise<DirectChildSessionEntry> => {
+                const sdkClient = await getInlineClient();
+                const clientCatalog = getClientCatalog(sdkClient);
+                if (clientCatalog && typeof clientCatalog.getSession === "function") {
+                    const row = await childReadLimit(() => clientCatalog.getSession(targetSessionId));
+                    if (!row || row.deletedAt != null || isWorkflowTestBench(row) || row.parentSessionId !== input.sessionId) {
+                        const entries = await loadDirectChildRowsCoalesced(sdkClient);
+                        throw new Error(
+                            `agent "${targetOrchId}" not found. Known agents: ${formatKnownChildOrchIds(entries)}`,
+                        );
+                    }
+                    if (row.isSystem) {
+                        throw new Error(`agent "${targetOrchId}" is a worker-managed system agent and is not a controllable spawned sub-agent`);
+                    }
+                    if (!includeLiveStatus) {
+                        return directChildEntryFromRow(row);
+                    }
+                    const enriched = await childReadLimit(() =>
+                        enrichDirectChildEntry(sdkClient, { fromCatalog: true, row }, catalog, false, false),
+                    );
+                    if (enriched.isSystem) {
+                        throw new Error(`agent "${targetOrchId}" is a worker-managed system agent and is not a controllable spawned sub-agent`);
+                    }
+                    return enriched;
+                }
+                const children = await loadDirectChildSessions();
+                const child = children.find(entry => entry.orchId === targetOrchId);
+                if (!child) {
+                    throw new Error(
+                        `agent "${targetOrchId}" not found. Known agents: ${children.filter(entry => !entry.isSystem).map(entry => entry.orchId).join(", ") || "none"}`,
+                    );
+                }
+                if (child.isSystem) {
+                    throw new Error(`agent "${targetOrchId}" is a worker-managed system agent and is not a controllable spawned sub-agent`);
+                }
+                return child;
+            })();
+            inFlightManagedChildren.set(cacheKey, pending);
+            try {
+                return await pending;
+            } finally {
+                if (inFlightManagedChildren.get(cacheKey) === pending) {
+                    inFlightManagedChildren.delete(cacheKey);
+                }
             }
-            if (child.isSystem) {
-                throw new Error(`agent "${targetOrchId}" is a worker-managed system agent and is not a controllable spawned sub-agent`);
-            }
-            return child;
         };
 
         /**
@@ -4909,10 +5140,31 @@ export function registerActivities(
                 }
             },
             resolveWaitForAgents: async (agentIds?: string[]) => {
-                const children = (await loadDirectChildSessions()).filter(child => !child.isSystem);
                 if (agentIds && agentIds.length > 0) {
-                    return await Promise.all(agentIds.map(async (agentId) => (await resolveManagedChild(agentId)).orchId));
+                    const sdkClient = await getInlineClient();
+                    const entries = await loadDirectChildRowsCoalesced(sdkClient);
+                    const byOrchId = new Map<string, { orchId: string; isSystem: boolean }>();
+                    for (const entry of entries) {
+                        const sessionId = entry.fromCatalog ? entry.row.sessionId : entry.info.sessionId;
+                        const isSystem = Boolean(entry.fromCatalog ? entry.row.isSystem : entry.info.isSystem);
+                        const orchId = `session-${sessionId}`;
+                        byOrchId.set(orchId, { orchId, isSystem });
+                    }
+                    return agentIds.map((agentId) => {
+                        const targetOrchId = agentId.startsWith("session-") ? agentId : `session-${agentId}`;
+                        const child = byOrchId.get(targetOrchId);
+                        if (!child) {
+                            throw new Error(
+                                `agent "${targetOrchId}" not found. Known agents: ${formatKnownChildOrchIds(entries)}`,
+                            );
+                        }
+                        if (child.isSystem) {
+                            throw new Error(`agent "${targetOrchId}" is a worker-managed system agent and is not a controllable spawned sub-agent`);
+                        }
+                        return child.orchId;
+                    });
                 }
+                const children = (await loadDirectChildSessions()).filter(child => !child.isSystem);
                 const running = children.filter(child => child.status === "running").map(child => child.orchId);
                 return running.length > 0 ? running : children.map(child => child.orchId);
             },
@@ -5152,7 +5404,7 @@ export function registerActivities(
             },
             deleteAgent: async (args: { agent_id: string; reason?: string }) => {
                 try {
-                    const child = await resolveManagedChild(args.agent_id);
+                    const child = await resolveManagedChild(args.agent_id, { includeLiveStatus: true });
                     const sdkClient = await getInlineClient();
                     const childVersion = await readTargetOrchestrationVersion(sdkClient._getDuroxideClient(), child.orchId);
                     if (isRetiredSessionOrchestrationVersion(childVersion) || child.status === "completed" || child.status === "failed" || child.status === "cancelled") {
@@ -7914,35 +8166,13 @@ export function registerActivities(
         const sdkClient = new PilotSwarmClient(internalClientConfig());
         try {
             await startInternalClient(sdkClient);
-            const sessions = await sdkClient.listSessions();
-            const directChildren = sessions.filter(s => s.parentSessionId === input.parentSessionId);
-            const enriched = await Promise.all(directChildren.map(async (child) => {
-                const info = await sdkClient._getSessionInfo(child.sessionId, includeResultSource ? { includeResultSource: true } : undefined);
-                const outcome = catalog ? await catalog.getChildOutcome(child.sessionId).catch(() => null) : null;
-                const outcomeResult = normalizeJsonObject(outcome?.resultJson?.current);
-                const contractCurrent = normalizeJsonObject(outcome?.contractJson?.current);
-                return {
-                    orchId: `session-${child.sessionId}`,
-                    sessionId: child.sessionId,
-                    title: info.title ?? child.title,
-                    status: info.status,
-                    iterations: info.iterations ?? child.iterations ?? 0,
-                    parentSessionId: child.parentSessionId,
-                    isSystem: child.isSystem ?? info.isSystem ?? false,
-                    agentId: child.agentId ?? info.agentId,
-                    sessionKind: (child as any).sessionKind ?? info.sessionKind ?? "agent",
-                    result: outcome?.summary ?? (typeof outcomeResult?.summary === "string" ? outcomeResult.summary : info.result),
-                    ...(includeResultSource ? {
-                        resultSource: outcome?.summary != null || typeof outcomeResult?.summary === "string"
-                            ? "child_outcome" : info.resultSource,
-                    } : {}),
-                    contract: contractCurrent ?? undefined,
-                    contractStatus: outcome?.contractJson ? "contracted" : undefined,
-                    verdict: outcome?.verdict ?? undefined,
-                    contractViolations: Array.isArray(outcomeResult?.contractViolations) ? outcomeResult.contractViolations : undefined,
-                    error: info.error,
-                };
-            }));
+            const enriched = await loadDirectChildSessionsWithClient(
+                sdkClient,
+                input.parentSessionId,
+                catalog,
+                includeResultSource,
+                createConcurrencyLimiter(DIRECT_CHILD_READ_CONCURRENCY),
+            );
             return JSON.stringify(enriched);
         } finally {
             await sdkClient.stop();
