@@ -34,7 +34,7 @@ export function classifyBlobName(name: string): BlobClassification {
     if (name.startsWith("artifacts/")) {
         const rest = name.slice("artifacts/".length);
         const slash = rest.indexOf("/");
-        if (slash > 0 && slash < rest.length - 1) {
+        if (slash > 0) {
             return { kind: "artifact", sessionId: rest.slice(0, slash) };
         }
         return { kind: "other" };
@@ -51,7 +51,7 @@ export function classifyBlobName(name: string): BlobClassification {
         return sessionId ? { kind: "metadata", sessionId } : { kind: "other" };
     }
     if (name.endsWith(".tar.br")) {
-        const dotE = name.indexOf(".e");
+        const dotE = name.lastIndexOf(".e");
         const candidate = dotE > 0 ? name.slice(0, dotE) : "";
         if (candidate && parseEpochSnapshotName(candidate, name)) {
             return { kind: "epochSnapshot", sessionId: candidate };
@@ -484,11 +484,11 @@ export function createResourceManagerTools(opts: {
 
                 // Collect all session IDs referenced in blob storage
                 const blobSessionIds = new Set<string>();
-                for await (const blob of containerClient.listBlobsFlat()) {
+                for await (const blob of containerClient.listBlobsFlat({ includeMetadata: true })) {
                     const classified = classifyBlobName(blob.name);
-                    if (classified.kind !== "other") {
-                        blobSessionIds.add(classified.sessionId);
-                    }
+                    if (classified.kind === "other") continue;
+                    if (classified.kind === "artifact" && blob.metadata?.pinned === "1") continue;
+                    blobSessionIds.add(classified.sessionId);
                 }
 
                 // Cross-reference with CMS
