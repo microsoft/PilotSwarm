@@ -74,12 +74,12 @@ In `noteWorkspaceAdoption`, reload `personal` and `loaded`, check both in `empty
 
 ## (f) What the fix does not cover
 
-### 1. Bounded windows above 1,000 consecutive sparse folder events
+### 1. Bounded windows at 1,000 or more newer sparse folder events
 
 `getSessionWorkspace` caps backward path-continuity paging at `MAX_PATH_PAGES = 5` pages of `WINDOW = 200` events. That bounds path reads to `1000` `changed` and `1000` `opened` rows.
 
-- **Over 1,000 consecutive sparse `session.workspace_changed` events with `path: null` and no turn:** Suppose a caller edits extra folders 1,200 times via API without running a turn. `workspace`, `revision`, `defaults`, `adopted`, `held`, and `turnRevision` (via its 1-row fallback before `turnSeq`) all stay exact. An unchanged folder's path reported more than 1,000 changes ago falls outside the 5-page cap until a turn records `session.workspace_opened`.
-- **Over 1,000 `session.workspace_opened` events omitting `path`:** Normally every `session.workspace_opened` carries the full current `path` and `extraPaths`. Synthetic events omitting `path` past 1,000 rows exceed the 5-page cap.
+- **1,000 or more newer sparse `session.workspace_changed` events (`path: null`, no turn):** Suppose a caller edits extra folders 1,200 times via API without a turn. `workspace`, `revision`, `defaults`, `adopted`, `held`, and `turnRevision` (via its 1-row fallback before `turnSeq`) all stay exact. An unchanged folder's path pushed past the 1,000 retained rows falls outside the 5-page cap until a turn records `session.workspace_opened`.
+- **1,000 or more newer `session.workspace_opened` events omitting `path`:** Normally every `session.workspace_opened` carries the full current `path` and `extraPaths`. Synthetic events omitting `path` past 1,000 rows exceed the 5-page cap.
 - **Over 200 queued `user.message` events while held:** `heldPrompts` retains its existing 200-event cap (now bounded by `cutSeq`).
 
 ### 2. Question E.2: Other readers using a bounded window over multiple event types
