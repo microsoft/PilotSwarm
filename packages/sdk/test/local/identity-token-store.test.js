@@ -238,6 +238,8 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0116)", () => {
         expect(await store.getStoredToken(tree, "example-api", OTHER)).toBeNull();
         expect(await store.getStoredToken(tree, "other-api", OWNER)).toBeNull();
 
+        // The cleanup of an expired token names the expiry it read: a grant that expires later stays.
+        expect(await store.revokeStoredToken(tree, "example-api", OWNER, { expiresAtMost: got.expiresAt - 1 })).toBe(false);
         expect(await store.revokeStoredToken(tree, "example-api", OWNER)).toBe(true);
         expect(await store.getStoredToken(tree, "example-api", OWNER)).toBeNull();
     });

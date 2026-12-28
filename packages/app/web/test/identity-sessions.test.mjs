@@ -150,6 +150,19 @@ test("P03 admins are denied too, even with ownership enforcement off", async () 
     await runtime.call("getSession", { sessionId: "m1" }, admin);
 });
 
+test("P03b the fleet audit names no private-identity session of another owner; asking for one is NOT_FOUND", async () => {
+    const { runtime } = fixture();
+    const entry = (auditId, action, sessionId) => ({ auditId, action, sessionId, actorSubject: "x", target: "t", decision: "allow", details: { scope: "session-tree" } });
+    const rows = [entry(1, "identity_token_revoked", "ida"), entry(2, "identity_token_revoked", "deleted"), entry(3, "getSessionEvents", "m1"),
+        entry(4, "getSessionEvents", "deleted"), entry(5, "signIn", null)];
+    runtime.transport.listAuthzAudit = async () => rows.map((row) => ({ ...row }));
+    const seen = await runtime.call("listAuthzAudit", {}, admin);
+    assert.deepEqual(seen.map((row) => [row.auditId, row.sessionId, row.target]), [[1, null, null], [2, null, null], [3, "m1", "t"], [4, "deleted", "t"], [5, null, "t"]]);
+    assert.deepEqual([seen[0].details, seen[0].actorSubject], [{}, "x"]);
+    await assert.rejects(runtime.call("listAuthzAudit", { sessionId: "ida" }, admin), notFound);
+    assert.equal((await runtime.call("listAuthzAudit", { sessionId: "ida" }, alice))[0].sessionId, "ida", "the owner sees its own");
+});
+
 test("P04 the identity owner reads and sends", async () => {
     const { runtime, called } = fixture();
     await runtime.call("sendMessage", { sessionId: "ida", prompt: "hi" }, alice);

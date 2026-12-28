@@ -617,7 +617,12 @@ export class PortalRuntime {
 
         if (access === "authz:audit") {
             const sessionId = safeParams.sessionId ? String(safeParams.sessionId) : null;
-            if (this._resourceAdmin(isAdmin)) return { snapshot: null };
+            if (this._resourceAdmin(isAdmin)) {
+                // Another owner's private-identity session answers as it does everywhere else: not found, admins included.
+                const snapshot = sessionId ? await this._getAccessSnapshot(sessionId, owner) : null;
+                if (snapshot?.identityMode === "user" && snapshot.viewerIsIdentityOwner !== true) throw notFoundError();
+                return { snapshot: null };
+            }
             if (!sessionId) throw forbiddenError("Fleet-wide audit requires the admin role. Pass sessionId to read audit for a session you own.");
             // Owner-only, and hard-enforced (session:share) so a missing/deleted
             // session id can't open the audit trail during dark-launch.
@@ -1309,6 +1314,21 @@ export class PortalRuntime {
             encoded.payload, encoded.metadata);
         await store({ status: "approved", envelope, tokenExpiresAt: expiresAt });
         return { ok: true, status: "approved", expiresAt };
+    }
+
+    /**
+     * Audit entries as `owner` may see them: an entry about another owner's private-identity session keeps who acted,
+     * what and when, but not the session or the details. A token revoke whose session is gone is one of those.
+     */
+    async _withoutPrivateAuditSessions(entries, owner) {
+        if (!Array.isArray(entries) || !entries.some((entry) => entry?.sessionId)) return entries;
+        const identities = await this._sessionIdentities(entries.map((entry) => entry?.sessionId));
+        return entries.map((entry) => {
+            if (!entry?.sessionId) return entry;
+            const row = identities.get(String(entry.sessionId));
+            const visible = row ? this._identityRowVisible(row, owner) : entry.action !== "identity_token_revoked";
+            return visible ? entry : { ...entry, sessionId: null, target: null, details: {} };
+        });
     }
 
     async _sessionIdentities(ids) {
@@ -2877,10 +2897,10 @@ export class PortalRuntime {
                     ? this.transport.listKnownUsers({ limit: safeParams.limit })
                     : [];
             case "listAuthzAudit":
-                return this.transport.listAuthzAudit({
+                return this._withoutPrivateAuditSessions(await this.transport.listAuthzAudit({
                     limit: safeParams.limit,
                     sessionId: safeParams.sessionId ?? null,
-                });
+                }), owner);
             case "getSessionStatus":
                 return this.transport.getSessionStatus(safeParams.sessionId);
             case "waitForStatusChange": {

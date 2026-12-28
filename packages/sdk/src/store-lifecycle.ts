@@ -270,7 +270,10 @@ async function closeDestinations(open: OpenDestination[]): Promise<void> {
 async function resolveDestination(d: OpenDestination): Promise<ResolvedDestination> {
     const { rows: [row] } = await d.pool.query(
         "SELECT current_database() AS database, COALESCE(host(inet_server_addr()), 'local') || ':' || COALESCE(inet_server_port()::text, '') AS server");
-    return { kind: d.kind, server: String(row.server), database: String(row.database), schema: d.schema };
+    // The cluster's own identifier stays the same after a failover; the address does not. A server that does not offer it
+    // to this role is named by its address.
+    const system = await d.pool.query("SELECT system_identifier::text AS id FROM pg_control_system()").then((r: any) => r.rows[0]?.id, () => null);
+    return { kind: d.kind, server: system ? `system:${system}` : String(row.server), database: String(row.database), schema: d.schema };
 }
 
 function sameDestination(a: ResolvedDestination, b: ResolvedDestination): boolean {

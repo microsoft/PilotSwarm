@@ -188,6 +188,35 @@ test("EXPIRY-03 unanswered, the session waits on the owner; a later call, also o
     assert.deepEqual(a.sends.map((s) => s.authorization), [`Bearer ${FRESH}`]);
 });
 
+test("EXPIRY-04 a grant another worker stored between the read and the cleanup of the expired one survives", async () => {
+    const w = await worker();
+    await putExpiredGrant(w);
+    const [key, expired] = [...w.store.tokens][0];
+    const newer = { ...expired, expiresAt: w.clock.t + 60 * 60_000 };
+    const read = w.store.getStoredToken.bind(w.store);
+    w.store.getStoredToken = async (...args) => {
+        const row = await read(...args);
+        w.store.tokens.set(key, newer);
+        return row;
+    };
+    await caught(w.userFetch(REQ, URL_));
+    assert.equal(w.store.tokens.get(key), newer);
+});
+
+test("EXPIRY-09 a used-up long-lived approval does not make an ordinary call pending: it asks, waits and finishes", async () => {
+    const w = await worker();
+    const pending = await caught(w.userFetch(REQ, URL_, { deferApproval: true }));
+    assert.equal(pending?.code, "IDENTITY_SIGNIN_PENDING");
+    await approve(w, pending.requestId);
+    assert.equal((await w.userFetch(REQ, URL_)).status, 200, "the unused answer of the open request serves an ordinary call");
+    assert.equal(prompts(w).length, 1);
+    w.clock.t += 2 * 60 * 60_000;
+    assert.ok(w.store.requests.get(pending.requestId).expiresAt > w.clock.t, "the answered request is still open");
+    answerWhileWaiting({ ...w, sends: [], set onSleep(value) { w.onSleep = value; } }, (request) => approve(w, request.requestId));
+    assert.equal((await w.userFetch(REQ, URL_)).status, 200);
+    assert.equal(prompts(w).length, 2);
+});
+
 test("EXPIRY-05 a late Allow of a cancelled request is never used and nothing is sent", async () => {
     const w = await worker();
     await putExpiredGrant(w);

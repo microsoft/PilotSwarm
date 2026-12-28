@@ -36,8 +36,13 @@ function arg(argv: string[], name: string): string | undefined {
 
 const list = (value: string | undefined): string[] => (value ?? "").split(",").map((s) => s.trim()).filter(Boolean);
 
-function destinations(env: NodeJS.ProcessEnv): StoreDestinations {
-    const storage = resolveStorageConfig({ env });
+/** @internal The stores a worker with this environment opens: its entry points pass these two settings as options. */
+export function destinations(env: NodeJS.ProcessEnv): StoreDestinations {
+    const storage = resolveStorageConfig({
+        env,
+        cmsFactsDatabaseUrl: env.PILOTSWARM_CMS_FACTS_DATABASE_URL || undefined,
+        aadDbUser: env.PILOTSWARM_DB_AAD_USER || undefined,
+    });
     if (storage.duroxide.provider !== "postgres") {
         throw Object.assign(new Error("STORE_MIGRATION_INVALID: pilotswarm-store handles a PostgreSQL queue only (queue provider "
             + `${storage.duroxide.provider}).`), { code: "STORE_MIGRATION_INVALID" });

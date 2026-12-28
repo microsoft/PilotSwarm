@@ -10682,6 +10682,7 @@ export function selectConfirmModal(state) {
         // A sign-in prompt is answered only by its own buttons: a click beside it does nothing, and its cancel button is Deny.
         closesOnBackdrop: modal.action !== "identityTokenApproval",
         cancelDenies: modal.action === "identityTokenApproval",
+        requestId: modal.action === "identityTokenApproval" ? (modal.identityTokenRequest?.requestId ?? null) : null,
         details: modal.action === "identityTokenApproval" && modal.identityTokenRequest
             ? identityTokenApprovalDetails(modal.identityTokenRequest, identityTokenLiveTitle(state, modal))
             : [],

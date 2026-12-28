@@ -203,7 +203,8 @@ export interface IdentityTokenStore {
     isCurrent(lease: { rootSessionId: string; owner: IdentityTokenOwner; generation: number; ownerGeneration: number; lastStopGeneration?: number }): Promise<boolean>;
     /** Stamp "last served": the broker calls it only after it served the live stored token. */
     markStoredTokenServed(rootSessionId: string, resource: string, owner: IdentityTokenOwner): Promise<void>;
-    revokeStoredToken(rootSessionId: string, resource: string, owner: IdentityTokenOwner): Promise<boolean>;
+    /** `expiresAtMost` (epoch ms) keeps a row that expires later: the cleanup of an expired token never drops a newer grant. */
+    revokeStoredToken(rootSessionId: string, resource: string, owner: IdentityTokenOwner, opts?: { expiresAtMost?: number }): Promise<boolean>;
     /**
      * Evict one refused token row version, atomically: only while the row still holds `envelope` under the current
      * tree `generation`. The tree generation then moves on and the tree's requests, handoffs, tokens and waiting
@@ -655,12 +656,13 @@ function createStore(options: { pool: any; schema: string }): IdentityTokenStore
             );
         },
 
-        async revokeStoredToken(rootSessionId, resource, ownerIn) {
+        async revokeStoredToken(rootSessionId, resource, ownerIn, opts) {
             const owner = requireOwner(ownerIn);
             const result = await query(
                 `DELETE FROM ${s}.identity_tokens
-                  WHERE root_session_id = $1 AND resource = $2 AND owner_provider = $3 AND owner_subject = $4`,
-                [rootSessionId, resource, owner.provider, owner.subject],
+                  WHERE root_session_id = $1 AND resource = $2 AND owner_provider = $3 AND owner_subject = $4
+                    AND ($5::double precision IS NULL OR round(${MS("expires_at")}) <= $5::double precision)`,
+                [rootSessionId, resource, owner.provider, owner.subject, opts?.expiresAtMost ?? null],
             );
             return (result.rowCount ?? 0) > 0;
         },

@@ -3,7 +3,7 @@ import { identityRegistry, isBuiltinToolDefinition, packageToolOrigin, mcpCanoni
 import { boundSessionIdentity, resolveSessionIdentityId, storedIdentityBinding } from "./identity-sessions.js";
 import { listLogicalIdentities, LogicalIdentityCatalogError, LOGICAL_IDENTITY_BINDING_UNRESOLVED, LOGICAL_IDENTITY_OWNER_UNKNOWN, type LogicalIdentityCatalog, type LogicalIdentityPickerContext } from "./logical-identity-catalog.js";
 import { cliBuiltinIdentityBinding, defaultOnlyCallerIdentity, evaluateToolIdentity, mcpPreCallDecision, mcpToolIdentityDecision, TOOL_CALLER_DENIED, toolIdentityBinding, toolIdentityHookDecision, markSessionToolOrigin, type McpSessionServers, type SessionToolBindingView } from "./tool-identity-check.js";
-import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
+import { cliToolsOfPermissionKind, COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
 import { systemSender } from "./message-sender.js";
 import { bindCapabilities, nextCapabilityState, validatePackageRequest } from "./capability-runtime.js";
 import { mcpAllowlistAdmits, mcpServerServesIdentity, type McpAllowlistAgent } from "./mcp-loader.js";
@@ -3777,6 +3777,7 @@ export class SessionManager {
             this.stdioHosts = createStdioHostRegistry({
                 callerIdentity: (sessionId) => this._mcpCallerIdentityId(sessionId),
                 sessionOwner: (sessionId) => this.mcpSessionOwner(sessionId),
+                renewRelayTicket: (request) => this.workerDefaults.identityMcpRelay?.()?.renewTicket?.(request) ?? null,
             });
         }
         return this.stdioHosts;
@@ -5805,7 +5806,9 @@ export class SessionManager {
                 if (request?.kind === "custom-tool" && typeof name === "string" && (offered.has(name) || offered.has(`custom:${name}`))) {
                     return ceilingInner(request, invocation);
                 }
-                if (request?.kind !== "custom-tool" && typeof name === "string" && offered.has(name)) return ceilingInner(request, invocation);
+                // The CLI asks for its own tools by kind (shell, read, write, url), not by name.
+                if (request?.kind !== "custom-tool" && typeof name === "string"
+                    && (offered.has(name) || cliToolsOfPermissionKind(name).some((tool) => offered.has(tool)))) return ceilingInner(request, invocation);
                 return { kind: "reject", feedback: `AGENT_TOOL_CEILING: ${String(name ?? "this tool")} is outside this agent's tools.` };
             };
         }

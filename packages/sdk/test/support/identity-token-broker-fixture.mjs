@@ -46,7 +46,8 @@ export function memoryStore() {
                 { envelope: row.envelope, expiresAt: row.expiresAt, generation: gen(row.rootSessionId), ownerGeneration });
             return true;
         },
-        async revokeStoredToken(root, resource, owner) {
+        async revokeStoredToken(root, resource, owner, { expiresAtMost } = {}) {
+            if (expiresAtMost !== undefined && tokens.get(k(root, resource, owner.provider, owner.subject))?.expiresAt > expiresAtMost) return false;
             return tokens.delete(k(root, resource, owner.provider, owner.subject));
         },
         evictions: [],

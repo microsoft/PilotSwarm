@@ -60,6 +60,8 @@ export interface IdentityMcpRelayHost {
     readonly dir: string;
     /** A socket for the (session, server) pair, created on first use, and a new single-use ticket for it. */
     open(request: { sessionId: string; server: string; credentialTarget: string; approvalWaitMs?: number }): Promise<IdentityMcpRelayOpen>;
+    /** A new single-use ticket for an open relay of the pair, by its socket path (a server process that starts later or again); null when none is open there. */
+    renewTicket?(request: { sessionId: string; server: string; socketPath: string }): string | null;
     closeSession(sessionId: string): void;
     closeAll(): void;
     /**
@@ -280,6 +282,13 @@ export function createIdentityMcpRelayHost(options: {
         });
     };
 
+    const issueTicket = (relay: Relay): string => {
+        relay.tickets = relay.tickets.filter((t) => t.expiresAt > now()).slice(-(MAX_PENDING_TICKETS - 1));
+        const ticket = randomBytes(32).toString("base64url");
+        relay.tickets.push({ value: Buffer.from(ticket), expiresAt: now() + TICKET_TTL_MS });
+        return ticket;
+    };
+
     const closeRelay = (key: string) => {
         const relay = relays.get(key);
         if (!relay) return;
@@ -316,10 +325,11 @@ export function createIdentityMcpRelayHost(options: {
                 else { relays.set(key, created); relay = created; }
             }
             relay.approvalWaitMs = typeof approvalWaitMs === "number" && Number.isFinite(approvalWaitMs) && approvalWaitMs > 0 ? approvalWaitMs : 0;
-            relay.tickets = relay.tickets.filter((t) => t.expiresAt > now()).slice(-(MAX_PENDING_TICKETS - 1));
-            const ticket = randomBytes(32).toString("base64url");
-            relay.tickets.push({ value: Buffer.from(ticket), expiresAt: now() + TICKET_TTL_MS });
-            return { socketPath: relay.socketPath, ticket };
+            return { socketPath: relay.socketPath, ticket: issueTicket(relay) };
+        },
+        renewTicket({ sessionId, server, socketPath }) {
+            const relay = relays.get(keyOf(sessionId, server));
+            return relay && relay.socketPath === socketPath ? issueTicket(relay) : null;
         },
         closeSession(sessionId) {
             for (const [key, relay] of [...relays]) if (relay.sessionId === sessionId) closeRelay(key);

@@ -9937,7 +9937,7 @@ const CANVAS_WS_FIELDS = ["path", "toPath", "contentBase64", "ifMatch", "recursi
 function CanvasFrame(props) {
     const { controller, sessionId } = props;
     const policy = useControllerSelector(controller, (state) => canvasFramePolicy(state?.sessions?.byId?.[sessionId], state?.ui));
-    return policy.rendered ? React.createElement(ScriptedCanvasFrame, { ...props, framePolicy: policy }) : React.createElement(IdentityCanvasSource, props);
+    return policy.rendered ? React.createElement(ScriptedCanvasFrame, { ...props, framePolicy: policy }) : React.createElement(IdentityCanvasSource, { ...props, key: `${props.sessionId}:${props.slot ?? 1}` });
 }
 
 /**
@@ -16085,7 +16085,8 @@ export function ModalLayer({ controller }) {
         const extras = modal.extras || {};
         const titleId = `${confirmDialogId}-title`, messageId = `${confirmDialogId}-message`;
         return React.createElement("div", { className: "ps-modal-backdrop", onClick: modalState.confirm.closesOnBackdrop === false ? undefined : close },
-            React.createElement(ModalDialog, { className: "ps-modal is-narrow", titleId, messageId },
+            // Keyed by the sign-in request: when the next request replaces this one, a press begun here does not end on its buttons.
+            React.createElement(ModalDialog, { key: modalState.confirm.requestId ?? "confirm", className: "ps-modal is-narrow", titleId, messageId },
                 React.createElement("div", { className: "ps-modal-header" },
                     React.createElement("div", { className: "ps-modal-title", id: titleId }, modalState.confirm.title),
                     React.createElement("button", { type: "button", className: "ps-modal-close", onClick: close, "aria-label": "Close", title: "Close" }, "✕"),
@@ -16146,12 +16147,14 @@ export function ModalLayer({ controller }) {
                     isAlert ? null : React.createElement("button", {
                         type: "button",
                         className: "ps-modal-button",
-                        onClick: modalState.confirm.cancelDenies ? () => controller.denyIdentityTokenPrompt() : close,
+                        onClick: modalState.confirm.cancelDenies ? () => controller.denyIdentityTokenPrompt(modalState.confirm.requestId) : close,
                     }, modalState.confirm.cancelLabel || "Cancel"),
                     React.createElement("button", {
                         type: "button",
                         className: `ps-modal-button ${isDestructive ? "is-danger" : "is-primary"}`,
-                        onClick: () => controller.handleCommand(UI_COMMANDS.MODAL_CONFIRM).catch(() => {}),
+                        onClick: () => (modalState.confirm.requestId
+                            ? controller.allowIdentityTokenPrompt(modalState.confirm.requestId)
+                            : controller.handleCommand(UI_COMMANDS.MODAL_CONFIRM)).catch(() => {}),
                     }, modalState.confirm.confirmLabel)),
             ));
     }

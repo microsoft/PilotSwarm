@@ -102,6 +102,7 @@ function setup(t) {
         callerIdentity: async (sessionId) => callers[sessionId] ?? null,
         sessionOwner: async (sessionId) => owners[sessionId] ?? null,
         dir: path.join(dir, "hosts"), killGraceMs: 300, workerEnv: { PATH: process.env.PATH },
+        renewRelayTicket: (request) => relay.renewTicket(request),
         onSpawn: (info) => spawned.push(info), onDecision: (info) => decisions.push(info),
     });
     t.after(async () => { await hosts.closeAll(); relay.closeAll(); });
@@ -148,6 +149,24 @@ test("T5.10(1)/T5.11: overlapping credentialed calls: one grant and one send eac
     assert.equal(answer(await live), "200");
     assert.equal(f.ownerSends.length, 3, "only the live slow call sent");
     for (const s of f.ownerSends) assert.equal(s.headers.authorization, undefined, "the process's own Authorization is dropped");
+});
+
+test("a process that starts after the issued ticket is gone, or starts again, gets a new relay ticket", { ...BOUNDED, skip: SOCKET_SKIP }, async (t) => {
+    const f = fixture(t);
+    const { socketPath, ticket } = await f.relay.open({ sessionId: "s-user", server: "cred", credentialTarget: "credapi" });
+    const client = shim(t, f.hosts.issue({ sessionId: "s-user", server: "cred", canonicalId: "cred",
+        relayEnv: { PILOTSWARM_IDENTITY_RELAY_SOCKET: socketPath, PILOTSWARM_IDENTITY_RELAY_TICKET: `${ticket}-gone` } }));
+    await client.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } });
+    client.notify("notifications/initialized");
+    await call(client, "fetch");
+    assert.equal(f.ownerSends.length, 1);
+    process.kill(f.spawned[0].pid, "SIGKILL");
+    await until(() => f.hosts.list().every((h) => h.pid !== f.spawned[0].pid), "the first process is gone");
+    await call(client, "fetch");
+    assert.equal(f.spawned.length, 2);
+    assert.equal(f.ownerSends.length, 2);
+    assert.equal(f.relay.renewTicket({ sessionId: "s-user", server: "cred", socketPath: "/another.sock" }), null);
+    assert.equal(f.relay.renewTicket({ sessionId: "s-default", server: "cred", socketPath }), null);
 });
 
 test("T5.10 (ruling): a completed or cancelled call's grant is refused while another call is live; revocation mid-call ends a grant", { ...BOUNDED, skip: SOCKET_SKIP }, async (t) => {

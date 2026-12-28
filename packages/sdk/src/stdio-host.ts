@@ -166,6 +166,11 @@ export interface StdioHostRegistryOptions {
     log?: (message: string) => void;
     now?: () => number;
     killGraceMs?: number;
+    /**
+     * A new relay ticket for a process that starts: the one the binding was issued with is single-use and expires, but a
+     * process starts at the first call and again after an exit. Null keeps the issued one.
+     */
+    renewRelayTicket?: (request: { sessionId: string; server: string; socketPath: string }) => string | null;
     /** The worker environment a host's scrubbed env is built from (tests); default process.env. */
     workerEnv?: Record<string, string | undefined>;
     onStarting?: (info: StdioHostInfo) => void;
@@ -404,7 +409,12 @@ export function createStdioHostRegistry(options: StdioHostRegistryOptions): Stdi
             try {
                 proc.home = fs.mkdtempSync(path.join(dir, "home-"));
                 const specEnv = { ...(spec.env ?? {}) };
-                for (const [key, value] of Object.entries(host.request.relayEnv ?? {})) if (HOST_ALLOWED_PILOTSWARM.has(key)) specEnv[key] = value;
+                const relayEnv = { ...(host.request.relayEnv ?? {}) };
+                const relaySocket = relayEnv.PILOTSWARM_IDENTITY_RELAY_SOCKET;
+                const ticket = relaySocket
+                    ? options.renewRelayTicket?.({ sessionId: host.request.sessionId, server: host.request.server, socketPath: relaySocket }) : null;
+                if (ticket) relayEnv.PILOTSWARM_IDENTITY_RELAY_TICKET = ticket;
+                for (const [key, value] of Object.entries(relayEnv)) if (HOST_ALLOWED_PILOTSWARM.has(key)) specEnv[key] = value;
                 const { env, dropped } = buildStdioHostEnv(specEnv, proc.home, options.workerEnv ?? process.env, bound.executor === defaultId());
                 if (dropped.length) log(`[stdio-host] "${host.request.server}": dropped credential-like variables from its env: ${dropped.join(", ")}`);
                 child = spawn(spec.command!, [...(spec.args ?? [])], { cwd: spec.cwd, env, stdio: ["pipe", "pipe", "pipe"], detached: true, windowsHide: true });

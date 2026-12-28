@@ -394,6 +394,12 @@ test("TP-15 several pending requests stack in one queue: the prompt says 1 of 2,
     assert.deepEqual(store.getState().identityApprovals.queue.map((r) => r.requestId), ["q-1", "q-2"]);
     controller.denyIdentityTokenPrompt();
     await settle();
+    assert.equal(selectConfirmModal(store.getState()).requestId, "q-2");
+    // The buttons of the first prompt answer nothing once the second one is shown.
+    controller.denyIdentityTokenPrompt("q-1");
+    await controller.allowIdentityTokenPrompt("q-1");
+    await settle();
+    assert.equal(calls.acquire.length, 0);
     assert.deepEqual(calls.deny.map((d) => [d.sessionId, d.requestId]), [["cron1", "q-1"]]);
     assert.equal(modalOf(store)?.requestId, "q-2", "the next request is shown at once");
     assert.deepEqual(modalOf(store).identityTokenQueue, { position: 1, total: 1 });

@@ -30,7 +30,7 @@ import { getDuroxideStorageProvider } from "../../src/storage-providers.ts";
 import {
     DUROXIDE_QUEUE_HISTORY, initializeNewStore, liveExclusionCheck, migrateStore, storeStatus, STORE_TRANSITION_TARGET,
 } from "../../src/store-lifecycle.ts";
-import { main as storeCli } from "../../src/store-cli.ts";
+import { destinations as cliDestinations, main as storeCli } from "../../src/store-cli.ts";
 import {
     ambientProvider, declareNoInteractionPolicy, ownerTokenBrokerProvider, registerIdentity, resetIdentityRegistryForTests,
     sealIdentityRegistry,
@@ -460,6 +460,15 @@ describe("the reader floor only rises", () => {
 });
 
 describe("pilotswarm-store CLI", () => {
+    it("CLI0: opens the stores a worker opens when the session and facts stores have their own database", () => {
+        const env = { DATABASE_URL: "postgresql://h/queue", PILOTSWARM_CMS_FACTS_DATABASE_URL: "postgresql://h/cms", PILOTSWARM_DB_AAD_USER: "app",
+            PILOTSWARM_USE_MANAGED_IDENTITY: "1" };
+        const d = cliDestinations(env);
+        expect([d.cms.connectionString, d.facts.connectionString, d.queue.connectionString]).toEqual(["postgresql://h/cms", "postgresql://h/cms", "postgresql://h/queue"]);
+        expect([d.cms.aadUser, d.facts.aadUser, d.queue.aadUser]).toEqual(["app", "app", "app"]);
+    });
+
+
     it("CLI1: status, init and migrate as a job; refusals exit 2 with the fixed message", { timeout: TIMEOUT }, async () => {
         sealImplicit();
         const s = names();

@@ -105,7 +105,7 @@ export interface IdentityTokenStore {
     putStoredToken(row: { rootSessionId: string; resource: string; owner: IdentityTokenOwner; envelope: IdentityTokenEnvelope; expiresAt: number; generation?: number; ownerGeneration?: number }): Promise<boolean | void>;
     /** Stamp "last served"; called only after a live stored token was served. */
     markStoredTokenServed?(rootSessionId: string, resource: string, owner: IdentityTokenOwner): Promise<void>;
-    revokeStoredToken?(rootSessionId: string, resource: string, owner: IdentityTokenOwner): Promise<boolean>;
+    revokeStoredToken?(rootSessionId: string, resource: string, owner: IdentityTokenOwner, opts?: { expiresAtMost?: number }): Promise<boolean>;
     /**
      * Evict one refused token row version: only while the row still holds `envelope` under `generation`. In the same
      * transaction the tree generation moves on, so every renewal, handoff or token write taken under the old
@@ -368,7 +368,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
     const store: IdentityTokenStore = {
         getStoredToken: (r, res, o) => guarded(() => rawStore.getStoredToken(r, res, o)),
         putStoredToken: (row) => guarded(() => rawStore.putStoredToken(row)),
-        revokeStoredToken: (r, res, o) => guarded(async () => (typeof rawStore.revokeStoredToken === "function" ? rawStore.revokeStoredToken(r, res, o) : false)),
+        revokeStoredToken: (r, res, o, opts) => guarded(async () => (typeof rawStore.revokeStoredToken === "function" ? rawStore.revokeStoredToken(r, res, o, opts) : false)),
         ...(typeof rawStore.evictStoredToken === "function"
             ? { evictStoredToken: (input: Parameters<NonNullable<IdentityTokenStore["evictStoredToken"]>>[0]) => guarded(() => rawStore.evictStoredToken!(input)) }
             : {}),
@@ -677,6 +677,15 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         return error;
     }
 
+    type OpenRequest = NonNullable<Awaited<ReturnType<NonNullable<IdentityTokenBrokerStore["findOpenRequest"]>>>>;
+    const openPending = (req: IdentityTokenRequest & { owner: IdentityTokenOwner }, open: OpenRequest): PendingRequest => ({
+        requestId: open.requestId, rootSessionId: req.rootSessionId, resource: req.resourceKey, owner: req.owner,
+        action: String(open.action ?? ""), expiresAt: open.expiresAt, generation: open.generation,
+        ...(Number.isSafeInteger(open.ownerGeneration) ? { ownerGeneration: open.ownerGeneration } : {}),
+        kind: "approval",
+        targetBinding: String(open.targetBinding ?? (open as any).context?.targetBinding ?? ""),
+    });
+
     /**
      * Deferred sign-in. Take the owner's answer to the open request when there is one; otherwise answer pending with
      * the open request, or with a new one when none is open. With deferApprovalUntil the call first waits until then
@@ -687,13 +696,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         const open = store.findOpenRequest ? await store.findOpenRequest(req.rootSessionId, req.resourceKey, req.owner, now()) : null;
         throwIfAborted(signal);
         if (open && Number.isSafeInteger(open.generation) && open.expiresAt > now()) {
-            const pending: PendingRequest = {
-                requestId: open.requestId, rootSessionId: req.rootSessionId, resource: req.resourceKey, owner: req.owner,
-                action: String(open.action ?? ""), expiresAt: open.expiresAt, generation: open.generation,
-                ...(Number.isSafeInteger(open.ownerGeneration) ? { ownerGeneration: open.ownerGeneration } : {}),
-                kind: "approval",
-                targetBinding: String(open.targetBinding ?? (open as any).context?.targetBinding ?? ""),
-            };
+            const pending = openPending(req, open);
             if (pending.targetBinding !== identityTokenTargetBinding(resource)) {
                 const fresh = await requestToken(req, resource, "approval", IDENTITY_TOKEN_PENDING_TTL_MS, true);
                 throwIfAborted(signal);
@@ -710,6 +713,16 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         const fresh = await requestToken(req, resource, "approval", IDENTITY_TOKEN_PENDING_TTL_MS, true);
         throwIfAborted(signal);
         return awaitDeferred(req, resource, fresh, checkGrant, run, signal);
+    }
+
+    /** The still unused answer to an answered request, for a call that does not defer; null when it is used up or for another target. */
+    async function answeredToken(req: IdentityTokenRequest & { owner: IdentityTokenOwner }, resource: IdentityTokenResource, open: OpenRequest,
+        checkGrant: (token: string, credential?: CredentialMetadata) => CredentialMetadata, run: DeferredRun, signal: AbortSignal) {
+        const pending = openPending(req, open);
+        if (!Number.isSafeInteger(open.generation) || pending.targetBinding !== identityTokenTargetBinding(resource)) return null;
+        const handoff = await takeDeferredHandoff(pending.requestId);
+        throwIfAborted(signal);
+        return handoff ? acceptDeferred(req, resource, pending, handoff, checkGrant, run, signal) : null;
     }
 
     /** The deferred call's deadline (epoch ms), or undefined when it does not wait. */
@@ -945,8 +958,9 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
                 }
 
                 if (cached) {
-                    // Expired: drop the stale entry and go on as in a tree that never had one.
-                    await store.revokeStoredToken!(req.rootSessionId, req.resourceKey, req.owner);
+                    // Expired: drop the stale entry (never a newer grant another worker stored meanwhile) and go on as in
+                    // a tree that never had one.
+                    await store.revokeStoredToken!(req.rootSessionId, req.resourceKey, req.owner, { expiresAtMost: cached.expiresAt });
                     throwIfAborted(signal);
                     pendingRenewals.delete(renewalKey);
                 }
@@ -957,7 +971,12 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
                 if (store.findOpenRequest) {
                     const open = await store.findOpenRequest(req.rootSessionId, req.resourceKey, req.owner, now());
                     throwIfAborted(signal);
-                    if (open && open.expiresAt - now() > approvalTimeoutMs) return deferredToken(req, resource, checkGrant, run, signal);
+                    if (open && open.expiresAt - now() > approvalTimeoutMs) {
+                        if (open.status !== "answered") return deferredToken(req, resource, checkGrant, run, signal);
+                        // Answered: its approval is used when it is still there. A used-up answer leaves this call as any other.
+                        const granted = await answeredToken(req, resource, open, checkGrant, run, signal);
+                        if (granted) return granted;
+                    }
                 }
                 const pending = await requestToken(req, resource, "approval");
                 throwIfAborted(signal);

@@ -97,6 +97,8 @@ function plugin() {
     agent("reader-x.agent.md", "schemaVersion: 6\nversion: 1\nname: reader-x\nmcpServers: [userapi, opsapi]\ntoolCeiling: [ask_user]\nrootOnly: true");
     agent("reader-b.agent.md", "schemaVersion: 6\nversion: 1\nname: reader-b\nmcpServers: [opsapi]\ntoolCeiling: [ask_user]\nrootOnly: true");
     agent("ceiling-only.agent.md", "schemaVersion: 6\nversion: 1\nname: ceiling-only\nmcpServers: [wiki]\ntoolCeiling: [ask_user]");
+    agent("ceiling-shell.agent.md", "schemaVersion: 6\nversion: 1\nname: ceiling-shell\ntoolCeiling: [bash]");
+    agent("ceiling-view.agent.md", "schemaVersion: 6\nversion: 1\nname: ceiling-view\ntoolCeiling: [view]");
     agent("legacy.agent.md", "schemaVersion: 2\nversion: 1\nname: legacy\nmcpServers: [wiki]");
     return dir;
 }
@@ -214,6 +216,18 @@ test("a reader as you gets only its own allowed server through the relay, ask_us
         assert.match(answer.feedback, /AGENT_TOOL_CEILING|not available|outside/);
     }
     assert.deepEqual(opened.map((o) => o.server), ["userapi"], "a refused request opens no relay");
+});
+
+test("a ceiling that names a CLI tool lets that tool's permission requests through (the CLI asks by kind), and no other kind", async (t) => {
+    const { manager, configs } = fixture(t, { rows: { "st-shell": { mode: "default" }, "st-view": { mode: "default" }, "st-none": { mode: "default" } } });
+    const kinds = ["shell", "read", "write", "url"];
+    for (const [agent, session, allowed] of [["ceiling-shell", "st-shell", kinds], ["ceiling-view", "st-view", ["read"]], ["ceiling-only", "st-none", []]]) {
+        await manager.getOrCreate(session, { toolNames: [], boundAgentName: agent }, { turnIndex: 0 });
+        const c = configs.at(-1);
+        for (const kind of kinds) {
+            assert.equal((await ask(c, { kind })).kind !== "reject", allowed.includes(kind), `${agent} ${kind}`);
+        }
+    }
 });
 
 test("cross-refusal both ways, at create, warm resume and cold replay: neither reader reaches the other's server or relay", async (t) => {

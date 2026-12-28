@@ -165,6 +165,31 @@ test("HTTP gate: beta's call to a server that lists only alpha is refused with n
     assert.match(JSON.stringify(reply), /UPSTREAM/, "alpha, the listed member, is forwarded");
 });
 
+test("HTTP gate: closing it ends an answer that is still streaming, here and at the upstream", BOUNDED, async (t) => {
+    let upstreamClosed = false;
+    const server = http.createServer((req, res) => {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(": open\n\n");
+        res.on("close", () => { upstreamClosed = true; });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    install();
+    registry.publishMcpToolPolicy({
+        rows: { s: { tools: { read: { runAs: "inherit", visibleTo: ["alpha"] } } } },
+        catalog: { s: { transport: "http", url: `http://127.0.0.1:${server.address().port}/mcp` } },
+        members: { s: ["alpha"] },
+    });
+    const gate = createMcpHttpGate({ callerIdentity: async () => "alpha", fetch: (url, init) => fetch(url, init), log: () => {} });
+    const { url } = await gate.open({ sessionId: "sa", server: "s", canonicalId: "s" });
+    const answer = await fetch(url, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+        body: JSON.stringify(callTool("read")) });
+    const body = answer.text().catch(() => "ended");
+    await gate.closeAll();
+    await body;
+    await until(() => upstreamClosed, "the upstream request is closed");
+});
+
 // ─── STDIO host: warm reuse and revocation ───────────────────────
 
 test("STDIO host: beta never reuses alpha's warm host; revoking alpha reaps it and the next call is refused with no start or send", BOUNDED, async (t) => {

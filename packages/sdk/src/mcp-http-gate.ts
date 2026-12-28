@@ -281,6 +281,9 @@ export function createMcpHttpGate(options: McpHttpGateOptions): McpHttpGateHost 
             if (typeof value === "string") headers[name] = value;
         }
         const upstreamUrl = binding.url ?? "";
+        // The caller went away (or the gate closes): nothing waits for the upstream any longer.
+        const gone = new AbortController();
+        res.once("close", () => gone.abort());
         let upstream: Response;
         try {
             if (route.kind === "owner" || route.kind === "provider") {
@@ -305,14 +308,14 @@ export function createMcpHttpGate(options: McpHttpGateOptions): McpHttpGateHost 
                         throw new GateRefusal(TOOL_RUN_AS_DENIED, `MCP server "${endpoint.server}": '${route.executor}''s provider issued no token; nothing was sent.`);
                     }
                     assertBeforeSend();
-                    upstream = await fetchImpl(url, { method: "POST", headers: { ...headers, authorization: `Bearer ${token}` }, body: body ?? undefined, redirect: "error" });
+                    upstream = await fetchImpl(url, { method: "POST", headers: { ...headers, authorization: `Bearer ${token}` }, body: body ?? undefined, redirect: "error", signal: gone.signal });
                 }
             } else {
                 if (route.kind === "configured") {
                     for (const [name, value] of Object.entries(binding.headers ?? {})) headers[name] = value;
                 }
                 assertBeforeSend();
-                upstream = await fetchImpl(upstreamUrl, { method: "POST", headers, body: body ?? undefined, redirect: "error" });
+                upstream = await fetchImpl(upstreamUrl, { method: "POST", headers, body: body ?? undefined, redirect: "error", signal: gone.signal });
             }
         } catch (error: any) {
             const code = typeof error?.code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(error.code) ? error.code : "MCP_UPSTREAM_FAILED";
@@ -330,11 +333,16 @@ export function createMcpHttpGate(options: McpHttpGateOptions): McpHttpGateHost 
         res.writeHead(upstream.status, outHeaders);
         if (!upstream.body) { res.end(); return; }
         const reader = upstream.body.getReader();
+        const stop = () => { reader.cancel().catch(() => {}); };
+        gone.signal.addEventListener("abort", stop, { once: true });
+        if (gone.signal.aborted) stop();
         try {
             for (;;) {
                 const { done, value } = await reader.read();
                 if (done) break;
-                if (!res.write(value)) await new Promise<void>((resolve) => res.once("drain", () => resolve()));
+                if (!res.write(value) && !gone.signal.aborted) {
+                    await new Promise<void>((resolve) => { res.once("drain", () => resolve()); gone.signal.addEventListener("abort", () => resolve(), { once: true }); });
+                }
             }
         } catch { /* the upstream stream ended early */ }
         res.end();
@@ -401,7 +409,11 @@ export function createMcpHttpGate(options: McpHttpGateOptions): McpHttpGateHost 
             const current = server;
             server = null;
             listening = null;
-            if (current) await new Promise<void>((resolve) => current.close(() => resolve()));
+            if (current) await new Promise<void>((resolve) => {
+                current.close(() => resolve());
+                // An open answer (an event stream) would keep the server open for as long as its upstream lasts.
+                current.closeAllConnections();
+            });
         },
     };
 }

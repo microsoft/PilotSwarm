@@ -9815,10 +9815,18 @@ export class PilotSwarmUiController {
         return { ok: await this._reofferIdentityTokenRequest(request, "", { forceRefresh: false }) };
     }
 
-    /** The prompt's Deny button: the only way the owner refuses a request. */
-    denyIdentityTokenPrompt() {
+    /** The prompt's Allow button, for the request it was shown with: another request that took its place is not answered. */
+    async allowIdentityTokenPrompt(requestId) {
         const modal = this.getState().ui.modal;
-        if (modal?.type !== "confirm" || modal.action !== "identityTokenApproval" || !modal.identityTokenRequest) return;
+        if (modal?.action !== "identityTokenApproval" || modal.identityTokenRequest?.requestId !== requestId) return;
+        await this.handleCommand(UI_COMMANDS.MODAL_CONFIRM);
+    }
+
+    /** The prompt's Deny button: the only way the owner refuses a request. */
+    denyIdentityTokenPrompt(requestId = this.getState().ui.modal?.identityTokenRequest?.requestId) {
+        const modal = this.getState().ui.modal;
+        if (modal?.type !== "confirm" || modal.action !== "identityTokenApproval" || !modal.identityTokenRequest
+            || modal.identityTokenRequest.requestId !== requestId) return;
         this.dispatch({ type: "ui/modal", modal: null });
         if (modal.previousFocus) this.setFocus(modal.previousFocus);
         this._dequeueIdentityTokenRequest(modal.identityTokenRequest.requestId);
