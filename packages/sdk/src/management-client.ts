@@ -3254,8 +3254,37 @@ export class PilotSwarmManagementClient {
     async getSessionWorkspace(sessionId: string): Promise<SessionWorkspaceView> {
         this._ensureStarted();
         const WINDOW = 200;
-        const read = (type: string, limit: number) =>
-            this._catalog!.getSessionEventsBefore(sessionId, Number.MAX_SAFE_INTEGER, limit, [type]);
+        const MAX_PATH_PAGES = 5;
+        const cutTypes = [
+            "session.workspace_changed",
+            "session.workspace_unavailable",
+            "session.workspace_available",
+            "session.workspace_adopted",
+            "session.workspace_defaults",
+            "session.workspace_opened",
+            "session.turn_started",
+            "user.message",
+        ];
+        // One common upper-bound event cut keeps the per-type and dependent
+        // reads on one consistent prefix so they cannot mix two states.
+        const headRows = await this._catalog!.getSessionEventsBefore(sessionId, Number.MAX_SAFE_INTEGER, 1, cutTypes);
+        const headSeq = headRows.reduce((max: number, e: any) => Math.max(max, Number(e?.seq) || 0), 0);
+        if (headRows.length === 0 || headSeq <= 0) {
+            return {
+                workspace: null,
+                revision: 0,
+                turnRevision: null,
+                path: null,
+                status: "none",
+                lastError: null,
+                heldPrompts: 0,
+                adopted: null,
+                defaults: null,
+            };
+        }
+        const cutSeq = headSeq + 1;
+        const read = (type: string, limit: number, beforeSeq = cutSeq) =>
+            this._catalog!.getSessionEventsBefore(sessionId, beforeSeq, limit, [type]);
         const [changedRows, openedRows, unavailableRows, availableRows, adoptedRows, defaultsRows, turnStarted] = await Promise.all([
             read("session.workspace_changed", WINDOW),
             read("session.workspace_opened", WINDOW),
@@ -3269,10 +3298,8 @@ export class PilotSwarmManagementClient {
             .filter((e: any) => e.eventType === type)
             .sort((a: any, b: any) => Number(a.seq) - Number(b.seq));
         const latest = (rows: any[], type: string) => bySeq(rows, type).at(-1);
-        const changedEvents = bySeq(changedRows, "session.workspace_changed");
-        const openedEvents = bySeq(openedRows, "session.workspace_opened");
-        const events = [...changedEvents, ...openedEvents]
-            .sort((a: any, b: any) => Number(a.seq) - Number(b.seq));
+        let changedEvents = bySeq(changedRows, "session.workspace_changed");
+        let openedEvents = bySeq(openedRows, "session.workspace_opened");
         const changed = changedEvents.at(-1);
         const workspace = (changed?.data?.workspace ?? null) as SessionWorkspace | null;
         const revision = Number(changed?.data?.revision ?? 0) || 0;
@@ -3286,7 +3313,7 @@ export class PilotSwarmManagementClient {
             let before = [...changedEvents].reverse().find((e: any) => Number(e.seq) < turnSeq) as any;
             if (!before && changedEvents.length >= WINDOW) {
                 // The window may not reach back to that turn: ask for the one event.
-                const olderRows = await this._catalog!.getSessionEventsBefore(sessionId, turnSeq, 1, ["session.workspace_changed"]);
+                const olderRows = await read("session.workspace_changed", 1, turnSeq);
                 before = latest(olderRows.filter((e: any) => Number(e.seq) < turnSeq), "session.workspace_changed");
             }
             turnRevision = Number(before?.data?.revision ?? 0) || 0;
@@ -3297,7 +3324,7 @@ export class PilotSwarmManagementClient {
         const held = Boolean(workspace && unavailable && Number(unavailable.seq) > boundary);
         let heldPrompts = 0;
         if (held) {
-            const users = await this._catalog!.getSessionEventsBefore(sessionId, Number.MAX_SAFE_INTEGER, 200, ["user.message"]);
+            const users = await read("user.message", 200);
             heldPrompts = users.filter((e: any) => Number(e.seq) > boundary && e.data?.workspaceQueued === true).length;
         }
         const adopted = latest(adoptedRows, "session.workspace_adopted");
@@ -3312,49 +3339,81 @@ export class PilotSwarmManagementClient {
         // has its path only there.
         const folderKey = (folder: any) => (folder && typeof folder === "object" ? `${folder.root}\0${folder.folder ?? ""}` : "");
         const own = (map: any, name: string) => (map && typeof map === "object" && Object.prototype.hasOwnProperty.call(map, name) ? map[name] : undefined);
-        let path: string | null = null;
-        let pathFolder = "";
-        const extraPaths: Record<string, string> = {};
-        const extraFolders: Record<string, string> = {};
-        let currentRecord: any = null;
-        let currentRevision = 0;
-        for (const event of events) {
-            const data = (event as any).data ?? {};
-            if ((event as any).eventType === "session.workspace_opened") {
-                if (!currentRecord || Number(data.revision) !== currentRevision) continue;
+        const replayPaths = (events: any[]) => {
+            let path: string | null = null;
+            let pathFolder = "";
+            const extraPaths: Record<string, string> = {};
+            const extraFolders: Record<string, string> = {};
+            let currentRecord: any = null;
+            let currentRevision = 0;
+            for (const event of events) {
+                const data = (event as any).data ?? {};
+                if ((event as any).eventType === "session.workspace_opened") {
+                    if (!currentRecord || Number(data.revision) !== currentRevision) continue;
+                    if (typeof data.path === "string") path = data.path;
+                    if (data.extraPaths && typeof data.extraPaths === "object") {
+                        for (const [name, value] of Object.entries(data.extraPaths)) {
+                            if (typeof value !== "string" || !own(currentRecord.extra, name)) continue;
+                            extraPaths[name] = value;
+                            extraFolders[name] = folderKey(own(currentRecord.extra, name));
+                        }
+                    }
+                    continue;
+                }
+                if ((event as any).eventType !== "session.workspace_changed") continue;
+                const record = data.workspace && typeof data.workspace === "object" ? data.workspace : null;
+                currentRecord = record;
+                currentRevision = Number(data.revision) || 0;
+                const key = folderKey(record);
+                if (key !== pathFolder) {
+                    path = null;
+                    pathFolder = key;
+                }
                 if (typeof data.path === "string") path = data.path;
-                if (data.extraPaths && typeof data.extraPaths === "object") {
-                    for (const [name, value] of Object.entries(data.extraPaths)) {
-                        if (typeof value !== "string" || !own(currentRecord.extra, name)) continue;
-                        extraPaths[name] = value;
-                        extraFolders[name] = folderKey(own(currentRecord.extra, name));
+                for (const name of Object.keys(extraPaths)) {
+                    if (folderKey(own(record?.extra, name)) !== extraFolders[name]) {
+                        delete extraPaths[name];
+                        delete extraFolders[name];
                     }
                 }
-                continue;
-            }
-            if ((event as any).eventType !== "session.workspace_changed") continue;
-            const record = data.workspace && typeof data.workspace === "object" ? data.workspace : null;
-            currentRecord = record;
-            currentRevision = Number(data.revision) || 0;
-            const key = folderKey(record);
-            if (key !== pathFolder) {
-                path = null;
-                pathFolder = key;
-            }
-            if (typeof data.path === "string") path = data.path;
-            for (const name of Object.keys(extraPaths)) {
-                if (folderKey(own(record?.extra, name)) !== extraFolders[name]) {
-                    delete extraPaths[name];
-                    delete extraFolders[name];
+                if (data.extraPaths && typeof data.extraPaths === "object") {
+                    for (const [name, value] of Object.entries(data.extraPaths)) {
+                        if (typeof value !== "string" || !own(record?.extra, name)) continue;
+                        extraPaths[name] = value;
+                        extraFolders[name] = folderKey(own(record?.extra, name));
+                    }
                 }
             }
-            if (data.extraPaths && typeof data.extraPaths === "object") {
-                for (const [name, value] of Object.entries(data.extraPaths)) {
-                    if (typeof value !== "string" || !own(record?.extra, name)) continue;
-                    extraPaths[name] = value;
-                    extraFolders[name] = folderKey(own(record?.extra, name));
-                }
-            }
+            return { path, extraPaths };
+        };
+        let { path, extraPaths } = replayPaths([...changedEvents, ...openedEvents].sort((a: any, b: any) => Number(a.seq) - Number(b.seq)));
+        // If an unchanged folder still has no path because the 200-event window
+        // truncated, page backward within MAX_PATH_PAGES to verify continuity.
+        let changedMore = changedRows.length >= WINDOW;
+        let openedMore = openedRows.length >= WINDOW;
+        for (let page = 1; page < MAX_PATH_PAGES && workspace && (changedMore || openedMore); page++) {
+            const targetKey = folderKey(workspace);
+            const needWorking = path === null && changedEvents.every((e: any) => folderKey(e.data?.workspace) === targetKey);
+            const needExtras = Object.keys(workspace.extra ?? {}).some((name) => {
+                if (extraPaths[name]) return false;
+                const key = folderKey(own(workspace.extra, name));
+                return changedEvents.every((e: any) => folderKey(own(e.data?.workspace?.extra, name)) === key);
+            });
+            if (!needWorking && !needExtras) break;
+            const oldestChanged = Number(changedEvents[0]?.seq ?? 0);
+            const oldestOpened = Number(openedEvents[0]?.seq ?? 0);
+            const [olderChangedRows, olderOpenedRows] = await Promise.all([
+                changedMore && oldestChanged > 0 ? read("session.workspace_changed", WINDOW, oldestChanged) : Promise.resolve([]),
+                openedMore && oldestOpened > 0 ? read("session.workspace_opened", WINDOW, oldestOpened) : Promise.resolve([]),
+            ]);
+            const olderChanged = bySeq(olderChangedRows, "session.workspace_changed").filter((e: any) => Number(e.seq) < oldestChanged);
+            const olderOpened = bySeq(olderOpenedRows, "session.workspace_opened").filter((e: any) => Number(e.seq) < oldestOpened);
+            changedMore = olderChangedRows.length >= WINDOW && olderChanged.length > 0;
+            openedMore = olderOpenedRows.length >= WINDOW && olderOpened.length > 0;
+            if (olderChanged.length === 0 && olderOpened.length === 0) break;
+            if (olderChanged.length > 0) changedEvents = [...olderChanged, ...changedEvents];
+            if (olderOpened.length > 0) openedEvents = [...olderOpened, ...openedEvents];
+            ({ path, extraPaths } = replayPaths([...changedEvents, ...openedEvents].sort((a: any, b: any) => Number(a.seq) - Number(b.seq))));
         }
         return {
             workspace,

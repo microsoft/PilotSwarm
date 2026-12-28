@@ -1,12 +1,14 @@
 /**
  * Issue #623 local integration tests on real PostgreSQL 16, real Copilot CLI,
  * real PilotSwarmWorker, and the scripted model:
- *   L1  cold reopen on a second worker with own agents: no new record, no note
- *   L2  cold reopen on a second worker with a skill loaded by path: no new record, no note
- *   L3  person adds an own agent, then removes an own agent: one record and one note each
- *   L4  E.1: session with only a personal agent (no repo items) records its first event and note,
- *       stays quiet on cold reopen, and records removal
- *   L5  real PostgreSQL getSessionWorkspace with 250 workspace_adopted rows after folder events
+ *   L1   cold reopen on a second worker with own agents: no new record, no note
+ *   L2   cold reopen on a second worker with a skill loaded by path: no new record, no note
+ *   L3   person adds an own agent, then removes an own agent: one record and one note each
+ *   L4   E.1: session with only a personal agent (no repo items) records its first event and note,
+ *        stays quiet on cold reopen, and records removal
+ *   L4b  E.1: session with only a path-loaded skill (no repo or personal items, no skips) records
+ *        its first event under loaded.skills and first note, then stays quiet on cold reopen
+ *   L5   real PostgreSQL getSessionWorkspace with 250 workspace_adopted rows after folder events
  *
  * Run: npx vitest run test/local/workspace-issue-623.test.js
  */
@@ -18,10 +20,9 @@ import { execFileSync } from "node:child_process";
 import { deepStrictEqual } from "node:assert";
 import { describe, it } from "vitest";
 import { useSuiteEnv } from "../helpers/local-env.js";
-import { assert, assertEqual } from "../helpers/assertions.js";
+import { assertEqual } from "../helpers/assertions.js";
 import { createCatalog } from "../helpers/cms-helpers.js";
-import { scriptTurns } from "../helpers/scripted-model.mjs";
-import { startScriptedModel } from "../helpers/scripted-model.mjs";
+import { scriptTurns, startScriptedModel } from "../helpers/scripted-model.mjs";
 import { registerScriptedProvider, FIXTURE_QUALIFIED_MODEL } from "../helpers/scripted-workers.js";
 import { createManagementClient } from "../helpers/local-workers.js";
 import { createBuiltInWorkspaceProvider, PilotSwarmClient, PilotSwarmWorker } from "../../src/index.ts";
@@ -38,7 +39,7 @@ function writeFile(file, content) {
     fs.writeFileSync(file, content);
 }
 
-function makeFixture({ withRepoAgent = true } = {}) {
+function makeFixture({ withRepoAgent = true, withPersonalAgent = true } = {}) {
     const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ps-issue-623-local-")));
     const me = path.join(base, "home", "users", OWNER.subject);
     const repo = path.join(base, "repo", "app");
@@ -49,7 +50,9 @@ function makeFixture({ withRepoAgent = true } = {}) {
     if (withRepoAgent) {
         writeFile(path.join(repo, ".github", "agents", "reviewer.agent.md"), agentMd("reviewer"));
     }
-    writeFile(path.join(me, ".github", "agents", "summarizer.agent.md"), agentMd("summarizer"));
+    if (withPersonalAgent) {
+        writeFile(path.join(me, ".github", "agents", "summarizer.agent.md"), agentMd("summarizer"));
+    }
     writeFile(path.join(me, "stash", "custom-skill", "SKILL.md"), skillMd("custom-skill"));
 
     const roots = ["home", "shared", "repo"].map((name) => ({ name, path: path.join(base, name) }));
@@ -138,7 +141,6 @@ describe("issue #623: cross-worker workspace adoption and PostgreSQL getSessionW
             ]), async ({ client, startWorker, qualifiedModel }) => {
                 const sessionId = randomUUID();
 
-                // Turn 1 on worker A
                 const workerA = await startWorker("i623-worker-a");
                 try {
                     const session = await client.createSession({
@@ -155,7 +157,6 @@ describe("issue #623: cross-worker workspace adoption and PostgreSQL getSessionW
                 assertEqual((await getEvents(env, sessionId, "session.workspace_adopted")).length, 1, "turn 1 records initial adoption");
                 assertEqual((await adoptionNotes(env, sessionId)).length, 1, "turn 1 records initial note");
 
-                // Turn 2 on fresh worker B with nothing changed
                 const workerB = await startWorker("i623-worker-b");
                 try {
                     const session = await client.resumeSession(sessionId);
@@ -167,7 +168,6 @@ describe("issue #623: cross-worker workspace adoption and PostgreSQL getSessionW
                 assertEqual((await getEvents(env, sessionId, "session.workspace_adopted")).length, 1, "cold reopen writes no duplicate adopted event");
                 assertEqual((await adoptionNotes(env, sessionId)).length, 1, "cold reopen writes no duplicate note");
 
-                // Turn 3 on fresh worker C after person adds a new own agent "helper"
                 writeFile(path.join(fx.me, ".github", "agents", "helper.agent.md"), agentMd("helper"));
                 const workerC = await startWorker("i623-worker-c");
                 try {
@@ -182,7 +182,6 @@ describe("issue #623: cross-worker workspace adoption and PostgreSQL getSessionW
                 assertEqual(notesAfterAdd.length, 2, "adding helper writes one new note");
                 assertEqual(notesAfterAdd[1], "Your own agents changed: added helper, removed none.");
 
-                // Turn 4 on fresh worker D after person removes own agent "summarizer"
                 fs.rmSync(path.join(fx.me, ".github", "agents", "summarizer.agent.md"));
                 const workerD = await startWorker("i623-worker-d");
                 try {
@@ -225,7 +224,6 @@ describe("issue #623: cross-worker workspace adoption and PostgreSQL getSessionW
                         workspace: { root: "repo", folder: "app" },
                     });
                     assertEqual(await session.sendAndWait("i623 l2 load skill", TIMEOUT), "loaded");
-                    // Turn 2 picks up the newly loaded skill on worker A
                     assertEqual(await session.sendAndWait("i623 l2 apply skill", TIMEOUT), "applied");
                 } finally {
                     await workerA.stop();
@@ -236,7 +234,6 @@ describe("issue #623: cross-worker workspace adoption and PostgreSQL getSessionW
                 assertEqual(eventsBeforeReopen, 2, "initial adoption plus loaded-skill adoption");
                 assertEqual(notesBeforeReopen, 2, "initial note plus loaded-skill note");
 
-                // Turn 3 on fresh worker B with nothing changed
                 const workerB = await startWorker("i623-l2-b");
                 try {
                     const session = await client.resumeSession(sessionId);
@@ -255,7 +252,7 @@ describe("issue #623: cross-worker workspace adoption and PostgreSQL getSessionW
 
     it("L4 (E.1): session with only a personal agent records its first event and note, stays quiet on reopen, and notes removal", { timeout: TIMEOUT }, async () => {
         const env = getEnv();
-        const fx = makeFixture({ withRepoAgent: false });
+        const fx = makeFixture({ withRepoAgent: false, withPersonalAgent: true });
         try {
             await runWorkers(env, fx.provider, scriptTurns([
                 [{ content: "home-1" }],
@@ -264,7 +261,6 @@ describe("issue #623: cross-worker workspace adoption and PostgreSQL getSessionW
             ]), async ({ client, startWorker, qualifiedModel }) => {
                 const sessionId = randomUUID();
 
-                // Turn 1: home folder only, no repo agents/skills/skipped, only personal agent "summarizer"
                 const workerA = await startWorker("i623-l4-a");
                 try {
                     const session = await client.createSession({
@@ -280,11 +276,10 @@ describe("issue #623: cross-worker workspace adoption and PostgreSQL getSessionW
                 const adoptedAfter1 = await getEvents(env, sessionId, "session.workspace_adopted");
                 const notesAfter1 = await adoptionNotes(env, sessionId);
                 assertEqual(adoptedAfter1.length, 1, "personal-only session records its first workspace_adopted event");
-                assertEqual(JSON.stringify(adoptedAfter1[0].data.personal), JSON.stringify({ agents: ["summarizer"], skills: [] }));
+                deepStrictEqual(adoptedAfter1[0].data.personal, { agents: ["summarizer"], skills: [] });
                 assertEqual(notesAfter1.length, 1, "personal-only session records its first adoption note");
                 assertEqual(notesAfter1[0], "Your own agents available through the task tool: summarizer.");
 
-                // Turn 2: cold reopen on fresh worker B with no change
                 const workerB = await startWorker("i623-l4-b");
                 try {
                     const session = await client.resumeSession(sessionId);
@@ -296,7 +291,6 @@ describe("issue #623: cross-worker workspace adoption and PostgreSQL getSessionW
                 assertEqual((await getEvents(env, sessionId, "session.workspace_adopted")).length, 1, "cold reopen writes no duplicate event");
                 assertEqual((await adoptionNotes(env, sessionId)).length, 1, "cold reopen writes no duplicate note");
 
-                // Turn 3: remove personal agent "summarizer"
                 fs.rmSync(path.join(fx.me, ".github", "agents", "summarizer.agent.md"));
                 const workerC = await startWorker("i623-l4-c");
                 try {
@@ -310,6 +304,61 @@ describe("issue #623: cross-worker workspace adoption and PostgreSQL getSessionW
                 const notesAfter3 = await adoptionNotes(env, sessionId);
                 assertEqual(notesAfter3.length, 2, "removing only personal agent writes one note");
                 assertEqual(notesAfter3[1], "Your own agents changed: added none, removed summarizer.");
+            });
+        } finally {
+            fx.cleanup();
+        }
+    });
+
+    it("L4b (E.1): session with only a path-loaded skill records its first event and note, then stays quiet on cold reopen", { timeout: TIMEOUT }, async () => {
+        const env = getEnv();
+        const fx = makeFixture({ withRepoAgent: false, withPersonalAgent: false });
+        try {
+            await runWorkers(env, fx.provider, scriptTurns([
+                [
+                    { tools: [{ name: "load_skill", args: { path: path.join(fx.me, "stash", "custom-skill", "SKILL.md") } }] },
+                    { content: "loaded-only" },
+                ],
+                [{ content: "applied-only" }],
+                [{ content: "reopened-only" }],
+            ]), async ({ client, startWorker, qualifiedModel }) => {
+                const sessionId = randomUUID();
+
+                const workerA = await startWorker("i623-l4b-a");
+                try {
+                    const session = await client.createSession({
+                        sessionId,
+                        model: qualifiedModel,
+                        owner: OWNER,
+                        workspace: { root: "repo", folder: "app" },
+                    });
+                    assertEqual(await session.sendAndWait("i623 l4b load skill", TIMEOUT), "loaded-only");
+                    assertEqual((await getEvents(env, sessionId, "session.workspace_adopted")).length, 0, "before loaded skill applies, nothing adopted");
+                    assertEqual(await session.sendAndWait("i623 l4b apply skill", TIMEOUT), "applied-only");
+                } finally {
+                    await workerA.stop();
+                }
+
+                const adoptedAfterApply = await getEvents(env, sessionId, "session.workspace_adopted");
+                const notesAfterApply = await adoptionNotes(env, sessionId);
+                assertEqual(adoptedAfterApply.length, 1, "loaded-only session records its first workspace_adopted event");
+                deepStrictEqual(adoptedAfterApply[0].data.agents, []);
+                deepStrictEqual(adoptedAfterApply[0].data.skills, []);
+                deepStrictEqual(adoptedAfterApply[0].data.skipped, []);
+                deepStrictEqual(adoptedAfterApply[0].data.loaded, { agents: [], skills: ["custom-skill"] });
+                assertEqual(notesAfterApply.length, 1, "loaded-only session records its first adoption note");
+                assertEqual(notesAfterApply[0], "Loaded skills available: custom-skill.");
+
+                const workerB = await startWorker("i623-l4b-b");
+                try {
+                    const session = await client.resumeSession(sessionId);
+                    assertEqual(await session.sendAndWait("i623 l4b cold reopen", TIMEOUT), "reopened-only");
+                } finally {
+                    await workerB.stop();
+                }
+
+                assertEqual((await getEvents(env, sessionId, "session.workspace_adopted")).length, 1, "cold reopen writes no duplicate event");
+                assertEqual((await adoptionNotes(env, sessionId)).length, 1, "cold reopen writes no duplicate note");
             });
         } finally {
             fx.cleanup();

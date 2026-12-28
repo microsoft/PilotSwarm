@@ -4,6 +4,10 @@
  *     of any one type never push another type out of the window
  *   - canvasWorkspace can read a file in "home" after 250 adopted events
  *   - a held session stays held after 250 adopted events
+ *   - sparse extra-only changes (>200) preserve unchanged paths only when
+ *     continuity holds (with move-away-and-back control)
+ *   - concurrent workspace updates between per-type reads never produce a
+ *     mixed state (e.g., rev 1 reported held with rev 2's error)
  *   - sameAdoption is invariant to PostgreSQL JSONB object key ordering
  *
  * Run: node --test packages/sdk/test/unit/workspace-issue-623.test.mjs
@@ -16,6 +20,7 @@ import path from "node:path";
 import { PilotSwarmManagementClient } from "../../dist/management-client.js";
 import { extractCanvasAppManifest } from "../../dist/canvas-app-manifest.js";
 import { sameAdoption } from "../../dist/workspace-repo-agents.js";
+import { workspaceFileFolders } from "../../dist/workspace-files.js";
 
 /** Realistic double of cms_get_session_events_before(sessionId, beforeSeq, limit, eventTypes). */
 function makeCatalog(events, extra = {}) {
@@ -31,7 +36,7 @@ function makeCatalog(events, extra = {}) {
     };
 }
 
-function makeMgmt(events, { rootPath, html } = {}) {
+function makeMgmt(events, { rootPath, html, catalog } = {}) {
     const mgmt = new PilotSwarmManagementClient({
         store: "postgres://unused.invalid/db",
         ...(rootPath ? { workspaceFiles: { roots: [{ name: "a", path: rootPath }] } } : {}),
@@ -45,7 +50,7 @@ function makeMgmt(events, { rootPath, html } = {}) {
             recordEvents: async () => {},
         }
         : {};
-    mgmt._catalog = makeCatalog(events, extra);
+    mgmt._catalog = catalog ?? makeCatalog(events, extra);
     return mgmt;
 }
 
@@ -238,5 +243,124 @@ describe("issue #623: getSessionWorkspace per-type event isolation", () => {
         assert.equal(sameAdoption(jsOrder, jsonbOrder), true);
         assert.equal(sameAdoption(jsOrder, { ...jsonbOrder, personal: { skills: ["notes"], agents: ["other"] } }), false);
         assert.equal(sameAdoption(jsOrder, { ...jsonbOrder, loaded: undefined }), false);
+    });
+
+    it("U5: 250 sparse extra-only changes preserve unchanged paths, while move-away-and-back outside the 200-window clears them", async () => {
+        const base = folderBaseline();
+        // Realistic external-setter payloads: path: null on kept working folder,
+        // only the newly added extra carries extraPaths, removals carry none.
+        const sparse250 = [
+            ...base,
+            ...Array.from({ length: 250 }, (_, i) => {
+                const adding = i % 2 === 0;
+                const workspace = adding
+                    ? { ...W, extra: { ...W.extra, tmp: { root: "a", folder: `tmp-${i}` } } }
+                    : W;
+                return ev(6 + i, "session.workspace_changed", {
+                    workspace,
+                    revision: 2 + i,
+                    path: null,
+                    ...(adding ? { extraPaths: { tmp: path.join(rootA, `tmp-${i}`) } } : {}),
+                });
+            }),
+        ];
+        const view = await makeMgmt(sparse250).getSessionWorkspace("s1");
+        assert.equal(view.revision, 251);
+        assert.equal(view.turnRevision, 1);
+        assert.equal(view.path, repoDir, "kept working folder path survives 250 sparse extra-only changes");
+        assert.deepEqual(view.extraPaths, { logs: logsDir }, "kept extra folder path survives 250 sparse extra-only changes");
+        const folders = workspaceFileFolders(view, { roots: [{ name: "a", path: rootA }] });
+        assert.equal(folders.find((f) => f.role === "working")?.available, true);
+        assert.equal(folders.find((f) => f.name === "logs")?.available, true);
+
+        // Move-away-and-back control OUTSIDE the newest 200 changes (at rev 20 / rev 21):
+        // continuity was broken, so rev 1's opened paths MUST NOT leak back.
+        const WOther = { schema: 1, root: "a", folder: "other" };
+        const movedBack = [
+            ...base,
+            ...Array.from({ length: 250 }, (_, i) => {
+                if (i === 18) {
+                    return ev(6 + i, "session.workspace_changed", { workspace: WOther, revision: 2 + i, path: null });
+                }
+                if (i === 19) {
+                    return ev(6 + i, "session.workspace_changed", { workspace: W, revision: 2 + i, path: null });
+                }
+                const adding = i % 2 === 0;
+                const workspace = adding
+                    ? { ...W, extra: { ...W.extra, tmp: { root: "a", folder: `tmp-${i}` } } }
+                    : W;
+                return ev(6 + i, "session.workspace_changed", {
+                    workspace,
+                    revision: 2 + i,
+                    path: null,
+                    ...(adding ? { extraPaths: { tmp: path.join(rootA, `tmp-${i}`) } } : {}),
+                });
+            }),
+        ];
+        const movedView = await makeMgmt(movedBack).getSessionWorkspace("s1");
+        assert.equal(movedView.revision, 251);
+        assert.equal(movedView.path, null, "working folder moved away and back without a new path: must stay null");
+        assert.equal(movedView.extraPaths, undefined, "logs was removed and re-added without a new path: must stay absent");
+    });
+
+    it("U6: concurrent revision 2 change and hold mid-read never mix revision 1 with revision 2's error", async () => {
+        const W2 = { schema: 1, root: "a", folder: "other" };
+        // Interleaving A: rev 2 + rev 2 unavailable commit AFTER workspace_changed reads rev 1
+        // and BEFORE workspace_unavailable executes its query (deterministic gate, no timers).
+        const eventsA = [
+            ev(1, "session.workspace_changed", { workspace: W, revision: 1, path: repoDir }),
+            ev(2, "session.workspace_defaults", DEFAULTS),
+        ];
+        let releaseUnavailable;
+        const waitForChanged = new Promise((resolve) => { releaseUnavailable = resolve; });
+        const catalogA = {
+            getSessionEventsBefore: async (id, beforeSeq, limit = 1000, types) => {
+                if (Array.isArray(types) && types.length === 1 && types[0] === "session.workspace_unavailable") {
+                    await waitForChanged;
+                }
+                const res = await makeCatalog(eventsA).getSessionEventsBefore(id, beforeSeq, limit, types);
+                if (Array.isArray(types) && types.length === 1 && types[0] === "session.workspace_changed") {
+                    eventsA.push(
+                        ev(3, "session.workspace_changed", { workspace: W2, revision: 2, path: null }),
+                        ev(4, "session.workspace_unavailable", { code: "WORKSPACE_IN_USE", message: "rev 2 held", workerNodeId: "w2" }),
+                    );
+                    releaseUnavailable();
+                }
+                return res;
+            },
+        };
+        const viewA = await makeMgmt(eventsA, { catalog: catalogA }).getSessionWorkspace("s1");
+        assert.equal(viewA.revision, 1);
+        assert.deepEqual(viewA.workspace, W);
+        assert.equal(viewA.status, "ready", "rev 1 must not be reported held with rev 2's error");
+        assert.equal(viewA.lastError, null);
+
+        // Interleaving B: rev 2 change exists at cut time; rev 2 unavailable + queued user.message
+        // commit right after the cut read and before component reads run.
+        const eventsB = [
+            ev(1, "session.workspace_changed", { workspace: W, revision: 1, path: repoDir }),
+            ev(2, "session.workspace_defaults", DEFAULTS),
+            ev(3, "session.workspace_changed", { workspace: W2, revision: 2, path: null }),
+        ];
+        let injectedB = false;
+        const catalogB = {
+            getSessionEventsBefore: async (id, beforeSeq, limit = 1000, types) => {
+                const res = await makeCatalog(eventsB).getSessionEventsBefore(id, beforeSeq, limit, types);
+                if (!injectedB && Array.isArray(types) && types.length > 1) {
+                    injectedB = true;
+                    eventsB.push(
+                        ev(4, "session.workspace_unavailable", { code: "WORKSPACE_IN_USE", message: "rev 2 held", workerNodeId: "w2" }),
+                        ev(5, "user.message", { content: "late queued", workspaceQueued: true }),
+                    );
+                }
+                return res;
+            },
+        };
+        const viewB = await makeMgmt(eventsB, { catalog: catalogB }).getSessionWorkspace("s1");
+        assert.equal(viewB.revision, 2);
+        assert.deepEqual(viewB.workspace, W2);
+        assert.equal(viewB.status, "ready");
+        assert.equal(viewB.lastError, null);
+        assert.equal(viewB.heldPrompts, 0);
     });
 });

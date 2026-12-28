@@ -8,38 +8,40 @@
 | Step | File | Function | Change |
 |---|---|---|---|
 | 1 | `packages/sdk/src/workspace-repo-agents.ts` | `sameAdoption` | Normalize `skipped` entries to `[kind, file, name ?? null, reason, source ?? null]` and non-empty `personal`/`loaded` groups to `[agents, skills]` before `JSON.stringify` so PostgreSQL `JSONB` key order never causes false mismatches. |
-| 2 | `packages/sdk/src/session-proxy.ts` | `noteWorkspaceAdoption` | Add a local `group(value)` helper returning `{ agents, skills }` when non-empty or `undefined` otherwise. Populate `previous.personal` and `previous.loaded` from `latest.data`, and include `!group(report.personal) && !group(report.loaded)` in `empty`. |
-| 3 | `packages/sdk/src/management-client.ts` | `getSessionWorkspace` | Replace the single 6-type call with six single-type calls inside `Promise.all`. Read `changed` and `opened` with limit `200`, and read the other four types plus `turn_started` with limit `1`. |
-| 4 | `packages/sdk/src/management-client.ts` | `getSessionWorkspace` | Sort `changedEvents` and `openedEvents` by `seq` ascending and merge them for the unchanged path loop. Check `changedEvents.length >= WINDOW` for the `turnRevision` fallback. Read the single-latest types with `latest(rows, type)`. |
+| 2 | `packages/sdk/src/session-proxy.ts` | `noteWorkspaceAdoption` | Add `group(value)` returning `{ agents, skills }` when non-empty. Reload `previous.personal` and `previous.loaded`. Include both in `empty`. Abort without caching when lookup throws, and cache only confirmed writes. |
+| 3 | `packages/sdk/src/management-client.ts` | `getSessionWorkspace` | Read one `limit 1` cut event across the 8 relevant types to fix `cutSeq = headSeq + 1` (returning early when empty). Run the 7 single-type reads below `cutSeq` in `Promise.all`. |
+| 4 | `packages/sdk/src/management-client.ts` | `getSessionWorkspace` | Sort `changedEvents` and `openedEvents` by `seq` and run `replayPaths`. Bound `heldPrompts` by `cutSeq` and guard `turnRevision` with `changedEvents.length >= WINDOW`. Page backward within `MAX_PATH_PAGES = 5` if an unbroken folder still lacks a path. |
 
 ## Detailed Change Rules
 
 ### Step 1: `sameAdoption`
 
-- Keep the exact exported function signature `sameAdoption(a: WorkspaceAdoptionReport, b: WorkspaceAdoptionReport): boolean`.
-- Treat omitted `personal` or `loaded` and `{ agents: [], skills: [] }` identically as `null` in the comparison key.
-- Map each `skipped` entry to a fixed-order tuple `[s.kind, s.file, s.name ?? null, s.reason, s.source ?? null]`.
+- Keep the exact exported signature `sameAdoption(a: WorkspaceAdoptionReport, b: WorkspaceAdoptionReport): boolean`.
+- Treat omitted `personal` or `loaded` and `{ agents: [], skills: [] }` identically as `null`.
+- Map each `skipped` entry to `[s.kind, s.file, s.name ?? null, s.reason, s.source ?? null]`.
 
 ### Step 2: `noteWorkspaceAdoption`
 
-- Keep the exact function signature, call site, event type, and recorded payload `{ revision, ...report }`.
-- Reconstruct `previous` from `latest?.data` with `agents`, `skills`, `skipped`, optional `personal`, and optional `loaded`.
+- Keep the exact signature, call site, event type, and recorded payload `{ revision, ...report }`.
+- If `getSessionEventsBefore` throws, trace the error and return `undefined` without setting `recordedAdoption`.
+- When lookup succeeds with no row, set `previous = null`. When a row exists, rebuild `agents`, `skills`, `skipped`, optional `personal`, and optional `loaded`.
 - Check `empty` across all five parts: `agents`, `skills`, `skipped`, `personal`, and `loaded`.
-- Keep `session.setRecordedAdoption(previous)` when unchanged and `session.setRecordedAdoption(report)` after recording.
+- Cache `session.setRecordedAdoption(report)` and return `adoptionNote(previous, report)` only after `cmsRetryBestEffort` confirms persistence.
 
 ### Steps 3 and 4: `getSessionWorkspace`
 
-- Keep `WINDOW = 200` and the exact `SessionWorkspaceView` return shape.
-- Do not modify the path-replay loop body (`for (const event of events)`), `held` boundary math, `heldPrompts` read, `adopted` mapping, or `defaults` mapping.
-- Filter each result array by its expected `eventType` and sort by `Number(e.seq)` so both real PostgreSQL catalogs and lightweight unit-test mocks behave identically.
-- In the `turnRevision` fallback (`if (!before && changedEvents.length >= WINDOW)`), select the newest `session.workspace_changed` row with `Number(e.seq) < turnSeq`.
+- Keep `WINDOW = 200`, `MAX_PATH_PAGES = 5`, and the exact `SessionWorkspaceView` return shape.
+- Pin `cutSeq = headSeq + 1` from a 1-row read over the 6 workspace types, `session.turn_started`, and `user.message`.
+- Pass `beforeSeq = cutSeq` to all 7 parallel component reads and the conditional `user.message` read; pass `beforeSeq = turnSeq` (already `< cutSeq`) to the `turnRevision` fallback.
+- Reuse the exact existing path-replay rules inside `replayPaths(events)`.
+- Page backward only when `workspace` is non-null and `changedRows` or `openedRows` hit `WINDOW`. Also require an unbroken folder with no path across all retained `changedEvents`. Stop on progress exhaustion or `MAX_PATH_PAGES`.
 
 ## File Ownership
 
-| File | Owned by this change | Existing lines touched |
+| File | Owned by this change | Existing lines touched (base `25f8b38983`) |
 |---|---|---|
-| `packages/sdk/src/workspace-repo-agents.ts:240-243` | Yes | `sameAdoption` body only (~8 lines). |
-| `packages/sdk/src/session-proxy.ts:2031-2046` | Yes | `noteWorkspaceAdoption` rebuild and `empty` check only (~18 lines). |
-| `packages/sdk/src/management-client.ts:3254-3296` | Yes | `getSessionWorkspace` fetch and latest-lookup block only (~30 lines). |
+| `packages/sdk/src/workspace-repo-agents.ts:240-243` | Yes | `sameAdoption` body only. |
+| `packages/sdk/src/session-proxy.ts:2194-2228` | Yes | `noteWorkspaceAdoption` body only. |
+| `packages/sdk/src/management-client.ts:3254-3360` | Yes | `getSessionWorkspace` read cut, per-type reads, and bounded path continuity loop. |
 | `packages/sdk/test/unit/workspace-issue-623.test.mjs` | Yes (new) | New unit test file; zero existing test lines changed. |
 | `packages/sdk/test/local/workspace-issue-623.test.js` | Yes (new) | New local integration test file; zero existing test lines changed. |

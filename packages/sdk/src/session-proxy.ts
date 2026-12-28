@@ -2207,9 +2207,14 @@ export function registerActivities(
         const report: import("./types.js").WorkspaceAdoptionReport = session.getWorkspaceState().adoption ?? { agents: [], skills: [], skipped: [] };
         let previous: import("./types.js").WorkspaceAdoptionReport | null | undefined = session.getRecordedAdoption();
         if (previous === undefined) {
-            previous = null;
             if (catalog) {
-                const [latest] = await catalog.getSessionEventsBefore(sessionId, Number.MAX_SAFE_INTEGER, 1, ["session.workspace_adopted"]).catch(() => []);
+                let latest: any;
+                try {
+                    [latest] = await catalog.getSessionEventsBefore(sessionId, Number.MAX_SAFE_INTEGER, 1, ["session.workspace_adopted"]);
+                } catch (err: any) {
+                    trace(`[runTurn] workspace-adopted lookup failed for ${sessionId}: ${err?.message ?? err}`);
+                    return undefined;
+                }
                 const data: any = latest?.data;
                 if (data) {
                     const personal = group(data.personal);
@@ -2221,7 +2226,11 @@ export function registerActivities(
                         ...(personal ? { personal } : {}),
                         ...(loaded ? { loaded } : {}),
                     };
+                } else {
+                    previous = null;
                 }
+            } else {
+                previous = null;
             }
         }
         const empty = report.agents.length === 0 && report.skills.length === 0 && report.skipped.length === 0
@@ -2231,14 +2240,22 @@ export function registerActivities(
             return undefined;
         }
         if (catalog) {
-            await cmsRetryBestEffort(
+            const persisted = await cmsRetryBestEffort(
                 `runTurn.recordEvent workspace-adopted session=${sessionId}`,
-                () => catalog!.recordEvents(sessionId, [{
-                    eventType: "session.workspace_adopted",
-                    data: { revision, ...report },
-                }], workerNodeId),
+                async () => {
+                    await catalog!.recordEvents(sessionId, [{
+                        eventType: "session.workspace_adopted",
+                        data: { revision, ...report },
+                    }], workerNodeId);
+                    return true;
+                },
                 trace,
             );
+            if (persisted === true) {
+                session.setRecordedAdoption(report);
+                return adoptionNote(previous, report);
+            }
+            return undefined;
         }
         session.setRecordedAdoption(report);
         return adoptionNote(previous, report);
