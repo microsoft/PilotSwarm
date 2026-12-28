@@ -11866,6 +11866,8 @@ function PromptComposer({ controller, mobile, compact = false, active = true, on
         const outbox = activeSessionId && state.outbox?.bySessionId?.[activeSessionId]
             ? state.outbox.bySessionId[activeSessionId]
             : [];
+        const edit = state.ui.promptEdit?.sessionId === activeSessionId ? state.ui.promptEdit : null;
+        const edited = edit ? outbox.find((i) => i?.id === edit.itemId) : null;
         const turnControl = selectTurnControlView(state, activeSessionId);
         const steerAction = selectSteerAction(state, activeSessionId);
         return {
@@ -11891,11 +11893,9 @@ function PromptComposer({ controller, mobile, compact = false, active = true, on
             uploading: selectPromptUploadInFlight(state, activeSessionId || null),
             hasPendingOutbox: outbox.some((item) => item?.phase === "pending"),
             pendingCount: outbox.filter((item) => item?.phase === "pending").length,
-            editingPending: state.ui.promptEdit?.sessionId === activeSessionId,
-            selectedOutboxPhase: state.ui.promptEdit?.sessionId === activeSessionId
-                ? state.ui.promptEdit?.phase || null
-                : null,
-            editReadOnly: state.ui.promptEdit?.sessionId === activeSessionId && state.ui.promptEdit?.readOnly === true,
+            editingPending: Boolean(edit),
+            selectedOutboxPhase: edited?.phase || edit?.phase || null,
+            editReadOnly: Boolean(edit?.readOnly || edited?.attempted),
             // Raw reference (stable across renders) — image entries are
             // filtered at render time so the shallow-equal selector holds.
             promptAttachments: state.ui.promptAttachments || EMPTY_ARRAY,

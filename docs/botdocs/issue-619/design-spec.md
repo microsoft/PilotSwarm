@@ -1,6 +1,6 @@
 # Issue 619: Hold Prompts Sent While Sign-In Is Needed
 
-- **Status:** Draft (round 2)
+- **Status:** Draft (round 3)
 - **Base commit:** `f46e801aa` (`origin/main`)
 - **Owner:** `@affandar`
 
@@ -84,8 +84,8 @@ Linked panes share `parent.outboxFlushPromises` to prevent duplicate concurrent 
 
 | Case before redirect | Stored in `sessionStorage` | After redirect reload (even onto another chat) |
 |---|---|---|
-| Held prompt on session B never left browser | `phase: "pending", attempted: false` | `start()` calls `restoreSentPrompts()` across `listSessions(owner)`; B restores `unconfirmed: false` and sends once automatically. |
-| Held prompt on session B had prior lost answer | `phase: "pending", attempted: true` | `restoreSentPrompts(B)` restores `unconfirmed: true` and waits for the user without auto-sending. |
+| Held prompt on session B never left browser | `phase: "pending", attempted: false` | `start()` calls `restoreSentPrompts()` (`unsentOnly: true`); B restores `unconfirmed: false` and sends once automatically. |
+| Held prompt on session B had prior lost answer | `phase: "pending", attempted: true` | Stays untouched in `sessionStorage` until B opens (zero eager receipt reads); opening B restores `unconfirmed: true`. |
 | Different user signs in | Under original user's `ownerKey` | `listSessions(newOwner)` returns `[]`; nothing is restored or sent. |
 
 ### Architecture diagram
@@ -129,13 +129,17 @@ Linked panes share `parent.outboxFlushPromises` to prevent duplicate concurrent 
 
 ## (h) Compatibility and risks
 
-- **Existing callers of `ApiError`:** `error.code` (`"UNAUTHORIZED"`) and `error.status` (`401`) remain identical. `signInRequired` and `requestSent` are additive optional properties.
-- **Existing callers of `ApiClientOptions`:** `getAccessToken` and `onUnauthorized` gain optional parameters in `index.d.ts` while keeping `=> void` return compatibility for callbacks returning ignored values (`number`, `Promise<void>`).
-- **Hosts without interactive re-sign-in (CLI host, dev/none auth):** `signInRequired` stays unset, so `401` remains terminal as today.
-- **Linked main + pane deduplication:** `linkSessionOutbox` shares `parent.outboxFlushPromises` with `child`, clears `child`'s local mirror on `unlink`, and registers `parent._onAuthResume()` when `parent` holds an `authHold` item.
-- **Unsent hold vs text-only live receipt:** `acknowledgeOutboxPrompt` excludes `authHold && attempted !== true` items from text-only fallback matching so another client's same-text message cannot delete an unsent hold.
-- **Attempted hold editing:** Selecting an `attempted === true` row sets `promptEdit.readOnly = true` and makes the composer read-only. Copy and Cancel stay available without losing typed text.
-- **Bundle budget:** Eager startup JS measured `1,847,077` bytes on `f46e801aa` and `1,849,021` bytes on head (`+1,944` bytes; `979` bytes below the `1,850,000`-byte cap).
+| Area | Compatibility and mitigation |
+|---|---|
+| `ApiError` callers | `error.code` (`"UNAUTHORIZED"`) and `error.status` (`401`) stay identical. `signInRequired` and `requestSent` are optional. |
+| `ApiClientOptions` callers | `getAccessToken` and `onUnauthorized` gain optional parameters while keeping `=> void` return compatibility (`number`, `Promise<void>`). |
+| Non-interactive hosts | CLI host and dev/none auth leave `signInRequired` unset, so `401` stays terminal. |
+| Main + pane dispatch | `linkSessionOutbox` shares `parent.outboxFlushPromises`, clears `child`'s mirror on `unlink`, and hands held or runnable pending rows to `parent`. |
+| Text-only live receipts | `acknowledgeOutboxPrompt` excludes `phase === "pending" && attempted !== true`, protecting unsent rows while held and during resume. |
+| Attempted and mirrored edits | Selecting an attempted row makes the composer read-only. `setSessionOutboxItems` exits `promptEdit` if another view claims or removes a mirrored editable row. |
+| Deleted chats on restore | `dispatchPendingOutbox` treats definitive `404` (`NOT_FOUND`/`SESSION_NOT_FOUND`) as terminal, stopping 10 ms retries. |
+| Unopened chats on restore | Zero-arg `restoreSentPrompts()` uses `{ unsentOnly: true }` and skips `scheduleOutboxRecheck`, causing zero eager `getSessionEventsBefore` reads. |
+| Bundle budget | Eager startup JS measured `1,847,077` bytes on `f46e801aa` and `1,849,387` bytes on head (`+2,310` bytes; `613` bytes below `1,850,000`). |
 
 ## (i) Rules relaxed for this change
 
@@ -149,7 +153,7 @@ None.
 | `AccessTokenRequest` (`packages/sdk/api/index.d.ts`) | Exported interface `{ forceRefresh?: boolean }` for optional `getAccessToken` argument. |
 | `ApiClientOptions` (`packages/sdk/api/index.d.ts`) | Optional `request?: AccessTokenRequest` on `getAccessToken` and optional `resume?: () => void` on `onUnauthorized` (retaining `=> void`). |
 | `createSentPromptStore` (`packages/app/web/src/lib/sent-prompt-store.js`) | `listSessions(owner)` method returning stored session IDs for that owner. |
-| `PilotSwarmUiController` (`packages/app/ui/core/src/controller.js`) | In-memory outbox item flag `authHold`, controller fields `_authHold` and `_resumeAuth`, helper `_onAuthResume()`, `promptEdit.readOnly` flag, and zero-argument `restoreSentPrompts()` across all kept sessions. |
+| `PilotSwarmUiController` (`packages/app/ui/core/src/controller.js`) | Outbox flag `authHold`, fields `_authHold` and `_resumeAuth`, helper `_onAuthResume()`, and `promptEdit.readOnly`. Adds `{ unsentOnly }` on `restoreSentPrompts()` (zero eager receipt reads) and terminal `404` handling in `dispatchPendingOutbox`. |
 | Composer selector (`packages/app/ui/react/src/web-app.js`) | `editReadOnly` boolean derived from `promptEdit.readOnly` to make attempted rows read-only in the textarea. |
 | Outbox overlay (`packages/app/ui/core/src/selectors.js`) | `"waiting for sign-in"` display label in the strip header and item `phaseLabel`. |
 

@@ -75,6 +75,7 @@ function makeHarness({
     store.dispatch({ type: "sessions/selected", sessionId });
     const sends = [];
     const cancels = [];
+    const receiptReads = [];
     const onUnauthorized = (resume) => {
         if (typeof resume === "function") reconnects.add(resume);
     };
@@ -90,7 +91,7 @@ function makeHarness({
             if (cancelImpl) return cancelImpl(sid, ids);
         },
         getSessionEvents: async () => [],
-        getSessionEventsBefore: async () => [],
+        getSessionEventsBefore: async (sid) => { receiptReads.push(sid); return []; },
         subscribeSession: () => () => {},
         stop: async () => {},
     };
@@ -100,7 +101,7 @@ function makeHarness({
         reconnects.clear();
         for (const fn of fns) fn();
     };
-    return { store, controller, sends, cancels, sentPrompts, reconnects, fireResume };
+    return { store, controller, sends, cancels, receiptReads, sentPrompts, reconnects, fireResume };
 }
 
 test("holds pre-request sign-in failure with attempted: false, zero timers/writes while held, and sends once via onUnauthorized resume", async (t) => {
@@ -538,9 +539,190 @@ test("full reload onto session A restores held prompts for session B produced by
     t.mock.timers.tick(50);
     await settle();
     assert.deepEqual(afterReload.sends.map((s) => [s.sessionId, s.text]), [[SID_B, "never sent on B"]]);
+    // Unopened attempted row stays in storage (not eagerly restored or rechecked on A).
+    assert.equal(afterReload.controller.getSessionOutbox(SID_B).find((i) => i.text === "maybe sent on B"), undefined);
+    // Opening session B later restores the attempted row as unconfirmed without resending.
+    afterReload.controller.restoreSentPrompts(SID_B);
     const outboxB = afterReload.controller.getSessionOutbox(SID_B);
     assert.equal(outboxB.find((i) => i.text === "never sent on B")?.phase, "queued");
     assert.equal(outboxB.find((i) => i.text === "maybe sent on B")?.unconfirmed, true);
     assert.equal(outboxB.find((i) => i.text === "maybe sent on B")?.phase, "pending");
+    assert.equal(afterReload.sends.length, 1);
     await afterReload.controller.stop();
+
+    // Unopened queued/attempted rows on B trigger ZERO eager getSessionEventsBefore reads when landing on A.
+    const quietReload = makeHarness({
+        sessionId: SID_A,
+        principal: { provider: "entra", subject: "user-a" },
+        sentPrompts: sharedStore,
+    });
+    quietReload.controller.restoreSentPrompts();
+    t.mock.timers.tick(15_000);
+    await settle();
+    assert.equal(quietReload.receiptReads.length, 0, "inactive queued/attempted rows must not trigger eager receipt reads");
+    await quietReload.controller.stop();
+});
+
+test("same-text live user.message without IDs cannot delete unattempted B during resume while A is in flight", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let mode = "lost";
+    let releaseA = null;
+    const { controller, sends, sentPrompts, fireResume } = makeHarness({
+        sendImpl: async (_sid, text) => {
+            if (mode === "lost") { mode = "signin"; throw new Error("dropped"); }
+            if (mode === "signin") {
+                throw new ApiError("could not renew sign-in", { code: "UNAUTHORIZED", status: 401, signInRequired: true, requestSent: false });
+            }
+            if (text === "prompt A" && mode === "delayA") {
+                mode = "ok";
+                await new Promise((r) => { releaseA = r; });
+            }
+            return { queued: true };
+        },
+    });
+    controller.setPrompt("prompt A");
+    await controller.sendPrompt();
+    t.mock.timers.tick(15);
+    await settle();
+    controller.setPrompt("yes");
+    await controller.sendPrompt();
+    await settle();
+
+    // Resume: authHold clears on BOTH A and B; A starts with delayed POST while B is still unattempted.
+    mode = "delayA";
+    const beforeResume = sends.length;
+    fireResume();
+    t.mock.timers.tick(15);
+    await settle();
+    assert.ok(releaseA, "A is in flight");
+
+    // Same-text live event without clientMessageIds arrives while A is in flight and authHold is already false!
+    controller.reconcileOutboxAgainstEvent(SID_A, {
+        seq: 20, sessionId: SID_A, eventType: "user.message", createdAt: new Date().toISOString(),
+        data: { content: "yes" },
+    });
+    assert.ok(controller.getSessionOutbox(SID_A).some((i) => i.text === "yes"), "unattempted B must survive text-only receipt during resume");
+    assert.ok(sentPrompts.list("entrauser-a", SID_A).some((i) => i.text === "yes"));
+
+    releaseA();
+    await settle();
+    t.mock.timers.tick(20);
+    await settle();
+    assert.deepEqual(sends.slice(beforeResume).map((s) => s.text), ["prompt A", "yes"]);
+    await controller.stop();
+});
+
+test("suspending/unlinking a pane AFTER resume clears authHold but BEFORE its 10 ms timer fires transfers dispatch to main", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const reconnects = new Set();
+    const sentPrompts = makeSentPromptStore();
+    let blocked = true;
+    const main = makeHarness({ sessionId: SID_A, reconnects, sentPrompts });
+    const panel = makeHarness({
+        sessionId: SID_B,
+        reconnects,
+        sentPrompts: null,
+        sendImpl: async () => {
+            if (blocked) {
+                throw new ApiError("could not renew sign-in", { code: "UNAUTHORIZED", status: 401, signInRequired: true, requestSent: false });
+            }
+            return { queued: true };
+        },
+    });
+    const unlink = linkSessionOutbox(main.controller, panel.controller, SID_B);
+
+    panel.controller.setPrompt("pane B prompt");
+    await panel.controller.sendPrompt();
+    await settle();
+
+    // Sign in returns: panel clears authHold and arms its 10 ms timer.
+    blocked = false;
+    panel.fireResume();
+    // Simulate LivePanel.suspend BEFORE the 10 ms timer fires: clear panel timers and unlink!
+    for (const timer of panel.controller._outboxDispatchTimers?.values() || []) clearTimeout(timer);
+    panel.controller._outboxDispatchTimers?.clear();
+    unlink();
+
+    t.mock.timers.tick(20);
+    await settle();
+    assert.deepEqual(main.sends.map((s) => [s.sessionId, s.text]), [[SID_B, "pane B prompt"]], "main must dispatch runnable pending prompt after pane suspends");
+    assert.equal(panel.sends.length, 1, "suspended pane must not send after unlink");
+    await panel.controller.stop();
+    await main.controller.stop();
+});
+
+test("two linked panes: selecting a fresh hold in pane 2 exits edit mode cleanly when pane 1 resumes and claims it", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const reconnects = new Set();
+    const sentPrompts = makeSentPromptStore();
+    let blocked = true;
+    const main = makeHarness({ reconnects, sentPrompts });
+    const pane1 = makeHarness({
+        reconnects, sentPrompts: null,
+        sendImpl: async () => {
+            if (blocked) throw new ApiError("could not renew sign-in", { code: "UNAUTHORIZED", status: 401, signInRequired: true, requestSent: false });
+            return { queued: true };
+        },
+    });
+    const pane2 = makeHarness({ reconnects, sentPrompts: null });
+    linkSessionOutbox(main.controller, pane1.controller, SID_A);
+    linkSessionOutbox(main.controller, pane2.controller, SID_A);
+
+    pane1.controller.setPrompt("shared hold");
+    await pane1.controller.sendPrompt();
+    await settle();
+
+    // Pane 2 has an existing draft and selects the fresh hold for editing.
+    pane2.controller.setPrompt("my draft");
+    const [held] = pane2.controller.getSessionOutbox(SID_A);
+    assert.equal(pane2.controller.enterPendingPromptEdit(SID_A, held.id), true);
+    assert.equal(pane2.controller.getState().ui.promptEdit?.itemId, held.id);
+
+    // Sign in returns and pane 1 claims and dispatches the row.
+    blocked = false;
+    pane1.fireResume();
+    t.mock.timers.tick(20);
+    await settle();
+    assert.equal(pane2.controller.getState().ui.promptEdit, null, "pane 2 must exit edit mode once another view claims the row");
+    assert.equal(pane2.controller.getState().ui.prompt, "my draft", "pane 2 restores its prior draft instead of swallowing later input");
+    await pane2.controller.stop();
+    await pane1.controller.stop();
+    await main.controller.stop();
+});
+
+test("restored never-sent prompt for a deleted session (404 NOT_FOUND) stops immediately without 10 ms retries", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const sharedStore = makeSentPromptStore();
+    const before = makeHarness({
+        sessionId: SID_B,
+        sentPrompts: sharedStore,
+        sendImpl: async () => {
+            throw new ApiError("could not renew sign-in", { code: "UNAUTHORIZED", status: 401, signInRequired: true, requestSent: false });
+        },
+    });
+    before.controller.setPrompt("to deleted chat");
+    await before.controller.sendPrompt();
+    await settle();
+    await before.controller.stop();
+
+    const after = makeHarness({
+        sessionId: SID_A,
+        sentPrompts: sharedStore,
+        sendImpl: async () => {
+            throw new ApiError("Session not found", { code: "NOT_FOUND", status: 404 });
+        },
+    });
+    after.controller.restoreSentPrompts();
+    t.mock.timers.tick(20);
+    await settle();
+    assert.equal(after.sends.length, 1);
+    assert.equal(after.controller.getSessionOutbox(SID_B)[0]?.phase, "rejected");
+
+    // Advance 10 seconds: zero retries, rejected item drops after 6 s, storage cleared.
+    t.mock.timers.tick(10_000);
+    await settle();
+    assert.equal(after.sends.length, 1, "404 NOT_FOUND must not retry every 10 ms");
+    assert.equal(after.controller.getSessionOutbox(SID_B).length, 0);
+    assert.equal(sharedStore.list("entrauser-a", SID_B).length, 0);
+    await after.controller.stop();
 });

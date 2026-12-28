@@ -55,4 +55,4 @@ npx playwright test --config=packages/app/web/playwright.config.mjs \
 
 Measure raw bytes of all eager JS assets in `packages/app/web/dist/index.html` before and after the change.
 Baseline on `origin/main` (`f46e801aa`): `1,847,077` bytes (`2,923` bytes below the `1,850,000`-byte limit).
-Measured on round-2 head: `1,849,021` bytes (`+1,944` bytes; `979` bytes of headroom remaining).
+Measured on round-3 head: `1,849,387` bytes (`+2,310` bytes; `613` bytes of headroom remaining).

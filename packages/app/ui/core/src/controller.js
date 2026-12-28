@@ -2159,11 +2159,19 @@ export class PilotSwarmUiController {
     setSessionOutboxItems(sessionId, items) {
         if (!sessionId) return;
         const previous = this.getSessionOutbox(sessionId);
+        const next = Array.isArray(items) ? items : [];
         this.dispatch({
             type: "outbox/setSessionItems",
             sessionId,
-            items: Array.isArray(items) ? items : [],
+            items: next,
         });
+        const edit = this.getPromptEditSessionMatch(sessionId);
+        if (edit) {
+            const edited = next.find((i) => i?.id === edit.itemId);
+            if (!edited || (!edit.readOnly && edit.phase === "pending" && (edited.attempted || edited.phase !== "pending"))) {
+                this.exitPendingPromptEdit({ restoreDraft: true });
+            }
+        }
         this.keepSentPrompts(sessionId, previous);
     }
 
@@ -2188,16 +2196,17 @@ export class PilotSwarmUiController {
      * `unconfirmed`: the server may hold it, and may have forgotten its message
      * id, so only the user can decide to send it again.
      */
-    restoreSentPrompts(sessionId) {
+    restoreSentPrompts(sessionId, { unsentOnly = false } = {}) {
         const kept = this.sentPrompts;
         if (!kept) return;
         if (!sessionId) {
-            for (const id of kept.listSessions?.(this._sentPromptOwner()) || []) this.restoreSentPrompts(id);
+            for (const id of kept.listSessions?.(this._sentPromptOwner()) || []) this.restoreSentPrompts(id, { unsentOnly: true });
             return;
         }
         const current = this.getSessionOutbox(sessionId);
         const restored = kept.list(this._sentPromptOwner(), sessionId)
-            .filter((item) => !current.some((held) => held.id === item.id))
+            .filter((item) => !current.some((held) => held.id === item.id)
+                && (!unsentOnly || (item.phase === "pending" && item.attempted !== true)))
             .map((item) => (item.phase === "pending"
                 ? { ...item, unconfirmed: item.attempted === true }
                 // A cancel or a steer under way settles by its own event.
@@ -2209,7 +2218,7 @@ export class PilotSwarmUiController {
                 this.reconcileOutboxAgainstEvent(sessionId, event, { exact: true });
             }
         });
-        for (const item of restored) this.scheduleOutboxRecheck(sessionId, item.id);
+        if (!unsentOnly) for (const item of restored) this.scheduleOutboxRecheck(sessionId, item.id);
         this.maybeFlushQueuedOutbox(sessionId);
     }
 
@@ -2658,7 +2667,7 @@ export class PilotSwarmUiController {
         if (!normalizedPrompt) return false;
         const textMatchIndex = items.findIndex((item) => (
             (item?.phase === "pending" || item?.phase === "queued" || item?.phase === "cancelling")
-            && !(item.authHold && item.attempted !== true)
+            && !(item.phase === "pending" && item.attempted !== true)
             && normalizeOutboxPromptText(item.text) === normalizedPrompt
         ));
         if (textMatchIndex === -1) return false;
@@ -2915,9 +2924,9 @@ export class PilotSwarmUiController {
                 this.dispatch({ type: "ui/status", text: "Waiting for sign-in" });
                 throw error;
             }
-            const authRefused = error?.code === "FORBIDDEN" || error?.code === "UNAUTHORIZED"
-                || error?.status === 403 || error?.status === 401;
-            if (authRefused) {
+            const terminal = [401, 403, 404].includes(error?.status)
+                || ["UNAUTHORIZED", "FORBIDDEN", "NOT_FOUND", "SESSION_NOT_FOUND"].includes(error?.code);
+            if (terminal) {
                 // Authorization refusals are terminal — retrying can't succeed.
                 // Mark the envelope rejected (renders as the red ✗, same as a
                 // cancelled send) and drop it shortly after instead of leaving
@@ -12904,9 +12913,8 @@ export class PilotSwarmUiController {
         }
         if (currentUi.promptEdit?.sessionId && currentUi.promptEdit?.itemId) {
             const items = this.getSessionOutbox(currentUi.promptEdit.sessionId);
-            if (currentUi.promptEdit.readOnly) {
-                if (nextPrompt !== items.find((i) => i.id === currentUi.promptEdit.itemId)?.text) return;
-            }
+            const sel = items.find((i) => i.id === currentUi.promptEdit.itemId);
+            if ((currentUi.promptEdit.readOnly || sel?.attempted) && nextPrompt !== sel?.text) return;
             const nextItems = items.map((item) => (
                 item.id === currentUi.promptEdit.itemId && item.phase === "pending"
                     && item.attempted !== true

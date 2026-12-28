@@ -72,5 +72,6 @@ export function linkSessionOutbox(parent, child, sessionId) {
         if (child.outboxFlushPromises === parent.outboxFlushPromises) child.outboxFlushPromises = ownFlushes;
         setChildItems(sessionId, []);
         if (readParentItems()?.some((i) => i?.authHold)) parent._onAuthResume?.();
+        else if (parent.getPendingOutboxItems(sessionId).length > 0) parent.scheduleOutboxDispatch(sessionId);
     };
 }

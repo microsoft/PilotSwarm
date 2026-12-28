@@ -1,7 +1,7 @@
 # Issue 619: Implementation Specification
 
 - **Base commit:** `f46e801aa` (`origin/main`)
-- **Product diff:** `+106 / -19` lines across 9 files (zero second resume registry)
+- **Product diff:** `+127 / -29` lines across 9 files (zero second resume registry)
 
 ## Overview
 
@@ -18,8 +18,8 @@ Every step preserves existing `ApiError.code`, `ApiError.status`, `sessionStorag
 | 3 | `packages/sdk/api/src/api-client.js` | Preserve `error.signInRequired` in `requestToken`; track `sent` in `fetchResponse` and assign `error.requestSent` on pre-request and post-request `401` errors. |
 | 4 | `packages/app/web/src/auth/use-portal-auth.js` | Set `signInRequired: true` on `renewalError` inside `workspaceActions.getAccessToken` only when `initial.provider === "entra"`. |
 | 5 | `packages/app/web/src/lib/sent-prompt-store.js` | Add `listSessions(owner)` returning unique stored session IDs for `owner`. |
-| 6 | `packages/app/web/src/moa/session-outbox-link.js` | Share `parent.outboxFlushPromises` with `child` while linked; on `unlink`, restore `child`'s map, clear `child`'s mirrored items, and call `parent._onAuthResume?.()` if `parent` holds an `authHold` item. |
-| 7 | `packages/app/ui/core/src/controller.js` | Hold pending items with `authHold: true` on `error.signInRequired` and register resume via `onUnauthorized`. Guard text-only receipts, restore all owner sessions in `start()`, and mark attempted rows `readOnly`. |
+| 6 | `packages/app/web/src/moa/session-outbox-link.js` | Share `parent.outboxFlushPromises` with `child`; on `unlink`, restore `child`'s map, clear `child`'s mirror, and hand held or runnable pending work to `parent`. |
+| 7 | `packages/app/ui/core/src/controller.js` | Hold pending items with `authHold: true` and register resume via `onUnauthorized`. Guard text-only receipts for unattempted rows, restore `unsentOnly` sessions in `start()`, stop on `404`, and reconcile mirrored edits. |
 | 8 | `packages/app/ui/core/src/selectors.js` | Render `"waiting for sign-in"` in the outbox strip header and `phaseLabel` when `item.authHold` is `true`. |
 | 9 | `packages/app/ui/react/src/web-app.js` | Forward `promptEdit.readOnly` into composer `selectedReadOnly` so attempted held items cannot silently swallow replacement text. |
 
