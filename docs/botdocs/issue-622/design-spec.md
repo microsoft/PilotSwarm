@@ -56,8 +56,9 @@ See the **Source References** table below for pinned file and line locations.
 
 ## (e) The fix
 
-At page load on a phone or Safari, a returning user gets one full-page redirect after a definite `InteractionRequiredAuthError`.
+At page load on a phone or Safari, a returning user (cached MSAL account or remembered username) gets one full-page redirect after a definite `InteractionRequiredAuthError`.
 If `ssoSilent` returns `login_required` after an earlier network error, `renew` retries `acquireTokenSilent` once inside the same 30-second deadline.
+On Sign out, the provider deletes the remembered username first and clears any other cached portal accounts via `msal.clearCache({ account })` before logging out the active account.
 
 ### Trace 1: Next morning on iPhone with a session link
 
@@ -87,13 +88,18 @@ If `ssoSilent` returns `login_required` after an earlier network error, `renew` 
 | 3 | **`renew` runs one `retryRefresh` forced call inside the same 30-second deadline** | Forced `acquireTokenSilent` returns a fresh token |
 | 4 | `renew` returns the fresh token | **Workspace keeps running with no Sign in again bar (right)** |
 
-If `retryRefresh` fails or expires against the 29.5-second renewal deadline (inside `ApiClient`'s 30-second timeout), `renew` returns `null` with `definiteNoSignIn = false`.
-An open workspace therefore shows the Sign in again bar, while a page load does not auto-redirect.
+If `retryRefresh` fails, `renew` always returns `null` so an open workspace shows the Sign in again bar.
+For page-load redirects, the last-step outcome is distinct:
+
+| `retryRefresh` failure | `flight.definiteNoSignIn` | Page-load outcome | Open-workspace outcome |
+|---|---|---|---|
+| `InteractionRequiredAuthError` (expired refresh token) | `true` | Starts one automatic redirect | Shows Sign in again bar (`401`) |
+| Shared deadline expiry (`29,950` ms `retryDeadline`) | `false` | Shows Sign in screen (no redirect) | Shows Sign in again bar (`401`) |
+| Network error or inconclusive error (`server_error`) | `false` | Shows Sign in screen (no redirect) | Shows Sign in again bar (`401`) |
 
 ## (f) What the fix does not cover
 
 - Entra policy prompts: if company policy requires MFA or a fresh password, Entra shows its own prompt during the redirect.
-- First expired load after an upgrade: if MSAL expired before a username was saved, the user taps Sign in once. That sign-in saves the username for future loads.
 - Server-held sessions: keeping refresh tokens on the portal server would remove the 24-hour limit, but requires server changes.
 - Sending prompts while sign-in is needed: tracked separately in issue `#619`.
 - Real iPhone manual verification: a person verifies both examples on a physical iPhone after deploy.
@@ -102,15 +108,16 @@ An open workspace therefore shows the Sign in again bar, while a page load does 
 
 | Alternative | Why rejected |
 |---|---|
-| Auto-redirect whenever MSAL holds any account without a remembered username | After signing out of one account on a two-account phone, the second cached account would trigger an automatic redirect. |
-| Store a separate `signedOut` flag in addition to the last account name | Duplicates state and adds drift between Sign out and remembered login hint; one key carries all three rules. |
+| Drop the cached-MSAL-account startup path to prevent post-sign-out redirects | Breaks automatic redirect on the first expired load after upgrading from an older build, and contradicts Brief A. |
+| Store a separate `signedOut` flag in addition to the last account name | Duplicates state and adds drift between Sign out and remembered login hint; clearing other MSAL accounts in `signOut` keeps one state. |
+| Shorten the shared `30_000` ms deadline for all renewal steps | Cuts off slow ordinary renewals between 29.5 s and 30 s; a separate `29_950` ms `retryDeadline` affects only `retryRefresh`. |
 | Put redirect logic inside `use-portal-auth.js` | Grows the eager startup bundle, where neighbour PR `#634` leaves only 678 bytes of headroom. |
 | Redirect whenever renewal returns `null` without checking `InteractionRequiredAuthError` | Inconclusive failures such as `server_error` or `temporarily_unavailable` would navigate away without proof that sign-in expired. |
 
 ## (h) Compatibility and risks
 
 - **Zero breaking changes**: no SDK exports, API routes, CLI flags, env vars, events, or server state change.
-- **Desktop Chrome and Edge unchanged**: `usesAutoRedirect` matches mobile UAs and Safari only; Chrome and Edge keep `getAllAccounts()[0]` selection and popup sign-in.
+- **Desktop Chrome and Edge unchanged**: `usesAutoRedirect` matches mobile UAs and Safari only; Chrome and Edge keep `getAllAccounts()[0]` selection, the full 30-second deadline, and popup sign-in.
 - **Mac Safari click unchanged**: `signIn` and `signOut` keep `isMobileBrowser()`, so manual Sign in on Mac Safari still uses a popup.
 - **Open workspaces unchanged**: automatic redirect runs only inside `initialize()`; `getAccessToken()` and `resume()` never redirect.
 - **Bundle size**: `use-portal-auth.js` changes one line (`notifySignIn(Boolean(result.interactive))`), adding 18 bytes to the eager startup bundle.
@@ -129,9 +136,10 @@ None.
 | `sessionStorage` key | `pilotswarm.portal.autoRedirect:<clientId>` | Loop-guard mark `"1"`, verified by read-back; removed on return, Sign out, or deep-link write failure. |
 | Internal flight field | `flight.definiteNoSignIn` | Boolean on the in-flight renewal record inside `entra.js`; true only when the final failing step threw `InteractionRequiredAuthError`. |
 | Logged step value | `"retryRefresh"` | Step label in `console.warn("Portal sign-in", { step, errorCode, subError })` when retrying the refresh token after a network failure. |
+| Retry deadline timer | `retryDeadline` (`29_950` ms) in `renew()` | Applies only to `retryRefresh`, keeping the original `30_000` ms `deadline` for all other steps while returning `null` before `ApiClient`'s 30 s `408` timeout. |
+| Sign-out cache cleanup | `msal.clearCache({ account })` in `signOut()` | Clears other cached portal accounts before `logoutRedirect` or `logoutPopup` logs out `currentAccount`. |
 | Startup result field | `redirected: true` on `initialize()` | Returned by `entra.js` when automatic `loginRedirect` starts; consumed by existing `result.redirected` check in `use-portal-auth.js`. |
 | Callback argument | `provider.notifySignIn(interactive)` | Optional boolean passed by `use-portal-auth.js`; `false` records the username and clears the mark without posting to `BroadcastChannel`. |
-| Renewal deadline | `29_500` ms timer in `renew()` | Runs 500 ms inside `ApiClient`'s 30-second `408` timeout so a stalled `retryRefresh` still yields `null` and `401`. |
 | Startup browser reads | `navigator.onLine`, `window.top`, `location.search`/`hash`, `readDeepLinkTargetFromUrl()`, storage read-back | Read inside `entra.js` `initialize()` to guard automatic redirect, detect URL errors, preserve deep links, and verify `sessionStorage` writes. |
 
 No new user-facing configuration options, CLI flags, environment variables, public SDK exports, HTTP routes, or database columns are added.

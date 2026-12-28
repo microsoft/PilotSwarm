@@ -433,46 +433,58 @@ test("no automatic redirect while the network is down or after a timeout (paired
     provider.dispose();
 });
 
-test("after Sign out with two cached accounts (only signed-out account removed), remembered name is deleted first and next load starts no redirect", async (t) => {
-    const localStorage = makeStorage();
-    const sessionStorage = makeStorage();
-    let seenDuringLogout = "unchanged";
-    let accounts = [alice, bob];
+for (const bobRenewable of [false, true]) {
+    test(`after Sign out with two cached accounts (Bob ${bobRenewable ? "renewable" : "expired"}), signOut clears remaining accounts and next load stays signed out`, async (t) => {
+        const localStorage = makeStorage();
+        const sessionStorage = makeStorage();
+        let seenDuringLogout = "unchanged";
+        const cleared = [];
+        let accounts = [alice, bob];
 
-    setupBrowser(t, {
-        localStorage,
-        sessionStorage,
-        admittedAccount: alice,
-        msalOverrides: {
-            getAllAccounts: () => accounts,
-            acquireTokenSilent: async () => grantFor(alice),
-            logoutRedirect: async ({ account: target }) => {
-                seenDuringLogout = localStorage.getItem(LAST_ACCOUNT_KEY);
-                accounts = accounts.filter(item => item.homeAccountId !== target?.homeAccountId);
+        setupBrowser(t, {
+            localStorage,
+            sessionStorage,
+            admittedAccount: alice,
+            msalOverrides: {
+                getAllAccounts: () => accounts,
+                acquireTokenSilent: async () => grantFor(alice),
+                clearCache: async ({ account: target }) => {
+                    cleared.push(target?.username);
+                    accounts = accounts.filter(item => item.homeAccountId !== target?.homeAccountId);
+                },
+                logoutRedirect: async ({ account: target }) => {
+                    seenDuringLogout = localStorage.getItem(LAST_ACCOUNT_KEY);
+                    assert.equal(target?.homeAccountId, alice.homeAccountId);
+                    accounts = accounts.filter(item => item.homeAccountId !== target?.homeAccountId);
+                },
             },
-        },
-    });
-    const tab = await mount(t);
-    assert.equal(tab.auth.signedIn, true);
-    assert.equal(localStorage.getItem(LAST_ACCOUNT_KEY), alice.username);
+        });
+        const tab = await mount(t);
+        assert.equal(tab.auth.signedIn, true);
+        assert.equal(localStorage.getItem(LAST_ACCOUNT_KEY), alice.username);
 
-    await act(async () => tab.auth.signOut());
-    assert.equal(seenDuringLogout, null, "Sign out deletes the remembered name before calling logoutRedirect");
-    assert.equal(localStorage.getItem(LAST_ACCOUNT_KEY), null);
-    assert.deepEqual(accounts, [bob], "Bob remains in MSAL cache after Alice signs out");
-    await tab.unmount();
+        await act(async () => tab.auth.signOut());
+        assert.equal(seenDuringLogout, null, "Sign out deletes the remembered name before calling logoutRedirect");
+        assert.equal(localStorage.getItem(LAST_ACCOUNT_KEY), null);
+        assert.deepEqual(cleared, [bob.username], "other cached accounts are cleared while Alice stays for logoutRedirect");
+        assert.deepEqual(accounts, []);
+        await tab.unmount();
 
-    // Next load: Bob is still in MSAL with an expired token, but remembered name was deleted -> zero redirects.
-    const { redirects } = setupBrowser(t, {
-        localStorage,
-        sessionStorage,
-        admittedAccount: bob,
-        msalOverrides: { getAllAccounts: () => accounts },
+        const { redirects } = setupBrowser(t, {
+            localStorage,
+            sessionStorage,
+            admittedAccount: bob,
+            msalOverrides: {
+                getAllAccounts: () => accounts,
+                acquireTokenSilent: bobRenewable ? async () => grantFor(bob) : expiredRefresh,
+            },
+        });
+        const afterOut = await mount(t);
+        assert.equal(redirects.length, 0);
+        assert.equal(afterOut.auth.signedIn, false);
+        assert.equal(localStorage.getItem(LAST_ACCOUNT_KEY), null);
     });
-    const afterOut = await mount(t);
-    assert.equal(redirects.length, 0);
-    assert.equal(afterOut.auth.signedIn, false);
-});
+}
 
 test("open workspace never redirects when token renewal fails; the Sign in again bar path stays intact", async (t) => {
     await assertEligibleControlRedirects(t);
@@ -638,7 +650,7 @@ test("example 2: if the refresh token retry hangs past the shared deadline, open
         t.mock.timers.tick(20_000);
         firstStep.reject(Object.assign(new Error("offline"), { errorCode: "no_network_connectivity" }));
         await new Promise(resolve => setImmediate(resolve));
-        t.mock.timers.tick(9_500);
+        t.mock.timers.tick(9_950);
         await assert.rejects(bootstrapPromise, { status: 401 });
     });
     assert.deepEqual(steps, ["silent", "forceRefresh", "ssoSilent", "forceRefresh"]);
@@ -668,6 +680,53 @@ test("example 2: if the refresh token retry hangs past the shared deadline, open
     assert.equal(result.redirected, undefined);
     assert.equal(pageEnv.redirects.length, 0);
     provider.dispose();
+});
+
+test("ordinary renewal keeps the full 30,000 ms deadline and succeeds at 29,750 ms", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { fetch } = setupBrowser(t, {
+        userAgent: UA_DESKTOP_CHROME,
+        msalOverrides: { acquireTokenSilent: async () => grantFor(alice) },
+    });
+    const tab = await mount(t);
+    const slowGrant = Promise.withResolvers();
+    msal.acquireTokenSilent = () => slowGrant.promise;
+    await act(async () => {
+        const req = tab.transport.api.getBootstrap();
+        await new Promise(resolve => setImmediate(resolve));
+        t.mock.timers.tick(29_750);
+        slowGrant.resolve(grantFor(alice, "late-but-valid"));
+        await req;
+    });
+    assert.equal(tab.auth.needsSignIn, false);
+    assert.equal(fetch.mock.calls.at(-1).arguments[1].headers.authorization, "Bearer late-but-valid");
+});
+
+test("page-load retryRefresh redirects only when retryRefresh ends in InteractionRequiredAuthError, not on network or inconclusive errors", async (t) => {
+    const cases = [
+        { name: "InteractionRequiredAuthError", err: () => new InteractionRequiredAuthError("invalid_grant"), expectRedirect: 1 },
+        { name: "no_network_connectivity", err: () => Object.assign(new Error("offline"), { errorCode: "no_network_connectivity" }), expectRedirect: 0 },
+        { name: "server_error", err: () => Object.assign(new Error("srv"), { errorCode: "server_error" }), expectRedirect: 0 },
+    ];
+    for (const c of cases) {
+        let calls = 0;
+        const env = setupBrowser(t, {
+            localStorage: makeStorage({ [LAST_ACCOUNT_KEY]: alice.username }),
+            msalOverrides: {
+                acquireTokenSilent: async () => {
+                    calls++;
+                    if (calls <= 2) throw Object.assign(new Error("offline"), { errorCode: "no_network_connectivity" });
+                    throw c.err();
+                },
+                ssoSilent: loginRequired,
+            },
+        });
+        const tab = await mount(t);
+        assert.equal(calls, 3, `${c.name}: must run silent, forceRefresh, and retryRefresh`);
+        assert.equal(env.redirects.length, c.expectRedirect, `${c.name}: unexpected redirect count`);
+        assert.equal(tab.auth.signedIn, false);
+        await tab.unmount();
+    }
 });
 
 test("desktop Chrome and Edge never auto-redirect, keep popup sign-in, and preserve getAllAccounts()[0] selection", async (t) => {
@@ -739,10 +798,8 @@ test("Mac Safari (and iPad calling itself Mac) auto-redirects at page load only;
     assert.equal(load2.auth.signedIn, true);
 });
 
-test("phone without a remembered name starts no redirect with empty MSAL cache or an expired MSAL account (paired with control)", async (t) => {
-    await assertEligibleControlRedirects(t);
-
-    // 1. Empty MSAL cache, no remembered name.
+test("phone without a remembered name stays signed out when MSAL cache is empty, but redirects once when MSAL still holds an expired account", async (t) => {
+    // 1. Empty MSAL cache, no remembered name -> never signed in, zero redirects.
     const empty = setupBrowser(t, {
         localStorage: makeStorage(),
         msalOverrides: { getAllAccounts: () => [] },
@@ -752,14 +809,14 @@ test("phone without a remembered name starts no redirect with empty MSAL cache o
     assert.equal(tab1.auth.signedIn, false);
     await tab1.unmount();
 
-    // 2. Expired MSAL account present, no remembered name.
+    // 2. Expired MSAL account present, no remembered name (e.g. first load after upgrade) -> redirects with account username hint.
     const expiredOnly = setupBrowser(t, {
         localStorage: makeStorage(),
         msalOverrides: { getAllAccounts: () => [alice] },
     });
     const tab2 = await mount(t);
-    assert.equal(expiredOnly.redirects.length, 0);
-    assert.equal(tab2.auth.signedIn, false);
+    assert.equal(expiredOnly.redirects.length, 1);
+    assert.deepEqual(expiredOnly.redirects[0], { scopes: ["portal/.default"], loginHint: alice.username });
     await tab2.unmount();
 });
 

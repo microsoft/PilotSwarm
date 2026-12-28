@@ -28,15 +28,17 @@ Every negative guard test is paired with an eligible control load that redirects
 | Unwritable `sessionStorage` mark | Throwing or no-op `sessionStorage.setItem` prevents redirect (paired with writable control). |
 | Inside an iframe | `window.parent !== window` prevents redirect (paired with top-level control). |
 | Network down or timeout | `navigator.onLine === false`, `SIGN_IN_NETWORK`, `monitor_window_timeout`, and 30s deadline prevent redirect (paired with online control). |
-| Sign out with two cached accounts | Deleting only the signed-out account leaves the second account in MSAL; remembered name is removed first and next load starts zero redirects. |
+| Sign out with two cached accounts (renewable and expired) | Deletes remembered name first, clears Bob via `clearCache` while keeping Alice for `logoutRedirect`; next load neither admits Bob nor redirects. |
 | Open workspace renewal failure | Expired token in an admitted workspace shows Sign in again bar and starts zero redirects (paired with page-load control). |
 | Deep-link stash and write failure | Failing deep-link write removes the new mark and cancels redirect; writable storage preserves `?session=` across return. |
 | Example 2 wake-up network recovery | `silent` and `forceRefresh` fail on network, `ssoSilent` throws `login_required`, `retryRefresh` succeeds with valid token and no bar. |
 | Example 2 mixed interaction error | `silent` fails on network, `forceRefresh` throws `InteractionRequiredAuthError`, `ssoSilent` throws `login_required`, one final `retryRefresh` succeeds. |
-| Example 2 stalled retry deadline | Hanging `retryRefresh` expires at 30s: open workspace receives 401 and shows bar; page load returns `null` with zero redirects. |
+| Example 2 stalled retry deadline | Hanging `retryRefresh` expires at 29,950 ms inside the shared deadline: open workspace receives 401 and shows bar; page load returns `null` with zero redirects. |
+| Late ordinary renewal at 29,750 ms | Normal renewal keeps the full 30,000 ms deadline and succeeds at 29,750 ms without timing out. |
+| Page-load `retryRefresh` last-step distinction | `InteractionRequiredAuthError` triggers one redirect; `no_network_connectivity` and `server_error` trigger zero redirects. |
 | Desktop Chrome and Edge | Never auto-redirect, keep `loginPopup` on click, and preserve `getAllAccounts()[0]` selection when two accounts are cached. |
 | Mac Safari and iPad-as-Mac | Auto-redirects at page load only; manual `signIn()` still uses `loginPopup`. |
-| Phone without remembered name | Starts zero redirects both when MSAL cache is empty and when an expired MSAL account exists (paired with remembered control). |
+| Phone without remembered name | Empty MSAL cache starts zero redirects; expired cached MSAL account starts one redirect using `account.username` as `loginHint`. |
 | Phone with two accounts | Remembers only the last server-admitted username per `clientId`, passes that account to `acquireTokenSilent`, and passes it as `loginHint`. |
 
 Command:
