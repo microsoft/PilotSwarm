@@ -487,7 +487,7 @@ export function createResourceManagerTools(opts: {
                 const epochSessionIds = new Set<string>();
                 for await (const blob of containerClient.listBlobsFlat({ includeMetadata: true })) {
                     const classified = classifyBlobName(blob.name);
-                    if (classified.kind === "other") continue;
+                    if (classified.kind === "other" || classified.kind === "metadata") continue;
                     if (classified.kind === "artifact" && blob.metadata?.pinned === "1") continue;
                     blobSessionIds.add(classified.sessionId);
                     if (classified.kind === "epochSnapshot") {

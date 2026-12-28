@@ -108,7 +108,7 @@ test("live session state and artifacts (.tar.gz pinned/unpinned, x.e1.tar.br, re
     assert.deepEqual(fake.remainingNames(), initial.map((b) => b.name).sort());
 });
 
-test("orphaned saved state and metadata without a session are both deleted (including metadata-only orphan)", async () => {
+test("orphaned saved state and metadata without a session are both deleted, while standalone .meta.json stays", async () => {
     const fake = createFakeContainer([
         { name: "sess-live.tar.gz" },
         { name: "sess-live.meta.json" },
@@ -120,10 +120,11 @@ test("orphaned saved state and metadata without a session are both deleted (incl
 
     const result = await purge.handler({ confirm: true });
     assert.equal(result.dryRun, false);
-    assert.equal(result.orphansDeleted, 2);
+    assert.equal(result.orphansDeleted, 1);
     assert.deepEqual(fake.remainingNames(), [
         "sess-live.meta.json",
         "sess-live.tar.gz",
+        "sess-meta-only.meta.json",
     ]);
 });
 

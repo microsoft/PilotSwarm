@@ -59,10 +59,7 @@ Cleanup then calls `deleteAllEpochs("artifacts/sess-live/x")`, which lists prefi
 The same happens for `reports/monthly.tar.gz` and `reports/x.e1.tar.br` in any unknown folder.
 In `get_storage_stats`, `artifacts/` runs first so artifact paths are counted right, but unknown folders such as `reports/monthly.tar.gz` are miscounted as `sessionState` and orphaned sessions.
 
-Third, `purge_orphaned_blobs` omits `.meta.json`, whereas `get_storage_stats` counts `<id>.meta.json` under `metadata`.
-A leftover `<id>.meta.json` without a `.tar.gz` is reported as an orphan by stats, yet cleanup ignores it.
-
-Fourth, `purge_orphaned_blobs` lists blobs without metadata.
+Third, `purge_orphaned_blobs` lists blobs without metadata.
 A gone session whose only remaining blobs are pinned artifacts is still nominated on dry run, even though `deleteArtifacts` leaves pinned blobs intact.
 
 | Blob name on `origin/main` | `purge_orphaned_blobs` | `get_storage_stats` |
@@ -71,7 +68,6 @@ A gone session whose only remaining blobs are pinned artifacts is still nominate
 | `artifacts/sess-live/x.e1.tar.br` | Fake session `artifacts/sess-live/x` (deleted) | `artifacts` (`sess-live`) |
 | `reports/monthly.tar.gz` | Fake session `reports/monthly` (deleted) | `sessionState` (`reports/monthly`) |
 | `reports/x.e1.tar.br` | Fake session `reports/x` (deleted) | `sessionState` (`reports/x`) |
-| `sess-dead.meta.json` (no `.tar.gz`) | Ignored | `metadata` (`sess-dead`) |
 | `artifacts/sess-gone/keep.md` (pinned only) | Nominated on dry run; zero blobs deleted | `artifacts` (`sess-gone`) |
 
 The Source References table at the end lists every file and line.
@@ -93,7 +89,9 @@ The exact rules of `classifyBlobName(name)` preserve `get_storage_stats` on ever
 | Anything else | `{ kind: "other" }` |
 
 `purge_orphaned_blobs` lists blobs with `includeMetadata: true`.
-It skips `classified.kind === "other"` and skips pinned artifacts (`classified.kind === "artifact" && blob.metadata?.pinned === "1"`).
+Only `sessionState`, `epochSnapshot`, and unpinned `artifact` (`blob.metadata?.pinned !== "1"`) nominate a session for deletion.
+Both `other` and standalone `metadata` blobs never nominate a session, so cleanup deletes strictly less than on `origin/main`, never more.
+When a session is nominated by `.tar.gz`, `delete(sessionId)` removes both `<id>.tar.gz` and `<id>.meta.json` together.
 During deletion, it calls `deleteAllEpochs(sessionId)` only for orphans that have a classified `epochSnapshot`, and `delete(sessionId)` otherwise.
 Because a classified `epochSnapshot` cannot have `.e` inside its `sessionId`, no blob classified as `other` can ever be deleted.
 `get_storage_stats` maps `artifact` to `artifacts`, `sessionState` and `epochSnapshot` to `sessionState`, `metadata` to `metadata`, and `other` to `other`.
@@ -122,6 +120,7 @@ Second trace: a deleted session `sess-gone` has unpinned `notes.md`, unpinned `t
 
 | Case | Example |
 |---|---|
+| Standalone `.meta.json` without a saved state | `sess-meta-only.meta.json` without `sess-meta-only.tar.gz` stays untouched, matching `origin/main` so cleanup never deletes more than before. |
 | Epoch snapshots whose session ID contains `.e` | `foo.example.e1.tar.br` still classifies as `other` (matching `origin/main` `get_storage_stats`) and is never deleted by `purge_orphaned_blobs`, even if `foo.example.tar.gz` is purged. |
 | Approximate `blobsDeleted` counter | `purge_orphaned_blobs` adds 2 per orphan for legacy state plus `deleteArtifacts` count; epoch chains remain uncounted. |
 | Approximate `orphanedSizeMB` in `get_storage_stats` | `get_storage_stats` estimates orphaned size from average state and metadata sizes rather than summing each orphaned blob. |
@@ -143,7 +142,7 @@ Second trace: a deleted session `sess-gone` has unpinned `notes.md`, unpinned `t
 |---|---|
 | Tool names, arguments, and answer shapes | Unchanged for both `purge_orphaned_blobs` and `get_storage_stats`. |
 | `get_storage_stats` counts for existing blob names | Unchanged for `<id>.tar.gz`, `<id>.meta.json`, `<id>.e<N>[.v<M>].tar.br`, dotted IDs containing `.e` (such as `foo.example.e1.tar.br`), `artifacts/<id>/...`, and root-level `other` blobs. Unknown folders ending in `.tar.gz`, `.meta.json`, or `.tar.br` now count as `other`. |
-| Orphaned `.meta.json` without `.tar.gz` | Now nominated and removed by `purge_orphaned_blobs`, matching `get_storage_stats` and the tool description. |
+| Orphaned `.meta.json` without `.tar.gz` | Stays untouched as on `origin/main`; only `sessionState`, `epochSnapshot`, and unpinned `artifact` nominate a session. |
 | Pinned-only gone sessions | No longer nominated on dry run or counted as deleted on `confirm: true`. |
 | `SessionBlobStore` methods (`pin`, `deleteArtifacts`, `deleteAllEpochs`) | Unchanged. |
 | Suffix stripping | Uses `slice(0, -suffix.length)` instead of `replace(suffix, "")`, preventing accidental stripping of an earlier occurrence in a name. |

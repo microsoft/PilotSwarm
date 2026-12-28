@@ -59,7 +59,7 @@ The product change touches one file, `packages/sdk/src/resourcemgr-tools.ts`, pl
    - `sessionState` or `epochSnapshot`: increment `byType.sessionState`, add `sessionId`.
    - `metadata`: increment `byType.metadata`, add `sessionId`.
    - `other`: increment `byType.other`.
-5. Update `purge_orphaned_blobs` to list blobs with `{ includeMetadata: true }`, classify each via `classifyBlobName(blob.name)`, skip `kind === "other"`, skip pinned artifacts (`kind === "artifact" && blob.metadata?.pinned === "1"`), and record `epochSessionIds` for `kind === "epochSnapshot"`.
+5. Update `purge_orphaned_blobs` to list blobs with `{ includeMetadata: true }`, classify each via `classifyBlobName(blob.name)`, skip `kind === "other"` and `kind === "metadata"`, skip pinned artifacts (`kind === "artifact" && blob.metadata?.pinned === "1"`), and record `epochSessionIds` for `kind === "epochSnapshot"`.
 6. In the `purge_orphaned_blobs` deletion loop, call `blobStore.deleteAllEpochs(sessionId)` when `epochSessionIds.has(sessionId)` and `blobStore.delete(sessionId)` otherwise, followed by `blobStore.deleteArtifacts(sessionId)`.
 7. Keep `packages/sdk/src/index.ts`, `packages/sdk/src/blob-store.ts`, `packages/sdk/src/session-store.ts`, and every tool description and response shape untouched.
 8. Build the SDK and run all targeted tests listed in `test-spec.md`.
@@ -69,7 +69,7 @@ The product change touches one file, `packages/sdk/src/resourcemgr-tools.ts`, pl
 | Blob name | `classifyBlobName` | `get_storage_stats` bucket | Delete candidate? |
 |---|---|---|---|
 | `s1.tar.gz` | `{ kind: "sessionState", sessionId: "s1" }` | `sessionState` | Yes (`s1`) |
-| `s1.meta.json` | `{ kind: "metadata", sessionId: "s1" }` | `metadata` | Yes (`s1`) |
+| `s1.meta.json` | `{ kind: "metadata", sessionId: "s1" }` | `metadata` | No (deleted alongside `s1.tar.gz` when `s1` is nominated) |
 | `s1.e2.tar.br` | `{ kind: "epochSnapshot", sessionId: "s1" }` | `sessionState` | Yes (`s1`) |
 | `foo.example.e1.tar.br` | `{ kind: "other" }` | `other` | No |
 | `artifacts/s1/backup.tar.gz` | `{ kind: "artifact", sessionId: "s1" }` | `artifacts` | Yes (`s1`, only when unpinned) |
