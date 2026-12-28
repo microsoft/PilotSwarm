@@ -51,6 +51,10 @@ one the receiver supports. Leave the endpoint unset, or set
 `OTEL_SDK_DISABLED=true`, to disable providers. No automatic HTTP, database,
 model-client, filesystem, or resource collectors are installed.
 
+Set `PILOTSWARM_OTEL_DUROXIDE_METRICS=true` to export native Duroxide runtime
+counters on the same endpoint. These counters are cumulative, even if the
+configured temporality for SDK metrics is delta. The bridge is off by default.
+
 Use only the shared `OTEL_EXPORTER_OTLP_ENDPOINT` and
 `OTEL_EXPORTER_OTLP_HEADERS` routing settings. Invalid endpoints, malformed
 headers, and signal-specific endpoint, header, certificate, client-certificate,
