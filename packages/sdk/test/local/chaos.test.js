@@ -11,7 +11,8 @@
  *   - worker crash after turn completion but before next orchestration step
  *
  * These tests use separate worker instances (not child processes for now)
- * to simulate crash/restart scenarios.
+ * to simulate crash/restart scenarios. The model is scripted: the cases prove
+ * that a session survives, not what a model answers.
  *
  * Run: node --env-file=../../.env test/local/chaos.test.js
  */
@@ -19,12 +20,24 @@
 import { describe, it, beforeAll, afterAll } from "vitest";
 import { createTestEnv, preflightChecks, useSuiteEnv } from "../helpers/local-env.js";
 import { PilotSwarmClient, PilotSwarmWorker } from "../helpers/local-workers.js";
-import { assert, assertIncludes, assertIncludesAny, assertGreaterOrEqual, assertNotNull } from "../helpers/assertions.js";
+import { assert, assertEqual } from "../helpers/assertions.js";
 import { createCatalog, waitForSessionState, validateSessionAfterTurn, validateSessionDeleted } from "../helpers/cms-helpers.js";
-import { MEMORY_CONFIG, ONEWORD_CONFIG } from "../helpers/fixtures.js";
+import { ONEWORD_CONFIG } from "../helpers/fixtures.js";
+import { answersFor, useScriptedModel } from "../helpers/scripted-suite.mjs";
 
 const TIMEOUT = 180_000;
 const getEnv = useSuiteEnv(import.meta.url);
+useScriptedModel(import.meta.url, {
+    respond: answersFor({
+        "What is 1 + 1?": [{ content: "2" }],
+        "What is 2 + 2?": [{ content: "4" }],
+        "What is 3 + 3?": [{ content: "6" }],
+        "What is 2+2?": [{ content: "4" }],
+        "What is 3+3?": [{ content: "6" }],
+        "What is the capital of France?": [{ content: "Paris" }],
+        "What is the capital of Japan?": [{ content: "Tokyo" }],
+    }),
+});
 
 function makeWorker(env, nodeId) {
     return new PilotSwarmWorker({
@@ -88,9 +101,8 @@ async function testWorkerRestartDuringWait(env) {
         const response = await resumed.sendAndWait("What is the capital of France?", TIMEOUT);
         console.log(`  Response: "${response}"`);
 
-        // Verify the session still works after worker handoff — any valid response is fine
-        assertNotNull(response, "Response should not be null after worker restart");
-        assert(response.trim().length > 0, "Response should not be empty after worker restart");
+        // Verify the session still works after worker handoff
+        assertEqual(response, "Paris", "Response after worker restart");
 
         // Verify session is in a healthy state in CMS
         const v = await validateSessionAfterTurn(env, sessionId, { minIteration: 2 });
@@ -148,8 +160,7 @@ async function testStopBothRestart(env) {
         const response = await resumed.sendAndWait("What is the capital of Japan?", TIMEOUT);
         console.log(`  Response: "${response}"`);
 
-        assertNotNull(response, "Should get a response after full restart");
-        assert(response.trim().length > 0, "Response should not be empty after full restart");
+        assertEqual(response, "Tokyo", "Response after full restart");
 
         const v = await validateSessionAfterTurn(env, sessionId, { minIteration: 2 });
         console.log(`  [CMS] state=${v.cmsRow.state}, iter=${v.orchStatus.customStatus?.iteration}`);
@@ -237,8 +248,7 @@ async function testRapidWorkerStopStart(env) {
         const response = await resumed.sendAndWait("What is 3+3?", TIMEOUT);
         console.log(`  Response: "${response}"`);
 
-        assertNotNull(response, "Should get response after rapid restarts");
-        assertIncludesAny(response, ["6", "six", "Six"], "Should compute correctly after rapid restarts");
+        assertEqual(response, "6", "Response after rapid restarts");
 
         const v = await validateSessionAfterTurn(env, sessionId, { minIteration: 2 });
         console.log(`  [CMS] state=${v.cmsRow.state}, iter=${v.orchStatus.customStatus?.iteration}`);

@@ -42,6 +42,7 @@ import { turnControlAttemptFenceMigration } from "./migrations/turn-control-atte
 import { sessionEventsAfterSeqZeroMigration } from "./migrations/session-events-after-seq-zero-0110.js";
 import { providerDeleteMovesSessionsMigration } from "./migrations/provider-delete-moves-sessions-0111.js";
 import { webhooksMigration } from "./migrations/webhooks-0112.js";
+import { workflowToolReadmissionMigration } from "./migrations/workflow-tool-readmission-0113.js";
 import { readerFloorMigration } from "./migrations/reader-floor-0114.js";
 import { logicalIdentitiesMigration, type IdentityUpgradeDefault } from "./migrations/logical-identities-0115.js";
 import { identityTokenStoreMigration } from "./migrations/identity-token-store-0116.js";
@@ -492,6 +493,7 @@ export function CMS_MIGRATIONS(schema: string, options: CmsMigrationOptions = {}
         { version: "0110", name: "session_events_after_seq_zero", sql: sessionEventsAfterSeqZeroMigration(schema) },
         { version: "0111", name: "provider_delete_moves_sessions", sql: providerDeleteMovesSessionsMigration(schema) },
         { version: "0112", name: "webhooks", sql: webhooksMigration(schema) },
+        { version: "0113", name: "workflow_tool_readmission", sql: workflowToolReadmissionMigration(schema) },
     ];
     // 0115's proof: main's history through 0113, then the reader floor (0114, committed in its own transaction first).
     const history = [...main.map((entry) => [entry.version, entry.name] as const), IDENTITY_MIGRATIONS[0]];

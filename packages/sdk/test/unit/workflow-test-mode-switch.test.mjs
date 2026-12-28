@@ -79,7 +79,7 @@ test("the flag is on only when it is exactly `on`, separate from the test enviro
 
 test("agent tool: with test mode off, a 1.0.83 turn is declared stop and no test operation, argument or field", () => {
     const update = UPDATE_WORKFLOW_MILESTONE_NO_TEST_TOOL_SPEC;
-    assert.deepEqual([...update.parameters.properties.operation.enum], [...PRODUCTION, "stop", "approval_respond"]);
+    assert.deepEqual([...update.parameters.properties.operation.enum], [...PRODUCTION, "stop", "approval_respond", "readmit"]);
     assert.ok(update.description.includes("stop (grace_seconds 0 to 3600, default 60"));
     assert.ok(!/\btest/i.test(update.description), update.description);
     for (const name of TEST_ARGUMENTS) assert.equal(Object.hasOwn(update.parameters.properties, name), false, name);
@@ -224,9 +224,10 @@ test("a person's commands (Web API, MCP): with test mode off a test operation an
         readWorkflowLineage: async () => null, readRun: async () => null, readRevision: async () => null,
     };
     const off = await workflowCommandsForPerson(store, "wf", { requests: true, runId: null });
-    assert.deepEqual(off.operations, [...WORKFLOW_HUMAN_OPERATIONS, "stop"]);
+    const withoutRun = WORKFLOW_HUMAN_OPERATIONS.filter(op => op !== "readmit");
+    assert.deepEqual(off.operations, [...withoutRun, "stop"]);
     const on = await workflowCommandsForPerson(store, "wf", { requests: true, runId: null, testMode: true });
-    assert.deepEqual(on.operations, [...WORKFLOW_HUMAN_OPERATIONS, "stop", "test", "test_respond", "test_advance"]);
+    assert.deepEqual(on.operations, [...withoutRun, "stop", "test", "test_respond", "test_advance"]);
     // A workflow in an agent step's subtree: the reason does not mention testing while it is off.
     const nested = { ...store, readWorkflowLineage: async () => ({ agentRoot: { workflowSessionId: "W1", controllingSessionId: "P" } }) };
     const restricted = await workflowCommandsForPerson(nested, "wf", { requests: true, runId: null });

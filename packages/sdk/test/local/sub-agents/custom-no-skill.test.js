@@ -1,5 +1,7 @@
 /**
  * Sub-agent test: Custom agent spawned with task only (no agent_name, no skill).
+ * The model is scripted: the case checks what the runtime makes of the call.
+ * spawn-custom.test.js proves that a real model makes one.
  *
  * Run: npx vitest run test/local/sub-agents/custom-no-skill.test.js
  */
@@ -10,8 +12,17 @@ import { withClient } from "../../helpers/local-workers.js";
 import { assert, assertGreaterOrEqual } from "../../helpers/assertions.js";
 import { createCatalog } from "../../helpers/cms-helpers.js";
 
+import { answersFor, useScriptedModel } from "../../helpers/scripted-suite.mjs";
+
 const TIMEOUT = 180_000;
 const getEnv = useSuiteEnv(import.meta.url);
+useScriptedModel(import.meta.url, {
+    respond: answersFor({
+        "Use the spawn_agent tool now": [{ tools: [{ name: "spawn_agent", args: { task: "Calculate 99+1 and report the answer" } }] }, { content: "Started." }],
+        "CHILD_UPDATE": [{ content: "Noted." }],
+        "Calculate 99+1": [{ content: "100" }],
+    }),
+});
 
 async function waitForDirectChildren(catalog, parentSessionId, timeoutMs = 90_000) {
     const deadline = Date.now() + timeoutMs;

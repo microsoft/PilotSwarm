@@ -17,15 +17,24 @@ Integration tests live in `packages/sdk/test/local/` as individual `.test.js` fi
 
 ## Steps
 
-1. **Create a new test file** in `packages/sdk/test/local/` following this pattern:
+1. **Decide which model the test needs.** Use the scripted model unless the
+   model's own behavior is what the test proves (a prompt, a skill, a tool
+   description, which model served a turn). Only then call a real model, and add
+   the file to `packages/sdk/test/real-model-files.json`; without that entry the
+   suite refuses its requests. See "When a test may call a real model" in
+   `docs/developer/contributing/local-ci-and-tests.md`.
+
+2. **Create a new test file** in `packages/sdk/test/local/` following this pattern:
 
 ```javascript
 import { describe, it, beforeAll } from "vitest";
 import { createTestEnv, preflightChecks } from "../helpers/local-env.js";
 import { withClient } from "../helpers/local-workers.js";
-import { assert, assertNotNull } from "../helpers/assertions.js";
+import { assertEqual } from "../helpers/assertions.js";
+import { answersFor, useScriptedModel } from "../helpers/scripted-suite.mjs";
 
 const TIMEOUT = 120_000;
+useScriptedModel(import.meta.url, { respond: answersFor({ "prompt text": [{ content: "answer" }] }) });
 
 async function testMyFeature(env) {
     await withClient(env, async (client) => {
@@ -35,7 +44,7 @@ async function testMyFeature(env) {
         const response = await session.sendAndWait("prompt text", TIMEOUT);
 
         console.log(`  Response: "${response}"`);
-        assertNotNull(response, "Should get a response");
+        assertEqual(response, "answer", "Should get the model's answer");
     });
 }
 
@@ -49,9 +58,9 @@ describe.concurrent("My Feature", () => {
 });
 ```
 
-2. **Add to the vitest config** — the file will be auto-discovered if it matches `test/local/**/*.test.js`. Ensure the vitest config includes the path.
+3. **Add to the vitest config** — the file will be auto-discovered if it matches `test/local/**/*.test.js`. Ensure the vitest config includes the path.
 
-3. **Run the test**:
+4. **Run the test**:
 ```bash
 cd packages/sdk
 npx vitest run test/local/my-feature.test.js              # run just this file
@@ -61,6 +70,7 @@ npx vitest run test/local/my-feature.test.js -t "My Test"  # filter by test name
 
 ## Patterns
 
+- **`useScriptedModel(import.meta.url, { respond })`** — a scripted model for the whole file; the worker and the Copilot CLI stay real. `answersFor({ "part of the prompt": [step, step] })` gives the model's steps, and `model().sessionRequests()` returns the requests that the runtime sent.
 - **`withClient(env, fn)`** — spins up a co-located worker + client pair, auto-forwards `setSessionConfig`. Use for most tests.
 - **Manual worker/client** — for testing specific worker features (e.g., `registerTools`), create them manually outside `withClient`.
 - **Tool tests** — set a `let toolCalled = false` flag, assert it's `true` after the prompt.
@@ -72,6 +82,7 @@ npx vitest run test/local/my-feature.test.js -t "My Test"  # filter by test name
 
 - **No custom system prompts** — use `client.createSession()` without overriding `systemMessage`. The default agent prompt should be sufficient. If it isn't, fix the product, not the test.
 - **No retries** — never add `retry` to test configs. Fix the root cause.
+- **Own state only** — the files share one database server. Read your own schema, resolve your own table with `to_regclass`, and use `test/helpers/lock-waits.mjs` to see who waits for your lock.
 - Use `describe.concurrent()` for file-level parallelism within the vitest runner.
 - Use `TIMEOUT` constant (120s default) for `sendAndWait`.
 - Use assertion helpers from `test/helpers/assertions.js`.

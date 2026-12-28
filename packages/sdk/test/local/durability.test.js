@@ -12,18 +12,31 @@
  *   - retry flow on turn failure
  *   - error status propagation
  *
- * Run: node --env-file=../../.env test/local/durability.test.js
+ * The model is scripted: these cases prove what the runtime does with a timer,
+ * a question and a next turn, so the model only takes the next step.
+ * runtime-paths-real-model.test.js proves that a real model takes these steps.
+ *
+ * Run: npx vitest run test/local/durability.test.js
  */
 
 import { describe, it, beforeAll, afterAll } from "vitest";
 import { createTestEnv, preflightChecks, useSuiteEnv } from "../helpers/local-env.js";
 import { withClient } from "../helpers/local-workers.js";
-import { assert, assertIncludes, assertIncludesAny, assertGreaterOrEqual } from "../helpers/assertions.js";
+import { assert, assertEqual, assertIncludes, assertIncludesAny, assertGreaterOrEqual } from "../helpers/assertions.js";
 import { createCatalog, waitForSessionState, waitForEventCount, validateSessionAfterTurn } from "../helpers/cms-helpers.js";
 import { WAIT_CONFIG, ONEWORD_CONFIG } from "../helpers/fixtures.js";
+import { answersFor, useScriptedModel } from "../helpers/scripted-suite.mjs";
+import { messageText } from "../helpers/scripted-model.mjs";
 
 const TIMEOUT = 180_000;
 const getEnv = useSuiteEnv(import.meta.url);
+const model = useScriptedModel(import.meta.url);
+
+const wait = (seconds, reason) => ({ tools: [{ name: "wait", args: { seconds, reason } }] });
+/** The model's answer from its conversation: `text` if an earlier message of the request holds it, else "not in the conversation". */
+const recalls = (text) => (body) => ({
+    content: body.messages.slice(0, -1).some((message) => message.role === "assistant" && messageText(message) === text) ? text : "not in the conversation",
+});
 
 async function settlePromiseBriefly(promise, timeoutMs = 5_000) {
     await Promise.race([
@@ -36,6 +49,7 @@ async function settlePromiseBriefly(promise, timeoutMs = 5_000) {
 
 async function testShortWait(env) {
     await withClient(env, async (client) => {
+        model().setResponder(answersFor({ "Wait 2 seconds": [wait(2, "short wait"), { content: "Wait complete. 10" }] }));
         const session = await client.createSession(WAIT_CONFIG);
 
         console.log("  Sending: Wait 2 seconds then tell me 5+5");
@@ -58,6 +72,10 @@ async function testShortWait(env) {
 async function testDurableTimer(env) {
     // waitThreshold: 0 forces all waits through the durable timer path
     await withClient(env, { client: { waitThreshold: 0 } }, async (client) => {
+        model().setResponder(answersFor({
+            "1 second wait is now complete": [{ content: "Wait complete. Berlin" }],
+            "Wait 1 second": [wait(1, "durable wait")],
+        }));
         const session = await client.createSession(WAIT_CONFIG);
 
         console.log("  Sending: Wait 1 second then tell me the capital of Germany");
@@ -82,6 +100,10 @@ async function testDurableTimerCmsState(env) {
 
     try {
         await withClient(env, { client: { waitThreshold: 0 } }, async (client) => {
+            model().setResponder(answersFor({
+                "3 second wait is now complete": [{ content: "done" }],
+                "Wait 3 seconds": [wait(3, "state check")],
+            }));
             const session = await client.createSession({
                 systemMessage: {
                     mode: "replace",
@@ -103,6 +125,7 @@ async function testDurableTimerCmsState(env) {
 
                 const response = await sendPromise;
                 console.log(`  Response: "${response}"`);
+                assertEqual(response, "done", "The turn after the wait answers");
 
                 // After completion, should be idle
                 const finalRow = await waitForSessionState(catalog, session.sessionId, ["idle", "completed"], 30_000);
@@ -124,6 +147,12 @@ async function testUserInput(env) {
     let questionAsked = null;
 
     await withClient(env, async (client) => {
+        // The runtime gives the callback's answer to the model as the next prompt. The scripted answer repeats the city
+        // from that prompt, so it can only name what the callback gave.
+        model().setResponder(answersFor({
+            "The user was asked": [(_body, position) => ({ content: `${/The user responded: "([^"]*)"/.exec(position.lastUserText)?.[1]}: 14 million` })],
+            "What is the population?": [{ tools: [{ name: "ask_user", args: { question: "Which city?" } }] }],
+        }));
         const session = await client.createSession({
             systemMessage: {
                 mode: "replace",
@@ -141,12 +170,8 @@ async function testUserInput(env) {
         const response = await session.sendAndWait("What is the population?", TIMEOUT, undefined, { requiredTool: "ask_user" });
 
         console.log(`  Response: "${response}"`);
-        assert(questionAsked !== null, "onUserInputRequest callback was not invoked");
-        assertIncludesAny(
-            response,
-            ["tokyo", "Tokyo", "million"],
-            "Expected info about Tokyo",
-        );
+        assertEqual(questionAsked, "Which city?", "onUserInputRequest callback was not invoked with the model's question");
+        assertEqual(response, "Tokyo: 14 million", "Expected info about Tokyo");
 
         const v = await validateSessionAfterTurn(env, session.sessionId);
         console.log(`  [CMS] state=${v.cmsRow.state}, events=${v.events.length}`);
@@ -158,6 +183,11 @@ async function testUserInput(env) {
 
 async function testContinueAsNewAfterIdle(env) {
     await withClient(env, async (client) => {
+        model().setResponder(answersFor({
+            "What is 2+2?": [{ content: "4" }],
+            "What is 3+3?": [{ content: "6" }],
+            "What was your first answer?": [recalls("4")],
+        }));
         const session = await client.createSession(ONEWORD_CONFIG);
 
         // Turn 1
@@ -176,7 +206,7 @@ async function testContinueAsNewAfterIdle(env) {
         console.log(`  Response 3: "${r3}"`);
 
         // Should still remember earlier answers across continue-as-new
-        assertIncludesAny(r3, ["4", "four"], "Memory across continue-as-new");
+        assertEqual(r3, "4", "Memory across continue-as-new");
 
         const v = await validateSessionAfterTurn(env, session.sessionId, { minIteration: 3 });
         console.log(`  [CMS] state=${v.cmsRow.state}, iter=${v.orchStatus.customStatus?.iteration}`);
@@ -188,6 +218,11 @@ async function testContinueAsNewAfterIdle(env) {
 
 async function testMultipleIterations(env) {
     await withClient(env, async (client) => {
+        model().setResponder(answersFor({
+            "What is 1+1?": [{ content: "2" }],
+            "What is 2+2?": [{ content: "4" }],
+            "What is 3+3?": [{ content: "6" }],
+        }));
         const session = await client.createSession(ONEWORD_CONFIG);
 
         // Do 3 turns

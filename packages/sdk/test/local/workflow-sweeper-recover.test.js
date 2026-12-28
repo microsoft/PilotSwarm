@@ -266,6 +266,8 @@ describe("the Sweeper and Workflow recovery on the real runtime", () => {
                 expect(h.notices.map(notice => [notice.parentSessionId, notice.clientMessageId]).sort()).toEqual([
                     [h.owner, `workflow:${deadId}:${dead.runId}:terminal`], [h.owner, `workflow:${lostId}:${lost.runId}:terminal`]].sort());
 
+                // The controller tells the parent first and ends one step later.
+                await until(async () => (await h.client.getStatus(lost.controllerInstanceId)).status === "Completed", "the recovered run's controller to end");
                 // A completed live Workflow is independently cleanable after its full outcome is saved for the owner.
                 const after = await tool("cleanup_session").handler({ sessionId: lostId, graceMinutes: 0 });
                 expect(after, JSON.stringify(after)).toMatchObject({ ok: true });

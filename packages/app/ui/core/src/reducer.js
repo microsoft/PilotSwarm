@@ -1330,11 +1330,16 @@ function openWorkflowTab(state, { phone = true, keepDisplayMode = false, auto = 
 // Desktop only (the phone has no columns; its layout is untouched), and only
 // once the profile has been read, so the defaults cannot be recorded over a
 // stored view the tab has not seen yet.
+//
+// A column that the person opens or closes while no session is active yet (the
+// list still loads) is kept in viewBeforeSession, and counts for the session
+// that comes. Without it, that session's stored view undoes the click.
 function reconcileSessionView(prev, next, action) {
-    const ui = next.ui;
-    if (ui.sessionViewDevice !== "desktop") return next;
+    if (next.ui.sessionViewDevice !== "desktop") return next;
     const active = next.sessions.activeSessionId || null;
-    if (!active || next.sessions.byId?.[active]?.isGroup) return next;
+    if (!active) return keepViewBeforeSession(prev, next, action);
+    if (next.sessions.byId?.[active]?.isGroup) return next;
+    const ui = giveViewToSession(next.ui, active);
     const prevActive = prev.sessions.activeSessionId || null;
     // A profile read (the first one included) re-applies the active
     // session's view from the merged map. Local edits made before the read
@@ -1346,12 +1351,15 @@ function reconcileSessionView(prev, next, action) {
     if (active !== prevActive) {
         // Before the read there is nothing to apply on a switch; the stored
         // view lands with the read.
-        if (!ui.sessionViewsLoaded) return next;
+        if (!ui.sessionViewsLoaded) return ui === next.ui ? next : { ...next, ui };
         return { ...next, ui: applySessionViewToUi(ui, ui.sessionViews?.[active]?.desktop || defaultSessionView()) };
     }
     const current = sessionViewFromUi(ui);
     const before = sessionViewFromUi(prev.ui);
-    if (sessionViewsEqual(current, before)) return next;
+    if (sessionViewsEqual(current, before)) return ui === next.ui ? next : { ...next, ui };
+    if (!ui.sessionViewsLoaded && ui.viewBeforeSession?.sessionId === active) {
+        return { ...next, ui: mergeViewBeforeSession(ui, before, current) };
+    }
     const entry = { ...(ui.sessionViews?.[active] || {}), desktop: { ...current, at: Date.now() } };
     return {
         ...next,
@@ -1360,6 +1368,65 @@ function reconcileSessionView(prev, next, action) {
             sessionViews: { ...(ui.sessionViews || {}), [active]: entry },
         },
     };
+}
+
+function diffViewChanges(before, current, existing) {
+    const changes = { ...(existing?.changes || {}) };
+    let touched = false;
+    for (const key of ["canvasOpen", "diagnosticsOpen", "zen"]) {
+        if (current[key] !== before[key]) {
+            changes[key] = current[key];
+            touched = true;
+        }
+    }
+    const layout = { ...(existing?.layout || {}) };
+    for (const key of SESSION_VIEW_LAYOUT_KEYS) {
+        if (current.layout[key] !== before.layout[key]) {
+            layout[key] = current.layout[key];
+            touched = true;
+        }
+    }
+    if (!touched) return null;
+    return { sessionId: existing?.sessionId ?? null, changes, layout, at: Date.now() };
+}
+
+function mergeViewBeforeSession(ui, before, current) {
+    const updated = diffViewChanges(before, current, ui.viewBeforeSession);
+    return updated ? { ...ui, viewBeforeSession: updated } : ui;
+}
+
+function keepViewBeforeSession(prev, next, action) {
+    const current = sessionViewFromUi(next.ui);
+    const kept = next.ui.viewBeforeSession;
+    if (action.type === "profileSettings/apply") {
+        if (!kept) return next;
+        return { ...next, ui: applySessionViewToUi(next.ui, { ...current, ...kept.changes, layout: { ...current.layout, ...kept.layout } }) };
+    }
+    const before = sessionViewFromUi(prev.ui);
+    const updated = diffViewChanges(before, current, kept);
+    if (!updated) return next;
+    return { ...next, ui: { ...next.ui, viewBeforeSession: updated } };
+}
+
+function giveViewToSession(ui, sessionId) {
+    const kept = ui.viewBeforeSession;
+    if (!kept) return ui;
+    const target = kept.sessionId || sessionId;
+    // Keep the partial override until the stored profile arrives, so untouched
+    // stored columns and widths survive mergeSessionViews.
+    if (!ui.sessionViewsLoaded) {
+        return kept.sessionId ? ui : { ...ui, viewBeforeSession: { ...kept, sessionId: target } };
+    }
+    const stored = ui.sessionViews?.[target];
+    const base = stored?.desktop || defaultSessionView();
+    const desktop = {
+        ...base,
+        ...kept.changes,
+        layout: { ...(base.layout || {}), ...(kept.layout || {}) },
+        at: Math.max(Number(base.at) || 0, kept.at),
+    };
+    desktop.zen = desktop.canvasOpen === true && desktop.zen === true;
+    return { ...ui, viewBeforeSession: null, sessionViews: { ...(ui.sessionViews || {}), [target]: { ...stored, desktop } } };
 }
 
 function sessionViewFromUi(ui) {

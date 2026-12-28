@@ -1,5 +1,6 @@
 /**
  * Sub-agent test: Child session CMS metadata (parentSessionId, agentId, descendants).
+ * The model is scripted: the case checks what the runtime stores for a child.
  *
  * Run: npx vitest run test/local/sub-agents/child-metadata.test.js
  */
@@ -10,8 +11,17 @@ import { withClient } from "../../helpers/local-workers.js";
 import { assert, assertGreaterOrEqual } from "../../helpers/assertions.js";
 import { createCatalog } from "../../helpers/cms-helpers.js";
 
+import { answersFor, useScriptedModel } from "../../helpers/scripted-suite.mjs";
+
 const TIMEOUT = 180_000;
 const getEnv = useSuiteEnv(import.meta.url);
+useScriptedModel(import.meta.url, {
+    respond: answersFor({
+        "Spawn a sub-agent": [{ tools: [{ name: "spawn_agent", args: { task: "Count to 3 and report back" } }] }, { content: "Started." }],
+        "CHILD_UPDATE": [{ content: "Noted." }],
+        "Count to 3": [{ content: "1, 2, 3" }],
+    }),
+});
 
 async function testChildSessionMetadata(env) {
     const catalog = await createCatalog(env);

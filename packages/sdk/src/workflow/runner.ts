@@ -8,6 +8,7 @@ import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 import { killProcessGroup, killProcessTree } from "../process-tree.js";
 import { assertJsonValue, WorkflowJsonError } from "./json.js";
+import { WorkflowToolChangedError } from "./tool-policy.js";
 import { retryWorkflowPackageCheck, WorkflowPackageToolError, WorkflowTemporaryToolError } from "./package-pins.js";
 import {
     boundedSpawn, buildScrubbedScriptEnv, confirmScriptFsBoundary, CREDENTIAL_REQUEST_UNSUPPORTED_MESSAGE, IDENTITY_USER_AUTH_UNAVAILABLE_MESSAGE,
@@ -349,6 +350,7 @@ async function __psPost(route, body) {
         if (typeof payload.code === "string") error.code = payload.code;
         if (__psHasOwn(payload, "status")) error.status = payload.status;
         if (__psHasOwn(payload, "result")) error.result = payload.result;
+        if (payload.toolChange) error.toolChange = payload.toolChange;
         if (typeof payload.failureId === "string") __psApply(__psFailureSet, __psFailures, [error, payload.failureId]);
         throw error;
     }
@@ -816,7 +818,9 @@ export async function runScriptNode(request: RunScriptNodeRequest): Promise<RunS
                 }
                 const code = typeof (error as { code?: unknown })?.code === "string" ? (error as { code: string }).code : undefined;
                 toolCalls.push({ name, ok: false, durationMs: Date.now() - callStarted, error: reportedError });
-                reply(200, { ok: false, error: reportedError, ...(code ? { code } : {}), ...(failureId ? { failureId } : {}) });
+                const change = error instanceof WorkflowToolChangedError ? error.changes[0] : null;
+                reply(200, { ok: false, error: reportedError, ...(code ? { code } : {}), ...(failureId ? { failureId } : {}),
+                    ...(change ? { toolChange: { tool: change.tool, kind: change.kind } } : {}) });
             }
             return;
         }

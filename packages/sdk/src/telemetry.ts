@@ -1,4 +1,5 @@
-import { telemetryConfig } from "./telemetry-config.js";
+import { createDuroxideMetricsBridge } from "./duroxide-metrics.js";
+import { otelBoolean, telemetryConfig } from "./telemetry-config.js";
 import { createTelemetryShutdown } from "./telemetry-shutdown.js";
 import { createRedactingSpanExporter, createRedactingSpanProcessor } from "./identity-secret-redaction.js";
 import { runAsMeConfigured } from "./identity-registry.js";
@@ -47,6 +48,8 @@ if (config && telemetryEnabled) {
             ...attributes,
         });
 
+        const duroxideMetrics = config.metrics === "otlp" && otelBoolean(process.env, "PILOTSWARM_OTEL_DUROXIDE_METRICS")
+            ? await createDuroxideMetricsBridge(resource) : undefined;
         if (config.metrics === "otlp") {
             const { OTLPMetricExporter } = await import("@opentelemetry/exporter-metrics-otlp-http");
             const provider = new MeterProvider({
@@ -59,11 +62,16 @@ if (config && telemetryEnabled) {
                     }),
                     exportIntervalMillis: config.interval,
                     exportTimeoutMillis: config.metricTimeout,
+                    ...(duroxideMetrics ? { metricProducers: [duroxideMetrics.producer] } : {}),
                 })],
             });
             if (!metrics.setGlobalMeterProvider(provider)) throw new Error("[otel] Meter provider already registered.");
             meterRegistered = true;
-            providers.push(provider);
+            providers.push(duroxideMetrics ? {
+                async shutdown() {
+                    try { await provider.shutdown(); } finally { duroxideMetrics.close(); }
+                },
+            } : provider);
         }
         if (config.traces === "otlp") {
             const { OTLPTraceExporter } = await import("@opentelemetry/exporter-trace-otlp-http");
@@ -85,6 +93,7 @@ if (config && telemetryEnabled) {
             tracerRegistered = true;
             providers.push(provider);
         }
+        duroxideMetrics?.activate();
         console.info("[otel] Worker telemetry enabled.");
         process.once("beforeExit", () => {
             void shutdownTelemetry();

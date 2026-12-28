@@ -192,6 +192,154 @@ test("shutdown flushes real OTLP metrics without traces, logs, broad instrumenta
     assert.deepEqual(counts, { input: 16, output: 9, cache_read: 3, cache_write: 2 });
 });
 
+test("Duroxide snapshots are opt-in cumulative sums on the existing OTLP receiver", async t => {
+    const program = `
+        import assert from "node:assert/strict";
+        import { mkdtemp, rm } from "node:fs/promises";
+        import { tmpdir } from "node:os";
+        import { join } from "node:path";
+        import { createRequire } from "node:module";
+        import { metrics } from "@opentelemetry/api";
+        import { PilotSwarmWorker, runtimeStorageProviders } from "pilotswarm-sdk";
+        import { shutdownTelemetry } from ${JSON.stringify(register)};
+        import { createRuntimeMetrics } from ${JSON.stringify(helper)};
+
+        const { Client, Runtime } = createRequire(import.meta.url)("duroxide");
+        const start = Runtime.prototype.start;
+        Runtime.prototype.start = function () {
+            this.registerActivity("MetricProbe", async (_ctx, input) => input);
+            this.registerOrchestration("MetricProbe", function* (ctx, input) {
+                return yield ctx.scheduleActivity("MetricProbe", input);
+            });
+            return start.call(this);
+        };
+
+        let reads = 0;
+        const snapshot = Runtime.prototype.metricsSnapshot;
+        Runtime.prototype.metricsSnapshot = function () {
+            reads++;
+            return snapshot.call(this);
+        };
+        const store = async () => ({ initialize: async () => {}, close: async () => {} });
+        runtimeStorageProviders.postgres.createSessionCatalog = store;
+        runtimeStorageProviders.postgres.createFactStore = store;
+        const dir = await mkdtemp(join(tmpdir(), "ps-otel-native-"));
+        const worker = new PilotSwarmWorker({
+            store: "sqlite::memory:", sessionStateDir: join(dir, "sessions"),
+            workerNodeId: "PRIVATE_METRICS_NODE", disableManagementAgents: true,
+        });
+        const otel = metrics.getMeterProvider();
+        const sdk = createRuntimeMetrics();
+        const counts = [];
+        const complete = async suffix => {
+            const client = new Client(worker._provider);
+            const id = "PRIVATE_METRICS_ORCHESTRATION_" + suffix;
+            await client.startOrchestration(id, "MetricProbe", "done");
+            assert.equal((await client.waitForOrchestration(id, 5_000)).status, "Completed");
+            const sample = snapshot.call(worker.runtime);
+            counts.push({ completions: sample.orchCompletions, activitySuccess: sample.activitySuccess });
+            sdk.toolCall("success");
+        };
+        try {
+            await worker.start();
+            await complete(1);
+            await otel.forceFlush();
+            sdk.toolCall("success");
+            await otel.forceFlush();
+            await complete(2);
+            await worker.gracefulShutdown();
+            await otel.forceFlush();
+            await worker.start();
+            await complete(3);
+            await worker.stop();
+            await shutdownTelemetry();
+        } finally {
+            await worker.stop();
+            await rm(dir, { recursive: true, force: true });
+        }
+        console.log("METRIC_PROBE " + JSON.stringify({ reads, counts }));
+    `;
+
+    for (const optIn of [false, true]) {
+        await t.test(optIn ? "enabled" : "disabled by default", async sub => {
+            const { requests, url } = await collector(sub);
+            const { stdout } = await run({
+                OTEL_EXPORTER_OTLP_ENDPOINT: url,
+                OTEL_METRIC_EXPORT_INTERVAL: "1000000",
+                OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: "delta",
+                PILOTSWARM_ORCHESTRATION_CONCURRENCY: "1",
+                PILOTSWARM_WORKER_CONCURRENCY: "1",
+                ...(optIn ? { PILOTSWARM_OTEL_DUROXIDE_METRICS: "true" } : {}),
+            }, program);
+            const { reads, counts } = JSON.parse(stdout.match(/^METRIC_PROBE (.*)$/m)[1]);
+            const exports = requests.map(({ path, body, headers }) => {
+                assert.equal(path, "/v1/metrics");
+                assert.equal(headers["content-type"], "application/json");
+                return body.resourceMetrics.flatMap(resource => resource.scopeMetrics.flatMap(scope => scope.metrics));
+            });
+            const sdkSums = exports.map(metrics => metrics.find(metric => metric.name === "pilotswarm.tool.calls").sum);
+            assert.deepEqual(sdkSums.map(sum => sum.aggregationTemporality), [1, 1, 1, 1]);
+            assert.deepEqual(sdkSums.map(sum => Number(sum.dataPoints[0].asDouble ?? sum.dataPoints[0].asInt)), [1, 1, 1, 1]);
+            const native = exports.map(metrics => metrics.filter(metric => metric.name.startsWith("duroxide.")));
+            if (!optIn) {
+                assert.equal(reads, 0, "the worker must not poll native metrics by default");
+                assert.ok(native.every(metrics => metrics.length === 0));
+                return;
+            }
+            assert.doesNotMatch(JSON.stringify(requests), /PRIVATE_METRICS_/);
+            for (const name of ["duroxide.orchestration.errors", "duroxide.activity.errors"]) {
+                const { sum } = native[0].find(metric => metric.name === name);
+                assert.equal(sum.aggregationTemporality, 2, name);
+                assert.equal(sum.isMonotonic, true, name);
+                const categories = sum.dataPoints.map(point => point.attributes.find(a => a.key === "category")?.value.stringValue);
+                assert.deepEqual(categories.sort(), ["application", "configuration", "infrastructure", "poison"], name);
+            }
+            for (const [name, field] of [
+                ["duroxide.orchestration.completions", "completions"],
+                ["duroxide.activity.successes", "activitySuccess"],
+            ]) {
+                assert.ok(counts[1][field] > counts[0][field] && counts[0][field] > 0);
+                const sums = native.map(metrics => metrics.find(metric => metric.name === name)?.sum);
+                assert.ok(sums.every(Boolean), name);
+                assert.ok(sums.every(sum => sum.isMonotonic && sum.aggregationTemporality === 2), name);
+                const points = sums.map(sum => {
+                    assert.equal(sum.dataPoints.length, 1, "the previous runtime must not keep exporting after its final sample");
+                    return sum.dataPoints[0];
+                });
+                assert.deepEqual(points.map(point => Number(point.asInt)), [
+                    counts[0][field], counts[0][field], counts[1][field], counts[2][field],
+                ]);
+                assert.ok(points.every(point => BigInt(point.startTimeUnixNano) <= BigInt(point.timeUnixNano)));
+                assert.ok(points.slice(0, 3).every(point => point.startTimeUnixNano === points[0].startTimeUnixNano));
+                const runtimeId = point => point.attributes.find(a => a.key === "duroxide.runtime.id").value.intValue;
+                assert.ok(points.slice(0, 3).every(point => runtimeId(point) === runtimeId(points[0])));
+                assert.notEqual(runtimeId(points[3]), runtimeId(points[0]), "a native restart must start a distinct counter series");
+            }
+        });
+    }
+});
+
+test("Duroxide snapshot failures do not interrupt existing OTLP export", async t => {
+    const { requests, url } = await collector(t);
+    const bridge = new URL("../../packages/sdk/dist/duroxide-metrics.js", import.meta.url).href;
+    const { stderr } = await run({
+        OTEL_EXPORTER_OTLP_ENDPOINT: url,
+        OTEL_METRIC_EXPORT_INTERVAL: "1000000",
+        PILOTSWARM_OTEL_DUROXIDE_METRICS: "true",
+    }, `
+        import { trackDuroxideRuntime } from ${JSON.stringify(bridge)};
+        import { createRuntimeMetrics } from ${JSON.stringify(helper)};
+        import { shutdownTelemetry } from ${JSON.stringify(register)};
+        trackDuroxideRuntime({ metricsSnapshot() { throw new Error("PRIVATE_SNAPSHOT_ERROR"); } });
+        createRuntimeMetrics().toolCall("success");
+        await shutdownTelemetry();
+    `);
+    assert.match(stderr, /\[otel\] Duroxide runtime metrics snapshot failed/);
+    assert.doesNotMatch(stderr, /PRIVATE_SNAPSHOT_ERROR/);
+    const metrics = requests.flatMap(r => r.body.resourceMetrics).flatMap(r => r.scopeMetrics).flatMap(s => s.metrics);
+    assert.deepEqual(metrics.map(metric => metric.name), ["pilotswarm.tool.calls"]);
+});
+
 test("explicit trace opt-in exports existing manual spans without library instrumentation", async t => {
     const { requests, url } = await collector(t);
     await run({

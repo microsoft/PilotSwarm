@@ -28,8 +28,23 @@ import { withClient } from "../../helpers/local-workers.js";
 import { assertNotNull, assertGreaterOrEqual, assertEqual } from "../../helpers/assertions.js";
 import { createCatalog, getEvents, waitForEventCount } from "../../helpers/cms-helpers.js";
 
+import { answersFor, useScriptedModel } from "../../helpers/scripted-suite.mjs";
+
 const TIMEOUT = 240_000;
 const getEnv = useSuiteEnv(import.meta.url);
+// The model is scripted: the case proves that the runtime keeps the child alive after its task.
+// allow-duplicate-named-agents.test.js proves that a real model follows these two agent prompts.
+useScriptedModel(import.meta.url, {
+    respond: answersFor({
+        "Use spawn_agent to spawn one sub-agent": [
+            { tools: [{ name: "spawn_agent", args: { agent_name: "echoer", task: "TOKEN=ALPHA" } }] },
+            { content: "DONE" },
+        ],
+        "CHILD_UPDATE": [{ content: "DONE" }],
+        "TOKEN=ALPHA": [{ content: "ECHO: ALPHA" }],
+        "TOKEN=BETA": [{ content: "ECHO: BETA" }],
+    }),
+});
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_DIR = path.resolve(__dirname, "../../fixtures/sub-agent-lifecycle-plugin");
 
@@ -110,11 +125,13 @@ async function testChildStaysAliveAfterTask(env) {
                     .filter((e) => e.eventType === "assistant.message")
                     .map((e) => e.data?.content ?? "");
                 console.log(`  child assistant replies: ${JSON.stringify(replies)}`);
+                assertEqual(replies[0], "ECHO: ALPHA", "the child answered its task");
                 assertGreaterOrEqual(
                     replies.length,
                     2,
                     "child must emit a second assistant message after a follow-up message",
                 );
+                assertEqual(replies[1], "ECHO: BETA", "the child answered the follow-up");
 
                 // Final cleanup: gracefully complete the child.
                 console.log("  completing child via management...");

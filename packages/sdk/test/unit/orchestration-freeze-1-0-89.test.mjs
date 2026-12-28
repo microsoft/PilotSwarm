@@ -8,9 +8,9 @@
  * together with main's 1.0.89 changes. Duroxide compares the name and input of every durable call on replay, so
  * in-flight main 1.0.89 sessions keep replaying on this copy; new executions start on 1.0.90.
  *
- * The frozen copy is packages/sdk/src/orchestration/ at 770919024ee87aba7eb4a27f71765d550002adf2 with its version as a
+ * The frozen copy is packages/sdk/src/orchestration/ at release 0.8.28 (25f8b38983fecffb5fb4462294766bd06ff5fbe5) with its version as a
  * literal ("1.0.89") and that import dropped (the same transform as 1.0.88). Each hash below is that file's content;
- * every file but runtime.ts is the 770919024 blob. PR 457's own 1.0.89 (deployed at 9ea21a35b) is not retained: its
+ * every file but runtime.ts is the 0.8.28 blob (main finished 1.0.89 in place before that release). PR 457's own 1.0.89 (deployed at 9ea21a35b) is not retained: its
  * recorded executions would replay on this copy, so an environment that ran PR 457 builds drains before the upgrade.
  *
  * Run: node --test test/unit/orchestration-freeze-1-0-89.test.mjs (after npm run build).
@@ -94,7 +94,7 @@ test("freeze obligation: frozen 1.0.89 routes every proxy with its own literal c
     assert.equal(proxies, 8, "seven session proxies and one manager proxy");
 });
 
-// packages/sdk/src/orchestration/<file> at 770919024 (runtime.ts with its version literal).
+// packages/sdk/src/orchestration/<file> at release 0.8.28 (runtime.ts with its version literal).
 const frozenHashes = {
     "agents.ts": "61fc49b358f703b5eef80184bb1b3c3df3c1dafb9b1037f01f84932b30e3b117",
     "index.ts": "623de4115fee67c79d2f08de192b99fe4b86f1cc2918b72bedd1958483949a39",
@@ -103,11 +103,11 @@ const frozenHashes = {
     "intake-wiring.ts": "e0fb80e51261152803667c99c72f8797ada8693946b237c740315d4cd65ce23d",
     "lifecycle.ts": "6708dc265d7e3c4f15d4ecf6e4e5c52271681b6cc7b70e6a995b3cbd7136ad29",
     "proxy-contract.ts": "2e72d6e598972c7fc2b6685bb9c8c431d987dfdd47221a79d03943fc36aaac4d",
-    "queue.ts": "b63da559a0c0f5bf2309c668bd29c7292d77ffbbefa2dc52e8ec3adfef7d6b3c",
-    "runtime.ts": "8fd60d82d163f1814a9e512b6c9948f63f14686725a0281e04ed7615ba0d0294",
+    "queue.ts": "fbdf4b56eed4259c12ccf46170763bc3ba324c74c4fb11af8ee758f98400fea1",
+    "runtime.ts": "eb0e269a4fb6e0c300752047d1e4bff84d11ec7243e696baff85aa91d61003b3",
     "signals.ts": "e990a17a08cfce7c92fa0724bbf34f03511c912d17bac3cf7954b980a5677b41",
     "state.ts": "12403e1763e7e59761eeab1256e560117fef8162cd773ddcc3eb920da9c1b46d",
-    "turn.ts": "67dd530522f10c2e9b1edd37c112ca5e3e7939a86a103c5a88dff28379b14035",
+    "turn.ts": "d4def54875adcf4688fecdd8e81ec0e4e711ade9fe1513fd1f5e467421edcb08",
     "utils.ts": "c248854c11b5ef2a74a6b9371d1b8325cdb2ee87c6a9f2e92daaba714d21c0d2",
     "workflow-turn-failure.ts": "8f1f412f4caba5c7f3b5a4f688160d8425cd1548bcbb5b046066705824b7474a",
 };
@@ -117,7 +117,7 @@ test("frozen 1.0.89 has exactly its files", () => {
 });
 
 for (const [name, hash] of Object.entries(frozenHashes)) {
-    test(`frozen 1.0.89 ${name} remains main's 770919024 content`, () => {
+    test(`frozen 1.0.89 ${name} remains the released 0.8.28 content`, () => {
         assert.equal(createHash("sha256").update(read(`${FROZEN}/${name}`)).digest("hex"), hash);
     });
 }

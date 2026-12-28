@@ -11,7 +11,7 @@ import { sameWorkspace, validateWorkspaceText } from "../workspace-check.js";
 import { planHoldRelease } from "../wait-affinity.js";
 import {
     buildShutdownWaitReason,
-    failPendingShutdown,
+    finalizePendingShutdown,
     getChildResultFromStatus,
     getStillRunningAgentIds,
     handleSubAgentAction,
@@ -125,6 +125,8 @@ export function detectFailedModelSwitch(events: Array<{ eventType?: string; data
     for (const event of events) {
         if (event?.eventType !== "tool.execution_complete") continue;
         const data = event.data || {};
+        // The text of another tool can have the same words, for example a file that the agent reads.
+        if ((data.toolName ?? data.name) !== "set_session_model") continue;
         const result = data.result ?? data.output;
         const content = typeof result === "string"
             ? result
@@ -2160,7 +2162,10 @@ export function* processTimer(
                         const timeoutMessage =
                             `Graceful ${state.pendingShutdown.mode} timed out after ${Math.round(SHUTDOWN_TIMEOUT_MS / 1000)}s ` +
                             `waiting for ${nowRunning.length} child session(s): ${nowRunning.join(", ") || "unknown"}`;
-                        yield* failPendingShutdown(runtime, timeoutMessage);
+                        // Issue 594: the session still ends as asked. A busy child has the command in its queue.
+                        // TLA+: docs/formal/session-orchestration/OwnedRetry.tla ShutdownDeadline
+                        ctx.traceInfo(`[orch] ${timeoutMessage}; ending anyway`);
+                        yield* finalizePendingShutdown(runtime);
                         return;
                     }
 

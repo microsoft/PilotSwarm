@@ -13463,14 +13463,16 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
 .ps-wf-bar.is-run > .ps-wf-bar-actions,
 .ps-wf-bar.is-run > .ps-wf-panes { flex: none; }
 /* "Rev 3" and the time taken never give way; the clock between them does (an ellipsis, then gone in a narrow header). */
-.ps-wf-bar.is-run > .ps-wf-bar-text { display: inline-flex; flex: 0 1 auto; min-width: min-content; white-space: nowrap; }
-.ps-wf-bar.is-run > .ps-wf-bar-text > .ps-wf-bar-rev,
-.ps-wf-bar.is-run > .ps-wf-bar-text > .ps-wf-bar-took { flex: none; }
-.ps-wf-bar.is-run > .ps-wf-bar-text > .ps-wf-bar-clock { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* A grid: its min-content leaves out the clock's column (minmax(0, auto)), also when the clock has a date (a Workflow that
+   started on another day). In a flex box the whole clock counts, and the row grows wider than the pane. */
+.ps-wf-bar.is-run > .ps-wf-bar-text { display: inline-grid; grid-template-columns: auto minmax(0, auto) auto; flex: 0 1 auto; min-width: min-content; white-space: nowrap; }
+.ps-wf-bar.is-run > .ps-wf-bar-text > .ps-wf-bar-rev { grid-area: 1 / 1; }
+.ps-wf-bar.is-run > .ps-wf-bar-text > .ps-wf-bar-clock { grid-area: 1 / 2; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ps-wf-bar.is-run > .ps-wf-bar-text > .ps-wf-bar-took { grid-area: 1 / 3; }
 /* The lineage chips give way before the line's words (an ellipsis; their name keeps the whole text). */
 .ps-wf-bar.is-run > .ps-wf-rerun-chip,
 .ps-wf-bar.is-run > [data-field="spawned-by"] {
-  display: inline-block; flex: 0 100 auto; min-width: 3em; max-width: 32em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start;
+  display: inline-block; flex: 0 10000 auto; min-width: 3em; max-width: 32em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start;
 }
 .ps-wf-bar.is-def-actions > .ps-wf-picker-group { flex: 0 1 auto; min-width: 44px; }
 .ps-wf-bar.is-def-actions > .ps-wf-head-actions { flex: none; }
