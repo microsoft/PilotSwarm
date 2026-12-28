@@ -1,7 +1,7 @@
 # Issue 619: Implementation Specification
 
 - **Base commit:** `f46e801aa` (`origin/main`)
-- **Product diff:** `+127 / -29` lines across 9 files (zero second resume registry)
+- **Product diff:** `+137 / -29` lines across 9 files (zero second resume registry)
 
 ## Overview
 
@@ -55,26 +55,26 @@ In `packages/sdk/api/src/api-client.js`:
 
 1. In `packages/app/web/src/auth/use-portal-auth.js`, pass `initial.provider === "entra"` into `renewalError(signInRequired)` inside `workspaceActions.getAccessToken`. Leave `handleUnauthorized(resume)` unchanged so `reconnects` stays the single resume registry.
 2. In `packages/app/web/src/lib/sent-prompt-store.js`, add `listSessions(owner)` scanning keys under `${keyOf(owner)}:` and decoding unique session IDs.
-3. In `packages/app/web/src/moa/session-outbox-link.js`, alias `child.outboxFlushPromises = parent.outboxFlushPromises` (migrating any in-flight `sessionId` promise first). On `unlink()`, restore `child`'s map, clear `child`'s local mirror (`setChildItems(sessionId, [])`), and call `parent._onAuthResume?.()` if `parent` holds an `authHold` item.
+3. In `packages/app/web/src/moa/session-outbox-link.js`, wrap `child.outboxFlushPromises` in a view scoped to `sessionId` on `parent.outboxFlushPromises`. `values()` yields only `sessionId` plus `ownFlushes`, so closing pane B never waits on chat A. On `unlink()`, restore `ownFlushes`, clear `child`'s mirror, and hand held work (`_onAuthResume`) or runnable pending work (`scheduleOutboxDispatch`) to `parent`.
 
 ### Step 7–9: Controller Outbox, Selectors, and Read-Only Composer
 
 In `packages/app/ui/core/src/controller.js`:
 
-1. In `restoreSentPrompts(sessionId)`, when `sessionId` is omitted, iterate `kept.listSessions?.(this._sentPromptOwner())` and call `this.restoreSentPrompts(id)`; invoke `this.restoreSentPrompts()` at the end of `start()`.
+1. In `restoreSentPrompts(sessionId, { unsentOnly = false } = {})`, when `sessionId` is omitted, iterate `kept.listSessions?.(this._sentPromptOwner())` and call `this.restoreSentPrompts(id, { unsentOnly: true })`. Filter to `item.phase === "pending" && item.attempted !== true` and skip `scheduleOutboxRecheck` when `unsentOnly` is `true`. Call `this.restoreSentPrompts()` at the end of `start()`.
 2. Exclude `item.authHold` in `getPendingOutboxItems(sessionId)`; include `item.authHold` when `attempted !== true` in `getEditableOutboxItems(sessionId)`.
-3. Set `readOnly: item.attempted === true` in `enterPendingPromptEdit` and return early from `setPrompt` when `currentUi.promptEdit?.readOnly` is `true`.
+3. Set `readOnly: item.attempted === true` in `enterPendingPromptEdit` and guard `setPrompt` whenever `promptEdit.readOnly` or live `sel?.attempted` is `true`. In `setSessionOutboxItems`, exit `promptEdit` with `restoreDraft: true` if the mirrored editable row becomes attempted, non-pending, or disappears.
 4. In `cancelOutboxItem`, skip `cancelPendingMessage` for a `pending` item when `item.authHold && item.attempted !== true`.
 5. In `queuePromptInOutbox`, set `item.authHold = true` when `this._authHold` is `true`.
-6. In `acknowledgeOutboxPrompt`, exclude `item.authHold && item.attempted !== true` from text-only fallback matching.
-7. In `dispatchPendingOutbox`, record `prevAttempted = Boolean(attemptedItem)`. On `error?.signInRequired`, set `this._authHold = true`, call `this._onAuthResume()`, update pending items to `authHold: true` (preserving `attempted: prevAttempted || error.requestSent !== false` on `mergedItem`), set status `"Waiting for sign-in"`, and rethrow.
+6. In `acknowledgeOutboxPrompt`, exclude every unattempted pending prompt (`item.phase === "pending" && item.attempted !== true`) from text-only fallback matching, both while held and during resume.
+7. In `dispatchPendingOutbox`, record `prevAttempted = Boolean(attemptedItem)`. On `error?.signInRequired`, set `this._authHold = true`, call `this._onAuthResume()`, hold pending items (preserving `attempted: prevAttempted || error.requestSent !== false`), set status `"Waiting for sign-in"`, and rethrow. For terminal errors, use `isSessionGoneError(error) || error?.status === 401 || error?.code === "UNAUTHORIZED"`.
 8. Add `_onAuthResume()` registering `this._resumeAuth` directly via `(this.transport?.api?.onUnauthorized || this.transport?.onUnauthorized)?.(this._resumeAuth)`.
 9. In `sendPrompt` under `if (promptEdit)`, exit edit mode with `restoreDraft: true` when `selectedOutboxItem?.authHold` is `true`.
 10. In `stop()`, clear `this._outboxDispatchTimers` and reset `this._authHold = false`.
 
 In `packages/app/ui/core/src/selectors.js`, count `heldCount` (`phase === "pending" && item.authHold`), show `${heldCount} waiting for sign-in` in the strip header, and set `phaseLabel` to `"waiting for sign-in"`.
 
-In `packages/app/ui/react/src/web-app.js`, expose `editReadOnly` from `promptEdit.readOnly` and include it in `selectedReadOnly`.
+In `packages/app/ui/react/src/web-app.js`, derive `selectedOutboxPhase` and `editReadOnly` live from the active `outbox` item and include `editReadOnly` in `selectedReadOnly`.
 
 ## File Ownership
 

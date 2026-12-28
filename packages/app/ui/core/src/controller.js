@@ -2924,8 +2924,7 @@ export class PilotSwarmUiController {
                 this.dispatch({ type: "ui/status", text: "Waiting for sign-in" });
                 throw error;
             }
-            const terminal = [401, 403, 404].includes(error?.status)
-                || ["UNAUTHORIZED", "FORBIDDEN", "NOT_FOUND", "SESSION_NOT_FOUND"].includes(error?.code);
+            const terminal = isSessionGoneError(error) || error?.status === 401 || error?.code === "UNAUTHORIZED";
             if (terminal) {
                 // Authorization refusals are terminal — retrying can't succeed.
                 // Mark the envelope rejected (renders as the red ✗, same as a

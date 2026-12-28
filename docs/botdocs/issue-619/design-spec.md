@@ -1,6 +1,6 @@
 # Issue 619: Hold Prompts Sent While Sign-In Is Needed
 
-- **Status:** Draft (round 3)
+- **Status:** Draft (round 4)
 - **Base commit:** `f46e801aa` (`origin/main`)
 - **Owner:** `@affandar`
 
@@ -116,6 +116,7 @@ Linked panes share `parent.outboxFlushPromises` to prevent duplicate concurrent 
 | Image attachment uploads | Unchanged. A failed upload before queueing keeps the draft and staged images in the composer. |
 | Sign-in flow itself | Unchanged. Issue `#622` handles sign-in flow changes separately. |
 | Server-side auth | Unchanged. No server route or token validator changes. |
+| Server `401` after a good renewal | Unchanged. If forced renewal returns a fresh token and the server still answers `401`, the bar shows and the prompt is refused as today. |
 | 10 ms retry on ordinary network errors | Unchanged (follow-up). When a non-auth network error occurs, `dispatchPendingOutbox` retries every 10 ms (up to ~100 sends/s and ~200 `sessionStorage` writes/s). |
 
 ## (g) Rejected alternatives
@@ -134,12 +135,12 @@ Linked panes share `parent.outboxFlushPromises` to prevent duplicate concurrent 
 | `ApiError` callers | `error.code` (`"UNAUTHORIZED"`) and `error.status` (`401`) stay identical. `signInRequired` and `requestSent` are optional. |
 | `ApiClientOptions` callers | `getAccessToken` and `onUnauthorized` gain optional parameters while keeping `=> void` return compatibility (`number`, `Promise<void>`). |
 | Non-interactive hosts | CLI host and dev/none auth leave `signInRequired` unset, so `401` stays terminal. |
-| Main + pane dispatch | `linkSessionOutbox` shares `parent.outboxFlushPromises`, clears `child`'s mirror on `unlink`, and hands held or runnable pending rows to `parent`. |
+| Main + pane dispatch | `linkSessionOutbox` scopes `child.outboxFlushPromises` to `sessionId` on `parent` so closing pane B never waits for chat A. `unlink` clears `child`'s mirror and hands held or runnable work to `parent`. |
 | Text-only live receipts | `acknowledgeOutboxPrompt` excludes `phase === "pending" && attempted !== true`, protecting unsent rows while held and during resume. |
 | Attempted and mirrored edits | Selecting an attempted row makes the composer read-only. `setSessionOutboxItems` exits `promptEdit` if another view claims or removes a mirrored editable row. |
-| Deleted chats on restore | `dispatchPendingOutbox` treats definitive `404` (`NOT_FOUND`/`SESSION_NOT_FOUND`) as terminal, stopping 10 ms retries. |
+| Deleted chats on send | `dispatchPendingOutbox` uses `isSessionGoneError` (`403`/`404`/`FORBIDDEN`/`NOT_FOUND`) plus `401`, making `404` terminal for every send to a deleted chat. |
 | Unopened chats on restore | Zero-arg `restoreSentPrompts()` uses `{ unsentOnly: true }` and skips `scheduleOutboxRecheck`, causing zero eager `getSessionEventsBefore` reads. |
-| Bundle budget | Eager startup JS measured `1,847,077` bytes on `f46e801aa` and `1,849,387` bytes on head (`+2,310` bytes; `613` bytes below `1,850,000`). |
+| Bundle budget | Eager startup JS measured `1,847,077` bytes on `f46e801aa` and `1,849,322` bytes on head (`+2,245` bytes; `678` bytes below `1,850,000`). |
 
 ## (i) Rules relaxed for this change
 
@@ -153,7 +154,7 @@ None.
 | `AccessTokenRequest` (`packages/sdk/api/index.d.ts`) | Exported interface `{ forceRefresh?: boolean }` for optional `getAccessToken` argument. |
 | `ApiClientOptions` (`packages/sdk/api/index.d.ts`) | Optional `request?: AccessTokenRequest` on `getAccessToken` and optional `resume?: () => void` on `onUnauthorized` (retaining `=> void`). |
 | `createSentPromptStore` (`packages/app/web/src/lib/sent-prompt-store.js`) | `listSessions(owner)` method returning stored session IDs for that owner. |
-| `PilotSwarmUiController` (`packages/app/ui/core/src/controller.js`) | Outbox flag `authHold`, fields `_authHold` and `_resumeAuth`, helper `_onAuthResume()`, and `promptEdit.readOnly`. Adds `{ unsentOnly }` on `restoreSentPrompts()` (zero eager receipt reads) and terminal `404` handling in `dispatchPendingOutbox`. |
+| `PilotSwarmUiController` (`packages/app/ui/core/src/controller.js`) | Outbox flag `authHold`, fields `_authHold` and `_resumeAuth`, helper `_onAuthResume()`, and `promptEdit.readOnly`. Adds `{ unsentOnly }` on `restoreSentPrompts()` with zero eager receipt reads. Uses `isSessionGoneError` in `dispatchPendingOutbox`, making `404` terminal for every send to a deleted chat. |
 | Composer selector (`packages/app/ui/react/src/web-app.js`) | `editReadOnly` boolean derived from `promptEdit.readOnly` to make attempted rows read-only in the textarea. |
 | Outbox overlay (`packages/app/ui/core/src/selectors.js`) | `"waiting for sign-in"` display label in the strip header and item `phaseLabel`. |
 

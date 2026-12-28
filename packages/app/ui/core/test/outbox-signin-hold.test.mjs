@@ -726,3 +726,112 @@ test("restored never-sent prompt for a deleted session (404 NOT_FOUND) stops imm
     assert.equal(sharedStore.list("entrauser-a", SID_B).length, 0);
     await after.controller.stop();
 });
+
+
+test("real pane close sequence (stop, suspend awaiting flush values, unlink) while chat A POST stays unresolved hands off B before sign-in and never re-raises the bar", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const reconnects = new Set();
+    const sentPrompts = makeSentPromptStore();
+    let needsSignIn = false;
+    let barShownCount = 0;
+    let blocked = false;
+    let releaseA = null;
+
+    // Faithfully mirror usePortalAuth.handleUnauthorized(resume) bar state.
+    const handleUnauthorized = (resume) => {
+        if (typeof resume === "function") reconnects.add(resume);
+        if (!needsSignIn) {
+            needsSignIn = true;
+            barShownCount += 1;
+        }
+    };
+    const signInOnce = () => {
+        needsSignIn = false;
+        const fns = [...reconnects];
+        reconnects.clear();
+        for (const fn of fns) fn();
+    };
+
+    const main = makeHarness({
+        sessionId: SID_A,
+        reconnects,
+        sentPrompts,
+        sendImpl: async (sid) => {
+            if (sid === SID_A) {
+                await new Promise((resolve) => { releaseA = resolve; });
+                return { queued: true };
+            }
+            if (blocked) {
+                handleUnauthorized();
+                throw new ApiError("could not renew sign-in", { code: "UNAUTHORIZED", status: 401, signInRequired: true, requestSent: false });
+            }
+            return { queued: true };
+        },
+    });
+    main.controller.transport.api.onUnauthorized = handleUnauthorized;
+
+    const panelB = makeHarness({
+        sessionId: SID_B,
+        reconnects,
+        sentPrompts: null,
+        sendImpl: async () => {
+            if (blocked) {
+                handleUnauthorized();
+                throw new ApiError("could not renew sign-in", { code: "UNAUTHORIZED", status: 401, signInRequired: true, requestSent: false });
+            }
+            return { queued: true };
+        },
+    });
+    panelB.controller.transport.api.onUnauthorized = handleUnauthorized;
+    const unlinkB = linkSessionOutbox(main.controller, panelB.controller, SID_B);
+
+    // 1. Chat A starts a slow POST that stays unanswered.
+    main.controller.setPrompt("slow send on A");
+    const sendA = main.controller.sendPrompt();
+    await settle();
+    assert.ok(releaseA, "chat A POST is in flight and unresolved");
+
+    // 2. Sign-in expires; ONLY pane B holds a prompt.
+    blocked = true;
+    panelB.controller.setPrompt("held on pane B");
+    await panelB.controller.sendPrompt();
+    await settle();
+    assert.equal(needsSignIn, true);
+    assert.equal(barShownCount, 1);
+
+    // 3. Exact LivePanel unmount/close sequence (MoaWorkspace.jsx:235 + 295-306):
+    //    child.stop() runs, then suspend clears timers, awaits child.outboxFlushPromises.values(), then calls unlink().
+    const stopPromise = panelB.controller.stop();
+    const suspendPromise = (async () => {
+        for (const timer of panelB.controller._outboxDispatchTimers?.values() || []) clearTimeout(timer);
+        panelB.controller._outboxDispatchTimers?.clear();
+        await Promise.allSettled([...(panelB.controller.outboxFlushPromises?.values() || [])]);
+        unlinkB();
+    })();
+    await Promise.all([stopPromise, suspendPromise]);
+
+    // 4. User signs in ONCE while chat A is STILL unresolved.
+    blocked = false;
+    signInOnce();
+    t.mock.timers.tick(20);
+    await settle();
+
+    // B must be sent once by main while A is still open; sign-in bar must stay gone.
+    assert.deepEqual(
+        main.sends.filter((s) => s.sessionId === SID_B).map((s) => s.text),
+        ["held on pane B"],
+        "pane B prompt must send once while chat A is still unresolved",
+    );
+    assert.equal(needsSignIn, false, "sign-in bar must not come back");
+    assert.equal(barShownCount, 1, "sign-in bar was only shown once");
+
+    // 5. Chat A eventually resolves; still no second sign-in bar or duplicate send.
+    releaseA();
+    await sendA;
+    t.mock.timers.tick(20);
+    await settle();
+    assert.equal(needsSignIn, false);
+    assert.equal(barShownCount, 1);
+    assert.equal(main.sends.filter((s) => s.sessionId === SID_B).length, 1);
+    await main.controller.stop();
+});
