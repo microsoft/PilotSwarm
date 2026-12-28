@@ -6,8 +6,9 @@
  *   - a held session stays held after 250 adopted events
  *   - sparse extra-only changes (>200) preserve unchanged paths only when
  *     continuity holds (with move-away-and-back control)
- *   - concurrent workspace updates between per-type reads never produce a
- *     mixed state (e.g., rev 1 reported held with rev 2's error)
+ *   - 250 opened events after a move recover a post-move opening without
+ *     leaking a pre-move opening
+ *   - concurrent updates between reads stay on one consistent event cut
  *   - sameAdoption is invariant to PostgreSQL JSONB object key ordering
  *
  * Run: node --test packages/sdk/test/unit/workspace-issue-623.test.mjs
@@ -73,6 +74,7 @@ describe("issue #623: getSessionWorkspace per-type event isolation", () => {
     let rootA;
     let repoDir;
     let logsDir;
+    let logsYDir;
     let homeDir;
     const W = { schema: 1, root: "a", folder: "repo", extra: { logs: { root: "a", folder: "logs" } } };
     const DEFAULTS = { workingFolder: null, extra: [{ name: "home", root: "a", folder: "home", home: true }] };
@@ -87,9 +89,11 @@ describe("issue #623: getSessionWorkspace per-type event isolation", () => {
         rootA = path.join(baseDir, "a");
         repoDir = path.join(rootA, "repo");
         logsDir = path.join(rootA, "logs");
+        logsYDir = path.join(rootA, "logs-y");
         homeDir = path.join(rootA, "home");
         fs.mkdirSync(repoDir, { recursive: true });
         fs.mkdirSync(logsDir, { recursive: true });
+        fs.mkdirSync(logsYDir, { recursive: true });
         fs.mkdirSync(path.join(homeDir, "notes"), { recursive: true });
         fs.writeFileSync(path.join(rootA, ".pilotswarm-export"), "");
         fs.writeFileSync(path.join(homeDir, "notes", "todo.md"), "- keep folders\n");
@@ -195,7 +199,6 @@ describe("issue #623: getSessionWorkspace per-type event isolation", () => {
         assert.equal(changedView.revision, 251);
         assert.equal(changedView.turnRevision, 1, "turnRevision fallback recovers rev 1 before turn_started");
 
-        // Interleaved changed(rev 1) -> opened(rev 1) -> changed(rev 2) + 250 adopted
         const WPlain = { schema: 1, root: "a", folder: "repo" };
         const interleaved = [
             ev(1, "session.workspace_changed", { workspace: WPlain, revision: 1, path: null, source: "create" }),
@@ -247,8 +250,6 @@ describe("issue #623: getSessionWorkspace per-type event isolation", () => {
 
     it("U5: 250 sparse extra-only changes preserve unchanged paths, while move-away-and-back outside the 200-window clears them", async () => {
         const base = folderBaseline();
-        // Realistic external-setter payloads: path: null on kept working folder,
-        // only the newly added extra carries extraPaths, removals carry none.
         const sparse250 = [
             ...base,
             ...Array.from({ length: 250 }, (_, i) => {
@@ -273,8 +274,6 @@ describe("issue #623: getSessionWorkspace per-type event isolation", () => {
         assert.equal(folders.find((f) => f.role === "working")?.available, true);
         assert.equal(folders.find((f) => f.name === "logs")?.available, true);
 
-        // Move-away-and-back control OUTSIDE the newest 200 changes (at rev 20 / rev 21):
-        // continuity was broken, so rev 1's opened paths MUST NOT leak back.
         const WOther = { schema: 1, root: "a", folder: "other" };
         const movedBack = [
             ...base,
@@ -303,10 +302,10 @@ describe("issue #623: getSessionWorkspace per-type event isolation", () => {
         assert.equal(movedView.extraPaths, undefined, "logs was removed and re-added without a new path: must stay absent");
     });
 
-    it("U6: concurrent revision 2 change and hold mid-read never mix revision 1 with revision 2's error", async () => {
+    it("U6: concurrent writes mid-read stay on one consistent cut (split-read interleavings and held-prompts bound)", async () => {
         const W2 = { schema: 1, root: "a", folder: "other" };
-        // Interleaving A: rev 2 + rev 2 unavailable commit AFTER workspace_changed reads rev 1
-        // and BEFORE workspace_unavailable executes its query (deterministic gate, no timers).
+        // Interleaving A: rev 2 + rev 2 unavailable commit after workspace_changed reads rev 1
+        // and before workspace_unavailable executes its query.
         const eventsA = [
             ev(1, "session.workspace_changed", { workspace: W, revision: 1, path: repoDir }),
             ev(2, "session.workspace_defaults", DEFAULTS),
@@ -335,8 +334,7 @@ describe("issue #623: getSessionWorkspace per-type event isolation", () => {
         assert.equal(viewA.status, "ready", "rev 1 must not be reported held with rev 2's error");
         assert.equal(viewA.lastError, null);
 
-        // Interleaving B: rev 2 change exists at cut time; rev 2 unavailable + queued user.message
-        // commit right after the cut read and before component reads run.
+        // Interleaving B: rev 2 exists at cut time; rev 2 unavailable + queued user.message commit after cut.
         const eventsB = [
             ev(1, "session.workspace_changed", { workspace: W, revision: 1, path: repoDir }),
             ev(2, "session.workspace_defaults", DEFAULTS),
@@ -362,5 +360,58 @@ describe("issue #623: getSessionWorkspace per-type event isolation", () => {
         assert.equal(viewB.status, "ready");
         assert.equal(viewB.lastError, null);
         assert.equal(viewB.heldPrompts, 0);
+
+        // Interleaving C (real base race): start already held with 1 queued prompt; append a second
+        // queued user.message right after the initial multi-type read. The bounded held-prompts read
+        // must exclude the late message (on base 25f8b38983, heldPrompts reads MAX_SAFE_INTEGER and returns 2).
+        const eventsC = [
+            ev(1, "session.workspace_changed", { workspace: W, revision: 1, path: repoDir }),
+            ev(2, "session.workspace_defaults", DEFAULTS),
+            ev(3, "session.workspace_unavailable", { code: "WORKSPACE_NOT_MOUNTED", message: "offline", workerNodeId: "w1" }),
+            ev(4, "user.message", { content: "first queued", workspaceQueued: true }),
+        ];
+        let injectedC = false;
+        const catalogC = {
+            getSessionEventsBefore: async (id, beforeSeq, limit = 1000, types) => {
+                const res = await makeCatalog(eventsC).getSessionEventsBefore(id, beforeSeq, limit, types);
+                if (!injectedC && Array.isArray(types) && types.length > 1) {
+                    injectedC = true;
+                    eventsC.push(ev(5, "user.message", { content: "late queued after initial read", workspaceQueued: true }));
+                }
+                return res;
+            },
+        };
+        const viewC = await makeMgmt(eventsC, { catalog: catalogC }).getSessionWorkspace("s1");
+        assert.equal(viewC.status, "unavailable");
+        assert.equal(viewC.heldPrompts, 1, "late user.message after the initial read must stay outside the cut");
+    });
+
+    it("U7: 250 opened events after a move recover a post-move opening, while a pre-move opening stays cleared", async () => {
+        const WMoved = { schema: 1, root: "a", folder: "repo", extra: { logs: { root: "a", folder: "logs-y", required: false } } };
+        // Post-move opening: logs moves from logs -> logs-y with no path, then rev 2 opens logs-y,
+        // then 250 rev-2 opened events carry the working path while omitting optional logs.
+        const postMove = [
+            ev(1, "session.workspace_changed", { workspace: W, revision: 1, path: repoDir, extraPaths: { logs: logsDir } }),
+            ev(2, "session.workspace_changed", { workspace: WMoved, revision: 2, path: null }),
+            ev(3, "session.workspace_opened", { revision: 2, path: repoDir, extraPaths: { logs: logsYDir } }),
+            ...Array.from({ length: 250 }, (_, i) => ev(4 + i, "session.workspace_opened", { revision: 2, path: repoDir })),
+        ];
+        const postView = await makeMgmt(postMove).getSessionWorkspace("s1");
+        assert.equal(postView.revision, 2);
+        assert.equal(postView.path, repoDir);
+        assert.deepEqual(postView.extraPaths, { logs: logsYDir }, "post-move opening for logs-y must be recovered past 250 opened events");
+
+        // Pre-move control: only rev 1 opened logs; rev 2 moved logs -> logs-y without opening it,
+        // followed by 250 rev-2 opened events omitting logs. Rev 1's path must NOT leak into rev 2.
+        const preMoveOnly = [
+            ev(1, "session.workspace_changed", { workspace: W, revision: 1, path: null, source: "create" }),
+            ev(2, "session.workspace_opened", { revision: 1, path: repoDir, extraPaths: { logs: logsDir } }),
+            ev(3, "session.workspace_changed", { workspace: WMoved, revision: 2, path: null }),
+            ...Array.from({ length: 250 }, (_, i) => ev(4 + i, "session.workspace_opened", { revision: 2, path: repoDir })),
+        ];
+        const preView = await makeMgmt(preMoveOnly).getSessionWorkspace("s1");
+        assert.equal(preView.revision, 2);
+        assert.equal(preView.path, repoDir);
+        assert.equal(preView.extraPaths, undefined, "pre-move opening for old logs must stay cleared after move to logs-y");
     });
 });

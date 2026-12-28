@@ -10,7 +10,7 @@
 | 1 | `packages/sdk/src/workspace-repo-agents.ts` | `sameAdoption` | Normalize `skipped` entries to `[kind, file, name ?? null, reason, source ?? null]` and non-empty `personal`/`loaded` groups to `[agents, skills]` before `JSON.stringify` so PostgreSQL `JSONB` key order never causes false mismatches. |
 | 2 | `packages/sdk/src/session-proxy.ts` | `noteWorkspaceAdoption` | Add `group(value)` returning `{ agents, skills }` when non-empty. Reload `previous.personal` and `previous.loaded`. Include both in `empty`. Abort without caching when lookup throws, and cache only confirmed writes. |
 | 3 | `packages/sdk/src/management-client.ts` | `getSessionWorkspace` | Read one `limit 1` cut event across the 8 relevant types to fix `cutSeq = headSeq + 1` (returning early when empty). Run the 7 single-type reads below `cutSeq` in `Promise.all`. |
-| 4 | `packages/sdk/src/management-client.ts` | `getSessionWorkspace` | Sort `changedEvents` and `openedEvents` by `seq` and run `replayPaths`. Bound `heldPrompts` by `cutSeq` and guard `turnRevision` with `changedEvents.length >= WINDOW`. Page backward within `MAX_PATH_PAGES = 5` if an unbroken folder still lacks a path. |
+| 4 | `packages/sdk/src/management-client.ts` | `getSessionWorkspace` | Bound `heldPrompts` by `cutSeq` and guard `turnRevision` with `changedEvents.length >= WINDOW`. Collect needed older `changed` and `opened` pages within `MAX_PATH_PAGES = 5` before running the original path loop once. |
 
 ## Detailed Change Rules
 
@@ -33,8 +33,8 @@
 - Keep `WINDOW = 200`, `MAX_PATH_PAGES = 5`, and the exact `SessionWorkspaceView` return shape.
 - Pin `cutSeq = headSeq + 1` from a 1-row read over the 6 workspace types, `session.turn_started`, and `user.message`.
 - Pass `beforeSeq = cutSeq` to all 7 parallel component reads and the conditional `user.message` read; pass `beforeSeq = turnSeq` (already `< cutSeq`) to the `turnRevision` fallback.
-- Reuse the exact existing path-replay rules inside `replayPaths(events)`.
-- Page backward only when `workspace` is non-null and `changedRows` or `openedRows` hit `WINDOW`. Also require an unbroken folder with no path across all retained `changedEvents`. Stop on progress exhaustion or `MAX_PATH_PAGES`.
+- Keep the original path-replay loop untouched and run it once after collecting bounded history.
+- For each current folder without a retained path after `sinceSeq`, page older `changed` rows only when continuity reaches `changedEvents[0]`. Page older `opened` rows when continuity reaches `changedEvents[0]` or `oldestOpened > sinceSeq`. Stop on progress exhaustion or `MAX_PATH_PAGES`.
 
 ## File Ownership
 

@@ -3339,81 +3339,111 @@ export class PilotSwarmManagementClient {
         // has its path only there.
         const folderKey = (folder: any) => (folder && typeof folder === "object" ? `${folder.root}\0${folder.folder ?? ""}` : "");
         const own = (map: any, name: string) => (map && typeof map === "object" && Object.prototype.hasOwnProperty.call(map, name) ? map[name] : undefined);
-        const replayPaths = (events: any[]) => {
-            let path: string | null = null;
-            let pathFolder = "";
-            const extraPaths: Record<string, string> = {};
-            const extraFolders: Record<string, string> = {};
-            let currentRecord: any = null;
-            let currentRevision = 0;
-            for (const event of events) {
-                const data = (event as any).data ?? {};
-                if ((event as any).eventType === "session.workspace_opened") {
-                    if (!currentRecord || Number(data.revision) !== currentRevision) continue;
-                    if (typeof data.path === "string") path = data.path;
-                    if (data.extraPaths && typeof data.extraPaths === "object") {
-                        for (const [name, value] of Object.entries(data.extraPaths)) {
-                            if (typeof value !== "string" || !own(currentRecord.extra, name)) continue;
-                            extraPaths[name] = value;
-                            extraFolders[name] = folderKey(own(currentRecord.extra, name));
-                        }
-                    }
-                    continue;
-                }
-                if ((event as any).eventType !== "session.workspace_changed") continue;
-                const record = data.workspace && typeof data.workspace === "object" ? data.workspace : null;
-                currentRecord = record;
-                currentRevision = Number(data.revision) || 0;
-                const key = folderKey(record);
-                if (key !== pathFolder) {
-                    path = null;
-                    pathFolder = key;
-                }
-                if (typeof data.path === "string") path = data.path;
-                for (const name of Object.keys(extraPaths)) {
-                    if (folderKey(own(record?.extra, name)) !== extraFolders[name]) {
-                        delete extraPaths[name];
-                        delete extraFolders[name];
-                    }
-                }
-                if (data.extraPaths && typeof data.extraPaths === "object") {
-                    for (const [name, value] of Object.entries(data.extraPaths)) {
-                        if (typeof value !== "string" || !own(record?.extra, name)) continue;
-                        extraPaths[name] = value;
-                        extraFolders[name] = folderKey(own(record?.extra, name));
-                    }
-                }
-            }
-            return { path, extraPaths };
-        };
-        let { path, extraPaths } = replayPaths([...changedEvents, ...openedEvents].sort((a: any, b: any) => Number(a.seq) - Number(b.seq)));
-        // If an unchanged folder still has no path because the 200-event window
-        // truncated, page backward within MAX_PATH_PAGES to verify continuity.
+        // When the 200-event window truncated and a current folder still lacks
+        // a path, collect older pages before running the path loop once.
         let changedMore = changedRows.length >= WINDOW;
         let openedMore = openedRows.length >= WINDOW;
         for (let page = 1; page < MAX_PATH_PAGES && workspace && (changedMore || openedMore); page++) {
-            const targetKey = folderKey(workspace);
-            const needWorking = path === null && changedEvents.every((e: any) => folderKey(e.data?.workspace) === targetKey);
-            const needExtras = Object.keys(workspace.extra ?? {}).some((name) => {
-                if (extraPaths[name]) return false;
-                const key = folderKey(own(workspace.extra, name));
-                return changedEvents.every((e: any) => folderKey(own(e.data?.workspace?.extra, name)) === key);
-            });
-            if (!needWorking && !needExtras) break;
-            const oldestChanged = Number(changedEvents[0]?.seq ?? 0);
             const oldestOpened = Number(openedEvents[0]?.seq ?? 0);
+            const folders: Array<{ name: string | null; key: string }> = [
+                { name: null, key: folderKey(workspace) },
+                ...Object.keys(workspace.extra ?? {}).map((name) => ({ name, key: folderKey(own(workspace.extra, name)) })),
+            ];
+            let wantChanged = false;
+            let wantOpened = false;
+            for (const { name, key } of folders) {
+                let sinceIdx = changedEvents.length - 1;
+                let found = false;
+                for (let i = changedEvents.length - 1; i >= 0; i--) {
+                    const data = (changedEvents[i] as any).data ?? {};
+                    const rec = data.workspace && typeof data.workspace === "object" ? data.workspace : null;
+                    const recKey = name === null ? folderKey(rec) : folderKey(own(rec?.extra, name));
+                    if (recKey !== key) break;
+                    sinceIdx = i;
+                    const val = name === null ? data.path : own(data.extraPaths, name);
+                    if (typeof val === "string") found = true;
+                }
+                if (found) continue;
+                const sinceSeq = Number(changedEvents[sinceIdx]?.seq ?? 0);
+                for (const o of openedEvents) {
+                    const oSeq = Number(o.seq);
+                    if (oSeq <= sinceSeq) continue;
+                    const oData = (o as any).data ?? {};
+                    const val = name === null ? oData.path : own(oData.extraPaths, name);
+                    if (typeof val !== "string") continue;
+                    let prev: any = null;
+                    for (let i = changedEvents.length - 1; i >= sinceIdx; i--) {
+                        if (Number(changedEvents[i].seq) < oSeq) { prev = changedEvents[i]; break; }
+                    }
+                    if (prev && Number(oData.revision) === (Number(prev.data?.revision) || 0)) {
+                        found = true;
+                        break;
+                    }
+                }
+                if (found) continue;
+                const reachesOldestChanged = sinceIdx === 0;
+                if (changedMore && reachesOldestChanged) wantChanged = true;
+                if (openedMore && (reachesOldestChanged || oldestOpened > sinceSeq)) wantOpened = true;
+            }
+            if (!wantChanged && !wantOpened) break;
+            const oldestChanged = Number(changedEvents[0]?.seq ?? 0);
             const [olderChangedRows, olderOpenedRows] = await Promise.all([
-                changedMore && oldestChanged > 0 ? read("session.workspace_changed", WINDOW, oldestChanged) : Promise.resolve([]),
-                openedMore && oldestOpened > 0 ? read("session.workspace_opened", WINDOW, oldestOpened) : Promise.resolve([]),
+                wantChanged && oldestChanged > 0 ? read("session.workspace_changed", WINDOW, oldestChanged) : Promise.resolve([]),
+                wantOpened && oldestOpened > 0 ? read("session.workspace_opened", WINDOW, oldestOpened) : Promise.resolve([]),
             ]);
             const olderChanged = bySeq(olderChangedRows, "session.workspace_changed").filter((e: any) => Number(e.seq) < oldestChanged);
             const olderOpened = bySeq(olderOpenedRows, "session.workspace_opened").filter((e: any) => Number(e.seq) < oldestOpened);
-            changedMore = olderChangedRows.length >= WINDOW && olderChanged.length > 0;
-            openedMore = olderOpenedRows.length >= WINDOW && olderOpened.length > 0;
+            if (wantChanged) changedMore = olderChangedRows.length >= WINDOW && olderChanged.length > 0;
+            if (wantOpened) openedMore = olderOpenedRows.length >= WINDOW && olderOpened.length > 0;
             if (olderChanged.length === 0 && olderOpened.length === 0) break;
             if (olderChanged.length > 0) changedEvents = [...olderChanged, ...changedEvents];
             if (olderOpened.length > 0) openedEvents = [...olderOpened, ...openedEvents];
-            ({ path, extraPaths } = replayPaths([...changedEvents, ...openedEvents].sort((a: any, b: any) => Number(a.seq) - Number(b.seq))));
+        }
+        const events = [...changedEvents, ...openedEvents]
+            .sort((a: any, b: any) => Number(a.seq) - Number(b.seq));
+        let path: string | null = null;
+        let pathFolder = "";
+        const extraPaths: Record<string, string> = {};
+        const extraFolders: Record<string, string> = {};
+        let currentRecord: any = null;
+        let currentRevision = 0;
+        for (const event of events) {
+            const data = (event as any).data ?? {};
+            if ((event as any).eventType === "session.workspace_opened") {
+                if (!currentRecord || Number(data.revision) !== currentRevision) continue;
+                if (typeof data.path === "string") path = data.path;
+                if (data.extraPaths && typeof data.extraPaths === "object") {
+                    for (const [name, value] of Object.entries(data.extraPaths)) {
+                        if (typeof value !== "string" || !own(currentRecord.extra, name)) continue;
+                        extraPaths[name] = value;
+                        extraFolders[name] = folderKey(own(currentRecord.extra, name));
+                    }
+                }
+                continue;
+            }
+            if ((event as any).eventType !== "session.workspace_changed") continue;
+            const record = data.workspace && typeof data.workspace === "object" ? data.workspace : null;
+            currentRecord = record;
+            currentRevision = Number(data.revision) || 0;
+            const key = folderKey(record);
+            if (key !== pathFolder) {
+                path = null;
+                pathFolder = key;
+            }
+            if (typeof data.path === "string") path = data.path;
+            for (const name of Object.keys(extraPaths)) {
+                if (folderKey(own(record?.extra, name)) !== extraFolders[name]) {
+                    delete extraPaths[name];
+                    delete extraFolders[name];
+                }
+            }
+            if (data.extraPaths && typeof data.extraPaths === "object") {
+                for (const [name, value] of Object.entries(data.extraPaths)) {
+                    if (typeof value !== "string" || !own(record?.extra, name)) continue;
+                    extraPaths[name] = value;
+                    extraFolders[name] = folderKey(own(record?.extra, name));
+                }
+            }
         }
         return {
             workspace,

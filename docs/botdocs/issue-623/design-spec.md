@@ -128,15 +128,15 @@ Five invariants hold after the fix:
 
 1. **Consistent event prefix:** One `LIMIT 1` cut read pins `cutSeq = headSeq + 1`. Every component read and dependent read uses `beforeSeq <= cutSeq`, so concurrent writes cannot mix revision 1 with revision 2's hold error.
 2. **No cross-type eviction:** 250 events of any one of the six workspace types never evict any other type.
-3. **Exact path replay order:** `changedEvents` and `openedEvents` are concatenated and sorted ascending by `Number(e.seq)` before `replayPaths` runs.
+3. **Exact path replay order:** `changedEvents` and `openedEvents` are collected first, then merged and sorted ascending by `Number(e.seq)` for one pass of the original path loop.
 4. **`turnRevision` fallback guard:** The fallback checks `changedEvents.length >= WINDOW`, so >200 `changed` events after `lastTurn` still recover the pre-turn revision in one `LIMIT 1` query.
-5. **Bounded continuity on >200 sparse folder events:** Suppose a kept folder still lacks a path and stayed unbroken across retained `changed` rows. `getSessionWorkspace` pages backward up to `MAX_PATH_PAGES = 5` (1,000 events) and replays the contiguous suffix in `seq` order. A move-away-and-back breaks continuity and keeps the path cleared.
+5. **Bounded continuity on >200 sparse folder events:** Before the path loop runs, each missing folder finds its latest contiguous `sinceSeq` in `changedEvents`. Older `changed` pages run only if continuity reaches `changedEvents[0]`. Older `opened` pages run only if continuity reaches `changedEvents[0]` or `oldestOpened > sinceSeq`, recovering post-move openings without leaking pre-move ones.
 
 ### What this adds
 
 - **Public API, fields, values, flags, exports, events, and stored columns:** None.
 - **Unconditional reads in `getSessionWorkspace`:** Replaces 2 calls (`[6 types]` limit `200`, `turn_started` limit `1`) with 1 cut call (`limit 1`) plus 7 single-type calls below `cutSeq`. The 7 calls use limit `200` for `changed` and `opened`, and limit `1` for `unavailable`, `available`, `adopted`, `defaults`, and `turn_started`. Net change: **+6 unconditional calls** on non-empty sessions, or **-1** on empty sessions.
-- **Conditional reads in `getSessionWorkspace`:** Keeps the `turnRevision` fallback (`limit 1`) and `heldPrompts` read (`user.message` limit `200`, bounded by `cutSeq`). Adds bounded backward path paging: at most 4 extra `limit 200` calls per truncated `changed` or `opened` stream. Paging runs only when an unbroken folder still lacks a path.
+- **Conditional reads in `getSessionWorkspace`:** Keeps the `turnRevision` fallback (`limit 1`) and `heldPrompts` read (`user.message` limit `200`, bounded by `cutSeq`). Adds bounded backward path paging: at most 4 extra `limit 200` calls per truncated `changed` or `opened` stream. Worst case across all conditional reads is 18 calls (2,207 rows); normal sessions under 200 folder events run 0 conditional path pages.
 
 ### Compatibility and portability
 

@@ -1,7 +1,7 @@
 # Issue 623 Test Specification
 
 **Base commit:** `microsoft/PilotSwarm` `main` at `25f8b38983` (0.8.28)
-**Rule:** Add new test files only. Do not edit or delete any line of an existing test file. Every new test case must fail on base `25f8b38983` for the expected reason before product code changes.
+**Rule:** Add new test files only. Do not edit or delete any line of an existing test file. Every new test case was executed against literal base `25f8b38983` and failed for the expected reason before product code changes.
 
 ## New Regression Test Files
 
@@ -9,26 +9,28 @@
 
 Uses a realistic catalog double implementing `getSessionEventsBefore` with `beforeSeq`, `limit`, and `eventTypes` filtering (matching `cms_get_session_events_before`), plus real filesystem roots for `canvasWorkspace`.
 
-| Case ID | Scenario | Expected result after fix | Expected failure on base `25f8b38983` |
+| Case ID | Scenario | Expected result after fix | Observed failure on base `25f8b38983` |
 |---|---|---|---|
-| `U1` | 250 `session.workspace_adopted` events after folder events (`changed`, `opened`, `defaults`, `turn_started`) | `getSessionWorkspace` returns identical `workspace`, `defaults`, `path`, `extraPaths`, `revision`, `turnRevision`, and `status` as without them; `canvasWorkspace` reads a file in `home`. | `workspace`, `defaults`, and `path` become `null`; `canvasWorkspace` fails with `the session has no folder "home"`. |
-| `U2a`–`U2e` | 250 events of each of the other five types (`workspace_defaults`, `workspace_available`, `workspace_unavailable`, `workspace_opened`, `workspace_changed`) plus interleaved `changed -> opened -> changed` order | For each type, the view matches the baseline view across folders, paths, `revision`, `turnRevision`, and `held` (`status`). | Folder, default, path, or `adopted` fields drop out when 250 events of another type fill the shared 200-event window. |
-| `U3` | Held session (`session.workspace_unavailable` after `changed`) followed by 250 `session.workspace_adopted` events | View stays `status: "unavailable"` with `lastError` intact, `workspace` intact, and `heldPrompts` counted. | `workspace` and `unavailable` fall outside the 200-event window, so `status` becomes `"none"` instead of `"unavailable"`. |
-| `U4` | `sameAdoption` compares reports whose `skipped`, `personal`, and `loaded` objects have PostgreSQL `JSONB` key order | `sameAdoption` returns `true` for equal content in different key orders and `false` on any real difference. | `sameAdoption` returns `false` because raw `JSON.stringify` depends on property order. |
-| `U5` | 250 sparse extra-only `workspace_changed` events (`path: null`, no kept `extraPaths.logs`) plus a move-away-and-back control outside the 200-event window | Unchanged `work` and `logs` paths survive and stay available to `workspaceFileFolders`; move-away-and-back keeps `path: null` and `logs` absent. | On base and on single-window reads, `path` and `extraPaths.logs` drop to `null`/`undefined`. |
-| `U6` | Deterministic mid-read interleaving where revision 2 `changed` and `unavailable` commit after `workspace_changed` reads revision 1 | View reports a consistent state (`revision: 1`, `status: "ready"`, `lastError: null`), never mixing revision 1 with revision 2's error. | Independent reads without a common `cutSeq` report `revision: 1` as `status: "unavailable"` with revision 2's error. |
+| `U1` | 250 `session.workspace_adopted` events after folder events (`changed`, `opened`, `defaults`, `turn_started`) | `getSessionWorkspace` matches the baseline view; `canvasWorkspace` reads `home/notes/todo.md`. | `workspace`, `defaults`, and `path` returned `null`; `status` returned `"none"`. |
+| `U2a`–`U2e` | 250 events of each of the other five types (`defaults`, `available`, `unavailable`, `opened`, `changed`) plus `changed -> opened -> changed` order | All five match their baseline views across folders, paths, `revision`, `turnRevision`, and `status`. | All five failed independently (`U2a`–`U2e` all dropped evicted folder, default, or adoption fields). |
+| `U3` | Held session (`session.workspace_unavailable` after `changed`) followed by 250 `session.workspace_adopted` events | View stays `status: "unavailable"` with `lastError`, `workspace`, `defaults`, and `heldPrompts: 1`. | `status` returned `"none"` instead of `"unavailable"`. |
+| `U4` | `sameAdoption` with PostgreSQL `JSONB` key order in `skipped`, `personal`, and `loaded` | Returns `true` for equal content in any key order and `false` on real changes. | Returned `false` instead of `true` because raw `JSON.stringify` depends on property order. |
+| `U5` | 250 sparse extra-only `workspace_changed` events (`path: null`, omitted kept `extraPaths.logs`) plus move-away-and-back control outside the 200-window | Unchanged `work` and `logs` paths survive; move-away-and-back keeps `path: null` and `logs` absent. | Failed: `kept working folder path survives 250 sparse extra-only changes` (`path` dropped to `null`). |
+| `U6` | Concurrent writes mid-read: rev-1/rev-2 split-read interleavings (A, B) and held session with late queued `user.message` after initial read (C) | All three interleavings return a single consistent prefix; C reports `heldPrompts: 1`. | Failed on C: `late user.message after the initial read must stay outside the cut` (returned `2`). |
+| `U7` | Move `logs` to `logs-y` without path, open `logs-y`, then 250 rev-2 `opened` events omitting optional `logs`, plus pre-move opening control | Post-move `logs-y` path is recovered; pre-move `logs` path stays cleared. | Failed on base (`revision` dropped to `0`) and on r2 (`post-move opening for logs-y must be recovered`). |
 
 ### 2. Local worker and PostgreSQL integration tests: `packages/sdk/test/local/workspace-issue-623.test.js`
 
-Runs real `PilotSwarmWorker`, real `PgSessionCatalog` on disposable PostgreSQL 16, real Copilot CLI, and the scripted model. Cold worker reopens stop worker A and start a fresh worker B so `noteWorkspaceAdoption` reloads from PostgreSQL.
+Runs real `PilotSwarmWorker`, real `PgSessionCatalog` on disposable PostgreSQL 16, real Copilot CLI, the scripted model, and `makeRunTurnHarness` for catalog failure injection.
 
-| Case ID | Scenario | Expected result after fix | Expected failure on base `25f8b38983` |
+| Case ID | Scenario | Expected result after fix | Observed failure on base `25f8b38983` |
 |---|---|---|---|
-| `L1` / `L3` | Session with own agent (`summarizer`) and repo agent (`reviewer`). Run Turn 1 on worker A, reopen on worker B, add `helper` on C, remove `summarizer` on D. | Cold reopen writes 0 events and 0 notes; add writes 1 event and 1 note (`added helper, removed none`); remove writes 1 event and 1 note (`added none, removed summarizer`). | Cold reopen writes a duplicate `session.workspace_adopted` event and duplicate `"Your own agents changed: added summarizer, removed none."` note. |
-| `L2` | Session with a skill loaded by path (`load_skill`) and repo content: fresh worker B opens next turn with no change | Zero new `session.workspace_adopted` events and zero adoption notes on worker B. | Worker B writes a duplicate `session.workspace_adopted` event and duplicate `"Loaded skills changed"` note. |
-| `L4` | E.1 personal-only proof: session with only a personal agent (`summarizer`), no repo items or skips. Run Turn 1, cold reopen Turn 2, remove `summarizer` Turn 3. | Turn 1 records 1 event and 1 initial note (`Your own agents available`); Turn 2 records 0; Turn 3 records 1 event and 1 removal note. | Turn 1 writes 0 `session.workspace_adopted` events and 0 notes because `empty` ignores `personal`. |
-| `L4b` | E.1 loaded-only proof: session with an attached folder, no repo or personal items and no skips. Load `custom-skill` by path, apply on Turn 2, cold reopen Turn 3. | Turn 2 records 1 event naming `loaded.skills: ["custom-skill"]` and 1 note (`Loaded skills available: custom-skill.`); Turn 3 writes 0 events and 0 notes. | Turn 2 writes 0 `session.workspace_adopted` events and 0 notes because `empty` ignores `loaded`. |
-| `L5` | Real PostgreSQL 16 `getSessionWorkspace` with 250 `session.workspace_adopted` rows persisted after folder events | `getSessionWorkspace` returns exact `workspace`, `defaults`, `path`, `revision`, and `turnRevision`. | `workspace`, `defaults`, and `path` return `null` from real PostgreSQL 16. |
+| `L1` / `L3` | Own agent (`summarizer`) and repo agent (`reviewer`). Run Turn 1 on worker A, reopen on worker B, add `helper` on C, remove `summarizer` on D. | Cold reopen writes 0 events and 0 notes; add writes 1 event and 1 note; remove writes 1 event and 1 note. | Failed: `cold reopen writes no duplicate adopted event: Expected 1 but got 2`. |
+| `L2` | Skill loaded by path (`load_skill`) with repo content: fresh worker B opens next turn with no change | Zero new `session.workspace_adopted` events and zero adoption notes on worker B. | Failed: `cold reopen writes no duplicate adopted event for loaded skill: Expected 2 but got 3`. |
+| `L4` | E.1 personal-only: only personal agent (`summarizer`), no repo items or skips. Run Turn 1, cold reopen Turn 2, remove `summarizer` Turn 3. | Turn 1 writes 1 event and 1 initial note; Turn 2 writes 0; Turn 3 writes 1 event and 1 removal note. | Failed: `personal-only session records its first workspace_adopted event: Expected 1 but got 0`. |
+| `L4b` | E.1 loaded-only: attached folder, no repo or personal items, no skips. Load `custom-skill` by path, apply Turn 2, cold reopen Turn 3. | Turn 2 writes 1 event (`loaded.skills: ["custom-skill"]`) and 1 note; Turn 3 writes 0. | Failed: `loaded-only session records its first workspace_adopted event: Expected 1 but got 0`. |
+| `L5` | Real PostgreSQL 16 `getSessionWorkspace` with 250 `session.workspace_adopted` rows after folder events | Returns exact `workspace`, `defaults`, `path`, `revision`, and `turnRevision`. | Failed: `Expected "{\"schema\":1,\"root\":\"repo\",\"folder\":\"app\"}" but got "null"`. |
+| `L6` | Failed `getSessionEventsBefore` lookup on unchanged cold reopen, and definite pre-write failure in `recordEvents` followed by warm recovery | Neither failure fabricates an event/note or advances `recordedAdoption`; warm recovery writes 1 event and 1 note. | Failed: `failed lookup must not write a false adoption event: Expected 0 but got 1`. |
 
 ## Targeted Test Commands
 
@@ -38,7 +40,7 @@ Run against a disposable local PostgreSQL 16 database with ambient `PG*` and `AZ
 # Build SDK
 npm run build --workspace=pilotswarm-sdk
 
-# New unit tests
+# New unit tests (11 cases: U1, U2a-U2e, U3, U4, U5, U6, U7)
 node --test packages/sdk/test/unit/workspace-issue-623.test.mjs
 
 # Existing workspace unit tests

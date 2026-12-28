@@ -9,6 +9,8 @@
  *   L4b  E.1: session with only a path-loaded skill (no repo or personal items, no skips) records
  *        its first event under loaded.skills and first note, then stays quiet on cold reopen
  *   L5   real PostgreSQL getSessionWorkspace with 250 workspace_adopted rows after folder events
+ *   L6   noteWorkspaceAdoption catalog lookup failure and pre-write failure do not fabricate or
+ *        cache adoption; recovery on the same handle writes exactly one record and one note
  *
  * Run: npx vitest run test/local/workspace-issue-623.test.js
  */
@@ -18,13 +20,15 @@ import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { deepStrictEqual } from "node:assert";
-import { describe, it } from "vitest";
+import { describe, it, vi } from "vitest";
 import { useSuiteEnv } from "../helpers/local-env.js";
-import { assertEqual } from "../helpers/assertions.js";
+import { assert, assertEqual } from "../helpers/assertions.js";
 import { createCatalog } from "../helpers/cms-helpers.js";
 import { scriptTurns, startScriptedModel } from "../helpers/scripted-model.mjs";
 import { registerScriptedProvider, FIXTURE_QUALIFIED_MODEL } from "../helpers/scripted-workers.js";
 import { createManagementClient } from "../helpers/local-workers.js";
+import { createFakeWorkspaceProvider } from "../helpers/fake-workspace-provider.mjs";
+import { makeRunTurnHarness } from "../helpers/run-turn-activity-harness.mjs";
 import { createBuiltInWorkspaceProvider, PilotSwarmClient, PilotSwarmWorker } from "../../src/index.ts";
 
 const TIMEOUT = 180_000;
@@ -394,6 +398,98 @@ describe("issue #623: cross-worker workspace adoption and PostgreSQL getSessionW
         } finally {
             await mgmt.stop();
             await catalog.close?.();
+        }
+    });
+
+    it("L6: adoption lookup failure and pre-write failure never fabricate or cache adoption, and recover cleanly on the next turn", { timeout: TIMEOUT }, async () => {
+        const rootDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ps-issue-623-l6-")));
+        const appDir = path.join(rootDir, "app");
+        fs.mkdirSync(appDir, { recursive: true });
+        try {
+            const provider = createFakeWorkspaceProvider({ roots: [{ name: "r", path: rootDir }] });
+            const report = { agents: ["reviewer"], skills: [], skipped: [], personal: { agents: ["summarizer"], skills: [] } };
+            const wsInput = { config: { workspace: { schema: 1, root: "r", folder: "app" } }, workspaceRevision: 1 };
+
+            // Part A: failed latest-event lookup on an unchanged cold reopen must not write a false
+            // initial event/note or cache recordedAdoption; when the lookup recovers, reopen stays silent.
+            let recordedA = undefined;
+            let lookupShouldFail = true;
+            const promptsA = [];
+            const hA = makeRunTurnHarness({
+                workspaceProvider: provider,
+                sessionExtras: {
+                    getWorkspaceState: () => ({ workspace: wsInput.config.workspace, adoption: report }),
+                    getRecordedAdoption: () => recordedA,
+                    setRecordedAdoption: (val) => { recordedA = val; },
+                    runTurn: vi.fn(async (prompt) => { promptsA.push(prompt); return { type: "completed", content: "ok", events: [] }; }),
+                },
+                catalogExtras: {
+                    getSessionEventsBefore: vi.fn(async (_id, _before, _limit, types) => {
+                        if (Array.isArray(types) && types.includes("session.workspace_adopted")) {
+                            if (lookupShouldFail) throw new Error("transient catalog read failure");
+                            return [{ seq: 1, eventType: "session.workspace_adopted", data: { revision: 1, ...report } }];
+                        }
+                        return [];
+                    }),
+                },
+            });
+
+            await hA.runTurn("s-l6-a", { ...wsInput, prompt: "cold turn with failed read", turnIndex: 1 });
+            assertEqual(hA.recordedEvents.filter((e) => e.eventType === "session.workspace_adopted").length, 0, "failed lookup must not write a false adoption event");
+            assertEqual(hA.recordedEvents.filter((e) => e.eventType === "system.message" && e.data?.workspaceAdoption).length, 0, "failed lookup must not write a false adoption note");
+            assertEqual(recordedA, undefined, "failed lookup must leave recordedAdoption undefined");
+            assert(!/available through the task tool|changed:/i.test(promptsA[0] ?? ""), `failed lookup must not inject note into prompt: ${promptsA[0]}`);
+
+            lookupShouldFail = false;
+            await hA.runTurn("s-l6-a", { ...wsInput, prompt: "cold turn after read recovers", turnIndex: 2 });
+            assertEqual(hA.recordedEvents.filter((e) => e.eventType === "session.workspace_adopted").length, 0, "recovered lookup matches stored event: still 0 writes");
+            assertEqual(hA.recordedEvents.filter((e) => e.eventType === "system.message" && e.data?.workspaceAdoption).length, 0, "recovered lookup matches stored event: still 0 notes");
+            deepStrictEqual(recordedA, report);
+
+            // Part B: definite pre-write failure on first adoption must not cache or emit a note;
+            // the next turn on the same warm handle retries and writes exactly one record and one note.
+            let recordedB = undefined;
+            let writeShouldFail = true;
+            const promptsB = [];
+            const persistedB = [];
+            const hB = makeRunTurnHarness({
+                workspaceProvider: provider,
+                sessionExtras: {
+                    getWorkspaceState: () => ({ workspace: wsInput.config.workspace, adoption: report }),
+                    getRecordedAdoption: () => recordedB,
+                    setRecordedAdoption: (val) => { recordedB = val; },
+                    runTurn: vi.fn(async (prompt) => { promptsB.push(prompt); return { type: "completed", content: "ok", events: [] }; }),
+                },
+                catalogExtras: {
+                    getSessionEventsBefore: vi.fn(async () => []),
+                    recordEvents: vi.fn(async (_id, evs) => {
+                        if (writeShouldFail && evs.some((e) => e.eventType === "session.workspace_adopted")) {
+                            throw new Error("definite pre-write catalog failure");
+                        }
+                        persistedB.push(...evs);
+                    }),
+                },
+            });
+
+            await hB.runTurn("s-l6-b", { ...wsInput, prompt: "first turn with failed write", turnIndex: 0 });
+            assertEqual(persistedB.filter((e) => e.eventType === "session.workspace_adopted").length, 0, "failed write persisted no adoption event");
+            assertEqual(persistedB.filter((e) => e.eventType === "system.message" && e.data?.workspaceAdoption).length, 0, "failed write must not emit an unbacked adoption note");
+            assertEqual(recordedB, undefined, "failed write must not advance handle cache");
+            assert(!/available through the task tool|changed:/i.test(promptsB[0] ?? ""), `failed write must not inject unbacked note: ${promptsB[0]}`);
+
+            writeShouldFail = false;
+            await hB.runTurn("s-l6-b", { ...wsInput, prompt: "second turn after write recovers", turnIndex: 1 });
+            assertEqual(persistedB.filter((e) => e.eventType === "session.workspace_adopted").length, 1, "recovery turn writes exactly one adoption event");
+            const notesB = persistedB.filter((e) => e.eventType === "system.message" && e.data?.workspaceAdoption);
+            assertEqual(notesB.length, 1, "recovery turn writes exactly one adoption note");
+            assert(String(notesB[0].data.content).includes("reviewer") && String(notesB[0].data.content).includes("summarizer"), `recovery note names adopted agents: ${notesB[0].data.content}`);
+            deepStrictEqual(recordedB, report);
+
+            await hB.runTurn("s-l6-b", { ...wsInput, prompt: "third turn steady state", turnIndex: 2 });
+            assertEqual(persistedB.filter((e) => e.eventType === "session.workspace_adopted").length, 1, "steady-state turn writes no duplicate event");
+            assertEqual(persistedB.filter((e) => e.eventType === "system.message" && e.data?.workspaceAdoption).length, 1, "steady-state turn writes no duplicate note");
+        } finally {
+            fs.rmSync(rootDir, { recursive: true, force: true });
         }
     });
 });
