@@ -1,6 +1,6 @@
 # Design spec: classify blob names once for storage stats and orphan cleanup (issue 627)
 
-Status: proposed.
+Status: implemented.
 Base: `origin/main` at `f46e801aaf`.
 
 ## (a) Summary
@@ -90,7 +90,8 @@ The exact rules of `classifyBlobName(name)` preserve `get_storage_stats` on ever
 
 `purge_orphaned_blobs` lists blobs with `includeMetadata: true`.
 Only `sessionState` (without an embedded `.tar.gz`), `epochSnapshot`, and unpinned `artifact` (`blob.metadata?.pinned !== "1"`) nominate a session for deletion.
-Both `other` and standalone `metadata` blobs never nominate a session, so cleanup deletes strictly less than on `origin/main`, never more.
+Both `other` and standalone `metadata` blobs never nominate a session.
+Live sessions, pinned artifacts, unknown-folder files, embedded-suffix states, and unpaired `.meta.json` blobs are never deleted.
 During deletion, it tracks which kinds nominated each orphan: `epochSnapshot` runs `deleteAllEpochs(sessionId)`, `sessionState` runs `delete(sessionId)` (removing both `<id>.tar.gz` and `<id>.meta.json`), and `artifact` runs `deleteArtifacts(sessionId)`.
 An artifact-only candidate runs only `deleteArtifacts(sessionId)`, so an unpaired `<id>.meta.json` stays untouched.
 Because a classified `epochSnapshot` cannot have `.e` inside its `sessionId`, no blob classified as `other` can ever be deleted.
@@ -125,7 +126,7 @@ Second trace: a deleted session `sess-gone` has unpinned `notes.md`, unpinned `t
 | Standalone `.meta.json` without a saved state | `sess-meta-only.meta.json` without `sess-meta-only.tar.gz` stays untouched, even when `artifacts/sess-meta-only/backup.tar.gz` is purged. |
 | Session IDs embedding `.tar.gz` or `.meta.json` | `job.tar.gz.old.tar.gz` keeps `origin/main` stats attribution via `statsSessionId` and is skipped during cleanup nomination. |
 | Epoch snapshots whose session ID contains `.e` | `foo.example.e1.tar.br` still classifies as `other` (matching `origin/main` `get_storage_stats`) and is never deleted by `purge_orphaned_blobs`, even if `foo.example.tar.gz` is purged. |
-| Approximate `blobsDeleted` counter | `purge_orphaned_blobs` adds 2 per orphan for legacy state plus `deleteArtifacts` count; epoch chains remain uncounted. |
+| Approximate `blobsDeleted` counter | `purge_orphaned_blobs` adds 2 only after `delete` or `deleteAllEpochs` runs; epoch chains stay uncounted, and artifact-only orphans contribute only `deleteArtifacts`'s count. |
 | Approximate `orphanedSizeMB` in `get_storage_stats` | `get_storage_stats` estimates orphaned size from average state and metadata sizes rather than summing each orphaned blob. |
 | Resource Manager instructions, cleanup schedule, and `purge_old_events` | Out of scope; no further fault was found in `purge_old_events`. |
 
