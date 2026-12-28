@@ -677,7 +677,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         return error;
     }
 
-    type OpenRequest = NonNullable<Awaited<ReturnType<NonNullable<IdentityTokenBrokerStore["findOpenRequest"]>>>>;
+    type OpenRequest = NonNullable<Awaited<ReturnType<NonNullable<IdentityTokenStore["findOpenRequest"]>>>>;
     const openPending = (req: IdentityTokenRequest & { owner: IdentityTokenOwner }, open: OpenRequest): PendingRequest => ({
         requestId: open.requestId, rootSessionId: req.rootSessionId, resource: req.resourceKey, owner: req.owner,
         action: String(open.action ?? ""), expiresAt: open.expiresAt, generation: open.generation,
