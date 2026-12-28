@@ -2,9 +2,9 @@
 
 ## Status
 
-Review round 5 approved the final product code with zero blockers and two minor wording notes in `design-spec.md`, both applied here.
+Review round 5 approved the final product code with zero blockers and two minor wording notes in `design-spec.md`, both applied.
 The branch is based on `origin/main` at `f46e801aaf`.
-The combine-mode F1 suite runs on this committed head; the complete suite (including real-model tests and HorizonDB) runs once later on the combined pull request.
+The combine-mode F1 suite passed with zero failures (`11,776` passed, `0` failed, `67` skipped, `4` expected fail); the complete suite (including real-model tests and HorizonDB) runs once later on the combined pull request.
 
 ## What changed and why
 
@@ -37,10 +37,21 @@ All commands ran on a Linux dev box with Node 24.22.1, ambient `PG*` and `AZURE_
 | `cd packages/sdk && npx vitest run test/local/resourcemgr-tools.test.js` | 1 passed, 0 failed |
 | `node scripts/check-repository-privacy.mjs` | 0 findings |
 
-### Combine-mode F1 suite
+### Combine-mode F1 suite (on committed head `5e16da0b0d`)
 
-Pending run on this committed head (populated right after F1 completes).
-The complete real-model suite, HorizonDB all-providers pass, and browser E2E suite are not run here; the complete suite runs once later on the combined pull request.
+| Command | Result |
+|---|---|
+| `cd packages/sdk && npm run build`, `cd packages/app && npm run build:mcp`, `npm run build:web --prefix packages/app`, `cd packages/horizon-store && npm run build` | Passed |
+| `node --env-file-if-exists=.env --test packages/sdk/test/unit/*.test.mjs packages/sdk/api/test/*.test.mjs` | 3,695 passed, 0 failed, 1 skipped |
+| `npm test --prefix packages/horizon-store` | 42 passed, 0 failed, 0 skipped (7 files) |
+| `npm test --prefix packages/app` (`test:host`, `test:cli`, `test:web`, `test:ui`, `test:mcp`) | 2,700 passed, 0 failed, 0 skipped |
+| `npm run test:deploy-scripts` | 405 passed, 0 failed, 43 skipped |
+| `npm run test:mcp-server` | 4 passed, 0 failed, 0 skipped |
+| `cd packages/sdk && npx vitest run --config vitest.suite.config.js --project local` | 4,934 passed, 0 failed, 23 skipped, 4 expected fail (452 passed, 7 skipped of 459 files) |
+
+Unique total across F1 combine suites: `11,776` passed, `0` failed, `67` skipped, `4` expected fail.
+Not run: `real-model step` (no real-model test is needed because nothing model-visible changed), HorizonDB all-providers pass, and browser E2E suite.
+The complete suite runs once later on the combined pull request.
 
 ## Review rounds
 
@@ -70,7 +81,7 @@ Rules relaxed for this change: none.
 
 | Gate | Status | Evidence |
 |---|---|---|
-| F1 — Full local suite (`combine`) | Pending | Runs on this committed head; complete suite runs once later on the combined PR. |
+| F1 — Full local suite (`combine`) | PASS | `11,776` passed, `0` failed, `67` skipped, `4` expected fail on local PG16; complete suite runs once later on the combined PR. |
 | F2 — No existing test edited | PASS | `git diff --name-status origin/main...HEAD` shows only one added test file. |
 | F3 — No workaround | PASS | Single pure `classifyBlobName` helper shared by both tools; no rule relaxation needed. |
 | F4 — Component formal model | N/A | No TLA+ model covers `resourcemgr-tools.ts`. |
