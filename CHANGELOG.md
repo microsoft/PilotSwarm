@@ -211,6 +211,28 @@ or non-ambient identity (a deployment without identity configuration has `defaul
 visibility, groups, queues and timestamps are unchanged; nothing is rebound later. A database that recorded an interim
 PR 457 build's identity migrations is refused (`IDENTITY_SCHEMA_HISTORY_MIXED`) and must be reset.
 
+### Messages that are in flight at the upgrade
+
+Session orchestration 1.0.90 checks a session message again before its text is used. A message that an earlier release
+queued, or that an earlier execution carried, has no admission for that check. Between two sessions of the ambient
+default identity it is delivered under the normal interaction rule. For any other pair it is refused, and a session that
+carried one runs one fixed wake instead. Two session messages that an earlier execution merged into one item have no
+single sender and are not delivered. An upgraded sender gets a refusal, not a loss, for a recipient that has not run a
+turn since the upgrade.
+
+### Fixes from the review of this change
+
+- `pilotswarm-store` reads `PILOTSWARM_CMS_FACTS_DATABASE_URL` and `PILOTSWARM_DB_AAD_USER` as the worker and the portal
+  do. A migration that stopped can continue after a database failover: the transition record names the database cluster by
+  its system identifier when the role may read it.
+- A STDIO MCP server that starts late, or starts again, gets a new relay ticket.
+- An agent `toolCeiling` that names a CLI tool (`bash`, `view`, `edit`) also allows that tool's permission requests.
+- Closing a session or the worker ends an HTTP MCP answer that still streams.
+- The fleet audit shows no session ID, target or details of another owner's private session, also to admins. The owner can
+  read the audit of such a session.
+- The sign-in dialog's buttons answer only the request they were shown with. The canvas source view never shows the text
+  of the session selected before. CORS allows the `x-pilotswarm-non-personal` header.
+
 ### Durable signals and webhooks never target a Run-as-me session
 
 `raiseSignal`, `createSignalEndpoint` and webhook bindings (`raise_signal`, `enqueue_prompt`, created or retargeted) that
