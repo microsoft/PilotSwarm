@@ -5,7 +5,7 @@
 ## Overview
 
 All product changes stay local to `ManagedSession` and `session-proxy.ts` with no renames, no moved code, no SQL migrations, and no orchestration version bump.
-Product diff stays under 400 total changed lines (about 291 additions, 102 deletions, 189 net).
+Product diff stays under 400 total changed lines (295 additions, 101 deletions, 194 net).
 
 | File | Responsibility |
 |---|---|
@@ -82,7 +82,7 @@ Inside `runTurn()`:
 
 1. Add `abortBounded(timeoutMs = TURN_LOSS_ABORT_TIMEOUT_MS)` returning `{ status: "ok" | "rejected" | "timeout", error? }`.
 2. Add `unwindAfterGuardLoss` for both guard catch blocks: capture pre-abort tasks, listen for idle, run `abortBounded()`, and run `endTurnShellsAfterLossInternal`. Set `this.unsettledRun = true` if abort fails, times out, or never idles.
-3. Keep `cancelBackgroundTasks` and `endTurnShellsAfterLoss` exported signatures unchanged; delegate to private `cancelBackgroundTasksInternal` and `endTurnShellsAfterLossInternal`.
+3. Keep `cancelBackgroundTasks` in place with a private `cancelTaskHooks` slot (preserving `.call(plainObj)` compatibility), and delegate `endTurnShellsAfterLoss` to private `endTurnShellsAfterLossInternal`.
 4. Record ended tasks from pre-abort tasks cleared by `abort()`, confirmed cancellations, and per-shell fallback `results[i].killed === true` (marking `partial` when `!confirmed`).
 5. Key private `knownShellLabels` by `listedShellTask(shell)` and prune it whenever `knownShells` updates or clears.
 

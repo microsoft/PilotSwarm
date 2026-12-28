@@ -1,6 +1,16 @@
 # Implementation Report: Background Commands Holding Turns Open (#467, #625)
 
-**Branch:** `waldemort/issue-467-control-tool-turn-boundaries-wait-wait-o` · **Base:** `25f8b38983` · **Issues:** #467, #625
+**Branch:** `waldemort/issue-467-control-tool-turn-boundaries-wait-wait-o` · **Base:** `f46e801aaf` (merged from `origin/main`) · **Issues:** #467, #625
+
+## Review Round 4 Status and Open Findings
+
+Four independent review rounds ran. Round 4 found **zero product blockers** and reported three items:
+
+| # | Severity | File | Status |
+|---|---|---|---|
+| 1 | Blocker (verification) | `implementation-report.md` | **Resolved here:** ran all 26 fake-timer cases (including R3-1, R3-2, R3-3) against unmodified `origin/main` product files; 26/26 failed behaviorally. |
+| 2 | Minor | `managed-session.ts` | **Open (left untouched post-review):** consume `this.cancelTaskHooks` synchronously at entry of `cancelBackgroundTasks` so a concurrent scoped cancel cannot borrow the slot. Tracked as a follow-up so reviewed product code stays exact. |
+| 3 | Minor | `impl-spec.md` | **Resolved here:** updated `impl-spec.md` to describe private `cancelTaskHooks` and exact line totals (295 additions, 101 deletions, 194 net). |
 
 ## What Changed and Why
 
@@ -18,7 +28,7 @@ Two product files changed (`+295 / -101`, 396 total changed lines, `+194` net) t
 ## Deviations from the Specs
 
 - Kept shell metadata inside a private bounded `knownShellLabels` map keyed by `listedShellTask(shell)` instead of adding fields to `ListedShell` in `process-tree.ts`.
-- Kept exported `ManagedSession` method signatures unchanged (including `.call(plainObj)` compatibility verified by `process-tree.test.mjs`) by using private `cancelTaskHooks` and `endTurnShellsAfterLossInternal`.
+- Kept exported `ManagedSession` method signatures unchanged (including `.call(plainObj)` compatibility verified by `process-tree.test.mjs`) using private `cancelTaskHooks` and `endTurnShellsAfterLossInternal`.
 - Replaced `probeLiveBackgroundWork` with a direct sync-throw-safe `probeTurnHoldingTasks` call.
 
 ## Review Rounds
@@ -28,21 +38,22 @@ Two product files changed (`+295 / -101`, 396 total changed lines, `+194` net) t
 | Round 1 | Changes required (11 findings) | Fixed all 11 findings. Added synchronous post-await boundary checks, `SteerTurnState` reminder confirmation, and guard/generation invalidation. Marked unsettled aborts, improved teardown evidence, restored exported `ManagedSession` signatures, strengthened real tests, updated `TurnConsistency.tla`, and completed the additions table. |
 | Round 2 | Changes required (9 findings) | Fixed all 9 findings. Separated `pendingWaitStaleAfterIdle` across unsettled `session.idle`, settled on rejected reminders, and caught sync `rpc.tasks.list()` throws. Dropped stale `lastLiveTasks`, returned `failureToolResult` on post-probe refusals, verified 23/23 base failures, tested two-handle eviction, and trimmed product diff to 393 changed lines. |
 | Round 3 | Changes required (5 findings) + F1 unit catch | Fixed all 5 findings and the `process-tree.test.mjs` `.call(plainObj)` unit catch. Consumed `takeUnsettledRun()` on throwing `runTurn` exits and marked in-flight reminders unsettled on guard unwind. Recorded abort-ended tasks inside `onFirstList`, proved 9/9 real-CLI base failures, and tightened stale-task test timing. |
+| Round 4 | Zero product blockers (1 doc/verification blocker, 2 minor) | Closed the verification gap (all 26/26 fake-timer cases verified failing on `origin/main`) and aligned `impl-spec.md`. One minor product note (`cancelTaskHooks` slot consumption) is documented at top and under Follow-ups. |
 
 ## Compatibility
 
 No existing test was edited or deleted, and no existing public SDK export, tool schema, event payload, SQL migration, or orchestration version changed.
-Verified via `git diff --stat origin/main...HEAD` and `git diff origin/main...HEAD -- packages/sdk/test/` (only the two new files `turn-background-tasks.test.js` and `turn-background-tasks-real-cli.test.js` appear under `packages/sdk/test/`).
+Verified via `git diff --stat origin/main...HEAD` and `git diff origin/main...HEAD -- packages/sdk/test/` (only `turn-background-tasks.test.js` and `turn-background-tasks-real-cli.test.js` appear under `packages/sdk/test/`).
 
 ## Gates
 
 | Gate | Status | Evidence |
 |---|---|---|
-| F1 Full local suite | Step 1 PASS; Step 2 runs on final approved head | SDK+API unit (3,686 pass, 0 fail), horizon-store unit (42 pass), app (2,640 pass), deploy-scripts (405 pass), MCP (0 fail). Combine mode: full `--project local` runs at finalize; complete suite runs once later on the combined PR. |
+| F1 Full local suite | Running (combine mode) | Complete SDK/API unit, horizon-store unit, app, deploy-scripts, MCP, and SDK `--project local` on PG16. Complete suite runs once later on the combined PR. |
 | F2 Existing tests | PASS | 0 existing test files edited or deleted (`git diff --stat origin/main...HEAD`). |
 | F3 No workaround | PASS | No unasked flags, knobs, or relaxed rules; `input.relax` is `null`. |
 | F4 Component model | PASS | `TurnConsistency.tla` updated (`F467`, `RunMidWait`, `// TLA+:` comment, `check-packet.sh` OK); 8/8 directed TLC cases verified. |
-| F5 Independent review | Pending Round 4 review | All findings from Rounds 1–3 and the F1 unit catch fixed; sealed for Round 4 review. |
+| F5 Independent review | 4 rounds (0 product blockers) | 4 cross-family review rounds completed; 1 minor post-review note documented above. |
 | F6 What this adds | PASS | Full inventory documented in `design-spec.md` and PR body. |
 | F7 No personal email | PASS | `check-repository-privacy.mjs` passed with 0 findings; owner cited only as `@affandar`; all commits use GitHub noreply author. |
 
@@ -52,23 +63,12 @@ Verified via `git diff --stat origin/main...HEAD` and `git diff origin/main...HE
 
 | Suite | Base Result | Individual Failure Causes |
 |---|---|---|
-| `turn-background-tasks.test.js` | 23/23 failed (0 missing exports) | Wait tools acknowledged instead of refused; stale wait kept; mid-turn row flipped to `waiting`; detached/idle spared watchdog; no live/ended logs; no reminder; hung `abort()` timed out. |
+| `turn-background-tasks.test.js` | 26/26 failed (0 missing exports) | Wait tools acknowledged instead of refused (1–8); parallel wait and Stop boundary races accepted (9); no probe-timeout log or sync-throw guard (10); stale wait kept (11); mid-turn row flipped to `waiting` (12); detached/idle spared watchdog (13); no reminders or confirmations (14–18); hung `abort()` timed out and rejected `abort()` never evicted (19–22); no ended-command logs (23); R3-1 hung `abort()` timed out (24); R3-2 `invalidateWarmSession` called 0 times (25); R3-3 no ended-command log line (26). |
 | `turn-background-tasks-real-cli.test.js` | 9/9 failed (all behavioral) | Async (1), `initial_wait` (2), detached-coexist (4), and native-idle-coexist (5) failed `success === false` (wait accepted); steer-bg (3) parked in 60s `waiting` instead of returning to `idle`; Stop (6) saw `state === "waiting"` instead of `"running"`; stale-wait drop (7) returned `"wait"` instead of `"completed"`; forgotten-cmd (8) and long-cmd (9) saw 0 reminders. |
 
-### Verification on Current Head
+### Final F1 Combine Run (Updated After Completion)
 
-| Command | Result | Details |
-|---|---|---|
-| `npm run build` (SDK + horizon-store + app web + app MCP) | PASS | 0 errors; product diff `+295 / -101` (396 total changed, `+194` net). |
-| `docs/formal/session-consistency` SANY + 8 directed TLC cases | PASS | 8/8 expected verdicts; `check-packet.sh` 197 cases SHA256SUMS OK. |
-| `npx vitest run test/local/turn-background-tasks.test.js` | PASS | 26/26 passed (includes R3-1, R3-2, R3-3, and R3-5 regressions). |
-| `npx vitest run test/local/turn-background-tasks-real-cli.test.js` | PASS | 9/9 passed (real Copilot CLI + scripted local model). |
-| `node --env-file-if-exists=.env --test packages/sdk/test/unit/*.test.mjs packages/sdk/api/test/*.test.mjs` | PASS | 3,686 passed, 0 failed, 1 skipped (includes `process-tree.test.mjs`). |
-| `npm test --prefix packages/horizon-store` | PASS | 42 passed, 0 failed. |
-| `npm test --prefix packages/app` | PASS | 2,640 passed, 0 failed, 19 skipped (tui, web, ui, mcp). |
-| `npm run test:deploy-scripts` | PASS | 405 passed, 0 failed, 43 skipped. |
-| `npm run test:mcp-server` | PASS | 0 failed. |
-| `node scripts/check-repository-privacy.mjs` | PASS | 3,637 indexed files; 0 findings. |
+*Pending F1 `--project local` completion on the merged head.*
 
 ## Changelog entry
 
@@ -80,12 +80,13 @@ Verified via `git diff --stat origin/main...HEAD` and `git diff origin/main...HE
 1. Show a portal status indicator when a turn is held open by an attached background command (owner brief C.6).
 2. Remove `session.wait_started` and `session.input_required_started` from `TURN_CONTROL_ELIGIBILITY_END_EVENTS` in `packages/app/ui/core/src/controller.js` (requires updating existing test `packages/app/ui/core/test/turn-control-controller.test.mjs`).
 3. Convert pre-call `blockedAfterTurnBoundary()` to return `resultType: "failure"` across all tools (requires updating existing test `packages/sdk/test/local/non-canvas-control-tool-refusals.test.js`).
+4. Minor from Round 4 review: consume `this.cancelTaskHooks` synchronously at entry of `cancelBackgroundTasks` so a concurrent scoped cancel cannot borrow the slot.
 
 ## Source References
 
 | Item | File | Commit |
 |---|---|---|
-| Wait guards, stale-wait drop, reminder, bounded abort, teardown logging | `packages/sdk/src/managed-session.ts` | HEAD |
-| Deferred mid-turn CMS row update and throwing unsettled-run eviction | `packages/sdk/src/session-proxy.ts` | HEAD |
+| Wait guards, stale-wait drop, reminder, bounded abort, teardown logging | `packages/sdk/src/managed-session.ts` | `77c8159012` |
+| Deferred mid-turn CMS row update and throwing unsettled-run eviction | `packages/sdk/src/session-proxy.ts` | `77c8159012` |
 | Formal model update (`F467`, `RunMidWait`) | `docs/formal/session-consistency/TurnConsistency.tla` | `2519bf8966` |
-| Fake-timer and real-CLI regression suites | `packages/sdk/test/local/turn-background-tasks*.test.js` | HEAD |
+| Fake-timer and real-CLI regression suites | `packages/sdk/test/local/turn-background-tasks*.test.js` | `77c8159012` |
