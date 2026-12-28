@@ -287,6 +287,13 @@ test("Duroxide snapshots are opt-in cumulative sums on the existing OTLP receive
                 return;
             }
             assert.doesNotMatch(JSON.stringify(requests), /PRIVATE_METRICS_/);
+            for (const name of ["duroxide.orchestration.errors", "duroxide.activity.errors"]) {
+                const { sum } = native[0].find(metric => metric.name === name);
+                assert.equal(sum.aggregationTemporality, 2, name);
+                assert.equal(sum.isMonotonic, true, name);
+                const categories = sum.dataPoints.map(point => point.attributes.find(a => a.key === "category")?.value.stringValue);
+                assert.deepEqual(categories.sort(), ["application", "configuration", "infrastructure", "poison"], name);
+            }
             for (const [name, field] of [
                 ["duroxide.orchestration.completions", "completions"],
                 ["duroxide.activity.successes", "activitySuccess"],

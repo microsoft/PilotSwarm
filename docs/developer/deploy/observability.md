@@ -104,6 +104,15 @@ collection. It sends the absolute counts as monotonic cumulative sums. If a
 counter stays at 4, the next export still reports 4. The standard temporality
 preference does not change these native sums or affect how they are sampled.
 
+These counters describe what Duroxide records, not distinct workload events.
+With the pinned Node binding (`0.2.4`), a local SQLite run reported six activity
+successes for three completed activities and two activity application errors
+for one failed activity. Orchestration starts can count turns. Completions can
+include failed executions and continue-as-new executions. Dispatcher and
+suborchestration fields can stay at zero even when work runs. The bridge does
+not correct or infer values. Validate these counters with your workload before
+using them for alerts.
+
 Each series has a numeric `duroxide.runtime.id` scoped to the worker process.
 A runtime restart starts a new series; use a unique `service.instance.id` to
 distinguish worker processes. The worker samples once before native shutdown
