@@ -56,23 +56,33 @@ git diff --name-status origin/main...HEAD -- "*migration*" "*orchestration*" CHA
 
 ## Test Results
 
-Results below reflect the verified targeted suites before running the F1 `combine` suite (updated after F1 completes):
+All targeted suites and the full F1 `combine` suite passed with zero failures on Node `24.22.1` and disposable PostgreSQL 16 (`max_connections = 1600`):
 
 | Suite | Command | Result |
 |---|---|---|
-| SDK API + TypeScript declarations | `node --test packages/sdk/api/test/*.test.mjs` | 84 passed, 0 failed |
-| Outbox sign-in hold unit suite | `node --test packages/app/ui/core/test/outbox-signin-hold.test.mjs` | 12 passed, 0 failed |
+| SDK unit + API + types | `node --env-file-if-exists=.env --test packages/sdk/test/unit/*.test.mjs packages/sdk/api/test/*.test.mjs` | 3,690 passed, 0 failed, 1 skipped |
+| Horizon store unit | `npm test --prefix packages/horizon-store` | 42 passed, 0 failed (7 files) |
+| Full `packages/app` suite | `npm test --prefix packages/app` | 2,712 passed (host 41, cli 19, web 402, ui 2,246, mcp 4 + 9 scripts), 0 failed |
+| Deploy scripts | `npm run test:deploy-scripts` | 405 passed, 0 failed, 43 skipped |
+| SDK non-model local suite (PG16) | `cd packages/sdk && npx vitest run --config vitest.suite.config.js --project local` | 4,934 passed, 0 failed, 23 skipped, 4 expected fail (452 passed files) |
 | Startup bundle budget | `node --test packages/app/web/test/bundle-lazy-split.test.mjs` | 1 passed, 0 failed (`1,849,322` / `1,850,000` B) |
-| Full `packages/app` suite | `npm test --workspace=pilotswarm` | host 41, cli 19, web 380 (22 skipped), ui 2,246, mcp 4 — 0 failed |
-| Repository privacy check | `node scripts/check-repository-privacy.mjs` | 0 findings across 3,639 files |
 | Playwright browser suites | `npx playwright test --config=packages/app/web/playwright.config.mjs packages/app/web/test/e2e/sign-in-prompt-hold.spec.mjs packages/app/web/test/e2e/sent-prompt-reload.spec.mjs packages/app/web/test/e2e/outbox-receipts.spec.mjs` | 12 passed, 0 failed |
-| F1 `combine` local suite (PG16) | Pending run on committed head | Pending |
+| Repository privacy check | `node scripts/check-repository-privacy.mjs` | 0 findings across 3,640 indexed files |
+
+### Full Runs and Deferred Suites (`combine`)
+
+| Run | Head | Result | Notes |
+|---|---|---|---|
+| `full-run-1-a19fdafa26.log` | `a19fdafa26` | Stopped (`test_setup`) | Login shell (`bash -lc`) reset `PATH` to Node `24.22.0` (26 setup failures) and report cited a forbidden trace filename (1 failure); fixed and re-run cleanly. |
+| `full-run-2-66aa2ff681.log` | `66aa2ff681` | **11,795 passed, 0 failed, 67 skipped** | Clean pass across all `combine` steps on Node `24.22.1` + PG16 (`max_connections = 1600`). |
+
+- **Not run in `combine` mode:** `real-model step (no real-model files named in test-spec.md; full real-model suite runs on the combined PR)` and `all-providers HorizonDB overlay (runs once on the combined PR)`.
 
 ## Gates
 
 | Gate | Status | Evidence |
 |---|---|---|
-| F1 — Full local suite (`combine`) | Pending | Running on committed head with disposable PG16 (`max_connections >= 1500`); real-model suite and HorizonDB overlay deferred to combined PR. |
+| F1 — Full local suite (`combine`) | PASS | `full-run-2-66aa2ff681.log`: 11,795 passed, 0 failed, 67 skipped on PG16; real-model step and HorizonDB overlay deferred to combined PR. |
 | F2 — No existing test edited | PASS | `git diff --name-status origin/main...HEAD -- "*test*" "*spec*"` shows only the 3 newly added test files. |
 | F3 — No workaround | PASS | Single `usePortalAuth` `reconnects` set; zero rules relaxed. |
 | F4 — Component formal model | N/A | No formal model covers browser portal auth/outbox; single-tab client change only. |
