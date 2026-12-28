@@ -2,19 +2,19 @@
 
 **Branch:** `waldemort/issue-467-control-tool-turn-boundaries-wait-wait-o` · **Base:** `f46e801aaf` (merged from `origin/main`) · **Issues:** #467, #625
 
-## Review Round 4 Status and Open Findings
+## Owner Revision
 
-Four independent review rounds ran. Round 4 found **zero product blockers** and reported three items:
+Per owner direction after Round 4, all three Round 4 items are now resolved in code, tests, and specs (no open Round 4 findings remain):
 
-| # | Severity | File | Status |
+| # | Severity | File | Resolution |
 |---|---|---|---|
-| 1 | Blocker (verification) | `implementation-report.md` | **Resolved here:** ran all 26 fake-timer cases (including R3-1, R3-2, R3-3) against unmodified `origin/main` product files; 26/26 failed behaviorally. |
-| 2 | Minor | `managed-session.ts` | **Open (left untouched post-review):** consume `this.cancelTaskHooks` synchronously at entry of `cancelBackgroundTasks` so a concurrent scoped cancel cannot borrow the slot. Tracked as a follow-up so reviewed product code stays exact. |
-| 3 | Minor | `impl-spec.md` | **Resolved here:** updated `impl-spec.md` to describe private `cancelTaskHooks` and exact line totals (295 additions, 101 deletions, 194 net). |
+| 1 | Blocker (verification) | `implementation-report.md` | Ran all 27 fake-timer cases (including R3-1, R3-2, R3-3, and R4-2) against unmodified `origin/main` product files; 27/27 failed behaviorally. |
+| 2 | Minor | `managed-session.ts` | Consumed `this.cancelTaskHooks` synchronously at entry of `cancelBackgroundTasks` before the first `await`, and added regression test R4-2 (fails on `origin/main` and on `2c761e7c9b`; passes with fix). |
+| 3 | Minor | `impl-spec.md` | Updated `impl-spec.md` to describe synchronous `cancelTaskHooks` consumption and exact line totals (296 additions, 101 deletions, 195 net). |
 
 ## What Changed and Why
 
-Two product files changed (`+295 / -101`, 396 total changed lines, `+194` net) to fix #467 and #625 together.
+Two product files changed (`+296 / -101`, 397 total changed lines, `+195` net) to fix #467 and #625 together.
 
 | Area | Change |
 |---|---|
@@ -38,7 +38,7 @@ Two product files changed (`+295 / -101`, 396 total changed lines, `+194` net) t
 | Round 1 | Changes required (11 findings) | Fixed all 11 findings. Added synchronous post-await boundary checks, `SteerTurnState` reminder confirmation, and guard/generation invalidation. Marked unsettled aborts, improved teardown evidence, restored exported `ManagedSession` signatures, strengthened real tests, updated `TurnConsistency.tla`, and completed the additions table. |
 | Round 2 | Changes required (9 findings) | Fixed all 9 findings. Separated `pendingWaitStaleAfterIdle` across unsettled `session.idle`, settled on rejected reminders, and caught sync `rpc.tasks.list()` throws. Dropped stale `lastLiveTasks`, returned `failureToolResult` on post-probe refusals, verified 23/23 base failures, tested two-handle eviction, and trimmed product diff to 393 changed lines. |
 | Round 3 | Changes required (5 findings) + F1 unit catch | Fixed all 5 findings and the `process-tree.test.mjs` `.call(plainObj)` unit catch. Consumed `takeUnsettledRun()` on throwing `runTurn` exits and marked in-flight reminders unsettled on guard unwind. Recorded abort-ended tasks inside `onFirstList`, proved 9/9 real-CLI base failures, and tightened stale-task test timing. |
-| Round 4 | Zero product blockers (1 doc/verification blocker, 2 minor) | Closed the verification gap (all 26/26 fake-timer cases verified failing on `origin/main`) and aligned `impl-spec.md`. One minor product note (`cancelTaskHooks` slot consumption) is documented at top and under Follow-ups. |
+| Round 4 | Zero product blockers (1 verification blocker, 2 minor) | Closed all three items under Owner Revision: proved 27/27 fake-timer base failures, consumed `cancelTaskHooks` before the first `await` (test R4-2), and aligned `impl-spec.md`. |
 
 ## Compatibility
 
@@ -53,7 +53,7 @@ Verified via `git diff --stat origin/main...HEAD` and `git diff origin/main...HE
 | F2 Existing tests | PASS | 0 existing test files edited or deleted (`git diff --stat origin/main...HEAD`). |
 | F3 No workaround | PASS | No unasked flags, knobs, or relaxed rules; `input.relax` is `null`. |
 | F4 Component model | PASS | `TurnConsistency.tla` updated (`F467`, `RunMidWait`, `// TLA+:` comment, `check-packet.sh` OK); 8/8 directed TLC cases verified. |
-| F5 Independent review | 4 rounds (0 product blockers) | 4 cross-family review rounds completed; 1 minor post-review note documented above. |
+| F5 Independent review | Pending Round 5 review | All Round 4 items resolved in Owner Revision; sealed for Round 5 review. |
 | F6 What this adds | PASS | Full inventory documented in `design-spec.md` and PR body. |
 | F7 No personal email | PASS | `check-repository-privacy.mjs` passed with 0 findings; owner cited only as `@affandar`; all commits use GitHub noreply author. |
 
@@ -63,7 +63,7 @@ Verified via `git diff --stat origin/main...HEAD` and `git diff origin/main...HE
 
 | Suite | Base Result | Individual Failure Causes |
 |---|---|---|
-| `turn-background-tasks.test.js` | 26/26 failed (0 missing exports) | Wait tools acknowledged instead of refused (1–8); parallel wait and Stop boundary races accepted (9); no probe-timeout log or sync-throw guard (10); stale wait kept (11); mid-turn row flipped to `waiting` (12); detached/idle spared watchdog (13); no reminders or confirmations (14–18); hung `abort()` timed out and rejected `abort()` never evicted (19–22); no ended-command logs (23); R3-1 hung `abort()` timed out (24); R3-2 `invalidateWarmSession` called 0 times (25); R3-3 no ended-command log line (26). |
+| `turn-background-tasks.test.js` | 27/27 failed (0 missing exports) | Wait tools acknowledged (1–8); boundary races accepted (9); no probe-timeout log or sync-throw guard (10); stale wait kept (11); row flipped to `waiting` (12); detached/idle spared watchdog (13); no reminders (14–18); hung/rejected `abort()` issues (19–22); no ended-command logs (23); R3-1 hung `abort()` timed out (24); R3-2 no eviction (25); R3-3 no ended log (26); R4-2 no pre-abort probe on base, and borrowed hook logged `keep-A` on `2c761e7c9b` (27). |
 | `turn-background-tasks-real-cli.test.js` | 9/9 failed (all behavioral) | Async (1), `initial_wait` (2), detached-coexist (4), and native-idle-coexist (5) failed `success === false` (wait accepted); steer-bg (3) parked in 60s `waiting` instead of returning to `idle`; Stop (6) saw `state === "waiting"` instead of `"running"`; stale-wait drop (7) returned `"wait"` instead of `"completed"`; forgotten-cmd (8) and long-cmd (9) saw 0 reminders. |
 
 ### Final F1 Combine Run (Merged Head)
@@ -73,7 +73,7 @@ Every suite below ran on the committed merged head with `PS_TEST_SECOND_MODEL=az
 
 | Suite | Result | Counts |
 |---|---|---|
-| `npm run build` (SDK, horizon-store, app web, app MCP) | PASS | 0 errors; product diff `+295 / -101` (396 changed, `+194` net) |
+| `npm run build` (SDK, horizon-store, app web, app MCP) | PASS | 0 errors; product diff `+296 / -101` (397 changed, `+195` net) |
 | SDK + API unit (`test/unit/*.test.mjs`, `api/test/*.test.mjs`) | PASS | 3,686 passed, 0 failed, 1 skipped |
 | `packages/horizon-store` unit | PASS | 42 passed, 0 failed |
 | `packages/app` (web, ui, mcp) | PASS | 2,640 passed, 0 failed, 19 skipped |
@@ -97,7 +97,6 @@ Not run in this `combine` PR: `real-model step` (no prompt or provider-adapter e
 1. Show a portal status indicator when a turn is held open by an attached background command (owner brief C.6).
 2. Remove `session.wait_started` and `session.input_required_started` from `TURN_CONTROL_ELIGIBILITY_END_EVENTS` in `packages/app/ui/core/src/controller.js` (requires updating existing test `packages/app/ui/core/test/turn-control-controller.test.mjs`).
 3. Convert pre-call `blockedAfterTurnBoundary()` to return `resultType: "failure"` across all tools (requires updating existing test `packages/sdk/test/local/non-canvas-control-tool-refusals.test.js`).
-4. Minor from Round 4 review: consume `this.cancelTaskHooks` synchronously at entry of `cancelBackgroundTasks` so a concurrent scoped cancel cannot borrow the slot.
 
 ## Source References
 

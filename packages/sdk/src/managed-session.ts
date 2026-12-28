@@ -6611,6 +6611,7 @@ export class ManagedSession {
         select?: (task: { id: string; startedAt?: unknown }) => boolean;
     } = {}): Promise<number> {
         const hooks = this.cancelTaskHooks ?? undefined;
+        if (hooks) this.cancelTaskHooks = null;
         const windows: ReadonlyArray<{ since: number; until: number }> | null = startedWithin === undefined ? null
             : "since" in startedWithin ? [startedWithin] : startedWithin;
         const startedInScope = (task: { startedAt?: unknown }) => {

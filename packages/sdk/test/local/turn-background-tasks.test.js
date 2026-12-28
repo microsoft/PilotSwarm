@@ -863,4 +863,79 @@ describe("issues #467 & #625: background task wait guards, stale wait drop, row 
         expect(endedLine).toContain("ended-by-abort-A");
         expect(endedLine).toContain("job A");
     });
+
+    it("consumes cancelTaskHooks synchronously at entry so a concurrent scoped cancel cannot borrow them (R4-2)", async () => {
+        vi.useFakeTimers();
+        const t0 = Date.now();
+        const logs = [];
+        const guardFirstList = deferred();
+        let listCalls = 0;
+        let scopedDone = false;
+        const fake = new FakeCopilotSession();
+        fake.rpc = {
+            tasks: {
+                list: vi.fn(() => {
+                    listCalls += 1;
+                    // Call 1: guard pre-abort probe sees A (old), B (new), and C (ended by abort).
+                    if (listCalls === 1) {
+                        return Promise.resolve({
+                            tasks: [
+                                { id: "keep-A", type: "shell", status: "running", attachmentMode: "attached", description: "older job A", startedAt: t0 },
+                                { id: "scoped-B", type: "shell", status: "running", attachmentMode: "attached", description: "scoped job B", startedAt: t0 + 10_000 },
+                                { id: "aborted-C", type: "shell", status: "running", attachmentMode: "attached", description: "aborted job C", startedAt: t0 },
+                            ],
+                        });
+                    }
+                    // Call 2: guard's own first cancel listing (held while a concurrent scoped cancel runs).
+                    if (listCalls === 2) return guardFirstList.promise;
+                    // Call 3: concurrent scoped cancel (e.g. Stop with startedWithin) lists A and B, filtering to B only.
+                    if (listCalls === 3) {
+                        return Promise.resolve({
+                            tasks: [
+                                { id: "keep-A", type: "shell", status: "running", attachmentMode: "attached", description: "older job A", startedAt: t0 },
+                                { id: "scoped-B", type: "shell", status: "running", attachmentMode: "attached", description: "scoped job B", startedAt: t0 + 10_000 },
+                            ],
+                        });
+                    }
+                    // Call 4: concurrent scoped cancel confirms B is gone.
+                    if (listCalls === 4) {
+                        return Promise.resolve({
+                            tasks: [{ id: "keep-A", type: "shell", status: "running", attachmentMode: "attached", description: "older job A", startedAt: t0 }],
+                        });
+                    }
+                    // Call 5+: guard round 2 hangs so only guard's own first list (not the scoped call!) determines abort-ended tasks.
+                    return new Promise(() => {});
+                }),
+                cancel: vi.fn(async ({ id }) => ({ cancelled: id === "scoped-B" && !scopedDone })),
+            },
+        };
+        const m = new ManagedSession("hooks-not-borrowed", fake, { turnInactivityTimeoutMs: 0, turnTimeoutMs: 2_000 });
+        const turnPromise = m.runTurn("go", { trace: (msg) => logs.push(msg) });
+
+        // Advance past turn timeout so guard enters cancelBackgroundTasks and awaits guardFirstList (call 2).
+        await vi.advanceTimersByTimeAsync(2_100);
+        expect(listCalls).toBe(2);
+
+        // Concurrent scoped cancel (like Stop with startedWithin) runs while guardFirstList is still pending.
+        const scopedCancelled = await m.cancelBackgroundTasks({ startedWithin: { since: t0 + 5_000, until: t0 + 20_000 }, rounds: 2 });
+        expect(scopedCancelled).toBe(1);
+        scopedDone = true;
+
+        // Now resolve guard's own first listing: C was ended by abort, while A and B were still in the guard's snapshot (cancel returns false for A, scoped cancel already ran on B).
+        guardFirstList.resolve({
+            tasks: [
+                { id: "keep-A", type: "shell", status: "running", attachmentMode: "attached", description: "older job A", startedAt: t0 },
+                { id: "scoped-B", type: "shell", status: "running", attachmentMode: "attached", description: "scoped job B", startedAt: t0 + 10_000 },
+            ],
+        });
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect((await turnPromise).type).toBe("error");
+
+        const endedLine = logs.find((l) => /ended .* background task/.test(l));
+        expect(endedLine).toBeTruthy();
+        // Guard logged C (genuinely ended by abort), and did NOT falsely log A (filtered out by concurrent scoped cancel) or B (cancelled by scoped call)!
+        expect(endedLine).toContain("aborted-C");
+        expect(endedLine).not.toContain("keep-A");
+        expect(endedLine).not.toContain("scoped-B");
+    });
 });
