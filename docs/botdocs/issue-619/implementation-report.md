@@ -62,7 +62,7 @@ Results below reflect the verified targeted suites before running the F1 `combin
 |---|---|---|
 | SDK API + TypeScript declarations | `node --test packages/sdk/api/test/*.test.mjs` | 84 passed, 0 failed |
 | Outbox sign-in hold unit suite | `node --test packages/app/ui/core/test/outbox-signin-hold.test.mjs` | 12 passed, 0 failed |
-| Startup bundle & policy checks | `node --test packages/app/web/test/bundle-lazy-split.test.mjs packages/app/web/test/no-tui-traces.test.mjs` | 4 passed, 0 failed (`1,849,322` / `1,850,000` B) |
+| Startup bundle budget | `node --test packages/app/web/test/bundle-lazy-split.test.mjs` | 1 passed, 0 failed (`1,849,322` / `1,850,000` B) |
 | Full `packages/app` suite | `npm test --workspace=pilotswarm` | host 41, cli 19, web 380 (22 skipped), ui 2,246, mcp 4 — 0 failed |
 | Repository privacy check | `node scripts/check-repository-privacy.mjs` | 0 findings across 3,639 files |
 | Playwright browser suites | `npx playwright test --config=packages/app/web/playwright.config.mjs packages/app/web/test/e2e/sign-in-prompt-hold.spec.mjs packages/app/web/test/e2e/sent-prompt-reload.spec.mjs packages/app/web/test/e2e/outbox-receipts.spec.mjs` | 12 passed, 0 failed |
