@@ -11895,6 +11895,7 @@ function PromptComposer({ controller, mobile, compact = false, active = true, on
             selectedOutboxPhase: state.ui.promptEdit?.sessionId === activeSessionId
                 ? state.ui.promptEdit?.phase || null
                 : null,
+            editReadOnly: state.ui.promptEdit?.sessionId === activeSessionId && state.ui.promptEdit?.readOnly === true,
             // Raw reference (stable across renders) — image entries are
             // filtered at render time so the shallow-equal selector holds.
             promptAttachments: state.ui.promptAttachments || EMPTY_ARRAY,
@@ -11922,7 +11923,7 @@ function PromptComposer({ controller, mobile, compact = false, active = true, on
     const touchKeyboard = useMediaQuery(TOUCH_KEYBOARD_MEDIA_QUERY);
     const selectedQueued = promptState.selectedOutboxPhase === "queued";
     const selectedCancelling = promptState.selectedOutboxPhase === "cancelling";
-    const selectedReadOnly = selectedQueued || selectedCancelling;
+    const selectedReadOnly = selectedQueued || selectedCancelling || promptState.editReadOnly;
     const placeholder = (mobile || narrow) && !promptState.editingPending ? (promptState.answerMode ? "Answer…" : "Message…") : promptState.answerMode
         ? "Type an answer and press Enter"
         : promptState.editingPending

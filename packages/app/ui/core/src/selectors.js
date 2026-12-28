@@ -4294,8 +4294,8 @@ export function selectOutboxOverlayBlocks(state, maxWidth = 80, options = {}) {
     const turnRunning = state.sessions.byId?.[sessionId]?.status === "running";
     const messages = entries.map((entry) => entry.message);
     const queuedCount = messages.filter((message) => message.pendingPhase === "queued").length;
-    const heldCount = entries.filter(({ item }) => item.phase === "pending" && item.waitingForSignIn).length;
-    const pendingCount = entries.filter(({ item }) => item.phase === "pending" && !item.waitingForSignIn).length;
+    const heldCount = entries.filter(({ item }) => item.phase === "pending" && item.authHold).length;
+    const pendingCount = messages.filter((message) => message.pendingPhase === "pending").length - heldCount;
     const steeringCount = messages.filter((message) => message.pendingPhase === "steering").length;
     const cancellingCount = messages.filter((message) => message.pendingPhase === "cancelling").length;
     const rejectedCount = messages.filter((message) => message.pendingPhase === "rejected").length;
@@ -4332,7 +4332,7 @@ export function selectOutboxOverlayBlocks(state, maxWidth = 80, options = {}) {
             phase: item.phase,
             // The orchestration reads a cancel when it drains, after the running turn.
             phaseLabel: item.phase === "cancelling" && turnRunning ? "Cancelling · takes effect when the turn ends"
-                : item.waitingForSignIn ? "waiting for sign-in"
+                : item.authHold ? "waiting for sign-in"
                     : OUTBOX_PHASE_LABELS[item.phase] || null,
             notice: item.phase === "undelivered" ? formatFifoOverflowItemNotice(item.overflowNotice)
                 : item.unconfirmed ? "The page reloaded before the server answered. If this message does not run, copy it, cancel it and send it again."

@@ -78,11 +78,7 @@ export class ApiClient {
         this.socket = null;
         this.socketOpenPromise = null;
         this.reconnectTimer = null;
-        this.authResumes = new Set();
-        this.resumeSocket = () => {
-            this.scheduleReconnect();
-            this._flushAuthResumes();
-        };
+        this.resumeSocket = () => this.scheduleReconnect();
         this.stopped = false;
         this.hasConnected = false;
         this.sessionSubscribers = new Map();
@@ -125,6 +121,7 @@ export class ApiClient {
             throw new ApiError("could not renew sign-in", {
                 status: unauthorized ? 401 : 503,
                 code: unauthorized ? "UNAUTHORIZED" : "TOKEN_UNAVAILABLE",
+                ...(unauthorized && error?.signInRequired ? { signInRequired: true } : {}),
             });
         } finally {
             clearTimeout(timer);
@@ -139,20 +136,6 @@ export class ApiClient {
         return headers;
     }
 
-    onAuthResumed(handler) {
-        if (typeof handler !== "function") return () => {};
-        this.authResumes.add(handler);
-        return () => { this.authResumes.delete(handler); };
-    }
-
-    _flushAuthResumes() {
-        const handlers = [...this.authResumes];
-        this.authResumes.clear();
-        for (const handler of handlers) {
-            try { handler(); } catch {}
-        }
-    }
-
     async fetchResponse(path, options) {
         const { signal } = options;
         let sent = false;
@@ -163,7 +146,7 @@ export class ApiClient {
             } catch (error) {
                 if (!signal?.aborted && error.status === 401) {
                     error.requestSent = sent;
-                    if (this.onUnauthorized(this.resumeSocket) === true) error.signInRequired = true;
+                    this.onUnauthorized();
                 }
                 throw error;
             }
@@ -172,17 +155,13 @@ export class ApiClient {
             const response = await this.fetchImpl(`${this.apiUrl}${path}`, { ...options, headers });
             if (response.status !== 401) return response;
             signal?.throwIfAborted();
-            const renewable = Boolean(
-                headers.authorization?.startsWith("Bearer ")
-                && canRenew(headers.authorization.slice("Bearer ".length)),
-            );
-            if (!retry && renewable) {
+            if (!retry && headers.authorization?.startsWith("Bearer ") && canRenew(headers.authorization.slice("Bearer ".length))) {
                 await response.body?.cancel?.();
                 continue;
             }
+            this.onUnauthorized();
             const error = await readErrorEnvelope(response);
             error.requestSent = true;
-            if (this.onUnauthorized(this.resumeSocket) === true && renewable) error.signInRequired = true;
             throw error;
         }
     }
@@ -311,7 +290,6 @@ export class ApiClient {
         this.liveRefetches.clear();
         this.liveValues.clear();
         this.liveRefetchTargets.clear();
-        this.authResumes.clear();
     }
 
     scheduleReconnect(forceRefresh = false) {

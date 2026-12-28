@@ -436,11 +436,7 @@ export function artifactDownloadPath(sessionId, filename) {
 }
 
 export class ApiError extends Error {
-    constructor(message, {
-        code = "INTERNAL_ERROR", status = 500, candidates = undefined,
-        etag = undefined, size = undefined, details = undefined,
-        signInRequired = undefined, requestSent = undefined,
-    } = {}) {
+    constructor(message, { code = "INTERNAL_ERROR", status = 500, candidates = undefined, etag = undefined, size = undefined, details = undefined, signInRequired = undefined, requestSent = undefined } = {}) {
         super(message);
         this.name = "ApiError";
         this.code = code;

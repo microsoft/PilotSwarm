@@ -731,19 +731,12 @@ function PortalChromelessStrip({ branding, onShowChrome, viewNavigation }) {
 }
 
 function PortalWorkspace({ auth, portal, shellStyle }) {
-    const controllerRef = React.useRef(null);
-    const resumeOutbox = React.useCallback(() => controllerRef.current?.resumeAuthHeldOutbox(), []);
-    const handleUnauthorized = React.useCallback((resume) => {
-        if (auth.handleUnauthorized(resume) !== true) return false;
-        auth.handleUnauthorized(resumeOutbox);
-        return true;
-    }, [auth.handleUnauthorized, resumeOutbox]);
     const transport = React.useMemo(() => new BrowserPortalTransport({
         getAccessToken: auth.getAccessToken,
         getResourceToken: auth.getResourceToken,
-        onUnauthorized: handleUnauthorized,
+        onUnauthorized: auth.handleUnauthorized,
         onForbidden: auth.handleForbidden,
-    }), [auth.getAccessToken, auth.getResourceToken, auth.handleForbidden, handleUnauthorized]);
+    }), [auth.getAccessToken, auth.getResourceToken, auth.handleForbidden, auth.handleUnauthorized]);
     const controller = React.useMemo(() => createWebPilotSwarmController({
         transport,
         mode: "remote",
@@ -758,7 +751,6 @@ function PortalWorkspace({ auth, portal, shellStyle }) {
         // This controller only: panels mirror its waiting prompts.
         sentPrompts: createSentPromptStore(),
     }), [portal?.branding?.splash, portal?.branding?.splashMobile, portal?.branding?.title, portal?.docs, transport]);
-    controllerRef.current = controller;
     const moa = useMoa(controller);
     // A workflow has no mobile zen (batch 6, f-02): opening one, from zen or otherwise, closes it, so the workflow shows in
     // the normal layout. It is not opened again afterwards.
@@ -775,8 +767,8 @@ function PortalWorkspace({ auth, portal, shellStyle }) {
     const viewNavigation = useViewNavigation(controller, moa);
     const createPanelTransport = React.useCallback(() => new BrowserPortalTransport({
         getAccessToken: auth.getAccessToken, getResourceToken: auth.getResourceToken,
-        onUnauthorized: handleUnauthorized,
-    }), [auth.getAccessToken, auth.getResourceToken, handleUnauthorized]);
+        onUnauthorized: auth.handleUnauthorized,
+    }), [auth.getAccessToken, auth.getResourceToken, auth.handleUnauthorized]);
     const statusText = usePortalControllerStatusText(controller);
     const themeIcon = useThemeIcon(controller);
     // Dismissing hides the mobile status row until a *different* message

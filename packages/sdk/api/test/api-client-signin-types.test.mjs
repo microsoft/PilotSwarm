@@ -21,30 +21,43 @@ function jsonResponse(payload, { status = 200 } = {}) {
     };
 }
 
-test("index.d.ts accepts getAccessToken and onUnauthorized with and without optional arguments", () => {
+test("index.d.ts accepts getAccessToken and onUnauthorized with and without optional arguments, keeping void return compatibility", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-api-types-"));
     try {
         const entry = path.join(tmpDir, "check.ts");
         const relImport = path.relative(tmpDir, apiIndexDts).replace(/\.d\.ts$/, "").replaceAll("\\", "/");
         fs.writeFileSync(entry, `
-import { ApiClient, ApiError, HttpApiTransport, type AccessTokenRequest, type ApiClientOptions } from "${relImport}";
+import { ApiClient, ApiError, type AccessTokenRequest, type ApiClientOptions } from "${relImport}";
 
-const optsWithoutArgs: ApiClientOptions = {
+const events: string[] = [];
+
+const optsEmptyVoid: ApiClientOptions = {
     apiUrl: "https://portal.example.com",
     getAccessToken: async () => "token",
     onUnauthorized: () => {},
 };
 
-const optsWithArgs: ApiClientOptions = {
+// Existing callers whose zero-arg callback returns a non-void value (number / Promise) must stay valid.
+const optsReturningNumber: ApiClientOptions = {
+    apiUrl: "https://portal.example.com",
+    getAccessToken: async () => null,
+    onUnauthorized: () => events.push("unauthorized"),
+};
+
+const optsAsyncVoid: ApiClientOptions = {
+    apiUrl: "https://portal.example.com",
+    onUnauthorized: async () => { await Promise.resolve(); },
+};
+
+const optsWithTypedArgs: ApiClientOptions = {
     apiUrl: "https://portal.example.com",
     getAccessToken: async (request?: AccessTokenRequest) => (request?.forceRefresh ? "fresh" : "cached"),
     onUnauthorized: (resume?: () => void) => {
         resume?.();
-        return true;
     },
 };
 
-const optsWithVoidResume: ApiClientOptions = {
+const optsWithDestructuredArg: ApiClientOptions = {
     apiUrl: "https://portal.example.com",
     getAccessToken: async ({ forceRefresh } = {}) => (forceRefresh ? "fresh" : null),
     onUnauthorized: (resume) => {
@@ -52,14 +65,7 @@ const optsWithVoidResume: ApiClientOptions = {
     },
 };
 
-const client = new ApiClient(optsWithArgs);
-const offClient: () => void = client.onAuthResumed(() => {});
-offClient();
-
-const transport = new HttpApiTransport(optsWithoutArgs);
-const offTransport: () => void = transport.onAuthResumed(() => {});
-offTransport();
-
+const client = new ApiClient(optsWithTypedArgs);
 const err = new ApiError("could not renew sign-in", {
     code: "UNAUTHORIZED",
     status: 401,
@@ -68,9 +74,7 @@ const err = new ApiError("could not renew sign-in", {
 });
 const required: boolean | undefined = err.signInRequired;
 const sent: boolean | undefined = err.requestSent;
-void optsWithVoidResume;
-void required;
-void sent;
+void [optsEmptyVoid, optsReturningNumber, optsAsyncVoid, optsWithDestructuredArg, client, required, sent];
 `, "utf8");
         execFileSync(process.execPath, [
             tscBin, "--noEmit", "--strict", "--target", "ES2022", "--module", "NodeNext",
@@ -81,25 +85,20 @@ void sent;
     }
 });
 
-test("fetchResponse tags pre-request 401 with signInRequired and requestSent: false when onUnauthorized can resume", async () => {
+test("fetchResponse preserves signInRequired and sets requestSent: false on pre-request 401", async () => {
     const fetchCalls = [];
-    let savedResume = null;
+    let unauthorized = 0;
     const client = new ApiClient({
         apiUrl: "https://portal.example.com",
         getAccessToken: async () => {
-            throw new ApiError("could not renew sign-in", { code: "UNAUTHORIZED", status: 401 });
+            throw new ApiError("could not renew sign-in", { code: "UNAUTHORIZED", status: 401, signInRequired: true });
         },
-        onUnauthorized: (resume) => {
-            savedResume = resume;
-            return true;
-        },
+        onUnauthorized: () => { unauthorized += 1; },
         fetchImpl: async (...args) => {
             fetchCalls.push(args);
             return jsonResponse({ ok: true });
         },
     });
-    let resumed = 0;
-    client.onAuthResumed(() => { resumed += 1; });
 
     await assert.rejects(client.call("sendMessage", { sessionId: "s1", prompt: "hi" }), (error) => {
         assert.ok(error instanceof ApiError);
@@ -110,22 +109,21 @@ test("fetchResponse tags pre-request 401 with signInRequired and requestSent: fa
         return true;
     });
     assert.equal(fetchCalls.length, 0);
-    assert.equal(typeof savedResume, "function");
-    savedResume();
-    savedResume();
-    assert.equal(resumed, 1, "auth resume handlers fire once per hold");
+    assert.equal(unauthorized, 1);
     await client.stop();
 });
 
-test("fetchResponse tags post-request 401 with requestSent: true when forced renewal fails after server 401", async () => {
+test("fetchResponse preserves signInRequired and sets requestSent: true when forced renewal fails after server 401", async () => {
     const fetchCalls = [];
     const client = new ApiClient({
         apiUrl: "https://portal.example.com",
         getAccessToken: async (request) => {
-            if (request?.forceRefresh) return null;
+            if (request?.forceRefresh) {
+                throw new ApiError("could not renew sign-in", { code: "UNAUTHORIZED", status: 401, signInRequired: true });
+            }
             return "stale-jwt";
         },
-        onUnauthorized: () => true,
+        onUnauthorized: () => {},
         fetchImpl: async (...args) => {
             fetchCalls.push(args);
             return jsonResponse({ ok: false, error: "Unauthorized" }, { status: 401 });
@@ -144,14 +142,14 @@ test("fetchResponse tags post-request 401 with requestSent: true when forced ren
     await client.stop();
 });
 
-test("fetchResponse leaves signInRequired unset when host cannot resume or token cannot renew", async () => {
-    const voidHost = new ApiClient({
+test("fetchResponse leaves signInRequired unset for non-recoverable 401, dev tokens, and 403", async () => {
+    const plain401 = new ApiClient({
         apiUrl: "https://portal.example.com",
         getAccessToken: async () => { throw new ApiError("nope", { code: "UNAUTHORIZED", status: 401 }); },
         onUnauthorized: () => {},
         fetchImpl: async () => assert.fail("no fetch expected"),
     });
-    await assert.rejects(voidHost.call("listSessions"), (error) => {
+    await assert.rejects(plain401.call("listSessions"), (error) => {
         assert.equal(error.status, 401);
         assert.equal(error.signInRequired, undefined);
         assert.equal(error.requestSent, false);
@@ -161,7 +159,7 @@ test("fetchResponse leaves signInRequired unset when host cannot resume or token
     const devToken = new ApiClient({
         apiUrl: "https://portal.example.com",
         getAccessToken: async () => "dev:alice",
-        onUnauthorized: () => true,
+        onUnauthorized: () => {},
         fetchImpl: async () => jsonResponse({ ok: false, error: "Unauthorized" }, { status: 401 }),
     });
     await assert.rejects(devToken.call("listSessions"), (error) => {

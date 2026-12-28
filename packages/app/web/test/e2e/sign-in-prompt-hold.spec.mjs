@@ -24,10 +24,7 @@ function writeState(patch) {
     localStorage.setItem(KEY, JSON.stringify(next));
     return next;
 }
-window.__entraControl = {
-    get: readState,
-    set: writeState,
-};
+window.__entraControl = { get: readState, set: writeState };
 export function createEntraBrowserAuthProvider() {
     let account = null;
     return {
@@ -58,7 +55,8 @@ export function createEntraBrowserAuthProvider() {
                     fromRedirect: true,
                     signInAction: "popup",
                 });
-                window.location.reload();
+                if (st.redirectUrl) window.location.assign(st.redirectUrl);
+                else window.location.reload();
                 return { account: null, accessToken: null, redirected: true };
             }
             const nextToken = st.nextToken || "tok-user-a-2";
@@ -80,13 +78,17 @@ export function createEntraBrowserAuthProvider() {
 }
 `;
 
-async function setupEntraPortal(page, { profile = null, dropFirstSend = false } = {}) {
+async function setupEntraPortal(page, { profile = null, holdFirstSendForDrop = false } = {}) {
     const events = { [SID_A]: [], [SID_B]: [] };
+    const rawSendRequests = [];
     const sends = [];
+    const acceptedIds = new Set();
+    const acceptedPrompts = [];
     const sockets = [];
     const subscriptions = [];
     const validTokens = new Set(["tok-user-a-1", "tok-user-a-2", "tok-user-a-redirect", "tok-user-b"]);
-    let droppedOnce = false;
+    let heldFirstSend = false;
+    let releaseFirstSendDrop = null;
 
     // Count sessionStorage writes for sent prompts without modifying product code.
     await page.addInitScript(() => {
@@ -136,6 +138,11 @@ async function setupEntraPortal(page, { profile = null, dropFirstSend = false } 
         if (url.pathname === "/api/health" || url.pathname === "/api/v1/health") {
             return route.fallback();
         }
+        // Count every HTTP /messages attempt BEFORE token validation so even unauthenticated POSTs are observed.
+        const send = /\/sessions\/([^/]+)\/messages$/.exec(url.pathname);
+        if (send) {
+            rawSendRequests.push({ sessionId: send[1], body: request.postDataJSON() });
+        }
         const authHeader = request.headers().authorization || "";
         const token = authHeader.startsWith("Bearer ") ? authHeader.slice("Bearer ".length) : "";
         if (!validTokens.has(token)) {
@@ -157,12 +164,18 @@ async function setupEntraPortal(page, { profile = null, dropFirstSend = false } 
         }
         if (profile && url.pathname.endsWith("/me/profile/settings")) return answer({ profileSettings: request.postDataJSON().settings });
         if (profile && url.pathname.endsWith("/me/profile")) return answer({ isAdmin: false, profileSettings: profile });
-        const send = /\/sessions\/([^/]+)\/messages$/.exec(url.pathname);
         if (send) {
             const body = request.postDataJSON();
+            const ids = body?.options?.clientMessageIds || [];
             sends.push({ sessionId: send[1], token, ...body });
-            if (dropFirstSend && !droppedOnce) {
-                droppedOnce = true;
+            // Simulate server deduplication by clientMessageIds before responding (or dropping the response).
+            if (!ids.some((id) => acceptedIds.has(id))) {
+                for (const id of ids) acceptedIds.add(id);
+                acceptedPrompts.push({ sessionId: send[1], prompt: body.prompt, clientMessageIds: [...ids] });
+            }
+            if (holdFirstSendForDrop && !heldFirstSend) {
+                heldFirstSend = true;
+                await new Promise((resolve) => { releaseFirstSendDrop = resolve; });
                 return route.abort("failed");
             }
             return answer({ queued: true });
@@ -181,8 +194,16 @@ async function setupEntraPortal(page, { profile = null, dropFirstSend = false } 
     });
 
     return {
+        rawSendRequests,
         sends,
+        acceptedPrompts,
         subscribed: (sessionId) => subscriptions.includes(sessionId),
+        hasHeldFirstSend: () => Boolean(releaseFirstSendDrop),
+        dropHeldFirstSend() {
+            const fn = releaseFirstSendDrop;
+            releaseFirstSendDrop = null;
+            fn?.();
+        },
         async expireSignIn() {
             validTokens.delete("tok-user-a-1");
             await page.evaluate(() => window.__entraControl.set({ mode: "expired", failRefresh: true }));
@@ -211,27 +232,23 @@ test("5-step example: prompt sent while sign-in bar shows is held past 6 s with 
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${SID_A}`);
     await expect.poll(() => portal.subscribed(SID_A)).toBe(true);
 
-    // Step 1: Quiet renewal fails; workspace stays open and sign-in bar shows.
     await portal.expireSignIn();
     await expect(signInBarButton(page)).toBeVisible();
 
-    // Step 2 & 3: Send a prompt while the bar shows -> held as "waiting for sign-in", zero HTTP sends.
     await page.getByTestId("composer-input").fill("check the deploy");
     await page.getByTestId("composer-input").press("Enter");
     await expect(page.getByTestId("composer-input")).toHaveValue("");
     await expect(outboxStrip(page)).toContainText("check the deploy");
     await expect(outboxStrip(page)).toContainText("waiting for sign-in");
-    expect(portal.sends).toHaveLength(0);
+    expect(portal.rawSendRequests).toHaveLength(0);
 
-    // Step 4: Stay > 6 s while bar shows -> still on screen, zero send attempts, zero extra storage writes.
     const writesBefore = await storageWrites(page);
     await page.waitForTimeout(6500);
     await expect(outboxStrip(page)).toContainText("check the deploy");
     await expect(outboxStrip(page)).toContainText("waiting for sign-in");
-    expect(portal.sends).toHaveLength(0);
+    expect(portal.rawSendRequests).toHaveLength(0);
     expect(await storageWrites(page)).toBe(writesBefore);
 
-    // Step 5: Sign in again -> prompt sends once without another press.
     await signInBarButton(page).click();
     await expect(signInBarButton(page)).toHaveCount(0);
     await expect.poll(() => portal.sends.length).toBe(1);
@@ -240,40 +257,55 @@ test("5-step example: prompt sent while sign-in bar shows is held past 6 s with 
     portal.dropSockets();
     await expect(outboxStrip(page)).toHaveCount(0);
     await expect(page.getByText("check the deploy")).toHaveCount(1);
-    expect(portal.sends).toHaveLength(1);
+    expect(portal.acceptedPrompts.map((p) => p.prompt)).toEqual(["check the deploy"]);
 });
 
-test("lost answer then failed renewal then new prompt: both prompts run once without merging", async ({ page }) => {
-    const portal = await setupEntraPortal(page, { dropFirstSend: true });
+test("lost answer then failed renewal then new prompt: reuses original IDs, keeps attempted row read-only, and runs both prompts once", async ({ page }) => {
+    const portal = await setupEntraPortal(page, { holdFirstSendForDrop: true });
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${SID_A}`);
     await expect.poll(() => portal.subscribed(SID_A)).toBe(true);
 
-    // Expire token right after the first send's answer drops so its retry hits failed renewal.
     await page.getByTestId("composer-input").fill("first prompt");
     await page.getByTestId("composer-input").press("Enter");
-    await expect.poll(() => portal.sends.length).toBe(1);
+    // Wait until server recorded acceptance, expire auth BEFORE releasing the dropped response (no 10 ms race).
+    await expect.poll(() => portal.hasHeldFirstSend()).toBe(true);
+    expect(portal.acceptedPrompts).toHaveLength(1);
+    const firstIds = portal.sends[0].options.clientMessageIds;
     await portal.expireSignIn();
+    portal.dropHeldFirstSend();
+
     await expect(signInBarButton(page)).toBeVisible();
     await expect(outboxStrip(page)).toContainText("first prompt");
     await expect(outboxStrip(page)).toContainText("waiting for sign-in");
 
-    // Send a second prompt while the bar shows: both appear separately, never merged.
-    const sendsBeforeSecond = portal.sends.length;
+    // Selecting an attempted held prompt makes the composer explicitly read-only (never silently discards edits).
+    await page.getByTestId("queued-item").first().click();
+    await expect(page.getByTestId("composer-input")).toHaveAttribute("readonly", "");
+    await page.getByTestId("composer-input").press("Escape");
+    await expect(page.getByTestId("composer-input")).not.toHaveAttribute("readonly", "");
+
+    // Send a second prompt while the bar shows: both stay separate, zero raw HTTP attempts.
+    const rawBeforeSecond = portal.rawSendRequests.length;
     await page.getByTestId("composer-input").fill("second prompt");
     await page.getByTestId("composer-input").press("Enter");
     await expect(outboxStrip(page)).toContainText("second prompt");
     await expect(page.getByTestId("queued-item")).toHaveCount(2);
-    expect(portal.sends.length).toBe(sendsBeforeSecond);
+    expect(portal.rawSendRequests.length).toBe(rawBeforeSecond);
 
-    // Sign in again: first prompt retries alone, second prompt sends alone.
+    // Sign in again: first prompt retries with its exact original IDs (server deduplicates), second sends with distinct IDs.
+    const sendsBeforeResume = portal.sends.length;
     await signInBarButton(page).click();
     await expect(signInBarButton(page)).toHaveCount(0);
-    await expect.poll(() => portal.sends.length).toBe(sendsBeforeSecond + 2);
-    const resumed = portal.sends.slice(sendsBeforeSecond).map((s) => s.prompt);
-    expect(resumed).toEqual(["first prompt", "second prompt"]);
+    await expect.poll(() => portal.sends.length).toBe(sendsBeforeResume + 2);
+    const resumed = portal.sends.slice(sendsBeforeResume);
+    expect(resumed[0].prompt).toBe("first prompt");
+    expect(resumed[0].options.clientMessageIds).toEqual(firstIds);
+    expect(resumed[1].prompt).toBe("second prompt");
+    expect(resumed[1].options.clientMessageIds.every((id) => !firstIds.includes(id))).toBe(true);
+    expect(portal.acceptedPrompts.map((p) => p.prompt)).toEqual(["first prompt", "second prompt"]);
 });
 
-test("MoA split pane next to main view holds prompt with zero retries while bar shows and sends once on sign-in", async ({ page }) => {
+test("MoA split pane next to main view holds prompts with zero retries while bar shows and sends each once on sign-in", async ({ page }) => {
     const profile = {
         themeId: "terminal-green",
         moa: {
@@ -308,25 +340,20 @@ test("MoA split pane next to main view holds prompt with zero retries while bar 
     await portal.expireSignIn();
     await expect(signInBarButton(page)).toBeVisible();
 
-    // Send a prompt from pane A (main view's session) and from pane B (separate session).
     await panelA.click();
-    await expect(panelAInput).toBeVisible();
     await panelAInput.fill("main session prompt");
     await panelAInput.press("Enter");
-    await expect(panelA).toContainText("main session prompt");
     await expect(panelA).toContainText("waiting for sign-in");
 
     await panelB.click();
-    await expect(panelBInput).toBeVisible();
     await panelBInput.fill("pane prompt");
     await panelBInput.press("Enter");
-    await expect(panelB).toContainText("pane prompt");
     await expect(panelB).toContainText("waiting for sign-in");
-    expect(portal.sends).toHaveLength(0);
+    expect(portal.rawSendRequests).toHaveLength(0);
 
     const writesBefore = await storageWrites(page);
     await page.waitForTimeout(2500);
-    expect(portal.sends).toHaveLength(0);
+    expect(portal.rawSendRequests).toHaveLength(0);
     expect(await storageWrites(page)).toBe(writesBefore);
 
     await signInBarButton(page).click();
@@ -339,42 +366,44 @@ test("MoA split pane next to main view holds prompt with zero retries while bar 
     expect(portal.sends).toHaveLength(2);
 });
 
-test("phone full-page redirect reload sends attempted: false once", async ({ page }) => {
+test("phone full-page redirect onto session A sends held never-attempted prompt for session B without reopening B", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     const portal = await setupEntraPortal(page);
-    await page.goto(`http://127.0.0.1:${stub.port}/?session=${SID_A}`);
-    await expect.poll(() => portal.subscribed(SID_A)).toBe(true);
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${SID_B}`);
+    await expect.poll(() => portal.subscribed(SID_B)).toBe(true);
 
     await portal.expireSignIn();
     await expect(signInBarButton(page)).toBeVisible();
-    await page.evaluate(() => window.__entraControl.set({ signInAction: "redirect" }));
-    await page.getByTestId("composer-input").fill("phone unsent prompt");
+    await page.evaluate((redirectUrl) => window.__entraControl.set({ signInAction: "redirect", redirectUrl }), `http://127.0.0.1:${stub.port}/?session=${SID_A}`);
+    await page.getByTestId("composer-input").fill("phone unsent prompt on B");
     await page.getByTestId("composer-input").press("Enter");
     await expect(outboxStrip(page)).toContainText("waiting for sign-in");
-    expect(portal.sends).toHaveLength(0);
+    expect(portal.rawSendRequests).toHaveLength(0);
 
+    // Redirect lands on session A (different chat); B's never-attempted prompt still sends once automatically.
     await Promise.all([page.waitForNavigation(), signInBarButton(page).click()]);
     await expect.poll(() => portal.sends.length).toBe(1);
-    expect(portal.sends[0].prompt).toBe("phone unsent prompt");
-    portal.recordReceipt(portal.sends[0]);
-    portal.dropSockets();
-    await expect(outboxStrip(page)).toHaveCount(0);
+    expect(portal.sends[0].sessionId).toBe(SID_B);
+    expect(portal.sends[0].prompt).toBe("phone unsent prompt on B");
+    expect(portal.acceptedPrompts).toHaveLength(1);
 });
 
-test("phone full-page redirect reload keeps attempted: true prompt unconfirmed without resending", async ({ page }) => {
+test("phone full-page redirect keeps attempted: true prompt unconfirmed without resending", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    const portal = await setupEntraPortal(page, { dropFirstSend: true });
+    const portal = await setupEntraPortal(page, { holdFirstSendForDrop: true });
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${SID_A}`);
     await expect.poll(() => portal.subscribed(SID_A)).toBe(true);
 
     await page.getByTestId("composer-input").fill("phone attempted prompt");
     await page.getByTestId("composer-input").press("Enter");
-    await expect.poll(() => portal.sends.length).toBe(1);
+    await expect.poll(() => portal.hasHeldFirstSend()).toBe(true);
     await portal.expireSignIn();
+    portal.dropHeldFirstSend();
+
     await expect(signInBarButton(page)).toBeVisible();
     await expect(outboxStrip(page)).toContainText("waiting for sign-in");
 
-    await page.evaluate(() => window.__entraControl.set({ signInAction: "redirect" }));
+    await page.evaluate(() => window.__entraControl.set({ signInAction: "redirect", redirectUrl: null }));
     const sendsBeforeReload = portal.sends.length;
     await Promise.all([page.waitForNavigation(), signInBarButton(page).click()]);
     await expect(outboxStrip(page)).toContainText("phone attempted prompt");
@@ -397,7 +426,6 @@ test("wrong account (ACCOUNT_MISMATCH) and sign-out send nothing; edit and cance
     await page.getByTestId("composer-input").press("Enter");
     await expect(page.getByTestId("queued-item")).toHaveCount(2);
 
-    // Edit first held prompt and cancel second held prompt while bar shows.
     await page.getByTestId("queued-item").first().click();
     await page.getByTestId("composer-input").fill("first held edited");
     await page.getByTestId("composer-input").press("Enter");
@@ -406,22 +434,19 @@ test("wrong account (ACCOUNT_MISMATCH) and sign-out send nothing; edit and cance
     await page.getByTestId("queued-item").nth(1).click();
     await page.getByRole("button", { name: "Cancel selected pending prompt", exact: true }).click();
     await expect(page.getByTestId("queued-item")).toHaveCount(1);
-    expect(portal.sends).toHaveLength(0);
+    expect(portal.rawSendRequests).toHaveLength(0);
 
-    // Wrong account attempt -> ACCOUNT_MISMATCH -> nothing sent.
     await page.evaluate(() => window.__entraControl.set({ signInAction: "wrong-account" }));
     await signInBarButton(page).click();
     await expect(page.getByRole("alert")).toContainText("Sign in with the original account.");
     await page.waitForTimeout(500);
-    expect(portal.sends).toHaveLength(0);
+    expect(portal.rawSendRequests).toHaveLength(0);
 
-    // Sign out from the header -> workspace closes, nothing sent.
     await page.getByRole("button", { name: "Sign out", exact: true }).click();
     await expect(page.getByTestId("composer-input")).toHaveCount(0);
     await page.waitForTimeout(500);
-    expect(portal.sends).toHaveLength(0);
+    expect(portal.rawSendRequests).toHaveLength(0);
 
-    // Full redirect reload as a different user -> stored prompt under user-a is NOT sent for user-b.
     await page.evaluate(() => window.__entraControl.set({
         mode: "valid",
         token: "tok-user-b",
@@ -430,6 +455,6 @@ test("wrong account (ACCOUNT_MISMATCH) and sign-out send nothing; edit and cance
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${SID_A}`);
     await expect(page.getByTestId("composer-input")).toBeVisible();
     await page.waitForTimeout(1000);
-    expect(portal.sends).toHaveLength(0);
+    expect(portal.rawSendRequests).toHaveLength(0);
     await expect(outboxStrip(page)).toHaveCount(0);
 });

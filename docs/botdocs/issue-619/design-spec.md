@@ -1,6 +1,6 @@
 # Issue 619: Hold Prompts Sent While Sign-In Is Needed
 
-- **Status:** Draft (pre-implementation)
+- **Status:** Draft (round 2)
 - **Base commit:** `f46e801aa` (`origin/main`)
 - **Owner:** `@affandar`
 
@@ -17,11 +17,11 @@ When a quiet sign-in renewal fails, the Entra auth hook keeps the workspace open
 
 | Term | Meaning |
 |---|---|
-| `signInRequired` | Optional boolean on `ApiError`, set `true` only when `onUnauthorized` returns `true` for a recoverable sign-in. |
+| `signInRequired` | Optional boolean on `ApiError`, set `true` by the Entra token getter when interactive sign-in can recover the `401`. |
 | `requestSent` | Optional boolean on `ApiError`, set `false` before `fetchImpl` runs and `true` once a request leaves the browser. |
-| `waitingForSignIn` | In-memory boolean on a `pending` outbox item that holds the item and suppresses all send timers. |
+| `authHold` | In-memory boolean on a `pending` outbox item that holds the item and suppresses all send timers. |
 | `attempted` | Persisted boolean on an outbox item: `false` until a request may have reached the server, `true` thereafter. |
-| `reconnects` | Existing callback `Set` in `usePortalAuth` that runs once after the same account signs in again. |
+| `reconnects` | Existing callback `Set` in `usePortalAuth` (populated via `handleUnauthorized(resume)`) that runs once after the same user signs in. |
 
 ## (c) Repro
 
@@ -48,16 +48,17 @@ Second, `PilotSwarmUiController.dispatchPendingOutbox` marks every `401` as `aut
 Before calling `transport.sendMessage`, it sets `attempted: true` and never restores `attempted: false` when no request left the browser.
 For non-auth errors, `.finally()` always calls `scheduleOutboxDispatch` after 10 ms while any pending item remains.
 
-Third, `usePortalAuth.handleUnauthorized` keeps a `reconnects` set for Entra recovery, yet `fetchResponse` passes no resume callback and returns nothing.
-The outbox has no held state and no way to resume once the same person signs in again.
+Third, `usePortalAuth.handleUnauthorized` already collects resume callbacks in `reconnects`, yet the outbox never registers there.
+After a phone redirect reload onto another chat, only the active session restores kept prompts, stranding held work in other sessions.
 
 ## (e) The fix
 
 ### Core rule
 
-`handleUnauthorized` returns `true` only when the host keeps the workspace open for interactive sign-in (Entra), and registers the given resume callback in `reconnects`.
-`ApiClient.fetchResponse` marks `error.requestSent` (`false` before `fetch`, `true` after) and sets `error.signInRequired = true` only when `onUnauthorized(resume)` returns `true` for a renewable auth path.
-When `dispatchPendingOutbox` catches `error.signInRequired`, it holds the item with `waitingForSignIn: true`, preserves `attempted`, schedules zero timers, and resumes once via `reconnects`.
+For Entra, `usePortalAuth.getAccessToken` throws `ApiError` with `signInRequired: true`; `ApiClient.requestToken` preserves it and `fetchResponse` sets `requestSent` (`false` before `fetch`, `true` after).
+When `dispatchPendingOutbox` catches `error.signInRequired`, it marks pending items `authHold: true` and restores `attempted: false` if never sent.
+It schedules zero timers and registers one resume callback via `onUnauthorized(resume)` in `usePortalAuth`'s `reconnects` set.
+Linked panes share `parent.outboxFlushPromises` to prevent duplicate concurrent dispatches, and `start()` restores kept prompts across every stored session of the signed-in owner.
 
 ### Same repro with the fix
 
@@ -65,49 +66,45 @@ When `dispatchPendingOutbox` catches `error.signInRequired`, it holds the item w
 |---|---|---|
 | 1 | Quiet renewal fails during a background call. | Workspace stays open; sign-in bar shows (`needsSignIn: true`). |
 | 2 | User types `"check the deploy"` and presses Send. | Composer clears; outbox adds `{ phase: "pending", attempted: false }`. |
-| 3 | **Changed:** `fetchResponse` catches `401` before `fetchImpl`, registers resume in `reconnects`, sets `signInRequired: true` and `requestSent: false`. | No HTTP request leaves the browser. |
-| 4 | **Changed:** `dispatchPendingOutbox` holds the item with `waitingForSignIn: true` and restores `attempted: false`. | Screen shows `"waiting for sign-in"`; `sessionStorage` stores `attempted: false`. |
+| 3 | **Changed:** `getAccessToken` throws `signInRequired: true`; `fetchResponse` sets `requestSent: false`. | No HTTP request leaves the browser. |
+| 4 | **Changed:** `dispatchPendingOutbox` sets `authHold: true`, restores `attempted: false`, and registers resume via `onUnauthorized`. | Screen shows `"waiting for sign-in"`; `sessionStorage` keeps `attempted: false`. |
 | 5 | **Changed:** Six seconds pass while the bar shows. | Zero timers fire; zero send attempts; zero `sessionStorage` writes; prompt stays on screen. |
-| 6 | **Changed:** Same user clicks "Sign in again" and completes sign-in. | `reconnects` clears `waitingForSignIn` and dispatches once; prompt sends once and joins chat. |
+| 6 | **Changed:** Same user clicks "Sign in again" and completes sign-in. | `reconnects` clears `authHold` and dispatches once; prompt sends once and joins chat. |
 
 ### Second path: lost answer, then failed renewal, then new prompt
 
 | Step | What happens | Observed state |
 |---|---|---|
-| 1 | Prompt A is sent; server accepts it, then the HTTP response drops. | Outbox holds A with `phase: "pending", attempted: true`. |
-| 2 | A's next try stops at failed renewal (`signInRequired: true, requestSent: false`). | Because A had `attempted: true`, A stays `attempted: true, waitingForSignIn: true`. |
-| 3 | While the bar shows, user sends Prompt B. | Controller holds B immediately with `attempted: false, waitingForSignIn: true`; zero send attempts; A and B do not merge. |
-| 4 | Same user signs in again. | Resume dispatches A alone first, then B alone; both prompts run once. |
+| 1 | Prompt A is sent; server accepts its IDs, then the HTTP response drops. | Outbox holds A with `phase: "pending", attempted: true`. |
+| 2 | A's next try stops at failed renewal (`signInRequired: true, requestSent: false`). | Because A had `attempted: true`, A stays `attempted: true, authHold: true` and is read-only if selected. |
+| 3 | While the bar shows, user sends Prompt B. | Controller holds B immediately with `attempted: false, authHold: true`; zero send attempts; A and B never merge. |
+| 4 | Same user signs in again. | Resume retries A alone with its original IDs (deduplicated by server), then sends B with new IDs; both run once. |
 
-### Third path: phone full-page redirect reload
+### Third path: phone full-page redirect reload (including another landing session)
 
-| Case before redirect | Stored in `sessionStorage` | After redirect reload |
+| Case before redirect | Stored in `sessionStorage` | After redirect reload (even onto another chat) |
 |---|---|---|
-| Held prompt never left browser | `phase: "pending", attempted: false` | `restoreSentPrompts` restores `unconfirmed: false` and sends it once automatically. |
-| Held prompt had prior lost answer | `phase: "pending", attempted: true` | `restoreSentPrompts` restores `unconfirmed: true` and waits for the user as today. |
-| Different user signs in | Under original user's `ownerKey` | `restoreSentPrompts` reads new user's `ownerKey`, finds nothing, and sends nothing. |
+| Held prompt on session B never left browser | `phase: "pending", attempted: false` | `start()` calls `restoreSentPrompts()` across `listSessions(owner)`; B restores `unconfirmed: false` and sends once automatically. |
+| Held prompt on session B had prior lost answer | `phase: "pending", attempted: true` | `restoreSentPrompts(B)` restores `unconfirmed: true` and waits for the user without auto-sending. |
+| Different user signs in | Under original user's `ownerKey` | `listSessions(newOwner)` returns `[]`; nothing is restored or sent. |
 
 ### Architecture diagram
 
-<svg viewBox="0 0 760 220" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Sign-in hold and resume flow">
+<svg viewBox="0 0 760 220" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Single-registry sign-in hold and resume flow">
   <rect width="760" height="220" rx="8" fill="#0d1117" stroke="#30363d"/>
-  <rect x="20" y="30" width="160" height="60" rx="6" fill="#161b22" stroke="#79c0ff"/>
-  <text x="100" y="56" fill="#e6edf3" font-size="13" text-anchor="middle" font-family="monospace">Controller Outbox</text>
-  <text x="100" y="74" fill="#ffa657" font-size="11" text-anchor="middle" font-family="monospace">waitingForSignIn</text>
-  <rect x="220" y="30" width="180" height="60" rx="6" fill="#161b22" stroke="#79c0ff"/>
-  <text x="310" y="56" fill="#e6edf3" font-size="13" text-anchor="middle" font-family="monospace">ApiClient.fetchResponse</text>
-  <text x="310" y="74" fill="#79c0ff" font-size="11" text-anchor="middle" font-family="monospace">signInRequired, requestSent</text>
-  <rect x="440" y="30" width="150" height="60" rx="6" fill="#161b22" stroke="#56d364"/>
-  <text x="515" y="56" fill="#e6edf3" font-size="13" text-anchor="middle" font-family="monospace">usePortalAuth</text>
-  <text x="515" y="74" fill="#56d364" font-size="11" text-anchor="middle" font-family="monospace">reconnects Set</text>
-  <rect x="625" y="30" width="115" height="60" rx="6" fill="#161b22" stroke="#30363d"/>
-  <text x="682" y="56" fill="#e6edf3" font-size="13" text-anchor="middle" font-family="monospace">Portal / Server</text>
-  <text x="682" y="74" fill="#8b949e" font-size="11" text-anchor="middle" font-family="monospace">no req if !sent</text>
-  <line x1="180" y1="50" x2="220" y2="50" stroke="#79c0ff" stroke-width="1.5"/>
-  <line x1="400" y1="50" x2="440" y2="50" stroke="#56d364" stroke-width="1.5"/>
-  <line x1="590" y1="50" x2="625" y2="50" stroke="#8b949e" stroke-width="1.5" stroke-dasharray="4 3"/>
-  <rect x="20" y="130" width="720" height="65" rx="6" fill="#161b22" stroke="#30363d"/>
-  <text x="380" y="155" fill="#56d364" font-size="12" text-anchor="middle" font-family="monospace">Same user signs in -&gt; reconnects fires -&gt; clear waitingForSignIn synchronously -&gt; send once</text>
+  <rect x="20" y="30" width="185" height="60" rx="6" fill="#161b22" stroke="#79c0ff"/>
+  <text x="112" y="55" fill="#e6edf3" font-size="12" text-anchor="middle" font-family="monospace">Main + Pane Controllers</text>
+  <text x="112" y="74" fill="#ffa657" font-size="11" text-anchor="middle" font-family="monospace">authHold + shared flush Map</text>
+  <rect x="245" y="30" width="190" height="60" rx="6" fill="#161b22" stroke="#79c0ff"/>
+  <text x="340" y="55" fill="#e6edf3" font-size="12" text-anchor="middle" font-family="monospace">ApiClient.fetchResponse</text>
+  <text x="340" y="74" fill="#79c0ff" font-size="11" text-anchor="middle" font-family="monospace">signInRequired, requestSent</text>
+  <rect x="475" y="30" width="265" height="60" rx="6" fill="#161b22" stroke="#56d364"/>
+  <text x="607" y="55" fill="#e6edf3" font-size="12" text-anchor="middle" font-family="monospace">usePortalAuth (one reconnects Set)</text>
+  <text x="607" y="74" fill="#56d364" font-size="11" text-anchor="middle" font-family="monospace">handleUnauthorized(resume)</text>
+  <line x1="205" y1="58" x2="245" y2="58" stroke="#79c0ff" stroke-width="1.5"/>
+  <line x1="435" y1="58" x2="475" y2="58" stroke="#56d364" stroke-width="1.5"/>
+  <rect x="20" y="128" width="720" height="68" rx="6" fill="#161b22" stroke="#30363d"/>
+  <text x="380" y="154" fill="#56d364" font-size="12" text-anchor="middle" font-family="monospace">Same user signs in -&gt; reconnects fires -&gt; clear authHold -&gt; serialized send once</text>
   <text x="380" y="177" fill="#ffa657" font-size="11" text-anchor="middle" font-family="monospace">Wrong account (ACCOUNT_MISMATCH) or signOut -&gt; reconnects skipped or cleared -&gt; zero sends</text>
 </svg>
 
@@ -126,17 +123,19 @@ When `dispatchPendingOutbox` catches `error.signInRequired`, it holds the item w
 | Alternative | Reason rejected |
 |---|---|
 | Parse `error.message` in `controller.js` | Fragile; cannot distinguish pre-request failures from post-request failures; violates Rule 1. |
+| Keep a second resume `Set` on `ApiClient` | Duplicates `usePortalAuth`'s `reconnects` set and adds unnecessary SDK API surface and bundle bytes. |
+| Change `onUnauthorized` return type to `void \| boolean` | Breaks TypeScript assignability for existing zero-arg callbacks returning `number` or `Promise<void>`. |
 | Add a new persisted outbox phase (such as `"auth"`) | Changes stored `sessionStorage` shape and breaks existing `"pending"` checks in composer, edit, cancel, and `restoreSentPrompts`. |
-| Poll `auth.needsSignIn` or retry on a timer | Burns retries and storage writes while the bar shows; duplicates `usePortalAuth`'s `reconnects` mechanism. |
-| Add a second React effect watching `auth.needsSignIn` | Builds a second resume mechanism next to `reconnects`; violates Rule 3. |
 
 ## (h) Compatibility and risks
 
 - **Existing callers of `ApiError`:** `error.code` (`"UNAUTHORIZED"`) and `error.status` (`401`) remain identical. `signInRequired` and `requestSent` are additive optional properties.
-- **Existing callers of `ApiClientOptions`:** `getAccessToken` and `onUnauthorized` gain optional parameters in `index.d.ts`. Zero-argument callbacks remain valid in TypeScript and JavaScript.
-- **Hosts without interactive re-sign-in (CLI host, dev/none auth):** `onUnauthorized` returns `false` or `undefined`. `signInRequired` stays unset, so `401` remains terminal as today.
-- **Main view + split pane deduplication:** `linkSessionOutbox` mirrors `setSessionOutboxItems` synchronously between parent and live panels and clears a panel's local copy on `unlink`. The first resume callback to run clears `waitingForSignIn` synchronously, so no second controller dispatches the same session twice.
-- **Bundle budget risk:** Eager startup JS on `main` is 1,847,077 bytes (2,923 bytes below the 1,850,000-byte cap). Keep changes compact (~115 lines across existing modules, zero new dependencies).
+- **Existing callers of `ApiClientOptions`:** `getAccessToken` and `onUnauthorized` gain optional parameters in `index.d.ts` while keeping `=> void` return compatibility for callbacks returning ignored values (`number`, `Promise<void>`).
+- **Hosts without interactive re-sign-in (CLI host, dev/none auth):** `signInRequired` stays unset, so `401` remains terminal as today.
+- **Linked main + pane deduplication:** `linkSessionOutbox` shares `parent.outboxFlushPromises` with `child`, clears `child`'s local mirror on `unlink`, and registers `parent._onAuthResume()` when `parent` holds an `authHold` item.
+- **Unsent hold vs text-only live receipt:** `acknowledgeOutboxPrompt` excludes `authHold && attempted !== true` items from text-only fallback matching so another client's same-text message cannot delete an unsent hold.
+- **Attempted hold editing:** Selecting an `attempted === true` row sets `promptEdit.readOnly = true` and makes the composer read-only. Copy and Cancel stay available without losing typed text.
+- **Bundle budget:** Eager startup JS measured `1,847,077` bytes on `f46e801aa` and `1,849,021` bytes on head (`+1,944` bytes; `979` bytes below the `1,850,000`-byte cap).
 
 ## (i) Rules relaxed for this change
 
@@ -148,9 +147,11 @@ None.
 |---|---|
 | `ApiError` (`packages/sdk/api/src/protocol.js`, `index.d.ts`) | Optional `signInRequired?: boolean` and `requestSent?: boolean` properties and constructor options. |
 | `AccessTokenRequest` (`packages/sdk/api/index.d.ts`) | Exported interface `{ forceRefresh?: boolean }` for optional `getAccessToken` argument. |
-| `ApiClientOptions` (`packages/sdk/api/index.d.ts`) | Optional `request?: AccessTokenRequest` on `getAccessToken`; optional `resume?: () => void` and `void \| boolean` return on `onUnauthorized`. |
-| `ApiClient` & `HttpApiTransport` (`packages/sdk/api`) | Additive `onAuthResumed(handler): () => void` method to subscribe to auth resume callbacks. |
-| `PilotSwarmUiController` (`packages/app/ui/core/src/controller.js`) | In-memory `waitingForSignIn` flag on `pending` outbox items and `resumeAuthHeldOutbox()` method. |
+| `ApiClientOptions` (`packages/sdk/api/index.d.ts`) | Optional `request?: AccessTokenRequest` on `getAccessToken` and optional `resume?: () => void` on `onUnauthorized` (retaining `=> void`). |
+| `createSentPromptStore` (`packages/app/web/src/lib/sent-prompt-store.js`) | `listSessions(owner)` method returning stored session IDs for that owner. |
+| `PilotSwarmUiController` (`packages/app/ui/core/src/controller.js`) | In-memory outbox item flag `authHold`, controller fields `_authHold` and `_resumeAuth`, helper `_onAuthResume()`, `promptEdit.readOnly` flag, and zero-argument `restoreSentPrompts()` across all kept sessions. |
+| Composer selector (`packages/app/ui/react/src/web-app.js`) | `editReadOnly` boolean derived from `promptEdit.readOnly` to make attempted rows read-only in the textarea. |
+| Outbox overlay (`packages/app/ui/core/src/selectors.js`) | `"waiting for sign-in"` display label in the strip header and item `phaseLabel`. |
 
 ## Source References
 
@@ -158,11 +159,12 @@ None.
 |---|---|---|---|
 | `renewalError`, `getAccessToken`, `handleUnauthorized`, `reconnects` | `pilotswarm` | `packages/app/web/src/auth/use-portal-auth.js:37-130` | `f46e801aa` |
 | `ApiError` class definition | `pilotswarm` | `packages/sdk/api/src/protocol.js:438-452` | `f46e801aa` |
-| `requestToken`, `fetchResponse`, `resumeSocket` | `pilotswarm` | `packages/sdk/api/src/api-client.js:77-155` | `f46e801aa` |
+| `requestToken`, `fetchResponse` | `pilotswarm` | `packages/sdk/api/src/api-client.js:97-155` | `f46e801aa` |
 | `ApiClientOptions` TypeScript declarations | `pilotswarm` | `packages/sdk/api/index.d.ts:42-76` | `f46e801aa` |
-| Main and pane transport wiring | `pilotswarm` | `packages/app/web/src/App.jsx:734-775` | `f46e801aa` |
+| Sent prompt sessionStorage helper | `pilotswarm` | `packages/app/web/src/lib/sent-prompt-store.js:12-40` | `f46e801aa` |
 | Parent-child pane outbox mirror | `pilotswarm` | `packages/app/web/src/moa/session-outbox-link.js:22-65` | `f46e801aa` |
-| `keepSentPrompts`, `restoreSentPrompts`, `getPendingOutboxItems` | `pilotswarm` | `packages/app/ui/core/src/controller.js:2171-2247` | `f46e801aa` |
-| `dispatchPendingOutbox` 401 rejection and 10 ms retry | `pilotswarm` | `packages/app/ui/core/src/controller.js:2812-2939` | `f46e801aa` |
-| `sendPrompt` prompt-edit commit path | `pilotswarm` | `packages/app/ui/core/src/controller.js:12739-12751` | `f46e801aa` |
+| `restoreSentPrompts`, `getPendingOutboxItems`, `enterPendingPromptEdit` | `pilotswarm` | `packages/app/ui/core/src/controller.js:2191-2275` | `f46e801aa` |
+| `acknowledgeOutboxPrompt`, `dispatchPendingOutbox`, `start`, `stop` | `pilotswarm` | `packages/app/ui/core/src/controller.js:2645-3300` | `f46e801aa` |
+| `sendPrompt` and `setPrompt` edit paths | `pilotswarm` | `packages/app/ui/core/src/controller.js:12739-12880` | `f46e801aa` |
 | Outbox strip header and `phaseLabel` formatting | `pilotswarm` | `packages/app/ui/core/src/selectors.js:4287-4345` | `f46e801aa` |
+| Composer `selectedReadOnly` textarea binding | `pilotswarm` | `packages/app/ui/react/src/web-app.js:11894-11936` | `f46e801aa` |
