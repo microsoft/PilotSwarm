@@ -6291,7 +6291,9 @@ export function registerActivities(
                     traceWarn(`[runTurn] activity cancelled for ${input.sessionId} before the send; this run does not start, and nothing is sent`);
                     return { type: "cancelled" } as TurnResult;
                 }
-                const ran = await targetSession.runTurn(modelPrompt, {
+                let ran: TurnResult;
+                try {
+                    ran = await targetSession.runTurn(modelPrompt, {
                     ...(intakeAdmission ? { intakeAdmission } : {}),
                     mayStillSend: () => !lockCut(),
                     onEvent,
@@ -6314,6 +6316,16 @@ export function registerActivities(
                     ...(turnAttachmentBlobs.length > 0 ? { attachments: turnAttachmentBlobs } : {}),
                     ...(tc?.live ? { turnControl: tc.live } : {}),
                 });
+                } catch (runErr) {
+                    const unsettledOnThrow = (targetSession as { takeUnsettledRun?: () => boolean }).takeUnsettledRun;
+                    if (typeof unsettledOnThrow === "function" && unsettledOnThrow.call(targetSession)) {
+                        runForcedSettled = true;
+                        activeSession = null;
+                        traceWarn(`[runTurn] session=${input.sessionId}: the model run threw while unsettled; dropping its warm session`);
+                        await sessionManager.invalidateWarmSession(input.sessionId, { lockHeld: true, destroyDeadlineMs: DROPPED_TURN_DESTROY_DEADLINE_MS }).catch(() => {});
+                    }
+                    throw runErr;
+                }
                 // A run that returns after this worker began shutting down is not trusted, whatever it reports: the shutdown
                 // aborts running sessions, and an aborted run can return as completed. Its turn result is neither written
                 // back nor committed. A later attempt runs the turn again unless another attempt already saved a result (a

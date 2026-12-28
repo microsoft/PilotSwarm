@@ -665,14 +665,14 @@ describe("issues #467 & #625: background task wait guards, stale wait drop, row 
             },
         };
         fake1.abortImpl = () => { state1.tasks = []; };
-        const m1 = new ManagedSession("abort-only-live-B", fake1, { turnInactivityTimeoutMs: 2_000, turnTimeoutMs: 5_000 });
+        const m1 = new ManagedSession("abort-only-live-B", fake1, { turnInactivityTimeoutMs: 2_000, turnTimeoutMs: 3_500 });
         const t1 = m1.runTurn("go", { trace: (m) => logs1.push(m) });
-        // 2.5s: inactivity check sees both A and B.
+        // 2.5s: first inactivity check sees both A and B; no second check occurs before the 3.5s cap.
         await vi.advanceTimersByTimeAsync(2_500);
         expect(logs1.some((l) => l.includes("finished-A") && l.includes("live-B"))).toBe(true);
-        // 3s: A finishes naturally; only B remains at 5s turn timeout.
+        // A finishes naturally right before the 3.5s cap (no refresh before timeout).
         state1.tasks = state1.tasks.filter((t) => t.id !== "finished-A");
-        await vi.advanceTimersByTimeAsync(3_500);
+        await vi.advanceTimersByTimeAsync(1_500);
         expect((await t1).type).toBe("error");
         const endedLine1 = logs1.find((l) => /ended .* background task/.test(l));
         expect(endedLine1).toBeTruthy();
@@ -723,5 +723,144 @@ describe("issues #467 & #625: background task wait guards, stale wait drop, row 
         expect(endedLine2).toContain("stubborn child");
         expect(endedLine2).toContain("partial");
         expect(endedLine2).not.toContain("gone-sh");
+    });
+
+    it("evicts unsettled warm handle even when native cleanup throws after a hung abort, preserving the cleanup error (R3-1)", async () => {
+        vi.useFakeTimers();
+        const fake1 = new FakeCopilotSession();
+        fake1.abortImpl = () => new Promise(() => {});
+        let listCalls = 0;
+        fake1.rpc.tasks.list = vi.fn(() => {
+            listCalls += 1;
+            // Initial native-subagent pre-run cleanup succeeds; later guard/post-run lists hang.
+            if (listCalls <= 2) return Promise.resolve({ tasks: [] });
+            return new Promise(() => {});
+        });
+        const managed1 = new ManagedSession("native-throw-evict", fake1, {
+            nativeSubagents: "sync",
+            nativeFeatureAllowed: () => true,
+            turnInactivityTimeoutMs: 0,
+            turnTimeoutMs: 2_000,
+        });
+        const fake2 = new FakeCopilotSession();
+        fake2.onSend = () => {
+            queueMicrotask(() => { fake2.emit("assistant.message", { content: "FRESH_AFTER_NATIVE_THROW" }); fake2.emit("session.idle", {}); });
+            return "msg-2";
+        };
+        const managed2 = new ManagedSession("native-throw-evict", fake2, { turnInactivityTimeoutMs: 0, turnTimeoutMs: 60_000 });
+
+        let warm = managed1;
+        const invalidateWarmSession = vi.fn(async () => { warm = null; });
+        const getOrCreate = vi.fn(async () => (warm ?? (warm = managed2)));
+        const harness = makeRunTurnHarness({ managerExtras: { getOrCreate, invalidateWarmSession } });
+
+        const p1 = harness.runTurn("native-throw-evict");
+        // Keep the rejection handled while advancing timers through timeout + abort bound + teardown + settleNativeSubagents timeout.
+        let caughtErr = null;
+        const p1Handled = p1.catch((e) => { caughtErr = e; });
+        await vi.advanceTimersByTimeAsync(2_000 + ABORT_BOUND_MS + 16_000 + 35_000);
+        await p1Handled;
+        expect(caughtErr).toBeTruthy();
+        expect(String(caughtErr.message)).toContain("Native subagent cleanup");
+        expect(invalidateWarmSession).toHaveBeenCalledTimes(1);
+        expect(warm).toBeNull();
+
+        const p2 = harness.runTurn("native-throw-evict", { prompt: "turn 2", turnIndex: 1 });
+        await vi.advanceTimersByTimeAsync(200);
+        const r2 = await p2;
+        expect(fake1.sent).toHaveLength(1);
+        expect(fake2.sent).toHaveLength(1);
+        expect(r2.type).toBe("completed");
+        expect(r2.content).toBe("FRESH_AFTER_NATIVE_THROW");
+    });
+
+    it("marks run unsettled and evicts handle if turn limit expires while a reminder send is still in flight, even if abort emits idle (R3-2)", async () => {
+        vi.useFakeTimers();
+        const reminderGate = deferred();
+        const fake1 = new FakeCopilotSession();
+        fake1.rpc = taskRpcFake([{ id: "sh-r3", type: "shell", status: "running", attachmentMode: "attached", description: "slow", startedAt: new Date().toISOString() }]).rpc;
+        fake1.onSend = (msg) => {
+            if (msg?.mode === "immediate") return reminderGate.promise;
+            fake1.emit("assistant.turn_start", {});
+            fake1.emit("assistant.message", { content: "Done." });
+            fake1.emit("assistant.turn_end", {});
+            fake1.emit("assistant.idle", {});
+            return "init-1";
+        };
+        fake1.abortImpl = () => {
+            fake1.aborted = true;
+            // abort() resolves and emits session.idle BEFORE reminderGate resolves or confirms!
+            fake1.emit("session.idle", {});
+        };
+        const managed1 = new ManagedSession("rem-inflight-evict", fake1, {
+            turnInactivityTimeoutMs: 0,
+            turnTimeoutMs: REMINDER_MS + 1_000,
+        });
+        const fake2 = new FakeCopilotSession();
+        fake2.onSend = () => {
+            queueMicrotask(() => { fake2.emit("assistant.message", { content: "FRESH_AFTER_REMINDER_ABORT" }); fake2.emit("session.idle", {}); });
+            return "msg-2";
+        };
+        const managed2 = new ManagedSession("rem-inflight-evict", fake2, { turnInactivityTimeoutMs: 0, turnTimeoutMs: 60_000 });
+
+        let warm = managed1;
+        const invalidateWarmSession = vi.fn(async () => { warm = null; });
+        const getOrCreate = vi.fn(async () => (warm ?? (warm = managed2)));
+        const harness = makeRunTurnHarness({ managerExtras: { getOrCreate, invalidateWarmSession } });
+
+        const p1 = harness.runTurn("rem-inflight-evict");
+        await vi.advanceTimersByTimeAsync(REMINDER_MS + 3_000);
+        const r1 = await p1;
+        expect(r1.type).toBe("error");
+        expect(invalidateWarmSession).toHaveBeenCalledTimes(1);
+        expect(warm).toBeNull();
+
+        const p2 = harness.runTurn("rem-inflight-evict", { prompt: "turn 2", turnIndex: 1 });
+        await vi.advanceTimersByTimeAsync(200);
+        const r2 = await p2;
+        expect(fake2.sent).toHaveLength(1);
+        expect(r2.type).toBe("completed");
+        expect(r2.content).toBe("FRESH_AFTER_REMINDER_ABORT");
+    });
+
+    it("preserves abort-ended command names recorded on first cancel listing even when a later cancel listing hangs (R3-3)", async () => {
+        vi.useFakeTimers();
+        const startedAt = Date.now();
+        const logs = [];
+        const fake = new FakeCopilotSession();
+        let listCount = 0;
+        fake.rpc = {
+            tasks: {
+                list: vi.fn(() => {
+                    listCount += 1;
+                    // Call 1: pre-abort probe sees A and B.
+                    if (listCount === 1) {
+                        return Promise.resolve({
+                            tasks: [
+                                { id: "ended-by-abort-A", type: "shell", status: "running", attachmentMode: "attached", description: "job A", startedAt },
+                                { id: "lingering-B", type: "shell", status: "running", attachmentMode: "attached", description: "job B", startedAt },
+                            ],
+                        });
+                    }
+                    // Call 2 (first cancel listing): abort ended A, only B remains.
+                    if (listCount === 2) {
+                        return Promise.resolve({
+                            tasks: [{ id: "lingering-B", type: "shell", status: "running", attachmentMode: "attached", description: "job B", startedAt }],
+                        });
+                    }
+                    // Call 3 (round 2 listing): hangs until deadline!
+                    return new Promise(() => {});
+                }),
+                cancel: vi.fn(async () => ({ cancelled: false })),
+            },
+        };
+        const m = new ManagedSession("partial-cancel-keeps-A", fake, { turnInactivityTimeoutMs: 0, turnTimeoutMs: 2_000 });
+        const t = m.runTurn("go", { trace: (msg) => logs.push(msg) });
+        await vi.advanceTimersByTimeAsync(2_000 + 20_000);
+        expect((await t).type).toBe("error");
+        const endedLine = logs.find((l) => /ended .* background task/.test(l));
+        expect(endedLine).toBeTruthy();
+        expect(endedLine).toContain("ended-by-abort-A");
+        expect(endedLine).toContain("job A");
     });
 });

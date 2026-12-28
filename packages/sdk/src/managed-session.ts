@@ -1286,6 +1286,7 @@ export class ManagedSession {
      */
     private knownShells: ListedShell[] = [];
     private knownShellLabels = new Map<string, { id: string; description: string }>();
+    private cancelTaskHooks: { onFirstList?: (ids: Set<string>) => void; onEnded?: (task: TurnHoldingTask) => void } | null = null;
     private shellListing = false;
     private shellListAgain = false;
     /** The last listing failed, so knownShells may miss a shell started since. */
@@ -2320,11 +2321,12 @@ export class ManagedSession {
     /** Issue 385: a teardown's cancel ended this session's shells while its runtime ran. */
     shellsCancelled(): void {
         this.knownShells = [];
-        this.knownShellLabels.clear();
+        this.knownShellLabels?.clear();
         this.lostShellsLeft = false;
         if (!this.stopListingShells) this.stopShellsExitWatch();
     }
     private pruneKnownShellLabels(): void {
+        if (!this.knownShellLabels) return;
         const active = new Set(this.knownShells.map((s) => listedShellTask(s)));
         for (const k of this.knownShellLabels.keys()) if (!active.has(k)) this.knownShellLabels.delete(k);
     }
@@ -6077,7 +6079,7 @@ export class ManagedSession {
             // this turn may survive it: end the turn's background shells here,
             // on the worker that owns them, before the error returns.
             if (errMsg.includes(TURN_INACTIVITY_ERROR_MARKER)) {
-                await this.unwindAfterGuardLoss("inactivity timeout", 0, opts?.trace);
+                await this.unwindAfterGuardLoss("inactivity timeout", 0, reminderState.inFlight > 0 || reminderState.unconfirmed.size > 0, opts?.trace);
                 return {
                     type: "error",
                     message: errMsg,
@@ -6087,7 +6089,7 @@ export class ManagedSession {
             }
             // Timeout — kill it
             if (errMsg.includes("timed out")) {
-                await this.unwindAfterGuardLoss("turn timeout", Math.min(WATCHDOG_PROBE_TIMEOUT_MS, 2_000), opts?.trace);
+                await this.unwindAfterGuardLoss("turn timeout", Math.min(WATCHDOG_PROBE_TIMEOUT_MS, 2_000), reminderState.inFlight > 0 || reminderState.unconfirmed.size > 0, opts?.trace);
                 // A shell the turn started keeps writing after the abort.
                 // Cancel it before the turn returns, so a retry does not race
                 // it (test F10). Issue 478: for every session, not only
@@ -6396,7 +6398,7 @@ export class ManagedSession {
         } finally { if (timer) clearTimeout(timer); }
     }
 
-    private async unwindAfterGuardLoss(reason: string, preAbortProbeMs: number, trace?: (m: string) => void): Promise<void> {
+    private async unwindAfterGuardLoss(reason: string, preAbortProbeMs: number, reminderPending: boolean, trace?: (m: string) => void): Promise<void> {
         const preAbortTasks = preAbortProbeMs > 0 ? ((await this.probeTurnHoldingTasks(preAbortProbeMs)) ?? []) : [];
         let sawSessionIdle = false, sawAbortedIdle = false;
         const offs = [
@@ -6410,7 +6412,7 @@ export class ManagedSession {
             else if (abortOutcome.status === "rejected") trace?.(`[runTurn] session=${this.sessionId} abort() failed after ${reason} (${abortOutcome.error ?? "unknown error"}); marking run unsettled`);
             await this.endTurnShellsAfterLossInternal({}, { trace, reason, preAbortTasks, abortResolved: abortOutcome.status === "ok" });
         } finally { for (const off of offs) { try { off?.(); } catch {} } }
-        if (abortOutcome.status !== "ok" || (!sawSessionIdle && !sawAbortedIdle)) this.unsettledRun = true;
+        if (abortOutcome.status !== "ok" || reminderPending || (!sawSessionIdle && !sawAbortedIdle)) this.unsettledRun = true;
         else if (!sawSessionIdle && sawAbortedIdle) this.staleIdlePending = true;
     }
 
@@ -6454,14 +6456,13 @@ export class ManagedSession {
         if (this.runtimeLost) { fallbackKill(); logEnded(); return; }
         try {
             const cancelMs = Math.max(0, deadlineMs - reserveMs);
-            let firstListedIds: Set<string> | null = null;
-            await this.cancelBackgroundTasksInternal(
-                { rounds, cancelWaitMs: Math.min(TASK_CANCEL_WAIT_MS, Math.floor(cancelMs / 2)), deadline: deadline - reserveMs },
-                { onFirstList: (ids) => { firstListedIds = ids; }, onEnded: recordEnded },
-            );
-            if (logOpts?.abortResolved && firstListedIds && logOpts.preAbortTasks) {
-                for (const t of logOpts.preAbortTasks) if (!(firstListedIds as Set<string>).has(t.id)) recordEnded(t);
-            }
+            this.cancelTaskHooks = {
+                onFirstList: (ids) => { if (logOpts?.abortResolved && logOpts.preAbortTasks) for (const t of logOpts.preAbortTasks) if (!ids.has(t.id)) recordEnded(t); },
+                onEnded: recordEnded,
+            };
+            try {
+                await this.cancelBackgroundTasks({ rounds, cancelWaitMs: Math.min(TASK_CANCEL_WAIT_MS, Math.floor(cancelMs / 2)), deadline: deadline - reserveMs });
+            } finally { this.cancelTaskHooks = null; }
             this.shellsCancelled();
             logEnded();
             return;
@@ -6604,20 +6605,12 @@ export class ManagedSession {
      * any of them. `select` (a workflow script state's own tasks, by id or
      * start time; E1c) replaces `startedWithin` when given.
      */
-    async cancelBackgroundTasks(opts: {
+    async cancelBackgroundTasks({ rounds = 5, pauseMs = 200, cancelWaitMs = TASK_CANCEL_WAIT_MS, deadline = Number.POSITIVE_INFINITY, startedWithin, select }: {
         rounds?: number; pauseMs?: number; cancelWaitMs?: number; deadline?: number;
         startedWithin?: { since: number; until: number } | ReadonlyArray<{ since: number; until: number }>;
         select?: (task: { id: string; startedAt?: unknown }) => boolean;
-    } = {}): Promise<number> { return this.cancelBackgroundTasksInternal(opts); }
-
-    private async cancelBackgroundTasksInternal(
-        { rounds = 5, pauseMs = 200, cancelWaitMs = TASK_CANCEL_WAIT_MS, deadline = Number.POSITIVE_INFINITY, startedWithin, select }: {
-            rounds?: number; pauseMs?: number; cancelWaitMs?: number; deadline?: number;
-            startedWithin?: { since: number; until: number } | ReadonlyArray<{ since: number; until: number }>;
-            select?: (task: { id: string; startedAt?: unknown }) => boolean;
-        } = {},
-        hooks?: { onFirstList?: (ids: Set<string>) => void; onEnded?: (task: TurnHoldingTask) => void },
-    ): Promise<number> {
+    } = {}): Promise<number> {
+        const hooks = this.cancelTaskHooks ?? undefined;
         const windows: ReadonlyArray<{ since: number; until: number }> | null = startedWithin === undefined ? null
             : "since" in startedWithin ? [startedWithin] : startedWithin;
         const startedInScope = (task: { startedAt?: unknown }) => {
@@ -6742,7 +6735,7 @@ export class ManagedSession {
         if (tasks.length === 0) return [];
         for (const t of tasks) {
             const s = summarizeBackgroundTask(t as BackgroundTaskRow);
-            this.knownShellLabels.set(listedShellTask({ pid: (t as { pid: number }).pid, startedAt: t.startedAt }), { id: s.id, description: s.description });
+            this.knownShellLabels?.set(listedShellTask({ pid: (t as { pid: number }).pid, startedAt: t.startedAt }), { id: s.id, description: s.description });
         }
         const pidOf = (task: object) => (task as { pid?: unknown }).pid as number;
         const earlier = (task: { startedAt?: unknown }) =>
