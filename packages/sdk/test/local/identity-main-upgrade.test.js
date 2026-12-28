@@ -2,7 +2,7 @@
  * ASME-DELEAK commit 4: CMS migrations 0115-0117 (logical identities) on a fresh schema and on a populated main 0113
  * database, under the real migrator and the real PgSessionCatalog.
  *
- * Main 0113 is CMS_MIGRATIONS(...) through 0113: byte-identical to main d96843fa8 (unit cms-identity-migrations,
+ * Main 0113 is CMS_MIGRATIONS(...) through 0113: byte-identical to main f46e801aa (unit cms-identity-migrations,
  * fixture main-0113-migrations.json). Each case creates its own schema with a plain CREATE SCHEMA and stops if it exists.
  *
  * - F: fresh install: exact recorded history, the expected objects, no identity_mode column, check or function body.

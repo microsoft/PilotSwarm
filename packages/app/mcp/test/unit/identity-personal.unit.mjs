@@ -126,7 +126,7 @@ test("REQ16-M7 createContext over a static PILOTSWARM_API_TOKEN: every Web API r
     const { createContext } = await import("../../dist/src/context.js");
     const seen = [];
     const server = http.createServer((req, res) => {
-        seen.push({ url: req.url, header: req.headers["x-pilotswarm-non-personal"] });
+        seen.push({ url: req.url, header: req.headers["x-pilotswarm-non-personal"], credential: Boolean(req.headers.authorization) });
         res.setHeader("content-type", "application/json");
         if (req.url.endsWith("/auth/config")) return res.end(JSON.stringify({ enabled: true, provider: "dev" }));
         if (req.url.endsWith("/auth/me")) {
@@ -148,7 +148,11 @@ test("REQ16-M7 createContext over a static PILOTSWARM_API_TOKEN: every Web API r
         assert.equal(ctx.personalCaller, null, "a static credential is never personal");
         const apiCalls = seen.filter((r) => !r.url.endsWith("/auth/config"));
         assert.ok(apiCalls.some((r) => r.url.endsWith("/auth/me")), JSON.stringify(seen));
-        for (const r of apiCalls) assert.equal(r.header, "1", r.url);
+        // The public health check carries no credential, so there is no person to downgrade.
+        for (const r of apiCalls) {
+            if (r.url.endsWith("/health")) assert.equal(r.credential, false, r.url);
+            else assert.equal(r.header, "1", r.url);
+        }
     } finally {
         await ctx?.client?.stop?.().catch(() => {});
         await ctx?.web?.stop?.().catch(() => {});

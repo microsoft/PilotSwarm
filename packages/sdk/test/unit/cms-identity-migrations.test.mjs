@@ -1,7 +1,7 @@
 /**
  * ASME-DELEAK commit 4, static checks (no database):
  *
- * 1. Main's migrations: CMS_MIGRATIONS through 0113 are main's, version, name and SQL, as main d96843fa8 builds them
+ * 1. Main's migrations: CMS_MIGRATIONS through 0113 are main's, version, name and SQL, as main f46e801aa builds them
  *    (fixture main-0113-migrations.json, generated from main's own build; see its "source").
  * 2. The identity migrations are exactly 0115 logical_identities, 0116 identity_token_store, 0117 identity_eligibility, and
  *    a recorded identity version with another name is mixed history.
