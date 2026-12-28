@@ -617,12 +617,13 @@ export class PortalRuntime {
 
         if (access === "authz:audit") {
             const sessionId = safeParams.sessionId ? String(safeParams.sessionId) : null;
-            if (this._resourceAdmin(isAdmin)) {
-                // Another owner's private-identity session answers as it does everywhere else: not found, admins included.
-                const snapshot = sessionId ? await this._getAccessSnapshot(sessionId, owner) : null;
-                if (snapshot?.identityMode === "user" && snapshot.viewerIsIdentityOwner !== true) throw notFoundError();
-                return { snapshot: null };
+            const snapshot = sessionId ? await this._getAccessSnapshot(sessionId, owner) : null;
+            if (snapshot?.identityMode === "user") {
+                // Its identity owner alone reads it. For anyone else, admins included, it is not found, as everywhere.
+                if (snapshot.viewerIsIdentityOwner !== true) throw notFoundError();
+                return { snapshot };
             }
+            if (this._resourceAdmin(isAdmin)) return { snapshot: null };
             if (!sessionId) throw forbiddenError("Fleet-wide audit requires the admin role. Pass sessionId to read audit for a session you own.");
             // Owner-only, and hard-enforced (session:share) so a missing/deleted
             // session id can't open the audit trail during dark-launch.
