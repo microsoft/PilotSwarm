@@ -12,7 +12,8 @@ export const COPILOT_CLI_BUILTIN_TOOL_NAMES: readonly string[] = Object.freeze([
     "read_agent", "list_agents", "write_agent",
 ]);
 
-const CLI_SHELL_TOOLS = ["bash", "read_bash", "write_bash", "stop_bash", "list_bash", "powershell", "read_powershell", "write_powershell", "stop_powershell", "list_powershell"];
+/** The tools that run a command (reading or listing a running one asks for nothing). */
+const CLI_SHELL_TOOLS = ["bash", "powershell"];
 /** The CLI tools behind each permission request kind. A shell command also asks for the paths it reads or writes. */
 const CLI_TOOLS_BY_PERMISSION_KIND: ReadonlyMap<string, readonly string[]> = new Map([
     ["shell", CLI_SHELL_TOOLS],

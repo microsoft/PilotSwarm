@@ -101,6 +101,9 @@ test("R6-DEFAULT: at an upgrade, a message of the earlier release is released on
         assert.deepEqual(await decided({ ...live, [SELF]: { ...managed(SELF), ...party } }), closed, JSON.stringify(party));
     }
     assert.deepEqual((await decided({ ...live, [A]: { ...managed(A), mode: "user", binding: "owner-token-broker" } })).slice(0, 2), closed.slice(0, 2));
+    // Two sessions of one other ambient identity are not default sessions.
+    const other = (id) => ({ ...managed(id), identity: "another" });
+    assert.deepEqual(await decided({ [A]: other(A), [WF]: other(WF), [SELF]: other(SELF) }), closed);
     // The ordinary pair rule still applies.
     policy.deny.add(A);
     assert.deepEqual((await decided(live)).slice(0, 2), [R.REFUSED, R.REFUSED]);

@@ -233,8 +233,10 @@ export interface QueuedReleaseItem {
  * nothing another identity owns: it is released under the ordinary pair rule instead of being lost at the upgrade.
  * TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla DefaultPair
  */
-const bothAmbientDefault = (from: SessionIdentity | null, to: SessionIdentity | null): boolean =>
-    [from, to].every((party) => party?.mode === DEFAULT_IDENTITY_MODE && party.binding === "ambient") && from!.identity === to!.identity;
+const bothAmbientDefault = (from: SessionIdentity | null, to: SessionIdentity | null): boolean => {
+    const defaultId = identityRegistry().defaultIdentity().id;
+    return [from, to].every((party) => party?.mode === DEFAULT_IDENTITY_MODE && party.binding === "ambient" && party.identity === defaultId);
+};
 
 type ReleaseCatalog = {
     getSessionIdentity?(sessionId: string): Promise<SessionIdentity | null>;

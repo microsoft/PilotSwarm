@@ -37,7 +37,9 @@ function arg(argv: string[], name: string): string | undefined {
 const list = (value: string | undefined): string[] => (value ?? "").split(",").map((s) => s.trim()).filter(Boolean);
 
 /** @internal The stores a worker with this environment opens: its entry points pass these two settings as options. */
-export function destinations(env: NodeJS.ProcessEnv): StoreDestinations {
+export function destinations(input: NodeJS.ProcessEnv): StoreDestinations {
+    // A deployment writes this value for a setting it leaves unset; the worker removes it at its start too.
+    const env = Object.fromEntries(Object.entries(input).filter(([, value]) => value !== "__PS_UNSET__"));
     const storage = resolveStorageConfig({
         env,
         options: {

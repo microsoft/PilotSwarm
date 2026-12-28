@@ -1319,7 +1319,7 @@ export class PortalRuntime {
 
     /**
      * Audit entries as `owner` may see them: an entry about another owner's private-identity session keeps who acted,
-     * what and when, but not the session or the details. A token revoke whose session is gone is one of those.
+     * what and when, but not the session or the details. An identity event whose session is gone is one of those.
      */
     async _withoutPrivateAuditSessions(entries, owner) {
         if (!Array.isArray(entries) || !entries.some((entry) => entry?.sessionId)) return entries;
@@ -1327,7 +1327,7 @@ export class PortalRuntime {
         return entries.map((entry) => {
             if (!entry?.sessionId) return entry;
             const identity = identities.get(String(entry.sessionId));
-            const visible = identity ? identity.mode !== "user" || identityOwnedBy(identity, owner) : entry.action !== "identity_token_revoked";
+            const visible = identity ? identity.mode !== "user" || identityOwnedBy(identity, owner) : !String(entry.action).startsWith("identity_");
             return visible ? entry : { ...entry, sessionId: null, target: null, details: {} };
         });
     }

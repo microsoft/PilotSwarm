@@ -113,6 +113,8 @@ interface Endpoint {
     attached: PublishedMcpBinding | null;
     /** A native task's methods (McpHttpGateOpen.methods); null: every admitted method. */
     methods: ReadonlySet<string> | null;
+    /** The answers in progress: closing the session ends the ones that stream. */
+    open: Set<http.ServerResponse>;
 }
 
 /** The caller's admitted methods on an endpoint and their executors, within the endpoint's methods when it has them. */
@@ -283,7 +285,8 @@ export function createMcpHttpGate(options: McpHttpGateOptions): McpHttpGateHost 
         const upstreamUrl = binding.url ?? "";
         // The caller went away (or the gate closes): nothing waits for the upstream any longer.
         const gone = new AbortController();
-        res.once("close", () => gone.abort());
+        endpoint.open.add(res);
+        const closed = new Promise<void>((resolve) => res.once("close", () => { endpoint.open.delete(res); gone.abort(); resolve(); }));
         let upstream: Response;
         try {
             if (route.kind === "owner" || route.kind === "provider") {
@@ -341,7 +344,7 @@ export function createMcpHttpGate(options: McpHttpGateOptions): McpHttpGateHost 
                 const { done, value } = await reader.read();
                 if (done) break;
                 if (!res.write(value) && !gone.signal.aborted) {
-                    await new Promise<void>((resolve) => { res.once("drain", () => resolve()); gone.signal.addEventListener("abort", () => resolve(), { once: true }); });
+                    await Promise.race([closed, new Promise<void>((resolve) => res.once("drain", () => resolve()))]);
                 }
             }
         } catch { /* the upstream stream ended early */ }
@@ -388,11 +391,16 @@ export function createMcpHttpGate(options: McpHttpGateOptions): McpHttpGateHost 
             const methods = Array.isArray(request.methods) ? new Set(request.methods.filter((m) => typeof m === "string" && m !== "")) : null;
             if (methods && methods.size === 0) throw new Error(`MCP server "${request.server}": an endpoint with methods needs at least one; not offered.`);
             endpoints.set(path, { sessionId: request.sessionId, server: request.server, canonicalId: request.canonicalId,
-                fingerprint: published.fingerprint, attached, methods });
+                fingerprint: published.fingerprint, attached, methods, open: new Set() });
             return { url: `http://127.0.0.1:${port}${path}` };
         },
         closeSession(sessionId) {
-            for (const [path, endpoint] of [...endpoints]) if (endpoint.sessionId === sessionId) endpoints.delete(path);
+            for (const [path, endpoint] of [...endpoints]) {
+                if (endpoint.sessionId !== sessionId) continue;
+                endpoints.delete(path);
+                // One that still waits is answered by its own last check (the endpoint was closed).
+                for (const res of endpoint.open) if (res.headersSent) res.destroy();
+            }
         },
         describe(url) {
             let path = "";

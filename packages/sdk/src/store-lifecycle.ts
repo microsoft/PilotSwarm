@@ -272,7 +272,11 @@ async function resolveDestination(d: OpenDestination): Promise<ResolvedDestinati
         "SELECT current_database() AS database, COALESCE(host(inet_server_addr()), 'local') || ':' || COALESCE(inet_server_port()::text, '') AS server");
     // The cluster's own identifier stays the same after a failover; the address does not. A server that does not offer it
     // to this role is named by its address.
-    const system = await d.pool.query("SELECT system_identifier::text AS id FROM pg_control_system()").then((r: any) => r.rows[0]?.id, () => null);
+    const system = await d.pool.query("SELECT system_identifier::text AS id FROM pg_control_system()").then((r: any) => r.rows[0]?.id, (error: any) => {
+        // insufficient_privilege, undefined_function, feature_not_supported. Any other failure must not change the name.
+        if (["42501", "42883", "0A000"].includes(String(error?.code))) return null;
+        throw error;
+    });
     return { kind: d.kind, server: system ? `system:${system}` : String(row.server), database: String(row.database), schema: d.schema };
 }
 

@@ -466,6 +466,7 @@ describe("pilotswarm-store CLI", () => {
         const d = cliDestinations(env);
         expect([d.cms.connectionString, d.facts.connectionString, d.queue.connectionString]).toEqual(["postgresql://h/cms", "postgresql://h/cms", "postgresql://h/queue"]);
         expect([d.cms.aadUser, d.facts.aadUser, d.queue.aadUser]).toEqual(["app", "app", "app"]);
+        expect(cliDestinations({ ...env, PILOTSWARM_CMS_FACTS_DATABASE_URL: "__PS_UNSET__" }).cms.connectionString).toBe("postgresql://h/queue");
     });
 
 
