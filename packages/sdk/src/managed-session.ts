@@ -862,11 +862,8 @@ export const TASK_CANCEL_WAIT_MS = 2_000;
  * milliseconds.
  */
 export const WATCHDOG_PROBE_TIMEOUT_MS = 5_000;
-/** Issue #467: how long a turn-ending wait tool waits for rpc.tasks.list() before accepting the wait as today. */
 export const WAIT_TASK_PROBE_TIMEOUT_MS = 5_000;
-/** Issue #625: how long after assistant.idle attached background work may hold a turn before one reminder is sent. */
 export const DEFAULT_BACKGROUND_TASK_REMINDER_MS = 15 * 60_000;
-/** Issue #625: maximum time a guard unwind waits for copilotSession.abort() before proceeding to shell teardown. */
 export const TURN_LOSS_ABORT_TIMEOUT_MS = 5_000;
 /**
  * Issue 478: how long a genuine turn loss (inactivity watchdog or wall-clock cap) may spend cancelling the turn's
@@ -1288,7 +1285,6 @@ export class ManagedSession {
      * this process (shellProcessScope). So the list is kept current while the runtime runs, for a kill after it died.
      */
     private knownShells: ListedShell[] = [];
-    /** Issue #625: labels for currently tracked shells, keyed by listedShellTask(shell) and pruned with knownShells. */
     private knownShellLabels = new Map<string, { id: string; description: string }>();
     private shellListing = false;
     private shellListAgain = false;
@@ -2158,14 +2154,7 @@ export class ManagedSession {
         if (steer.ended) return;
         // Compare SDK event order, not RPC completion time: confirmation and
         // its following idle can both precede the send result.
-        const seenAt = steer.seen.get(messageId);
-        if (seenAt !== undefined) {
-            steer.lastConfirmOrder = Math.max(steer.lastConfirmOrder, seenAt);
-            onConfirmed(messageId);
-        } else {
-            steer.unconfirmed.set(messageId, onConfirmed);
-        }
-        steer.trySettle();
+        steer.recordSent(messageId, onConfirmed);
     }
 
     /** Review RT-F1: whether the last run aborted after a turn-control failure did not settle; reading clears it. */
@@ -2335,13 +2324,9 @@ export class ManagedSession {
         this.lostShellsLeft = false;
         if (!this.stopListingShells) this.stopShellsExitWatch();
     }
-
     private pruneKnownShellLabels(): void {
-        if (this.knownShellLabels.size === 0) return;
-        const activeKeys = new Set(this.knownShells.map((shell) => listedShellTask(shell)));
-        for (const key of this.knownShellLabels.keys()) {
-            if (!activeKeys.has(key)) this.knownShellLabels.delete(key);
-        }
+        const active = new Set(this.knownShells.map((s) => listedShellTask(s)));
+        for (const k of this.knownShellLabels.keys()) if (!active.has(k)) this.knownShellLabels.delete(k);
     }
 
     /** Issue 385: the shells last listed while the runtime ran (a shutdown's fallback when its own list fails). */
@@ -2640,12 +2625,10 @@ export class ManagedSession {
         // the turn has ended (control-bridge-fence.ts).
         const controlBridge = fenceControlBridge(opts?.controlToolBridge, turnState.stop?.signal);
 
-        // Issues #467/#625: refuse turn-ending wait tools while attached shells or running native tasks hold session.idle back,
-        // and recheck the turn boundary + stop/cancel state synchronously after every async await before emitting or storing.
-        const boundaryBlockedAfterAwait = (toolName: string): string | null => {
-            if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary(toolName);
+        const boundaryBlockedAfterAwait = (toolName: string) => {
+            if (hasTerminalTurnBoundary(turnState)) return failureToolResult(blockedAfterTurnBoundary(toolName));
             if (this.stopRequest || this.runInterrupt?.reason != null || turnState.stop?.signal.aborted || opts?.mayStillSend?.() === false) {
-                return `[SYSTEM: ${toolName} was not executed because this turn is ending.]`;
+                return failureToolResult(`${toolName} was not executed because this turn is ending.`);
             }
             return null;
         };
@@ -2653,10 +2636,7 @@ export class ManagedSession {
             const tasks = await this.probeTurnHoldingTasks(WAIT_TASK_PROBE_TIMEOUT_MS, (why) => {
                 opts?.trace?.(`[runTurn] session=${this.sessionId} ${toolName} task probe ${why}; accepting ${toolName} as today`);
             });
-            if (tasks && tasks.length > 0) {
-                return failureToolResult(buildWaitBackgroundRefusal(toolName, tasks, (this.processHost?.now() ?? Date.now())));
-            }
-            return null;
+            return tasks && tasks.length > 0 ? failureToolResult(buildWaitBackgroundRefusal(toolName, tasks, this.processHost?.now() ?? Date.now())) : null;
         };
 
         // Build system tools (wait tool + ask_user tool)
@@ -2697,10 +2677,8 @@ export class ManagedSession {
                     await new Promise(r => setTimeout(r, args.seconds * 1000));
                     return `Waited for ${args.seconds} seconds. The wait is complete, you may continue.`;
                 }
-                const bgRefusal = await refuseIfBackgroundTaskHoldsTurn("wait");
+                const bgRefusal = (await refuseIfBackgroundTaskHoldsTurn("wait")) ?? boundaryBlockedAfterAwait("wait");
                 if (bgRefusal) return bgRefusal;
-                const blocked = boundaryBlockedAfterAwait("wait");
-                if (blocked) return blocked;
                 if (opts?.onEvent) {
                     try {
                         opts.onEvent({
@@ -2792,10 +2770,8 @@ export class ManagedSession {
                     await new Promise(r => setTimeout(r, args.seconds * 1000));
                     return `Waited for ${args.seconds} seconds on the current worker. The wait is complete, you may continue.`;
                 }
-                const bgRefusal = await refuseIfBackgroundTaskHoldsTurn("wait_on_worker");
+                const bgRefusal = (await refuseIfBackgroundTaskHoldsTurn("wait_on_worker")) ?? boundaryBlockedAfterAwait("wait_on_worker");
                 if (bgRefusal) return bgRefusal;
-                const blocked = boundaryBlockedAfterAwait("wait_on_worker");
-                if (blocked) return blocked;
                 if (opts?.onEvent) {
                     try {
                         opts.onEvent({
@@ -2826,10 +2802,8 @@ export class ManagedSession {
             if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary(toolName);
             const action = args?.action === "cancel" ? "cancel" : "wait";
             if (action === "cancel") {
-                const bgRefusal = await refuseIfBackgroundTaskHoldsTurn(toolName);
+                const bgRefusal = (await refuseIfBackgroundTaskHoldsTurn(toolName)) ?? boundaryBlockedAfterAwait(toolName);
                 if (bgRefusal) return bgRefusal;
-                const blocked = boundaryBlockedAfterAwait(toolName);
-                if (blocked) return blocked;
                 const reason = sanitizeSignalWaitReason(args?.reason, `Cancelled by ${toolName}`);
                 turnState.pendingActions.push({
                     type: "signal_wait",
@@ -2851,10 +2825,8 @@ export class ManagedSession {
                 const refusal = await workflowScheduleRefusal(controlBridge.workflowScheduleDeadline, { seconds: timeoutSeconds });
                 if (refusal) return refusal;
             }
-            const bgRefusal = await refuseIfBackgroundTaskHoldsTurn(toolName);
+            const bgRefusal = (await refuseIfBackgroundTaskHoldsTurn(toolName)) ?? boundaryBlockedAfterAwait(toolName);
             if (bgRefusal) return bgRefusal;
-            const blocked = boundaryBlockedAfterAwait(toolName);
-            if (blocked) return blocked;
             const reason = sanitizeSignalWaitReason(args?.reason, `waiting for signal: ${names.join(", ")}`);
             turnState.pendingActions.push({
                 type: "signal_wait",
@@ -3151,10 +3123,8 @@ export class ManagedSession {
                 if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary("ask_user");
                 // Workflow agent states (R14): no person answers here; no input-required state is opened.
                 if (controlBridge?.workflowAgentSubtree === true) return WORKFLOW_ASK_USER_REFUSAL;
-                const bgRefusal = await refuseIfBackgroundTaskHoldsTurn("ask_user");
+                const bgRefusal = (await refuseIfBackgroundTaskHoldsTurn("ask_user")) ?? boundaryBlockedAfterAwait("ask_user");
                 if (bgRefusal) return bgRefusal;
-                const blocked = boundaryBlockedAfterAwait("ask_user");
-                if (blocked) return blocked;
                 if (opts?.onEvent) {
                     try {
                         opts.onEvent({
@@ -3966,14 +3936,12 @@ export class ManagedSession {
             },
             handler: async (args: { agent_ids?: string[] }) => {
                 if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary("wait_for_agents");
-                const bgRefusal = await refuseIfBackgroundTaskHoldsTurn("wait_for_agents");
+                const bgRefusal = (await refuseIfBackgroundTaskHoldsTurn("wait_for_agents")) ?? boundaryBlockedAfterAwait("wait_for_agents");
                 if (bgRefusal) return bgRefusal;
-                const blocked = boundaryBlockedAfterAwait("wait_for_agents");
-                if (blocked) return blocked;
                 if (controlBridge) {
                     const resolvedAgentIds = await controlBridge.resolveWaitForAgents(args.agent_ids);
-                    const blockedAfterResolve = boundaryBlockedAfterAwait("wait_for_agents");
-                    if (blockedAfterResolve) return blockedAfterResolve;
+                    const postResolveBlocked = boundaryBlockedAfterAwait("wait_for_agents");
+                    if (postResolveBlocked) return postResolveBlocked;
                     const normalizedAgentIds = Array.isArray(resolvedAgentIds)
                         ? resolvedAgentIds
                         : (args.agent_ids ?? []);
@@ -5070,29 +5038,12 @@ export class ManagedSession {
         // A live turn emits a steady event stream (streaming deltas, tool
         // executions, usage updates); a dead subprocess emits nothing.
         let lastEventAt = Date.now();
-        // Issues #467/#625: per-run idle generation, reminder confirmation state,
-        // and last observed turn-holding tasks for guard teardown logging.
-        let sawAssistantIdleInRun = false;
-        let assistantIdleGeneration = 0;
-        let runEndedOrGuarded = false;
-        let lastLiveTasks: TurnHoldingTask[] = [];
-        const remindedTaskIds = new Set<string>();
-        const reminderState = new SteerTurnState();
+        let sawAssistantIdleInRun = false, pendingWaitStaleAfterIdle = false, assistantIdleGeneration = 0, runEndedOrGuarded = false;
+        const remindedTaskIds = new Set<string>(), reminderState = new SteerTurnState();
         let backgroundReminderTimer: ReturnType<typeof setTimeout> | null = null;
-        const clearBackgroundReminderTimer = () => {
-            if (backgroundReminderTimer) {
-                clearTimeout(backgroundReminderTimer);
-                backgroundReminderTimer = null;
-            }
-        };
-        const closeReminderForGuardOrEnd = () => {
-            runEndedOrGuarded = true;
-            sawAssistantIdleInRun = false;
-            assistantIdleGeneration += 1;
-            clearBackgroundReminderTimer();
-            reminderState.gate = "closed";
-        };
-        let armBackgroundReminderTimer: () => void = () => {};
+        const clearBackgroundReminderTimer = () => { if (backgroundReminderTimer) { clearTimeout(backgroundReminderTimer); backgroundReminderTimer = null; } };
+        const closeReminderForGuardOrEnd = () => { runEndedOrGuarded = true; sawAssistantIdleInRun = false; assistantIdleGeneration += 1; clearBackgroundReminderTimer(); reminderState.gate = "closed"; };
+        let armBackgroundReminderTimer = () => {};
         // Turn control: ignore a stale session.idle of an early-settled
         // previous run until this run's own work is seen.
         let swallowStaleIdle = this.staleIdlePending;
@@ -5163,13 +5114,9 @@ export class ManagedSession {
                         if (this.steer) this.steer.gate = "closed";
                         reminderState.gate = "closed";
                     }
-                    // Session turn control & background reminder: confirm immediate sends by messageId.
                     if (eventType === "user.message" && !isNativeChildEvent(event)) {
                         const messageId = (rawEventData as any)?.messageId;
-                        if (typeof messageId === "string") {
-                            this.steer?.onUserMessage(messageId);
-                            reminderState.onUserMessage(messageId);
-                        }
+                        if (typeof messageId === "string") { this.steer?.onUserMessage(messageId); reminderState.onUserMessage(messageId); }
                     }
 
                     if (typeof rawEventData === "object" && rawEventData !== null) {
@@ -5273,8 +5220,9 @@ export class ManagedSession {
                     if (eventType === "assistant.turn_start") {
                         clearBackgroundReminderTimer();
                         assistantIdleGeneration += 1;
-                        if (sawAssistantIdleInRun) {
-                            sawAssistantIdleInRun = false;
+                        sawAssistantIdleInRun = false;
+                        if (pendingWaitStaleAfterIdle) {
+                            pendingWaitStaleAfterIdle = false;
                             const dropped = turnState.pendingActions.filter((a) => DROPPABLE_STALE_WAIT_ACTIONS.has(a.type));
                             if (dropped.length > 0) {
                                 turnState.pendingActions = turnState.pendingActions.filter((a) => !DROPPABLE_STALE_WAIT_ACTIONS.has(a.type));
@@ -5492,11 +5440,13 @@ export class ManagedSession {
                     if (!steer || !this.stopRequest || event.data?.aborted !== true) {
                         if (!turnSettled && !runEndedOrGuarded && !this.stopRequest && event?.data?.aborted !== true) {
                             sawAssistantIdleInRun = true;
+                            pendingWaitStaleAfterIdle = true;
                             armBackgroundReminderTimer();
                         }
                         return;
                     }
                     closeReminderForGuardOrEnd();
+                    pendingWaitStaleAfterIdle = false;
                     steer.gate = "closed";
                     flushStreamingProgress(true);
                     publishReasoningSnapshot("session.idle", true);
@@ -5522,22 +5472,19 @@ export class ManagedSession {
                     flushStreamingProgress(true);
                     publishReasoningSnapshot("session.idle", true);
                     liveTurn?.finishTurn();
+                    // Turn control: close the send gate before anything else. A
+                    // steer sent but not yet confirmed keeps the turn open until
+                    // its user.message and the following idle; a send after
+                    // idle would start a new CLI run (spike cells C4a-C4c). The
+                    // turn timeout still bounds the wait. A stopped turn settles
+                    // at once: its steers are not delivered anyway.
                     steer?.onIdle();
                     reminderState.onIdle();
-                    if (this.stopRequest) {
-                        settleRun();
-                        return;
-                    }
-                    // Turn control & background reminder: an immediate send in flight or
-                    // confirmed after the last idle keeps the turn open until a later idle.
-                    const settleWhenReady = () => {
-                        if (steer && !steer.isSettled()) return;
-                        if (!reminderState.isSettled()) return;
-                        settleRun();
-                    };
+                    if (this.stopRequest) { pendingWaitStaleAfterIdle = false; settleRun(); return; }
+                    const settleWhenReady = () => { if ((steer && !steer.isSettled()) || !reminderState.isSettled()) return; pendingWaitStaleAfterIdle = false; settleRun(); };
                     if (steer) steer.settle = settleWhenReady;
                     reminderState.settle = settleWhenReady;
-                    if (steer) steer.trySettle();
+                    steer?.trySettle();
                     reminderState.trySettle();
                 }),
             );
@@ -5550,7 +5497,7 @@ export class ManagedSession {
         const timeoutPromise = TURN_TIMEOUT > 0
             ? new Promise<void>((_, reject) => {
                 turnTimeoutTimer = setTimeout(() => {
-                    // The guard aborts the run next: no steer or reminder may be sent from here on (spike cell C5b).
+                    // The guard aborts the run next: no steer may be sent from here on (spike cell C5b).
                     this.closeSteerGate();
                     closeReminderForGuardOrEnd();
                     reject(new Error("Turn timed out"));
@@ -5582,23 +5529,16 @@ export class ManagedSession {
                             arm(INACTIVITY_TIMEOUT - idleMs);
                             return;
                         }
-                        void this.probeLiveBackgroundWork().then((liveTasks) => {
+                        void this.probeTurnHoldingTasks(WATCHDOG_PROBE_TIMEOUT_MS).then((liveTasks) => {
                             if (turnSettled || runEndedOrGuarded) return;
                             if (liveTasks && liveTasks.length > 0) {
-                                // The CLI answered and owns live work: log it and re-arm.
-                                lastLiveTasks = liveTasks;
-                                const nowMs = this.processHost?.now() ?? Date.now();
-                                opts?.trace?.(`[runTurn] session=${this.sessionId} inactivity check found ${liveTasks.length} live task(s) holding turn open: ${formatTurnHoldingTasks(liveTasks, nowMs)}`);
+                                opts?.trace?.(`[runTurn] session=${this.sessionId} inactivity check found ${liveTasks.length} live task(s) holding turn open: ${formatTurnHoldingTasks(liveTasks, this.processHost?.now() ?? Date.now())}`);
                                 lastEventAt = Date.now();
                                 arm(INACTIVITY_TIMEOUT);
                                 return;
                             }
-                            // An event that arrived during the probe proves the CLI alive too.
                             const quietMs = Date.now() - lastEventAt;
-                            if (quietMs < INACTIVITY_TIMEOUT) {
-                                arm(INACTIVITY_TIMEOUT - quietMs);
-                                return;
-                            }
+                            if (quietMs < INACTIVITY_TIMEOUT) { arm(INACTIVITY_TIMEOUT - quietMs); return; }
                             this.closeSteerGate();
                             closeReminderForGuardOrEnd();
                             reject(new Error(
@@ -5626,27 +5566,22 @@ export class ManagedSession {
                 if (!canSendReminderFor(gen)) return;
                 void this.probeTurnHoldingTasks(WATCHDOG_PROBE_TIMEOUT_MS).then(async (liveTasks) => {
                     if (!canSendReminderFor(gen)) return;
-                    if (liveTasks && liveTasks.length > 0) lastLiveTasks = liveTasks;
                     const unreminded = (liveTasks ?? []).filter((t) => !remindedTaskIds.has(t.id));
                     if (unreminded.length === 0) return;
                     for (const t of unreminded) remindedTaskIds.add(t.id);
                     const nowMs = this.processHost?.now() ?? Date.now();
                     opts?.trace?.(`[runTurn] session=${this.sessionId} reminding agent after ${Math.round(DEFAULT_BACKGROUND_TASK_REMINDER_MS / 1000)}s about ${unreminded.length} background task(s): ${formatTurnHoldingTasks(unreminded, nowMs)}`);
                     reminderState.inFlight += 1;
-                    let messageId: unknown;
+                    let messageId: unknown, sentOk = false;
                     try {
                         messageId = await (this.copilotSession as any).send({ prompt: buildBackgroundReminderText(unreminded, nowMs), mode: "immediate" });
+                        sentOk = true;
                     } catch (err: any) {
                         opts?.trace?.(`[runTurn] session=${this.sessionId} background task reminder send failed: ${err?.message ?? err}`);
-                        return;
                     } finally { reminderState.inFlight -= 1; }
                     if (reminderState.ended) return;
-                    if (typeof messageId === "string" && messageId) {
-                        const seenAt = reminderState.seen.get(messageId);
-                        if (seenAt !== undefined) reminderState.lastConfirmOrder = Math.max(reminderState.lastConfirmOrder, seenAt);
-                        else reminderState.unconfirmed.set(messageId, () => {});
-                    }
-                    reminderState.trySettle();
+                    if (sentOk && typeof messageId === "string" && messageId) reminderState.recordSent(messageId);
+                    else reminderState.trySettle();
                 });
             }, DEFAULT_BACKGROUND_TASK_REMINDER_MS);
             (backgroundReminderTimer as any).unref?.();
@@ -5756,9 +5691,7 @@ export class ManagedSession {
             hooks: { beforeSend?: () => void; afterSend?: () => void } = {}): Promise<boolean> => {
             if (!canSendCorrection()) return false;
             hooks.beforeSend?.();
-            sawAssistantIdleInRun = false;
-            assistantIdleGeneration += 1;
-            clearBackgroundReminderTimer();
+            sawAssistantIdleInRun = false; pendingWaitStaleAfterIdle = false; assistantIdleGeneration += 1; clearBackgroundReminderTimer();
             stepProducedOutput = false;
             lastStepFailedEmpty = false;
             const done = nextRun();
@@ -5918,7 +5851,8 @@ export class ManagedSession {
                     : {}),
             });
 
-            // Turn control & background reminder: the prompt is sent, so immediate sends may follow.
+            // Turn control: the prompt is sent, so steers may follow. Controls
+            // held until now are applied in order.
             if (reminderState.gate === "pending") reminderState.gate = "open";
             if (this.steer && this.steer.gate === "pending") {
                 this.steer.gate = "open";
@@ -6099,8 +6033,6 @@ export class ManagedSession {
             }
             turnRanToEnd = true;
         } catch (err: any) {
-            // Every error unwind ends the run, and the guards below abort it:
-            // close the send gate and invalidate reminders before any abort (spike cell C5b).
             this.closeSteerGate();
             closeReminderForGuardOrEnd();
             const errMsg = err.message ?? String(err);
@@ -6145,7 +6077,7 @@ export class ManagedSession {
             // this turn may survive it: end the turn's background shells here,
             // on the worker that owns them, before the error returns.
             if (errMsg.includes(TURN_INACTIVITY_ERROR_MARKER)) {
-                await this.unwindAfterGuardLoss({ reason: "inactivity timeout", preAbortProbeMs: 0, knownLive: lastLiveTasks, trace: opts?.trace });
+                await this.unwindAfterGuardLoss("inactivity timeout", 0, opts?.trace);
                 return {
                     type: "error",
                     message: errMsg,
@@ -6155,10 +6087,12 @@ export class ManagedSession {
             }
             // Timeout — kill it
             if (errMsg.includes("timed out")) {
+                await this.unwindAfterGuardLoss("turn timeout", Math.min(WATCHDOG_PROBE_TIMEOUT_MS, 2_000), opts?.trace);
                 // A shell the turn started keeps writing after the abort.
-                // Capture running tasks first (abort() may drop rows before cancel lists them),
-                // bound abort(), mark unsettled if quiescence is not established, and cancel shells.
-                await this.unwindAfterGuardLoss({ reason: "turn timeout", preAbortProbeMs: Math.min(WATCHDOG_PROBE_TIMEOUT_MS, 2_000), knownLive: lastLiveTasks, trace: opts?.trace });
+                // Cancel it before the turn returns, so a retry does not race
+                // it (test F10). Issue 478: for every session, not only
+                // workspace sessions — a leaked shell outlives the runtime
+                // either way.
                 return {
                     type: "error",
                     message: "Copilot was taking too long to process and was killed.",
@@ -6183,6 +6117,7 @@ export class ManagedSession {
             // Issue 478: the flag also stops a watchdog probe that settles
             // after the turn from re-arming a fresh timer.
             turnSettled = true;
+            pendingWaitStaleAfterIdle = false;
             reminderState.ended = true;
             closeReminderForGuardOrEnd();
             if (turnTimeoutTimer) clearTimeout(turnTimeoutTimer);
@@ -6436,20 +6371,16 @@ export class ManagedSession {
         if (this.runtimeWatch?.exit()) return null;
         if (typeof this.copilotSession?.rpc?.tasks?.list !== "function") return [];
         let timer: ReturnType<typeof setTimeout> | null = null;
-        const list = Promise.resolve(this.copilotSession.rpc.tasks.list()).then((r) => (r.tasks ?? [])
-            .filter((t) => backgroundTaskHoldsTurn(t as BackgroundTaskRow, this.processHost))
-            .map((t) => summarizeBackgroundTask(t as BackgroundTaskRow)));
-        const timedOut = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); (timer as any).unref?.(); });
         try {
+            const list = Promise.resolve().then(() => this.copilotSession.rpc.tasks.list()).then((r) => (r?.tasks ?? [])
+                .filter((t) => backgroundTaskHoldsTurn(t as BackgroundTaskRow, this.processHost))
+                .map((t) => summarizeBackgroundTask(t as BackgroundTaskRow)));
+            const timedOut = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); (timer as any).unref?.(); });
             const tasks = await Promise.race([list, timedOut]);
             if (tasks === null) { onFail?.(`did not answer within ${timeoutMs}ms`); return null; }
             return this.runtimeWatch?.exit() ? null : tasks;
         } catch (err: any) { onFail?.(`failed (${err?.message ?? err})`); return null; }
         finally { if (timer) clearTimeout(timer); }
-    }
-
-    private probeLiveBackgroundWork(): Promise<TurnHoldingTask[] | null> {
-        return this.probeTurnHoldingTasks(WATCHDOG_PROBE_TIMEOUT_MS);
     }
 
     private async abortBounded(timeoutMs = TURN_LOSS_ABORT_TIMEOUT_MS): Promise<{ status: "ok" | "rejected" | "timeout"; error?: string }> {
@@ -6465,23 +6396,22 @@ export class ManagedSession {
         } finally { if (timer) clearTimeout(timer); }
     }
 
-    private async unwindAfterGuardLoss(opts: { reason: string; preAbortProbeMs: number; knownLive: ReadonlyArray<TurnHoldingTask>; trace?: (m: string) => void }): Promise<void> {
-        const preAbort = new Map(opts.knownLive.map((t) => [t.id, t] as const));
-        if (opts.preAbortProbeMs > 0) for (const t of (await this.probeTurnHoldingTasks(opts.preAbortProbeMs)) ?? []) preAbort.set(t.id, t);
-        let sawSessionIdle = false, sawAbortedAssistantIdle = false;
+    private async unwindAfterGuardLoss(reason: string, preAbortProbeMs: number, trace?: (m: string) => void): Promise<void> {
+        const preAbortTasks = preAbortProbeMs > 0 ? ((await this.probeTurnHoldingTasks(preAbortProbeMs)) ?? []) : [];
+        let sawSessionIdle = false, sawAbortedIdle = false;
         const offs = [
             (this.copilotSession as any).on?.("session.idle", (e: any) => { if (!isNativeChildEvent(e)) sawSessionIdle = true; }),
-            (this.copilotSession as any).on?.("assistant.idle", (e: any) => { if (!isNativeChildEvent(e) && e?.data?.aborted === true) sawAbortedAssistantIdle = true; }),
+            (this.copilotSession as any).on?.("assistant.idle", (e: any) => { if (!isNativeChildEvent(e) && e?.data?.aborted === true) sawAbortedIdle = true; }),
         ];
         let abortOutcome: { status: "ok" | "rejected" | "timeout"; error?: string } = { status: "ok" };
         try {
             abortOutcome = await this.abortBounded();
-            if (abortOutcome.status === "timeout") opts.trace?.(`[runTurn] session=${this.sessionId} abort() did not settle within ${TURN_LOSS_ABORT_TIMEOUT_MS}ms after ${opts.reason}; marking run unsettled`);
-            else if (abortOutcome.status === "rejected") opts.trace?.(`[runTurn] session=${this.sessionId} abort() failed after ${opts.reason} (${abortOutcome.error ?? "unknown error"}); marking run unsettled`);
-            await this.endTurnShellsAfterLossInternal({}, { trace: opts.trace, reason: opts.reason, preAbortTasks: [...preAbort.values()], abortResolved: abortOutcome.status === "ok" });
+            if (abortOutcome.status === "timeout") trace?.(`[runTurn] session=${this.sessionId} abort() did not settle within ${TURN_LOSS_ABORT_TIMEOUT_MS}ms after ${reason}; marking run unsettled`);
+            else if (abortOutcome.status === "rejected") trace?.(`[runTurn] session=${this.sessionId} abort() failed after ${reason} (${abortOutcome.error ?? "unknown error"}); marking run unsettled`);
+            await this.endTurnShellsAfterLossInternal({}, { trace, reason, preAbortTasks, abortResolved: abortOutcome.status === "ok" });
         } finally { for (const off of offs) { try { off?.(); } catch {} } }
-        if (abortOutcome.status !== "ok" || (!sawSessionIdle && !sawAbortedAssistantIdle)) this.unsettledRun = true;
-        else if (!sawSessionIdle && sawAbortedAssistantIdle) this.staleIdlePending = true;
+        if (abortOutcome.status !== "ok" || (!sawSessionIdle && !sawAbortedIdle)) this.unsettledRun = true;
+        else if (!sawSessionIdle && sawAbortedIdle) this.staleIdlePending = true;
     }
 
     /**
@@ -6498,67 +6428,44 @@ export class ManagedSession {
 
     private async endTurnShellsAfterLossInternal(
         { deadlineMs = TURN_LOSS_SHELL_CANCEL_MS, rounds = 3 }: { deadlineMs?: number; rounds?: number } = {},
-        logOpts?: { trace?: (message: string) => void; reason?: string; preAbortTasks?: ReadonlyArray<TurnHoldingTask>; abortResolved?: boolean },
+        logOpts?: { trace?: (m: string) => void; reason?: string; preAbortTasks?: ReadonlyArray<TurnHoldingTask>; abortResolved?: boolean },
     ): Promise<void> {
-        const host = this.processHost ?? defaultProcessHost();
-        const deadline = host.now() + deadlineMs;
+        const host = this.processHost ?? defaultProcessHost(), deadline = host.now() + deadlineMs;
         const reserveMs = Math.min(TURN_LOSS_KILL_RESERVE_MS, Math.floor(deadlineMs / 4));
         const ended = new Map<string, TurnHoldingTask>();
-        const recordEnded = (task: TurnHoldingTask) => {
-            const existing = ended.get(task.id);
-            if (!existing || (existing.partial && !task.partial)) ended.set(task.id, task);
-        };
-        const logEnded = () => {
-            if (!logOpts?.trace || ended.size === 0) return;
-            logOpts.trace(`[runTurn] session=${this.sessionId} ended ${ended.size} background task(s) after ${logOpts.reason ?? "turn loss"}: ${formatTurnHoldingTasks([...ended.values()], host.now())}`);
-        };
+        const recordEnded = (t: TurnHoldingTask) => { const prev = ended.get(t.id); if (!prev || (prev.partial && !t.partial)) ended.set(t.id, t); };
+        const logEnded = () => { if (logOpts?.trace && ended.size > 0) logOpts.trace(`[runTurn] session=${this.sessionId} ended ${ended.size} background task(s) after ${logOpts.reason ?? "turn loss"}: ${formatTurnHoldingTasks([...ended.values()], host.now())}`); };
         const fallbackKill = (): void => {
             try {
                 const { shells, results } = this.killListedKnownShells({ deadline, retryLater: this.stopListingShells !== null });
                 if (this.runtimeLost) this.lostShellsLeft = false;
-                for (let i = 0; i < shells.length; i++) {
-                    if (!results[i]?.killed) continue;
-                    const shell = shells[i];
+                shells.forEach((shell, i) => {
+                    if (!results[i]?.killed) return;
                     const label = this.knownShellLabels.get(listedShellTask(shell));
                     recordEnded({
-                        id: label?.id ?? `pid-${shell.pid}`,
-                        type: "shell",
-                        description: label?.description ?? `pid ${shell.pid}`,
+                        id: label?.id ?? `pid-${shell.pid}`, type: "shell", description: label?.description ?? `pid ${shell.pid}`,
                         startedAt: typeof shell.startedAt === "string" || typeof shell.startedAt === "number" ? shell.startedAt : undefined,
                         ...(results[i].confirmed ? {} : { partial: true }),
                     });
-                }
+                });
                 this.pruneKnownShellLabels();
-            } catch { /* the retryable/cancelled error still returns; a later teardown kills again */ }
+            } catch {}
         };
-        if (this.runtimeLost) {
-            fallbackKill();
-            logEnded();
-            return;
-        }
+        if (this.runtimeLost) { fallbackKill(); logEnded(); return; }
         try {
-            // The cancel never gets the kill's reserve: a hung RPC holds the cancel's list until its deadline, and a
-            // fallback that starts past the full deadline reads no table and signals nothing (review r1).
             const cancelMs = Math.max(0, deadlineMs - reserveMs);
-            const cancelWaitMs = Math.min(TASK_CANCEL_WAIT_MS, Math.floor(cancelMs / 2));
             let firstListedIds: Set<string> | null = null;
             await this.cancelBackgroundTasksInternal(
-                { rounds, cancelWaitMs, deadline: deadline - reserveMs },
-                {
-                    onFirstList: (ids) => { firstListedIds = ids; },
-                    onEnded: recordEnded,
-                },
+                { rounds, cancelWaitMs: Math.min(TASK_CANCEL_WAIT_MS, Math.floor(cancelMs / 2)), deadline: deadline - reserveMs },
+                { onFirstList: (ids) => { firstListedIds = ids; }, onEnded: recordEnded },
             );
-            // If abort() itself removed a pre-abort task before the first cancel listing, record it as ended.
             if (logOpts?.abortResolved && firstListedIds && logOpts.preAbortTasks) {
-                for (const task of logOpts.preAbortTasks) {
-                    if (!(firstListedIds as Set<string>).has(task.id)) recordEnded(task);
-                }
+                for (const t of logOpts.preAbortTasks) if (!(firstListedIds as Set<string>).has(t.id)) recordEnded(t);
             }
             this.shellsCancelled();
             logEnded();
             return;
-        } catch { /* the CLI could not confirm the cancel: kill by pid below */ }
+        } catch {}
         fallbackKill();
         logEnded();
     }
@@ -6701,9 +6608,7 @@ export class ManagedSession {
         rounds?: number; pauseMs?: number; cancelWaitMs?: number; deadline?: number;
         startedWithin?: { since: number; until: number } | ReadonlyArray<{ since: number; until: number }>;
         select?: (task: { id: string; startedAt?: unknown }) => boolean;
-    } = {}): Promise<number> {
-        return this.cancelBackgroundTasksInternal(opts);
-    }
+    } = {}): Promise<number> { return this.cancelBackgroundTasksInternal(opts); }
 
     private async cancelBackgroundTasksInternal(
         { rounds = 5, pauseMs = 200, cancelWaitMs = TASK_CANCEL_WAIT_MS, deadline = Number.POSITIVE_INFINITY, startedWithin, select }: {
@@ -6762,14 +6667,10 @@ export class ManagedSession {
             await wait(null, Math.min(pauseMs, left()));
             return list();
         };
-        let cancelled = 0;
-        let sawFirstList = false;
+        let cancelled = 0, sawFirstList = false;
         for (let round = 0; round < rounds; round++) {
             const tasks = await settledList();
-            if (!sawFirstList) {
-                sawFirstList = true;
-                hooks?.onFirstList?.(new Set(tasks.map((task) => String(task.id))));
-            }
+            if (!sawFirstList) { sawFirstList = true; hooks?.onFirstList?.(new Set(tasks.map((t) => String(t.id)))); }
             if (tasks.length === 0) return cancelled;
             // Taken before the cancel: once the shell dies it leaves the list, and its descendants that left its tree
             // would be out of reach.
@@ -6839,10 +6740,9 @@ export class ManagedSession {
         const tasks = (listed.tasks ?? []).filter((task) =>
             task.type === "shell" && typeof (task as { pid?: unknown }).pid === "number" && backgroundTaskRuns(task, host, opts.deadline));
         if (tasks.length === 0) return [];
-        for (const task of tasks) {
-            const summary = summarizeBackgroundTask(task as BackgroundTaskRow);
-            const key = listedShellTask({ pid: (task as { pid: number }).pid, startedAt: task.startedAt });
-            this.knownShellLabels.set(key, { id: summary.id, description: summary.description });
+        for (const t of tasks) {
+            const s = summarizeBackgroundTask(t as BackgroundTaskRow);
+            this.knownShellLabels.set(listedShellTask({ pid: (t as { pid: number }).pid, startedAt: t.startedAt }), { id: s.id, description: s.description });
         }
         const pidOf = (task: object) => (task as { pid?: unknown }).pid as number;
         const earlier = (task: { startedAt?: unknown }) =>
@@ -7002,12 +6902,13 @@ class SteerTurnState {
         this.lastIdleOrder = this.order;
     }
 
-    isSettled(): boolean {
-        if (this.inFlight > 0 || this.unconfirmed.size > 0) return false;
-        // A confirmation after the most recent idle belongs to work whose
-        // answer still needs a later idle, even if its send has already returned.
-        return this.lastIdleOrder > this.lastConfirmOrder;
+    recordSent(messageId: string, onConfirmed: (id: string) => void = () => {}): void {
+        const seenAt = this.seen.get(messageId);
+        if (seenAt !== undefined) { this.lastConfirmOrder = Math.max(this.lastConfirmOrder, seenAt); onConfirmed(messageId); }
+        else this.unconfirmed.set(messageId, onConfirmed);
+        this.trySettle();
     }
+    isSettled(): boolean { return this.inFlight === 0 && this.unconfirmed.size === 0 && this.lastIdleOrder > this.lastConfirmOrder; }
 
     trySettle(): void {
         if (!this.settle) return;

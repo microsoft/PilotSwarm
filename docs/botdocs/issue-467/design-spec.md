@@ -163,8 +163,8 @@ Only the 8 cases below can reach `F467` / `RunMidWait` or exercise Stop/calm run
 | Extra `rpc.tasks.list` read | Turn-timeout pre-abort snapshot | Runs once (2s bound) before `abort()` on turn timeout so tasks cleared by `abort()` are still logged. |
 | New immediate model message | Background reminder (`mode: "immediate"`) | Sent at most once per task id 15 minutes after `assistant.idle` naming unreminded turn-holding tasks. |
 | Private session state | `knownShellLabels` map | Bounded `listedShellTask -> { id, description }` map pruned whenever `knownShells` updates or clears; never stores raw commands. |
-| Private per-run state | `sawAssistantIdleInRun`, `assistantIdleGeneration`, `runEndedOrGuarded`, `remindedTaskIds`, `reminderState`, `backgroundReminderTimer`, `lastLiveTasks` | Tracks stale-wait drop, reminder generation invalidation, message-ID confirmation, and guard teardown task names. |
-| Private helpers | `backgroundTaskHoldsTurn`, `probeTurnHoldingTasks`, `abortBounded`, `unwindAfterGuardLoss`, `endTurnShellsAfterLossInternal`, `cancelBackgroundTasksInternal` | Internal implementation helpers; exported `ManagedSession` method signatures stay unchanged. |
+| Private per-run state | `sawAssistantIdleInRun`, `pendingWaitStaleAfterIdle`, `assistantIdleGeneration`, `runEndedOrGuarded`, `remindedTaskIds`, `reminderState`, `backgroundReminderTimer` | Tracks stale-wait drop across unsettled idles, reminder generation invalidation, and message-ID confirmation. |
+| Private helpers | `backgroundTaskHoldsTurn`, `probeTurnHoldingTasks`, `abortBounded`, `unwindAfterGuardLoss`, `endTurnShellsAfterLossInternal`, `cancelBackgroundTasksInternal`, `SteerTurnState.recordSent`/`isSettled` | Internal implementation helpers; exported `ManagedSession` method signatures stay unchanged. |
 | Formal model update | `F467`, `RunMidWait`, `W_NoMidWaitStopBlocked`, 4 cases | Added to `TurnConsistency.tla`, `gen-cases.py`, `CORRESPONDENCE-6951613a.md`, and `SHA256SUMS`. |
 
 ## Rules relaxed for this change

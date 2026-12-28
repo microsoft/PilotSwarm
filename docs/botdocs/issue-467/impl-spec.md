@@ -5,7 +5,7 @@
 ## Overview
 
 All product changes stay local to `ManagedSession` and `session-proxy.ts` with no renames, no moved code, no SQL migrations, and no orchestration version bump.
-Expected product diff is under 220 added lines.
+Product diff stays under 400 total changed lines (about 291 additions, 102 deletions, 189 net).
 
 | File | Responsibility |
 |---|---|
@@ -31,19 +31,12 @@ Add three constants and four pure helpers near `backgroundTaskRuns` and `WATCHDO
 
 ### Step 2: Bounded turn-holding task probe (`managed-session.ts`)
 
-Add two methods on `ManagedSession` near `activeBackgroundTasks` and `probeLiveBackgroundWork`:
+Replace `probeLiveBackgroundWork()` with one sync-throw-safe `private async probeTurnHoldingTasks(timeoutMs, onFail?)`:
 
-1. `private async turnHoldingBackgroundTasks()`:
-   - Return `[]` if `typeof this.copilotSession?.rpc?.tasks?.list !== "function"`.
-   - Call `this.copilotSession.rpc.tasks.list()` and filter with `backgroundTaskHoldsTurn(task, this.processHost)`.
-   - Map each row to `TurnHoldingTask`.
-2. `private async probeTurnHoldingTasks(timeoutMs, onTimeoutOrError?)`:
-   - Return `null` if `this.runtimeWatch?.exit()` is set.
-   - If `typeof this.copilotSession?.rpc?.tasks?.list !== "function"`, return `[]`.
-   - Race `this.turnHoldingBackgroundTasks()` against a `.unref?.()`-ed `setTimeout(timeoutMs)`.
-   - Clear the timer in `finally`.
-   - Return `TurnHoldingTask[]` on answer, or `null` on timeout, throw, or runtime exit (calling `onTimeoutOrError` when provided).
-3. Update `probeLiveBackgroundWork()` to call `probeTurnHoldingTasks(WATCHDOG_PROBE_TIMEOUT_MS)` and return `TurnHoldingTask[] | null`.
+1. Return `null` if `this.runtimeWatch?.exit()` is set; return `[]` if `typeof this.copilotSession?.rpc?.tasks?.list !== "function"`.
+2. Inside `try`, call `Promise.resolve().then(() => this.copilotSession.rpc.tasks.list())`, filter with `backgroundTaskHoldsTurn`, and race against a `.unref?.()`-ed `setTimeout(timeoutMs)`.
+3. Clear the timer in `finally`, returning `TurnHoldingTask[]` on answer or `null` on timeout, throw, or runtime exit.
+4. Call `this.probeTurnHoldingTasks(WATCHDOG_PROBE_TIMEOUT_MS)` directly from the inactivity watchdog.
 
 ### Step 3: Guard the six turn-ending wait tools (`managed-session.ts`)
 
@@ -67,7 +60,7 @@ After `await refuseIfBackgroundTaskHoldsTurn(toolName)` (and after `resolveWaitF
 
 Inside `runTurn()`:
 
-1. Track `let sawAssistantIdleInRun = false;`.
+1. Track `sawAssistantIdleInRun` (reminder eligibility) separately from `pendingWaitStaleAfterIdle` (cleared only on actual settlement or the next step).
 2. In the top-level `assistant.idle` handler: if `!turnSettled && !this.stopRequest && event.data?.aborted !== true`, set `sawAssistantIdleInRun = true` and arm the 15-minute reminder timer (Step 5).
 3. In the top-level `assistant.turn_start` branch of the catch-all handler:
    - Cancel any pending background-reminder timer.
@@ -79,10 +72,10 @@ Inside `runTurn()`:
 ### Step 5: Inactivity check logging and one-time 15-minute reminder (`managed-session.ts`)
 
 1. In `runTurn()`, track `remindedTaskIds`, `assistantIdleGeneration`, `runEndedOrGuarded`, `reminderState = new SteerTurnState()`, and `backgroundReminderTimer`.
-2. In the inactivity watchdog callback, log one line via `opts?.trace?.(...)` naming id, description, and run time of each live task, update `lastLiveTasks`, and re-arm.
+2. In the inactivity watchdog callback, log one line via `opts?.trace?.(...)` naming id, description, and run time of each live task and re-arm.
 3. Invalidate the reminder (`runEndedOrGuarded = true`, bump generation, clear timer, close `reminderState.gate`) immediately on guard expiry, `catch`, Stop, `session.idle`, and `finally`.
 4. On `assistant.idle`, bump `assistantIdleGeneration` and arm a 15-minute timer (`DEFAULT_BACKGROUND_TASK_REMINDER_MS`).
-5. When the timer fires, probe `probeTurnHoldingTasks`, verify generation and send eligibility, mark unreminded ids, log one line, and send `mode: "immediate"` tracking confirmation via `reminderState`.
+5. When the timer fires, probe `probeTurnHoldingTasks`, verify generation and eligibility, mark unreminded ids, log one line, and send `mode: "immediate"`. Register confirmation via `reminderState.recordSent(id)` on success, and call `reminderState.trySettle()` on failure too.
 6. Settle `session.idle` only when both `this.steer` (if present) and `reminderState` report `isSettled()`.
 
 ### Step 6: Bounded `abort()`, unsettled-run drop, and ended-command logging (`managed-session.ts`)

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_BACKGROUND_TASK_REMINDER_MS, ManagedSession } from "../../src/managed-session.ts";
+const REMINDER_DELAY_MS = 15 * 60_000;
 import { SessionManager } from "../../src/session-manager.ts";
 import { ModelProviderRegistry } from "../../src/model-providers.ts";
 import { PilotSwarmManagementClient } from "../../src/management-client.ts";
@@ -26,7 +26,7 @@ async function withScaledReminderDelay(scaledMs, fn) {
     const origSetTimeout = globalThis.setTimeout;
     globalThis.setTimeout = (cb, delay, ...args) => origSetTimeout(
         cb,
-        delay === DEFAULT_BACKGROUND_TASK_REMINDER_MS ? scaledMs : delay,
+        delay === REMINDER_DELAY_MS ? scaledMs : delay,
         ...args,
     );
     try {

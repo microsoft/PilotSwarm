@@ -5625,8 +5625,7 @@ export function registerActivities(
                         }));
                     }
                     // TLA+: docs/formal/session-consistency/TurnConsistency.tla RunMidWait
-                    // Issues #467/#625: keep the CMS session row "running" (with active_turn_index intact so Stop and
-                    // steered messages still reach the turn) until completeTurnWriteback writes waiting/input_required at turn end.
+                    // Issues #467/#625: keep CMS row "running" (active_turn_index intact for Stop/steer) until completeTurnWriteback.
                     if (event.eventType === "assistant.usage" || event.eventType === "assistant.turn_start") {
                         // Both carry the bound model; usage is emitted per API
                         // call, so the last one seen is the model that served
