@@ -20,7 +20,9 @@ import { EnhancedFactsUnsupportedError } from "../facts-store.js";
  * interface compatibility but ignored on the wire — the server derives access
  * from the authenticated principal. Crawler/sweeper methods (`readUncrawledFacts`,
  * `setFactsCrawled`, `purgeExpiredFacts`, `deleteSessionFactsForSession`) are
- * in-cluster machinery, not exposed over the API, and throw here.
+ * in-cluster machinery, not exposed over the API, and throw here. The optional
+ * conditional store (`storeFactIf`) is in-cluster only too and is absent here,
+ * so `supportsConditionalStore` answers false.
  */
 export class WebFactStore implements FactStore {
     protected readonly api: ApiClient;

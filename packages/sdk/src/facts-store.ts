@@ -43,6 +43,28 @@ export interface StoredFactResult {
     stored: true;
 }
 
+/**
+ * Input to {@link FactStore.storeFactIf}: one fact and the etag it may replace.
+ * `ifMatch` is the etag the caller read (`FactRecord.etag`) or got back from its
+ * last conditional write; `null` means the key must have no live row. A row last
+ * written before etags existed has etag 0, so 0 is a valid `ifMatch`.
+ */
+export interface ConditionalStoreFactInput extends StoreFactInput {
+    ifMatch: number | null;
+}
+
+/**
+ * Result of {@link FactStore.storeFactIf}. `stored: true` carries the row's new
+ * etag. `stored: false` wrote nothing; `etag` is then the live row's current
+ * etag, or `null` when the key has no live row.
+ */
+export interface ConditionalStoreFactResult {
+    key: string;
+    shared: boolean;
+    stored: boolean;
+    etag: number | null;
+}
+
 export interface ReadFactsQuery {
     keyPattern?: string;
     /**
@@ -206,6 +228,23 @@ export interface FactStore {
     initialize(): Promise<void>;
     storeFact(input: StoreFactInput): Promise<StoredFactResult>;
     storeFact(input: StoreFactInput[]): Promise<{ stored: number; facts: StoredFactResult[] }>;
+    /**
+     * Conditional store of one fact, compared and written in one statement: it
+     * writes only while the live row's etag is `ifMatch`, or, with
+     * `ifMatch: null`, only while the key has no live row. A tombstone counts as
+     * no row; reviving it continues its etag, so a holder of an older etag still
+     * fails. A landed write always moves the etag, also when the value is
+     * unchanged. On a mismatch it writes nothing and returns `stored: false` with
+     * the current etag. A bad `ifMatch` or an undefined value is a TypeError
+     * before anything is sent; a database error leaves the outcome unknown, so
+     * read the row again before trying again. It guards a row only against
+     * writers that also write it conditionally: a plain `storeFact` still
+     * overwrites it.
+     *
+     * Optional, so other implementations (the Web API's `WebFactStore`, a host's
+     * own store) keep compiling. Check {@link supportsConditionalStore} first.
+     */
+    storeFactIf?(input: ConditionalStoreFactInput): Promise<ConditionalStoreFactResult>;
     readFacts(query: ReadFactsQuery, access?: AccessContext): Promise<{
         count: number;
         facts: FactRecord[];
@@ -379,6 +418,42 @@ export class EnhancedFactsUnsupportedError extends Error {
 }
 
 /**
+ * Thrown by the tools facts accessor's `storeIf` when the worker's fact store has
+ * no conditional store ({@link FactStore.storeFactIf}). Nothing was written: the
+ * accessor never falls back to an unconditional write.
+ */
+export class FactsConditionalUnsupportedError extends Error {
+    readonly code = "FACTS_CONDITIONAL_UNSUPPORTED";
+    constructor() {
+        super("This fact store has no conditional store (storeFactIf), so nothing was written. "
+            + "Guard with supportsConditionalStore(store) before calling.");
+        this.name = "FactsConditionalUnsupportedError";
+    }
+}
+
+/** Whether this store implements the optional conditional store ({@link FactStore.storeFactIf}). */
+export function supportsConditionalStore(store: FactStore | null | undefined): store is FactStore & Required<Pick<FactStore, "storeFactIf">> {
+    return typeof (store as { storeFactIf?: unknown } | null | undefined)?.storeFactIf === "function";
+}
+
+/**
+ * Validate a conditional store's `ifMatch`: `null` (the key must have no live
+ * row) or a non-negative safe integer etag. Anything else, `undefined`
+ * included, is a TypeError, so a missing read can never turn into an
+ * unconditional write.
+ * @internal
+ */
+export function normalizeIfMatch(ifMatch: unknown, caller: string): number | null {
+    if (ifMatch === null) return null;
+    if (typeof ifMatch !== "number" || !Number.isSafeInteger(ifMatch) || ifMatch < 0) {
+        const got = typeof ifMatch === "number" ? String(ifMatch) : typeof ifMatch;
+        throw new TypeError(`${caller}: ifMatch must be null (the key must have no live row) `
+            + `or the non-negative integer etag the caller read or last wrote; got ${got}.`);
+    }
+    return ifMatch;
+}
+
+/**
  * Structural type guard: is this store an `EnhancedFactStore` (search + embedder)
  * rather than a plain `FactStore`? The runtime asks this once at worker boot and
  * threads the answer through — it never sniffs per turn. Graph presence is a
@@ -405,6 +480,7 @@ function sqlForSchema(schema: string) {
         schema,
         fn: {
             storeFact:                 `${schema}.facts_store_fact`,
+            storeFactIf:               `${schema}.facts_store_fact_if`,
             readFacts:                 `${schema}.facts_read_facts`,
             deleteFact:                `${schema}.facts_delete_fact`,
             deleteSessionFacts:        `${schema}.facts_delete_session_facts`,
@@ -667,6 +743,36 @@ export class PgFactStore implements FactStore {
             facts: storedFacts,
         };
         return Array.isArray(input) ? result : result.facts[0];
+    }
+
+    async storeFactIf(input: ConditionalStoreFactInput): Promise<ConditionalStoreFactResult> {
+        const ifMatch = normalizeIfMatch(input?.ifMatch, "storeFactIf");
+        if (input.value === undefined) throw new TypeError("storeFactIf: value must not be undefined (store null, or delete the fact).");
+        const shared = input.shared === true;
+        const fact = {
+            scopeKey: computeScopeKey(input.key, shared, input.sessionId),
+            key: input.key,
+            value: input.value,
+            agentId: input.agentId ?? null,
+            sessionId: input.sessionId ?? null,
+            shared,
+            transient: !shared,
+            tags: input.tags ?? [],
+        };
+        // One statement compares and writes (facts migration 0013). No retry: a
+        // connection lost after the commit would make a second attempt report
+        // stored:false for this caller's own write.
+        const { rows } = await this.pool.query(
+            `SELECT stored, etag FROM ${this.sql.fn.storeFactIf}($1::jsonb, $2::bigint)`,
+            [JSON.stringify(fact), ifMatch],
+        );
+        const row = rows?.[0];
+        return {
+            key: input.key,
+            shared,
+            stored: row?.stored === true,
+            etag: row?.etag === null || row?.etag === undefined ? null : Number(row.etag),
+        };
     }
 
     async readFacts(

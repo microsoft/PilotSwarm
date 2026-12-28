@@ -53,7 +53,7 @@ test("numbered-migration discipline: NNNN_name.sql, contiguous from 0001", () =>
 
 test("interface coverage: every public EnhancedFactStore/GraphInterface method is exercised by some suite", () => {
     const METHODS = [
-        "storeFact", "readFacts", "deleteFact", "deleteSessionFactsForSession",
+        "storeFact", "storeFactIf", "readFacts", "deleteFact", "deleteSessionFactsForSession",
         "getSessionFactsStats", "getFactsStatsForSessions", "getSharedFactsStats",
         "searchFacts", "similarFacts", "readUncrawledFacts", "setFactsCrawled",
         "configureEmbedder", "startEmbedder", "stopEmbedder", "embedderStatus",

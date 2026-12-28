@@ -232,7 +232,7 @@ export { TurnEventBatcher } from "./session-proxy.js";
 export type { TurnEventBatcherOptions } from "./session-proxy.js";
 export { SessionBlobStore, createSessionBlobStore } from "./blob-store.js";
 export { FilesystemSessionStore, FilesystemArtifactStore } from "./session-store.js";
-export { PgFactStore, createFactStoreForUrl, createGraphStoreForUrl, resolveFactsTarget, isEnhancedFactStore, EnhancedFactsUnsupportedError } from "./facts-store.js";
+export { PgFactStore, createFactStoreForUrl, createGraphStoreForUrl, resolveFactsTarget, isEnhancedFactStore, EnhancedFactsUnsupportedError, supportsConditionalStore, FactsConditionalUnsupportedError } from "./facts-store.js";
 // Convenience: map HORIZON_* env vars to worker enhanced-facts/graph config.
 export { horizonConfigFromEnv } from "./horizon-env.js";
 // Workflow test mode, hidden unless PILOTSWARM_WORKFLOW_TEST_MODE=on (Workflow Simplified, spec 16).
@@ -270,6 +270,8 @@ export type {
     FactRecord,
     StoreFactInput,
     StoredFactResult,
+    ConditionalStoreFactInput,
+    ConditionalStoreFactResult,
     ReadFactsQuery,
     DeleteFactInput,
     DeletedFactResult,
@@ -621,7 +623,7 @@ export type {
 // Re-export defineTool from Copilot SDK for convenience
 export { defineTool } from "@github/copilot-sdk";
 export { createToolFactsAccessor, TOOL_PRIVATE_FACT_PREFIX } from "./tool-facts-accessor.js";
-export type { ToolFactsAccessor, ToolFactsScope, ToolFactsScopeOptions } from "./tool-facts-accessor.js";
+export type { ToolFactsAccessor, ToolFactsScope, ToolFactsScopeOptions, ToolFactEntry, ToolFactsStoreIfResult } from "./tool-facts-accessor.js";
 export { normalizeToolOnlyPrefixes, isToolOnlyFactKey } from "./facts-tools.js";
 
 export type { NativeTaskTools, NativeTaskName } from "./native-task-policy.js";

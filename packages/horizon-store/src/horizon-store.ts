@@ -20,7 +20,7 @@ import type {
     AccessContext, SetFactsCrawledInput, DeletedFactResult, DeletedFactsResult, DeleteFactInput, EmbedderLoopStatus, EmbedderStatus,
     EmbeddingEndpointConfig, EnhancedFactStore, FactRecord, FactsStatsRow, FactsTombstoneStats, ForcePurgeFactsInput,
     ReadFactsQuery, ScoredFact, SearchOpts, SearchResult, SimilarOpts,
-    StoreFactInput, StoredFactResult,
+    StoreFactInput, StoredFactResult, ConditionalStoreFactInput, ConditionalStoreFactResult,
 } from "./types.js";
 import type { HorizonFactsConfig } from "./config.js";
 import { resolveConfig, buildPoolConfig } from "./config.js";
@@ -56,6 +56,22 @@ function computeScopeKey(key: string, shared: boolean, sessionId?: string | null
     if (shared) return `shared:${key}`;
     if (!sessionId) throw new Error("Session-scoped facts require a sessionId.");
     return `session:${sessionId}:${key}`;
+}
+
+/**
+ * Validate a conditional store's `ifMatch`: `null` or a non-negative safe
+ * integer etag; anything else, `undefined` included, is a TypeError. Mirrors
+ * the SDK base store's check (kept local: this package has a type-only
+ * dependency on the SDK).
+ */
+function normalizeIfMatch(ifMatch: unknown, caller: string): number | null {
+    if (ifMatch === null) return null;
+    if (typeof ifMatch !== "number" || !Number.isSafeInteger(ifMatch) || ifMatch < 0) {
+        const got = typeof ifMatch === "number" ? String(ifMatch) : typeof ifMatch;
+        throw new TypeError(`${caller}: ifMatch must be null (the key must have no live row) `
+            + `or the non-negative integer etag the caller read or last wrote; got ${got}.`);
+    }
+    return ifMatch;
 }
 
 /**
@@ -272,6 +288,36 @@ export class HorizonDBFactStore implements EnhancedFactStore {
         // by construction; diverges loudly if the SQL ever drops rows.
         const result = { stored: Number(rows?.[0]?.committed ?? 0), facts: storedFacts };
         return Array.isArray(input) ? result : result.facts[0];
+    }
+
+    async storeFactIf(input: ConditionalStoreFactInput): Promise<ConditionalStoreFactResult> {
+        const ifMatch = normalizeIfMatch(input?.ifMatch, "storeFactIf");
+        if (input.value === undefined) throw new TypeError("storeFactIf: value must not be undefined (store null, or delete the fact).");
+        const shared = input.shared === true;
+        const fact = {
+            scopeKey: computeScopeKey(input.key, shared, input.sessionId),
+            key: input.key,
+            value: input.value,
+            agentId: input.agentId ?? null,
+            sessionId: input.sessionId ?? null,
+            shared,
+            tags: input.tags ?? [],
+        };
+        // One statement compares and writes (migration 0015). Deliberately NOT
+        // wrapped in withDbRetry: a connection that drops after the commit would
+        // make a second attempt report stored:false for this caller's own write.
+        // The caller reads the row again instead.
+        const { rows } = await this.pool.query(
+            `SELECT stored, etag FROM ${this.s}.facts_store_if($1::jsonb, $2::bigint)`,
+            [JSON.stringify(fact), ifMatch],
+        );
+        const row = rows?.[0];
+        return {
+            key: input.key,
+            shared,
+            stored: row?.stored === true,
+            etag: row?.etag === null || row?.etag === undefined ? null : Number(row.etag),
+        };
     }
 
     async readFacts(query: ReadFactsQuery, access?: AccessContext): Promise<{ count: number; facts: FactRecord[] }> {

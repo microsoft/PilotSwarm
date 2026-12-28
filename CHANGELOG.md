@@ -1,5 +1,42 @@
 # Changelog
 
+## Unreleased
+
+### Conditional store for facts and the tools facts accessor
+
+`FactStore` has a new optional method, `storeFactIf`. It writes one fact only
+while the row's `etag` is `ifMatch`, the one the caller read or got back from its
+last conditional write, or, with `ifMatch: null`, only while the key has no live
+row. One SQL statement compares and writes, so of two writers that read one
+`etag` only the first lands, and of two that read no row only the first creates
+it. A landed write returns the new `etag` and always moves it, also when the
+value is unchanged. A refused write changes nothing and returns `stored: false`
+with the current `etag` (`null` when there is no live row). A tombstone counts as
+no row, and reviving it continues its `etag`. `PgFactStore` and
+`HorizonDBFactStore` implement it; the Web API's `WebFactStore` does not, and
+`supportsConditionalStore(store)` tells them apart. The tools facts accessor
+(`invocation.facts`) adds `readEntry(key, opts)`, which returns the value with its
+`etag`, and `storeIf(key, value, ifMatch, opts)` in the `session`, `root` and
+`shared` scopes of `store`. `storeIf` throws a `TypeError` for an `ifMatch` that
+is not `null` or a non-negative integer, `undefined` included, or for an
+`undefined` value, and `FactsConditionalUnsupportedError`
+(`code: "FACTS_CONDITIONAL_UNSUPPORTED"`) on a store without `storeFactIf`; it
+never falls back to an unconditional write.
+`store`, `storeFact` and `read` are unchanged. This fixes
+`docs/bugreports/facts-store-has-no-compare-and-set.md`; see
+`docs/proposals/tool-context-facts-accessor.md#conditional-store`.
+
+**Upgrade:** facts migration `0013` (`facts_store_fact_if`) runs when the first
+process of this release initializes a `PgFactStore`, and Horizon migration `0015`
+(`facts_store_if`) when the first one initializes a `HorizonDBFactStore`. Each
+adds one function and changes no table, index or data.
+
+**Rollback:** keep `0013` in place: the facts migrator skips versions it does not
+know, so an older build starts against it. The Horizon migrator refuses a schema
+that records a version it does not know, so once `0015` has run, a build older
+than this release fails to initialize its `HorizonDBFactStore` against that
+schema. Roll deployments that use the Horizon facts provider forward only.
+
 ## 0.8.28 — 2026-12-27
 
 **Upgrade: stop every worker, deploy, then start them. Do not roll the
