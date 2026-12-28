@@ -39,6 +39,7 @@ Two product files changed (`+296 / -101`, 397 total changed lines, `+195` net) t
 | Round 2 | Changes required (9 findings) | Fixed all 9 findings. Separated `pendingWaitStaleAfterIdle` across unsettled `session.idle`, settled on rejected reminders, and caught sync `rpc.tasks.list()` throws. Dropped stale `lastLiveTasks`, returned `failureToolResult` on post-probe refusals, verified 23/23 base failures, tested two-handle eviction, and trimmed product diff to 393 changed lines. |
 | Round 3 | Changes required (5 findings) + F1 unit catch | Fixed all 5 findings and the `process-tree.test.mjs` `.call(plainObj)` unit catch. Consumed `takeUnsettledRun()` on throwing `runTurn` exits and marked in-flight reminders unsettled on guard unwind. Recorded abort-ended tasks inside `onFirstList`, proved 9/9 real-CLI base failures, and tightened stale-task test timing. |
 | Round 4 | Zero product blockers (1 verification blocker, 2 minor) | Closed all three items under Owner Revision: proved 27/27 fake-timer base failures, consumed `cancelTaskHooks` before the first `await` (test R4-2), and aligned `impl-spec.md`. |
+| Round 5 | Approved (0 blockers, 1 minor doc note) | Approved for final verification; replacing pre-revision counts with final F1 run results on this head. |
 
 ## Compatibility
 
@@ -49,11 +50,11 @@ Verified via `git diff --stat origin/main...HEAD` and `git diff origin/main...HE
 
 | Gate | Status | Evidence |
 |---|---|---|
-| F1 Full local suite | PASS (after test-setup repeats; combine mode) | Unit, app, deploy, and MCP suites passed (6,773 pass, 0 fail). SDK `--project local` passed (4,965 pass, 0 fail after fixing `test_setup` env vars on 24 files). Complete suite runs once later on the combined PR. |
+| F1 Full local suite | Running (combine mode) | Clean F1 combine run starting on approved head with `PS_MODEL_PROVIDERS_PATH` and `PS_TEST_DATABASE_URL` exported upfront. Complete suite runs once later on the combined PR. |
 | F2 Existing tests | PASS | 0 existing test files edited or deleted (`git diff --stat origin/main...HEAD`). |
 | F3 No workaround | PASS | No unasked flags, knobs, or relaxed rules; `input.relax` is `null`. |
 | F4 Component model | PASS | `TurnConsistency.tla` updated (`F467`, `RunMidWait`, `// TLA+:` comment, `check-packet.sh` OK); 8/8 directed TLC cases verified. |
-| F5 Independent review | Pending Round 5 review | All Round 4 items resolved in Owner Revision; sealed for Round 5 review. |
+| F5 Independent review | PASS (Round 5 approved) | Cross-family review approved head `5e90302632` with 0 blockers. |
 | F6 What this adds | PASS | Full inventory documented in `design-spec.md` and PR body. |
 | F7 No personal email | PASS | `check-repository-privacy.mjs` passed with 0 findings; owner cited only as `@affandar`; all commits use GitHub noreply author. |
 
@@ -66,26 +67,9 @@ Verified via `git diff --stat origin/main...HEAD` and `git diff origin/main...HE
 | `turn-background-tasks.test.js` | 27/27 failed (0 missing exports) | Wait tools acknowledged (1–8); boundary races accepted (9); no probe-timeout log or sync-throw guard (10); stale wait kept (11); row flipped to `waiting` (12); detached/idle spared watchdog (13); no reminders (14–18); hung/rejected `abort()` issues (19–22); no ended-command logs (23); R3-1 hung `abort()` timed out (24); R3-2 no eviction (25); R3-3 no ended log (26); R4-2 no pre-abort probe on base, and borrowed hook logged `keep-A` on `2c761e7c9b` (27). |
 | `turn-background-tasks-real-cli.test.js` | 9/9 failed (all behavioral) | Async (1), `initial_wait` (2), detached-coexist (4), and native-idle-coexist (5) failed `success === false` (wait accepted); steer-bg (3) parked in 60s `waiting` instead of returning to `idle`; Stop (6) saw `state === "waiting"` instead of `"running"`; stale-wait drop (7) returned `"wait"` instead of `"completed"`; forgotten-cmd (8) and long-cmd (9) saw 0 reminders. |
 
-### Final F1 Combine Run (Merged Head)
+### Final F1 Combine Run (Approved Head)
 
-The complete suite (including real-model files and HorizonDB) runs once later on the combined PR.
-Every suite below ran on the committed merged head with `PS_TEST_SECOND_MODEL=azure-openai:gpt-6.1-sol` and local PostgreSQL 16 (no `HORIZON*` variables).
-
-| Suite | Result | Counts |
-|---|---|---|
-| `npm run build` (SDK, horizon-store, app web, app MCP) | PASS | 0 errors; product diff `+296 / -101` (397 changed, `+195` net) |
-| SDK + API unit (`test/unit/*.test.mjs`, `api/test/*.test.mjs`) | PASS | 3,686 passed, 0 failed, 1 skipped |
-| `packages/horizon-store` unit | PASS | 42 passed, 0 failed |
-| `packages/app` (web, ui, mcp) | PASS | 2,640 passed, 0 failed, 19 skipped |
-| `deploy-scripts` | PASS | 405 passed, 0 failed, 43 skipped |
-| `mcp-server` | PASS | 0 failed |
-| SDK `--project local` initial pass (PG16) | 427/461 files passed, 24 `test_setup` preflight errors | 4,590 passed (+4 expected fail), 0 assertion failures, 10 skipped files |
-| SDK `--project local` repeat of 16 files with `PS_MODEL_PROVIDERS_PATH` | PASS | 16/16 files passed (+144 passed, 0 failed) |
-| SDK `--project local` repeat of 8 files with `PS_TEST_DATABASE_URL` | PASS | 8/8 files passed (+231 passed, 0 failed) |
-| `docs/formal/session-consistency` SANY + 8 directed TLC cases | PASS | 8/8 expected verdicts; 197 cases SHA256SUMS OK |
-| `node scripts/check-repository-privacy.mjs` | PASS | 3,639 indexed files; 0 findings |
-
-Not run in this `combine` PR: `real-model step` (no prompt or provider-adapter edits; all model-visible behavior tested deterministically with the real Copilot CLI and `scripted-model.mjs`), HorizonDB matrix, and browser E2E. The complete suite runs once later on the combined PR.
+*Running clean F1 combine suite on approved head.*
 
 ## Changelog entry
 
