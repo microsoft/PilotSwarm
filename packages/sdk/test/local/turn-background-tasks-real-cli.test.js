@@ -1,26 +1,18 @@
 /**
  * Issues #467 & #625: real Copilot CLI + scripted local model (no real provider).
- *
- * Verifies:
- * - wait refused for all three ways into an attached background shell:
- *   (1) mode: "async", (2) initial_wait exceeded, (3) moved to background by a steer
- * - wait accepted with a detached server (detach: true)
- * - wait accepted when a finished native task left an idle entry
- * - Stop works while the turn is held open (CMS row stays running)
- * - a stored wait (when task probe times out) is dropped on the next step after assistant.idle
- * - a turn without any wait call and with a command that does not end: one reminder, logs,
- *   no auto-kill, ends at turnTimeoutMs naming the command
- * - a long command that ends by itself after the reminder completes normally
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { describe, expect, it, vi } from "vitest";
-import { ManagedSession } from "../../src/managed-session.ts";
+import { describe, expect, it } from "vitest";
+import { DEFAULT_BACKGROUND_TASK_REMINDER_MS, ManagedSession } from "../../src/managed-session.ts";
 import { SessionManager } from "../../src/session-manager.ts";
 import { ModelProviderRegistry } from "../../src/model-providers.ts";
+import { PilotSwarmManagementClient } from "../../src/management-client.ts";
 import { startScriptedModel } from "../helpers/scripted-model.mjs";
+import { createNativeCopilotProvider } from "../helpers/native-copilot-provider.mjs";
+import { createFeaturePolicy } from "../helpers/feature-policy.mjs";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { withScriptedModel } from "../helpers/scripted-workers.js";
 import { createCatalog } from "../helpers/cms-helpers.js";
@@ -28,6 +20,21 @@ import { until, awaitOutcome } from "../helpers/turn-control-harness.mjs";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const actor = { kind: "user", provider: "test", subject: "owner" };
+
+/** Scales ONLY the 15-minute reminder timer inside a real-CLI test without adding any SDK knob. */
+async function withScaledReminderDelay(scaledMs, fn) {
+    const origSetTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = (cb, delay, ...args) => origSetTimeout(
+        cb,
+        delay === DEFAULT_BACKGROUND_TASK_REMINDER_MS ? scaledMs : delay,
+        ...args,
+    );
+    try {
+        return await fn();
+    } finally {
+        globalThis.setTimeout = origSetTimeout;
+    }
+}
 
 async function withDirectCliSession({ respond, turnTimeoutMs = 90_000, turnInactivityTimeoutMs = 300_000, nativeSubagents = "off" }, fn) {
     const home = mkdtempSync(join(tmpdir(), "ps-bg-cli-"));
@@ -68,20 +75,12 @@ async function withDirectCliSession({ respond, turnTimeoutMs = 90_000, turnInact
 describe("issues #467 & #625: real Copilot CLI with scripted local model", () => {
     it("refuses wait_on_worker while an async attached shell runs, and completes cleanly when the shell ends", { timeout: 60_000 }, async () => {
         let step = 0;
-        const respond = (_body, pos) => {
+        const respond = () => {
             step += 1;
-            if (step === 1) {
-                return { tools: [{ name: "bash", args: { command: "sleep 3 && echo ASYNC_DONE", description: "async job", mode: "async" } }] };
-            }
-            if (step === 2) {
-                return { tools: [{ name: "wait_on_worker", args: { seconds: 60, reason: "wait for async job" } }] };
-            }
-            if (step === 3) {
-                return { content: "Wait was refused; letting async job finish." };
-            }
-            if (step === 4) {
-                return { tools: [{ name: "check_agents", args: {} }] };
-            }
+            if (step === 1) return { tools: [{ name: "bash", args: { command: "sleep 3 && echo ASYNC_DONE", description: "async job", mode: "async" } }] };
+            if (step === 2) return { tools: [{ name: "wait_on_worker", args: { seconds: 60, reason: "wait for async job" } }] };
+            if (step === 3) return { content: "Wait was refused; letting async job finish." };
+            if (step === 4) return { tools: [{ name: "check_agents", args: {} }] };
             return { content: "ASYNC_FINAL_OK" };
         };
 
@@ -92,12 +91,10 @@ describe("issues #467 & #625: real Copilot CLI with scripted local model", () =>
                 controlToolBridge: { checkAgents: async () => "children: none" },
             });
             const waitComplete = events.find((e) => e.eventType === "tool.execution_complete" && e.data?.toolName === "wait_on_worker");
-            expect(waitComplete).toBeTruthy();
-            expect(waitComplete.data?.success).toBe(false);
-            expect(String(waitComplete.data?.error?.message ?? waitComplete.data?.result?.content ?? "")).toContain("async job");
+            expect(waitComplete?.data?.success).toBe(false);
+            expect(String(waitComplete?.data?.error?.message ?? "")).toContain("async job");
             expect(events.some((e) => e.eventType === "session.wait_started")).toBe(false);
-            const checkComplete = events.find((e) => e.eventType === "tool.execution_complete" && e.data?.toolName === "check_agents");
-            expect(checkComplete?.data?.success).toBe(true);
+            expect(events.find((e) => e.eventType === "tool.execution_complete" && e.data?.toolName === "check_agents")?.data?.success).toBe(true);
             expect(result.type).toBe("completed");
             expect(result.content).toBe("ASYNC_FINAL_OK");
         });
@@ -107,15 +104,9 @@ describe("issues #467 & #625: real Copilot CLI with scripted local model", () =>
         let step = 0;
         const respond = () => {
             step += 1;
-            if (step === 1) {
-                return { tools: [{ name: "bash", args: { command: "sleep 33 && echo INIT_WAIT_DONE", description: "slow build", initial_wait: 30 } }] };
-            }
-            if (step === 2) {
-                return { tools: [{ name: "wait_on_worker", args: { seconds: 60, reason: "wait for slow build" } }] };
-            }
-            if (step === 3) {
-                return { content: "Waiting for background completion notice." };
-            }
+            if (step === 1) return { tools: [{ name: "bash", args: { command: "sleep 33 && echo INIT_WAIT_DONE", description: "slow build", initial_wait: 30 } }] };
+            if (step === 2) return { tools: [{ name: "wait_on_worker", args: { seconds: 60, reason: "wait for slow build" } }] };
+            if (step === 3) return { content: "Waiting for background completion notice." };
             return { content: "INITIAL_WAIT_FINAL_OK" };
         };
 
@@ -158,17 +149,11 @@ describe("issues #467 & #625: real Copilot CLI with scripted local model", () =>
                     const evs = await catalog.getSessionEvents(session.sessionId);
                     return evs.some((e) => e.eventType === "tool.execution_start" && e.data?.toolName === "bash");
                 }, "bash tool started", 30_000);
-                // Give bash a moment to be running synchronously, then steer the turn.
                 await new Promise((r) => setTimeout(r, 800));
                 const added = await catalog.turnControlAdd(session.sessionId, "steer", "STEER_NOW", randomUUID(), actor);
                 expect(added.refused).toBeUndefined();
-                expect(added.seq).toBeGreaterThan(0);
                 await awaitOutcome(catalog, session.sessionId, added.seq, "steer", 30_000);
-
-                await until(async () => {
-                    const row = await catalog.getSession(session.sessionId);
-                    return row?.state === "idle";
-                }, "session returned to idle", 45_000);
+                await until(async () => (await catalog.getSession(session.sessionId))?.state === "idle", "session returned to idle", 45_000);
 
                 const evs = await catalog.getSessionEvents(session.sessionId);
                 expect(sawSteer).toBe(true);
@@ -182,22 +167,39 @@ describe("issues #467 & #625: real Copilot CLI with scripted local model", () =>
         });
     });
 
-    it("accepts wait_on_worker with a detached server (detach: true)", { timeout: 60_000 }, async () => {
+    it("refuses wait while attached + detached shells coexist (naming only attached), then accepts wait with detached server still running", { timeout: 60_000 }, async () => {
         let step = 0;
         const respond = () => {
             step += 1;
             if (step === 1) {
-                return { tools: [{ name: "bash", args: { command: "sleep 15", description: "detached server", mode: "async", detach: true } }] };
+                return {
+                    tools: [
+                        { name: "bash", args: { command: "sleep 20", description: "detached server", mode: "async", detach: true } },
+                        { name: "bash", args: { command: "sleep 3 && echo SHORT_DONE", description: "short attached job", mode: "async" } },
+                    ],
+                };
             }
-            if (step === 2) {
-                return { tools: [{ name: "wait_on_worker", args: { seconds: 60, reason: "check server later" } }] };
-            }
-            return { content: "Detached server started; waiting 60s." };
+            if (step === 2) return { tools: [{ name: "wait_on_worker", args: { seconds: 60, reason: "too early" } }] };
+            if (step === 3) return { content: "Refused while short attached job runs." };
+            if (step === 4) return { tools: [{ name: "wait_on_worker", args: { seconds: 60, reason: "check server later" } }] };
+            return { content: "Detached server still running; waiting 60s." };
         };
 
         await withDirectCliSession({ respond }, async ({ managed }) => {
             try {
-                const result = await managed.runTurn("Start detached server and wait");
+                const events = [];
+                const result = await managed.runTurn("Start detached server and attached job", { onEvent: (e) => events.push(e) });
+                const waitCompletes = events.filter((e) => e.eventType === "tool.execution_complete" && e.data?.toolName === "wait_on_worker");
+                expect(waitCompletes).toHaveLength(2);
+                // First wait refused while attached job ran (fails on base!), naming only attached job.
+                expect(waitCompletes[0].data?.success).toBe(false);
+                const errText = String(waitCompletes[0].data?.error?.message ?? "");
+                expect(errText).toContain("short attached job");
+                expect(errText).not.toContain("detached server");
+                // Second wait accepted while detached server is genuinely still running in rpc.tasks.list()!
+                expect(waitCompletes[1].data?.success).toBe(true);
+                const liveAfter = (await managed.getCopilotSession().rpc.tasks.list()).tasks ?? [];
+                expect(liveAfter.some((t) => t.type === "shell" && t.attachmentMode === "detached" && t.status === "running" && t.description === "detached server")).toBe(true);
                 expect(result.type).toBe("wait");
                 expect(result.seconds).toBe(60);
                 expect(result.preserveWorkerAffinity).toBe(true);
@@ -207,72 +209,137 @@ describe("issues #467 & #625: real Copilot CLI with scripted local model", () =>
         });
     });
 
-    it("accepts wait when a finished native task left an idle entry in rpc.tasks.list()", { timeout: 60_000 }, async () => {
-        let step = 0;
-        const respond = () => {
-            step += 1;
-            if (step === 1) {
-                return { tools: [{ name: "wait", args: { seconds: 60, reason: "after idle native task" } }] };
+    it("real finished native task leaves an idle entry: wait is refused while an attached shell runs, then accepted with the real idle native task present", { timeout: 90_000 }, async () => {
+        const home = mkdtempSync(join(tmpdir(), "ps-bg-native-"));
+        const policy = await createFeaturePolicy();
+        let parentStep = 0;
+        const parentRequest = (body) => body.tools?.some((t) => t.function?.name === "wait");
+        const server = await createNativeCopilotProvider((body) => {
+            if (!parentRequest(body)) {
+                return { content: "NATIVE_EXPLORE_RESULT" };
             }
-            return { content: "Waiting cleanly." };
-        };
+            parentStep += 1;
+            if (parentStep === 1) {
+                return {
+                    tools: [{
+                        name: "task",
+                        args: {
+                            name: "probe",
+                            agent_type: "swarm-explore",
+                            mode: "sync",
+                            description: "real native probe",
+                            prompt: "Return NATIVE_EXPLORE_RESULT",
+                        },
+                    }],
+                };
+            }
+            if (parentStep === 2) {
+                return { tools: [{ name: "bash", args: { command: "sleep 3 && echo ATT_DONE", description: "brief attached cmd", mode: "async" } }] };
+            }
+            if (parentStep === 3) {
+                return { tools: [{ name: "wait", args: { seconds: 60, reason: "refused while attached runs" } }] };
+            }
+            if (parentStep === 4) {
+                return { content: "Waiting for brief attached cmd to finish." };
+            }
+            if (parentStep === 5) {
+                return { tools: [{ name: "wait", args: { seconds: 60, reason: "accepted with idle native task" } }] };
+            }
+            return { content: "Waiting cleanly after real native task." };
+        });
+        const registry = new ModelProviderRegistry({
+            providers: [{ id: "fixture", type: "openai", baseUrl: server.baseUrl, apiKey: "synthetic", models: ["gpt-5.6-terra"] }],
+        });
+        const manager = new SessionManager(undefined, null, {
+            nativeSubagents: "sync",
+            modelProviders: registry,
+            turnTimeoutMs: 60_000,
+            workingDirectory: home,
+        }, join(home, "session-state"));
+        manager.setFeatureFlagCache(policy.cache);
+        manager.setToolRegistry(new Map());
+        manager.setFactStore({
+            readFacts: async () => ({ facts: [], count: 0 }),
+            storeFact: async () => ({}),
+            deleteFact: async () => ({}),
+        });
 
-        await withDirectCliSession({ respond }, async ({ managed }) => {
+        try {
+            const managed = await manager.getOrCreate(`native-${randomUUID().slice(0, 8)}`, { model: "fixture:gpt-5.6-terra", workingDirectory: home }, { turnIndex: 0 });
+            const observedTaskLists = [];
             const cs = managed.getCopilotSession();
             const origList = cs.rpc.tasks.list.bind(cs.rpc.tasks);
             cs.rpc.tasks.list = async () => {
-                const real = await origList();
-                return {
-                    tasks: [
-                        ...(real.tasks ?? []),
-                        { id: "native-done-1", type: "agent", status: "idle", description: "finished native task", startedAt: new Date().toISOString() },
-                    ],
-                };
+                const res = await origList();
+                observedTaskLists.push(res.tasks ?? []);
+                return res;
             };
-            const result = await managed.runTurn("Wait after idle native task");
+            const events = [];
+            const result = await managed.runTurn("Run real native task then wait", { onEvent: (e) => events.push(e) });
+            // Real Copilot CLI populates a real { type: "agent", status: "idle" } row during the turn (before settleNativeSubagents cleans it up at turn end).
+            expect(observedTaskLists.some((list) => list.some((t) => t.type === "agent" && t.status === "idle"))).toBe(true);
+            const waitCompletes = events.filter((e) => e.eventType === "tool.execution_complete" && e.data?.toolName === "wait");
+            expect(waitCompletes).toHaveLength(2);
+            expect(waitCompletes[0].data?.success).toBe(false);
+            expect(String(waitCompletes[0].data?.error?.message ?? "")).toContain("brief attached cmd");
+            expect(waitCompletes[1].data?.success).toBe(true);
             expect(result.type).toBe("wait");
             expect(result.seconds).toBe(60);
-        });
+        } finally {
+            await manager.shutdown();
+            await policy.cache.stop();
+            await server.close();
+            rmSync(home, { recursive: true, force: true });
+        }
     });
 
-    it("allows Stop to reach a turn held open by an attached background shell even after a wait tool ran", { timeout: 90_000 }, async () => {
+    it("keeps CMS row running after an accepted wait (probe timeout) so PilotSwarmManagementClient.stopSessionTurn stops the held-open turn", { timeout: 90_000 }, async () => {
         const env = await getEnv();
         let step = 0;
         const respond = () => {
             step += 1;
-            if (step === 1) {
-                return { tools: [{ name: "bash", args: { command: "sleep 30", description: "held open shell", mode: "async" } }] };
-            }
-            if (step === 2) {
-                return { tools: [{ name: "wait_on_worker", args: { seconds: 60, reason: "pause" } }] };
-            }
-            return { content: "Holding open on background shell." };
+            if (step === 1) return { tools: [{ name: "bash", args: { command: "sleep 30", description: "held open shell", mode: "async" } }] };
+            if (step === 2) return { tools: [{ name: "wait_on_worker", args: { seconds: 60, reason: "accepted via probe timeout" } }] };
+            return { content: "Holding open after accepted wait." };
         };
 
-        await withScriptedModel(env, { respond }, async ({ client, qualifiedModel }) => {
+        await withScriptedModel(env, { respond }, async ({ client, worker, qualifiedModel }) => {
             const catalog = await createCatalog(env);
+            const mgmt = new PilotSwarmManagementClient({
+                store: env.store,
+                duroxideSchema: env.duroxideSchema,
+                cmsSchema: env.cmsSchema,
+                factsSchema: env.factsSchema,
+            });
+            await mgmt.start();
             try {
                 const session = await client.createSession({ model: qualifiedModel });
-                await session.send("Hold open");
+                await session.send("Hold open after accepted wait");
+
+                // Hang ONLY the wait probe once the warm ManagedSession opens, then restore list() right after wait_started!
+                const managed = await until(() => worker.sessionManager.get(session.sessionId), "warm session opened", 30_000);
+                const cs = managed.getCopilotSession();
+                const origList = cs.rpc.tasks.list.bind(cs.rpc.tasks);
+                let hangWaitProbe = true;
+                cs.rpc.tasks.list = () => (hangWaitProbe ? new Promise(() => {}) : origList());
+
                 await until(async () => {
                     const evs = await catalog.getSessionEvents(session.sessionId);
-                    return evs.some((e) => e.eventType === "assistant.message" && String(e.data?.content ?? "").includes("Holding open"));
-                }, "assistant finished step while shell holds turn open", 30_000);
+                    return evs.some((e) => e.eventType === "session.wait_started")
+                        && evs.some((e) => e.eventType === "assistant.message" && String(e.data?.content ?? "").includes("Holding open after accepted wait"));
+                }, "wait_started emitted and step finished while shell holds turn open", 30_000);
+                hangWaitProbe = false;
 
+                // On origin/main, mid-turn updateSession already flipped state="waiting" and cleared active_turn_index=NULL!
                 const rowBeforeStop = await catalog.getSession(session.sessionId);
                 expect(rowBeforeStop?.state).toBe("running");
 
-                const stopAdded = await catalog.turnControlAdd(session.sessionId, "stop", "User pressed Stop", randomUUID(), actor);
-                expect(stopAdded.refused).toBeUndefined();
-                expect(stopAdded.seq).toBeGreaterThan(0);
-                const outcome = await awaitOutcome(catalog, session.sessionId, stopAdded.seq, "stop", 30_000);
-                expect(outcome).toBe("stopped");
+                const stopResult = await mgmt.stopSessionTurn(session.sessionId, { reason: "User pressed Stop", caller: actor });
+                expect(stopResult.outcome).toBe("stopped");
 
-                await until(async () => {
-                    const row = await catalog.getSession(session.sessionId);
-                    return row?.state === "idle";
-                }, "stopped turn settled to idle", 30_000);
+                await until(async () => (await catalog.getSession(session.sessionId))?.state === "idle", "stopped turn settled to idle", 30_000);
             } finally {
+                await mgmt.stop();
                 await catalog.close();
             }
         });
@@ -282,18 +349,10 @@ describe("issues #467 & #625: real Copilot CLI with scripted local model", () =>
         let step = 0;
         const respond = () => {
             step += 1;
-            if (step === 1) {
-                return { tools: [{ name: "bash", args: { command: "sleep 9 && echo DROP_DONE", description: "probe timeout shell", mode: "async" } }] };
-            }
-            if (step === 2) {
-                return { tools: [{ name: "wait_on_worker", args: { seconds: 60, reason: "stale wait" } }] };
-            }
-            if (step === 3) {
-                return { content: "Wait acknowledged despite probe timeout." };
-            }
-            if (step === 4) {
-                return { tools: [{ name: "check_agents", args: {} }] };
-            }
+            if (step === 1) return { tools: [{ name: "bash", args: { command: "sleep 9 && echo DROP_DONE", description: "probe timeout shell", mode: "async" } }] };
+            if (step === 2) return { tools: [{ name: "wait_on_worker", args: { seconds: 60, reason: "stale wait" } }] };
+            if (step === 3) return { content: "Wait acknowledged despite probe timeout." };
+            if (step === 4) return { tools: [{ name: "check_agents", args: {} }] };
             return { content: "FINAL_AFTER_STALE_WAIT_DROP" };
         };
 
@@ -310,12 +369,10 @@ describe("issues #467 & #625: real Copilot CLI with scripted local model", () =>
                 onEvent: (e) => events.push(e),
                 controlToolBridge: { checkAgents: async () => "children: ok" },
             });
-            const checkComplete = events.find((e) => e.eventType === "tool.execution_complete" && e.data?.toolName === "check_agents");
-            expect(checkComplete?.data?.success).toBe(true);
+            expect(events.find((e) => e.eventType === "tool.execution_complete" && e.data?.toolName === "wait_on_worker")?.data?.success).toBe(true);
+            expect(events.find((e) => e.eventType === "tool.execution_complete" && e.data?.toolName === "check_agents")?.data?.success).toBe(true);
             expect(result.type).toBe("completed");
             expect(result.content).toBe("FINAL_AFTER_STALE_WAIT_DROP");
-            const waitComplete = events.find((e) => e.eventType === "tool.execution_complete" && e.data?.toolName === "wait_on_worker");
-            expect(waitComplete?.data?.success).toBe(true);
             expect(logs.some((l) => /dropped stale/i.test(l))).toBe(true);
         });
     });
@@ -325,12 +382,8 @@ describe("issues #467 & #625: real Copilot CLI with scripted local model", () =>
         const remindersSeen = [];
         const respond = (_body, pos) => {
             step += 1;
-            if (step === 1) {
-                return { tools: [{ name: "bash", args: { command: "sleep 60", description: "forgotten endless cmd", mode: "async" } }] };
-            }
-            if (step === 2) {
-                return { content: "Finished my task (forgot the command)." };
-            }
+            if (step === 1) return { tools: [{ name: "bash", args: { command: "sleep 60", description: "forgotten endless cmd", mode: "async" } }] };
+            if (step === 2) return { content: "Finished my task (forgot the command)." };
             if (pos.lastUserText.includes("[SYSTEM: This turn is still open")) {
                 remindersSeen.push(pos.lastUserText);
                 return { content: "Leaving forgotten endless cmd running." };
@@ -338,8 +391,7 @@ describe("issues #467 & #625: real Copilot CLI with scripted local model", () =>
             return { content: "Still waiting." };
         };
 
-        await withDirectCliSession({ respond, turnInactivityTimeoutMs: 2_000, turnTimeoutMs: 9_000 }, async ({ managed }) => {
-            managed.backgroundTaskReminderMs = 2_500;
+        await withScaledReminderDelay(2_500, () => withDirectCliSession({ respond, turnInactivityTimeoutMs: 2_000, turnTimeoutMs: 9_000 }, async ({ managed }) => {
             const logs = [];
             const result = await managed.runTurn("Start forgotten command", { trace: (m) => logs.push(m) });
             expect(remindersSeen).toHaveLength(1);
@@ -348,7 +400,7 @@ describe("issues #467 & #625: real Copilot CLI with scripted local model", () =>
             expect(result.type).toBe("error");
             expect(result.message).toContain("taking too long");
             expect(logs.some((l) => /ended/i.test(l) && l.includes("forgotten endless cmd"))).toBe(true);
-        });
+        }));
     });
 
     it("long command that ends by itself after the reminder finishes the turn normally in real CLI", { timeout: 60_000 }, async () => {
@@ -356,12 +408,8 @@ describe("issues #467 & #625: real Copilot CLI with scripted local model", () =>
         let sawReminder = false;
         const respond = (_body, pos) => {
             step += 1;
-            if (step === 1) {
-                return { tools: [{ name: "bash", args: { command: "sleep 5 && echo LONG_OK", description: "long natural build", mode: "async" } }] };
-            }
-            if (step === 2) {
-                return { content: "Started long natural build." };
-            }
+            if (step === 1) return { tools: [{ name: "bash", args: { command: "sleep 5 && echo LONG_OK", description: "long natural build", mode: "async" } }] };
+            if (step === 2) return { content: "Started long natural build." };
             if (pos.lastUserText.includes("[SYSTEM: This turn is still open")) {
                 sawReminder = true;
                 return { content: "Letting long natural build finish on its own." };
@@ -369,12 +417,11 @@ describe("issues #467 & #625: real Copilot CLI with scripted local model", () =>
             return { content: "LONG_BUILD_COMPLETED_NORMALLY" };
         };
 
-        await withDirectCliSession({ respond, turnInactivityTimeoutMs: 1_500, turnTimeoutMs: 30_000 }, async ({ managed }) => {
-            managed.backgroundTaskReminderMs = 1_800;
+        await withScaledReminderDelay(1_800, () => withDirectCliSession({ respond, turnInactivityTimeoutMs: 1_500, turnTimeoutMs: 30_000 }, async ({ managed }) => {
             const result = await managed.runTurn("Run long build");
             expect(sawReminder).toBe(true);
             expect(result.type).toBe("completed");
             expect(result.content).toBe("LONG_BUILD_COMPLETED_NORMALLY");
-        });
+        }));
     });
 });

@@ -5624,6 +5624,7 @@ export function registerActivities(
                             activityCtx.traceInfo(`[runTurn] session=${input.sessionId} base instructions not kept: ${errorMessage(error)}`);
                         }));
                     }
+                    // TLA+: docs/formal/session-consistency/TurnConsistency.tla RunMidWait
                     // Issues #467/#625: keep the CMS session row "running" (with active_turn_index intact so Stop and
                     // steered messages still reach the turn) until completeTurnWriteback writes waiting/input_required at turn end.
                     if (event.eventType === "assistant.usage" || event.eventType === "assistant.turn_start") {

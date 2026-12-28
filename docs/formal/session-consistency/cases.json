@@ -40,6 +40,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -117,6 +118,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -196,6 +198,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -275,6 +278,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -354,6 +358,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -434,6 +439,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -513,6 +519,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -592,6 +599,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -671,6 +679,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -750,6 +759,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -830,6 +840,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -909,6 +920,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -989,6 +1001,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1066,6 +1079,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1144,6 +1158,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1221,6 +1236,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1275,6 +1291,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1354,6 +1371,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1434,6 +1452,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1520,6 +1539,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1604,6 +1624,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1665,6 +1686,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1725,6 +1747,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1808,6 +1831,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1868,6 +1892,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1924,6 +1949,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2001,6 +2027,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2057,6 +2084,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2113,6 +2141,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2169,6 +2198,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2223,6 +2253,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2300,6 +2331,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2354,6 +2386,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2406,6 +2439,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2477,6 +2511,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2529,6 +2564,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2581,6 +2617,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2633,6 +2670,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2685,6 +2723,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2737,6 +2776,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2791,6 +2831,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2860,6 +2901,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2914,6 +2956,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2968,6 +3011,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3022,6 +3066,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3076,6 +3121,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3130,6 +3176,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3184,6 +3231,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3238,6 +3286,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3292,6 +3341,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3346,6 +3396,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3404,6 +3455,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3480,6 +3532,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3538,6 +3591,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3596,6 +3650,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3654,6 +3709,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3712,6 +3768,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3770,6 +3827,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3828,6 +3886,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3884,6 +3943,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3938,6 +3998,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3991,6 +4052,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -4045,6 +4107,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -4098,6 +4161,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -4154,6 +4218,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\"}"
@@ -4211,6 +4276,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -4265,6 +4331,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -4323,6 +4390,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"first-reset\", \"hydrate-key\"}"
@@ -4379,6 +4447,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -4435,6 +4504,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"end-state\"}"
@@ -4490,6 +4560,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -4543,6 +4614,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -4596,6 +4668,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -4654,6 +4727,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"fence-end\", \"fence-run\"}"
@@ -4713,6 +4787,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"fence-start\", \"fence-run\"}"
@@ -4773,6 +4848,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"fence-start\", \"fence-run\"}"
@@ -4835,6 +4911,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{\"b\"}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"fence-start\", \"fence-end\", \"fence-run\"}"
@@ -4893,6 +4970,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"fence-start\", \"fence-end\"}"
@@ -4952,6 +5030,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
@@ -5039,6 +5118,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
@@ -5123,6 +5203,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"first-reset\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
@@ -5202,6 +5283,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -5258,6 +5340,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -5317,6 +5400,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"cond-upload\"}"
@@ -5379,6 +5463,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -5434,6 +5519,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -5492,6 +5578,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"cond-upload\"}"
@@ -5570,6 +5657,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -5623,6 +5711,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -5680,6 +5769,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\"}"
@@ -5737,6 +5827,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\"}"
@@ -5794,6 +5885,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\"}"
@@ -5855,6 +5947,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
@@ -5916,6 +6009,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
@@ -5970,6 +6064,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6031,6 +6126,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
@@ -6094,6 +6190,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
@@ -6156,6 +6253,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
@@ -6214,6 +6312,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\"}"
@@ -6268,6 +6367,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6323,6 +6423,7 @@
     "F175": "TRUE",
     "F466": "TRUE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6377,6 +6478,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6430,6 +6532,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6484,6 +6587,7 @@
     "F175": "TRUE",
     "F466": "TRUE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6539,6 +6643,7 @@
     "F175": "TRUE",
     "F466": "TRUE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6596,6 +6701,7 @@
     "F175": "TRUE",
     "F466": "TRUE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"read-cond\"}"
@@ -6674,6 +6780,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6728,6 +6835,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "FALSE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6782,6 +6890,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6837,6 +6946,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "FALSE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6891,6 +7001,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6946,6 +7057,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "FALSE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6998,6 +7110,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -7051,6 +7164,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "FALSE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -7105,6 +7219,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -7160,6 +7275,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "FALSE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -7218,6 +7334,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\"}"
@@ -7277,6 +7394,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"first-reset\", \"hydrate-key\"}"
@@ -7335,6 +7453,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -7391,6 +7510,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "FALSE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -7448,6 +7568,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\"}"
@@ -7504,6 +7625,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -7560,6 +7682,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"del-fence\"}"
@@ -7638,6 +7761,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -7694,6 +7818,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"giveup-index\"}"
@@ -7776,6 +7901,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"giveup-index\"}"
@@ -7858,6 +7984,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -7915,6 +8042,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -7975,6 +8103,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"legacy-swap\"}"
@@ -8034,6 +8163,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -8091,6 +8221,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -8149,6 +8280,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -8205,6 +8337,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -8259,6 +8392,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -8313,6 +8447,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -8368,6 +8503,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -8423,6 +8559,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -8478,6 +8615,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -8533,6 +8671,7 @@
     "F175": "FALSE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -8541,6 +8680,198 @@
     "Inv_DeleteClosesControls"
    ],
    "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "old.467-mid-wait-clears-active",
+  "module": "TurnConsistency",
+  "config": "old.467-mid-wait-clears-active.cfg",
+  "group": "known-bug",
+  "expected": "safety",
+  "note": "Issue 467 before its fix (F467=FALSE): a mid-turn updateSession(state=waiting) clears active_turn_index while the turn still runs.",
+  "budget": {
+   "MaxTurn": 1,
+   "Warm0": true,
+   "F467": false
+  },
+  "tlc": {
+   "comment": "old.467-mid-wait-clears-active: expected safety; known-bug",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "1",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "TRUE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "0",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "0",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520": "TRUE",
+    "F467": "FALSE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}"
+   },
+   "invariants": [
+    "Inv_CmsShowsRunningTurn"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "old.467-mid-wait-blocks-stop",
+  "module": "TurnConsistency",
+  "config": "old.467-mid-wait-blocks-stop.cfg",
+  "group": "witness",
+  "expected": "safety",
+  "note": "Issue 467 before its fix (F467=FALSE): a Stop arriving while the turn still runs is refused with no_turn after the mid-turn wait write cleared cms.act.",
+  "budget": {
+   "MaxTurn": 1,
+   "Warm0": true,
+   "BStop": 1,
+   "F467": false
+  },
+  "tlc": {
+   "comment": "old.467-mid-wait-blocks-stop: expected safety; witness",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "1",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "TRUE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "0",
+    "BSweep": "0",
+    "BStop": "1",
+    "BErr": "0",
+    "BDel": "0",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520": "TRUE",
+    "F467": "FALSE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}"
+   },
+   "invariants": [
+    "W_NoMidWaitStopBlocked"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "fix.467-mid-wait-removed",
+  "module": "TurnConsistency",
+  "config": "fix.467-mid-wait-removed.cfg",
+  "group": "fix",
+  "expected": "PASS",
+  "note": "Issue 467 fixed (F467=TRUE): no mid-turn wait row write; cms.act stays set throughout the run and all promises hold with Stop and errors.",
+  "budget": {
+   "Warm0": true,
+   "BStop": 1,
+   "BErr": 1,
+   "F467": true
+  },
+  "tlc": {
+   "comment": "fix.467-mid-wait-removed: expected PASS; fix",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "2",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "TRUE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "0",
+    "BSweep": "0",
+    "BStop": "1",
+    "BErr": "1",
+    "BDel": "0",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520": "TRUE",
+    "F467": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_SavedTurnKept",
+    "Inv_TurnOnce",
+    "Inv_TurnNotRunOnItself",
+    "Inv_RunSeesSavedTurns",
+    "Inv_StoreClean",
+    "Inv_RunStartsClean",
+    "Inv_NoDeadWarmReuse",
+    "Inv_CmsShowsRunningTurn",
+    "Inv_CmsQuietAtEnd",
+    "Inv_StopHitsItsPrompt",
+    "Inv_StaleLeavesNewerRow",
+    "Inv_StaleLeavesNewerHead",
+    "Inv_StoppedTurnNotSaved",
+    "Inv_NoStaleStopClose",
+    "Inv_WarmOnlyOnHead",
+    "Inv_MemoryIsDir",
+    "Inv_UnsavedReplyRecorded",
+    "Inv_DeleteClosesControls",
+    "Inv_DeletedRowQuiet",
+    "Inv_FailureStaysVisible",
+    "Inv_OrchWriteLands"
+   ],
+   "properties": [
+    "Prop_HeadKeepsTurns",
+    "Prop_VersionGrows",
+    "Prop_NoLegacyOverVersioned"
+   ],
    "deadlock": true
   }
  },
@@ -8587,6 +8918,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-adopt\"",
     "Fix": "{}"
@@ -8641,6 +8973,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-adopt\"",
     "Fix": "{}"
@@ -8695,6 +9028,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-adopt\"",
     "Fix": "{}"
@@ -8772,6 +9106,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-cas\"",
     "Fix": "{}"
@@ -8826,6 +9161,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-cas\"",
     "Fix": "{}"
@@ -8880,6 +9216,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-cas\"",
     "Fix": "{}"
@@ -8934,6 +9271,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-cas\"",
     "Fix": "{}"
@@ -8988,6 +9326,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-cas\"",
     "Fix": "{}"
@@ -9065,6 +9404,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-store-fence\"",
     "Fix": "{}"
@@ -9121,6 +9461,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-store-fence\"",
     "Fix": "{}"
@@ -9177,6 +9518,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-store-fence\"",
     "Fix": "{}"
@@ -9233,6 +9575,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-store-fence\"",
     "Fix": "{}"
@@ -9289,6 +9632,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-store-fence\"",
     "Fix": "{}"
@@ -9364,6 +9708,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"commit-stopped\"",
     "Fix": "{}"
@@ -9418,6 +9763,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"commit-stopped\"",
     "Fix": "{}"
@@ -9496,6 +9842,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-sentinel\"",
     "Fix": "{}"
@@ -9550,6 +9897,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-sentinel\"",
     "Fix": "{}"
@@ -9604,6 +9952,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-sentinel\"",
     "Fix": "{}"
@@ -9658,6 +10007,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-sentinel\"",
     "Fix": "{}"
@@ -9741,6 +10091,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-wb-fence\"",
     "Fix": "{\"hydrate-key\", \"first-reset\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
@@ -9802,6 +10153,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-wb-fence\"",
     "Fix": "{\"hydrate-key\", \"first-reset\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
@@ -9863,6 +10215,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-wb-fence\"",
     "Fix": "{\"hydrate-key\", \"first-reset\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
@@ -9939,6 +10292,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"warm-no-compare\"",
     "Fix": "{}"
@@ -9992,6 +10346,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"warm-no-compare\"",
     "Fix": "{}"
@@ -10045,6 +10400,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"warm-no-compare\"",
     "Fix": "{}"
@@ -10121,6 +10477,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-drop-on-hydrate\"",
     "Fix": "{}"
@@ -10174,6 +10531,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-drop-on-hydrate\"",
     "Fix": "{}"
@@ -10227,6 +10585,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-drop-on-hydrate\"",
     "Fix": "{}"
@@ -10304,6 +10663,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-unpub-record\"",
     "Fix": "{}"
@@ -10358,6 +10718,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-unpub-record\"",
     "Fix": "{}"
@@ -10412,6 +10773,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-unpub-record\"",
     "Fix": "{}"
@@ -10466,6 +10828,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-unpub-record\"",
     "Fix": "{}"
@@ -10541,6 +10904,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10594,6 +10958,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10646,6 +11011,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10703,6 +11069,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10756,6 +11123,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10809,6 +11177,63 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}"
+   },
+   "invariants": [
+    "W_NoStoppedTurn"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.467-stop-reaches-run",
+  "module": "TurnConsistency",
+  "config": "wit.467-stop-reaches-run.cfg",
+  "group": "witness",
+  "expected": "safety",
+  "note": "Issue 467 fixed (F467=TRUE): a Stop reaches and stops a warm running turn.",
+  "budget": {
+   "MaxTurn": 1,
+   "Warm0": true,
+   "BStop": 1,
+   "F467": true
+  },
+  "tlc": {
+   "comment": "wit.467-stop-reaches-run: expected safety; witness",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "1",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "TRUE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "0",
+    "BSweep": "0",
+    "BStop": "1",
+    "BErr": "0",
+    "BDel": "0",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10863,6 +11288,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10916,6 +11342,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10970,6 +11397,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -11024,6 +11452,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -11078,6 +11507,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -11132,6 +11562,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -11186,6 +11617,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -11241,6 +11673,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -11295,6 +11728,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -11350,6 +11784,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -11403,6 +11838,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -11458,6 +11894,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -11513,6 +11950,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -11570,6 +12008,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\"}"
@@ -11626,6 +12065,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"giveup-index\"}"
@@ -11679,6 +12119,7 @@
     "F175": "TRUE",
     "F466": "FALSE",
     "F520": "TRUE",
+    "F467": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"

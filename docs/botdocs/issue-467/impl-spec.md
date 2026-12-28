@@ -27,7 +27,7 @@ Add three constants and four pure helpers near `backgroundTaskRuns` and `WATCHDO
    - For `task.type === "agent"`: return `true`.
    - Otherwise return `false`.
 5. Keep `backgroundTaskRuns` and `activeBackgroundTasks()` untouched so `WORKSPACE_BUSY` behaves identically.
-6. Add `describeTask(task)`, `formatTaskElapsed(startedAt, nowMs)`, `formatTurnHoldingTasks(tasks, nowMs)`, `buildWaitBackgroundRefusal(toolName, tasks, nowMs)`, and `buildBackgroundReminderText(tasks, nowMs)`.
+6. Add `summarizeBackgroundTask(task)` (using `description` or `displayName`, never raw `command`), `formatTaskElapsed`, `formatTurnHoldingTasks`, `buildWaitBackgroundRefusal`, and `buildBackgroundReminderText`.
 
 ### Step 2: Bounded turn-holding task probe (`managed-session.ts`)
 
@@ -53,7 +53,7 @@ Inside `runTurn()`, define `refuseIfBackgroundTaskHoldsTurn(toolName)`:
 2. If `tasks && tasks.length > 0`, return `failureToolResult(buildWaitBackgroundRefusal(toolName, tasks, now))`.
 3. If `tasks === null` (timeout or error) or `tasks.length === 0`, return `null` so the tool proceeds as today.
 
-Call `const bgRefusal = await refuseIfBackgroundTaskHoldsTurn(toolName); if (bgRefusal) return bgRefusal;` before storing `pendingActions` or emitting `session.wait_started` / `session.input_required_started` in:
+After `await refuseIfBackgroundTaskHoldsTurn(toolName)` (and after `resolveWaitForAgents`), call `boundaryBlockedAfterAwait(toolName)` synchronously before emitting events or storing `pendingActions` in:
 
 | Tool | Placement |
 |---|---|
@@ -78,28 +78,20 @@ Inside `runTurn()`:
 
 ### Step 5: Inactivity check logging and one-time 15-minute reminder (`managed-session.ts`)
 
-1. Add `/** @internal */ backgroundTaskReminderMs?: number;` on `ManagedSession`.
-2. In `runTurn()`, track `const remindedTaskIds = new Set<string>()` and `let backgroundReminderTimer: ReturnType<typeof setTimeout> | null = null`.
-3. In the inactivity watchdog callback:
-   - `const liveTasks = await this.probeLiveBackgroundWork();`
-   - When `liveTasks && liveTasks.length > 0`, log one line via `opts?.trace?.(...)` naming id, description, and run time of each task, refresh `lastEventAt`, and re-arm.
-4. Add `clearBackgroundReminderTimer()` and `armBackgroundReminderTimer()`:
-   - Clear any previous timer and arm a `.unref?.()`-ed `setTimeout` for `this.backgroundTaskReminderMs ?? DEFAULT_BACKGROUND_TASK_REMINDER_MS`.
-   - When the timer fires, check `!turnSettled && !this.stopRequest && this.runInterrupt?.reason == null && opts?.mayStillSend?.() !== false && sawAssistantIdleInRun`.
-   - Probe `const liveTasks = await this.probeTurnHoldingTasks(WATCHDOG_PROBE_TIMEOUT_MS)`.
-   - Re-check the same guards and `(!this.steer || this.steer.gate === "open")`.
-   - Compute `const unreminded = (liveTasks ?? []).filter((t) => !remindedTaskIds.has(t.id))`.
-   - If `unreminded.length === 0`, return.
-   - Add each id to `remindedTaskIds` and log one line via `opts?.trace?.(...)`. Send `buildBackgroundReminderText(unreminded, now)` via `this.copilotSession.send({ prompt, mode: "immediate" })`, tracking `this.steer.inFlight` when present and logging any send error.
-5. Clear `backgroundReminderTimer` in `assistant.turn_start`, `session.idle`, `runCorrection`, `requestStop`/`closeSteerGate` paths (via `turnSettled` / `stopRequest`), and `finally`.
+1. In `runTurn()`, track `remindedTaskIds`, `assistantIdleGeneration`, `runEndedOrGuarded`, `reminderState = new SteerTurnState()`, and `backgroundReminderTimer`.
+2. In the inactivity watchdog callback, log one line via `opts?.trace?.(...)` naming id, description, and run time of each live task, update `lastLiveTasks`, and re-arm.
+3. Invalidate the reminder (`runEndedOrGuarded = true`, bump generation, clear timer, close `reminderState.gate`) immediately on guard expiry, `catch`, Stop, `session.idle`, and `finally`.
+4. On `assistant.idle`, bump `assistantIdleGeneration` and arm a 15-minute timer (`DEFAULT_BACKGROUND_TASK_REMINDER_MS`).
+5. When the timer fires, probe `probeTurnHoldingTasks`, verify generation and send eligibility, mark unreminded ids, log one line, and send `mode: "immediate"` tracking confirmation via `reminderState`.
+6. Settle `session.idle` only when both `this.steer` (if present) and `reminderState` report `isSettled()`.
 
-### Step 6: Bounded `abort()` and ended-command logging (`managed-session.ts`)
+### Step 6: Bounded `abort()`, unsettled-run drop, and ended-command logging (`managed-session.ts`)
 
-1. Add `private async abortBounded(timeoutMs = TURN_LOSS_ABORT_TIMEOUT_MS): Promise<boolean>` using `Promise.race` with a `.unref?.()`-ed timer cleared in `finally`.
-2. Replace `try { await this.copilotSession.abort(); } catch {}` in the two guard catch blocks (`TURN_INACTIVITY_ERROR_MARKER` and `"timed out"`) with `await this.abortBounded()`, logging via `opts?.trace?.(...)` if it timed out.
-3. Keep a private `knownShellLabels` map (`pid -> { id, description }`) populated in `listBackgroundShells` so pid-kill fallback logs name ended shells without touching `process-tree.ts`.
-4. Extend `cancelBackgroundTasks` with optional `onEnded?: (task: TurnHoldingTask) => void`, invoking it when a task is confirmed cancelled or killed by pid.
-5. Extend `endTurnShellsAfterLoss` with optional `trace?: (message: string) => void` and `reason?: string`. Collect deduplicated ended tasks from `cancelBackgroundTasks` or fallback pid kills and log one line via `trace` naming each ended task (id, description, run time).
+1. Add `abortBounded(timeoutMs = TURN_LOSS_ABORT_TIMEOUT_MS)` returning `{ status: "ok" | "rejected" | "timeout", error? }`.
+2. Add `unwindAfterGuardLoss` for both guard catch blocks: capture pre-abort tasks, listen for idle, run `abortBounded()`, and run `endTurnShellsAfterLossInternal`. Set `this.unsettledRun = true` if abort fails, times out, or never idles.
+3. Keep `cancelBackgroundTasks` and `endTurnShellsAfterLoss` exported signatures unchanged; delegate to private `cancelBackgroundTasksInternal` and `endTurnShellsAfterLossInternal`.
+4. Record ended tasks from pre-abort tasks cleared by `abort()`, confirmed cancellations, and per-shell fallback `results[i].killed === true` (marking `partial` when `!confirmed`).
+5. Key private `knownShellLabels` by `listedShellTask(shell)` and prune it whenever `knownShells` updates or clears.
 
 ### Step 7: Keep session row `running` until turn end (`session-proxy.ts`)
 

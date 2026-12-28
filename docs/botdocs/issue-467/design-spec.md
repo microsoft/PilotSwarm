@@ -130,18 +130,42 @@ Removing only the mid-turn `catalog.updateSession` call in `session-proxy.ts` pr
 
 ### Risks and mitigations
 
-- **Reminder racing with `session.idle`:** The reminder checks `turnSettled`, `stopRequest`, `runInterrupt`, `mayStillSend`, and `steer.gate === "open"` before calling `send`, and tracks `steer.inFlight` around the call.
-- **No public knobs or breaking changes:** Existing exports, tool schemas, event payloads, SQL migrations, and orchestration versions stay unchanged.
-- **Formal model alignment:** `TurnConsistency.tla` already models the CMS row as staying `running` throughout `RunOk`/`RunErr`/`RunStop`/`RunDead` until `Wb`. Removing the premature mid-turn row write aligns code with `Inv_CmsShowsRunningTurn`.
+- **Reminder races and settlement:** Each reminder uses a per-run `SteerTurnState` (`reminderState`) with message-ID confirmation and event ordering. `session.idle` settles only after both `steer` and `reminderState` finish.
+- **Parallel wait calls and Stop:** Every wait tool rechecks `hasTerminalTurnBoundary` and turn cancellation synchronously after its final `await`, preventing double boundaries or late events.
+- **Unsettled abort handling:** A timed-out, rejected, or non-idle guard `abort()` marks `unsettledRun = true`. `session-proxy.ts` drops the warm session before snapshotting or reusing it.
+- **Unchanged public API:** `ManagedSession` method signatures, public fields, tool schemas, events, SQL migrations, and orchestration versions stay unchanged.
+
+### Component formal model (`TurnConsistency.tla`)
+
+`TurnConsistency.tla` now models the premature mid-turn wait write as `RunMidWait(w)` gated on `~F467` (`F467 = TRUE` in shipped code).
+Only the 8 cases below can reach `F467` / `RunMidWait` or exercise Stop/calm runs; the other 189 cases keep `F467 = TRUE` where `RunMidWait` is disabled.
+
+| Case | Mode | Expected | TLC result | Distinct states |
+|---|---|---|---|---|
+| `old.467-mid-wait-clears-active` | `F467=FALSE` | Violation (`Inv_CmsShowsRunningTurn`) | Violated (exit 12) | 14 |
+| `old.467-mid-wait-blocks-stop` | `F467=FALSE` | Witness (`W_NoMidWaitStopBlocked`) | Violated (exit 12) | 34 |
+| `fix.467-mid-wait-removed` | `F467=TRUE` | PASS (all 25 checks) | PASS (exit 0) | 1,299 |
+| `wit.467-stop-reaches-run` | `F467=TRUE` | Witness (`W_NoStoppedTurn`) | Violated (exit 12) | 66 |
+| `tc.stop` | `F467=TRUE` | PASS (all 25 checks) | PASS (exit 0) | 1,299 |
+| `tc.stop-new` | `F467=TRUE` | PASS (all 25 checks) | PASS (exit 0) | 18,918 |
+| `tc.calm-warm` | `F467=TRUE` | PASS (all 25 checks) | PASS (exit 0) | 64 |
+| `tc.calm-new` | `F467=TRUE` | PASS (all 25 checks) | PASS (exit 0) | 63 |
 
 ## What this adds
 
-| Kind | Name | Purpose |
+| Kind | Name | Purpose and when active |
 |---|---|---|
-| Exported constant (`managed-session.ts`) | `WAIT_TASK_PROBE_TIMEOUT_MS` | 5-second bound on `rpc.tasks.list()` before a turn-ending wait tool. |
-| Exported constant (`managed-session.ts`) | `DEFAULT_BACKGROUND_TASK_REMINDER_MS` | 15-minute threshold after `assistant.idle` before sending one reminder. |
-| Exported constant (`managed-session.ts`) | `TURN_LOSS_ABORT_TIMEOUT_MS` | 5-second bound on `copilotSession.abort()` after inactivity or turn timeout. |
-| Internal test field (`ManagedSession`) | `backgroundTaskReminderMs` | `@internal` per-instance reminder threshold override for real-CLI tests (defaults to `DEFAULT_BACKGROUND_TASK_REMINDER_MS`). |
+| Exported constant | `WAIT_TASK_PROBE_TIMEOUT_MS` | 5-second bound on `rpc.tasks.list()` before storing a wait tool. |
+| Exported constant | `DEFAULT_BACKGROUND_TASK_REMINDER_MS` | 15-minute threshold after `assistant.idle` before sending one reminder. |
+| Exported constant | `TURN_LOSS_ABORT_TIMEOUT_MS` | 5-second bound on `copilotSession.abort()` on inactivity or turn timeout. |
+| Extra `rpc.tasks.list` read | Wait-tool guard (`probeTurnHoldingTasks`) | Runs before storing `wait`, `wait_on_worker`, `wait_for_signal`, `wait_for_any`, `wait_for_agents`, or `ask_user`. |
+| Extra `rpc.tasks.list` read | Post-idle reminder probe | Runs once 15 minutes after `assistant.idle` if no new step or turn end arrived. |
+| Extra `rpc.tasks.list` read | Turn-timeout pre-abort snapshot | Runs once (2s bound) before `abort()` on turn timeout so tasks cleared by `abort()` are still logged. |
+| New immediate model message | Background reminder (`mode: "immediate"`) | Sent at most once per task id 15 minutes after `assistant.idle` naming unreminded turn-holding tasks. |
+| Private session state | `knownShellLabels` map | Bounded `listedShellTask -> { id, description }` map pruned whenever `knownShells` updates or clears; never stores raw commands. |
+| Private per-run state | `sawAssistantIdleInRun`, `assistantIdleGeneration`, `runEndedOrGuarded`, `remindedTaskIds`, `reminderState`, `backgroundReminderTimer`, `lastLiveTasks` | Tracks stale-wait drop, reminder generation invalidation, message-ID confirmation, and guard teardown task names. |
+| Private helpers | `backgroundTaskHoldsTurn`, `probeTurnHoldingTasks`, `abortBounded`, `unwindAfterGuardLoss`, `endTurnShellsAfterLossInternal`, `cancelBackgroundTasksInternal` | Internal implementation helpers; exported `ManagedSession` method signatures stay unchanged. |
+| Formal model update | `F467`, `RunMidWait`, `W_NoMidWaitStopBlocked`, 4 cases | Added to `TurnConsistency.tla`, `gen-cases.py`, `CORRESPONDENCE-6951613a.md`, and `SHA256SUMS`. |
 
 ## Rules relaxed for this change
 

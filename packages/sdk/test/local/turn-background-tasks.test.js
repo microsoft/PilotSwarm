@@ -1,6 +1,20 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ManagedSession, TURN_INACTIVITY_ERROR_MARKER } from "../../src/managed-session.ts";
+import {
+    DEFAULT_BACKGROUND_TASK_REMINDER_MS,
+    ManagedSession,
+    TURN_INACTIVITY_ERROR_MARKER,
+    TURN_LOSS_ABORT_TIMEOUT_MS,
+    WAIT_TASK_PROBE_TIMEOUT_MS,
+} from "../../src/managed-session.ts";
+import { LiveTurnControl } from "../../src/turn-control.ts";
+import { fakeProcessHost } from "../helpers/fake-process-host.mjs";
 import { makeRunTurnHarness } from "../helpers/run-turn-activity-harness.mjs";
+
+function deferred() {
+    let resolve, reject;
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
+}
 
 class FakeCopilotSession {
     catchAllHandlers = [];
@@ -56,7 +70,7 @@ class FakeCopilotSession {
     }
 }
 
-function makeToolHarness({ tasks = [], listImpl, config = { signalsTurn: true, workspaceTools: true }, controlToolBridge, onEvent, trace } = {}) {
+function makeToolHarness({ tasks = [], listImpl, config = { signalsTurn: true, workspaceTools: true }, controlToolBridge, onEvent, trace, mayStillSend } = {}) {
     const fake = new FakeCopilotSession();
     fake.rpc.tasks.list = vi.fn(listImpl ?? (async () => ({ tasks })));
     const managed = new ManagedSession("bg-task-tool-test", fake, config);
@@ -71,6 +85,7 @@ function makeToolHarness({ tasks = [], listImpl, config = { signalsTurn: true, w
         ...(controlToolBridge !== undefined ? { controlToolBridge } : {}),
         ...(onEvent !== undefined ? { onEvent } : {}),
         ...(trace !== undefined ? { trace } : {}),
+        ...(mayStillSend !== undefined ? { mayStillSend } : {}),
     });
     return {
         fake,
@@ -137,39 +152,104 @@ describe("issues #467 & #625: background task wait guards, stale wait drop, row 
         expect(resolveWaitForAgents).not.toHaveBeenCalled();
     });
 
-    it("refuses wait while a native agent task has status running", async () => {
+    it("refuses wait while a native agent task has status running, and never leaks raw command text when description is absent", async () => {
         vi.useFakeTimers();
         vi.setSystemTime(new Date("2026-12-28T10:02:00.000Z"));
         const h = makeToolHarness({
-            tasks: [{
-                id: "agent-2",
-                type: "agent",
-                status: "running",
-                description: "search repo",
-                startedAt: "2026-12-28T10:00:00.000Z",
-            }],
+            tasks: [
+                { id: "agent-2", type: "agent", status: "running", description: "search repo", startedAt: "2026-12-28T10:00:00.000Z" },
+                { id: "shell-raw", type: "shell", status: "running", attachmentMode: "attached", command: "curl -H 'Authorization: secret-token'", startedAt: "2026-12-28T10:01:00.000Z" },
+            ],
         });
 
         const result = await h.call("wait", { seconds: 60, reason: "check later" });
         expect(result).toMatchObject({ resultType: "failure" });
         expect(result.error).toContain("agent-2");
         expect(result.error).toContain("search repo");
+        expect(result.error).toContain("shell-raw");
+        expect(result.error).toContain("(no description)");
+        expect(result.error).not.toContain("secret-token");
         expect(h.state.pendingActions).toEqual([]);
     });
 
-    it("accepts wait when only a detached shell or an idle finished native task exists", async () => {
-        const h = makeToolHarness({
+    it("refuses wait while attached + detached + idle tasks coexist (naming only attached), then accepts once attached finishes", async () => {
+        const listState = {
             tasks: [
                 { id: "srv-1", type: "shell", status: "running", attachmentMode: "detached", description: "dev server", startedAt: new Date().toISOString() },
                 { id: "ag-idle", type: "agent", status: "idle", description: "finished explorer", startedAt: new Date().toISOString() },
+                { id: "att-1", type: "shell", status: "running", attachmentMode: "attached", description: "compiling", startedAt: new Date().toISOString() },
             ],
-        });
+        };
+        const h = makeToolHarness({ listImpl: async () => ({ tasks: [...listState.tasks] }) });
 
-        const result = await h.call("wait_on_worker", { seconds: 60, reason: "server running" });
-        expect(typeof result).toBe("string");
-        expect(result).toContain("wait_on_worker acknowledged");
+        const refused = await h.call("wait_on_worker", { seconds: 60, reason: "server running" });
+        expect(refused).toMatchObject({ resultType: "failure" });
+        expect(refused.error).toContain("att-1");
+        expect(refused.error).not.toContain("srv-1");
+        expect(refused.error).not.toContain("ag-idle");
+        expect(h.state.pendingActions).toEqual([]);
+
+        // Attached shell exits; detached server and idle agent entry remain.
+        listState.tasks = listState.tasks.filter((t) => t.id !== "att-1");
+        const accepted = await h.call("wait_on_worker", { seconds: 60, reason: "server running" });
+        expect(typeof accepted).toBe("string");
+        expect(accepted).toContain("wait_on_worker acknowledged");
         expect(h.state.pendingActions).toHaveLength(1);
         expect(h.state.pendingActions[0]).toMatchObject({ type: "wait", seconds: 60, preserveWorkerAffinity: true });
+    });
+
+    it("rechecks turn boundary and Stop synchronously after async task probe and resolveWaitForAgents (no double terminal action or late start event)", async () => {
+        // 1. Overlapping parallel wait(60) + ask_user with held probes: only the first wins.
+        const probe1 = deferred();
+        const probe2 = deferred();
+        let probeCalls = 0;
+        const events = [];
+        const h1 = makeToolHarness({
+            listImpl: () => (++probeCalls === 1 ? probe1.promise : probe2.promise),
+            onEvent: (e) => events.push(e),
+        });
+        const pWait = h1.call("wait", { seconds: 60, reason: "first" });
+        const pAsk = h1.call("ask_user", { question: "second?" });
+        probe1.resolve({ tasks: [] });
+        probe2.resolve({ tasks: [] });
+        const [rWait, rAsk] = await Promise.all([pWait, pAsk]);
+        expect(rWait).toContain("wait acknowledged");
+        expect(rAsk).toContain("ask_user was not executed");
+        expect(h1.state.pendingActions).toHaveLength(1);
+        expect(h1.state.pendingActions[0].type).toBe("wait");
+        expect(events.map((e) => e.eventType)).toEqual(["session.wait_started"]);
+
+        // 2. Stop arrives while wait probe is held: refused cleanly with no start event or pending action.
+        const heldProbe = deferred();
+        const stopEvents = [];
+        let maySend = true;
+        const h2 = makeToolHarness({
+            listImpl: () => heldProbe.promise,
+            onEvent: (e) => stopEvents.push(e),
+            mayStillSend: () => maySend,
+        });
+        const pWaitStop = h2.call("wait", { seconds: 60, reason: "stopped mid-probe" });
+        maySend = false;
+        heldProbe.resolve({ tasks: [] });
+        const rWaitStop = await pWaitStop;
+        expect(rWaitStop).toContain("wait was not executed");
+        expect(h2.state.pendingActions).toEqual([]);
+        expect(stopEvents).toEqual([]);
+
+        // 3. Another terminal boundary stored while resolveWaitForAgents is awaited: wait_for_agents is blocked after await.
+        const resolveGate = deferred();
+        const h3 = makeToolHarness({
+            tasks: [],
+            controlToolBridge: { resolveWaitForAgents: () => resolveGate.promise },
+        });
+        const pAgents = h3.call("wait_for_agents", { agent_ids: ["c1"] });
+        await Promise.resolve();
+        await Promise.resolve();
+        h3.state.pendingActions.push({ type: "wait", seconds: 30, reason: "raced" });
+        resolveGate.resolve(["c1"]);
+        const rAgents = await pAgents;
+        expect(rAgents).toContain("wait_for_agents was not executed");
+        expect(h3.state.pendingActions).toHaveLength(1);
     });
 
     it("accepts wait and logs when rpc.tasks.list() does not answer within the probe bound", async () => {
@@ -181,20 +261,19 @@ describe("issues #467 & #625: background task wait guards, stale wait drop, row 
         });
 
         const callPromise = h.call("wait", { seconds: 60, reason: "probe hung" });
-        await vi.advanceTimersByTimeAsync(5_100);
+        await vi.advanceTimersByTimeAsync(WAIT_TASK_PROBE_TIMEOUT_MS + 100);
         const result = await callPromise;
 
         expect(typeof result).toBe("string");
         expect(result).toContain("wait acknowledged");
         expect(h.state.pendingActions).toHaveLength(1);
-        expect(logs.some((line) => /wait/.test(line) && /probe|answer|timed out|5000ms/i.test(line))).toBe(true);
+        expect(logs.some((line) => /wait/.test(line) && /5000ms/.test(line))).toBe(true);
     });
 
     it("drops a stale stored wait when a new model step starts after assistant.idle, restoring tools and final completion", async () => {
         vi.useFakeTimers();
         const logs = [];
         const fake = new FakeCopilotSession();
-        // Probe times out on step 1 so the wait is stored (testing second safety).
         fake.rpc.tasks.list = vi.fn(() => new Promise(() => {}));
         const managed = new ManagedSession("stale-wait-drop", fake, {
             waitThreshold: 0,
@@ -212,7 +291,6 @@ describe("issues #467 & #625: background task wait guards, stale wait drop, row 
                 fake.emit("assistant.message", { content: "Pausing briefly." });
                 fake.emit("assistant.turn_end", {});
                 fake.emit("assistant.idle", {});
-                // Background shell finishes later and starts a new step inside the same turn.
                 fake.emit("assistant.turn_start", {});
                 const checkAgents = fake.tools.find((t) => t.name === "check_agents");
                 checkAgentsResult = await checkAgents.handler({});
@@ -225,11 +303,9 @@ describe("issues #467 & #625: background task wait guards, stale wait drop, row 
 
         const turnPromise = managed.runTurn("run build", {
             trace: (msg) => logs.push(msg),
-            controlToolBridge: {
-                checkAgents: async () => "no active children",
-            },
+            controlToolBridge: { checkAgents: async () => "no active children" },
         });
-        await vi.advanceTimersByTimeAsync(6_000);
+        await vi.advanceTimersByTimeAsync(WAIT_TASK_PROBE_TIMEOUT_MS + 1_000);
         const result = await turnPromise;
 
         expect(checkAgentsResult).toBe("no active children");
@@ -279,26 +355,157 @@ describe("issues #467 & #625: background task wait guards, stale wait drop, row 
             { id: "a1", type: "agent", status: "idle", description: "done subagent" },
         ];
 
-        // 1. Inactivity check must NOT treat detached/idle as holding the turn open.
         const fake = new FakeCopilotSession();
         const { rpc } = taskRpcFake(detachedAndIdle);
         fake.rpc = rpc;
-        const managed = new ManagedSession("detached-idle-inactivity", fake, {
-            turnInactivityTimeoutMs: 3_000,
-        });
+        const managed = new ManagedSession("detached-idle-inactivity", fake, { turnInactivityTimeoutMs: 3_000 });
         const turn = managed.runTurn("prompt");
         await vi.advanceTimersByTimeAsync(3_500);
         const result = await turn;
         expect(result.type).toBe("error");
         expect(result.message).toContain(TURN_INACTIVITY_ERROR_MARKER);
 
-        // 2. WORKSPACE_BUSY still refuses set_session_workspace for detached/idle tasks.
         const h = makeToolHarness({
             tasks: detachedAndIdle,
             controlToolBridge: { checkWorkspace: vi.fn(async () => ({ ok: true, path: "/ws/new", extras: [] })) },
         });
         const wsResult = await h.call("set_session_workspace", { root: "home", folder: "next" });
         expect(wsResult).toContain("WORKSPACE_BUSY");
+    });
+
+    it.each([false, true])("reminder confirmation requires a later session.idle for send->idle->confirm and idle->confirm->send (withTurnControl=%s)", async (withTurnControl) => {
+        vi.useFakeTimers();
+        for (const order of ["send-idle-confirm", "idle-confirm-send"]) {
+            const fake = new FakeCopilotSession();
+            fake.rpc = taskRpcFake([{ id: "sh-1", type: "shell", status: "running", attachmentMode: "attached", description: "build", startedAt: new Date().toISOString() }]).rpc;
+            const sendGate = deferred();
+            fake.onSend = (msg) => {
+                if (msg?.mode === "immediate") {
+                    if (order === "send-idle-confirm") return Promise.resolve("rem-msg-1");
+                    return sendGate.promise;
+                }
+                fake.emit("assistant.turn_start", {});
+                fake.emit("assistant.message", { content: "Initial." });
+                fake.emit("assistant.turn_end", {});
+                fake.emit("assistant.idle", {});
+                return "init-msg";
+            };
+
+            const managed = new ManagedSession(`rem-confirm-${order}-${withTurnControl}`, fake, {
+                turnInactivityTimeoutMs: 0,
+                turnTimeoutMs: 60 * 60_000,
+            });
+            let turnControl;
+            if (withTurnControl) {
+                const live = new LiveTurnControl({
+                    sessionId: "s", turn: 1, start: 0,
+                    abort: async () => {}, record: async () => {},
+                });
+                turnControl = {
+                    attach: (port) => live.attach(port),
+                    heldStop: () => live.heldStop(),
+                    gateOpened: () => live.gateOpened(),
+                    detach: () => live.detach(),
+                };
+            }
+
+            let settled = false;
+            const turn = managed.runTurn("start", { ...(turnControl ? { turnControl } : {}) });
+            void turn.then(() => { settled = true; });
+
+            await vi.advanceTimersByTimeAsync(DEFAULT_BACKGROUND_TASK_REMINDER_MS + 10);
+            expect(fake.sent.filter((m) => m.mode === "immediate")).toHaveLength(1);
+
+            if (order === "send-idle-confirm") {
+                // send already resolved ("rem-msg-1"), now first session.idle arrives BEFORE user.message confirmation.
+                fake.emit("session.idle", {});
+                await vi.advanceTimersByTimeAsync(10);
+                expect(settled).toBe(false);
+                // Now confirmation arrives after first idle: must still wait for a later session.idle!
+                fake.emit("user.message", { messageId: "rem-msg-1" });
+                await vi.advanceTimersByTimeAsync(10);
+                expect(settled).toBe(false);
+                fake.emit("assistant.message", { content: "AFTER_REMINDER" });
+                fake.emit("session.idle", {});
+            } else {
+                // First session.idle arrives while send() is still in flight, then user.message confirmation, then send() resolves!
+                fake.emit("session.idle", {});
+                await vi.advanceTimersByTimeAsync(10);
+                expect(settled).toBe(false);
+                fake.emit("user.message", { messageId: "rem-msg-2" });
+                sendGate.resolve("rem-msg-2");
+                await vi.advanceTimersByTimeAsync(10);
+                expect(settled).toBe(false);
+                fake.emit("assistant.message", { content: "AFTER_REMINDER" });
+                fake.emit("session.idle", {});
+            }
+
+            const result = await turn;
+            expect(settled).toBe(true);
+            expect(result.type).toBe("completed");
+            expect(result.content).toBe("AFTER_REMINDER");
+        }
+    });
+
+    it("invalidates pending reminder on guard expiry (while abort hangs) and across new idle generations during a held probe", async () => {
+        vi.useFakeTimers();
+
+        // 1. Guard (turnTimeoutMs) fires right before the 15m reminder while abort() hangs: reminder must NOT send during teardown!
+        const fake1 = new FakeCopilotSession();
+        fake1.abortImpl = () => new Promise(() => {});
+        fake1.rpc = taskRpcFake([{ id: "sh-guard", type: "shell", status: "running", attachmentMode: "attached", description: "slow", startedAt: new Date().toISOString() }]).rpc;
+        fake1.onSend = () => {
+            fake1.emit("assistant.turn_start", {});
+            fake1.emit("assistant.message", { content: "Done." });
+            fake1.emit("assistant.turn_end", {});
+            fake1.emit("assistant.idle", {});
+            return "init";
+        };
+        const m1 = new ManagedSession("rem-guard-race", fake1, {
+            turnInactivityTimeoutMs: 0,
+            turnTimeoutMs: DEFAULT_BACKGROUND_TASK_REMINDER_MS - 1_000,
+        });
+        const t1 = m1.runTurn("work");
+        await vi.advanceTimersByTimeAsync(DEFAULT_BACKGROUND_TASK_REMINDER_MS + TURN_LOSS_ABORT_TIMEOUT_MS + 2_000);
+        const r1 = await t1;
+        expect(r1.type).toBe("error");
+        expect(fake1.sent.filter((m) => m.mode === "immediate")).toHaveLength(0);
+
+        // 2. Step changes (assistant.turn_start + assistant.idle) while reminder's probe is in flight: stale gen-1 probe must NOT immediately remind gen-2!
+        const probeGen1 = deferred();
+        let calls = 0;
+        const fake2 = new FakeCopilotSession();
+        fake2.rpc.tasks.list = vi.fn(() => {
+            calls += 1;
+            if (calls === 1) return probeGen1.promise;
+            return Promise.resolve({ tasks: [{ id: "sh-gen", type: "shell", status: "running", attachmentMode: "attached", description: "gen-job", startedAt: new Date().toISOString() }] });
+        });
+        fake2.onSend = () => {
+            fake2.emit("assistant.turn_start", {});
+            fake2.emit("assistant.message", { content: "Step 1." });
+            fake2.emit("assistant.turn_end", {});
+            fake2.emit("assistant.idle", {});
+            return "init";
+        };
+        const m2 = new ManagedSession("rem-gen-race", fake2, {
+            turnInactivityTimeoutMs: 0,
+            turnTimeoutMs: 60 * 60_000,
+        });
+        const t2 = m2.runTurn("work");
+        await vi.advanceTimersByTimeAsync(DEFAULT_BACKGROUND_TASK_REMINDER_MS + 10);
+        expect(calls).toBe(1);
+        // New step runs and goes idle while gen-1 probe is still pending.
+        fake2.emit("assistant.turn_start", {});
+        fake2.emit("assistant.message", { content: "Step 2." });
+        fake2.emit("assistant.turn_end", {});
+        fake2.emit("assistant.idle", {});
+        // Now gen-1 probe resolves: MUST be ignored because generation changed!
+        probeGen1.resolve({ tasks: [{ id: "sh-gen", type: "shell", status: "running", attachmentMode: "attached", description: "gen-job", startedAt: new Date().toISOString() }] });
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(fake2.sent.filter((m) => m.mode === "immediate")).toHaveLength(0);
+        // Clean finish.
+        fake2.emit("session.idle", {});
+        expect((await t2).type).toBe("completed");
     });
 
     it("forgotten command without wait: logs each inactivity check, reminds once at 15m, never auto-kills, ends at turn limit naming command", async () => {
@@ -318,14 +525,13 @@ describe("issues #467 & #625: background task wait guards, stale wait drop, row 
         fake.rpc = rpc;
         fake.onSend = (msg) => {
             if (msg?.mode === "immediate") {
-                // Model receives reminder and decides to leave command running.
+                fake.emit("user.message", { messageId: "rem-1" });
                 fake.emit("assistant.turn_start", {});
                 fake.emit("assistant.message", { content: "Leaving it running." });
                 fake.emit("assistant.turn_end", {});
                 fake.emit("assistant.idle", {});
                 return "rem-1";
             }
-            // Initial turn: writes final text without calling any wait tool.
             fake.emit("assistant.turn_start", {});
             fake.emit("assistant.message", { content: "Done with my answer." });
             fake.emit("assistant.turn_end", {});
@@ -341,27 +547,22 @@ describe("issues #467 & #625: background task wait guards, stale wait drop, row 
         const turn = managed.runTurn("do work", { trace: (msg) => logs.push(msg) });
         void turn.then(() => { settled = true; });
 
-        // 5m and 10m: live-work log lines, no reminder yet, no kill.
         await vi.advanceTimersByTimeAsync(11 * 60_000);
         expect(settled).toBe(false);
         expect(fake.sent.filter((m) => m.mode === "immediate")).toHaveLength(0);
-        const liveLogsAt10m = logs.filter((l) => l.includes("sh-99") && l.includes("find / -name foo"));
-        expect(liveLogsAt10m.length).toBeGreaterThanOrEqual(2);
+        expect(logs.filter((l) => l.includes("sh-99") && l.includes("find / -name foo")).length).toBeGreaterThanOrEqual(2);
 
-        // 15m: ONE reminder sent naming the command; still no kill.
         await vi.advanceTimersByTimeAsync(5 * 60_000);
         expect(settled).toBe(false);
-        const remindersAt16m = fake.sent.filter((m) => m.mode === "immediate");
-        expect(remindersAt16m).toHaveLength(1);
-        expect(remindersAt16m[0].prompt).toContain("sh-99");
-        expect(remindersAt16m[0].prompt).toContain("find / -name foo");
+        const reminders = fake.sent.filter((m) => m.mode === "immediate");
+        expect(reminders).toHaveLength(1);
+        expect(reminders[0].prompt).toContain("sh-99");
+        expect(reminders[0].prompt).toContain("find / -name foo");
 
-        // 32m (another 16m after second assistant.idle): NO second reminder for the same command; still no kill.
         await vi.advanceTimersByTimeAsync(16 * 60_000);
         expect(settled).toBe(false);
         expect(fake.sent.filter((m) => m.mode === "immediate")).toHaveLength(1);
 
-        // 35m: hits turnTimeoutMs; cancels command and logs ended command name/id.
         await vi.advanceTimersByTimeAsync(5 * 60_000);
         expect(settled).toBe(true);
         const result = await turn;
@@ -388,6 +589,7 @@ describe("issues #467 & #625: background task wait guards, stale wait drop, row 
         fake.rpc = rpc;
         fake.onSend = (msg) => {
             if (msg?.mode === "immediate") {
+                fake.emit("user.message", { messageId: "rem-1" });
                 fake.emit("assistant.turn_start", {});
                 fake.emit("assistant.message", { content: "Build is still running, letting it finish." });
                 fake.emit("assistant.turn_end", {});
@@ -409,7 +611,6 @@ describe("issues #467 & #625: background task wait guards, stale wait drop, row 
         await vi.advanceTimersByTimeAsync(16 * 60_000);
         expect(fake.sent.filter((m) => m.mode === "immediate")).toHaveLength(1);
 
-        // At 20m, the long build finishes on its own.
         await vi.advanceTimersByTimeAsync(4 * 60_000);
         state.tasks = [];
         fake.emit("assistant.turn_start", {});
@@ -424,37 +625,120 @@ describe("issues #467 & #625: background task wait guards, stale wait drop, row 
         expect(vi.getTimerCount()).toBe(0);
     });
 
-    it("bounds abort() after both inactivity and turn-timeout guards when abort() hangs", async () => {
+    it("bounds hung and rejected abort(), marks run unsettled, and drops the warm session before a subsequent turn", async () => {
         vi.useFakeTimers();
-        for (const mode of ["inactivity", "timeout"]) {
+        for (const kind of ["hung", "rejected"]) {
             const logs = [];
             const fake = new FakeCopilotSession();
-            fake.abortImpl = () => new Promise(() => {}); // hangs forever
-            const { rpc, cancel } = taskRpcFake(mode === "timeout" ? [{
-                id: `hung-${mode}`,
-                type: "shell",
-                status: "running",
-                attachmentMode: "attached",
-                description: `job-${mode}`,
-                startedAt: new Date().toISOString(),
-            }] : []);
-            fake.rpc = rpc;
-            const managed = new ManagedSession(`bounded-abort-${mode}`, fake, {
-                turnInactivityTimeoutMs: mode === "inactivity" ? 3_000 : 0,
-                turnTimeoutMs: mode === "timeout" ? 3_000 : 60_000,
+            fake.abortImpl = kind === "hung"
+                ? () => new Promise(() => {})
+                : () => Promise.reject(new Error("abort rpc failed"));
+            fake.rpc = taskRpcFake([]).rpc;
+            const managed = new ManagedSession(`unsettled-${kind}`, fake, {
+                turnInactivityTimeoutMs: 0,
+                turnTimeoutMs: 2_000,
+            });
+            const invalidateWarmSession = vi.fn(async () => {});
+            let callIndex = 0;
+            const harness = makeRunTurnHarness({
+                sessionExtras: { takeUnsettledRun: () => managed.takeUnsettledRun() },
+                managerExtras: { invalidateWarmSession },
+                turn: (opts) => {
+                    callIndex += 1;
+                    if (callIndex === 1) return managed.runTurn("turn 1", { ...opts, trace: (m) => logs.push(m) });
+                    return Promise.resolve({ type: "completed", content: "TURN_2_FRESH_OK", events: [] });
+                },
             });
 
-            const turn = managed.runTurn("prompt", { trace: (msg) => logs.push(msg) });
-            await vi.advanceTimersByTimeAsync(3_000 + 5_500 + 2_000);
-            const result = await turn;
+            const p1 = harness.runTurn(`unsettled-${kind}`);
+            await vi.advanceTimersByTimeAsync(2_000 + TURN_LOSS_ABORT_TIMEOUT_MS + 1_000);
+            const r1 = await p1;
 
-            expect(result.type).toBe("error");
-            expect(logs.some((l) => /abort\(\)/.test(l))).toBe(true);
-            if (mode === "timeout") {
-                expect(cancel).toHaveBeenCalledWith(expect.objectContaining({ id: `hung-${mode}` }));
-                expect(logs.some((l) => l.includes(`hung-${mode}`) && l.includes(`job-${mode}`))).toBe(true);
-            }
+            expect(r1.type).toBe("error");
+            expect(invalidateWarmSession).toHaveBeenCalledTimes(1);
+            expect(logs.some((l) => /abort()/.test(l) && /unsettled/i.test(l))).toBe(true);
             expect(vi.getTimerCount()).toBe(0);
+            const p2 = harness.runTurn(`unsettled-${kind}`, { turnIndex: 1 });
+            await vi.advanceTimersByTimeAsync(200);
+            const r2 = await p2;
+            expect(r2.type).toBe("completed");
+            expect(r2.content).toBe("TURN_2_FRESH_OK");
         }
+    });
+
+    it("teardown logs name tasks removed by abort(), omit confirmed-but-not-killed PIDs, and report partial PID kills", async () => {
+        vi.useFakeTimers();
+        const startedAt = Date.now();
+
+        // 1. abort() itself clears the task before cancelBackgroundTasks lists: pre-abort snapshot still names it!
+        const logs1 = [];
+        const fake1 = new FakeCopilotSession();
+        const state1 = {
+            tasks: [{ id: "abort-cleared-1", type: "shell", status: "running", attachmentMode: "attached", description: "aborted job", startedAt }],
+        };
+        fake1.rpc = {
+            tasks: {
+                list: vi.fn(async () => ({ tasks: [...state1.tasks] })),
+                cancel: vi.fn(async () => ({ cancelled: true })),
+            },
+        };
+        fake1.abortImpl = () => { state1.tasks = []; };
+        const m1 = new ManagedSession("abort-clears-row", fake1, { turnInactivityTimeoutMs: 0, turnTimeoutMs: 2_000 });
+        const t1 = m1.runTurn("go", { trace: (m) => logs1.push(m) });
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect((await t1).type).toBe("error");
+        expect(logs1.some((l) => /ended 1 background task/.test(l) && l.includes("abort-cleared-1") && l.includes("aborted job"))).toBe(true);
+
+        // 2. PID fallback: PID 9101 already exited before kill (confirmed=true, killed=false -> NOT logged);
+        //    PID 9102 refuses SIGKILL (signal throws EPERM on child or stays alive -> partial kill logged!).
+        const logs2 = [];
+        const host = fakeProcessHost({ now: () => Date.now() });
+        host.add({ pid: 9101, ppid: 1, pgid: 9101, start: startedAt });
+        host.add({ pid: 9102, ppid: 1, pgid: 9102, start: startedAt });
+        host.add({ pid: 9103, ppid: 9102, pgid: 9102, start: startedAt + 1 });
+        let listedOnce = false;
+        const fake2 = new FakeCopilotSession();
+        fake2.rpc = {
+            tasks: {
+                list: vi.fn(() => {
+                    if (listedOnce) return new Promise(() => {});
+                    listedOnce = true;
+                    return Promise.resolve({
+                        tasks: [
+                            { id: "gone-sh", type: "shell", status: "running", pid: 9101, description: "already gone", startedAt },
+                            { id: "partial-sh", type: "shell", status: "running", pid: 9102, description: "stubborn child", startedAt },
+                        ],
+                    });
+                }),
+                cancel: vi.fn(),
+            },
+        };
+        const m2 = new ManagedSession("fallback-evidence", fake2, { turnInactivityTimeoutMs: 2_000 });
+        m2.processHost = host;
+        m2.bindRuntimeWatch({ bound: true, exit: () => null, onExit: () => () => {} });
+        fake2.emit("session.background_tasks_changed", { data: {} });
+        await vi.advanceTimersByTimeAsync(10);
+        expect(m2.listedShells()).toHaveLength(2);
+        // PID 9101 exits on its own before teardown; PID 9103 denies signal (partial kill on 9102's tree).
+        host.table.delete(9101);
+        const origKill = host.kill.bind(host);
+        host.kill = (target, sig) => {
+            if (Math.abs(target) === 9103) {
+                const err = new Error("EPERM");
+                err.code = "EPERM";
+                throw err;
+            }
+            return origKill(target, sig);
+        };
+
+        const t2 = m2.runTurn("go", { trace: (m) => logs2.push(m) });
+        await vi.advanceTimersByTimeAsync(2_000 + 5_000 + 16_000);
+        expect((await t2).type).toBe("error");
+        const endedLine = logs2.find((l) => /ended .* background task/.test(l));
+        expect(endedLine).toBeTruthy();
+        expect(endedLine).toContain("partial-sh");
+        expect(endedLine).toContain("stubborn child");
+        expect(endedLine).toContain("partial");
+        expect(endedLine).not.toContain("gone-sh");
     });
 });
