@@ -9937,7 +9937,7 @@ const CANVAS_WS_FIELDS = ["path", "toPath", "contentBase64", "ifMatch", "recursi
 function CanvasFrame(props) {
     const { controller, sessionId } = props;
     const policy = useControllerSelector(controller, (state) => canvasFramePolicy(state?.sessions?.byId?.[sessionId], state?.ui));
-    return policy.rendered ? React.createElement(ScriptedCanvasFrame, { ...props, framePolicy: policy }) : React.createElement(IdentityCanvasSource, { ...props, key: `${props.sessionId}:${props.slot ?? 1}` });
+    return policy.rendered ? React.createElement(ScriptedCanvasFrame, { ...props, framePolicy: policy }) : React.createElement(IdentityCanvasSource, props);
 }
 
 /**
@@ -9946,7 +9946,10 @@ function CanvasFrame(props) {
  * parsed as HTML. The notice is the policy's.
  */
 function IdentityCanvasSource({ controller, sessionId, slot = 1, latestRev, visible = true, dataRev = 0 }) {
-    const [text, setText] = React.useState(null);
+    // The text with the canvas it came from: after a switch, another session's text is never shown.
+    const canvasKey = `${sessionId}:${slot}`;
+    const [loaded, setLoaded] = React.useState(null);
+    const text = loaded?.canvasKey === canvasKey ? loaded.text : null;
     const [error, setError] = React.useState(null);
     const themeId = useControllerSelector(controller, (state) => state.ui.themeId);
     const theme = getTheme(themeId);
@@ -9964,7 +9967,7 @@ function IdentityCanvasSource({ controller, sessionId, slot = 1, latestRev, visi
             })
             .then((value) => {
                 if (cancelled) return;
-                setText(value);
+                setLoaded({ canvasKey, text: value });
                 if (visible) {
                     controller.dispatch({ type: "canvas/viewed", sessionId, slot, rev: latestRev, ...(dataRev ? { dataRev } : {}) });
                 }

@@ -1325,8 +1325,8 @@ export class PortalRuntime {
         const identities = await this._sessionIdentities(entries.map((entry) => entry?.sessionId));
         return entries.map((entry) => {
             if (!entry?.sessionId) return entry;
-            const row = identities.get(String(entry.sessionId));
-            const visible = row ? this._identityRowVisible(row, owner) : entry.action !== "identity_token_revoked";
+            const identity = identities.get(String(entry.sessionId));
+            const visible = identity ? identity.mode !== "user" || identityOwnedBy(identity, owner) : entry.action !== "identity_token_revoked";
             return visible ? entry : { ...entry, sessionId: null, target: null, details: {} };
         });
     }

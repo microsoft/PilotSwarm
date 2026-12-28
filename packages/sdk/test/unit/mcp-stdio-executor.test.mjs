@@ -152,7 +152,7 @@ test("T5.10(1)/T5.11: overlapping credentialed calls: one grant and one send eac
 });
 
 test("a process that starts after the issued ticket is gone, or starts again, gets a new relay ticket", { ...BOUNDED, skip: SOCKET_SKIP }, async (t) => {
-    const f = fixture(t);
+    const f = setup(t);
     const { socketPath, ticket } = await f.relay.open({ sessionId: "s-user", server: "cred", credentialTarget: "credapi" });
     const client = shim(t, f.hosts.issue({ sessionId: "s-user", server: "cred", canonicalId: "cred",
         relayEnv: { PILOTSWARM_IDENTITY_RELAY_SOCKET: socketPath, PILOTSWARM_IDENTITY_RELAY_TICKET: `${ticket}-gone` } }));
@@ -161,7 +161,7 @@ test("a process that starts after the issued ticket is gone, or starts again, ge
     await call(client, "fetch");
     assert.equal(f.ownerSends.length, 1);
     process.kill(f.spawned[0].pid, "SIGKILL");
-    await until(() => f.hosts.list().every((h) => h.pid !== f.spawned[0].pid), "the first process is gone");
+    await until(() => { try { process.kill(f.spawned[0].pid, 0); return false; } catch { return true; } }, "the first process is gone");
     await call(client, "fetch");
     assert.equal(f.spawned.length, 2);
     assert.equal(f.ownerSends.length, 2);
