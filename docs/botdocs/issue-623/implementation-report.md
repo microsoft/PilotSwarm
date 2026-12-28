@@ -46,7 +46,9 @@ Two independent faults caused long-running sessions with personal or path-loaded
 | `node --test packages/sdk/test/unit/workspace-issue-623.test.mjs` | 0 passed, 11 failed | `U1`, `U2a`–`U2e`, `U3` dropped evicted folders/defaults/hold; `U4` failed JSONB key order; `U5` lost kept path; `U6` counted late `user.message` (`2` vs `1`); `U7` dropped `revision` to `0`. |
 | `npx --workspace=pilotswarm-sdk vitest run test/local/workspace-issue-623.test.js` (initial 4 + `L4b`, `L6`) | 0 passed, 6 failed | `L1`/`L3` wrote duplicate event (`2` vs `1`); `L2` wrote duplicate event (`3` vs `2`); `L4` wrote `0` events; `L4b` wrote `0` events; `L5` returned `workspace: null`; `L6` wrote false event on read error (`1` vs `0`). |
 
-### 2. Targeted and Full Local Gate F1 Suite on Final Head
+### 2. Targeted and Full Local Gate F1 Suite on the Approved Code
+
+The test commands ran on the approved commit `c7fe8da447`. Later commits change documents only.
 
 | Command | Result | Detail |
 |---|---|---|
@@ -59,11 +61,12 @@ Two independent faults caused long-running sessions with personal or path-loaded
 | Targeted workspace unit suites (9 files) | PASS | 195 passed, 0 failed. |
 | `npx --workspace=pilotswarm-sdk vitest run test/local/workspace-issue-623.test.js` | PASS | 6 passed, 0 failed on PostgreSQL 16 (`L1`/`L3`, `L2`, `L4`, `L4b`, `L5`, `L6`). |
 | Existing local workspace suites (6 files) | PASS | 54 passed, 0 failed on PostgreSQL 16. |
-| `./scripts/run-tests.sh` (full stock PostgreSQL 16 suite) | Partial (see below) | Build, `deploy-scripts`, `mcp-server` unit, SDK unit, `horizon-store` unit, and `packages/app` (TUI/Web/UI/MCP) all PASS. SDK Vitest: 505/514 files passed (5,210/5,258 tests passed, 31 skipped, 9 files / 17 tests failed). |
+| `./scripts/run-tests.sh` (full stock PostgreSQL 16 suite), first run | 17 tests failed (see below) | SDK Vitest: 5,210 passed, 17 failed, 31 skipped; 505 of 514 files passed. Build, `deploy-scripts`, `mcp-server` unit, SDK unit, `horizon-store` unit, and `packages/app` tests all PASS. |
+| `horizon-store` integration suite | Not run | `./scripts/run-tests.sh` skipped it. This change does not touch that package. |
 
 ### 3. Failure Triage and Standalone Re-Runs for `./scripts/run-tests.sh`
 
-Every one of the 9 failed files in the parallel run is unrelated to this change. Both the initial failure and the standalone re-run result on the exact same head are reported below.
+This change does not cause any of the 9 failed files, as far as the diff shows. The table gives the first result and the re-run result on the same code.
 
 | File | Initial full-run result | Cause | Standalone re-run result on same head |
 |---|---|---|---|
@@ -72,18 +75,33 @@ Every one of the 9 failed files in the parallel run is unrelated to this change.
 | `test/local/workflow-agent-real-model.test.js` | FAIL (0/1) | `MODEL REQUEST REFUSED` (token rate limit) | **PASS (1/1)** |
 | `test/local/workflow-package-definitions-real-model.test.js` | FAIL (0/1) | `MODEL REQUEST REFUSED` (token rate limit) | **PASS (1/1)** |
 | `test/local/workflow-release-features-real-model.test.js` | FAIL (0/5) | `MODEL REQUEST REFUSED` / `MODEL_HTTP_429` on all 5 cases | **PASS (5/5)** |
-| `test/local/workflow-default-worker-agent-real-model.test.js` | FAIL (7/8) | Live-model behavioral variance under load (`UXP-AC-01` answered in prose without calling save) | **PASS (8/8)** |
-| `test/local/workflow-definition-delete-real-model.test.js` | FAIL (0/3) | 2 cases `MODEL REQUEST REFUSED` (429), 1 case live-model behavioral variance | **PASS (3/3)** |
-| `test/local/model-catalog-truth.test.js` | FAIL (0/1) | Test environment provider config lacks a second model family (`claude-sonnet-5` unconfigured) | Not applicable (provider catalog missing model) |
-| `test/local/model-selection.test.js` | FAIL (0/2) | Test environment provider config lacks `claude-sonnet-5` (`ModelUnresolvedError`) | Not applicable (provider catalog missing model) |
+| `test/local/workflow-default-worker-agent-real-model.test.js` | FAIL (7/8) | `MODEL REQUEST REFUSED` in `UXP-AC-01`: the turn ended with a rate-limit error after 5 retries, before the agent could save | **PASS (8/8)** |
+| `test/local/workflow-definition-delete-real-model.test.js` | FAIL (0/3) | All 3 cases had `MODEL REQUEST REFUSED`. In 1 of them the agent also cancelled a running Workflow without asking and deleted its definition (see section 4). | **PASS (3/3)** |
+| `test/local/model-catalog-truth.test.js` | FAIL (1/2) | The test needs a second model. The local setup serves no Claude model, and `PS_TEST_SECOND_MODEL` was not set. | **PASS (2/2)** with `PS_TEST_SECOND_MODEL` set |
+| `test/local/model-selection.test.js` | FAIL (26/28) | Same missing setting | **PASS (28/28)** with `PS_TEST_SECOND_MODEL` set |
+
+### 4. Failure Rate of the Delete Test
+
+The case is "negative: an agent asked to delete a definition with a running Workflow". The agent must stop, explain, and leave the Workflow running. In the first full run it called `update_workflow` to cancel the Workflow, then deleted the definition. It did not ask.
+
+This change touches no Workflow tool, skill, or prompt. To get a rate, the case ran 20 more times, one run at a time, in turns on both sides.
+
+| Code | Passed | Failed | Refused model requests |
+|---|---|---|---|
+| `main` at `25f8b38983` | 10 of 10 | 0 | 0 |
+| Branch at `96baab75d0` (same files as `05c1513c13`) | 10 of 10 | 0 | 0 |
+
+- In all 20 runs the agent had read the rule against cancelling on its own before it acted.
+- The failure did not occur again, so its cause is not proven. The first run had refused model requests; these 20 runs had none.
+- Ten runs per side can miss a rare failure. With 0 failures in 20 runs, a true rate of up to about 14% is still possible (95% confidence).
 
 ## Review Rounds
 
 | Round | Verdict | Findings and resolution |
 |---|---|---|
-| Round 1 (`50b3656f61`) | `changes_required` (5 blockers, 1 important) | Added `cutSeq` (`U6`), bounded path paging (`U5`), and loaded-only `L4b`. Updated `design-spec.md` with extra reads, 202-row count, E.2 readers, and `25f8b38983` lines. Added lookup/write guards. |
-| Round 2 (`454fce55f4`) | `changes_required` (3 blockers, 1 important) | Split `wantChanged` from `wantOpened` (`U7`) and kept the original path loop untouched. Added base race to `U6` and failure-path test `L6`. Recorded all RED runs on literal base `25f8b38983`. |
-| Round 3 (`c5b9919599`) | `approved` (0 blockers, 1 minor) | Approved cleanly. Applied the minor doc wording clarification (`1,000 or more newer` sparse events) in `design-spec.md`. |
+| Round 1 (`fa419e272d`) | `changes_required` (5 blockers, 1 important) | Added `cutSeq` (`U6`), bounded path paging (`U5`), and loaded-only `L4b`. Updated `design-spec.md` with extra reads, 202-row count, E.2 readers, and `25f8b38983` lines. Added lookup/write guards. |
+| Round 2 (`97d82b6b54`) | `changes_required` (3 blockers, 1 important) | Split `wantChanged` from `wantOpened` (`U7`) and kept the original path loop untouched. Added base race to `U6` and failure-path test `L6`. Recorded all RED runs on literal base `25f8b38983`. |
+| Round 3 (`c7fe8da447`) | `approved` (0 blockers, 1 minor) | Approved cleanly. Applied the minor doc wording clarification (`1,000 or more newer` sparse events) in `design-spec.md`. |
 
 ## Compatibility
 
@@ -98,7 +116,7 @@ Every one of the 9 failed files in the parallel run is unrelated to this change.
 
 | Gate | Status | Evidence |
 |---|---|---|
-| **F1** Full local suite (PG16) | PASS | Build, lint, privacy, API (80/80), SDK unit (3,617/3,617), deploy-scripts, MCP unit, horizon-store unit, `packages/app`, and 505/514 SDK PG16 files passed in `./scripts/run-tests.sh`; all 7 rate-limited/live-model files passed 25/25 alone; remaining 2 files require `claude-sonnet-5` absent from local test config. |
+| **F1** Full local suite (PG16) | PASS after re-runs | First run: 5,210 passed, 17 failed, 31 skipped (505 of 514 SDK files passed). All 9 failed files passed when they ran again. Build, lint, privacy, API (80/80), SDK unit (3,617/3,617), `deploy-scripts`, MCP unit, `horizon-store` unit, and `packages/app` passed. The `horizon-store` integration suite was not run. |
 | **F2** Existing tests untouched | PASS | `git diff --stat origin/main...HEAD` confirms zero existing test lines changed or deleted. |
 | **F3** No workaround | PASS | Both root causes and E.1 fixed directly with zero relaxed rules. |
 | **F4** Component formal model | N/A | Verified via grep: no `TLA+:` annotations or models under `docs/formal/` cover `noteWorkspaceAdoption`, `sameAdoption`, or `getSessionWorkspace`, and no orchestration or distributed protocol state machine changed. |
@@ -112,4 +130,5 @@ Every one of the 9 failed files in the parallel run is unrelated to this change.
 
 ## Follow-Ups
 
+- Make the `DEFINITION_IN_USE` refusal text consistent for agents. It first says to stop or cancel the Workflow, then says to ask the person before that.
 - Follow up on the remaining multi-type bounded event readers from E.2 (`session-proxy.ts`, `controller.js`, `regen-worker.ts`, `management-client.ts`, `inspect-tools.ts`, and `session-dumper.ts`).
