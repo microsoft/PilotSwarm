@@ -1,6 +1,6 @@
 # Issue 622 Implementation Report
 
-- Status: Finalizing
+- Status: Complete
 - Base commit: `f46e801aaf69ff25c645025d343e56998a118d86` (`origin/main`)
 - Branch: `waldemort/issue-622-portal-on-iphone-go-to-entra-by-itself-a`
 - Issue: `#622`
@@ -42,13 +42,27 @@ A wake-up network blip also caused hidden renewal to return `login_required` rig
 
 ## Verification & Test Results
 
+Full runs (`fullSuite: combine`): **2** (run 1 failed in `sdk-vitest-local` due to `test_setup` — an inner login shell reset `PATH` to Node `24.22.0`; run 2 preserved Node `v24.22.1` and passed with `0` failures).
+
+| Run | Head | Passed | Failed | Log | Note |
+|---|---|---|---|---|---|
+| 1 | `26e60c129` | 11,639 | 227 | `full-run-1-26e60c129.log` | `test_setup`: inner login shell reset `PATH` to Node 24.22.0 during `sdk-vitest-local`. |
+| 2 | `26e60c129` | 11,866 | 0 | `full-run-2-26e60c129.log` | All combine suites, browser sign-in tests, and privacy checks passed (`67` skipped, `4` expected fail). |
+
+Per-step results from Run 2 (`26e60c129`, Node `v24.22.1`):
+
 | Command | Result | Detail |
 |---|---|---|
-| `node --test packages/app/web/test/portal-auto-redirect.test.mjs packages/app/web/test/portal-sign-in.test.mjs packages/app/web/test/bundle-lazy-split.test.mjs packages/app/web/test/build-freshness.test.mjs` | Passed | 54 passed, 0 failed |
-| `npm run test:web --workspace=pilotswarm` | Passed | 404 passed, 0 failed, 22 skipped |
-| `npx --prefix packages/app playwright test --config=packages/app/web/playwright.config.mjs packages/app/web/test/e2e/phone-auto-redirect.spec.mjs packages/app/web/test/e2e/mobile-admin.spec.mjs packages/app/web/test/e2e/view-navigation.spec.mjs packages/app/web/test/e2e/loading-splash.spec.mjs` | Passed | 75 passed, 0 failed |
-| `node scripts/check-repository-privacy.mjs` | Passed | 3,638 indexed files, 0 findings |
-| F1 combine suite (`fullSuite: combine`) | Pending | Runs on this committed head next; results recorded after completion. |
+| `node --env-file-if-exists=.env --test packages/sdk/test/unit/*.test.mjs packages/sdk/api/test/*.test.mjs` | Passed | 3,686 passed, 0 failed, 1 skipped |
+| `npm test --prefix packages/horizon-store` | Passed | 42 passed, 0 failed (7 files) |
+| `npm test --prefix packages/app` | Passed | 2,724 passed, 0 failed (host 41, cli 19, web 426, ui 2,234, mcp 4) |
+| `npm run test:deploy-scripts` | Passed | 405 passed, 0 failed, 43 skipped |
+| `npm run test:mcp-server` | Passed | All MCP unit scripts passed, 0 failed |
+| `cd packages/sdk && npx vitest run --config vitest.suite.config.js --project local` | Passed | 452 files passed / 7 skipped; 4,934 passed, 0 failed, 4 expected fail, 23 skipped |
+| `npx --prefix packages/app playwright test --config=packages/app/web/playwright.config.mjs packages/app/web/test/e2e/phone-auto-redirect.spec.mjs packages/app/web/test/e2e/mobile-admin.spec.mjs packages/app/web/test/e2e/view-navigation.spec.mjs packages/app/web/test/e2e/loading-splash.spec.mjs` | Passed | 75 passed, 0 failed (including 2 new real-page phone tests) |
+| `node scripts/check-repository-privacy.mjs` | Passed | 3,639 indexed files, 0 findings |
+
+Not run (`combine` mode): `real-model step` (not needed for browser auth; complete suite runs once on the combined PR) and `all-providers HorizonDB overlay` (runs once on the combined PR).
 
 ## Compatibility
 
@@ -67,7 +81,7 @@ git diff origin/main...HEAD -- packages/app/web/test/portal-sign-in.test.mjs
 
 | Gate | Status | Evidence |
 |---|---|---|
-| F1 Full local suite (`combine`) | Pending | Running next on this committed head (real-model step omitted; browser auth only). |
+| F1 Full local suite (`combine`) | PASS | Run 2 (`full-run-2-26e60c129.log`): 11,866 passed, 0 failed, 67 skipped (plus 75/75 browser tests). |
 | F2 Existing tests | PASS | Zero existing test lines edited (`git diff origin/main...HEAD`). |
 | F3 No workaround | PASS | Approved across 4 review rounds with owner notes applied. |
 | F4 Component model | N/A | No TLA+ model covers browser-side MSAL portal auth. |
