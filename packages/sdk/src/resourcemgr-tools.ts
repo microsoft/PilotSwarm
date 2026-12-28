@@ -19,6 +19,47 @@ import type { SessionCatalog } from "./cms.js";
 import type { SessionBlobStore } from "./blob-store.js";
 import type { Tool } from "@github/copilot-sdk";
 
+export type BlobClassification =
+    | { kind: "sessionState"; sessionId: string }
+    | { kind: "metadata"; sessionId: string }
+    | { kind: "epochSnapshot"; sessionId: string }
+    | { kind: "artifact"; sessionId: string }
+    | { kind: "other" };
+
+/**
+ * Classify a container blob name for storage stats and orphan cleanup.
+ * A name containing "/" is never a saved session state, metadata, or epoch snapshot.
+ */
+export function classifyBlobName(name: string): BlobClassification {
+    if (name.startsWith("artifacts/")) {
+        const rest = name.slice("artifacts/".length);
+        const slash = rest.indexOf("/");
+        if (slash > 0 && slash < rest.length - 1) {
+            return { kind: "artifact", sessionId: rest.slice(0, slash) };
+        }
+        return { kind: "other" };
+    }
+    if (name.includes("/")) {
+        return { kind: "other" };
+    }
+    if (name.endsWith(".tar.gz")) {
+        const sessionId = name.slice(0, -".tar.gz".length);
+        return sessionId ? { kind: "sessionState", sessionId } : { kind: "other" };
+    }
+    if (name.endsWith(".meta.json")) {
+        const sessionId = name.slice(0, -".meta.json".length);
+        return sessionId ? { kind: "metadata", sessionId } : { kind: "other" };
+    }
+    if (name.endsWith(".tar.br")) {
+        const dotE = name.indexOf(".e");
+        const candidate = dotE > 0 ? name.slice(0, dotE) : "";
+        if (candidate && parseEpochSnapshotName(candidate, name)) {
+            return { kind: "epochSnapshot", sessionId: candidate };
+        }
+    }
+    return { kind: "other" };
+}
+
 /**
  * Create resource manager tools bound to the given dependencies.
  */
@@ -186,40 +227,28 @@ export function createResourceManagerTools(opts: {
                     stats.totalBlobs++;
                     stats.totalSizeBytes += size;
 
-                    const name = blob.name;
-                    if (name.startsWith("artifacts/")) {
-                        stats.byType.artifacts.count++;
-                        stats.byType.artifacts.sizeBytes += size;
-                        // Extract session ID from artifacts/<sessionId>/...
-                        const parts = name.split("/");
-                        if (parts[1]) stats.sessionIds.add(parts[1]);
-                    } else if (name.endsWith(".tar.gz")) {
-                        stats.byType.sessionState.count++;
-                        stats.byType.sessionState.sizeBytes += size;
-                        stats.sessionIds.add(name.replace(".tar.gz", ""));
-                    } else if (name.endsWith(".meta.json")) {
-                        stats.byType.metadata.count++;
-                        stats.byType.metadata.sizeBytes += size;
-                        stats.sessionIds.add(name.replace(".meta.json", ""));
-                    } else if (name.endsWith(".tar.br")) {
-                        // Epoch-scoped snapshot chains (session regeneration):
-                        // attribute to the OWNING session via the fail-closed
-                        // parser — an unparseable name is counted as other,
-                        // never guessed at.
-                        const dotE = name.indexOf(".e");
-                        const candidate = dotE > 0 ? name.slice(0, dotE) : "";
-                        const parsed = candidate ? parseEpochSnapshotName(candidate, name) : null;
-                        if (parsed) {
+                    const classified = classifyBlobName(blob.name);
+                    switch (classified.kind) {
+                        case "artifact":
+                            stats.byType.artifacts.count++;
+                            stats.byType.artifacts.sizeBytes += size;
+                            stats.sessionIds.add(classified.sessionId);
+                            break;
+                        case "sessionState":
+                        case "epochSnapshot":
                             stats.byType.sessionState.count++;
                             stats.byType.sessionState.sizeBytes += size;
-                            stats.sessionIds.add(candidate);
-                        } else {
+                            stats.sessionIds.add(classified.sessionId);
+                            break;
+                        case "metadata":
+                            stats.byType.metadata.count++;
+                            stats.byType.metadata.sizeBytes += size;
+                            stats.sessionIds.add(classified.sessionId);
+                            break;
+                        case "other":
                             stats.byType.other.count++;
                             stats.byType.other.sizeBytes += size;
-                        }
-                    } else {
-                        stats.byType.other.count++;
-                        stats.byType.other.sizeBytes += size;
+                            break;
                     }
                 }
 
@@ -456,21 +485,9 @@ export function createResourceManagerTools(opts: {
                 // Collect all session IDs referenced in blob storage
                 const blobSessionIds = new Set<string>();
                 for await (const blob of containerClient.listBlobsFlat()) {
-                    const name = blob.name;
-                    if (name.endsWith(".tar.gz")) {
-                        blobSessionIds.add(name.replace(".tar.gz", ""));
-                    } else if (name.endsWith(".tar.br")) {
-                        // Epoch chains (session regeneration): candidate ONLY
-                        // when the fail-closed parser accepts the shape — an
-                        // unparseable name is never nominated for deletion.
-                        const dotE = name.indexOf(".e");
-                        const candidate = dotE > 0 ? name.slice(0, dotE) : "";
-                        if (candidate && parseEpochSnapshotName(candidate, name)) {
-                            blobSessionIds.add(candidate);
-                        }
-                    } else if (name.startsWith("artifacts/")) {
-                        const parts = name.split("/");
-                        if (parts[1]) blobSessionIds.add(parts[1]);
+                    const classified = classifyBlobName(blob.name);
+                    if (classified.kind !== "other") {
+                        blobSessionIds.add(classified.sessionId);
                     }
                 }
 
