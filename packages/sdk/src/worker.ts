@@ -8,6 +8,7 @@ import { workflowTestModeFromEnv } from "./workflow/test-mode-switch.js";
 import { AGENT_HANDOFF_CAPABILITY, SIGNALS_CAPABILITY, TURN_CONTROL_CAPABILITY, WORKSPACE_CAPABILITY } from "./activity-routing.js";
 import { resolveNativeSubagents } from "./native-subagents.js";
 import { parseCopilotSdkVersionEnv } from "./copilot-sdk-version.js";
+import { trackDuroxideRuntime, untrackDuroxideRuntime } from "./duroxide-metrics.js";
 import { FeatureFlagCache } from "./feature-flag-cache.js";
 import { SessionManager, packageAgentKey, agentOwnerKey, DEFAULT_COPILOT_CLIENT_IDLE_STOP_MS, type AgentCopyEntry, type AgentPromptEntry } from "./session-manager.js";
 import { oomScorePreferenceWarning, parseOomScoreAdj, readOwnOomScoreAdj } from "./oom-score.js";
@@ -1352,6 +1353,7 @@ export class PilotSwarmWorker {
             throw err;
         }
         if (this._stopRequested) return;
+        trackDuroxideRuntime(this.runtime);
         this._started = true;
         this._startProviderPolling();
 
@@ -1425,6 +1427,7 @@ export class PilotSwarmWorker {
             const shutdownTimeoutMs = Number.isFinite(rawShutdownTimeoutMs) && rawShutdownTimeoutMs >= 0
                 ? rawShutdownTimeoutMs
                 : 5000;
+            untrackDuroxideRuntime(this.runtime);
             await this.runtime.shutdown(shutdownTimeoutMs);
             this.runtime = null;
             this._runtimeStartup = null;
@@ -1536,6 +1539,7 @@ export class PilotSwarmWorker {
             console.error(`[PilotSwarmWorker] draining: waiting up to ${drainBudgetMs}ms for in-flight turns...`);
             await bounded("the runtime drain", async () => {
                 try { await this._runtimeStartup; } catch {}
+                untrackDuroxideRuntime(runtime);
                 await runtime.shutdown(drainBudgetMs);
             });
             this.runtime = null;
