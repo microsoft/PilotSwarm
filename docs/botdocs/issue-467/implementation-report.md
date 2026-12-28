@@ -50,7 +50,7 @@ Verified via `git diff --stat origin/main...HEAD` and `git diff origin/main...HE
 
 | Gate | Status | Evidence |
 |---|---|---|
-| F1 Full local suite | Running (combine mode) | Clean F1 combine run starting on approved head with `PS_MODEL_PROVIDERS_PATH` and `PS_TEST_DATABASE_URL` exported upfront. Complete suite runs once later on the combined PR. |
+| F1 Full local suite | PASS (combine mode, 0 failures on first run) | All 7 combine steps passed on `c246c35788` (11,878 ran, 11,811 passed, 0 failed, 67 skipped). Complete suite runs once later on the combined PR. |
 | F2 Existing tests | PASS | 0 existing test files edited or deleted (`git diff --stat origin/main...HEAD`). |
 | F3 No workaround | PASS | No unasked flags, knobs, or relaxed rules; `input.relax` is `null`. |
 | F4 Component model | PASS | `TurnConsistency.tla` updated (`F467`, `RunMidWait`, `// TLA+:` comment, `check-packet.sh` OK); 8/8 directed TLC cases verified. |
@@ -67,9 +67,25 @@ Verified via `git diff --stat origin/main...HEAD` and `git diff origin/main...HE
 | `turn-background-tasks.test.js` | 27/27 failed (0 missing exports) | Wait tools acknowledged (1–8); boundary races accepted (9); no probe-timeout log or sync-throw guard (10); stale wait kept (11); row flipped to `waiting` (12); detached/idle spared watchdog (13); no reminders (14–18); hung/rejected `abort()` issues (19–22); no ended-command logs (23); R3-1 hung `abort()` timed out (24); R3-2 no eviction (25); R3-3 no ended log (26); R4-2 no pre-abort probe on base, and borrowed hook logged `keep-A` on `2c761e7c9b` (27). |
 | `turn-background-tasks-real-cli.test.js` | 9/9 failed (all behavioral) | Async (1), `initial_wait` (2), detached-coexist (4), and native-idle-coexist (5) failed `success === false` (wait accepted); steer-bg (3) parked in 60s `waiting` instead of returning to `idle`; Stop (6) saw `state === "waiting"` instead of `"running"`; stale-wait drop (7) returned `"wait"` instead of `"completed"`; forgotten-cmd (8) and long-cmd (9) saw 0 reminders. |
 
-### Final F1 Combine Run (Approved Head)
+### Final F1 Combine Run (Approved Head `c246c35788`)
 
-*Running clean F1 combine suite on approved head.*
+An earlier finalize run on `bad08efd53` had 1 failure across 11,878 tests.
+A 200 ms polling loop in `turn-background-tasks-real-cli.test.js` raced the `wait_on_worker` call under full-suite CPU load.
+Installing the probe hook inside `respond()` at step 2 fixed the test race with zero product code changes.
+
+With `PS_TEST_SECOND_MODEL=azure-openai:gpt-6.1-sol`, `PS_MODEL_PROVIDERS_PATH`, and `PS_TEST_DATABASE_URL` exported upfront, every combine step passed on the first run on `c246c35788`.
+The complete suite (including `real-model`, HorizonDB all-providers, and browser E2E) runs once later on the combined PR.
+
+| Step | Command | Result | Counts |
+|---|---|---|---|
+| 1 | `npm run build` | PASS | SDK, horizon-store, app web, and MCP built |
+| 2 | `node --env-file-if-exists=.env --test packages/sdk/test/unit/*.test.mjs packages/sdk/api/test/*.test.mjs` | PASS | 3,686 pass, 0 fail, 1 skipped |
+| 3 | `npm test --prefix packages/horizon-store` | PASS | 42 pass, 0 fail (7 files) |
+| 4 | `npm test --prefix packages/app` | PASS | 2,700 pass, 0 fail |
+| 5 | `npm run test:deploy-scripts` | PASS | 405 pass, 0 fail, 43 skipped |
+| 6 | `npm run test:mcp-server` | PASS | 4 pass, 0 fail |
+| 7 | `npx vitest run --config vitest.suite.config.js --project local` (PG16) | PASS | 454 passed, 0 failed, 7 skipped (4,970 pass + 4 expected fail, 23 skipped) |
+| Total | Clean first-pass F1 combine total | PASS | 11,878 ran, 11,811 passed, 0 failed, 67 skipped |
 
 ## Changelog entry
 
