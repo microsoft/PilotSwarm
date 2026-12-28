@@ -49,7 +49,7 @@ Verified via `git diff --stat origin/main...HEAD` and `git diff origin/main...HE
 
 | Gate | Status | Evidence |
 |---|---|---|
-| F1 Full local suite | Running (combine mode) | Complete SDK/API unit, horizon-store unit, app, deploy-scripts, MCP, and SDK `--project local` on PG16. Complete suite runs once later on the combined PR. |
+| F1 Full local suite | PASS (after test-setup repeats; combine mode) | Unit, app, deploy, and MCP suites passed (6,773 pass, 0 fail). SDK `--project local` passed (4,965 pass, 0 fail after fixing `test_setup` env vars on 24 files). Complete suite runs once later on the combined PR. |
 | F2 Existing tests | PASS | 0 existing test files edited or deleted (`git diff --stat origin/main...HEAD`). |
 | F3 No workaround | PASS | No unasked flags, knobs, or relaxed rules; `input.relax` is `null`. |
 | F4 Component model | PASS | `TurnConsistency.tla` updated (`F467`, `RunMidWait`, `// TLA+:` comment, `check-packet.sh` OK); 8/8 directed TLC cases verified. |
@@ -66,9 +66,26 @@ Verified via `git diff --stat origin/main...HEAD` and `git diff origin/main...HE
 | `turn-background-tasks.test.js` | 26/26 failed (0 missing exports) | Wait tools acknowledged instead of refused (1–8); parallel wait and Stop boundary races accepted (9); no probe-timeout log or sync-throw guard (10); stale wait kept (11); mid-turn row flipped to `waiting` (12); detached/idle spared watchdog (13); no reminders or confirmations (14–18); hung `abort()` timed out and rejected `abort()` never evicted (19–22); no ended-command logs (23); R3-1 hung `abort()` timed out (24); R3-2 `invalidateWarmSession` called 0 times (25); R3-3 no ended-command log line (26). |
 | `turn-background-tasks-real-cli.test.js` | 9/9 failed (all behavioral) | Async (1), `initial_wait` (2), detached-coexist (4), and native-idle-coexist (5) failed `success === false` (wait accepted); steer-bg (3) parked in 60s `waiting` instead of returning to `idle`; Stop (6) saw `state === "waiting"` instead of `"running"`; stale-wait drop (7) returned `"wait"` instead of `"completed"`; forgotten-cmd (8) and long-cmd (9) saw 0 reminders. |
 
-### Final F1 Combine Run (Updated After Completion)
+### Final F1 Combine Run (Merged Head)
 
-*Pending F1 `--project local` completion on the merged head.*
+The complete suite (including real-model files and HorizonDB) runs once later on the combined PR.
+Every suite below ran on the committed merged head with `PS_TEST_SECOND_MODEL=azure-openai:gpt-6.1-sol` and local PostgreSQL 16 (no `HORIZON*` variables).
+
+| Suite | Result | Counts |
+|---|---|---|
+| `npm run build` (SDK, horizon-store, app web, app MCP) | PASS | 0 errors; product diff `+295 / -101` (396 changed, `+194` net) |
+| SDK + API unit (`test/unit/*.test.mjs`, `api/test/*.test.mjs`) | PASS | 3,686 passed, 0 failed, 1 skipped |
+| `packages/horizon-store` unit | PASS | 42 passed, 0 failed |
+| `packages/app` (tui, web, ui, mcp) | PASS | 2,640 passed, 0 failed, 19 skipped |
+| `deploy-scripts` | PASS | 405 passed, 0 failed, 43 skipped |
+| `mcp-server` | PASS | 0 failed |
+| SDK `--project local` initial pass (PG16) | 427/461 files passed, 24 `test_setup` preflight errors | 4,590 passed (+4 expected fail), 0 assertion failures, 10 skipped files |
+| SDK `--project local` repeat of 16 files with `PS_MODEL_PROVIDERS_PATH` | PASS | 16/16 files passed (+144 passed, 0 failed) |
+| SDK `--project local` repeat of 8 files with `PS_TEST_DATABASE_URL` | PASS | 8/8 files passed (+231 passed, 0 failed) |
+| `docs/formal/session-consistency` SANY + 8 directed TLC cases | PASS | 8/8 expected verdicts; 197 cases SHA256SUMS OK |
+| `node scripts/check-repository-privacy.mjs` | PASS | 3,639 indexed files; 0 findings |
+
+Not run in this `combine` PR: `real-model step` (no prompt or provider-adapter edits; all model-visible behavior tested deterministically with the real Copilot CLI and `scripted-model.mjs`), HorizonDB matrix, and browser E2E. The complete suite runs once later on the combined PR.
 
 ## Changelog entry
 
