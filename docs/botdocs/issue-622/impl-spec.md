@@ -2,7 +2,7 @@
 
 - Status: Implemented
 - Base commit: `f46e801aaf69ff25c645025d343e56998a118d86` (`origin/main`)
-- Product code delta: 109 insertions, 12 deletions across 2 files (97 net lines; cap: 160)
+- Product code cap: 160 lines
 
 ## Overview
 
@@ -21,8 +21,8 @@ Neighbour PR `#634` edits `renewalError` and `getAccessToken` in `use-portal-aut
 | 1 | `use-portal-auth.js` | Call `provider.notifySignIn?.(Boolean(result.interactive))` after server admission. |
 | 2 | `entra.js` helpers | Add `usesAutoRedirect`, `hasAddressError`, `getStorage`, `readKey`, `writeKey`, and `removeKey`. |
 | 3 | `entra.js` keys | Add `clientId`-scoped `lastAccountKey` and `redirectMarkKey` helpers. |
-| 4 | `entra.js` `renew` | Append one `retryRefresh` step on `login_required` after a network error. |
-| 5 | `entra.js` `initialize` | Match remembered account, clear returning mark, stash deep link, and run guarded automatic redirect. |
+| 4 | `entra.js` `renew` | Append one `retryRefresh` step on `login_required` after any earlier network error, track `definiteNoSignIn`, and return `null` on `retryRefresh` deadline expiry. |
+| 5 | `entra.js` `initialize` | Consume returning marks in `finally`, stop empty/error returns before renewal, keep desktop account selection, verify deep-link stash, and run guarded automatic redirect. |
 | 6 | `entra.js` `notifySignIn` / `signOut` | Persist username on admission and delete it first on Sign out. |
 
 ### Step 1: Notify provider on every server-admitted sign-in
@@ -55,30 +55,30 @@ Inside `createEntraBrowserAuthProvider()`:
 
 Inside `renew(flight, candidate)`:
 
-1. Track `hadNetworkFailure` and `timedOut` across the renewal loop.
-2. When `step === "ssoSilent"` catches an `InteractionRequiredAuthError` with `errorCode === "login_required"`, and `hadNetworkFailure && !interactionRequired && candidate`, append `"retryRefresh"` to `steps`.
-3. Execute `"retryRefresh"` using `msal.acquireTokenSilent({ scopes, account: candidate, forceRefresh: true })` raced with the existing 30-second `deadline`.
-4. Before returning `null`, set `flight.timedOut = timedOut` and `flight.networkFailed = networkFailure`.
-5. Keep the existing `if (networkFailure && !interactionRequired)` throw intact so a failed `retryRefresh` still returns `null`.
+1. Track `hadNetworkFailure` and `definiteNoSignIn` across the renewal loop.
+2. When `step === "ssoSilent"` catches `InteractionRequiredAuthError` with `errorCode === "login_required"`, and `hadNetworkFailure && candidate`, append `"retryRefresh"` to `steps`.
+3. Execute `"retryRefresh"` using `msal.acquireTokenSilent({ scopes, account: candidate, forceRefresh: true })` raced with the 29.5-second shared `deadline` (500 ms inside `ApiClient`'s 30-second timeout).
+4. If `error === timeout` during `"retryRefresh"`, set `flight.definiteNoSignIn = false` and return `null` so an open workspace still receives 401 and shows the bar.
+5. On every non-timeout error, set `definiteNoSignIn = isInteraction`; before returning `null`, store `flight.definiteNoSignIn = definiteNoSignIn`.
 
 ### Step 5: Automatic redirect on page load in `initialize()`
 
 Inside `initialize(authConfig, onSignIn)`:
 
 1. Capture `clientId`, `hadRedirectMark`, and `hadAddressError` before calling `msal.handleRedirectPromise()`.
-2. Wrap `await msal.handleRedirectPromise()` in `try/catch`: on error, remove the redirect mark if `hadRedirectMark && current === generation`, then rethrow.
-3. Select `account` by checking `redirectResult?.account`, then matching `remembered` in `msal.getAllAccounts()`, then `msal.getActiveAccount?.()`, then `accounts[0]`.
-4. When `!accessToken`, run `acquireToken(account)` and capture its `flight` object.
-5. After `current === generation`, remove the redirect mark if `hadRedirectMark` was `true`.
+2. Run `await msal.handleRedirectPromise()` inside `try/finally`: in `finally`, remove the redirect mark whenever `hadRedirectMark && current === generation`.
+3. If `!redirectResult && (hadRedirectMark || hadAddressError)`, return `{ account: null, accessToken: null, interactive: false }` before calling `acquireToken`.
+4. Read `remembered` only when `usesAutoRedirect()` is `true`; select `redirectResult?.account || matched || accounts[0] || null` so desktop Chrome and Edge keep exact `origin/main` selection.
+5. When `!accessToken`, run `acquireToken(account)` and capture its `flight` object.
 6. Redirect automatically only when all conditions hold:
    - `!accessToken && !redirectResult`
    - `!hadRedirectMark && !hadAddressError`
-   - `!flight?.timedOut && !flight?.networkFailed`
+   - `flight?.definiteNoSignIn`
    - `topLevel && window.navigator?.onLine !== false`
-   - `usesAutoRedirect() && Boolean(account || remembered)`
+   - `autoRedirect && Boolean(remembered)`
    - `writeKey("sessionStorage", redirectMarkKey(), "1")` returns `true`
-7. Before `await msal.loginRedirect(...)`, stash `readDeepLinkTargetFromUrl()` under `DEEP_LINK_SESSION_STORAGE_KEY` if present, and pass `loginHint: remembered || account?.username` when present.
-8. Return `{ account: null, accessToken: null, redirected: true }`.
+7. If `readDeepLinkTargetFromUrl()` returns a target, write it with `writeKey("sessionStorage", DEEP_LINK_SESSION_STORAGE_KEY, JSON.stringify(target))`; if that write returns `false`, remove the redirect mark and return without redirecting.
+8. Call `await msal.loginRedirect({ scopes, loginHint: remembered })` and return `{ account: null, accessToken: null, redirected: true }`.
 
 ### Step 6: Update `notifySignIn()` and `signOut()`
 

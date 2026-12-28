@@ -1,6 +1,6 @@
 # Issue 622 Design Spec: Automatic Entra Redirect on Phone and Safari Page Load
 
-- Status: Proposed
+- Status: Implemented
 - Base commit: `f46e801aaf69ff25c645025d343e56998a118d86` (`origin/main`)
 - Issue: `#622` (follow-up of `#606`)
 
@@ -47,7 +47,7 @@ A second scenario occurs when an open phone wakes up with a valid refresh token 
 
 ## (d) Why it happens
 
-Two gaps cause these extra taps.
+Three gaps cause these extra taps.
 First, `initialize` never starts a full-page redirect when quiet renewal ends with no token, so Safari users always fall through to the sign-in screen.
 Second, `App.jsx` stashes `?session=` deep links only after `auth.loading` turns `false`, so an automatic redirect during `initialize` would lose the link unless stashed first.
 Third, when `ssoSilent` returns `login_required` after an earlier network failure, `renew` exits without retrying `acquireTokenSilent` now that the network is reachable.
@@ -56,7 +56,7 @@ See the **Source References** table below for pinned file and line locations.
 
 ## (e) The fix
 
-At page load on a phone or Safari, a returning user gets one full-page redirect after a definite lack of sign-in.
+At page load on a phone or Safari, a returning user gets one full-page redirect after a definite `InteractionRequiredAuthError`.
 If `ssoSilent` returns `login_required` after an earlier network error, `renew` retries `acquireTokenSilent` once inside the same 30-second deadline.
 
 ### Trace 1: Next morning on iPhone with a session link
@@ -65,7 +65,7 @@ If `ssoSilent` returns `login_required` after an earlier network error, `renew` 
 |---|---|---|
 | Earlier | Yesterday's admitted sign-in saved `alice@example.com` in `localStorage` | `lastAccount` is `alice@example.com` |
 | 1 | User opens `/?session=sess-42` on iPhone Safari | `hadRedirectMark` is `false`; `hadAddressError` is `false` |
-| 2 | Quiet renewal (`silent`, `forceRefresh`, `ssoSilent`) fails with `login_required` | `accessToken` is `null`; not timed out, not network failure |
+| 2 | Quiet renewal (`silent`, `forceRefresh`, `ssoSilent`) ends in `login_required` | `accessToken` is `null`; `flight.definiteNoSignIn` is `true` |
 | 3 | **Provider writes redirect mark, stashes `?session=sess-42`, and calls `loginRedirect` with `loginHint: "alice@example.com"`** | `sessionStorage` holds redirect mark and deep-link stash |
 | 4 | Entra recognizes the top-level cookie and redirects back to `/` | `handleRedirectPromise` returns `alice` and a fresh token |
 | 5 | `GET /api/auth/me` admits `alice`; `notifySignIn` clears the mark and saves `alice@example.com` | **Workspace opens directly on `sess-42` with zero taps (right)** |
@@ -76,22 +76,24 @@ If `ssoSilent` returns `login_required` after an earlier network error, `renew` 
 |---|---|---|
 | 1 | First page load writes the redirect mark and calls `loginRedirect` | Redirect count is `1`; mark is `"1"` |
 | 2 | Browser returns without an account (or with `?error=` / `#error=` in URL) | `hadRedirectMark` or `hadAddressError` is `true` |
-| 3 | **Provider clears the mark and skips automatic redirect** | Redirect count stays `1`; sign-in screen shows (right) |
+| 3 | **Provider removes the mark in `finally` and returns before calling `acquireToken`** | Redirect count stays `1`; sign-in screen shows (right) |
 
 ### Trace 3: Phone wakes up after a network blip
 
 | Step | What happens | State after step |
 |---|---|---|
 | 1 | Normal and forced `acquireTokenSilent` fail with `no_network_connectivity` | `hadNetworkFailure` is `true` |
-| 2 | Network returns; `ssoSilent` returns `InteractionRequiredAuthError("login_required")` | `isLoginRequired` is `true` |
-| 3 | **`renew` appends one `retryRefresh` step inside the same 30-second deadline** | Forced `acquireTokenSilent` returns a fresh token |
+| 2 | Network returns; `ssoSilent` returns `InteractionRequiredAuthError("login_required")` | `retryRefresh` is appended |
+| 3 | **`renew` runs one `retryRefresh` forced call inside the same 30-second deadline** | Forced `acquireTokenSilent` returns a fresh token |
 | 4 | `renew` returns the fresh token | **Workspace keeps running with no Sign in again bar (right)** |
 
-If `retryRefresh` fails for any reason, `interactionRequired` remains `true` and `renew` returns `null`, matching existing behavior.
+If `retryRefresh` fails or expires against the 29.5-second renewal deadline (inside `ApiClient`'s 30-second timeout), `renew` returns `null` with `definiteNoSignIn = false`.
+An open workspace therefore shows the Sign in again bar, while a page load does not auto-redirect.
 
 ## (f) What the fix does not cover
 
 - Entra policy prompts: if company policy requires MFA or a fresh password, Entra shows its own prompt during the redirect.
+- First expired load after an upgrade: if MSAL expired before a username was saved, the user taps Sign in once. That sign-in saves the username for future loads.
 - Server-held sessions: keeping refresh tokens on the portal server would remove the 24-hour limit, but requires server changes.
 - Sending prompts while sign-in is needed: tracked separately in issue `#619`.
 - Real iPhone manual verification: a person verifies both examples on a physical iPhone after deploy.
@@ -100,19 +102,19 @@ If `retryRefresh` fails for any reason, `interactionRequired` remains `true` and
 
 | Alternative | Why rejected |
 |---|---|
-| Auto-redirect every visitor on Safari, including first-time visitors | Breaks the sign-in landing screen for new users, breaks Sign out, and breaks existing test expectations. |
+| Auto-redirect whenever MSAL holds any account without a remembered username | After signing out of one account on a two-account phone, the second cached account would trigger an automatic redirect. |
 | Store a separate `signedOut` flag in addition to the last account name | Duplicates state and adds drift between Sign out and remembered login hint; one key carries all three rules. |
 | Put redirect logic inside `use-portal-auth.js` | Grows the eager startup bundle, where neighbour PR `#634` leaves only 678 bytes of headroom. |
-| Skip `ssoSilent` completely on Safari | Keeps `renew` identical across browsers and still detects when Safari allows cookies or cached tokens. |
+| Redirect whenever renewal returns `null` without checking `InteractionRequiredAuthError` | Inconclusive failures such as `server_error` or `temporarily_unavailable` would navigate away without proof that sign-in expired. |
 
 ## (h) Compatibility and risks
 
 - **Zero breaking changes**: no SDK exports, API routes, CLI flags, env vars, events, or server state change.
-- **Desktop Chrome and Edge unchanged**: `usesAutoRedirect` matches mobile UAs and Safari only; Chrome and Edge stay on quiet renewal and popups.
+- **Desktop Chrome and Edge unchanged**: `usesAutoRedirect` matches mobile UAs and Safari only; Chrome and Edge keep `getAllAccounts()[0]` selection and popup sign-in.
 - **Mac Safari click unchanged**: `signIn` and `signOut` keep `isMobileBrowser()`, so manual Sign in on Mac Safari still uses a popup.
 - **Open workspaces unchanged**: automatic redirect runs only inside `initialize()`; `getAccessToken()` and `resume()` never redirect.
-- **Bundle size**: `use-portal-auth.js` changes one line (`notifySignIn(Boolean(result.interactive))`), keeping eager startup growth near zero.
-- **Loop safety**: redirecting requires a verified `sessionStorage` write, top-level window, online status, no URL error, and no existing mark.
+- **Bundle size**: `use-portal-auth.js` changes one line (`notifySignIn(Boolean(result.interactive))`), adding 18 bytes to the eager startup bundle.
+- **Loop and deep-link safety**: redirecting requires verified `sessionStorage` writes for both the mark and any URL deep link; if the deep-link write fails, the mark is removed and the browser stays on the current URL.
 - **Storage safety**: `localStorage` stores only the plain `username` string under a `clientId`-scoped key, never tokens.
 
 ## (i) Rules relaxed for this change
@@ -124,10 +126,15 @@ None.
 | Kind | Name | Scope |
 |---|---|---|
 | `localStorage` key | `pilotswarm.portal.lastAccount:<clientId>` | Stores only the last server-admitted `username` string; deleted first on Sign out. |
-| `sessionStorage` key | `pilotswarm.portal.autoRedirect:<clientId>` | Loop-guard mark `"1"` written before automatic redirect and cleared on return or sign-in. |
-| Optional callback arg | `provider.notifySignIn(interactive)` | Optional boolean flag (defaults to interactive when omitted); `false` skips `BroadcastChannel` post. |
+| `sessionStorage` key | `pilotswarm.portal.autoRedirect:<clientId>` | Loop-guard mark `"1"`, verified by read-back; removed on return, Sign out, or deep-link write failure. |
+| Internal flight field | `flight.definiteNoSignIn` | Boolean on the in-flight renewal record inside `entra.js`; true only when the final failing step threw `InteractionRequiredAuthError`. |
+| Logged step value | `"retryRefresh"` | Step label in `console.warn("Portal sign-in", { step, errorCode, subError })` when retrying the refresh token after a network failure. |
+| Startup result field | `redirected: true` on `initialize()` | Returned by `entra.js` when automatic `loginRedirect` starts; consumed by existing `result.redirected` check in `use-portal-auth.js`. |
+| Callback argument | `provider.notifySignIn(interactive)` | Optional boolean passed by `use-portal-auth.js`; `false` records the username and clears the mark without posting to `BroadcastChannel`. |
+| Renewal deadline | `29_500` ms timer in `renew()` | Runs 500 ms inside `ApiClient`'s 30-second `408` timeout so a stalled `retryRefresh` still yields `null` and `401`. |
+| Startup browser reads | `navigator.onLine`, `window.top`, `location.search`/`hash`, `readDeepLinkTargetFromUrl()`, storage read-back | Read inside `entra.js` `initialize()` to guard automatic redirect, detect URL errors, preserve deep links, and verify `sessionStorage` writes. |
 
-No new flags, knobs, exports, routes, environment variables, or database columns are added.
+No new user-facing configuration options, CLI flags, environment variables, public SDK exports, HTTP routes, or database columns are added.
 
 ## Source References
 

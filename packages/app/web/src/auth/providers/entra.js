@@ -84,14 +84,15 @@ export function createEntraBrowserAuthProvider() {
         const timeout = Object.assign(new Error("could not renew sign-in"), { code: "SIGN_IN_TIMEOUT" });
         const deadline = new Promise((resolve, reject) => {
             flight.cancel = resolve;
-            timer = setTimeout(() => reject(timeout), 30_000);
+            // Stay inside ApiClient's 30s outer timeout so a stalled retryRefresh yields 401.
+            timer = setTimeout(() => reject(timeout), 29_500);
         });
         // One deadline for the whole sequence, including callers that join late.
         try {
             let interactionRequired = false;
             let networkFailure = false;
             let hadNetworkFailure = false;
-            let timedOut = false;
+            let definiteNoSignIn = false;
             const steps = ["silent", "forceRefresh", "ssoSilent"];
             for (let i = 0; i < steps.length; i++) {
                 const step = steps[i];
@@ -118,24 +119,29 @@ export function createEntraBrowserAuthProvider() {
                         errorCode: error === timeout ? "timeout" : code(error?.errorCode),
                         subError: code(error?.subError),
                     });
-                    if (error === timeout) throw error;
+                    if (error === timeout) {
+                        if (step === "retryRefresh") {
+                            flight.definiteNoSignIn = false;
+                            return null;
+                        }
+                        throw error;
+                    }
                     const isInteraction = error instanceof InteractionRequiredAuthError;
                     if (step === "ssoSilent" && isInteraction && error?.errorCode === "login_required"
-                        && hadNetworkFailure && !interactionRequired && candidate) {
+                        && hadNetworkFailure && candidate) {
                         steps.push("retryRefresh");
                     }
                     interactionRequired ||= isInteraction;
-                    timedOut = timeoutErrors.has(error?.errorCode);
+                    definiteNoSignIn = isInteraction;
                     // An iframe timeout alone is ambiguous. After a failed
                     // network request it is not evidence that sign-in expired.
-                    if (!timedOut) {
+                    if (!timeoutErrors.has(error?.errorCode)) {
                         networkFailure = networkErrors.has(error?.errorCode);
                         hadNetworkFailure ||= networkFailure;
                     }
                 }
             }
-            flight.timedOut = timedOut;
-            flight.networkFailed = networkFailure;
+            flight.definiteNoSignIn = definiteNoSignIn;
             if (networkFailure && !interactionRequired) {
                 throw new ApiError("could not renew sign-in", { code: "SIGN_IN_NETWORK", status: 503 });
             }
@@ -148,7 +154,7 @@ export function createEntraBrowserAuthProvider() {
 
     function acquireToken(candidate, forceRefresh = false) {
         if (!renewal) {
-            const flight = { forceRefresh };
+            const flight = { forceRefresh, definiteNoSignIn: false };
             renewal = flight;
             flight.promise = renew(flight, candidate);
             return flight.promise;
@@ -193,15 +199,18 @@ export function createEntraBrowserAuthProvider() {
             let redirectResult;
             try {
                 redirectResult = await msal.handleRedirectPromise();
-            } catch (error) {
+            } finally {
                 if (hadRedirectMark && current === generation) removeKey("sessionStorage", redirectMarkKey());
-                throw error;
             }
             if (current !== generation) return {};
-            const remembered = readKey("localStorage", lastAccountKey());
+            if (!redirectResult && (hadRedirectMark || hadAddressError)) {
+                return { account: null, accessToken: null, interactive: false };
+            }
+            const autoRedirect = usesAutoRedirect();
+            const remembered = autoRedirect ? readKey("localStorage", lastAccountKey()) : null;
             const accounts = msal.getAllAccounts();
             const matched = remembered ? accounts.find(item => item?.username === remembered) : null;
-            account = redirectResult?.account || matched || msal.getActiveAccount?.() || accounts[0] || null;
+            account = redirectResult?.account || matched || accounts[0] || null;
             let flight = null;
             let accessToken = redirectResult?.accessToken || null;
             if (!accessToken) {
@@ -210,17 +219,18 @@ export function createEntraBrowserAuthProvider() {
                 accessToken = await promise;
             }
             if (current !== generation) return {};
-            if (hadRedirectMark) removeKey("sessionStorage", redirectMarkKey());
             const topLevel = window.parent === window && (!window.top || window.top === window);
             if (!accessToken && !redirectResult && !hadRedirectMark && !hadAddressError
-                && !flight?.timedOut && !flight?.networkFailed
+                && flight?.definiteNoSignIn
                 && topLevel && window.navigator?.onLine !== false
-                && usesAutoRedirect() && (account || remembered)
+                && autoRedirect && remembered
                 && writeKey("sessionStorage", redirectMarkKey(), "1")) {
                 const target = readDeepLinkTargetFromUrl();
-                if (target) writeKey("sessionStorage", DEEP_LINK_SESSION_STORAGE_KEY, JSON.stringify(target));
-                const loginHint = remembered || account?.username;
-                await msal.loginRedirect({ scopes, ...(loginHint ? { loginHint } : {}) });
+                if (target && !writeKey("sessionStorage", DEEP_LINK_SESSION_STORAGE_KEY, JSON.stringify(target))) {
+                    removeKey("sessionStorage", redirectMarkKey());
+                    return { account, accessToken, interactive: false };
+                }
+                await msal.loginRedirect({ scopes, loginHint: remembered });
                 return { account: null, accessToken: null, redirected: true };
             }
             return { account, accessToken, interactive: Boolean(redirectResult?.account) };
