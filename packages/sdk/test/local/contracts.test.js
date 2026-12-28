@@ -30,9 +30,13 @@ import { createAddTool, createMultiplyTool } from "../helpers/fixtures.js";
 import { answersFor, SCRIPTED_MODEL, SCRIPTED_PROVIDER, useScriptedModel } from "../helpers/scripted-suite.mjs";
 import { systemText } from "../helpers/scripted-model.mjs";
 import { rootBinding } from "../helpers/identity-root-src.js";
+import { declareToolRows } from "../helpers/tool-rows-src.js";
+import { declareBuiltinToolIdentities } from "../../src/identity-registry.ts";
 
 const TIMEOUT = 180_000;
 const getEnv = useSuiteEnv(import.meta.url);
+// A deployment tool without an identity row is offered to nobody.
+declareToolRows("test_add", "test_multiply", "agent_secret", "caller_secret");
 /** The Copilot CLI picks its own tools by the model's name, so the scripted endpoint also serves this one. */
 const GPT_MODEL = "gpt-5.6-terra";
 /** The model calls one tool, then answers with what the tool returned. */
@@ -706,11 +710,11 @@ async function testGenericSessionsInheritFrameworkDefaultToolNames(env) {
     manager.setToolRegistry(new Map(
         EXPECTED_FRAMEWORK_DEFAULT_TOOL_NAMES.map((toolName) => [
             toolName,
-            defineTool(toolName, {
+            declareBuiltinToolIdentities(defineTool(toolName, {
                 description: `${toolName} test tool`,
                 parameters: { type: "object", properties: {} },
                 handler: async () => ({ ok: true, toolName }),
-            }),
+            })),
         ]),
     ));
 
