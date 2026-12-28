@@ -79,6 +79,12 @@ function spyClients(effects, children = []) {
 /** Runs one turn of `callerId` and calls `call(bridge)` inside it. */
 async function callInTurn(callerId, call, { children = [] } = {}) {
     const catalog = catalogFake();
+    // The catalog agrees with the listed parent link, so only the identity check can refuse.
+    catalog.getSession.mockImplementation(async (id) => {
+        const row = rowOf(id);
+        const listed = children.find((child) => child.sessionId === id);
+        return row && listed ? { ...row, parentSessionId: listed.parentSessionId ?? row.parentSessionId } : row;
+    });
     const effects = { enqueueEvent: vi.fn(async () => {}), cancelInstance: vi.fn(async () => {}), catalog };
     spyClients(effects, children);
     let result;

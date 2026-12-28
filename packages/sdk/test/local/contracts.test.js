@@ -29,6 +29,7 @@ import { validateSessionAfterTurn } from "../helpers/cms-helpers.js";
 import { createAddTool, createMultiplyTool } from "../helpers/fixtures.js";
 import { answersFor, SCRIPTED_MODEL, SCRIPTED_PROVIDER, useScriptedModel } from "../helpers/scripted-suite.mjs";
 import { systemText } from "../helpers/scripted-model.mjs";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 180_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -620,6 +621,7 @@ async function testFactsToolsAlwaysAvailable(env) {
     await worker.start();
 
     try {
+        await worker.catalog.createSession("facts-always-on-session", rootBinding());
         const managed = await worker.sessionManager.getOrCreate("facts-always-on-session", {
             boundAgentName: "coordinator",
             promptLayering: { kind: "app-agent" },
@@ -632,6 +634,7 @@ async function testFactsToolsAlwaysAvailable(env) {
         assertIncludes(JSON.stringify(toolNames), "delete_fact", "delete_fact should be available to every agent");
         assertIncludes(JSON.stringify(toolNames), "ps_list_agents", "named agents with no extra tools still receive admitted framework discovery");
 
+        await worker.catalog.createSession("facts-always-on-system-session", rootBinding());
         const systemManaged = await worker.sessionManager.getOrCreate("facts-always-on-system-session", {
             boundAgentName: "beta",
             promptLayering: { kind: "app-system-agent" },

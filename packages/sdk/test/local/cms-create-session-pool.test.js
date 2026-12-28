@@ -7,6 +7,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { useSuiteEnv } from "../helpers/local-env.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 import { PgSessionCatalog } from "../../src/cms.ts";
 
 const getEnv = useSuiteEnv(import.meta.url);
@@ -21,7 +22,7 @@ it.each([1, 2, 3])("many sessions created at the same moment in a new process, w
     try {
         await catalog.initialize();
         const ids = Array.from({ length: 8 }, () => randomUUID());
-        await Promise.all(ids.map((id) => catalog.createSession(id)));
+        await Promise.all(ids.map((id) => catalog.createSession(id, rootBinding())));
         expect((await catalog.listSessions()).map((row) => row.sessionId)).toEqual(expect.arrayContaining(ids));
     } finally {
         await catalog.close();
