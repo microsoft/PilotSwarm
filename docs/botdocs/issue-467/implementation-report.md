@@ -76,7 +76,7 @@ Every suite below ran on the committed merged head with `PS_TEST_SECOND_MODEL=az
 | `npm run build` (SDK, horizon-store, app web, app MCP) | PASS | 0 errors; product diff `+295 / -101` (396 changed, `+194` net) |
 | SDK + API unit (`test/unit/*.test.mjs`, `api/test/*.test.mjs`) | PASS | 3,686 passed, 0 failed, 1 skipped |
 | `packages/horizon-store` unit | PASS | 42 passed, 0 failed |
-| `packages/app` (tui, web, ui, mcp) | PASS | 2,640 passed, 0 failed, 19 skipped |
+| `packages/app` (web, ui, mcp) | PASS | 2,640 passed, 0 failed, 19 skipped |
 | `deploy-scripts` | PASS | 405 passed, 0 failed, 43 skipped |
 | `mcp-server` | PASS | 0 failed |
 | SDK `--project local` initial pass (PG16) | 427/461 files passed, 24 `test_setup` preflight errors | 4,590 passed (+4 expected fail), 0 assertion failures, 10 skipped files |
