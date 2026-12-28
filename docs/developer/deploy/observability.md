@@ -24,6 +24,7 @@ is enabled. The portal does not preload worker telemetry.
 | `OTEL_EXPORTER_OTLP_TIMEOUT` | `5000` | Bounded HTTP export timeout in milliseconds. |
 | `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` | SDK default | Standard OTLP Sum temporality preference. Use `cumulative` or `delta` only when the receiver supports it. |
 | `PILOTSWARM_OTEL_HISTOGRAMS` | `false` | `true` or `false`. Enables only PilotSwarm's three duration histograms when explicitly requested; it does not disable third-party instrumentation in the process. |
+| `PILOTSWARM_OTEL_DUROXIDE_METRICS` | `false` | Set to `true` on the worker process to export native Duroxide runtime counters. Requires worker OTLP metrics export. |
 
 This bootstrap uses only a shared OTLP HTTP base URL and headers for the
 selected signals. Invalid endpoints (including non-HTTP(S), userinfo, query,
@@ -96,6 +97,34 @@ its own latency in `provider_inference_operations.latency_ms` (migration 0101),
 shown as **Latency** in the Workflow node details and returned as `latencyMs` in
 the Workflow read API's `decisionInference` rows.
 
+### Native Duroxide counters
+
+When enabled, the bridge reads Duroxide's in-process snapshot on each OTLP
+collection. It sends the absolute counts as monotonic cumulative sums. If a
+counter stays at 4, the next export still reports 4. The standard temporality
+preference does not change these native sums or affect how they are sampled.
+
+These counters describe what Duroxide records, not distinct workload events.
+With the pinned Node binding (`0.2.4`), a local SQLite run reported six activity
+successes for three completed activities and two activity application errors
+for one failed activity. Orchestration starts can count turns. Completions can
+include failed executions and continue-as-new executions. Dispatcher and
+suborchestration fields can stay at zero even when work runs. The bridge does
+not correct or infer values. Validate these counters with your workload before
+using them for alerts.
+
+Each series has a numeric `duroxide.runtime.id` scoped to the worker process.
+A runtime restart starts a new series; use a unique `service.instance.id` to
+distinguish worker processes. The worker samples once before native shutdown
+for the next export. Work completed during the native drain may not be counted.
+
+| Metric | Additional labels |
+| --- | --- |
+| `duroxide.orchestration.starts`, `duroxide.orchestration.completions`, `duroxide.orchestration.failures`, `duroxide.orchestration.continued_as_new` | None |
+| `duroxide.activity.successes`, `duroxide.suborchestration.calls`, `duroxide.provider.errors` | None |
+| `duroxide.orchestration.errors`, `duroxide.activity.errors` | `category=application,infrastructure,configuration,poison` |
+| `duroxide.dispatcher.items_fetched` | `dispatcher=orchestrator,worker` |
+
 ## Build and deploy
 
 Build the existing worker image from the intended commit:
@@ -166,7 +195,8 @@ Other libraries can register metrics, including histograms, through their own or
 a shared provider. If a destination must receive only the five PilotSwarm
 counters, send PilotSwarm to a dedicated receiver and use this strict allowlist.
 It deliberately drops every metric name that is not listed, including future
-PilotSwarm metrics, rather than accepting a broad prefix.
+PilotSwarm metrics, rather than accepting a broad prefix. If you enable native
+Duroxide metrics, add the names you want to keep to the allowlist.
 
 This example requires the Contrib distribution, which contains
 `filterprocessor`; the core Collector distribution does not. It is pinned to
