@@ -238,7 +238,14 @@ export function resolveRepoAdoption(input: RepoAdoptionInput): RepoAdoption {
 
 /** Two reports name the same agents, skills and skips, from every source. */
 export function sameAdoption(a: WorkspaceAdoptionReport, b: WorkspaceAdoptionReport): boolean {
-    const key = (r: WorkspaceAdoptionReport) => JSON.stringify([r.agents, r.skills, r.skipped, r.personal ?? null, r.loaded ?? null]);
+    const groupKey = (g?: { agents: string[]; skills: string[] }) => (g && (g.agents.length || g.skills.length) ? [g.agents, g.skills] : null);
+    const key = (r: WorkspaceAdoptionReport) => JSON.stringify([
+        r.agents,
+        r.skills,
+        r.skipped.map((s) => [s.kind, s.file, s.name ?? null, s.reason, s.source ?? null]),
+        groupKey(r.personal),
+        groupKey(r.loaded),
+    ]);
     return key(a) === key(b);
 }
 

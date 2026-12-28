@@ -2198,6 +2198,12 @@ export function registerActivities(
         trace: (message: string) => void,
     ): Promise<string | undefined> => {
         const list = (value: unknown) => (Array.isArray(value) ? value : []);
+        const group = (value: unknown): { agents: string[]; skills: string[] } | undefined => {
+            if (!value || typeof value !== "object") return undefined;
+            const agents = list((value as any).agents);
+            const skills = list((value as any).skills);
+            return agents.length > 0 || skills.length > 0 ? { agents, skills } : undefined;
+        };
         const report: import("./types.js").WorkspaceAdoptionReport = session.getWorkspaceState().adoption ?? { agents: [], skills: [], skipped: [] };
         let previous: import("./types.js").WorkspaceAdoptionReport | null | undefined = session.getRecordedAdoption();
         if (previous === undefined) {
@@ -2205,10 +2211,21 @@ export function registerActivities(
             if (catalog) {
                 const [latest] = await catalog.getSessionEventsBefore(sessionId, Number.MAX_SAFE_INTEGER, 1, ["session.workspace_adopted"]).catch(() => []);
                 const data: any = latest?.data;
-                if (data) previous = { agents: list(data.agents), skills: list(data.skills), skipped: list(data.skipped) };
+                if (data) {
+                    const personal = group(data.personal);
+                    const loaded = group(data.loaded);
+                    previous = {
+                        agents: list(data.agents),
+                        skills: list(data.skills),
+                        skipped: list(data.skipped),
+                        ...(personal ? { personal } : {}),
+                        ...(loaded ? { loaded } : {}),
+                    };
+                }
             }
         }
-        const empty = report.agents.length === 0 && report.skills.length === 0 && report.skipped.length === 0;
+        const empty = report.agents.length === 0 && report.skills.length === 0 && report.skipped.length === 0
+            && !group(report.personal) && !group(report.loaded);
         if ((previous === null && empty) || (previous && sameAdoption(previous, report))) {
             session.setRecordedAdoption(previous);
             return undefined;

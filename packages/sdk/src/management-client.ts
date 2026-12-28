@@ -3253,36 +3253,46 @@ export class PilotSwarmManagementClient {
      */
     async getSessionWorkspace(sessionId: string): Promise<SessionWorkspaceView> {
         this._ensureStarted();
-        const types = ["session.workspace_changed", "session.workspace_unavailable", "session.workspace_available", "session.workspace_adopted", "session.workspace_defaults", "session.workspace_opened"];
         const WINDOW = 200;
-        const [fetched, turnStarted] = await Promise.all([
-            this._catalog!.getSessionEventsBefore(sessionId, Number.MAX_SAFE_INTEGER, WINDOW, types),
-            this._catalog!.getSessionEventsBefore(sessionId, Number.MAX_SAFE_INTEGER, 1, ["session.turn_started"]),
+        const read = (type: string, limit: number) =>
+            this._catalog!.getSessionEventsBefore(sessionId, Number.MAX_SAFE_INTEGER, limit, [type]);
+        const [changedRows, openedRows, unavailableRows, availableRows, adoptedRows, defaultsRows, turnStarted] = await Promise.all([
+            read("session.workspace_changed", WINDOW),
+            read("session.workspace_opened", WINDOW),
+            read("session.workspace_unavailable", 1),
+            read("session.workspace_available", 1),
+            read("session.workspace_adopted", 1),
+            read("session.workspace_defaults", 1),
+            read("session.turn_started", 1),
         ]);
-        const events = fetched
-            .slice()
+        const bySeq = (rows: any[], type: string) => rows
+            .filter((e: any) => e.eventType === type)
             .sort((a: any, b: any) => Number(a.seq) - Number(b.seq));
-        const latest = (type: string) => [...events].reverse().find((e: any) => e.eventType === type) as any;
-        const changed = latest("session.workspace_changed");
+        const latest = (rows: any[], type: string) => bySeq(rows, type).at(-1);
+        const changedEvents = bySeq(changedRows, "session.workspace_changed");
+        const openedEvents = bySeq(openedRows, "session.workspace_opened");
+        const events = [...changedEvents, ...openedEvents]
+            .sort((a: any, b: any) => Number(a.seq) - Number(b.seq));
+        const changed = changedEvents.at(-1);
         const workspace = (changed?.data?.workspace ?? null) as SessionWorkspace | null;
         const revision = Number(changed?.data?.revision ?? 0) || 0;
         // The revision the last turn ran under: the newest change before
         // that turn started. `adopted` and `defaults` are written by turns,
         // so a change from outside shows in `revision` before they follow.
         let turnRevision: number | null = null;
-        const lastTurn = turnStarted.find((e: any) => e.eventType === "session.turn_started") as any;
+        const lastTurn = latest(turnStarted, "session.turn_started");
         if (lastTurn) {
             const turnSeq = Number(lastTurn.seq);
-            let before = [...events].reverse().find((e: any) => e.eventType === "session.workspace_changed" && Number(e.seq) < turnSeq) as any;
-            if (!before && fetched.length >= WINDOW) {
+            let before = [...changedEvents].reverse().find((e: any) => Number(e.seq) < turnSeq) as any;
+            if (!before && changedEvents.length >= WINDOW) {
                 // The window may not reach back to that turn: ask for the one event.
-                const [older] = await this._catalog!.getSessionEventsBefore(sessionId, turnSeq, 1, ["session.workspace_changed"]);
-                before = older?.eventType === "session.workspace_changed" ? older : undefined;
+                const olderRows = await this._catalog!.getSessionEventsBefore(sessionId, turnSeq, 1, ["session.workspace_changed"]);
+                before = latest(olderRows.filter((e: any) => Number(e.seq) < turnSeq), "session.workspace_changed");
             }
             turnRevision = Number(before?.data?.revision ?? 0) || 0;
         }
-        const unavailable = latest("session.workspace_unavailable");
-        const available = latest("session.workspace_available");
+        const unavailable = latest(unavailableRows, "session.workspace_unavailable");
+        const available = latest(availableRows, "session.workspace_available");
         const boundary = Math.max(Number(available?.seq ?? 0), Number(changed?.seq ?? 0));
         const held = Boolean(workspace && unavailable && Number(unavailable.seq) > boundary);
         let heldPrompts = 0;
@@ -3290,9 +3300,9 @@ export class PilotSwarmManagementClient {
             const users = await this._catalog!.getSessionEventsBefore(sessionId, Number.MAX_SAFE_INTEGER, 200, ["user.message"]);
             heldPrompts = users.filter((e: any) => Number(e.seq) > boundary && e.data?.workspaceQueued === true).length;
         }
-        const adopted = latest("session.workspace_adopted");
+        const adopted = latest(adoptedRows, "session.workspace_adopted");
         // Section 4.11: the default folders of the last turn that changed them.
-        const defaults = readDefaultsRecord(latest("session.workspace_defaults")?.data);
+        const defaults = readDefaultsRecord(latest(defaultsRows, "session.workspace_defaults")?.data);
         // Paths, from the changes in order. A path holds while its folder
         // stays the same: the working folder's path survives a change of
         // extra folders only, and an extra folder that moved without a
