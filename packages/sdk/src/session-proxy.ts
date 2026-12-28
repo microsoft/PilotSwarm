@@ -5624,29 +5624,8 @@ export function registerActivities(
                             activityCtx.traceInfo(`[runTurn] session=${input.sessionId} base instructions not kept: ${errorMessage(error)}`);
                         }));
                     }
-                    if (event.eventType === "session.wait_started") {
-                        const data = (event.data ?? {}) as { reason?: string };
-                        void cmsRetryBestEffort(
-                            `runTurn.onEvent updateSession state=waiting session=${input.sessionId}`,
-                            () => catalog.updateSession(input.sessionId, {
-                                state: "waiting",
-                                waitReason: data.reason ?? null,
-                                lastActiveAt: new Date(),
-                            }),
-                            (msg) => activityCtx.traceInfo(msg),
-                        );
-                    } else if (event.eventType === "session.input_required_started") {
-                        const data = (event.data ?? {}) as { question?: string };
-                        void cmsRetryBestEffort(
-                            `runTurn.onEvent updateSession state=input_required session=${input.sessionId}`,
-                            () => catalog.updateSession(input.sessionId, {
-                                state: "input_required",
-                                waitReason: data.question ?? null,
-                                lastActiveAt: new Date(),
-                            }),
-                            (msg) => activityCtx.traceInfo(msg),
-                        );
-                    }
+                    // Issues #467/#625: keep the CMS session row "running" (with active_turn_index intact so Stop and
+                    // steered messages still reach the turn) until completeTurnWriteback writes waiting/input_required at turn end.
                     if (event.eventType === "assistant.usage" || event.eventType === "assistant.turn_start") {
                         // Both carry the bound model; usage is emitted per API
                         // call, so the last one seen is the model that served

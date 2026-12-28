@@ -97,7 +97,7 @@ Inside `runTurn()`:
 
 1. Add `private async abortBounded(timeoutMs = TURN_LOSS_ABORT_TIMEOUT_MS): Promise<boolean>` using `Promise.race` with a `.unref?.()`-ed timer cleared in `finally`.
 2. Replace `try { await this.copilotSession.abort(); } catch {}` in the two guard catch blocks (`TURN_INACTIVITY_ERROR_MARKER` and `"timed out"`) with `await this.abortBounded()`, logging via `opts?.trace?.(...)` if it timed out.
-3. Extend `ListedShell` with optional `id?: string; description?: string` populated in `listBackgroundShells`.
+3. Keep a private `knownShellLabels` map (`pid -> { id, description }`) populated in `listBackgroundShells` so pid-kill fallback logs name ended shells without touching `process-tree.ts`.
 4. Extend `cancelBackgroundTasks` with optional `onEnded?: (task: TurnHoldingTask) => void`, invoking it when a task is confirmed cancelled or killed by pid.
 5. Extend `endTurnShellsAfterLoss` with optional `trace?: (message: string) => void` and `reason?: string`. Collect deduplicated ended tasks from `cancelBackgroundTasks` or fallback pid kills and log one line via `trace` naming each ended task (id, description, run time).
 
@@ -111,7 +111,6 @@ Inside `runTurn()`:
 | Symbol | File and line | Commit |
 |---|---|---|
 | `backgroundTaskRuns` | `packages/sdk/src/managed-session.ts:655` | `25f8b38983` |
-| `ListedShell` interface | `packages/sdk/src/managed-session.ts:911` | `25f8b38983` |
 | `runTurn` wait tool handlers | `packages/sdk/src/managed-session.ts:2609-3886` | `25f8b38983` |
 | `assistant.idle` and inactivity watchdog | `packages/sdk/src/managed-session.ts:5345-5455` | `25f8b38983` |
 | Guard catch blocks | `packages/sdk/src/managed-session.ts:5941-5962` | `25f8b38983` |

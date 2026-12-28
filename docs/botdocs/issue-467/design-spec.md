@@ -142,7 +142,6 @@ Removing only the mid-turn `catalog.updateSession` call in `session-proxy.ts` pr
 | Exported constant (`managed-session.ts`) | `DEFAULT_BACKGROUND_TASK_REMINDER_MS` | 15-minute threshold after `assistant.idle` before sending one reminder. |
 | Exported constant (`managed-session.ts`) | `TURN_LOSS_ABORT_TIMEOUT_MS` | 5-second bound on `copilotSession.abort()` after inactivity or turn timeout. |
 | Internal test field (`ManagedSession`) | `backgroundTaskReminderMs` | `@internal` per-instance reminder threshold override for real-CLI tests (defaults to `DEFAULT_BACKGROUND_TASK_REMINDER_MS`). |
-| Optional metadata fields (`ListedShell`) | `id`, `description` | Optional shell task labels kept on `ListedShell` so pid-kill fallback logs can name ended shells. |
 
 ## Rules relaxed for this change
 
