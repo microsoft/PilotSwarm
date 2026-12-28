@@ -614,19 +614,14 @@ export function* processPrompt(
     // leaves the stash. A refused own prompt is dropped with every note derived from it; the turn still runs for what is
     // separately attributed (the independent notes, the held prompts, the invocation it carries), never with any of it.
     // TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla Dispatch, ReleaseStash, ReleasePending, KeepWake
-    const heldQueued = (state.budgetStash ?? []).filter((entry) => sessionMessageCheckNeeded(entry, runtime.input.sessionId));
-    // An older execution's held queued message may hold follow-ups merged into it: quarantined, never released
-    // (limit 4). TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla ReleaseStash (OlderComposite)
-    const heldQuarantined = new Set(heldQueued.filter((entry) => entry.olderCarry === true));
-    const heldToCheck = heldQueued.filter((entry) => !heldQuarantined.has(entry));
-    if (heldQuarantined.size > 0) {
-        const kept = (state.budgetStash ?? []).filter((entry) => !heldQuarantined.has(entry));
-        state.budgetStash = kept.length > 0 ? kept : null;
-        ctx.traceInfo(`[turn ${state.iteration}] ${heldQuarantined.size} held queued message(s) of an older execution quarantined`);
-    }
+    // An older execution's held queued message may hold follow-ups merged into it: released only between two sessions of
+    // the ambient default identity, otherwise quarantined (limit 4).
+    // TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla ReleaseStash (OlderComposite, DefaultPair)
+    const heldToCheck = (state.budgetStash ?? []).filter((entry) => sessionMessageCheckNeeded(entry, runtime.input.sessionId));
     const ownToCheck = queuedItem && !systemOnlyTurn;
     if (heldToCheck.length > 0 || ownToCheck) {
-        const items = [...(ownToCheck ? [{ prompt: promptText, sender, clientMessageIds }] : []), ...heldToCheck];
+        const items: Array<{ prompt?: string; sender?: unknown; clientMessageIds?: string[]; olderCarry?: boolean }> =
+            [...(ownToCheck ? [{ prompt: promptText, sender, clientMessageIds }] : []), ...heldToCheck];
         let decisions: any[] = [];
         try {
             const answer: any = yield runtime.manager.releaseSessionMessages({
@@ -636,6 +631,7 @@ export function* processPrompt(
                     sender: item.sender && typeof item.sender === "object" ? item.sender : null,
                     prompt: typeof item.prompt === "string" ? item.prompt : null,
                     provenOlder: !hasSessionMessageAdmission(item.clientMessageIds),
+                    ...(item.olderCarry === true ? { olderCarry: true } : {}),
                 })),
             });
             decisions = Array.isArray(answer?.decisions) ? answer.decisions : [];

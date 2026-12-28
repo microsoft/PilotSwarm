@@ -52,7 +52,7 @@ import { validClientMessageIds , noteMessageSender, applySenderAttribution, mayb
 import { intakeDueAtMs } from "./intake-machine.js";
 import { intakeArrival, intakeOwnTurn, intakeOwnTurnPrompt, intakeWantsTurn, latchIntakeTombstones, runIntakeWake } from "./intake-wiring.js";
 import { sessionMessageCheckNeeded } from "../session-message-admission.js";
-import { recheckQueuedSessionMessageItem, releaseQueuedMessage } from "./session-message-gate.js";
+import { recheckQueuedSessionMessageItem, releaseOlderCarriedMessage, releaseQueuedMessage } from "./session-message-gate.js";
 import {
     hasReadySignal,
     interruptSignalWait,
@@ -1837,10 +1837,12 @@ export function* decide(runtime: DurableSessionRuntime): Generator<any, boolean,
         state.pendingClientMessageIds = undefined;
         state.pendingSender = undefined;
         // 1.0.90 (Security round 6, limit 4): a queued message an older execution carried as its pending prompt may hold
-        // follow-ups merged into it, and cannot be split: it is quarantined, never released, and one fixed wake runs in
-        // its place (from trusted state: no text of it). TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla
-        // ReleasePending (OlderComposite)
-        if (pendingOlderCarry && sessionMessageCheckNeeded({ prompt, sender: pendingSender, clientMessageIds: pendingClientMessageIds }, runtime.input.sessionId)) {
+        // follow-ups merged into it, and cannot be split. Between two sessions of the ambient default identity (all an
+        // older execution knew) it is released whole; otherwise it is quarantined, never released, and one fixed wake
+        // runs in its place (from trusted state: no text of it). TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla
+        // ReleasePending (OlderComposite, DefaultPair)
+        if (pendingOlderCarry && sessionMessageCheckNeeded({ prompt, sender: pendingSender, clientMessageIds: pendingClientMessageIds }, runtime.input.sessionId)
+            && !(yield* releaseOlderCarriedMessage(runtime, { prompt, sender: pendingSender, clientMessageIds: pendingClientMessageIds }))) {
             ctx.traceInfo("[decide] an older execution's carried queued message was quarantined; one wake runs in its place");
             yield* processPrompt(runtime, OLDER_CARRY_WAKE_PROMPT, true, requiredTool);
             return true;

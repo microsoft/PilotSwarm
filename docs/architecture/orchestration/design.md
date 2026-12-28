@@ -372,7 +372,8 @@ activity, each time a fresh call, so an earlier allow is never reused:
 The check reads the catalog then: both sessions live, the configuration the
 same as the admitting one, and the interaction rule for the message's
 operation (for a legacy message, the operations it can be, and only when an
-older execution is proven to have carried it). A Workflow message is rechecked
+older execution is proven to have carried it, or when both sessions run as the
+ambient default identity). A Workflow message is rechecked
 against its outbox row: the same run, recipient and mode, and
 `deliveryReleaseRefusal` now. A refused item is dropped alone (it never merges
 with another prompt): nothing enters the recipient's duplicate window, nothing
@@ -387,9 +388,12 @@ the message's text: the turn still runs once for the note, the held prompts and
 any invocation it carries, as a system-only turn. Every note derived from a
 refused item (a `[SYSTEM: ...]` block in its text) is dropped with it, and a
 queued item's text is never traced. A queued message an older execution carried
-(an input without `queuedMessagesSeparated`) may hold merged follow-ups: it is
-quarantined, and one fixed wake (`OLDER_CARRY_WAKE_PROMPT`) runs in place of a
-pending one. A failed check refuses. TLA+:
+(an input without `queuedMessagesSeparated`) may hold merged follow-ups. Between
+two sessions of the ambient default identity (the only one an older release
+knew) it is released whole under the interaction rule, so an upgrade loses no
+message that was in flight; otherwise it is quarantined, and one fixed wake
+(`OLDER_CARRY_WAKE_PROMPT`) runs in place of a pending one. Two session messages
+merged into one item have no single sender and stay quarantined. A failed check refuses. TLA+:
 `docs/formal/session-messaging/QueuedSessionMessage.tla`.
 
 ### Prompt timer-interrupt augmentation

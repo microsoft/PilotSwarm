@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { SessionCatalog, SessionRow } from "./cms.js";
 import { formatOwnerLabel } from "./session-owner-utils.js";
 import { agentSender } from "./message-sender.js";
-import { checkSessionInteraction, interactionAllowed, interactionParty, type SessionIdentity } from "./identity-sessions.js";
+import { DEFAULT_IDENTITY_MODE, checkSessionInteraction, interactionAllowed, interactionParty, type SessionIdentity } from "./identity-sessions.js";
 import { IDENTITY_REGISTRY_MISMATCH, identityRegistry } from "./identity-registry.js";
 import { parseSessionOrchestrationPatch } from "./orchestration-version.js";
 import {
@@ -221,7 +221,20 @@ export async function recheckQueuedSessionMessage(catalog: { getSessionIdentity?
 }
 
 /** One protected input of a dispatch, as the recipient's queue stored it. */
-export interface QueuedReleaseItem { clientMessageIds: string[]; sender: unknown; prompt: string | null; provenOlder: boolean }
+export interface QueuedReleaseItem {
+    clientMessageIds: string[]; sender: unknown; prompt: string | null; provenOlder: boolean;
+    /** An execution before 1.0.90 carried it, so follow-ups may be merged into its text. */
+    olderCarry?: boolean;
+}
+
+/**
+ * Whether both sessions run as the ambient default identity. An execution or a sender before 1.0.90 knew no other, so
+ * between two such sessions a message without an admission, or one carried with follow-ups merged into it, holds
+ * nothing another identity owns: it is released under the ordinary pair rule instead of being lost at the upgrade.
+ * TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla DefaultPair
+ */
+const bothAmbientDefault = (from: SessionIdentity | null, to: SessionIdentity | null): boolean =>
+    [from, to].every((party) => party?.mode === DEFAULT_IDENTITY_MODE && party.binding === "ambient") && from!.identity === to!.identity;
 
 type ReleaseCatalog = {
     getSessionIdentity?(sessionId: string): Promise<SessionIdentity | null>;
@@ -246,14 +259,16 @@ export async function decideQueuedRelease(catalog: ReleaseCatalog, store: Parame
     const recipient = recipientSessionId;
     type Prepared =
         | { done: SessionMessageRefusal; origin: string | null }
-        | { kind: "message"; subject: { origin: string; kinds: QueuedSessionMessageKind[] } }
-        | { kind: "workflow"; mode: "send" | "request"; workflowSessionId: string; runId: string; nodeExecutionId: string };
+        // unless: the refusal that stands unless both sessions run as the ambient default identity.
+        | { kind: "message"; subject: { origin: string; kinds: QueuedSessionMessageKind[] }; unless?: SessionMessageRefusal }
+        | { kind: "workflow"; unless?: SessionMessageRefusal; mode: "send" | "request"; workflowSessionId: string; runId: string; nodeExecutionId: string };
     const prepared: Prepared[] = items.map((item) => {
         const ids = Array.isArray(item?.clientMessageIds) ? item.clientMessageIds.filter((id): id is string => typeof id === "string") : [];
         const found = queuedMessageClassOf({ prompt: item?.prompt, sender: item?.sender, clientMessageIds: ids }, recipient);
         if (found === null || found.class === "quarantine") return { done: SESSION_MESSAGE_REFUSALS.QUARANTINED, origin: null };
+        const merged = item?.olderCarry === true ? { unless: SESSION_MESSAGE_REFUSALS.QUARANTINED } : {};
         if (found.class === "workflow") {
-            return { kind: "workflow", mode: found.mode, workflowSessionId: found.workflowSessionId, runId: found.runId, nodeExecutionId: found.nodeExecutionId };
+            return { kind: "workflow", ...merged, mode: found.mode, workflowSessionId: found.workflowSessionId, runId: found.runId, nodeExecutionId: found.nodeExecutionId };
         }
         const sender = item?.sender && typeof item.sender === "object" && (item.sender as any).kind === "agent"
             && typeof (item.sender as any).sessionId === "string" ? (item.sender as any).sessionId as string : null;
@@ -264,9 +279,13 @@ export async function decideQueuedRelease(catalog: ReleaseCatalog, store: Parame
         });
         // An admission naming another session than its stamped sender is refused, and nobody is told.
         const trusted = found.class === "legacy" ? found.originSessionId : admission && !("invalid" in admission) && admission.originSessionId === sender ? sender : null;
+        if (found.class === "legacy" && subject === SESSION_MESSAGE_REFUSALS.ADMISSION_MISSING) {
+            // Queued by a sender of an earlier release and first seen by this one.
+            return { kind: "message", subject: { origin: found.originSessionId, kinds: found.kinds }, unless: subject };
+        }
         if (typeof subject === "string") return { done: subject, origin: trusted };
         if (!subject.origin || !recipient || subject.origin === recipient || subject.kinds.length === 0) return { done: SESSION_MESSAGE_REFUSALS.PARTY_UNAVAILABLE, origin: trusted };
-        return { kind: "message", subject };
+        return { kind: "message", subject, ...merged };
     });
     const originOf = (entry: Prepared): string | null => ("done" in entry ? entry.origin : entry.kind === "workflow" ? entry.workflowSessionId : entry.subject.origin);
     const checked = prepared.filter((entry) => !("done" in entry));
@@ -301,6 +320,7 @@ export async function decideQueuedRelease(catalog: ReleaseCatalog, store: Parame
             return prepared.map((entry) => {
                 const origin = originOf(entry);
                 if ("done" in entry) return { reason: entry.done, origin };
+                if (entry.unless && !bothAmbientDefault(after.get(origin!) ?? null, to)) return { reason: entry.unless, origin };
                 if (entry.kind === "workflow") {
                     const stored = workflow.get(entry) ?? null;
                     if (stored !== null) return { reason: stored, origin };

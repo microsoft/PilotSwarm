@@ -30,13 +30,16 @@ Safety:
   origin is trusted and the pair rule, the admitting configuration and both
   parties allow it then.
 - `NoFreshLegacy`: a message without an admission is used only when an older
-  execution carried it.
+  execution carried it, or between two sessions of the ambient default identity
+  (`DefaultPair`; `session-messages.ts` `bothAmbientDefault`).
 - `NoRecipientTrace`: a refused message leaves nothing on the recipient (no
   duplicate-window entry, no suppression record).
 - `NoLostWake`: a follow-up wake queued behind a carried message survives that
   message's refusal (for an older composite: one fixed wake in its place).
 - `NoOlderCompositeRelease`: an older execution's composite pending prompt is
-  never released.
+  released only between two such sessions.
+- `NoDefaultLoss`: an upgrade loses no message in flight between two such
+  sessions that may still talk.
 
 Run `./run-tlc.sh` with `TLA2TOOLS` naming `tla2tools.jar`; it writes the cfg
 files (git-ignored) and prints each case.
@@ -44,6 +47,8 @@ files (git-ignored) and prints each case.
 | Case | Expected | Meaning |
 |---|---|---|
 | `main`, `main_legacy` | PASS | the 1.0.90 code; `main_legacy` with an item a 1.0.88 execution left in the FIFO, a carried item with no trusted origin and an older composite pending prompt |
+| `main_default` | PASS | the same between two sessions of the ambient default identity: a message of the older release is released |
+| `quarantine_default` | VIOLATED | the older release's messages are dropped between those sessions too |
 | `main_old_recipient` | PASS | a recipient without the release recheck: nothing is queued for it |
 | `arrival_only` | VIOLATED | checked only on arrival: a change while it waits is not seen |
 | `v1088_nocheck` | VIOLATED | 1.0.88: no recheck at all |
@@ -63,7 +68,7 @@ files (git-ignored) and prints each case.
 | `hold_allow_across_report` | VIOLATED | the release keeps an allow while it reports another item's refusal, and a change during the report is not seen |
 | `trust_older_composite` | VIOLATED | an older composite pending prompt is released |
 | `no_older_wake` | VIOLATED | the quarantined older composite's wake is lost |
-| `witness_*` | VIOLATED | non-vacuity: an exposure, a drop after a change, a released legacy item, a released retry, a released held prompt, a released Workflow message, a delivered wake and a refusal report during a release are reachable |
+| `witness_*` | VIOLATED | non-vacuity: an exposure, a drop after a change, a released legacy item, a released retry, a released held prompt, a released Workflow message, a delivered wake, a refusal report during a release and, between two default sessions, a released older composite and a released message of an older sender are reachable |
 
 ## Last run
 

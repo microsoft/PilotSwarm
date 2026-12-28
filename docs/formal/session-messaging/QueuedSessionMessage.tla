@@ -54,6 +54,8 @@ CONSTANTS CheckArrival, CheckRelease, ReuseAllow, RecheckRetry, TrustFreshLegacy
           FinalCheck, RecheckStash, CheckWorkflow, TrustNoOrigin, NoOriginCarried, KeepWake, DedupFirst, WindowOnRefusal,
           OldRecipient, FenceWorkflow, KeepDerivedNote, SplitDecision, OlderComposite, TrustOlderComposite, OlderWake,
           HoldAllowAcrossReport,
+          DefaultPair,         \* both sessions run as the ambient default identity, all an older release knew
+          ReleaseDefaultOlder, \* the code: between them a message of the older release is released, not lost
           MaxMsgs, MaxChanges
 
 VARIABLES policy, config, live,
@@ -70,6 +72,7 @@ VARIABLES policy, config, live,
           exposures, stashExposures, wfExposures, retriesReleased, legacyExposures, wakesDelivered, \* witnesses
           bad, freshLegacy, trace, wakeLost,
           stashOk,  \* SplitDecision: the held prompt's decision, taken before its release
+          olderLost, \* an older release's message was dropped although it was authorized then
           pendingOlder, olderReleased, \* the pending prompt is an older execution's composite; it was released
           sent, changes, dropped, redelivered,
           reporting, \* the release is reporting another item's refusal before it returns
@@ -78,13 +81,13 @@ VARIABLES policy, config, live,
 
 vars == <<policy, config, live, queue, fifo, taken, pending, wake, stash, retry, last, window, log,
           exposures, stashExposures, wfExposures, retriesReleased, legacyExposures, wakesDelivered,
-          bad, freshLegacy, trace, wakeLost, stashOk, pendingOlder, olderReleased, sent, changes, dropped, redelivered,
+          bad, freshLegacy, trace, wakeLost, stashOk, olderLost, pendingOlder, olderReleased, sent, changes, dropped, redelivered,
           reporting, heldAllow, reports>>
 
 rep == <<reporting, heldAllow, reports>>
 
 witnesses == <<exposures, stashExposures, wfExposures, retriesReleased, legacyExposures, wakesDelivered>>
-flags == <<bad, freshLegacy, trace, wakeLost, stashOk, pendingOlder, olderReleased>>
+flags == <<bad, freshLegacy, trace, wakeLost, stashOk, olderLost, pendingOlder, olderReleased>>
 
 Msg == [id : 0..MaxMsgs, adm : BOOLEAN, wf : BOOLEAN, cfg : {1, 2}, older : BOOLEAN, origin : BOOLEAN, ok : BOOLEAN, failed : BOOLEAN]
 
@@ -94,7 +97,10 @@ Authorized(m) == m.origin /\ policy = "allow" /\ live /\ ((m.adm \/ m.wf) => m.c
 \* The recheck as the activity decides it, now (recheckQueuedSessionMessage / recheckQueuedWorkflowMessage).
 Allowed(m, provenOlder) ==
     /\ m.origin /\ policy = "allow" /\ live
-    /\ IF m.adm \/ m.wf THEN m.cfg = config ELSE provenOlder
+    /\ IF m.adm \/ m.wf THEN m.cfg = config ELSE provenOlder \/ (DefaultPair /\ ReleaseDefaultOlder)
+
+\* An older release's message (no admission) dropped although it may be used now.
+Lost(m) == ~m.adm /\ ~m.wf /\ Authorized(m)
 
 ProvenOlder(m) == ~m.adm /\ ~m.wf /\ (m.older \/ TrustFreshLegacy)
 
@@ -114,7 +120,7 @@ Init ==
     /\ queue = <<>> /\ taken = <<>> /\ stash = <<>> /\ retry = <<>> /\ last = <<>>
     \* An older execution's pending prompt: a legacy message merged with a follow-up wake.
     /\ pending = (IF OlderComposite THEN << [id |-> 0, adm |-> FALSE, wf |-> FALSE, cfg |-> 1, older |-> TRUE, origin |-> TRUE, ok |-> FALSE, failed |-> FALSE] >> ELSE <<>>)
-    /\ wake = OlderComposite /\ pendingOlder = OlderComposite /\ olderReleased = FALSE /\ stashOk = FALSE
+    /\ wake = OlderComposite /\ pendingOlder = OlderComposite /\ olderReleased = FALSE /\ stashOk = FALSE /\ olderLost = FALSE
     /\ window = {} /\ log = <<>>
     /\ fifo = (IF LegacyCarried THEN << [id |-> 0, adm |-> FALSE, wf |-> FALSE, cfg |-> 1, older |-> TRUE, origin |-> TRUE, ok |-> FALSE, failed |-> FALSE] >> ELSE <<>>)
               \o (IF NoOriginCarried THEN << [id |-> 0, adm |-> FALSE, wf |-> FALSE, cfg |-> 1, older |-> TRUE, origin |-> FALSE, ok |-> FALSE, failed |-> FALSE] >> ELSE <<>>)
@@ -166,14 +172,14 @@ Arrive ==
           /\ IF DedupFirst /\ dup
              \* the fault: suppressed (and recorded with its ids) before the recheck
              THEN /\ trace' = (trace \/ ~Authorized(m)) /\ dropped' = dropped + 1
-                  /\ UNCHANGED <<fifo, window>>
+                  /\ UNCHANGED <<fifo, window, olderLost>>
              ELSE IF ~pass
-                  THEN /\ dropped' = dropped + 1 /\ UNCHANGED fifo
+                  THEN /\ dropped' = dropped + 1 /\ UNCHANGED fifo /\ olderLost' = (olderLost \/ Lost(m))
                        /\ IF WindowOnRefusal THEN /\ window' = window \cup {m.id} /\ trace' = TRUE
                                              ELSE UNCHANGED <<window, trace>>
-                  ELSE IF dup THEN /\ dropped' = dropped + 1 /\ UNCHANGED <<fifo, window, trace>>
+                  ELSE IF dup THEN /\ dropped' = dropped + 1 /\ UNCHANGED <<fifo, window, trace, olderLost>>
                   ELSE /\ fifo' = Append(fifo, [m EXCEPT !.ok = TRUE]) /\ window' = window \cup {m.id}
-                       /\ UNCHANGED <<trace, dropped>>
+                       /\ UNCHANGED <<trace, dropped, olderLost>>
     /\ UNCHANGED <<policy, config, live, taken, pending, wake, stash, retry, last, log, witnesses, bad, freshLegacy, wakeLost, stashOk, pendingOlder, olderReleased, sent, changes, redelivered>>
     /\ UNCHANGED rep
 
@@ -198,7 +204,7 @@ Take ==
           /\ IF pass THEN /\ taken' = << m >> /\ UNCHANGED dropped
                      ELSE /\ dropped' = dropped + 1 /\ UNCHANGED taken
     /\ NoExpose
-    /\ UNCHANGED <<policy, config, live, queue, pending, wake, stash, retry, last, window, log, wakesDelivered, trace, wakeLost, stashOk, pendingOlder, olderReleased, sent, changes, redelivered>>
+    /\ UNCHANGED <<policy, config, live, queue, pending, wake, stash, retry, last, window, log, wakesDelivered, trace, wakeLost, stashOk, olderLost, pendingOlder, olderReleased, sent, changes, redelivered>>
     /\ UNCHANGED rep
 
 \* TLA+ (code): orchestration/turn.ts processPrompt, the final release after the last wait of the preparation. The turn
@@ -228,7 +234,7 @@ Dispatch ==
           \/ /\ reports < 1
              /\ reporting' = TRUE /\ heldAllow' = pass /\ reports' = reports + 1
              /\ UNCHANGED <<taken, last, stash, dropped>> /\ NoExpose
-    /\ UNCHANGED <<policy, config, live, queue, fifo, pending, wake, retry, window, log, wakesDelivered, trace, wakeLost, stashOk, pendingOlder, olderReleased, sent, changes, redelivered>>
+    /\ UNCHANGED <<policy, config, live, queue, fifo, pending, wake, retry, window, log, wakesDelivered, trace, wakeLost, stashOk, olderLost, pendingOlder, olderReleased, sent, changes, redelivered>>
 
 \* TLA+ (code): session-proxy.ts releaseQueued, the report of a refusal ends: the items the release still allows are
 \* decided again (the next Dispatch step decides afresh). The HoldAllowAcrossReport fault releases on the decision
@@ -239,7 +245,7 @@ ReportRefusal ==
        THEN DispatchOutcome(taken[1], heldAllow)
        ELSE /\ reporting' = FALSE /\ heldAllow' = FALSE
             /\ UNCHANGED <<taken, last, stash, dropped, reports>> /\ NoExpose
-    /\ UNCHANGED <<policy, config, live, queue, fifo, pending, wake, retry, window, log, wakesDelivered, trace, wakeLost, stashOk, pendingOlder, olderReleased, sent, changes, redelivered>>
+    /\ UNCHANGED <<policy, config, live, queue, fifo, pending, wake, retry, window, log, wakesDelivered, trace, wakeLost, stashOk, olderLost, pendingOlder, olderReleased, sent, changes, redelivered>>
 
 \* TLA+ (code): orchestration/turn.ts processPrompt, each held prompt rechecked before the dispatch that folds it in.
 \* The SplitDecision fault: a held prompt's decision is taken on its own, before the release that uses it (as when each
@@ -248,7 +254,7 @@ PreDecideStash ==
     /\ SplitDecision /\ stash /= <<>> /\ ~stashOk
     /\ stashOk' = Check(RecheckStash, stash[1], ProvenOlder(stash[1]))
     /\ UNCHANGED <<policy, config, live, queue, fifo, taken, pending, wake, stash, retry, last, window, log, witnesses,
-                   bad, freshLegacy, trace, wakeLost, pendingOlder, olderReleased, sent, changes, dropped, redelivered>>
+                   bad, freshLegacy, trace, wakeLost, olderLost, pendingOlder, olderReleased, sent, changes, dropped, redelivered>>
     /\ UNCHANGED rep
 
 ReleaseStash ==
@@ -259,7 +265,7 @@ ReleaseStash ==
           /\ IF pass THEN /\ Expose(m, "stash") /\ UNCHANGED dropped
                      ELSE /\ dropped' = dropped + 1 /\ NoExpose
           /\ stashOk' = FALSE
-    /\ UNCHANGED <<policy, config, live, queue, fifo, taken, pending, wake, retry, last, window, log, wakesDelivered, trace, wakeLost, pendingOlder, olderReleased, sent, changes, redelivered>>
+    /\ UNCHANGED <<policy, config, live, queue, fifo, taken, pending, wake, retry, last, window, log, wakesDelivered, trace, wakeLost, olderLost, pendingOlder, olderReleased, sent, changes, redelivered>>
     /\ UNCHANGED rep
 
 \* A taken message carried as the pending prompt (a continue-as-new before its turn), with a follow-up wake behind it.
@@ -276,7 +282,8 @@ ReleasePending ==
     /\ LET m == pending[1]
            pass == Check(FinalCheck, m, ProvenOlder(m))
        IN /\ pending' = <<>> /\ wake' = FALSE /\ pendingOlder' = FALSE
-          /\ IF pendingOlder /\ ~TrustOlderComposite
+          /\ olderLost' = (olderLost \/ (pendingOlder /\ Lost(m) /\ ~TrustOlderComposite /\ ~(DefaultPair /\ ReleaseDefaultOlder)))
+          /\ IF pendingOlder /\ ~TrustOlderComposite /\ ~(DefaultPair /\ ReleaseDefaultOlder /\ pass)
              \* TLA+ (code): orchestration/queue.ts decide, an older execution's carried queued message: quarantined, never
              \* released; one fixed wake (OLDER_CARRY_WAKE_PROMPT, from trusted state) runs in its place.
              THEN /\ dropped' = dropped + 1 /\ NoExpose /\ UNCHANGED olderReleased
@@ -305,7 +312,7 @@ Retry ==
        IN /\ retry' = <<>>
           /\ IF pass THEN /\ Expose(m, "retry") /\ UNCHANGED dropped
                      ELSE /\ dropped' = dropped + 1 /\ NoExpose
-    /\ UNCHANGED <<policy, config, live, queue, fifo, taken, pending, wake, stash, last, window, log, wakesDelivered, trace, wakeLost, stashOk, pendingOlder, olderReleased, sent, changes, redelivered>>
+    /\ UNCHANGED <<policy, config, live, queue, fifo, taken, pending, wake, stash, last, window, log, wakesDelivered, trace, wakeLost, stashOk, olderLost, pendingOlder, olderReleased, sent, changes, redelivered>>
     /\ UNCHANGED rep
 
 Next == Send \/ WfSend \/ OldSend \/ Redeliver \/ Hostile \/ Arrive \/ Take \/ Dispatch \/ ReportRefusal \/ PreDecideStash \/ ReleaseStash \/ Carry \/ ReleasePending \/ Fail \/ Retry
@@ -319,14 +326,17 @@ TypeOK ==
 \* Safety: no text is used unless its origin is trusted and the pair rule, the admitting configuration and both parties
 \* allow it then.
 NoUnauthorizedExposure == ~bad
-\* Safety: a message without an admission is used only when an older execution carried it.
-NoFreshLegacy == ~freshLegacy
+\* Safety: a message without an admission is used only when an older execution carried it, or between two default sessions.
+NoFreshLegacy == DefaultPair \/ ~freshLegacy
 \* Safety: a refused message leaves nothing on the recipient (no duplicate-window entry, no suppression record).
 NoRecipientTrace == ~trace
 \* Safety: a follow-up wake queued behind a carried message is not lost when that message is refused.
 NoLostWake == ~wakeLost
-\* Safety: an older execution's composite pending prompt (a message merged with a follow-up) is never released.
-NoOlderCompositeRelease == ~olderReleased
+\* Safety: an older execution's composite pending prompt (a message merged with a follow-up) is released only between two
+\* default sessions.
+NoOlderCompositeRelease == DefaultPair \/ ~olderReleased
+\* The user's promise: an upgrade loses no message in flight between two default sessions that may still talk.
+NoDefaultLoss == DefaultPair => ~olderLost
 
 \* Non-vacuity witnesses: each must be VIOLATED (the state is reachable).
 NoExposure == exposures = 0
@@ -337,4 +347,6 @@ NoStashReleased == stashExposures = 0
 NoWorkflowReleased == wfExposures = 0
 NoWakeDelivered == wakesDelivered = 0
 NoReportRound == ~reporting
+NoOlderReleased == ~olderReleased
+NoFreshLegacyReleased == ~freshLegacy
 =====================================================================================

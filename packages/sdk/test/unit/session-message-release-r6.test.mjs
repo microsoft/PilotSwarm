@@ -88,6 +88,26 @@ test("R6-TOGETHER: a party that loses permission while a later item is checked i
         .map(d => d.reason), [R.CHECK_UNAVAILABLE, R.QUARANTINED]);
 });
 
+test("R6-DEFAULT: at an upgrade, a message of the earlier release is released only between two sessions of the ambient default identity", async (t) => {
+    const policy = { deny: new Set() };
+    configure(t, policy);
+    const fresh = { clientMessageIds: [], sender: agent(A), prompt: header(A, "a"), provenOlder: false };
+    const items = [fresh, { ...fresh, provenOlder: true, olderCarry: true }, { ...fromWf(), olderCarry: true }];
+    const decided = async (live) => (await decideQueuedRelease(catalogOf(live), workflowStore(), SELF, items)).map(d => d.reason);
+    const live = { [A]: managed(A), [B]: managed(B), [WF]: managed(WF) };
+    const closed = [R.ADMISSION_MISSING, R.QUARANTINED, R.QUARANTINED];
+    assert.deepEqual(await decided(live), [null, null, null]);
+    for (const party of [{ mode: "user", binding: "owner-token-broker", identity: "user" }, { identity: "another" }, { binding: null }]) {
+        assert.deepEqual(await decided({ ...live, [SELF]: { ...managed(SELF), ...party } }), closed, JSON.stringify(party));
+    }
+    assert.deepEqual((await decided({ ...live, [A]: { ...managed(A), mode: "user", binding: "owner-token-broker" } })).slice(0, 2), closed.slice(0, 2));
+    // The ordinary pair rule still applies.
+    policy.deny.add(A);
+    assert.deepEqual((await decided(live)).slice(0, 2), [R.REFUSED, R.REFUSED]);
+    // Two messages merged into one have no single origin: still quarantined.
+    assert.equal((await decideQueuedRelease(catalogOf(live), workflowStore(), SELF, [{ ...items[1], prompt: `${header(A, "a")}\n${header(C, "c")}` }]))[0].reason, R.QUARANTINED);
+});
+
 // ─── The orchestration's side ───────────────────────────────────────────────
 
 function fakeRuntime(input = { sessionId: SELF, config: {}, iteration: 0 }, setup = () => {}) {
@@ -189,13 +209,14 @@ test("R6-DRAIN: nothing is added to a queued message's text on arrival; the time
     assert.ok(runtime.state.interruptedWaitTimer, "the interrupted timer is still kept for its auto-resume");
 });
 
-test("R6-OLDER: a queued message an older execution carried is quarantined, never released; one fixed wake runs in place of a pending one", () => {
+test("R6-OLDER: a queued message an older execution carried is quarantined unless both sessions are default; one fixed wake runs in place of a pending one", () => {
     const message = { prompt: header(A, "OLDER-TEXT\n\nmerged follow-up"), sender: agent(A), clientMessageIds: [] };
     // An older execution's continue-as-new input: no queuedMessagesSeparated.
     const older = fakeRuntime({ sessionId: SELF, config: {}, iteration: 3, prompt: message.prompt, sender: message.sender });
     assert.equal(older.runtime.state.pendingPromptOlderCarry, true);
-    const calls = drive(decide(older.runtime), () => ALLOW);
-    assert.equal(calls.some(call => /recheckSessionMessage|releaseSessionMessages/.test(call?.kind ?? "")), false, "never offered for release");
+    const QUARANTINED = { allow: false, reason: R.QUARANTINED };
+    const calls = drive(decide(older.runtime), () => QUARANTINED);
+    assert.deepEqual(releases(calls).map(call => call.input.items.map(item => [item.olderCarry, item.provenOlder])), [[[true, true]]], "offered once, as an older composite");
     const ran = turns(calls);
     assert.equal(ran.length, 1);
     assert.match(sent(ran[0].args[0]), new RegExp(OLDER_CARRY_WAKE_PROMPT.slice(9, 40)));
@@ -205,9 +226,14 @@ test("R6-OLDER: a queued message an older execution carried is quarantined, neve
     assert.equal(current.runtime.state.pendingPromptOlderCarry, false);
     assert.equal(releases(drive(decide(current.runtime), () => ALLOW)).length, 1);
     assert.equal(buildContinueInput(current.runtime, { prompt: "next" }).queuedMessagesSeparated, true);
-    // Held by an older execution: quarantined, not offered, not folded in.
+    // Between two default sessions it is released whole: the message is delivered, not lost.
+    const kept = fakeRuntime({ sessionId: SELF, config: {}, iteration: 3, prompt: message.prompt, sender: message.sender });
+    const keptTurns = turns(drive(decide(kept.runtime), () => ALLOW));
+    assert.equal(keptTurns.length, 1);
+    assert.ok(sent(keptTurns[0].args[0]).includes("OLDER-TEXT"));
+    // Held by an older execution: refused, not folded in.
     const held = fakeRuntime({ sessionId: SELF, config: {}, iteration: 3, budgetStash: [{ prompt: message.prompt, sender: message.sender }, { prompt: "a person's held words" }] });
-    const heldCalls = drive(processPrompt(held.runtime, "[SYSTEM: The provider budget is available again.]", true), () => ALLOW);
-    assert.equal(releases(heldCalls).length, 0);
+    const heldCalls = drive(processPrompt(held.runtime, "[SYSTEM: The provider budget is available again.]", true), item => (item.olderCarry ? QUARANTINED : ALLOW));
+    assert.equal(releases(heldCalls).length, 1);
     assert.deepEqual(turns(heldCalls)[0].args[3].stashedPrompts, ["a person's held words"]);
 });

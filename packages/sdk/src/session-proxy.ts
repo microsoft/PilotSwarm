@@ -2037,7 +2037,7 @@ export function createSessionManagerProxy(
          * its own allow or deny. TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla Dispatch, ReleaseStash
          */
         releaseSessionMessages(input: { recipientSessionId: string; items: Array<{ clientMessageIds: string[]; sender: unknown;
-            prompt: string | null; provenOlder: boolean }> }) {
+            prompt: string | null; provenOlder: boolean; olderCarry?: boolean }> }) {
             return ctx.scheduleActivity("releaseSessionMessages", input);
         },
         /** Compute the next wall-clock cron fire in an activity so tzdata-dependent results are recorded in history. */
@@ -8751,6 +8751,7 @@ export function registerActivities(
     const releaseItemOf = (input: any): QueuedReleaseItem => ({
         clientMessageIds: Array.isArray(input?.clientMessageIds) ? input.clientMessageIds : [],
         sender: input?.sender ?? null, prompt: typeof input?.prompt === "string" ? input.prompt : null, provenOlder: input?.provenOlder === true,
+        ...(input?.olderCarry === true ? { olderCarry: true } : {}),
     });
     runtime.registerActivity("recheckSessionMessage", async (
         activityCtx: any,
@@ -8763,7 +8764,7 @@ export function registerActivities(
     });
     runtime.registerActivity("releaseSessionMessages", async (
         activityCtx: any,
-        input: { recipientSessionId: string; items: Array<{ clientMessageIds: string[]; sender: unknown; prompt: string | null; provenOlder: boolean }> },
+        input: { recipientSessionId: string; items: Array<{ clientMessageIds: string[]; sender: unknown; prompt: string | null; provenOlder: boolean; olderCarry?: boolean }> },
     ): Promise<{ decisions: Array<{ allow: true } | { allow: false; reason: SessionMessageRefusal }> }> => {
         const items = Array.isArray(input?.items) ? input.items.map(releaseItemOf) : [];
         return { decisions: await releaseQueued(activityCtx, String(input?.recipientSessionId || ""), "release", items) };

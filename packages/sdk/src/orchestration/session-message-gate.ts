@@ -33,6 +33,27 @@ export function* recheckQueuedSessionMessageItem(
     return false;
 }
 
+/**
+ * An item an execution before 1.0.90 carried, which may hold follow-ups merged into it: released only between two
+ * sessions of the ambient default identity (session-messages.ts bothAmbientDefault), otherwise quarantined.
+ * TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla ReleasePending (OlderComposite, DefaultPair)
+ */
+export function* releaseOlderCarriedMessage(
+    runtime: DurableSessionRuntime,
+    item: { prompt?: unknown; sender?: unknown; clientMessageIds?: unknown },
+): Generator<any, boolean, any> {
+    try {
+        const answer: any = yield runtime.manager.releaseSessionMessages({
+            recipientSessionId: runtime.input.sessionId,
+            items: [{ clientMessageIds: validClientMessageIds(item.clientMessageIds), sender: item.sender && typeof item.sender === "object" ? item.sender : null,
+                prompt: typeof item.prompt === "string" ? item.prompt : null, provenOlder: true, olderCarry: true }],
+        });
+        return answer?.decisions?.[0]?.allow === true;
+    } catch {
+        return false;
+    }
+}
+
 /** At a release: whether an item that needs the recheck passes it now (an item that needs none passes). */
 export function* releaseQueuedMessage(
     runtime: DurableSessionRuntime,
