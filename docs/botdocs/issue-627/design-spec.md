@@ -89,12 +89,14 @@ The exact rules of `classifyBlobName(name)` preserve `get_storage_stats` on ever
 | Anything else | `{ kind: "other" }` |
 
 `purge_orphaned_blobs` lists blobs with `includeMetadata: true`.
-Only `sessionState`, `epochSnapshot`, and unpinned `artifact` (`blob.metadata?.pinned !== "1"`) nominate a session for deletion.
+Only `sessionState` (without an embedded `.tar.gz`), `epochSnapshot`, and unpinned `artifact` (`blob.metadata?.pinned !== "1"`) nominate a session for deletion.
 Both `other` and standalone `metadata` blobs never nominate a session, so cleanup deletes strictly less than on `origin/main`, never more.
-When a session is nominated by `.tar.gz`, `delete(sessionId)` removes both `<id>.tar.gz` and `<id>.meta.json` together.
-During deletion, it calls `deleteAllEpochs(sessionId)` only for orphans that have a classified `epochSnapshot`, and `delete(sessionId)` otherwise.
+During deletion, it tracks which kinds nominated each orphan: `epochSnapshot` runs `deleteAllEpochs(sessionId)`, `sessionState` runs `delete(sessionId)` (removing both `<id>.tar.gz` and `<id>.meta.json`), and `artifact` runs `deleteArtifacts(sessionId)`.
+An artifact-only candidate runs only `deleteArtifacts(sessionId)`, so an unpaired `<id>.meta.json` stays untouched.
 Because a classified `epochSnapshot` cannot have `.e` inside its `sessionId`, no blob classified as `other` can ever be deleted.
 `get_storage_stats` maps `artifact` to `artifacts`, `sessionState` and `epochSnapshot` to `sessionState`, `metadata` to `metadata`, and `other` to `other`.
+When a session ID embeds `.tar.gz` or `.meta.json`, `classifyBlobName` sets optional `statsSessionId` to `name.replace(suffix, "")`.
+`get_storage_stats` uses `statsSessionId` to keep `origin/main` attribution, while cleanup skips that blob.
 
 The same repro with the fix. Bold marks each step that differs.
 
@@ -113,14 +115,15 @@ Second trace: a deleted session `sess-gone` has unpinned `notes.md`, unpinned `t
 |---|---|---|
 | 1 | `classifyBlobName` classifies all three as `{ kind: "artifact", sessionId: "sess-gone" }`. | Unpinned blobs nominate `sess-gone`; pinned `deliverable.tar.gz` is skipped. |
 | 2 | `sess-gone` is absent from the catalog. | Dry run returns `orphanIds: ["sess-gone"]`. |
-| 3 | `confirm: true` calls `delete("sess-gone")` and `deleteArtifacts("sess-gone")`. | `notes.md` and `temp.tar.gz` are deleted. Pinned `deliverable.tar.gz` stays. |
+| 3 | `confirm: true` calls only `deleteArtifacts("sess-gone")`. | `notes.md` and `temp.tar.gz` are deleted. Pinned `deliverable.tar.gz` stays. |
 | 4 | A second dry run scans the remaining container. | Only pinned `deliverable.tar.gz` remains, so `orphanCount` is `0` and `orphanIds` is `[]`. |
 
 ## (f) What the fix does not cover
 
 | Case | Example |
 |---|---|
-| Standalone `.meta.json` without a saved state | `sess-meta-only.meta.json` without `sess-meta-only.tar.gz` stays untouched, matching `origin/main` so cleanup never deletes more than before. |
+| Standalone `.meta.json` without a saved state | `sess-meta-only.meta.json` without `sess-meta-only.tar.gz` stays untouched, even when `artifacts/sess-meta-only/backup.tar.gz` is purged. |
+| Session IDs embedding `.tar.gz` or `.meta.json` | `job.tar.gz.old.tar.gz` keeps `origin/main` stats attribution via `statsSessionId` and is skipped during cleanup nomination. |
 | Epoch snapshots whose session ID contains `.e` | `foo.example.e1.tar.br` still classifies as `other` (matching `origin/main` `get_storage_stats`) and is never deleted by `purge_orphaned_blobs`, even if `foo.example.tar.gz` is purged. |
 | Approximate `blobsDeleted` counter | `purge_orphaned_blobs` adds 2 per orphan for legacy state plus `deleteArtifacts` count; epoch chains remain uncounted. |
 | Approximate `orphanedSizeMB` in `get_storage_stats` | `get_storage_stats` estimates orphaned size from average state and metadata sizes rather than summing each orphaned blob. |
@@ -141,15 +144,15 @@ Second trace: a deleted session `sess-gone` has unpinned `notes.md`, unpinned `t
 | Topic | Effect |
 |---|---|
 | Tool names, arguments, and answer shapes | Unchanged for both `purge_orphaned_blobs` and `get_storage_stats`. |
-| `get_storage_stats` counts for existing blob names | Unchanged for `<id>.tar.gz`, `<id>.meta.json`, `<id>.e<N>[.v<M>].tar.br`, dotted IDs containing `.e` (such as `foo.example.e1.tar.br`), `artifacts/<id>/...`, and root-level `other` blobs. Unknown folders ending in `.tar.gz`, `.meta.json`, or `.tar.br` now count as `other`. |
-| Orphaned `.meta.json` without `.tar.gz` | Stays untouched as on `origin/main`; only `sessionState`, `epochSnapshot`, and unpinned `artifact` nominate a session. |
+| `get_storage_stats` counts for existing blob names | Unchanged for `<id>.tar.gz`, `<id>.meta.json`, `<id>.e<N>[.v<M>].tar.br`, dotted `.e` IDs (`foo.example.e1.tar.br`), IDs embedding `.tar.gz` or `.meta.json`, `artifacts/<id>/...`, and root-level `other` blobs. Unknown folders ending in `.tar.gz`, `.meta.json`, or `.tar.br` now count as `other`. |
+| Orphaned `.meta.json` without `.tar.gz` | Stays untouched as on `origin/main`, including when an artifact-only candidate for that ID runs `deleteArtifacts`. |
 | Pinned-only gone sessions | No longer nominated on dry run or counted as deleted on `confirm: true`. |
 | `SessionBlobStore` methods (`pin`, `deleteArtifacts`, `deleteAllEpochs`) | Unchanged. |
-| Suffix stripping | Uses `slice(0, -suffix.length)` instead of `replace(suffix, "")`, preventing accidental stripping of an earlier occurrence in a name. |
+| Embedded suffix handling | `sessionId` uses trailing `slice`; when an ID embeds `.tar.gz` or `.meta.json`, optional `statsSessionId` preserves `origin/main` stats while cleanup skips the ambiguous blob. |
 
 ### What this adds
 
-- Internal module exports in `packages/sdk/src/resourcemgr-tools.ts`: `classifyBlobName` and type `BlobClassification`. Not re-exported from `packages/sdk/src/index.ts`.
+- Internal module exports in `packages/sdk/src/resourcemgr-tools.ts`: `classifyBlobName` and type `BlobClassification` (with optional `statsSessionId` on `sessionState` and `metadata` for embedded-suffix stats parity). Not re-exported from `packages/sdk/src/index.ts`.
 - `purge_orphaned_blobs` now passes `{ includeMetadata: true }` on its existing `listBlobsFlat` call so pinned artifacts are excluded from nomination. This adds blob metadata to the listing response; it does not add a per-blob storage request.
 - No new tool, argument, response field, flag, event, or stored column.
 

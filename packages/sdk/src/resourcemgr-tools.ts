@@ -20,8 +20,8 @@ import type { SessionBlobStore } from "./blob-store.js";
 import type { Tool } from "@github/copilot-sdk";
 
 export type BlobClassification =
-    | { kind: "sessionState"; sessionId: string }
-    | { kind: "metadata"; sessionId: string }
+    | { kind: "sessionState"; sessionId: string; statsSessionId?: string }
+    | { kind: "metadata"; sessionId: string; statsSessionId?: string }
     | { kind: "epochSnapshot"; sessionId: string }
     | { kind: "artifact"; sessionId: string }
     | { kind: "other" };
@@ -34,21 +34,24 @@ export function classifyBlobName(name: string): BlobClassification {
     if (name.startsWith("artifacts/")) {
         const rest = name.slice("artifacts/".length);
         const slash = rest.indexOf("/");
-        if (slash > 0) {
-            return { kind: "artifact", sessionId: rest.slice(0, slash) };
-        }
-        return { kind: "other" };
+        return slash > 0 ? { kind: "artifact", sessionId: rest.slice(0, slash) } : { kind: "other" };
     }
-    if (name.includes("/")) {
-        return { kind: "other" };
-    }
+    if (name.includes("/")) return { kind: "other" };
     if (name.endsWith(".tar.gz")) {
         const sessionId = name.slice(0, -".tar.gz".length);
-        return sessionId ? { kind: "sessionState", sessionId } : { kind: "other" };
+        if (!sessionId) return { kind: "other" };
+        const statsSessionId = name.replace(".tar.gz", "");
+        return statsSessionId !== sessionId
+            ? { kind: "sessionState", sessionId, statsSessionId }
+            : { kind: "sessionState", sessionId };
     }
     if (name.endsWith(".meta.json")) {
         const sessionId = name.slice(0, -".meta.json".length);
-        return sessionId ? { kind: "metadata", sessionId } : { kind: "other" };
+        if (!sessionId) return { kind: "other" };
+        const statsSessionId = name.replace(".meta.json", "");
+        return statsSessionId !== sessionId
+            ? { kind: "metadata", sessionId, statsSessionId }
+            : { kind: "metadata", sessionId };
     }
     if (name.endsWith(".tar.br")) {
         const dotE = name.indexOf(".e");
@@ -228,28 +231,17 @@ export function createResourceManagerTools(opts: {
                     stats.totalSizeBytes += size;
 
                     const classified = classifyBlobName(blob.name);
-                    switch (classified.kind) {
-                        case "artifact":
-                            stats.byType.artifacts.count++;
-                            stats.byType.artifacts.sizeBytes += size;
-                            stats.sessionIds.add(classified.sessionId);
-                            break;
-                        case "sessionState":
-                        case "epochSnapshot":
-                            stats.byType.sessionState.count++;
-                            stats.byType.sessionState.sizeBytes += size;
-                            stats.sessionIds.add(classified.sessionId);
-                            break;
-                        case "metadata":
-                            stats.byType.metadata.count++;
-                            stats.byType.metadata.sizeBytes += size;
-                            stats.sessionIds.add(classified.sessionId);
-                            break;
-                        case "other":
-                            stats.byType.other.count++;
-                            stats.byType.other.sizeBytes += size;
-                            break;
+                    if (classified.kind !== "other") {
+                        stats.sessionIds.add("statsSessionId" in classified && classified.statsSessionId
+                            ? classified.statsSessionId
+                            : classified.sessionId);
                     }
+                    const bucket = classified.kind === "artifact" ? stats.byType.artifacts
+                        : classified.kind === "sessionState" || classified.kind === "epochSnapshot" ? stats.byType.sessionState
+                        : classified.kind === "metadata" ? stats.byType.metadata
+                        : stats.byType.other;
+                    bucket.count++;
+                    bucket.sizeBytes += size;
                 }
 
                 stats.totalSizeMB = Math.round(stats.totalSizeBytes / 1024 / 1024 * 100) / 100;
@@ -484,15 +476,18 @@ export function createResourceManagerTools(opts: {
 
                 // Collect all session IDs referenced in blob storage
                 const blobSessionIds = new Set<string>();
+                const stateSessionIds = new Set<string>();
                 const epochSessionIds = new Set<string>();
+                const artifactSessionIds = new Set<string>();
                 for await (const blob of containerClient.listBlobsFlat({ includeMetadata: true })) {
                     const classified = classifyBlobName(blob.name);
                     if (classified.kind === "other" || classified.kind === "metadata") continue;
+                    if (classified.kind === "sessionState" && classified.statsSessionId) continue;
                     if (classified.kind === "artifact" && blob.metadata?.pinned === "1") continue;
                     blobSessionIds.add(classified.sessionId);
-                    if (classified.kind === "epochSnapshot") {
-                        epochSessionIds.add(classified.sessionId);
-                    }
+                    if (classified.kind === "sessionState") stateSessionIds.add(classified.sessionId);
+                    else if (classified.kind === "epochSnapshot") epochSessionIds.add(classified.sessionId);
+                    else artifactSessionIds.add(classified.sessionId);
                 }
 
                 // Cross-reference with CMS
@@ -520,22 +515,18 @@ export function createResourceManagerTools(opts: {
                 // Actually delete
                 let deletedBlobs = 0;
                 for (const sessionId of orphanIds) {
-                    try {
-                        // Legacy family + every classified epoch chain. Only orphans
-                        // with a classified epochSnapshot call deleteAllEpochs so no
-                        // blob classified as other can ever be deleted.
-                        if (epochSessionIds.has(sessionId)) {
-                            await blobStore.deleteAllEpochs(sessionId);
-                        } else {
-                            await blobStore.delete(sessionId);
-                        }
-                        deletedBlobs += 2; // legacy .tar.gz + .meta.json (epoch chains uncounted)
-                    } catch {}
-                    // Also delete artifacts
-                    try {
-                        const artCount = await blobStore.deleteArtifacts(sessionId);
-                        deletedBlobs += artCount;
-                    } catch {}
+                    if (epochSessionIds.has(sessionId) || stateSessionIds.has(sessionId)) {
+                        try {
+                            if (epochSessionIds.has(sessionId)) await blobStore.deleteAllEpochs(sessionId);
+                            else await blobStore.delete(sessionId);
+                            deletedBlobs += 2; // legacy .tar.gz + .meta.json (epoch chains uncounted)
+                        } catch {}
+                    }
+                    if (artifactSessionIds.has(sessionId)) {
+                        try {
+                            deletedBlobs += await blobStore.deleteArtifacts(sessionId);
+                        } catch {}
+                    }
                 }
 
                 return {

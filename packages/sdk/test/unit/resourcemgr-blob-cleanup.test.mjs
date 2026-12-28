@@ -108,20 +108,31 @@ test("live session state and artifacts (.tar.gz pinned/unpinned, x.e1.tar.br, re
     assert.deepEqual(fake.remainingNames(), initial.map((b) => b.name).sort());
 });
 
-test("orphaned saved state and metadata without a session are both deleted, while standalone .meta.json stays", async () => {
+test("orphaned saved state and metadata are both deleted, while unpaired .meta.json stays (also with artifacts)", async () => {
     const fake = createFakeContainer([
         { name: "sess-live.tar.gz" },
         { name: "sess-live.meta.json" },
         { name: "sess-dead.tar.gz" },
         { name: "sess-dead.meta.json" },
         { name: "sess-meta-only.meta.json" },
+        { name: "gone.meta.json" },
+        { name: "artifacts/gone/backup.tar.gz" },
     ]);
     const { purge } = createTools(fake.blobStore, ["sess-live"]);
 
+    const dryRun = await purge.handler({});
+    assert.deepEqual([...dryRun.orphanIds].sort(), ["gone", "sess-dead"]);
+
     const result = await purge.handler({ confirm: true });
     assert.equal(result.dryRun, false);
-    assert.equal(result.orphansDeleted, 1);
+    assert.equal(result.orphansDeleted, 2);
+    assert.deepEqual([...fake.deletedNames].sort(), [
+        "artifacts/gone/backup.tar.gz",
+        "sess-dead.meta.json",
+        "sess-dead.tar.gz",
+    ]);
     assert.deepEqual(fake.remainingNames(), [
+        "gone.meta.json",
         "sess-live.meta.json",
         "sess-live.tar.gz",
         "sess-meta-only.meta.json",
@@ -323,6 +334,33 @@ test("get_storage_stats preserves counts for existing shapes (including dotted .
     assert.equal(dottedStats.byType.sessionState.count, 0);
     assert.equal(dottedStats.uniqueSessionIds, 0);
     assert.equal(dottedStats.orphanedBlobs, 0);
+
+    // Preserve exact origin/main stats for caller-supplied IDs embedding ".tar.gz" or ".meta.json",
+    // without using a misattributed ID for deletion.
+    const embTar = createFakeContainer([
+        { name: "job.tar.gz.old.tar.gz", size: 2 * MB },
+        { name: "job.tar.gz.old.meta.json", size: 1 * MB },
+    ]);
+    const embTarTools = createTools(embTar.blobStore, ["job.tar.gz.old"]);
+    const embTarStats = await embTarTools.stats.handler({ detectOrphans: true });
+    assert.equal(embTarStats.byType.sessionState.count, 1);
+    assert.equal(embTarStats.byType.metadata.count, 1);
+    assert.equal(embTarStats.uniqueSessionIds, 2);
+    assert.equal(embTarStats.orphanedBlobs, 1);
+    const embTarPurge = await embTarTools.purge.handler({ confirm: true });
+    assert.equal(embTarPurge.orphansDeleted, 0);
+    assert.deepEqual(embTar.deletedNames, []);
+
+    const embMeta = createFakeContainer([
+        { name: "job.meta.json.old.tar.gz", size: 2 * MB },
+        { name: "job.meta.json.old.meta.json", size: 1 * MB },
+    ]);
+    const embMetaTools = createTools(embMeta.blobStore, ["job.meta.json.old"]);
+    const embMetaStats = await embMetaTools.stats.handler({ detectOrphans: true });
+    assert.equal(embMetaStats.byType.sessionState.count, 1);
+    assert.equal(embMetaStats.byType.metadata.count, 1);
+    assert.equal(embMetaStats.uniqueSessionIds, 2);
+    assert.equal(embMetaStats.orphanedBlobs, 1);
 });
 
 test("classifyBlobName matches origin/main stats and cleanup deletion boundaries", () => {

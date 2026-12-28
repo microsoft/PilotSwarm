@@ -6,7 +6,7 @@ The product change touches one file, `packages/sdk/src/resourcemgr-tools.ts`, pl
 
 | File | Change |
 |---|---|
-| `packages/sdk/src/resourcemgr-tools.ts` | Add `BlobClassification` and `classifyBlobName`; call it from `get_storage_stats` and `purge_orphaned_blobs`; skip pinned artifacts on nomination; gate `deleteAllEpochs` on classified epoch snapshots. |
+| `packages/sdk/src/resourcemgr-tools.ts` | Add `BlobClassification` and `classifyBlobName`; call it from `get_storage_stats` and `purge_orphaned_blobs`; skip metadata, pinned artifacts, and embedded-suffix states on nomination; dispatch each delete call only for the kinds present. |
 | `packages/sdk/test/unit/resourcemgr-blob-cleanup.test.mjs` | New unit tests using a fake `ContainerClient` and the real `SessionBlobStore`. |
 
 ## Steps
@@ -17,8 +17,8 @@ The product change touches one file, `packages/sdk/src/resourcemgr-tools.ts`, pl
 
    ```ts
    export type BlobClassification =
-       | { kind: "sessionState"; sessionId: string }
-       | { kind: "metadata"; sessionId: string }
+       | { kind: "sessionState"; sessionId: string; statsSessionId?: string }
+       | { kind: "metadata"; sessionId: string; statsSessionId?: string }
        | { kind: "epochSnapshot"; sessionId: string }
        | { kind: "artifact"; sessionId: string }
        | { kind: "other" };
@@ -27,21 +27,24 @@ The product change touches one file, `packages/sdk/src/resourcemgr-tools.ts`, pl
        if (name.startsWith("artifacts/")) {
            const rest = name.slice("artifacts/".length);
            const slash = rest.indexOf("/");
-           if (slash > 0) {
-               return { kind: "artifact", sessionId: rest.slice(0, slash) };
-           }
-           return { kind: "other" };
+           return slash > 0 ? { kind: "artifact", sessionId: rest.slice(0, slash) } : { kind: "other" };
        }
-       if (name.includes("/")) {
-           return { kind: "other" };
-       }
+       if (name.includes("/")) return { kind: "other" };
        if (name.endsWith(".tar.gz")) {
            const sessionId = name.slice(0, -".tar.gz".length);
-           return sessionId ? { kind: "sessionState", sessionId } : { kind: "other" };
+           if (!sessionId) return { kind: "other" };
+           const statsSessionId = name.replace(".tar.gz", "");
+           return statsSessionId !== sessionId
+               ? { kind: "sessionState", sessionId, statsSessionId }
+               : { kind: "sessionState", sessionId };
        }
        if (name.endsWith(".meta.json")) {
            const sessionId = name.slice(0, -".meta.json".length);
-           return sessionId ? { kind: "metadata", sessionId } : { kind: "other" };
+           if (!sessionId) return { kind: "other" };
+           const statsSessionId = name.replace(".meta.json", "");
+           return statsSessionId !== sessionId
+               ? { kind: "metadata", sessionId, statsSessionId }
+               : { kind: "metadata", sessionId };
        }
        if (name.endsWith(".tar.br")) {
            const dotE = name.indexOf(".e");
@@ -55,12 +58,10 @@ The product change touches one file, `packages/sdk/src/resourcemgr-tools.ts`, pl
    ```
 
 4. Update `get_storage_stats` to classify each blob via `classifyBlobName(blob.name)`:
-   - `artifact`: increment `byType.artifacts`, add `sessionId`.
-   - `sessionState` or `epochSnapshot`: increment `byType.sessionState`, add `sessionId`.
-   - `metadata`: increment `byType.metadata`, add `sessionId`.
-   - `other`: increment `byType.other`.
-5. Update `purge_orphaned_blobs` to list blobs with `{ includeMetadata: true }`, classify each via `classifyBlobName(blob.name)`, skip `kind === "other"` and `kind === "metadata"`, skip pinned artifacts (`kind === "artifact" && blob.metadata?.pinned === "1"`), and record `epochSessionIds` for `kind === "epochSnapshot"`.
-6. In the `purge_orphaned_blobs` deletion loop, call `blobStore.deleteAllEpochs(sessionId)` when `epochSessionIds.has(sessionId)` and `blobStore.delete(sessionId)` otherwise, followed by `blobStore.deleteArtifacts(sessionId)`.
+   - Record `statsSessionId ?? sessionId` in `stats.sessionIds` when `kind !== "other"`.
+   - Count `artifact` under `artifacts`, `sessionState` and `epochSnapshot` under `sessionState`, `metadata` under `metadata`, and `other` under `other`.
+5. Update `purge_orphaned_blobs` to list blobs with `{ includeMetadata: true }` and classify each via `classifyBlobName(blob.name)`. Skip `other`, `metadata`, embedded-suffix `sessionState`, and pinned `artifact`, and record per-kind sets `stateSessionIds`, `epochSessionIds`, and `artifactSessionIds`.
+6. In the `purge_orphaned_blobs` deletion loop, call `deleteAllEpochs(sessionId)` if in `epochSessionIds`, else `delete(sessionId)` if in `stateSessionIds`, and call `deleteArtifacts(sessionId)` only if in `artifactSessionIds`.
 7. Keep `packages/sdk/src/index.ts`, `packages/sdk/src/blob-store.ts`, `packages/sdk/src/session-store.ts`, and every tool description and response shape untouched.
 8. Build the SDK and run all targeted tests listed in `test-spec.md`.
 
