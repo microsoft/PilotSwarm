@@ -51,7 +51,7 @@ export function classifyBlobName(name: string): BlobClassification {
         return sessionId ? { kind: "metadata", sessionId } : { kind: "other" };
     }
     if (name.endsWith(".tar.br")) {
-        const dotE = name.lastIndexOf(".e");
+        const dotE = name.indexOf(".e");
         const candidate = dotE > 0 ? name.slice(0, dotE) : "";
         if (candidate && parseEpochSnapshotName(candidate, name)) {
             return { kind: "epochSnapshot", sessionId: candidate };
@@ -484,11 +484,15 @@ export function createResourceManagerTools(opts: {
 
                 // Collect all session IDs referenced in blob storage
                 const blobSessionIds = new Set<string>();
+                const epochSessionIds = new Set<string>();
                 for await (const blob of containerClient.listBlobsFlat({ includeMetadata: true })) {
                     const classified = classifyBlobName(blob.name);
                     if (classified.kind === "other") continue;
                     if (classified.kind === "artifact" && blob.metadata?.pinned === "1") continue;
                     blobSessionIds.add(classified.sessionId);
+                    if (classified.kind === "epochSnapshot") {
+                        epochSessionIds.add(classified.sessionId);
+                    }
                 }
 
                 // Cross-reference with CMS
@@ -517,9 +521,14 @@ export function createResourceManagerTools(opts: {
                 let deletedBlobs = 0;
                 for (const sessionId of orphanIds) {
                     try {
-                        // Legacy family + every epoch chain, via the fail-closed
-                        // enumerator (unparseable names survive).
-                        await blobStore.deleteAllEpochs(sessionId);
+                        // Legacy family + every classified epoch chain. Only orphans
+                        // with a classified epochSnapshot call deleteAllEpochs so no
+                        // blob classified as other can ever be deleted.
+                        if (epochSessionIds.has(sessionId)) {
+                            await blobStore.deleteAllEpochs(sessionId);
+                        } else {
+                            await blobStore.delete(sessionId);
+                        }
                         deletedBlobs += 2; // legacy .tar.gz + .meta.json (epoch chains uncounted)
                     } catch {}
                     // Also delete artifacts

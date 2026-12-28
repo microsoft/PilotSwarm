@@ -264,7 +264,6 @@ test("other blobs sharing a prefix with an orphan session survive confirm: true"
     assert.equal(confirmRes.orphansDeleted, 2);
     assert.deepEqual([...fake.deletedNames].sort(), [
         "artifacts/s1/",
-        "foo.example.e1.tar.br",
         "foo.example.tar.gz",
         "s1.tar.gz",
     ]);
@@ -278,13 +277,14 @@ test("other blobs sharing a prefix with an orphan session survive confirm: true"
     assert.deepEqual(fake.remainingNames(), [
         "artifacts/s1",
         "artifacts/s1.tar.gz",
+        "foo.example.e1.tar.br",
         "reports/s1.tar.gz",
         "s1.e1.weird.tar.br",
         "s1.tar.br",
     ]);
 });
 
-test("get_storage_stats preserves counts for existing shapes and classifies unknown folders as other", async () => {
+test("get_storage_stats preserves counts for existing shapes (including dotted .e IDs) and classifies unknown folders as other", async () => {
     const MB = 1024 * 1024;
     const fake = createFakeContainer([
         { name: "sess-live.tar.gz", size: 2 * MB },
@@ -312,9 +312,19 @@ test("get_storage_stats preserves counts for existing shapes and classifies unkn
     });
     assert.equal(res.uniqueSessionIds, 2);
     assert.equal(res.orphanedBlobs, 1);
+
+    // Preserve exact origin/main stats for an existing dotted session ID containing ".e".
+    const dotted = createFakeContainer([{ name: "foo.example.e1.tar.br", size: 2 * MB }]);
+    const dottedTools = createTools(dotted.blobStore, []);
+    const dottedStats = await dottedTools.stats.handler({ detectOrphans: true });
+    assert.equal(dottedStats.totalBlobs, 1);
+    assert.equal(dottedStats.byType.other.count, 1);
+    assert.equal(dottedStats.byType.sessionState.count, 0);
+    assert.equal(dottedStats.uniqueSessionIds, 0);
+    assert.equal(dottedStats.orphanedBlobs, 0);
 });
 
-test("classifyBlobName matches store deletion boundaries and rejects slash-containing non-artifacts as other", () => {
+test("classifyBlobName matches origin/main stats and cleanup deletion boundaries", () => {
     assert.equal(typeof resourcemgrTools.classifyBlobName, "function");
     const { classifyBlobName } = resourcemgrTools;
 
@@ -322,7 +332,6 @@ test("classifyBlobName matches store deletion boundaries and rejects slash-conta
     assert.deepEqual(classifyBlobName("s1.meta.json"), { kind: "metadata", sessionId: "s1" });
     assert.deepEqual(classifyBlobName("s1.e1.tar.br"), { kind: "epochSnapshot", sessionId: "s1" });
     assert.deepEqual(classifyBlobName("s1.e2.v4.tar.br"), { kind: "epochSnapshot", sessionId: "s1" });
-    assert.deepEqual(classifyBlobName("foo.example.e1.tar.br"), { kind: "epochSnapshot", sessionId: "foo.example" });
     assert.deepEqual(classifyBlobName("artifacts/s1/report.md"), { kind: "artifact", sessionId: "s1" });
     assert.deepEqual(classifyBlobName("artifacts/s1/backup.tar.gz"), { kind: "artifact", sessionId: "s1" });
     assert.deepEqual(classifyBlobName("artifacts/s1/x.e1.tar.br"), { kind: "artifact", sessionId: "s1" });
@@ -342,6 +351,7 @@ test("classifyBlobName matches store deletion boundaries and rejects slash-conta
         ".e1.tar.br",
         "s1.tar.br",
         "s1.e1.weird.tar.br",
+        "foo.example.e1.tar.br",
         "readme.txt",
     ]) {
         assert.deepEqual(classifyBlobName(otherName), { kind: "other" }, `expected other for ${otherName}`);
