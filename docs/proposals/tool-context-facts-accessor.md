@@ -1,7 +1,9 @@
 # Proposal: Session-bound facts accessor on the tool invocation context
 
-> **Status:** Implemented in 0.5.57 (`packages/sdk/src/tool-facts-accessor.ts`)
-> **Date:** 2026-09-01, revised 2026-09-02
+> **Status:** Implemented in 0.5.57 (`packages/sdk/src/tool-facts-accessor.ts`).
+> The conditional store (`readEntry`, `storeIf`) is implemented in source after
+> 0.8.28 (unreleased); see [Conditional store](#conditional-store).
+> **Date:** 2026-09-01, revised 2026-09-02 and 2026-12-25
 > **Goal:** Let a worker-registered tool read and write facts for the calling session
 > without reaching into SDK internals, and give tools a key prefix the agent can never
 > touch.
@@ -217,8 +219,10 @@ proxy tool handler(args, ctx):
 Both open an external session, both upsert, last writer wins. Without the re-read each
 replica caches its own binding and the two never agree. With it, both adopt whatever
 the store holds after the write. If the service is idempotent on `external_id` the
-two writes are equal anyway. `storeFact` has no insert-if-absent or etag compare
-today; the re-read is the tool available.
+two writes are equal anyway. Since the conditional store, step 2 can also write with
+`ctx.facts.storeIf("tools/<service>/binding", binding, null)`: only the first replica
+creates the binding, and the other gets `stored: false` and reads the winner's
+binding (see [Conditional store](#conditional-store)).
 
 The model never chooses the service session: the ID is not in the tool schema, and the
 key lives under `tools/`, which the agent cannot read.
@@ -230,8 +234,9 @@ key lives under `tools/`, which the agent cannot read.
 - Facts for an arbitrary other session from a tool.
 - Exposing the artifact store or the session catalog on the invocation. Same shape,
   separate proposal if needed.
-- Conditional writes (etag compare-and-set) on `storeFact`. Worth doing; not needed
-  for the binding case once the re-read is in place.
+- Conditional writes (etag compare-and-set) on `storeFact`. Not needed for the
+  binding case once the re-read is in place. Added later as a separate method; see
+  [Conditional store](#conditional-store).
 
 ---
 
@@ -256,6 +261,72 @@ key lives under `tools/`, which the agent cannot read.
 - Unit tests for the accessor (exact read, delete, root scope, shared scope), for the
   `tools/` reservation on both session and shared rows, and for the host prefix
   option.
+
+---
+
+## Conditional store
+
+Added after 0.8.28 for tools that keep one document under one key and must not
+lose a concurrent update: a registry with entries from several sessions, or a
+document whose writes must commit in order. It closes
+[the compare-and-set gap](../bugreports/facts-store-has-no-compare-and-set.md).
+
+```
+interface ToolFactsAccessor {
+    ...
+    readEntry(key: string, opts?: { scope?: ToolFactsScope }): Promise<{ value: unknown; etag: number } | null>;
+    storeIf(key: string, value: unknown, ifMatch: number | null, opts?: { scope?: ToolFactsScope }):
+        Promise<{ stored: true; etag: number } | { stored: false; etag: number | null }>;
+}
+```
+
+- `readEntry` is the exact read of `read` that also returns the row's `etag`.
+- `storeIf` writes only while the row's `etag` is `ifMatch`, the one the caller
+  read or got back from its last `storeIf`. With `ifMatch: null` it writes only
+  while the key has no live row. The comparison and the write are one SQL
+  statement (`facts_store_fact_if`, facts migration `0013`; `facts_store_if`,
+  Horizon migration `0015`), so of two writers that read one `etag` only the
+  first lands, and of two that read no row only the first creates it.
+- A landed write returns the new `etag` and always moves it, also when the value
+  did not change. A refused write changes nothing and returns `stored: false`
+  with the current `etag`, or `null` when the key has no live row.
+- A deleted key is a tombstone, and a tombstone counts as no row. Reviving it
+  continues its `etag`, so an `etag` read before the delete no longer matches.
+  A purge removes a tombstone for good: `facts_purge_expired` on its next run
+  after a crawler has marked it reconciled, otherwise once it is older than its
+  TTL (6 hours by default), and an admin's `forcePurgeFacts` at any time. A new
+  row of that key then starts again at `etag` 1. Do not hold an `etag` across a
+  delete.
+- It guards a key only against writers that also use `storeIf`. A plain `store`
+  still overwrites the row (and moves the `etag` when the value changes), so a
+  document that must not lose an update is written with `storeIf` only.
+- A row not written since `etag`s were added (facts `0010`, Horizon `0012`) has
+  `etag` 0, which is a valid `ifMatch`.
+- `ifMatch` is a required argument. `undefined`, a negative number, a fraction
+  or a string is a `TypeError`, so a missing read never becomes an unconditional
+  write. An `undefined` value is a `TypeError` too: store `null`, or delete the
+  key.
+- The scopes are the ones `store` binds: `session`, `root` and `shared`.
+- The store-level method is `FactStore.storeFactIf`, optional on the interface.
+  `PgFactStore` and `HorizonDBFactStore` implement it; the Web API's
+  `WebFactStore` does not. `supportsConditionalStore(store)` tells them apart,
+  and `storeIf` throws `FactsConditionalUnsupportedError`
+  (`code: "FACTS_CONDITIONAL_UNSUPPORTED"`) on a store without it. It never
+  falls back to `store`.
+- A thrown database error leaves the outcome unknown. `storeIf` is not retried
+  inside the store, because a connection lost after the commit would make a
+  second attempt report `stored: false` for the caller's own write. Read the
+  entry again and decide.
+
+A writer loop:
+
+```
+1. entry = await ctx.facts.readEntry(key, { scope: "shared" })      // null: no row
+2. next  = change(entry?.value)
+3. res   = await ctx.facts.storeIf(key, next, entry ? entry.etag : null, { scope: "shared" })
+4. res.stored  → done; res.etag is the etag of what this call wrote
+   !res.stored → another writer landed first: go to 1 (bounded), or report the conflict
+```
 
 ---
 

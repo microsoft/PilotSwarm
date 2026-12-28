@@ -98,4 +98,45 @@ describe.skipIf(!HAS_DB)("base facts (B1–B7)", () => {
         assert.equal(facts.length, 1);
         assert.deepEqual(facts[0].value, { v: 2 });
     });
+
+    // Conditional store (migration 0015, parity with the SDK base store's facts 0013).
+    const etagOf = async (scopeKey) => {
+        const { facts } = await store.readFacts({ scopeKeys: [scopeKey] }, aclOf(null, [], true));
+        return facts[0] ? facts[0].etag : null;
+    };
+
+    it("B8 conditional store: of two writers that read one etag, only the first write lands", async () => {
+        await store.storeFact({ key: "tools/b8", value: { rev: 1 }, shared: true });
+        const read = await etagOf("shared:tools/b8");
+        const first = await store.storeFactIf({ key: "tools/b8", value: { by: "a" }, shared: true, ifMatch: read });
+        assert.equal(first.stored, true);
+        assert.ok(first.etag > read, "a landed write moves the etag");
+        const second = await store.storeFactIf({ key: "tools/b8", value: { by: "b" }, shared: true, ifMatch: read });
+        assert.deepEqual(second, { key: "tools/b8", shared: true, stored: false, etag: first.etag });
+        const same = await store.storeFactIf({ key: "tools/b8", value: { by: "a" }, shared: true, ifMatch: first.etag });
+        assert.equal(same.etag, first.etag + 1, "an unchanged value still moves the etag");
+
+        const current = await etagOf("shared:tools/b8");
+        const results = await Promise.all(Array.from({ length: 8 }, (_, i) =>
+            store.storeFactIf({ key: "tools/b8", value: { by: i }, shared: true, ifMatch: current })));
+        assert.equal(results.filter((r) => r.stored).length, 1, "exactly one of 8 concurrent writers lands");
+    });
+
+    it("B9 conditional store: of two writers that read no row, only the first creates it (tombstone too)", async () => {
+        const first = await store.storeFactIf({ key: "tools/b9", value: { by: "a" }, shared: true, ifMatch: null });
+        assert.deepEqual(first, { key: "tools/b9", shared: true, stored: true, etag: 1 });
+        const second = await store.storeFactIf({ key: "tools/b9", value: { by: "b" }, shared: true, ifMatch: null });
+        assert.deepEqual(second, { key: "tools/b9", shared: true, stored: false, etag: 1 });
+
+        await store.deleteFact({ key: "tools/b9", shared: true });
+        assert.equal(await etagOf("shared:tools/b9"), null, "a tombstone reads as no row");
+        const stale = await store.storeFactIf({ key: "tools/b9", value: { v: 2 }, shared: true, ifMatch: first.etag });
+        assert.deepEqual(stale, { key: "tools/b9", shared: true, stored: false, etag: null });
+        const results = await Promise.all(Array.from({ length: 8 }, (_, i) =>
+            store.storeFactIf({ key: "tools/b9", value: { by: i }, shared: true, ifMatch: null })));
+        const landed = results.filter((r) => r.stored);
+        assert.equal(landed.length, 1, "exactly one of 8 concurrent creators revives the tombstone");
+        assert.equal(landed[0].etag, 3, "the revive continues the tombstone's etag");
+        await assert.rejects(() => store.storeFactIf({ key: "tools/b9", value: 1, shared: true, ifMatch: undefined }), TypeError);
+    });
 });

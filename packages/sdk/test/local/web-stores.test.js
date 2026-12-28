@@ -25,6 +25,7 @@ import {
     isEnhancedFactStore,
     isGraphStore,
     EnhancedFactsUnsupportedError,
+    supportsConditionalStore,
 } from "pilotswarm-sdk";
 
 /** A spy ApiClient: records every call and returns a canned result per op. */
@@ -111,6 +112,13 @@ describe("web fact store (unit)", () => {
 
         await store.forcePurgeFacts({ cutoff: "2020-01-01" });
         assertCall(api, "forcePurgeFacts", { input: { cutoff: "2020-01-01" } }, "forcePurgeFacts");
+    });
+
+    it("has no conditional store: storeFactIf is in-cluster only", async () => {
+        const base = new WebFactStore(spyApi());
+        const enhanced = new WebEnhancedFactStore(spyApi(), { search: true, embedder: true });
+        assertEqual(supportsConditionalStore(base), false, "WebFactStore has no storeFactIf");
+        assertEqual(supportsConditionalStore(enhanced), false, "WebEnhancedFactStore has no storeFactIf");
     });
 
     it("throws EnhancedFactsUnsupported for in-cluster crawler machinery", async () => {

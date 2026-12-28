@@ -13,6 +13,8 @@ export type {
     FactRecord,
     StoreFactInput,
     StoredFactResult,
+    ConditionalStoreFactInput,
+    ConditionalStoreFactResult,
     ReadFactsQuery,
     DeleteFactInput,
     DeletedFactResult,

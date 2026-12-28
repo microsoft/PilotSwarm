@@ -185,6 +185,11 @@ and throws if called on a web store: `readUncrawledFacts`, `setFactsCrawled`,
 secrets), and the graph reconciliation methods `mergeGraphNodes` /
 `removeGraphEvidence`.
 
+The conditional store `storeFactIf` (write only while the row's `etag` is the one
+the caller read, or only while the key has no row) is in-cluster only too: the
+direct stores (`PgFactStore`, `HorizonDBFactStore`) and the tools facts accessor
+have it, and the web stores do not. Check `supportsConditionalStore(store)`.
+
 ## Direct (internal/testing) construction
 
 For same-process tests you can build a store straight from a connection string.

@@ -111,7 +111,7 @@ export async function makeStore({ tag = "t", embeddingDim = 4, embedding = undef
  *  factStore and graphStore independently (07 D2). close() ends both pools. */
 function combinedStore(factStore, graphStore) {
     const FACT = [
-        "storeFact", "readFacts", "deleteFact", "deleteSessionFactsForSession",
+        "storeFact", "storeFactIf", "readFacts", "deleteFact", "deleteSessionFactsForSession",
         "getSessionFactsStats", "getFactsStatsForSessions", "getSharedFactsStats",
         "searchFacts", "similarFacts", "readUncrawledFacts", "setFactsCrawled",
         "configureEmbedder", "startEmbedder", "stopEmbedder", "embedderStatus",
