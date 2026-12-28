@@ -296,14 +296,28 @@ describe("issues #467 & #625: real Copilot CLI with scripted local model", () =>
     it("keeps CMS row running after an accepted wait (probe timeout) so PilotSwarmManagementClient.stopSessionTurn stops the held-open turn", { timeout: 90_000 }, async () => {
         const env = await getEnv();
         let step = 0;
+        let workerRef = null;
+        let sessionIdRef = null;
+        let hangWaitProbe = false;
         const respond = () => {
             step += 1;
             if (step === 1) return { tools: [{ name: "bash", args: { command: "sleep 30", description: "held open shell", mode: "async" } }] };
-            if (step === 2) return { tools: [{ name: "wait_on_worker", args: { seconds: 60, reason: "accepted via probe timeout" } }] };
+            if (step === 2) {
+                // Install the hanging probe synchronously before returning wait_on_worker so it cannot race the tool call.
+                const managed = workerRef?.sessionManager.get(sessionIdRef);
+                const cs = managed?.getCopilotSession();
+                if (cs?.rpc?.tasks?.list) {
+                    const origList = cs.rpc.tasks.list.bind(cs.rpc.tasks);
+                    hangWaitProbe = true;
+                    cs.rpc.tasks.list = () => (hangWaitProbe ? new Promise(() => {}) : origList());
+                }
+                return { tools: [{ name: "wait_on_worker", args: { seconds: 60, reason: "accepted via probe timeout" } }] };
+            }
             return { content: "Holding open after accepted wait." };
         };
 
         await withScriptedModel(env, { respond }, async ({ client, worker, qualifiedModel }) => {
+            workerRef = worker;
             const catalog = await createCatalog(env);
             const mgmt = new PilotSwarmManagementClient({
                 store: env.store,
@@ -314,14 +328,8 @@ describe("issues #467 & #625: real Copilot CLI with scripted local model", () =>
             await mgmt.start();
             try {
                 const session = await client.createSession({ model: qualifiedModel });
+                sessionIdRef = session.sessionId;
                 await session.send("Hold open after accepted wait");
-
-                // Hang ONLY the wait probe once the warm ManagedSession opens, then restore list() right after wait_started!
-                const managed = await until(() => worker.sessionManager.get(session.sessionId), "warm session opened", 30_000);
-                const cs = managed.getCopilotSession();
-                const origList = cs.rpc.tasks.list.bind(cs.rpc.tasks);
-                let hangWaitProbe = true;
-                cs.rpc.tasks.list = () => (hangWaitProbe ? new Promise(() => {}) : origList());
 
                 await until(async () => {
                     const evs = await catalog.getSessionEvents(session.sessionId);
@@ -339,6 +347,7 @@ describe("issues #467 & #625: real Copilot CLI with scripted local model", () =>
 
                 await until(async () => (await catalog.getSession(session.sessionId))?.state === "idle", "stopped turn settled to idle", 30_000);
             } finally {
+                hangWaitProbe = false;
                 await mgmt.stop();
                 await catalog.close();
             }
