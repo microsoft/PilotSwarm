@@ -80,18 +80,12 @@ export function createEntraBrowserAuthProvider() {
     }
 
     async function renew(flight, candidate) {
-        let timer, retryTimer, cancelRetry;
+        let timer;
         const timeout = Object.assign(new Error("could not renew sign-in"), { code: "SIGN_IN_TIMEOUT" });
-        // Used only for retryRefresh so a stalled final retry returns null (401 -> bar)
-        // before ApiClient's 30s 408 timeout, without shortening normal 30s renewals.
-        const retryDeadline = new Promise((resolve, reject) => {
-            cancelRetry = resolve;
-            retryTimer = setTimeout(() => reject(timeout), 29_950);
-        });
-        retryDeadline.catch(() => {});
         const deadline = new Promise((resolve, reject) => {
-            flight.cancel = () => { resolve(); cancelRetry(); };
-            timer = setTimeout(() => reject(timeout), 30_000);
+            flight.cancel = resolve;
+            // Stay 500 ms inside ApiClient's 30 s request limit so a stalled retryRefresh yields 401.
+            timer = setTimeout(() => reject(timeout), 29_500);
         });
         // One deadline for the whole sequence, including callers that join late.
         try {
@@ -108,7 +102,7 @@ export function createEntraBrowserAuthProvider() {
                     const request = step === "ssoSilent"
                         ? msal.ssoSilent({ scopes, ...(candidate?.username ? { loginHint: candidate.username } : {}) })
                         : msal.acquireTokenSilent({ scopes, account: candidate, forceRefresh: step !== "silent" });
-                    const response = await Promise.race([request, step === "retryRefresh" ? retryDeadline : deadline]);
+                    const response = await Promise.race([request, deadline]);
                     if (renewal !== flight) return null;
                     // A 401/4401 can arrive while MSAL is reading its cache.
                     if (step === "silent" && flight.forceRefresh) continue;
@@ -154,7 +148,6 @@ export function createEntraBrowserAuthProvider() {
             return null;
         } finally {
             clearTimeout(timer);
-            clearTimeout(retryTimer);
             if (renewal === flight) renewal = null;
         }
     }
@@ -230,15 +223,14 @@ export function createEntraBrowserAuthProvider() {
             if (!accessToken && !redirectResult && !hadRedirectMark && !hadAddressError
                 && flight?.definiteNoSignIn
                 && topLevel && window.navigator?.onLine !== false
-                && autoRedirect && (account || remembered)
+                && autoRedirect && remembered
                 && writeKey("sessionStorage", redirectMarkKey(), "1")) {
                 const target = readDeepLinkTargetFromUrl();
                 if (target && !writeKey("sessionStorage", DEEP_LINK_SESSION_STORAGE_KEY, JSON.stringify(target))) {
                     removeKey("sessionStorage", redirectMarkKey());
                     return { account, accessToken, interactive: false };
                 }
-                const loginHint = remembered || account?.username;
-                await msal.loginRedirect({ scopes, ...(loginHint ? { loginHint } : {}) });
+                await msal.loginRedirect({ scopes, loginHint: remembered });
                 return { account: null, accessToken: null, redirected: true };
             }
             return { account, accessToken, interactive: Boolean(redirectResult?.account) };
@@ -285,9 +277,7 @@ export function createEntraBrowserAuthProvider() {
             const currentAccount = account;
             account = null;
             if (!msal) return { account, accessToken: null };
-            // Clear any other cached accounts for this portal app so the next load
-            // cannot silently admit or auto-redirect another account after Sign out.
-            if (typeof msal.clearCache === "function") {
+            if (usesAutoRedirect() && typeof msal.clearCache === "function") {
                 for (const cached of msal.getAllAccounts() || []) {
                     if (!currentAccount || !sameAccount(currentAccount, cached)) {
                         try { await msal.clearCache({ account: cached }); } catch { /* ignore */ }
