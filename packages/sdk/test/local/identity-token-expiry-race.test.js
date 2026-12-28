@@ -1,11 +1,9 @@
 /**
  * Identity sessions — two calls hit the same expired stored grant at once, on two workers over one PG store.
  *
- * Row 12: on a resumed call with an expired stored grant the broker drops the stale entry and asks the owner for
- * approval once per tree, owner, provider and resource; the call answers IDENTITY_SIGNIN_PENDING and sends nothing.
- * Here two workers (two brokers, two pools) run that call concurrently over the same catalog schema. Exactly one
- * approval request may exist afterwards, both calls must answer pending with it, nothing is sent and the stale row is
- * gone.
+ * Row 12: an expired stored grant is dropped and each call goes on as in a tree that never had one: it asks the owner
+ * and waits. Here two workers (two brokers, two pools) run that call concurrently over the same catalog schema and the
+ * owner answers neither: each call has its own request, both time out, nothing is sent and the stale row is gone.
  *
  * Real: the catalog and its migrations, the PG token store, the broker and userFetch. Fake: only the service (a fetch
  * spy) and the vault (the fixture key provider). To make the two calls overlap on every run rather than by luck, each
@@ -124,7 +122,7 @@ describe.skipIf(!DATABASE_URL)("two calls on one expired grant at once (row 12)"
         }
     });
 
-    it("EXPIRY-RACE-01 two workers, one expired grant, Promise.all: one approval request, both pending with it, zero sends, stale row gone", async () => {
+    it("EXPIRY-RACE-01 two workers, one expired grant, Promise.all: each asks and times out, zero sends, stale row gone", async () => {
         resetFixtureVault();
         const keyProvider = createFixtureKeyProvider();
         const tree = sid("tree");
@@ -149,18 +147,15 @@ describe.skipIf(!DATABASE_URL)("two calls on one expired grant at once (row 12)"
 
         const [errA, errB] = await Promise.all([caught(a.userFetch(REQ, URL_)), caught(b.userFetch(REQ, URL_))]);
 
-        expect(errA?.code).toBe("IDENTITY_SIGNIN_PENDING");
-        expect(errB?.code).toBe("IDENTITY_SIGNIN_PENDING");
+        expect(errA?.code).toBe("IDENTITY_TOKEN_APPROVAL_TIMEOUT");
+        expect(errB?.code).toBe("IDENTITY_TOKEN_APPROVAL_TIMEOUT");
         const { rows: requests } = await pools[0].query(
             `SELECT request_id, kind, status FROM ${S}.identity_token_requests
               WHERE root_session_id = $1 AND resource = $2 AND owner_provider = $3 AND owner_subject = $4`,
             [tree, FIXTURE_RESOURCE_KEY, OWNER.provider, OWNER.subject]);
-        expect(requests.map((r) => [r.kind, r.status])).toEqual([["approval", "pending"]]);
-        expect(errA.requestId).toBe(requests[0].request_id);
-        expect(errB.requestId).toBe(requests[0].request_id);
-        // The owner is asked once: one prompt per asking session's copy, for the one request.
+        expect(requests.map((r) => r.kind)).toEqual(["approval", "approval"]);
         const prompts = events.filter((e) => e.eventType === "identity.token_approval_requested" && e.sessionId === e.data.askingSessionId);
-        expect(prompts.map((e) => e.data.requestId)).toEqual([requests[0].request_id]);
+        expect(prompts.map((e) => e.data.requestId).sort()).toEqual(requests.map((r) => r.request_id).sort());
         expect(sends).toEqual([]);
         const { rows: after } = await pools[0].query(`SELECT count(*)::int AS n FROM ${S}.identity_tokens WHERE root_session_id = $1`, [tree]);
         expect(after[0].n).toBe(0);

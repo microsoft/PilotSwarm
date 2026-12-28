@@ -2,11 +2,10 @@
  * Identity sessions — a resumed call whose stored delegated grant has expired.
  *
  * The real broker and the real userFetch run over the in-memory store with a fake clock; only the service (a fetch
- * spy) and the owner's answer (a handoff written as the portal writes it) are fakes. On a resumed call with an expired
- * stored grant the broker drops the stale entry and asks the owner for approval once for the same tree, owner,
- * provider and resource; the call is refused as pending and nothing is sent. A repeat while the request is open asks
- * nothing new. After the owner approves, an explicit retry sends once with the fresh credential. A denied or cancelled
- * request stays blocked. No call ever sends with the stale credential or with any other credential.
+ * spy) and the owner's answer (a handoff written as the portal writes it) are fakes. The rule: an expired stored grant
+ * is dropped and the call then behaves exactly as in a tree that never had one. It asks the owner once, waits, and
+ * sends once with the fresh credential after Allow; a denied, cancelled, aborted or unanswered request sends nothing.
+ * No call ever sends with the stale credential or with any other credential.
  *
  * Run: node --test test/unit/identity-token-expiry-reapproval.test.mjs
  */
@@ -53,16 +52,22 @@ async function worker(shared = {}) {
     const { createIdentityUserFetch } = await loadFetch();
     const clock = shared.clock ?? { t: Date.now() };
     const store = shared.store ?? memoryStore();
+    // As the PG store: a request that a revoke or cancel ended is gone, so a waiting call stops at once.
+    store.getRequest ??= async (id) => {
+        const request = store.requests.get(id);
+        return request && request.generation === (store.generations.get(request.rootSessionId) ?? 0) ? request : null;
+    };
     const events = shared.events ?? [];
     const sends = shared.sends ?? [];
     const keyProvider = shared.keyProvider ?? (resetFixtureVault(), createFixtureKeyProvider());
     const env = { ...fixtureKeyProviderEnv(), PILOTSWARM_IDENTITY_TOKEN_RESOURCES: FIXTURE_RESOURCES_JSON, PILOTSWARM_PORTAL_URL: PORTAL };
     const resources = resolveIdentityTokenResources(env);
+    const w = { onSleep: shared.onSleep };
     const broker = createIdentityTokenBroker({
         store, keyProvider, resources, env,
         recordEvent: async (sessionId, event) => { events.push({ sessionId, ...event }); },
         now: () => clock.t,
-        sleep: async (ms) => { clock.t += ms; },
+        sleep: async (ms) => { clock.t += ms; await w.onSleep?.(); },
         pollMs: 1_000,
         approvalTimeoutMs: 3_000,
     });
@@ -76,7 +81,7 @@ async function worker(shared = {}) {
         },
         log: () => {},
     })({ durableSessionId: ASKING, toolName: "example_rest" });
-    return { broker, userFetch, store, events, sends, keyProvider, clock, resources };
+    return Object.assign(w, { broker, userFetch, store, events, sends, keyProvider, clock, resources });
 }
 
 /** The owner's approval requests as the portal sees them (the asking session's copy). */
@@ -106,123 +111,110 @@ async function approve(w, requestId, token = FRESH) {
 
 const caught = (p) => p.then(() => null, (e) => e);
 
-test("EXPIRY-01 a resumed call with an expired grant drops it, asks for approval once and sends nothing", async () => {
+/** The newest approval request, and the owner's answer to it while the call waits (once). */
+const newest = (w) => [...w.store.requests.values()].at(-1);
+function answerWhileWaiting(w, answer) {
+    w.onSleep = async () => {
+        w.onSleep = null;
+        assert.equal(w.sends.length, 0, "nothing is sent before the owner answers");
+        await answer(newest(w));
+    };
+}
+const deny = (w) => async (request) => w.store.putHandoff(request.requestId,
+    { status: "denied", expiresAt: request.expiresAt, generation: request.generation, ownerGeneration: request.ownerGeneration });
+
+test("EXPIRY-01 a call with an expired grant drops it, asks once, waits, and the same call sends once with the fresh credential", async () => {
     const w = await worker();
     await putExpiredGrant(w);
-    const err = await caught(w.userFetch(REQ, URL_));
-    assert.equal(err?.code, "IDENTITY_SIGNIN_PENDING", `blocked as pending, not only expired (got ${err?.code})`);
-    assert.equal(w.store.tokens.size, 0, "the stale entry is discarded");
-    // The owner sees an approval prompt, not a silent renewal: a pending answer alone proves nothing.
+    let tokensWhileAsking;
+    answerWhileWaiting(w, (request) => { tokensWhileAsking = w.store.tokens.size; return approve(w, request.requestId); });
+    assert.equal((await w.userFetch(REQ, URL_)).status, 200, "the call that asked finishes: no second message is needed");
+    assert.equal(tokensWhileAsking, 0, "the stale entry is discarded before the owner is asked");
     const asked = prompts(w);
     assert.equal(asked.length, 1, "exactly one approval request");
-    assert.equal(asked[0].data.kind, "approval");
-    assert.equal(asked[0].data.resource, FIXTURE_RESOURCE_KEY);
-    assert.equal(asked[0].data.rootSessionId, TREE);
-    assert.equal(asked[0].data.askingSessionId, ASKING);
-    const stored = w.store.requests.get(asked[0].data.requestId);
-    assert.deepEqual([stored.rootSessionId, stored.resource, stored.owner.provider, stored.owner.subject], [TREE, FIXTURE_RESOURCE_KEY, OWNER.provider, OWNER.subject]);
-    assert.equal(err.requestId, asked[0].data.requestId, "the refusal names the open request");
-    assert.equal(err.approvalUrl, `${PORTAL}/?session=${TREE}`);
-    assert.equal(w.sends.length, 0, "zero sends");
-    assert.equal(fallbacks(w).length, 0, "zero fallbacks");
-
-    // A repeat while the request is open: blocked, the same request, no second prompt, still nothing sent.
-    w.clock.t += 60_000;
-    const again = await caught(w.userFetch(REQ, URL_));
-    assert.equal(again?.code, "IDENTITY_SIGNIN_PENDING");
-    assert.equal(again.requestId, err.requestId);
-    assert.equal(prompts(w).length, 1, "approval is requested once");
-    assert.equal(w.sends.length, 0);
-});
-
-test("EXPIRY-02 after the owner approves, an explicit retry sends exactly once with the fresh credential", async () => {
-    const w = await worker();
-    await putExpiredGrant(w);
-    const err = await caught(w.userFetch(REQ, URL_));
-    assert.equal(err?.code, "IDENTITY_SIGNIN_PENDING");
-    await approve(w, err.requestId);
-    assert.equal(w.sends.length, 0, "the approval alone sends nothing");
-    const res = await w.userFetch(REQ, URL_);
-    assert.equal(res.status, 200);
-    assert.equal(w.sends.length, 1, "one send");
-    assert.equal(w.sends[0].authorization, `Bearer ${FRESH}`, "with the fresh credential");
-    assert.equal(fallbacks(w).length, 0, "never the stale credential or another one");
-    assert.equal(prompts(w).length, 1, "no second prompt");
-    assert.equal(w.store.handoffs.size, 0, "the answer is taken once");
+    assert.deepEqual([asked[0].data.kind, asked[0].data.resource, asked[0].data.rootSessionId, asked[0].data.askingSessionId],
+        ["approval", FIXTURE_RESOURCE_KEY, TREE, ASKING], "a prompt, not a silent renewal");
+    assert.deepEqual(w.sends.map((s) => s.authorization), [`Bearer ${FRESH}`]);
     // A later call uses the stored fresh grant: one more send, still no prompt.
     await w.userFetch(REQ, URL_);
-    assert.deepEqual(w.sends.map((s) => s.authorization), [`Bearer ${FRESH}`, `Bearer ${FRESH}`]);
+    assert.equal(w.sends.length, 2);
+    assert.equal(fallbacks(w).length, 0);
     assert.equal(prompts(w).length, 1);
 });
 
-test("EXPIRY-03 a call resumed on another worker finds the same open request: no second prompt, nothing sent", async () => {
+test("EXPIRY-02 an expired grant and no grant at all give the same result for every answer of the owner", async () => {
+    const answers = {
+        allow: (w) => (request) => approve(w, request.requestId),
+        deny,
+        cancel: (w) => async () => { w.store.bump(TREE); },
+        none: () => async () => {},
+    };
+    const outcome = async (answer, expired) => {
+        const w = await worker();
+        if (expired) await putExpiredGrant(w);
+        const start = w.clock.t;
+        answerWhileWaiting(w, answers[answer](w));
+        const result = await w.userFetch(REQ, URL_).then((r) => r.status, (e) => e?.code);
+        return {
+            result, waited: w.clock.t - start, sends: w.sends, kinds: prompts(w).map((e) => e.data.kind),
+            ttl: newest(w).expiresAt - start, tokens: w.store.tokens.size, waiting: [...w.store.waiting.keys()],
+        };
+    };
+    const seen = {};
+    for (const answer of Object.keys(answers)) {
+        const expired = await outcome(answer, true);
+        assert.deepEqual(expired, await outcome(answer, false), answer);
+        seen[answer] = [expired.result, expired.sends.length, expired.waiting];
+    }
+    assert.deepEqual(seen, {
+        allow: [200, 1, []],
+        deny: ["IDENTITY_TOKEN_APPROVAL_DENIED", 0, []],
+        cancel: ["IDENTITY_TOKEN_REVOKED", 0, []],
+        none: ["IDENTITY_TOKEN_APPROVAL_TIMEOUT", 0, [ASKING]],
+    });
+});
+
+test("EXPIRY-03 unanswered, the session waits on the owner; a later call, also on another worker, asks again and finishes", async () => {
     const a = await worker();
     await putExpiredGrant(a);
-    const first = await caught(a.userFetch(REQ, URL_));
-    assert.equal(first?.code, "IDENTITY_SIGNIN_PENDING");
+    assert.equal((await caught(a.userFetch(REQ, URL_)))?.code, "IDENTITY_TOKEN_APPROVAL_TIMEOUT");
+    const first = newest(a).requestId;
     // A fresh process (no in-memory broker state) over the same durable store.
     const b = await worker({ store: a.store, events: a.events, sends: a.sends, keyProvider: a.keyProvider, clock: a.clock });
-    const second = await caught(b.userFetch(REQ, URL_));
-    assert.equal(second?.code, "IDENTITY_SIGNIN_PENDING");
-    assert.equal(second.requestId, first.requestId);
-    assert.equal(prompts(a).length, 1);
-    assert.equal(a.sends.length, 0);
-    // The owner approves; the retry on the second worker sends once with the fresh credential.
-    await approve(a, first.requestId);
+    answerWhileWaiting(b, (request) => approve(b, request.requestId));
     assert.equal((await b.userFetch(REQ, URL_)).status, 200);
+    assert.notEqual(newest(b).requestId, first);
+    assert.equal(prompts(a).length, 2);
     assert.deepEqual(a.sends.map((s) => s.authorization), [`Bearer ${FRESH}`]);
 });
 
-test("EXPIRY-04 a denied re-approval stays blocked: zero sends, zero fallbacks", async () => {
+test("EXPIRY-05 a late Allow of a cancelled request is never used and nothing is sent", async () => {
     const w = await worker();
     await putExpiredGrant(w);
-    const err = await caught(w.userFetch(REQ, URL_));
-    const request = w.store.requests.get(err.requestId);
-    w.store.putHandoff(err.requestId, { status: "denied", expiresAt: request.expiresAt, generation: request.generation, ownerGeneration: request.ownerGeneration });
-    const denied = await caught(w.userFetch(REQ, URL_));
-    assert.equal(denied?.code, "IDENTITY_TOKEN_APPROVAL_DENIED");
-    assert.equal(w.sends.length, 0);
-    assert.equal(fallbacks(w).length, 0);
-});
-
-test("EXPIRY-05 a cancelled re-approval stays blocked: a late Allow of it is never used and nothing is sent", async () => {
-    const w = await worker();
-    await putExpiredGrant(w);
-    const err = await caught(w.userFetch(REQ, URL_));
-    assert.equal(err?.code, "IDENTITY_SIGNIN_PENDING");
-    // The owner cancels (a revoke of the tree): the open request is no longer current.
-    w.store.bump(TREE);
-    // A late Allow of the cancelled request arrives anyway.
-    await approve(w, err.requestId);
-    const retry = await caught(w.userFetch(REQ, URL_));
-    assert.ok(retry, "the retry is refused");
-    assert.notEqual(retry.code, undefined);
+    answerWhileWaiting(w, async () => { w.store.bump(TREE); });
+    assert.equal((await caught(w.userFetch(REQ, URL_)))?.code, "IDENTITY_TOKEN_REVOKED");
+    const cancelled = newest(w).requestId;
+    await approve(w, cancelled);
+    assert.ok(await caught(w.userFetch(REQ, URL_)), "the next call asks again; without an answer it is refused");
     assert.equal(w.sends.length, 0, "zero sends");
-    assert.equal(fallbacks(w).length, 0, "zero fallbacks");
-    assert.ok(w.store.handoffs.has(err.requestId), "the cancelled request's answer was never taken");
+    assert.ok(w.store.handoffs.has(cancelled), "the cancelled request's answer was never taken");
     assert.equal(w.store.tokens.size, 0, "nothing stored from the cancelled request");
 });
 
-test("EXPIRY-06 a caller that aborts while the re-approval is open sends nothing and asks nothing new", async () => {
+test("EXPIRY-06 a caller that aborts while the owner is asked sends nothing", async () => {
     const w = await worker();
     await putExpiredGrant(w);
-    const err = await caught(w.userFetch(REQ, URL_));
-    await approve(w, err.requestId);
     const ac = new AbortController();
-    ac.abort();
-    const aborted = await caught(w.userFetch(REQ, URL_, { signal: ac.signal }));
-    assert.ok(aborted, "refused");
+    answerWhileWaiting(w, async (request) => { ac.abort(); await approve(w, request.requestId); });
+    assert.ok(await caught(w.userFetch(REQ, URL_, { signal: ac.signal })), "refused");
     assert.equal(w.sends.length, 0);
     assert.equal(prompts(w).length, 1);
-    // The approval is still the owner's answer: the next explicit retry sends once with it.
-    assert.equal((await w.userFetch(REQ, URL_)).status, 200);
-    assert.deepEqual(w.sends.map((s) => s.authorization), [`Bearer ${FRESH}`]);
 });
 
-test("EXPIRY-07 revoking a pending request excludes its late approval; fresh approval and explicit retry send once", async () => {
+test("EXPIRY-07 deferred (an MCP call): revoking a pending request excludes its late approval; fresh approval and explicit retry send once", async () => {
     const w = await worker();
     await putExpiredGrant(w);
-    const pending = await caught(w.userFetch(REQ, URL_));
+    const pending = await caught(w.userFetch(REQ, URL_, { deferApproval: true }));
     assert.equal(pending?.code, "IDENTITY_SIGNIN_PENDING");
     const cancelled = w.store.requests.get(pending.requestId);
     assert.ok(cancelled);

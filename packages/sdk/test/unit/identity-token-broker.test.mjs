@@ -577,16 +577,16 @@ test("durable wait: a revoke that lands between the timeout and the flag write l
     assert.equal(ctx.store.waiting.size, 0, "a stale flag is not written after the revoke");
 });
 
-test("durable wait: a failed flag write still fails closed; an expired grant asks for approval once (pending), not waiting", async () => {
+test("durable wait: a failed flag write still fails closed; an unanswered expired grant leaves the session waiting on the owner", async () => {
     const ctx = await setup();
     ctx.store.markWaiting = async () => { throw new Error("db down"); };
     await assert.rejects(() => ctx.broker.getToken(REQ), (err) => err?.code === "IDENTITY_TOKEN_APPROVAL_TIMEOUT");
     const ctx2 = await setup();
     const old = await ctx2.seal("cache", CANARY);
     await ctx2.store.putStoredToken({ rootSessionId: TREE, resource: FIXTURE_RESOURCE_KEY, owner: OWNER, envelope: old, expiresAt: ctx2.now() - 1_000 });
-    await assert.rejects(() => ctx2.broker.getToken(REQ), (err) => err?.code === "IDENTITY_SIGNIN_PENDING");
+    await assert.rejects(() => ctx2.broker.getToken(REQ), (err) => err?.code === "IDENTITY_TOKEN_APPROVAL_TIMEOUT");
     assert.deepEqual(ctx2.events.map((e) => e.data.kind), ["approval"], "exactly one approval request");
-    assert.equal(ctx2.store.waiting.size, 0);
+    assert.equal(ctx2.store.waiting.size, 1);
 });
 
 test("durable wait: a late Allow of the expired request runs nothing; a wake asks again with a fresh request", async () => {

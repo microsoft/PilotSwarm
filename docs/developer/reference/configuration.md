@@ -1535,15 +1535,16 @@ configured client in the configured tenant, and that its audience is the
 configured resource; it refuses an application token (any `roles` claim, or
 `idtyp` `app`).
 
-When a call, typically a resumed one, finds the stored token for its tree,
-owner and resource expired, the worker drops that stored token and asks the
-owner for approval again, once. The call fails at once with
-`IDENTITY_SIGNIN_PENDING` (with the approval link and request id) and sends
-nothing. A repeat call, on any worker, reuses the same open request and asks
-nothing new. After the owner clicks Allow, the next explicit call takes the
-answer and sends once with the fresh token. A denied or cancelled request
-stays refused. The expired token is never sent, and no other credential is
-used.
+When a call finds the stored token for its tree, owner and resource expired,
+the worker drops that token and the call continues exactly as in a session that
+never had one: it asks the owner for approval and waits up to two minutes. When
+the owner clicks Allow, the same call sends once with the fresh token. Without
+an answer it fails with `IDENTITY_TOKEN_APPROVAL_TIMEOUT`, and the session shows
+that it is waiting on the owner's approval. A denied or cancelled request stays
+refused. The expired token is never sent, and no other credential is used. An
+MCP server call that acts as the owner waits less, because the MCP client has
+its own time limit: it answers `IDENTITY_SIGNIN_PENDING`, and the request stays
+open for 12 hours for the next call.
 
 Where the token may be sent is the hosting application's policy, not the
 SDK's. A tool that declares `identityCredential: "user"` calls

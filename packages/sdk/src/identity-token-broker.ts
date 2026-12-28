@@ -9,10 +9,7 @@
  * the approval link at once, the request stays open for 12 hours, and a later
  * call after the owner approves takes the handoff and caches it. Near expiry the
  * stored token is still served and one silent renewal is requested. Once it has
- * expired, the stale entry is dropped and the owner is asked for approval once
- * (one open request per tree, resource and owner, reused on any worker): the
- * call answers IDENTITY_SIGNIN_PENDING at once and sends nothing, and an explicit
- * retry after the owner approves takes the handoff and runs with the fresh grant.
+ * expired, the stale entry is dropped and the call goes on as if there never was one.
  *
  * Every stored value is sealed with the binding (purpose, tree, resource,
  * owner) in the AES-GCM associated data. There is no service or worker
@@ -948,19 +945,15 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
                 }
 
                 if (cached) {
-                    // Expired (a resumed call, typically): drop the stale entry and ask the owner for approval once for
-                    // this tree, resource and owner. The call does not wait and sends nothing: it answers pending with
-                    // the open request (a repeat reuses it, on any worker), and an explicit retry after the owner
-                    // approves takes the answer and runs with the fresh grant.
+                    // Expired: drop the stale entry and go on as in a tree that never had one.
                     await store.revokeStoredToken!(req.rootSessionId, req.resourceKey, req.owner);
                     throwIfAborted(signal);
                     pendingRenewals.delete(renewalKey);
-                    return deferredToken(req, resource, checkGrant, run, signal);
                 }
 
                 if (req.deferApproval === true) return deferredToken(req, resource, checkGrant, run, signal);
-                // A long-lived sign-in request is already open (asked for when a stored grant expired, or by a deferred
-                // call): take its answer, or answer pending with it. A second prompt is never opened while it is open.
+                // A long-lived sign-in request is already open (asked for by a deferred call): take its answer, or answer
+                // pending with it. A second prompt is never opened while it is open.
                 if (store.findOpenRequest) {
                     const open = await store.findOpenRequest(req.rootSessionId, req.resourceKey, req.owner, now());
                     throwIfAborted(signal);
