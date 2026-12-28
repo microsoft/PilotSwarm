@@ -388,7 +388,7 @@ describe("identity-req-messaging High 2: both parties resolve before enqueue or 
             await expectRefused("unreadable target identity", "d1", "d2");
             // Unreadable sender/replier binding.
             await expectRefused("unreadable sender identity", "d2", "d1");
-            // No sentinel can be stored (CMS 0114 stores exact names only), so no legacy pin can bind.
+            // No sentinel can be stored (CMS 0115 stores exact names only), so no legacy pin can bind.
             await expect(raw(`UPDATE ${S} SET identity = '@legacy-default' WHERE session_id = $1`, [fx.ids.d2]))
                 .rejects.toThrow(/sessions_identity_name_check/);
 

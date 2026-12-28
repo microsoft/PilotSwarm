@@ -139,7 +139,7 @@ describe("Suite 1: Migration framework", () => {
             ["test-session-upgrade"],
         );
 
-        // Runtime start does not migrate it (no recorded history); the migrator does, binding the row once (0114).
+        // Runtime start does not migrate it (no recorded history); the migrator does, binding the row once (0115).
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
         let refused = null;
         try { await catalog.initialize(); } catch (error) { refused = error; }

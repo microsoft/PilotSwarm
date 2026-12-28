@@ -1,5 +1,5 @@
 /**
- * Migration 0114 — logical identities: the identity a session tree runs under, and the one-time upgrade from main 0112.
+ * Migration 0115 — logical identities: the identity a session tree runs under, and the one-time upgrade from main 0113.
  *
  * Every session stores, fixed at insert and never changed:
  * - identity: the exact registered identity name ([a-z0-9-]{1,40}).
@@ -21,8 +21,8 @@
  * co-owners, published through canvas links or discovered through groups; a tree whose identity is recorded private in
  * identity_sharing is never shared or widened.
  *
- * One-time upgrade from main. On a database whose recorded history is exactly main's migrations through 0112 followed by
- * the store reader floor (0113, committed before this migration in its own transaction), with no
+ * One-time upgrade from main. On a database whose recorded history is exactly main's migrations through 0113 followed by
+ * the store reader floor (0114, committed before this migration in its own transaction), with no
  * identity object, the rows present when this migration runs are pre-identity ordinary sessions. In this transaction,
  * under the migrator's advisory lock and an exclusive lock on sessions and workflow_runs, they are bound once to the
  * caller's compatibility default (the registry's default identity, only when it is authority-equivalent: built-in ambient
@@ -34,7 +34,7 @@
  * stops it too. It never runs again, so a retry, a restart or a later default change rebinds nothing.
  */
 
-/** The compatibility default a main-0112 upgrade binds existing rows to, or why there is none (identityUpgradeDefault). */
+/** The compatibility default a main-0113 upgrade binds existing rows to, or why there is none (identityUpgradeDefault). */
 export type IdentityUpgradeDefault = { readonly identity: string } | { readonly refused: string };
 
 const NAME = /^[a-z0-9-]{1,40}$/;
@@ -47,7 +47,7 @@ export function logicalIdentitiesMigration(
 ): string {
     const s = `"${schema.replace(/"/g, '""')}"`;
     const lit = sqlText(schema);
-    if (mainHistory.length === 0) throw new Error("Migration 0114 needs main's migration history.");
+    if (mainHistory.length === 0) throw new Error("Migration 0115 needs main's migration history.");
     const expected = mainHistory.map(([version, name]) => `(${sqlText(version)}, ${sqlText(name)})`).join(",\n            ");
     const identity = upgrade && "identity" in upgrade && NAME.test(upgrade.identity) ? upgrade.identity : null;
     const refusal = identity ? "" : upgrade && "refused" in upgrade ? upgrade.refused : "no compatibility default was supplied";
@@ -63,7 +63,7 @@ DECLARE
     v_sessions BIGINT;
     v_runs     BIGINT;
 BEGIN
-    -- Exactly main's recorded history through 0112, by version and name, then the reader floor (0113), and nothing else.
+    -- Exactly main's recorded history through 0113, by version and name, then the reader floor (0114), and nothing else.
     SELECT string_agg(COALESCE(m.version, e.version), ', ' ORDER BY COALESCE(m.version, e.version)) INTO v_bad
       FROM ${s}.schema_migrations m
       FULL JOIN (VALUES
@@ -71,7 +71,7 @@ BEGIN
       ) AS e(version, name) ON e.version = m.version
      WHERE m.version IS NULL OR e.version IS NULL OR m.name IS DISTINCT FROM e.name;
     IF v_bad IS NOT NULL THEN
-        RAISE EXCEPTION 'IDENTITY_UPGRADE_UNPROVEN: the recorded migration history is not main''s through 0112 (versions %)', left(v_bad, 300)
+        RAISE EXCEPTION 'IDENTITY_UPGRADE_UNPROVEN: the recorded migration history is not main''s through 0113 (versions %)', left(v_bad, 300)
             USING ERRCODE = 'P0001';
     END IF;
     -- No identity object of any earlier build.

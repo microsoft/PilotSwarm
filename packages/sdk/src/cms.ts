@@ -70,11 +70,11 @@ function registeredByPin(name: unknown, binding: unknown) {
     return bound ? identityRegistry().get(bound.id) ?? null : null;
 }
 
-/** Transaction-local request for the identity name of one new root (read by the 0114 BEFORE INSERT trigger). */
+/** Transaction-local request for the identity name of one new root (read by the 0115 BEFORE INSERT trigger). */
 const IDENTITY_NAME_GUC = "pilotswarm.identity_id";
-/** Read by the 0114 BEFORE INSERT trigger: <session_id> chr(31) <stored picker context JSON>; transaction-local. */
+/** Read by the 0115 BEFORE INSERT trigger: <session_id> chr(31) <stored picker context JSON>; transaction-local. */
 const IDENTITY_BIND_CONTEXT_GUC = "pilotswarm.identity_bind_context";
-/** Read by the 0114 BEFORE INSERT trigger: <session_id> chr(31) <provider pin>, for exactly that root. */
+/** Read by the 0115 BEFORE INSERT trigger: <session_id> chr(31) <provider pin>, for exactly that root. */
 const IDENTITY_BINDING_GUC = "pilotswarm.identity_binding";
 import { workflowEventActorView } from "./workflow/actor-view.js";
 
@@ -98,7 +98,7 @@ export interface WorkflowSpawnBinding {
     identityMode: string | null;
     identityProvider: string | null;
     identitySubject: string | null;
-    /** The parent's persisted provider pin (CMS 0114); the live parent, its run and the child must carry the same one. */
+    /** The parent's persisted provider pin (CMS 0115); the live parent, its run and the child must carry the same one. */
     identityBinding: string | null;
     rootSessionId: string;
     owner: { provider: string; subject: string } | null;
@@ -278,13 +278,13 @@ export interface SessionRow {
     visibility: SessionVisibility;
     /** Denormalized session-tree root (self for top-level sessions). */
     rootSessionId: string | null;
-    /** Identity sessions (migration 0114): 'user' = bound to its owner's identity, never shared. */
+    /** Identity sessions (migration 0115): 'user' = bound to its owner's identity, never shared. */
     identityMode?: SessionIdentityMode;
     /** The identity a user-mode session is bound to (null for managed sessions). */
     identity?: { provider: string; subject: string } | null;
-    /** The stored identity name (migration 0114): an exact registered id when it was stored. */
+    /** The stored identity name (migration 0115): an exact registered id when it was stored. */
     identityId?: string | null;
-    /** The tree's provider pin (migration 0114), when the row was read with it; resolved together with identityId. */
+    /** The tree's provider pin (migration 0115), when the row was read with it; resolved together with identityId. */
     identityBinding?: string | null;
     /** Paged listing only: whether the row agrees with its canonical root (a root row with the same identity binding). */
     identityRootAgrees?: boolean;
@@ -316,7 +316,7 @@ export interface SessionAccessSnapshot {
     owner: SessionOwnerInfo | null;
     viewerIsOwner: boolean;
     viewerShareAccess: "read" | "write" | null;
-    /** Identity sessions (migration 0114). Absent on stores that predate it (= managed). */
+    /** Identity sessions (migration 0115). Absent on stores that predate it (= managed). */
     identityMode?: SessionIdentityMode;
     /** The identity a user-mode session is bound to (null for managed sessions). */
     identityOwner?: { provider: string; subject: string } | null;
@@ -1328,43 +1328,43 @@ export interface SessionCatalog {
          */
         workflowStep?: boolean;
         /**
-         * Identity sessions (migration 0114): "user" creates a ROOT bound to `owner`'s identity (only when
+         * Identity sessions (migration 0115): "user" creates a ROOT bound to `owner`'s identity (only when
          * the sealed identity registry lists an owner-bound identity). Children never pass it: they inherit their parent's identity.
          */
         identityMode?: SessionIdentityMode;
-        /** The registered identity a new ROOT binds to (migration 0114), already bind-checked; children inherit. */
+        /** The registered identity a new ROOT binds to (migration 0115), already bind-checked; children inherit. */
         identityId?: string | null;
-        /** The verified provider pin of `identityId` (migration 0114). A ROOT needs both; storage never defaults (BC14). */
+        /** The verified provider pin of `identityId` (migration 0115). A ROOT needs both; storage never defaults (BC14). */
         identityPin?: string | null;
         /** The create boundary's admission of an owner-bound root (admitIdentityRoot); required with an explicit registry. */
         identityAdmission?: unknown;
         /** An explicit trusted bootstrap of an owner-bound root by a platform-owned writer; never from a request. */
         trustedBootstrap?: boolean;
         /**
-         * Requirement 16 (migration 0114): a ROOT's identity picker context, the one its create boundary verified. Stored
+         * Requirement 16 (migration 0115): a ROOT's identity picker context, the one its create boundary verified. Stored
          * once and never changed; a child stores none (it reads its root's).
          */
         identityBindContext?: { surface: string; personSignedIn: boolean } | null;
     }): Promise<void>;
-    /** Requirement 16 (migration 0114): the stored picker context of the session's tree root; null when it has none. */
+    /** Requirement 16 (migration 0115): the stored picker context of the session's tree root; null when it has none. */
     getTreeBindContext?(sessionId: string): Promise<{ surface: IdentityBindContext["surface"]; personSignedIn: boolean } | null>;
     /**
-     * Whether this store holds session identities (migration 0114). PgSessionCatalog always answers true: the identity
+     * Whether this store holds session identities (migration 0115). PgSessionCatalog always answers true: the identity
      * migrations run on every deployment. Another store may answer false; then every session is managed.
      */
     identitySchemaAvailable?(): boolean;
-    /** Identity of a live session (migration 0114); null when missing or deleted. Optional for other stores. */
+    /** Identity of a live session (migration 0115); null when missing or deleted. Optional for other stores. */
     getSessionIdentity?(sessionId: string): Promise<SessionIdentity | null>;
     /**
      * Identities of the given live sessions (missing/deleted ids are absent from the map). includeDeleted also
      * answers for soft-deleted sessions, so a deleted owner-bound session's facts stay private.
      */
     getSessionIdentities?(sessionIds: string[], opts?: { includeDeleted?: boolean }): Promise<Map<string, SessionIdentity>>;
-    /** Identity sessions (migration 0115): the token approval/handoff/cache store. Optional for other stores. */
+    /** Identity sessions (migration 0116): the token approval/handoff/cache store. Optional for other stores. */
     identityTokenStore?(): IdentityTokenStore;
-    /** The audit of every tool call made as the user (migration 0115). */
+    /** The audit of every tool call made as the user (migration 0116). */
     identityToolCallStore?(): IdentityToolCallStore;
-    /** The published owner-bound eligibility of named agents (migration 0116). Optional for other stores. */
+    /** The published owner-bound eligibility of named agents (migration 0117). Optional for other stores. */
     runAsMeEligibilityStore?(): RunAsMeEligibilityStore;
     /** S2RT-F3: the parent's running children as the shared budget counts them (child-budget.ts). */
     countBudgetChildren?(parentSessionId: string, excluding?: string): Promise<number>;
@@ -1918,7 +1918,7 @@ export class PgSessionCatalog implements SessionCatalog {
 
     private _identityTokenStore: IdentityTokenStore | null = null;
 
-    /** Identity sessions: the token store on this catalog's pool and schema (migration 0115). */
+    /** Identity sessions: the token store on this catalog's pool and schema (migration 0116). */
     identityTokenStore(): IdentityTokenStore {
         this._identityTokenStore ??= createPgIdentityTokenStore({
             pool: this.pool, schema: this.sql.schema,
@@ -1929,7 +1929,7 @@ export class PgSessionCatalog implements SessionCatalog {
 
     private _identityToolCallStore: IdentityToolCallStore | null = null;
 
-    /** The audit of every tool call made as the user (migration 0115). */
+    /** The audit of every tool call made as the user (migration 0116). */
     identityToolCallStore(): IdentityToolCallStore {
         this._identityToolCallStore ??= createPgIdentityToolCallStore({ pool: this.pool, schema: this.sql.schema });
         return this._identityToolCallStore;
@@ -1937,7 +1937,7 @@ export class PgSessionCatalog implements SessionCatalog {
 
     private _runAsMeEligibilityStore: RunAsMeEligibilityStore | null = null;
 
-    /** The published owner-bound eligibility of named agents (migration 0116). */
+    /** The published owner-bound eligibility of named agents (migration 0117). */
     runAsMeEligibilityStore(): RunAsMeEligibilityStore {
         this._runAsMeEligibilityStore ??= createPgRunAsMeEligibilityStore({ pool: this.pool, schema: this.sql.schema });
         return this._runAsMeEligibilityStore;
@@ -1970,7 +1970,7 @@ export class PgSessionCatalog implements SessionCatalog {
         // query deadlines. Abandoning pool.connect() alone leaves a pending
         // physical connection that can prevent pool.end() during shutdown.
         poolConfig.connectionTimeoutMillis = 10_000;
-        // Migration 0115: owner-bound token rows are served only to connections that carry this release's epoch. The pool
+        // Migration 0116: owner-bound token rows are served only to connections that carry this release's epoch. The pool
         // sets it before it hands a new connection out; a connection on which it fails is closed, never used.
         (poolConfig as Record<string, unknown>).onConnect = (client: { query(sql: string): Promise<unknown> }) =>
             client.query(`SELECT set_config('${IDENTITY_TOKEN_RELEASE_SETTING}', '${IDENTITY_TOKEN_RELEASE_EPOCH}', false)`);
@@ -2017,7 +2017,7 @@ export class PgSessionCatalog implements SessionCatalog {
     }
 
     /**
-     * Migration 0114: record each stored identity name's sharing policy from this process's sealed registry, so the
+     * Migration 0115: record each stored identity name's sharing policy from this process's sealed registry, so the
      * database share, canvas-link and visibility guards follow it. Replaces the whole set. A named identity stored on a
      * session that this registry does not know is recorded "private" (fail closed).
      *
@@ -2070,7 +2070,7 @@ export class PgSessionCatalog implements SessionCatalog {
     }
 
     /**
-     * Always true: every deployment has the migration-0114 session identity columns. Kept for the SessionCatalog
+     * Always true: every deployment has the migration-0115 session identity columns. Kept for the SessionCatalog
      * interface, where another store may still answer false (then every session is managed).
      */
     identitySchemaAvailable(): boolean {
@@ -2280,7 +2280,7 @@ export class PgSessionCatalog implements SessionCatalog {
             // Review DR-02: the parent first, as createSession does (FOR NO KEY UPDATE when afterClaim may take that lock).
             if (opts.parentSessionId) await this.lockLiveParent(client, opts.parentSessionId, Boolean(opts.afterClaim) || Boolean(opts.expectedParent));
             if (opts.expectedParent && opts.parentSessionId) await this.requireSpawnBindingLocked(client, opts.parentSessionId, opts.expectedParent);
-            // The root's name and pin from its boundary, read by the 0114 trigger for exactly this id. A child
+            // The root's name and pin from its boundary, read by the 0115 trigger for exactly this id. A child
             // inherits; a child that names a pair is compared with its parent's in the trigger.
             if (rootName) await client.query("SELECT set_config($1, $2, true)", [IDENTITY_NAME_GUC, `${rootName}\x1f${sessionId}`]);
             if (rootKey) await client.query("SELECT set_config($1, $2, true)", [IDENTITY_BINDING_GUC, `${sessionId}\x1f${rootKey}`]);
@@ -2366,12 +2366,12 @@ export class PgSessionCatalog implements SessionCatalog {
         refuseDeleted?: boolean;
         /** Row 13: a Workflow agent step; see the interface. */
         workflowStep?: boolean;
-        /** Identity sessions (migration 0114); see the interface. */
+        /** Identity sessions (migration 0115); see the interface. */
         identityMode?: SessionIdentityMode;
-        /** The registered identity a new root binds to (migration 0114); resolved and bind-checked by the caller. */
+        /** The registered identity a new root binds to (migration 0115); resolved and bind-checked by the caller. */
         identityId?: string | null;
         /**
-         * The verified provider pin of `identityId` (migration 0114), from the create boundary (rootIdentityBinding). A
+         * The verified provider pin of `identityId` (migration 0115), from the create boundary (rootIdentityBinding). A
          * root needs both, and they must bind in the sealed registry; storage never defaults either. A child passes
          * neither (it inherits); a child that passes a pair must match its parent's (the triggers refuse otherwise).
          */
@@ -2383,7 +2383,7 @@ export class PgSessionCatalog implements SessionCatalog {
          * boundary (never set from a request). Only for an owner-bound parentless create.
          */
         trustedBootstrap?: boolean;
-        /** Requirement 16 (migration 0114); see the interface. */
+        /** Requirement 16 (migration 0115); see the interface. */
         identityBindContext?: { surface: string; personSignedIn: boolean } | null;
     }): Promise<void> {
         const identityOwner = opts?.identityMode === "user" ? assertIdentityRootRequest(sessionId, opts, this) : null;
@@ -2465,20 +2465,20 @@ export class PgSessionCatalog implements SessionCatalog {
             }
             const baseArgs = [sessionId, opts?.model ?? null, opts?.reasoningEffort ?? null, opts?.parentSessionId ?? null, opts?.isSystem ?? false, opts?.agentId ?? null, opts?.splash ?? null, null];
             if (identityOwner) {
-                // Read by the 0114 BEFORE INSERT trigger; transaction-local and cleared right after the create proc.
+                // Read by the 0115 BEFORE INSERT trigger; transaction-local and cleared right after the create proc.
                 await client.query("SELECT set_config($1, $2, true)",
                     [IDENTITY_REQUEST_GUC, identityRequestValue(identityOwner.provider, identityOwner.subject, sessionId)]);
             }
             if (writeName) {
-                // Read by the 0114 BEFORE INSERT trigger for exactly this session id; transaction-local, cleared below.
+                // Read by the 0115 BEFORE INSERT trigger for exactly this session id; transaction-local, cleared below.
                 await client.query("SELECT set_config($1, $2, true)", [IDENTITY_NAME_GUC, `${writeName}\x1f${sessionId}`]);
             }
             if (bindContext) {
-                // Read by the 0114 BEFORE INSERT trigger for exactly this root; transaction-local, cleared below.
+                // Read by the 0115 BEFORE INSERT trigger for exactly this root; transaction-local, cleared below.
                 await client.query("SELECT set_config($1, $2, true)", [IDENTITY_BIND_CONTEXT_GUC, `${sessionId}\x1f${JSON.stringify(bindContext)}`]);
             }
             // Requirement 2: a root is pinned to the provider binding of its identity as the sealed registry has it now.
-            // Read by the 0114 BEFORE INSERT trigger for exactly this root; transaction-local, cleared below. A child
+            // Read by the 0115 BEFORE INSERT trigger for exactly this root; transaction-local, cleared below. A child
             // inherits its parent's key in the trigger.
             const bindingKey = identityPin;
             if (bindingKey) await client.query("SELECT set_config($1, $2, true)", [IDENTITY_BINDING_GUC, `${sessionId}\x1f${bindingKey}`]);
@@ -3039,7 +3039,7 @@ export class PgSessionCatalog implements SessionCatalog {
 
     /**
      * Refuse sharing/visibility/public links on a private identity's tree with the typed refusal of its current policy
-     * (sharingRefusalFor); the migration 0114 triggers are the backstop.
+     * (sharingRefusalFor); the migration 0115 triggers are the backstop.
      */
     private async refuseIdentitySharing(sessionId: string): Promise<void> {
         const refusal = sharingRefusalFor(await this.getSessionIdentity(sessionId));
@@ -3389,7 +3389,7 @@ export class PgSessionCatalog implements SessionCatalog {
 
     async listSessionGroups(viewer?: PlacementViewer | null): Promise<SessionGroupRow[]> {
         // Group counts apply each stored identity name's current registered visibility, as scoped pages do
-        // (management-client listSessionsPage): set transaction-locally for the listing function (migration 0114).
+        // (management-client listSessionsPage): set transaction-locally for the listing function (migration 0115).
         const client = await this.pool.connect();
         try {
             await client.query("BEGIN");
@@ -3410,7 +3410,7 @@ export class PgSessionCatalog implements SessionCatalog {
 
     async listGroupSessions(groupId: string, placement?: { provider: string; subject: string } | null): Promise<SessionRow[]> {
         // Members apply each stored identity name's current registered visibility, as the group's count and scoped pages
-        // do (migration 0114): set transaction-locally for the listing function.
+        // do (migration 0115): set transaction-locally for the listing function.
         const client = await this.pool.connect();
         try {
             await client.query("BEGIN");
@@ -5152,7 +5152,7 @@ function toTurnControls(raw: unknown): TurnControl[] {
 
 /** Map a PG row (snake_case) to SessionRow (camelCase). */
 /**
- * Validate an identity-session create request (migration 0114) and return the identity it binds.
+ * Validate an identity-session create request (migration 0115) and return the identity it binds.
  * Identity sessions are authenticated, non-system ROOTS created only while the feature gate is on.
  */
 /**

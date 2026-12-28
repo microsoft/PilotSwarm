@@ -1,7 +1,7 @@
 /**
- * Migration 0113 — reader_floor: the lowest store reader generation that may open this store.
+ * Migration 0114 — reader_floor: the lowest store reader generation that may open this store.
  *
- * It runs before the first identity migration (0114), as its own migration and so in its own transaction: once a build
+ * It runs before the first identity migration (0115), as its own migration and so in its own transaction: once a build
  * that writes identity rows starts migrating, the store carries the floor, also when a later migration stops. A reader
  * whose generation is below the floor must not open the store. Generation 1 is every pre-identity reader (the table is
  * absent); this build is generation 2 (STORE_READER_GENERATION). The single row is never lowered or removed: a later
@@ -31,7 +31,7 @@ function sdkVersion(): string {
  * Runtime refuses a store with any row not 'done'. The fencing token (the holder's lock generation) never decreases;
  * every write of the record and every session catalog migration checks it under a row lock. Target, kind,
  * destinations and approved roles never change; evidence is append-only; a 'done' row never changes; no row is removed.
- * Created here for new stores and by the explicit migration before 0113 on an older store.
+ * Created here for new stores and by the explicit migration before 0114 on an older store.
  */
 export function storeTransitionTableSql(schema: string): string {
     const s = `"${schema.replace(/"/g, "\"\"")}"`;
@@ -97,7 +97,7 @@ export function readerFloorMigration(schema: string): string {
     const s = `"${schema.replace(/"/g, "\"\"")}"`;
     const setBy = `pilotswarm ${sdkVersion()}`.replace(/'/g, "''");
     return `
--- 0113_reader_floor
+-- 0114_reader_floor
 
 CREATE TABLE IF NOT EXISTS ${s}.store_reader_floor (
     id                    SMALLINT PRIMARY KEY CHECK (id = 1),

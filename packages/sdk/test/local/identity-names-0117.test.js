@@ -1,9 +1,9 @@
 /**
- * Identity names on a disposable PostgreSQL (CMS 0114): Workflow runs carry their session's name, provider pin and owner
+ * Identity names on a disposable PostgreSQL (CMS 0115): Workflow runs carry their session's name, provider pin and owner
  * pair, and group listings apply each stored name's current registered visibility.
  *
  * The rules this file tested for the interim migration 0117 (sentinel backfill, old writers' sentinel rows, pin once)
- * are gone: CMS 0114 stores exact registered names only and refuses a root without one; identity-main-upgrade.test.js
+ * are gone: CMS 0115 stores exact registered names only and refuses a root without one; identity-main-upgrade.test.js
  * covers the storage rules and the one-time upgrade from main.
  *
  * Synthetic values only.
@@ -26,7 +26,7 @@ const getEnv = useSuiteEnv(import.meta.url);
 const SEED = 0x63_6d_73;
 const tag = () => randomUUID().replace(/-/g, "").slice(0, 10);
 
-describe("migration 0114: identity names on Workflow runs and in group listings", () => {
+describe("migration 0115: identity names on Workflow runs and in group listings", () => {
     let pool;
     const schemas = [];
     const newSchema = () => { const name = `idn_${tag()}`; schemas.push(name); return name; };

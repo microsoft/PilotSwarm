@@ -2403,7 +2403,7 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
 
     /**
      * Row 13: a script, Decision or agent step starts its effect only while its run's persisted identity binding (copied
-     * from the Workflow at the run's insert, migration 0114) is still the Workflow's: the identity name, provider binding
+     * from the Workflow at the run's insert, migration 0115) is still the Workflow's: the identity name, provider binding
      * and owner pair. Anything else refuses the step (forbidden, IDENTITY_STEP_MISMATCH) before a process, provider call or
      * child session. A spawn compares the same under the parent's lock (cms.ts requireSpawnBindingLocked).
      */

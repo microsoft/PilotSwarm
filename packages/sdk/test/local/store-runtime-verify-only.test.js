@@ -116,24 +116,24 @@ describe("runtime start is verify-only: no store is created or migrated by a wor
         expect(await state(facts)).toEqual(factsBefore);
     });
 
-    it("RV4: main's history through 0112 (no identity migration yet) is pending and refused; the store is not upgraded", { timeout: TIMEOUT }, async () => {
+    it("RV4: main's history through 0113 (no identity migration yet) is pending and refused; the store is not upgraded", { timeout: TIMEOUT }, async () => {
         const cms = await schemaName();
-        await runMigrations(getPool(), cms, CMS_MIGRATIONS(cms).filter((m) => m.version <= "0112"), CMS_SEED);
+        await runMigrations(getPool(), cms, CMS_MIGRATIONS(cms).filter((m) => m.version <= "0113"), CMS_SEED);
         await getPool().query(`SELECT "${cms}".cms_create_session($1, NULL, NULL, NULL, FALSE, NULL, NULL, NULL, NULL, 'private')`, ["main-row"]);
         const before = await state(cms);
         const error = await caught(() => catalogInit(cms));
-        expect(String(error?.message)).toMatch(/^STORE_MIGRATION_PENDING: .* has pending migrations 0113\.\.0116 /);
+        expect(String(error?.message)).toMatch(/^STORE_MIGRATION_PENDING: .* has pending migrations 0114\.\.0116 /);
         expect(await state(cms)).toEqual(before);
         expect((await getPool().query(`SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'sessions' AND column_name LIKE 'identity%'`, [cms])).rows).toEqual([]);
     });
 
     it("RV5: an unknown or out-of-order history is refused as invalid; an unreadable one as unreadable", { timeout: TIMEOUT }, async () => {
         const cms = await schemaName();
-        await runMigrations(getPool(), cms, CMS_MIGRATIONS(cms).filter((m) => m.version <= "0112"), CMS_SEED);
+        await runMigrations(getPool(), cms, CMS_MIGRATIONS(cms).filter((m) => m.version <= "0113"), CMS_SEED);
         await getPool().query(`INSERT INTO "${cms}".schema_migrations (version, name) VALUES ('0999', 'from-elsewhere')`);
         expect(String((await caught(() => catalogInit(cms)))?.message)).toMatch(/^STORE_HISTORY_INVALID: the session catalog store \S+ has a migration history this build does not know \(0999:from-elsewhere\); it is not served\.$/);
         const gap = await schemaName();
-        await runMigrations(getPool(), gap, CMS_MIGRATIONS(gap).filter((m) => m.version <= "0112"), CMS_SEED);
+        await runMigrations(getPool(), gap, CMS_MIGRATIONS(gap).filter((m) => m.version <= "0113"), CMS_SEED);
         await getPool().query(`DELETE FROM "${gap}".schema_migrations WHERE version = '0050'`);
         expect((await caught(() => catalogInit(gap)))?.code).toBe("STORE_HISTORY_INVALID");
         const unreadable = await schemaName();

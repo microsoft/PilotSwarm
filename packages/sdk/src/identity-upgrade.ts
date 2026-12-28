@@ -1,5 +1,5 @@
 /**
- * The compatibility default of the one-time upgrade from main 0112 (CMS migration 0114).
+ * The compatibility default of the one-time upgrade from main 0113 (CMS migration 0115).
  *
  * Rows written before identities existed ran on the worker's own credentials, shareable, with no owner binding, every
  * session feature on, the regular session (no restriction) and every tool run in the session's own ambient context. They

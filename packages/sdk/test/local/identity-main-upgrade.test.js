@@ -1,22 +1,22 @@
 /**
- * ASME-DELEAK commit 4: CMS migrations 0114-0116 (logical identities) on a fresh schema and on a populated main 0112
+ * ASME-DELEAK commit 4: CMS migrations 0115-0117 (logical identities) on a fresh schema and on a populated main 0113
  * database, under the real migrator and the real PgSessionCatalog.
  *
- * Main 0112 is CMS_MIGRATIONS(...) through 0112: byte-identical to main d96843fa8 (unit cms-identity-migrations,
- * fixture main-0112-migrations.json). Each case creates its own schema with a plain CREATE SCHEMA and stops if it exists.
+ * Main 0113 is CMS_MIGRATIONS(...) through 0113: byte-identical to main d96843fa8 (unit cms-identity-migrations,
+ * fixture main-0113-migrations.json). Each case creates its own schema with a plain CREATE SCHEMA and stops if it exists.
  *
  * - F: fresh install: exact recorded history, the expected objects, no identity_mode column, check or function body.
- * - U1: a populated main 0112 database (private, shared and shared-to-one roots, children, a system root, a deleted root,
+ * - U1: a populated main 0113 database (private, shared and shared-to-one roots, children, a system root, a deleted root,
  *   a group placement, a Workflow session with a running run, a run whose session row is gone) is bound once to the
  *   implicit registry's "default" with the "ambient" pin. Every access answer, listing, owner, share, timestamp, queue
  *   and event count is the same before and after; children and runs agree with their root; the orphan run stays unbound.
- * - U2: retry: an incompatible default stops 0114 with nothing changed or recorded; the next start converts once.
+ * - U2: retry: an incompatible default stops 0115 with nothing changed or recorded; the next start converts once.
  *   Restart: nothing changes again. U3: a later default change rebinds nothing.
  * - N1: incompatible defaults (owner-bound, custom, private) and N2 an unrelated ambient identity stop before any change.
  * - N3: mixed history (an interim build's names, a missing or renamed main version, an identity object) is refused.
  * - B: storage refuses a root without a valid name and built-in pin (no default at storage); children inherit.
  * - W: nothing widens: migrated and fresh sessions, children and runs get exactly today's default (Security 03:38Z).
- * - RF: the store reader floor (0113, its own transaction before 0114): order, never lowered, a higher floor refused at
+ * - RF: the store reader floor (0114, its own transaction before 0115): order, never lowered, a higher floor refused at
  *   CMS start with nothing changed; fresh install and main upgrade end at floor 2.
  *
  * Synthetic values only. Run: npx vitest run test/local/identity-main-upgrade.test.js
@@ -57,7 +57,7 @@ import { WorkflowStore } from "../../src/workflow/store.ts";
 import { compileWorkflow } from "../../src/workflow/compiler.ts";
 
 /** What each main-era session could do on main d96843fa8, frozen by hand from main's source (not from this build). */
-const PRIOR = JSON.parse(readFileSync(new URL("../fixtures/main-0112-prior-authority.json", import.meta.url), "utf8"));
+const PRIOR = JSON.parse(readFileSync(new URL("../fixtures/main-0113-prior-authority.json", import.meta.url), "utf8"));
 
 const getEnv = useSuiteEnv(import.meta.url);
 const SEED = 0x63_6d_73;
@@ -67,8 +67,8 @@ const ALICE = { provider: P, subject: "alice" };
 const BOB = { provider: P, subject: "bob" };
 const CAROL = { provider: P, subject: "carol" };
 const VIEWERS = [ALICE, BOB, CAROL];
-const NEW_HISTORY = [["0113", "reader_floor"], ["0114", "logical_identities"], ["0115", "identity_token_store"], ["0116", "identity_eligibility"]];
-const FLOOR = ["0113", "reader_floor"];
+const NEW_HISTORY = [["0114", "reader_floor"], ["0115", "logical_identities"], ["0116", "identity_token_store"], ["0117", "identity_eligibility"]];
+const FLOOR = ["0114", "reader_floor"];
 
 const tag = () => randomUUID().replace(/-/g, "").slice(0, 10);
 const plain = (rows) => JSON.parse(JSON.stringify(rows));
@@ -93,8 +93,8 @@ async function newSchema() {
 }
 
 async function migrateMain(schema) {
-    const main = CMS_MIGRATIONS(schema).filter((m) => m.version <= "0112");
-    expect(main.at(-1).version).toBe("0112");
+    const main = CMS_MIGRATIONS(schema).filter((m) => m.version <= "0113");
+    expect(main.at(-1).version).toBe("0113");
     await runMigrations(getPool(), schema, main, SEED);
 }
 
@@ -262,11 +262,11 @@ async function catalogFor(schema) {
     return catalog;
 }
 
-describe("CMS 0114-0116: fresh install", () => {
+describe("CMS 0115-0117: fresh install", () => {
     it("F1: an empty schema records exactly main's history plus the three identity migrations and has no session mode", { timeout: TIMEOUT }, async () => {
         const schema = await newSchema();
         await runCmsMigrations(getPool(), schema);
-        const main = CMS_MIGRATIONS(schema).filter((m) => m.version <= "0112").map((m) => [m.version, m.name]);
+        const main = CMS_MIGRATIONS(schema).filter((m) => m.version <= "0113").map((m) => [m.version, m.name]);
         expect(await history(schema)).toEqual([...main, ...NEW_HISTORY]);
 
         const q = async (sql) => (await getPool().query(sql, [schema])).rows;
@@ -339,8 +339,8 @@ describe("CMS 0114-0116: fresh install", () => {
     });
 });
 
-describe("CMS 0114: one-time upgrade from main 0112", () => {
-    it("U1: a populated main 0112 database is bound once to the implicit default with the ambient pin; access is unchanged", { timeout: TIMEOUT }, async () => {
+describe("CMS 0115: one-time upgrade from main 0113", () => {
+    it("U1: a populated main 0113 database is bound once to the implicit default with the ambient pin; access is unchanged", { timeout: TIMEOUT }, async () => {
         sealImplicit();
         const schema = await newSchema();
         await migrateMain(schema);
@@ -360,7 +360,7 @@ describe("CMS 0114: one-time upgrade from main 0112", () => {
             await catalog.initialize();
             const after = await snapshot(schema, seeded);
             expect(after).toEqual(before);
-            expect(await history(schema)).toEqual([...CMS_MIGRATIONS(schema).filter((m) => m.version <= "0112").map((m) => [m.version, m.name]), ...NEW_HISTORY]);
+            expect(await history(schema)).toEqual([...CMS_MIGRATIONS(schema).filter((m) => m.version <= "0113").map((m) => [m.version, m.name]), ...NEW_HISTORY]);
 
             const S = `"${schema}"`;
             const { rows: bound } = await getPool().query(
@@ -375,7 +375,7 @@ describe("CMS 0114: one-time upgrade from main 0112", () => {
             expect(runs.find((r) => r.run_id === seeded.ids.run2)).toMatchObject({ identity: null, identity_binding: null });
             const { rows: [record] } = await getPool().query(`SELECT identity, identity_binding, sessions, workflow_runs, unbound_runs FROM ${S}.identity_main_upgrade`);
             expect(record).toEqual({ identity: "default", identity_binding: "ambient", sessions: String(seeded.sessions.length), workflow_runs: "2", unbound_runs: "1" });
-            // RF5: the main 0112 upgrade ends at reader floor 2.
+            // RF5: the main 0113 upgrade ends at reader floor 2.
             expect(await readerFloor(schema)).toEqual([{ id: 1, min_reader_generation: 2, set_by: expect.stringMatching(/^pilotswarm \S+$/) }]);
 
             // The bound pair resolves in the registry that did the upgrade.
@@ -401,7 +401,7 @@ describe("CMS 0114: one-time upgrade from main 0112", () => {
         }
     });
 
-    it("U2: an incompatible default stops 0114 with nothing changed; the next start converts once; a restart changes nothing", { timeout: TIMEOUT }, async () => {
+    it("U2: an incompatible default stops 0115 with nothing changed; the next start converts once; a restart changes nothing", { timeout: TIMEOUT }, async () => {
         const schema = await newSchema();
         await migrateMain(schema);
         const seeded = await seedMain(schema);
@@ -410,7 +410,7 @@ describe("CMS 0114: one-time upgrade from main 0112", () => {
         sealWith([AS_ME_DEFAULT, CLUSTER]);
         const error = await caught(() => upgrade(schema));
         expect(String(error?.message)).toMatch(/^IDENTITY_UPGRADE_DEFAULT_INCOMPATIBLE: .*as-me is not on the built-in ambient provider/);
-        // RF2: the reader floor (0113) committed in its own transaction before 0114 stopped; nothing else changed.
+        // RF2: the reader floor (0114) committed in its own transaction before 0115 stopped; nothing else changed.
         expect((await history(schema)).at(-1)).toEqual(FLOOR);
         expect(await readerFloor(schema)).toEqual([expect.objectContaining({ min_reader_generation: 2 })]);
         expect(await columns(schema, "sessions")).not.toContain("identity");
@@ -477,7 +477,7 @@ describe("CMS 0114: one-time upgrade from main 0112", () => {
     });
 });
 
-describe("CMS 0114: refusals before any change", () => {
+describe("CMS 0115: refusals before any change", () => {
     const incompatible = [
         ["an owner-bound default", [AS_ME_DEFAULT], /as-me is not on the built-in ambient provider/],
         ["a custom-provider default", [{ id: "default", label: "Default", provider: { id: "custom-default", getToken: async () => "x" }, default: true }], /default uses a custom provider/],
@@ -514,24 +514,24 @@ describe("CMS 0114: refusals before any change", () => {
     it("N3: an interim build's identity history is refused before any migration runs", { timeout: TIMEOUT }, async () => {
         const schema = await newSchema();
         await migrateMain(schema);
-        await getPool().query(`INSERT INTO "${schema}".schema_migrations (version, name) VALUES ('0113', 'identity_sessions')`);
+        await getPool().query(`INSERT INTO "${schema}".schema_migrations (version, name) VALUES ('0114', 'identity_sessions')`);
         const error = await caught(() => runCmsMigrations(getPool(), schema, { identityUpgrade: { identity: "default" } }));
         expect(error?.code).toBe("IDENTITY_SCHEMA_HISTORY_MIXED");
-        expect(String(error?.message)).toContain("0113:identity_sessions");
-        expect((await history(schema)).at(-1)).toEqual(["0113", "identity_sessions"]);
+        expect(String(error?.message)).toContain("0114:identity_sessions");
+        expect((await history(schema)).at(-1)).toEqual(["0114", "identity_sessions"]);
         // Refused before any migration: not even the reader floor is written.
         expect(await readerFloor(schema)).toBeNull();
         expect(await columns(schema, "sessions")).not.toContain("identity");
     });
 
     const unproven = [
-        ["a renamed main version", (S) => `UPDATE ${S}.schema_migrations SET name = 'renamed' WHERE version = '0010'`, /history is not main's through 0112 \(versions 0010\)/],
-        ["an unknown extra version", (S) => `INSERT INTO ${S}.schema_migrations (version, name) VALUES ('0099a', 'extra')`, /history is not main's through 0112 \(versions 0099a\)/],
+        ["a renamed main version", (S) => `UPDATE ${S}.schema_migrations SET name = 'renamed' WHERE version = '0010'`, /history is not main's through 0113 \(versions 0010\)/],
+        ["an unknown extra version", (S) => `INSERT INTO ${S}.schema_migrations (version, name) VALUES ('0099a', 'extra')`, /history is not main's through 0113 \(versions 0099a\)/],
         ["an identity column of another build", (S) => `ALTER TABLE ${S}.sessions ADD COLUMN identity_provider TEXT`, /identity objects of another build already exist \(sessions\.identity_provider\)/],
         ["an identity table of another build", (S) => `CREATE TABLE ${S}.identity_legacy_pins (sentinel TEXT)`, /identity objects of another build already exist \(relation identity_legacy_pins\)/],
     ];
     for (const [label, tamper, reason] of unproven) {
-        it(`N3: ${label} is not proven main 0112 history: the upgrade stops with nothing changed`, { timeout: TIMEOUT }, async () => {
+        it(`N3: ${label} is not proven main 0113 history: the upgrade stops with nothing changed`, { timeout: TIMEOUT }, async () => {
             const schema = await newSchema();
             await migrateMain(schema);
             const seeded = await seedMain(schema);
@@ -540,7 +540,7 @@ describe("CMS 0114: refusals before any change", () => {
             const error = await caught(() => runCmsMigrations(getPool(), schema, { identityUpgrade: { identity: "default" } }));
             expect(String(error?.message)).toMatch(/^IDENTITY_UPGRADE_UNPROVEN: /);
             expect(String(error?.message)).toMatch(reason);
-            expect((await history(schema)).map((r) => r[0])).not.toContain("0114");
+            expect((await history(schema)).map((r) => r[0])).not.toContain("0115");
             expect((await history(schema)).at(-1)).toEqual(FLOOR);
             expect(await columns(schema, "sessions")).not.toContain("identity");
             expect(plain((await getPool().query(`SELECT session_id, updated_at FROM "${schema}".sessions ORDER BY 1`)).rows)).toEqual(rowsBefore);
@@ -574,7 +574,7 @@ describe("CMS 0114: refusals before any change", () => {
     });
 });
 
-describe("CMS 0114: storage never supplies a binding (BC14)", () => {
+describe("CMS 0115: storage never supplies a binding (BC14)", () => {
     /** Insert one session in a transaction with the given writer requests; resolves to the stored row or the error. */
     async function insert(schema, sessionId, { parent = null, name, pin, owner, context } = {}) {
         const client = await getPool().connect();
@@ -793,7 +793,7 @@ describe("CMS 0114: storage never supplies a binding (BC14)", () => {
 });
 
 /**
- * Security (03:38Z): the upgrade and a fresh install widen nothing. On main 0112 there is no identity: every session
+ * Security (03:38Z): the upgrade and a fresh install widen nothing. On main 0113 there is no identity: every session
  * behaves as today's default (the ambient default identity, no owner principal, sharing allowed, no Run-as-me tool policy,
  * no owner token). After the upgrade every migrated root, child, grandchild, Workflow session and Workflow run has exactly
  * the effective identity, features, sharing, interaction and tool decisions of a fresh install's default root, and every access
@@ -801,7 +801,7 @@ describe("CMS 0114: storage never supplies a binding (BC14)", () => {
  * comparison when they are in the base: 3c's per-identity features are compared here; 3a-2's tool declarations join on
  * replay.
  */
-describe("CMS 0114: the upgrade and a fresh install widen nothing (Security 03:38Z)", () => {
+describe("CMS 0115: the upgrade and a fresh install widen nothing (Security 03:38Z)", () => {
     const ROLES = ["r1", "c1", "g1", "r2", "r3", "r4", "sys", "w1"];
     const TOOLS = [...COPILOT_CLI_BUILTIN_TOOL_NAMES];
 
@@ -935,7 +935,7 @@ describe("CMS 0114: the upgrade and a fresh install widen nothing (Security 03:3
         const schema = await newSchema();
         await migrateMain(schema);
         const seeded = await seedMain(schema);
-        for (const [version, name] of [["0113", "identity_sessions"], ["0121", "identity_binding"]]) {
+        for (const [version, name] of [["0114", "identity_sessions"], ["0121", "identity_binding"]]) {
             await getPool().query(`INSERT INTO "${schema}".schema_migrations (version, name) VALUES ($1, $2)`, [version, name]);
         }
         const before = await snapshot(schema, seeded);
@@ -956,7 +956,7 @@ describe("CMS 0114: the upgrade and a fresh install widen nothing (Security 03:3
 /**
  * Security correction (b): the effective authority a session had before identities is the ceiling for every migrated
  * row, under differing configurations of the same name and pin ("default", "ambient"). The ceiling is PRIOR
- * (fixtures/main-0112-prior-authority.json): frozen by hand from main d96843fa8's source, per seeded role, for every
+ * (fixtures/main-0113-prior-authority.json): frozen by hand from main d96843fa8's source, per seeded role, for every
  * feature, session-policy value, CLI built-in, declared tool, MCP method and spawn_agent - including main's denials (a
  * system session, a Workflow session, a child at the nesting limit, a restricted child and a Workflow agent-step child).
  * It reads no constant of this build. A migrated row's decision is the identity layer's (decided from its stored
@@ -966,7 +966,7 @@ describe("CMS 0114: the upgrade and a fresh install widen nothing (Security 03:3
  * a prior allow stays an allow or narrows. A configuration that could give the default more (a declared tool or MCP
  * method visible to it that runs as an owner-bound identity) stops the upgrade unchanged (W5).
  */
-describe("CMS 0114: the upgrade never widens a session's prior authority, whatever the default's configuration", () => {
+describe("CMS 0115: the upgrade never widens a session's prior authority, whatever the default's configuration", () => {
     const ROLES = ["r1", "c1", "g1", "r2", "r3", "r4", "sys", "w1"];
     const PRIOR_ROLES = Object.keys(PRIOR.roles);
     const DECLARED = ["tool:upgm-inherit", "tool:upgm-cluster", "tool:upgm-asme-only"];
@@ -1619,15 +1619,15 @@ states:
     });
 });
 
-describe("CMS 0113: the store reader floor", () => {
-    it("RF1/RF2: 0113 reader_floor runs right after main's 0112, before the first identity migration, as its own migration", { timeout: TIMEOUT }, async () => {
+describe("CMS 0114: the store reader floor", () => {
+    it("RF1/RF2: 0114 reader_floor runs right after main's 0113, before the first identity migration, as its own migration", { timeout: TIMEOUT }, async () => {
         const versions = CMS_MIGRATIONS("x").map((m) => `${m.version}:${m.name}`);
-        const at = versions.indexOf("0113:reader_floor");
-        expect(versions.slice(at - 1, at + 2)).toEqual(["0112:webhooks", "0113:reader_floor", "0114:logical_identities"]);
+        const at = versions.indexOf("0114:reader_floor");
+        expect(versions.slice(at - 1, at + 2)).toEqual(["0113:workflow_tool_readmission", "0114:reader_floor", "0115:logical_identities"]);
         expect(STORE_READER_GENERATION).toBe(2);
     });
 
-    it("RF3: the floor is never lowered or removed; re-applying 0113 keeps a higher floor", { timeout: TIMEOUT }, async () => {
+    it("RF3: the floor is never lowered or removed; re-applying 0114 keeps a higher floor", { timeout: TIMEOUT }, async () => {
         const schema = await newSchema();
         await runCmsMigrations(getPool(), schema);
         const S = `"${schema}"`;
@@ -1639,7 +1639,7 @@ describe("CMS 0113: the store reader floor", () => {
             .toMatch(/^STORE_READER_FLOOR_IMMUTABLE: the store reader floor cannot be removed/);
         expect(String((await caught(() => getPool().query(`INSERT INTO ${S}.store_reader_floor (id, min_reader_generation, set_by) VALUES (2, 1, 'x')`)))?.message))
             .toMatch(/store_reader_floor_id_check/);
-        const sql = CMS_MIGRATIONS(schema).find((m) => m.version === "0113").sql;
+        const sql = CMS_MIGRATIONS(schema).find((m) => m.version === "0114").sql;
         await getPool().query(sql);
         expect(await readerFloor(schema)).toEqual(once);
         await getPool().query(`UPDATE ${S}.store_reader_floor SET min_reader_generation = 3, set_by = 'newer'`);
@@ -1663,7 +1663,7 @@ describe("CMS 0113: the store reader floor", () => {
         const direct = await caught(() => runCmsMigrations(getPool(), current));
         expect(direct?.code).toBe(STORE_READER_FLOOR_TOO_HIGH);
 
-        // A main 0112 store that a newer build already fenced (its floor table exists at 3): nothing of this build runs.
+        // A main 0113 store that a newer build already fenced (its floor table exists at 3): nothing of this build runs.
         const main = await newSchema();
         await migrateMain(main);
         const seeded = await seedMain(main);
@@ -1676,7 +1676,7 @@ describe("CMS 0113: the store reader floor", () => {
         await starting.close();
         expect((await caught(() => upgrade(main)))?.code, "the explicit migration refuses it too").toBe(STORE_READER_FLOOR_TOO_HIGH);
         expect(stopped?.code).toBe(STORE_READER_FLOOR_TOO_HIGH);
-        expect((await history(main)).at(-1)).toEqual(["0112", "webhooks"]);
+        expect((await history(main)).at(-1)).toEqual(["0113", "workflow_tool_readmission"]);
         expect(await columns(main, "sessions")).not.toContain("identity");
         expect(await snapshot(main, seeded)).toEqual(before);
 

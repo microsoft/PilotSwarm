@@ -1,17 +1,17 @@
 /**
- * The identity migrations (0114-0116) run on every deployment, so their place in the CMS migration list is part of
+ * The identity migrations (0115-0117) run on every deployment, so their place in the CMS migration list is part of
  * everyone's schema. Static checks of the migration list and its SQL, no database:
  *
  * 1. The identity migrations are one contiguous block of consecutive versions, numbered directly after the last core
- *    migration before them (main's 0110 when the block was placed; main's 0111 since the merge of main f4e27c69d; main's 0112 since the merge of main 770919024).
- * 2. 0114 rewrites cms_list_session_groups (both overloads), cms_list_group_sessions and cms_place_sessions_in_group so
+ *    migration before them (main's 0110 when the block was placed; main's 0111 since the merge of main f4e27c69d; main's 0112 since the merge of main 770919024; main's 0113 since the merge of main f46e801aa).
+ * 2. 0115 rewrites cms_list_session_groups (both overloads), cms_list_group_sessions and cms_place_sessions_in_group so
  *    they filter owner-bound trees (by the owner pair) and require the same identity name and provider pin as the
- *    row's root, with no session mode, and adds cms_session_incarnation_bu. No migration after 0114 may redefine one of
+ *    row's root, with no session mode, and adds cms_session_incarnation_bu. No migration after 0115 may redefine one of
  *    them without the identity filter: a core body merged from main after the block would otherwise list identity
  *    sessions again. Every later CREATE of one of these functions must carry the filter, a later DROP must recreate it
  *    in the same migration, and the last definition of each overload must be filtered.
  *
- * The check is shown not to be vacuous: main's own bodies (the last definitions before 0114) fail it.
+ * The check is shown not to be vacuous: main's own bodies (the last definitions before 0115) fail it.
  *
  * Run: node --test test/unit/cms-identity-migration-order.test.mjs
  */
@@ -22,8 +22,8 @@ import { CMS_MIGRATIONS } from "../../dist/cms-migrations.js";
 
 const SCHEMA = "order_check";
 const migrations = CMS_MIGRATIONS(SCHEMA);
-const IDENTITY = ["0113:reader_floor", "0114:logical_identities", "0115:identity_token_store", "0116:identity_eligibility"];
-const LAST_CORE_BEFORE_IDENTITY = "0112:webhooks";
+const IDENTITY = ["0114:reader_floor", "0115:logical_identities", "0116:identity_token_store", "0117:identity_eligibility"];
+const LAST_CORE_BEFORE_IDENTITY = "0113:workflow_tool_readmission";
 const label = (m) => `${m.version}:${m.name}`;
 const sqlOf = (m) => (m.sql ?? (m.steps ?? []).join(";\n"));
 
@@ -90,7 +90,7 @@ const filtered = (key, body) => GUARDED[key].every((marker) => marker.test(body)
 test("the identity migrations are one block of consecutive versions directly after main's last core migration", () => {
     const labels = migrations.map(label);
     const first = labels.indexOf(IDENTITY[0]);
-    assert.ok(first > 0, "0113:reader_floor is registered");
+    assert.ok(first > 0, "0114:reader_floor is registered");
     assert.deepEqual(labels.slice(first, first + IDENTITY.length), IDENTITY, "the identity migrations are contiguous and in order");
     assert.equal(labels[first - 1], LAST_CORE_BEFORE_IDENTITY,
         "the identity block follows main's last core migration; after a main merge adds core migrations, renumber the block after them");
@@ -98,29 +98,29 @@ test("the identity migrations are one block of consecutive versions directly aft
     versions.forEach((v, i) => { if (i > 0) assert.equal(v, versions[i - 1] + 1, `version ${v} follows ${versions[i - 1]} with no gap`); });
     for (const m of migrations) {
         if (IDENTITY.includes(label(m))) continue;
-        if (m.version > "0112" && m.version < "0117") assert.fail(`core migration ${label(m)} sits inside the identity block`);
+        if (m.version > "0113" && m.version < "0117") assert.fail(`core migration ${label(m)} sits inside the identity block`);
     }
 });
 
-test("0114 defines every guarded function with its identity filter", () => {
-    const defs = guardedDefinitions(sqlOf(migrations.find((m) => m.version === "0114")));
-    assert.deepEqual(defs.map((d) => d.key).sort(), Object.keys(GUARDED).sort(), "0114 defines each guarded overload once");
-    for (const d of defs) assert.ok(filtered(d.key, d.body), `0114's ${d.key} carries the identity filter`);
+test("0115 defines every guarded function with its identity filter", () => {
+    const defs = guardedDefinitions(sqlOf(migrations.find((m) => m.version === "0115")));
+    assert.deepEqual(defs.map((d) => d.key).sort(), Object.keys(GUARDED).sort(), "0115 defines each guarded overload once");
+    for (const d of defs) assert.ok(filtered(d.key, d.body), `0115's ${d.key} carries the identity filter`);
 });
 
-test("no migration after 0114 redefines or drops a guarded function without the identity filter", () => {
+test("no migration after 0115 redefines or drops a guarded function without the identity filter", () => {
     const last = new Map();
     for (const m of migrations) {
         const sql = sqlOf(m);
         const defs = guardedDefinitions(sql);
         for (const d of defs) {
             last.set(d.key, { version: m.version, body: d.body });
-            if (m.version > "0114") {
+            if (m.version > "0115") {
                 assert.ok(GUARDED[d.key], `${label(m)} defines ${d.key}, an overload the identity filter does not cover`);
-                assert.ok(filtered(d.key, d.body), `${label(m)} redefines ${d.key} without the identity filter of 0114`);
+                assert.ok(filtered(d.key, d.body), `${label(m)} redefines ${d.key} without the identity filter of 0115`);
             }
         }
-        if (m.version > "0114") {
+        if (m.version > "0115") {
             for (const name of guardedDrops(sql)) {
                 assert.ok(defs.some((d) => d.key.startsWith(`${name}/`)), `${label(m)} drops ${name} without recreating it with the identity filter`);
             }
@@ -129,20 +129,20 @@ test("no migration after 0114 redefines or drops a guarded function without the 
     for (const key of Object.keys(GUARDED)) {
         const final = last.get(key);
         assert.ok(final, `${key} is defined`);
-        assert.ok(final.version >= "0114" && filtered(key, final.body), `the last definition of ${key} (${final.version}) carries the identity filter`);
+        assert.ok(final.version >= "0115" && filtered(key, final.body), `the last definition of ${key} (${final.version}) carries the identity filter`);
     }
 });
 
-test("the check is not vacuous: main's bodies, before 0114, fail it", () => {
+test("the check is not vacuous: main's bodies, before 0115, fail it", () => {
     const lastCore = new Map();
     for (const m of migrations) {
-        if (m.version >= "0114") break;
+        if (m.version >= "0115") break;
         for (const d of guardedDefinitions(sqlOf(m))) lastCore.set(d.key, d);
     }
     for (const key of ["cms_list_session_groups/0", "cms_list_session_groups/3", "cms_list_group_sessions/3", "cms_place_sessions_in_group/5"]) {
         const d = lastCore.get(key);
-        assert.ok(d, `main defines ${key} before 0114`);
-        assert.equal(filtered(key, d.body), false, `main's ${key} has no identity filter, so a core redefinition after 0114 would be caught`);
+        assert.ok(d, `main defines ${key} before 0115`);
+        assert.equal(filtered(key, d.body), false, `main's ${key} has no identity filter, so a core redefinition after 0115 would be caught`);
     }
     // A later core migration carrying main's body is refused by the same rule.
     const replay = `CREATE OR REPLACE FUNCTION "${SCHEMA}".cms_list_group_sessions(p TEXT, a TEXT DEFAULT NULL, b TEXT DEFAULT NULL)

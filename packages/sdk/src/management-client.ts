@@ -1726,7 +1726,7 @@ export class PilotSwarmManagementClient {
     }
 
     /**
-     * Owner-bound emergency stop: the operator flag (migration 0115). Throws when the catalog has no token store or the
+     * Owner-bound emergency stop: the operator flag (migration 0116). Throws when the catalog has no token store or the
      * flag cannot be read, so callers fail closed.
      */
     async getIdentityTokenStopState(): Promise<IdentityTokenStopState> {
@@ -7296,7 +7296,7 @@ export class PilotSwarmManagementClient {
     }
 
     /**
-     * The owner-bound eligibility snapshot the workers published (migration 0116), or null when there is none or the
+     * The owner-bound eligibility snapshot the workers published (migration 0117), or null when there is none or the
      * catalog cannot hold one. Callers read it with runAsMeEligibilityFromSnapshot, which fails closed.
      */
     async readRunAsMeEligibility(): Promise<unknown | null> {

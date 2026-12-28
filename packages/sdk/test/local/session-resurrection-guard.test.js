@@ -154,7 +154,7 @@ describe("FB-046: resurrection must not move a live subtree", () => {
             const create = (id, p) => overload === "workflow"
                 ? h.q("SELECT SCHEMA.cms_create_workflow_session($1, $2, '{}'::jsonb)", [id, p])
                 : createThrough(h, overload, id, p);
-            // Migration 0114: a child inherits its live parent's identity, so an absent parent is refused too.
+            // Migration 0115: a child inherits its live parent's identity, so an absent parent is refused too.
             const absent = await create(orphan, missing).then(() => null, error => error);
             expect(absent?.message).toContain("IDENTITY_SESSION_DENIED");
             expect(await h.q("SELECT session_id FROM SCHEMA.sessions WHERE session_id = $1", [orphan])).toEqual([]);

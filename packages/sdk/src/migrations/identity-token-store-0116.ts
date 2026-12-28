@@ -1,5 +1,5 @@
 /**
- * Migration 0115 — the owner-token broker store and the audit of calls made with an owner's token.
+ * Migration 0116 — the owner-token broker store and the audit of calls made with an owner's token.
  *
  * Token rows belong to a live owner-bound tree: its root is pinned to the owner-token broker ('owner-token-broker') and
  * carries the owner pair the rows name.
@@ -22,7 +22,7 @@
  * settled after it. No token, header, argument or result is stored. Forced row security: any login may insert; only the
  * owner named by pilotswarm.identity_audit_owner may read its rows or settle an 'attempt' row; nothing is deleted.
  *
- * Runs on every deployment after 0114. Both providers (postgres, horizondb) run it through CMS_MIGRATIONS.
+ * Runs on every deployment after 0115. Both providers (postgres, horizondb) run it through CMS_MIGRATIONS.
  */
 const SETTING = "pilotswarm.identity_epoch";
 const OWNER_SETTING = "pilotswarm.identity_audit_owner";

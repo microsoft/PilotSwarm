@@ -11,7 +11,7 @@
  *      no new share, link or shared visibility is taken, also at create; the owner keeps full access.
  *   3. x and y allowed again: the old grants, visibility and links apply again.
  * Control: the "default" tree keeps everything throughout. An old writer's create that names no identity is refused (no
- * row: storage supplies no identity, CMS 0114), so there is no legacy row to keep.
+ * row: storage supplies no identity, CMS 0115), so there is no legacy row to keep.
  *
  * Synthetic values only. Nothing is faked but the portal's transport edge: real migrations, catalog, triggers, access
  * predicate, management client listing, agent tool and portal decision.

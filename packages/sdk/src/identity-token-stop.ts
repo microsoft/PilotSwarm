@@ -1,5 +1,5 @@
 /**
- * Owner-bound emergency stop (migration 0115).
+ * Owner-bound emergency stop (migration 0116).
  *
  * One operator flag, read from the catalog, closes user-token intake and ends calls made as users without a restart:
  * - every gate reads it and fails closed: the broker at the start of getToken and on every poll of a wait for the
