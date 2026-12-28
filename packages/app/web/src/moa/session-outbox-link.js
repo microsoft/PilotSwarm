@@ -64,5 +64,6 @@ export function linkSessionOutbox(parent, child, sessionId) {
         linked = false;
         unsubscribe();
         if (child.setSessionOutboxItems === mirroredSet) child.setSessionOutboxItems = setChildItems;
+        setChildItems(sessionId, []);
     };
 }

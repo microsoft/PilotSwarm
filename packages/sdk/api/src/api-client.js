@@ -78,7 +78,11 @@ export class ApiClient {
         this.socket = null;
         this.socketOpenPromise = null;
         this.reconnectTimer = null;
-        this.resumeSocket = () => this.scheduleReconnect();
+        this.authResumes = new Set();
+        this.resumeSocket = () => {
+            this.scheduleReconnect();
+            this._flushAuthResumes();
+        };
         this.stopped = false;
         this.hasConnected = false;
         this.sessionSubscribers = new Map();
@@ -135,26 +139,51 @@ export class ApiClient {
         return headers;
     }
 
+    onAuthResumed(handler) {
+        if (typeof handler !== "function") return () => {};
+        this.authResumes.add(handler);
+        return () => { this.authResumes.delete(handler); };
+    }
+
+    _flushAuthResumes() {
+        const handlers = [...this.authResumes];
+        this.authResumes.clear();
+        for (const handler of handlers) {
+            try { handler(); } catch {}
+        }
+    }
+
     async fetchResponse(path, options) {
         const { signal } = options;
+        let sent = false;
         for (const retry of [false, true]) {
             let headers;
             try {
                 headers = await this.authHeaders(options.headers, retry, signal);
             } catch (error) {
-                if (!signal?.aborted && error.status === 401) this.onUnauthorized();
+                if (!signal?.aborted && error.status === 401) {
+                    error.requestSent = sent;
+                    if (this.onUnauthorized(this.resumeSocket) === true) error.signInRequired = true;
+                }
                 throw error;
             }
             signal?.throwIfAborted();
+            sent = true;
             const response = await this.fetchImpl(`${this.apiUrl}${path}`, { ...options, headers });
             if (response.status !== 401) return response;
             signal?.throwIfAborted();
-            if (!retry && headers.authorization?.startsWith("Bearer ") && canRenew(headers.authorization.slice("Bearer ".length))) {
+            const renewable = Boolean(
+                headers.authorization?.startsWith("Bearer ")
+                && canRenew(headers.authorization.slice("Bearer ".length)),
+            );
+            if (!retry && renewable) {
                 await response.body?.cancel?.();
                 continue;
             }
-            this.onUnauthorized();
-            throw await readErrorEnvelope(response);
+            const error = await readErrorEnvelope(response);
+            error.requestSent = true;
+            if (this.onUnauthorized(this.resumeSocket) === true && renewable) error.signInRequired = true;
+            throw error;
         }
     }
 
@@ -282,6 +311,7 @@ export class ApiClient {
         this.liveRefetches.clear();
         this.liveValues.clear();
         this.liveRefetchTargets.clear();
+        this.authResumes.clear();
     }
 
     scheduleReconnect(forceRefresh = false) {

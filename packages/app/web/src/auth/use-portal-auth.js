@@ -82,13 +82,14 @@ export function usePortalAuth(authConfig) {
                 getAccessToken,
                 getResourceToken: async resource => attached() ? provider.getResourceToken?.(resource) ?? null : null,
                 handleUnauthorized(resume) {
-                    if (!attached() || current.forbidden) return;
+                    if (!attached() || current.forbidden) return false;
                     if (initial.provider !== "entra") {
                         update(initial);
-                        return;
+                        return false;
                     }
                     if (typeof resume === "function") reconnects.add(resume);
                     if (!current.needsSignIn) update({ ...current, needsSignIn: true, accessToken: null });
+                    return true;
                 },
                 handleForbidden(error) {
                     if (!attached()) return;

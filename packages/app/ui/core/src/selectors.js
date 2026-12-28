@@ -4294,13 +4294,15 @@ export function selectOutboxOverlayBlocks(state, maxWidth = 80, options = {}) {
     const turnRunning = state.sessions.byId?.[sessionId]?.status === "running";
     const messages = entries.map((entry) => entry.message);
     const queuedCount = messages.filter((message) => message.pendingPhase === "queued").length;
-    const pendingCount = messages.filter((message) => message.pendingPhase === "pending").length;
+    const heldCount = entries.filter(({ item }) => item.phase === "pending" && item.waitingForSignIn).length;
+    const pendingCount = entries.filter(({ item }) => item.phase === "pending" && !item.waitingForSignIn).length;
     const steeringCount = messages.filter((message) => message.pendingPhase === "steering").length;
     const cancellingCount = messages.filter((message) => message.pendingPhase === "cancelling").length;
     const rejectedCount = messages.filter((message) => message.pendingPhase === "rejected").length;
     const undeliveredCount = messages.filter((message) => message.pendingPhase === "undelivered").length;
     const parts = [];
     if (pendingCount > 0) parts.push(`${pendingCount} pending`);
+    if (heldCount > 0) parts.push(`${heldCount} waiting for sign-in`);
     if (queuedCount > 0) parts.push(`${queuedCount} queued`);
     if (steeringCount > 0) parts.push(`${steeringCount} steering`);
     if (cancellingCount > 0) parts.push(`${cancellingCount} cancelling`);
@@ -4330,7 +4332,8 @@ export function selectOutboxOverlayBlocks(state, maxWidth = 80, options = {}) {
             phase: item.phase,
             // The orchestration reads a cancel when it drains, after the running turn.
             phaseLabel: item.phase === "cancelling" && turnRunning ? "Cancelling · takes effect when the turn ends"
-                : OUTBOX_PHASE_LABELS[item.phase] || null,
+                : item.waitingForSignIn ? "waiting for sign-in"
+                    : OUTBOX_PHASE_LABELS[item.phase] || null,
             notice: item.phase === "undelivered" ? formatFifoOverflowItemNotice(item.overflowNotice)
                 : item.unconfirmed ? "The page reloaded before the server answered. If this message does not run, copy it, cancel it and send it again."
                     : formatConvertNotice(item.convertNotice),

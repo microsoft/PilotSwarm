@@ -1987,6 +1987,8 @@ export class PilotSwarmUiController {
         this.sessionHistoryExpansionLoads = new Map();
         this.sessionOrchestrationStatsLoads = new Map();
         this.outboxFlushPromises = new Map();
+        this._authHold = false;
+        this._authResumeUnsub = null;
         // Per session: the events after `after` may be unread, although a later
         // live event moved the history's cursor on. `failed`: read them soon.
         this._unreadEvents = new Map();
@@ -2227,7 +2229,7 @@ export class PilotSwarmUiController {
     }
 
     getPendingOutboxItems(sessionId) {
-        return this.getSessionOutbox(sessionId).filter((item) => item?.phase === "pending" && !item.unconfirmed);
+        return this.getSessionOutbox(sessionId).filter((item) => item?.phase === "pending" && !item.unconfirmed && !item.waitingForSignIn);
     }
 
     getQueuedOutboxItems(sessionId) {
@@ -2243,7 +2245,7 @@ export class PilotSwarmUiController {
     getEditableOutboxItems(sessionId) {
         // Attempted envelopes are immutable because the server may already
         // have accepted their IDs even when the client saw a transport error.
-        return this.getPendingOutboxItems(sessionId).filter((item) => item?.attempted !== true);
+        return this.getSessionOutbox(sessionId).filter((item) => item?.phase === "pending" && !item.unconfirmed && item?.attempted !== true);
     }
 
     getPromptEditSessionMatch(sessionId = this.getState().sessions.activeSessionId) {
@@ -2429,7 +2431,7 @@ export class PilotSwarmUiController {
         } else {
             const remainingItems = items.filter((candidate) => candidate.id !== itemId);
             this.setSessionOutboxItems(sessionId, remainingItems);
-            if (typeof this.transport?.cancelPendingMessage === "function") {
+            if (!(item.waitingForSignIn && item.attempted !== true) && typeof this.transport?.cancelPendingMessage === "function") {
                 try {
                     await this.transport.cancelPendingMessage(sessionId, ids);
                 } catch {
@@ -2459,6 +2461,7 @@ export class PilotSwarmUiController {
 
     queuePromptInOutbox(sessionId, prompt, extras = null) {
         const item = this.buildOutboxItem(prompt, "pending");
+        if (this._authHold) item.waitingForSignIn = true;
         if (Array.isArray(extras?.attachments) && extras.attachments.length > 0) {
             item.attachments = extras.attachments;
         }
@@ -2833,6 +2836,7 @@ export class PilotSwarmUiController {
 
         const allPendingItems = this.getPendingOutboxItems(sessionId);
         const attemptedItem = allPendingItems.find((item) => item?.attempted === true);
+        const prevAttempted = Boolean(attemptedItem);
         const pendingItems = attemptedItem
             ? [attemptedItem]
             : allPendingItems.filter((item) => item?.attempted !== true);
@@ -2893,6 +2897,11 @@ export class PilotSwarmUiController {
             this.scheduleSessionsRefresh(250);
             return true;
         })().catch((error) => {
+            if (error?.signInRequired) {
+                this._holdOutboxForSignIn(sessionId, mergedItem.id, prevAttempted || error.requestSent !== false);
+                this.dispatch({ type: "ui/status", text: "Waiting for sign-in" });
+                throw error;
+            }
             const authRefused = error?.code === "FORBIDDEN" || error?.code === "UNAUTHORIZED"
                 || error?.status === 403 || error?.status === 401;
             const items = this.getSessionOutbox(sessionId);
@@ -2943,6 +2952,43 @@ export class PilotSwarmUiController {
     // queued automatically; an explicit flush just forces the next dispatch.
     async flushQueuedOutbox(sessionId) {
         return await this.dispatchPendingOutbox(sessionId);
+    }
+
+    _holdOutboxForSignIn(sessionId, mergedId, attempted) {
+        this._authHold = true;
+        const subscribe = typeof this.transport?.onAuthResumed === "function"
+            ? (fn) => this.transport.onAuthResumed(fn)
+            : typeof this.transport?.api?.onAuthResumed === "function"
+                ? (fn) => this.transport.api.onAuthResumed(fn)
+                : null;
+        if (!this._authResumeUnsub && subscribe) {
+            this._authResumeUnsub = subscribe(() => this.resumeAuthHeldOutbox());
+        }
+        const held = this.getSessionOutbox(sessionId).map((item) => {
+            if (item.id === mergedId && item.phase === "pending") {
+                return { ...item, attempted, waitingForSignIn: true };
+            }
+            if (item.phase === "pending" && !item.unconfirmed && !item.waitingForSignIn) {
+                return { ...item, waitingForSignIn: true };
+            }
+            return item;
+        });
+        this.setSessionOutboxItems(sessionId, held);
+    }
+
+    resumeAuthHeldOutbox() {
+        this._authHold = false;
+        this._authResumeUnsub?.();
+        this._authResumeUnsub = null;
+        if (this._stopped) return;
+        const bySessionId = this.getState().outbox?.bySessionId || {};
+        for (const [sessionId, items] of Object.entries(bySessionId)) {
+            if (!Array.isArray(items) || !items.some((item) => item?.waitingForSignIn)) continue;
+            this.setSessionOutboxItems(sessionId, items.map((item) => (
+                item?.waitingForSignIn ? { ...item, waitingForSignIn: false } : item
+            )));
+            this.scheduleOutboxDispatch(sessionId);
+        }
     }
 
     maybeFlushQueuedOutbox(sessionId) {
@@ -3270,6 +3316,11 @@ export class PilotSwarmUiController {
         this._backfillGoneIds = null;
         for (const timer of this._liveTurnIdleTimers?.values() || []) clearTimeout(timer);
         this._liveTurnIdleTimers?.clear();
+        for (const timer of this._outboxDispatchTimers?.values() || []) clearTimeout(timer);
+        this._outboxDispatchTimers?.clear();
+        this._authHold = false;
+        this._authResumeUnsub?.();
+        this._authResumeUnsub = null;
         for (const timer of this._outboxRecheckTimers || []) clearTimeout(timer);
         this._outboxRecheckTimers?.clear();
         if (this.catalogTimer) clearInterval(this.catalogTimer);
@@ -12741,7 +12792,7 @@ export class PilotSwarmUiController {
         if (promptEdit) {
             const selectedOutboxItem = this.getSessionOutbox(sessionId)
                 .find((item) => item.id === promptEdit.itemId);
-            if (selectedOutboxItem?.phase === "queued" || selectedOutboxItem?.phase === "cancelling") {
+            if (selectedOutboxItem?.phase === "queued" || selectedOutboxItem?.phase === "cancelling" || selectedOutboxItem?.waitingForSignIn) {
                 this.exitPendingPromptEdit({ restoreDraft: true });
                 return;
             }

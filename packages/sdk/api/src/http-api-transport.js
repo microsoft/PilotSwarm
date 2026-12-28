@@ -87,6 +87,10 @@ export class HttpApiTransport {
         await this.api.stop();
     }
 
+    onAuthResumed(handler) {
+        return this.api.onAuthResumed(handler);
+    }
+
     // ── Bootstrap-backed getters ────────────────────────────────────────
 
     getWorkerCount() {

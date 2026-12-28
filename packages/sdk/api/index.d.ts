@@ -47,7 +47,19 @@ export declare class ApiError extends Error {
     etag?: string | null;
     /** Workspace files: a too-large file's size in bytes. */
     size?: number;
-    constructor(message: string, opts?: { code?: string; status?: number; candidates?: string[]; etag?: string | null; size?: number });
+    /** True when the host can recover the 401 by signing in again. */
+    signInRequired?: boolean;
+    /** False when the error occurred before any HTTP request left the client; true once sent. */
+    requestSent?: boolean;
+    constructor(message: string, opts?: {
+        code?: string;
+        status?: number;
+        candidates?: string[];
+        etag?: string | null;
+        size?: number;
+        signInRequired?: boolean;
+        requestSent?: boolean;
+    });
 }
 
 export interface NonManagementOperationOwner {
@@ -64,10 +76,14 @@ export declare const WEB_MODE_UNSUPPORTED_OPERATION_METHODS: Readonly<Record<str
 }>>;
 export declare function operationRequiresManagementMethod(operationName: string): boolean;
 
+export interface AccessTokenRequest {
+    forceRefresh?: boolean;
+}
+
 export interface ApiClientOptions {
     apiUrl: string;
-    getAccessToken?: () => Promise<string | null>;
-    onUnauthorized?: () => void;
+    getAccessToken?: (request?: AccessTokenRequest) => Promise<string | null>;
+    onUnauthorized?: (resume?: () => void) => void | boolean;
     onForbidden?: (message: string) => void;
     fetchImpl?: typeof fetch;
     WebSocketImpl?: unknown;
@@ -109,6 +125,7 @@ export declare class ApiClient {
     }): Promise<Response>;
     start(): Promise<void>;
     stop(): Promise<void>;
+    onAuthResumed(handler: () => void): () => void;
     subscribeSession(sessionId: string, handler: (event: unknown) => void, onResubscribe?: () => void): () => void;
     subscribeLive(sessionId: string, topic: string, handler: (update: LiveUpdate) => void): () => void;
     subscribeLogs(handler: (entry: unknown) => void): () => void;
@@ -148,6 +165,7 @@ export declare class HttpApiTransport {
     bootstrap: any;
     start(): Promise<void>;
     stop(): Promise<void>;
+    onAuthResumed(handler: () => void): () => void;
     getLive(sessionId: string, topics?: string[]): Promise<LiveStateRow[]>;
     /** The session's artifact changes (`{ [filename]: sha256 }`) from the "artifacts" live topic, while subscribed. */
     subscribeArtifactUpdates(

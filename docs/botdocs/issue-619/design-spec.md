@@ -134,7 +134,7 @@ When `dispatchPendingOutbox` catches `error.signInRequired`, it holds the item w
 
 - **Existing callers of `ApiError`:** `error.code` (`"UNAUTHORIZED"`) and `error.status` (`401`) remain identical. `signInRequired` and `requestSent` are additive optional properties.
 - **Existing callers of `ApiClientOptions`:** `getAccessToken` and `onUnauthorized` gain optional parameters in `index.d.ts`. Zero-argument callbacks remain valid in TypeScript and JavaScript.
-- **Hosts without interactive re-sign-in (TUI, CLI, dev/none auth):** `onUnauthorized` returns `false` or `undefined`. `signInRequired` stays unset, so `401` remains terminal as today.
+- **Hosts without interactive re-sign-in (CLI host, dev/none auth):** `onUnauthorized` returns `false` or `undefined`. `signInRequired` stays unset, so `401` remains terminal as today.
 - **Main view + split pane deduplication:** `linkSessionOutbox` mirrors `setSessionOutboxItems` synchronously between parent and live panels and clears a panel's local copy on `unlink`. The first resume callback to run clears `waitingForSignIn` synchronously, so no second controller dispatches the same session twice.
 - **Bundle budget risk:** Eager startup JS on `main` is 1,847,077 bytes (2,923 bytes below the 1,850,000-byte cap). Keep changes compact (~115 lines across existing modules, zero new dependencies).
 
