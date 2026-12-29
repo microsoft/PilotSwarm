@@ -10659,7 +10659,7 @@ export function selectSessionToolsSandbox(state, sessionId = state?.sessions?.ac
     const boundSessionCount = matchedSandbox ? (Number(matchedSandbox.boundSessionCount) || 0) : null;
     let deleteImpactNote = null;
     if (kind === "dedicated") {
-        deleteImpactNote = "Deletes this session and its dedicated sandbox. Its processes stop; the workspace remains.";
+        deleteImpactNote = "Deletes this session and its dedicated sandbox. Its processes stop. Files in its folders stay; files that are only in the sandbox are deleted.";
     } else if (kind === "shared") {
         const display = visibleSandboxName || "this named sandbox";
         deleteImpactNote = `Disconnects this session from "${display}". Its processes stop; the named sandbox and workspace remain.`;

@@ -1759,7 +1759,7 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * Retire a named shared ToolsSandbox (fleet:admin): preview affected sessions with dryRun, or revoke memberships and schedule compute release while preserving workspace files. [admin]
+     * Retire a named shared ToolsSandbox (fleet:admin): preview affected sessions with dryRun, or revoke memberships and schedule compute release. Retiring keeps the files in its folders and deletes files that are only in the sandbox. [admin]
      * @remarks `POST /tools-sandboxes/:sandboxId/retire` — access: `fleet:admin` (admin)
      */
     retireToolsSandbox(params: {

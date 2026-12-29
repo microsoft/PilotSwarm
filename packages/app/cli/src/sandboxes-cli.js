@@ -541,7 +541,7 @@ export async function runSandboxesCommand(argv, deps = {}) {
                 case "restartToolsSandbox":
                     return `Sandbox ${res.sandboxId}: state=${res.state}, version=${res.version}, ended ${res.endedCalls.length} command${res.endedCalls.length === 1 ? "" : "s"}.`;
                 case "retireToolsSandbox":
-                    return `Sandbox ${res.sandboxId}: retired=${res.retired}, state=${res.state}, affectedSessions=${(res.affectedSessions ?? []).length}, filesPreserved=${res.filesPreserved}.`;
+                    return `Sandbox ${res.sandboxId}: retired=${res.retired}, state=${res.state}, affectedSessions=${(res.affectedSessions ?? []).length}. Retiring keeps the files in its folders and deletes files that are only in the sandbox.`;
                 default:
                     return JSON.stringify(res, null, 2);
             }

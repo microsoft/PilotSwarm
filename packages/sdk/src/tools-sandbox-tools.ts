@@ -264,7 +264,7 @@ const OPERATION_BINDINGS: Record<string, OperationBindingMeta> = {
     },
     retireToolsSandbox: {
         cliPath: ["sandboxes", "retire"],
-        description: "Admin: preview (dryRun) or retire a named sandbox while keeping files.",
+        description: "Admin: retire a named sandbox, or only preview it (dryRun). Retiring keeps the files in its folders and deletes files that are only in the sandbox.",
         requiredParams: ["sandboxId", "version"],
         bodyParamSchemas: {
             sandboxId: { type: "string", minLength: 1 },

@@ -618,10 +618,10 @@ function MySandboxesView({ controller, sb, mobile = false }) {
                         ? `Detach "${confirmAction.sessionTitle || confirmAction.sessionId.slice(0, 8)}"`
                         : `Retire "${confirmAction.name}"`,
                 message: confirmAction.kind === "delete"
-                    ? `Delete named sandbox "${confirmAction.name}"? Compute stops and unpublished workspace files remain.`
+                    ? `Delete named sandbox "${confirmAction.name}"? Its processes stop, and files that are only in the sandbox are deleted. Push your Git work first: you cannot open its checkout afterwards.`
                     : confirmAction.kind === "detach"
                         ? `Permanently detach "${confirmAction.sessionTitle || confirmAction.sessionId.slice(0, 8)}" from "${confirmAction.name}"? It cannot return to Worker. The transcript remains readable.`
-                        : `Retire "${confirmAction.name}"? ${confirmAction.affectedSessions.length} session(s) will be detached. Workspace files are preserved.`,
+                        : `Retire "${confirmAction.name}"? ${confirmAction.affectedSessions.length} session(s) will be detached. Files in its folders stay; files that are only in the sandbox are deleted.`,
                 confirmLabel: confirmAction.kind === "delete"
                     ? "Confirm delete"
                     : confirmAction.kind === "detach"
