@@ -145,6 +145,10 @@ export class WebPilotSwarmSession {
     private lastSeenVersion = 0;
     private lastSeenIteration = -1;
     private lastSeenResponseVersion = 0;
+    // A wait can be interrupted after the response cursor advances. Keep the reply for that turn.
+    private pendingReply?: SessionResponsePayload;
+    private turnNumber = 0;
+    private supersededVersion?: number;
     private seeded = false;
 
     // Event subscription state: catch-up fetch (with live events buffered
@@ -170,6 +174,7 @@ export class WebPilotSwarmSession {
         // produced by our own prompt — not a previous turn's (on a resumed
         // session) or a server-side bootstrap turn (createSessionForAgent
         // with initialPrompt). Mirrors resumeSession() in the direct client.
+        // A replacement prompt also needs the cursor of the interrupted turn.
         await this._seedTurnCursors();
         await this.api.call("sendMessage", {
             sessionId: this.sessionId,
@@ -179,11 +184,14 @@ export class WebPilotSwarmSession {
                 ...(opts?.attachments && opts.attachments.length > 0 ? { attachments: opts.attachments } : {}),
             },
         });
+        this.pendingReply = undefined;
+        this.supersededVersion = undefined;
+        this.turnNumber++;
         this.pendingTurn = true;
     }
 
     private async _seedTurnCursors(force = false): Promise<void> {
-        if (this.seeded && !force) return;
+        if (this.seeded && !force && !this.pendingTurn) return;
         this.seeded = true;
         try {
             const status: any = await this.api.call("getSessionStatus", { sessionId: this.sessionId });
@@ -215,7 +223,7 @@ export class WebPilotSwarmSession {
     ): Promise<string | undefined> {
         // Reusing a handle after fire-and-forget sends must not let an older
         // completed response satisfy this new wait.
-        await this._seedTurnCursors(true);
+        if (!this.pendingTurn) await this._seedTurnCursors(true);
         await this.send(prompt);
         return this._waitForTurnResult(timeout ?? 300_000, onIntermediateContent, opts?.signal);
     }
@@ -293,9 +301,9 @@ export class WebPilotSwarmSession {
         onIntermediateContent?: (content: string) => void,
         signal?: AbortSignal,
     ): Promise<string | undefined> {
+        const turn = this.turnNumber;
         const deadline = timeout > 0 ? Date.now() + timeout : Infinity;
         const label = `WebPilotSwarmSession wait aborted (${this.sessionId})`;
-        let pendingReply: SessionResponsePayload | undefined;
 
         while (Date.now() < deadline) {
             throwIfAborted(signal, label);
@@ -367,27 +375,46 @@ export class WebPilotSwarmSession {
                 }
 
                 const responseVersion = Number(customStatus.responseVersion) || 0;
+                // A stale pre-send snapshot may still be catching up to the old fetch.
+                if (this.supersededVersion !== undefined && responseVersion > this.lastSeenResponseVersion) {
+                    if (responseVersion === this.supersededVersion) this.lastSeenResponseVersion = responseVersion;
+                    this.supersededVersion = undefined;
+                }
                 const finished = customStatus.status === "idle" || customStatus.status === "completed";
                 // The response fetch can race ahead of the running status snapshot.
                 // Reuse that reply only when the terminal snapshot confirms its version.
-                if (finished && pendingReply && pendingReply.version === responseVersion) {
+                if (finished && this.pendingReply && this.pendingReply.version === responseVersion) {
+                    const content = this.pendingReply.content;
+                    this.pendingReply = undefined;
                     this.pendingTurn = false;
-                    return pendingReply.content;
+                    return content;
                 }
                 if (responseVersion > this.lastSeenResponseVersion) {
-                    pendingReply = undefined;
+                    this.pendingReply = undefined;
                     const response: SessionResponsePayload | null = await this.api.call("getLatestResponse", {
                         sessionId: this.sessionId,
                     });
+                    // A cancelled read may already see the next prompt's response.
+                    if (signal?.aborted && turn !== this.turnNumber) {
+                        if (turn + 1 === this.turnNumber && this.lastSeenResponseVersion < responseVersion) {
+                            this.supersededVersion = response?.version;
+                        }
+                        throwIfAborted(signal, label);
+                    }
                     this.lastSeenResponseVersion = Math.max(this.lastSeenResponseVersion, response?.version ?? responseVersion);
 
+                    // Preserve a fetched reply for a retry, but never hand it to a later prompt.
+                    if (signal?.aborted && turn === this.turnNumber && response?.type === "completed" && response.content) {
+                        this.pendingReply = response;
+                    }
+                    throwIfAborted(signal, label);
                     if (response?.type === "completed" && response.content) {
                         if (onIntermediateContent) onIntermediateContent(response.content);
                         if (finished) {
                             this.pendingTurn = false;
                             return response.content;
                         }
-                        pendingReply = response;
+                        this.pendingReply = response;
                     }
                     if (response?.type === "error" && response.content) {
                         this.pendingTurn = false;
