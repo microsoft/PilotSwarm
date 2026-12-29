@@ -499,12 +499,13 @@ export function CMS_MIGRATIONS(schema: string, options: CmsMigrationOptions = {}
     ];
     // 0115's proof: main's history through 0113, then the reader floor (0114, committed in its own transaction first).
     const history = [...main.map((entry) => [entry.version, entry.name] as const), IDENTITY_MIGRATIONS[0]];
+    const logicalIdentities = logicalIdentitiesMigration(schema, history, options.identityUpgrade ?? null);
     const sql: Record<string, string> = {
         "0114": readerFloorMigration(schema),
-        "0115": logicalIdentitiesMigration(schema, history, options.identityUpgrade ?? null),
+        "0115": logicalIdentities,
         "0116": identityTokenStoreMigration(schema),
         "0117": identityEligibilityMigration(schema),
-        "0118": identitySharingLevelsMigration(schema),
+        "0118": identitySharingLevelsMigration(schema, logicalIdentities),
     };
     return [...main, ...IDENTITY_MIGRATIONS.map(([version, name]) => ({ version, name, sql: sql[version] }))];
 }

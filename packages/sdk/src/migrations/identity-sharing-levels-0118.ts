@@ -1,5 +1,3 @@
-import { logicalIdentitiesMigration } from "./logical-identities-0115.js";
-
 /**
  * Migration 0118 — sharing levels per identity, owner-bound identities included.
  *
@@ -12,11 +10,11 @@ import { logicalIdentitiesMigration } from "./logical-identities-0115.js";
  * guard is unchanged). A process from before this migration records owner-bound identities as private: it only narrows.
  *
  * The group listings and placement show an owner-bound tree also to a person its owner shared it with, under the same level.
- * Those three functions are 0115's text with that one condition added, so the two cannot drift.
+ * Those three functions are 0115's text (`logicalIdentitiesSql`) with that one condition added, so the two cannot drift.
  *
  * Both providers (postgres, horizondb) run it through CMS_MIGRATIONS.
  */
-export function identitySharingLevelsMigration(schema: string): string {
+export function identitySharingLevelsMigration(schema: string, logicalIdentitiesSql: string): string {
     const s = `"${schema.replace(/"/g, '""')}"`;
     return `
 ALTER TABLE ${s}.identity_sharing DROP CONSTRAINT identity_sharing_sharing_check;
@@ -86,12 +84,11 @@ CREATE TRIGGER cms_identity_sessions_level_bi
     FOR EACH ROW
     WHEN (NEW.visibility = 'shared_write')
     EXECUTE FUNCTION ${s}.cms_identity_sessions_level_bi();
-${groupFunctions(schema, s)}`;
+${groupFunctions(logicalIdentitiesSql, s)}`;
 }
 
 /** 0115's viewer-scoped group functions, each with the shared owner-bound tree added to its owner-bound condition. */
-function groupFunctions(schema: string, s: string): string {
-    const source = logicalIdentitiesMigration(schema, [], null);
+function groupFunctions(source: string, s: string): string {
     const shared = (root: string, provider: string, subject: string) => `
             OR ${s}.cms_identity_tree_shared_with(${root}, ${provider}, ${subject})`;
     const edits: Array<[head: string, own: string, added: string]> = [
