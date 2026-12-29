@@ -82,6 +82,14 @@ async function makeFetch(s, opts = {}) {
     });
 }
 
+async function getTokenFor(s) {
+    const { createIdentityUserAccess } = await loadMod();
+    return createIdentityUserAccess({
+        broker: { getToken: (r) => s.fakeBroker.getToken(r), assertCurrent: (l) => s.fakeBroker.assertCurrent(l) },
+        resolveIdentity: s.resolveIdentity, env: ENV, fetch: (...a) => s.fakeFetch(...a), log: () => {},
+    }).getTokenFor(inv());
+}
+
 async function userFetchFor(s, opts = {}) {
     return (await makeFetch(s, opts))(opts.invocation ?? inv(opts.session));
 }
@@ -722,6 +730,21 @@ test("UF-ABORT the caller's signal reaches the request: aborted before send mean
     await rejectsWith((await userFetchFor(mid))(REQ, ITEM_URL, { signal: ac2.signal }), "IDENTITY_DELEGATED_REQUEST_FAILED");
     assert.equal(mid.calls.fetch.length, 0, "aborted while the token was fetched: not sent");
 
+    // An abort while the owner has not answered yet ends that wait, for a request and for a token.
+    for (const call of ["fetch", "token"]) {
+        const wait = setup();
+        const ac = new AbortController();
+        let ended = false;
+        wait.fakeBroker = { getToken: (r) => new Promise((_resolve, reject) => {
+            r.signal.addEventListener("abort", () => { ended = true; reject(new Error("wait ended")); });
+            ac.abort();
+        }), async assertCurrent() {} };
+        const run = call === "fetch" ? (await userFetchFor(wait))(REQ, ITEM_URL, { signal: ac.signal }) : (await getTokenFor(wait))(REQ, { signal: ac.signal });
+        await rejectsWith(run, "IDENTITY_DELEGATED_REQUEST_FAILED");
+        assert.ok(ended, `${call}: the wait ended`);
+        assert.equal(wait.calls.fetch.length, 0);
+    }
+
     const s = setup();
     const ac3 = new AbortController();
     let seenSignal;
@@ -744,8 +767,13 @@ test("UF-RACE the generation check is the last step before dispatch: a revoke it
     };
     const okFetch = ok.fakeFetch;
     ok.fakeFetch = async (...a) => { order.push("fetch"); return okFetch(...a); };
+    const okIdentity = ok.resolveIdentity;
+    ok.resolveIdentity = async (id) => { order.push("identity"); return okIdentity(id); };
     await (await userFetchFor(ok))(REQ, ITEM_URL);
-    assert.deepEqual(order, ["getToken", "check:L", "fetch"]);
+    assert.deepEqual(order.slice(order.indexOf("getToken")), ["getToken", "identity", "check:L", "fetch"]);
+    order.length = 0;
+    await (await getTokenFor(ok))(REQ);
+    assert.deepEqual(order.slice(order.indexOf("getToken")), ["getToken", "identity", "check:L"]);
 
     const revoked = setup({ broker: {
         async getToken() { return { token: CANARY, credential: BEARER_CREDENTIAL, expiresAt: Date.now() + 3_600_000, lease: { id: "L" } }; },

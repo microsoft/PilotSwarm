@@ -257,6 +257,8 @@ function createConnectionSetup(runtime, { allowThemeMessages = false } = {}) {
                     // Ownership/visibility gate: live events are a content
                     // read, same predicate as the REST catch-up path.
                     const access = await admit(sessionId);
+                    // Another message subscribed meanwhile, or the socket closed: one callback per session.
+                    if (sessionSubscriptions.has(sessionId) || ws.readyState !== ws.OPEN) return;
                     const unsubscribe = runtime.subscribeSession(sessionId, (event) => {
                         send({ type: "sessionEvent", sessionId, event: access?.showEvent ? access.showEvent(event) : event });
                     });
@@ -291,6 +293,7 @@ function createConnectionSetup(runtime, { allowThemeMessages = false } = {}) {
                     // A canvas subscription is a session content read — the
                     // exact predicate live events use.
                     await admit(sessionId);
+                    if (canvasSubscriptions.has(sessionId) || ws.readyState !== ws.OPEN) return;
                     const unsubscribe = plane.subscribe(sessionId, (update) => {
                         send({ type: "canvasLive", sessionId, ...update });
                     });

@@ -121,7 +121,8 @@ async function fixture(t, { rows = ROWS, callers = { s1: "default", s2: "user" }
         },
         // The owner's route: the real one (identityMcpRelaySendFor through the user fetch) runs assertBeforeSend as its
         // last step after the broker token and the approval wait, then sends once with the owner's token.
-        userSend: () => async ({ url, headers, body, assertBeforeSend }) => {
+        userSend: () => async ({ url, headers, body, assertBeforeSend, signal }) => {
+            signal.addEventListener("abort", () => { counters.aborted = true; });
             // The owner's credential lookup, then the approval wait.
             counters.userLookups++;
             if (userHold) await userHold.promise;
@@ -184,6 +185,19 @@ test("T4.4: methods of one server differ in runAs: exact default gets the config
     ], "Y's credential only; never the deployment header for another executor");
     assert.equal(f.counters.userSends, 1);
     assert.deepEqual(provider.asked, [["robot", "api://docs"]], "only robot's own provider was asked, once");
+});
+
+test("a caller that goes away ends the wait on the owner's route", async (t) => {
+    let release;
+    const f = await fixture(t, { userHold: { promise: new Promise((resolve) => { release = resolve; }) } });
+    const s2 = await f.open("s2");
+    const ac = new AbortController();
+    const call = rpc(s2.url, callTool("mine"), { signal: ac.signal }).catch(() => null);
+    await until(() => f.counters.userLookups === 1, "the owner's route");
+    ac.abort();
+    await until(() => f.counters.aborted === true, "the abort");
+    await call;
+    release();
 });
 
 test("T4.4: a transport that cannot honor Y refuses with TOOL_RUN_AS_DENIED: 0 sends, 0 token calls", async (t) => {

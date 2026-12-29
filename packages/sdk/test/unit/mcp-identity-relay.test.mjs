@@ -284,6 +284,29 @@ test("the relay gives each request a sign-in deadline counted from its arrival",
     assert.deepEqual(got, [1_000_000 + 45_000, undefined]);
 });
 
+test("a client that disconnects ends the wait for the owner's sign-in", { skip: SOCKET_SKIP }, async (t) => {
+    const { createIdentityMcpRelayHost } = await loadRelay();
+    let waiting;
+    const started = new Promise((resolve) => { waiting = resolve; });
+    let ended;
+    const over = new Promise((resolve) => { ended = resolve; });
+    const relay = createIdentityMcpRelayHost({
+        env: baseEnv(), log: () => {},
+        send: ({ signal }) => new Promise((_resolve, reject) => {
+            signal.addEventListener("abort", () => { ended(); reject(new Error("client gone")); });
+            waiting();
+        }),
+    });
+    t.after(() => { relay.closeAll(); fs.rmSync(relay.dir, { recursive: true, force: true }); });
+    const { socketPath, ticket } = await relay.open({ sessionId: "s8", server: "icm-ro", credentialTarget: FIXTURE_RESOURCE_KEY });
+    const c = await connect(socketPath);
+    await c.send({ ticket });
+    void c.send(request(1, MCP_URL, { sessionId: "s8", server: "icm-ro" }));
+    await started;
+    c.close();
+    await over;
+});
+
 // ─── Sessions ────────────────────────────────────────────────────
 
 const { SessionManager } = await import("../../dist/session-manager.js");

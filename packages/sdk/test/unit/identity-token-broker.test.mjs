@@ -106,7 +106,7 @@ test("stored-token miss: posts an approval event with no token, takes the handof
     assert.equal(ctx.now(), before);
 });
 
-test("each prompt logs one line naming its session and resource, never a token; no request means no prompt", async () => {
+test("each prompt logs one line naming only its session and kind; no request means no prompt", async () => {
     const lines = [];
     let handed = false;
     const ctx = await setup({
@@ -121,11 +121,8 @@ test("each prompt logs one line naming its session and resource, never a token; 
     await ctx.broker.getToken(REQ);
     assert.equal(lines.length, 1);
     const line = JSON.parse(lines[0]);
-    assert.equal(line.event, "identity_token_prompt");
-    assert.equal(line.sessionId, "child-1");
-    assert.equal(line.rootSessionId, REQ.rootSessionId);
-    assert.equal(line.resource, FIXTURE_RESOURCE_KEY);
-    assert.equal(line.kind, "approval");
+    // Operators can read worker logs: no request id, resource or action.
+    assert.deepEqual(line, { event: "identity_token_prompt", kind: "approval", sessionId: "child-1" });
     assert.equal(lines[0].includes(CANARY), false);
     await ctx.broker.getToken(REQ);
     assert.equal(lines.length, 1, "a stored token raises no second prompt");

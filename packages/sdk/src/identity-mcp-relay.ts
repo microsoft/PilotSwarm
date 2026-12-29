@@ -84,6 +84,8 @@ export type IdentityMcpRelaySend = (request: {
     approvalUntil?: number;
     /** Run by the user fetch as its last step before the send (a throw sends nothing). The relay always sets it. */
     assertBeforeSend?: () => void;
+    /** Aborted when the MCP client goes away: a wait for the owner's sign-in ends too. */
+    signal?: AbortSignal;
 }) => Promise<Response>;
 
 class RelayError extends Error {
@@ -92,13 +94,13 @@ class RelayError extends Error {
 
 /** The send through the worker's delegation: the session's user fetch, audited under `mcp.<server>`. */
 export function identityMcpRelaySendFor(delegation: IdentityUserDelegation): IdentityMcpRelaySend {
-    return async ({ sessionId, server, resource, url, method, headers, body, approvalUntil, assertBeforeSend }) => {
+    return async ({ sessionId, server, resource, url, method, headers, body, approvalUntil, assertBeforeSend, signal }) => {
         const toolName = `mcp.${server}`.slice(0, 64);
         const run = delegation.delegate(async () => currentIdentityUserFetch()!({
             audience: resource.resource,
             resourceKey: resource.key,
             describe: { routeTemplate: identityTokenMaskedPath(url.pathname), target: server },
-        }, url.href, { method, headers, deferApproval: true, ...(assertBeforeSend ? { assertBeforeSend } : {}),
+        }, url.href, { method, headers, deferApproval: true, ...(signal ? { signal } : {}), ...(assertBeforeSend ? { assertBeforeSend } : {}),
             ...(approvalUntil !== undefined ? { deferApprovalUntil: approvalUntil } : {}), ...(body !== undefined ? { body } : {}) }),
         sessionId, { toolName });
         return await run({}, { toolName }) as Response;
@@ -186,7 +188,7 @@ export function createIdentityMcpRelayHost(options: {
         return grant;
     };
 
-    const handleFrame = async (relay: Relay, frame: any): Promise<Record<string, unknown>> => {
+    const handleFrame = async (relay: Relay, frame: any, signal: AbortSignal): Promise<Record<string, unknown>> => {
         // The sign-in wait counts from the frame's arrival, not from when the broker starts.
         const approvalUntil = relay.approvalWaitMs > 0 ? now() + relay.approvalWaitMs : undefined;
         const id = frame?.id;
@@ -211,7 +213,7 @@ export function createIdentityMcpRelayHost(options: {
         let res: Response;
         if (identity && (identity.ownerBound || identity.providerKind === "owner-token-broker")) {
             res = await send({ sessionId: relay.sessionId, server: relay.server, resource: relay.resource, url, method, headers, body,
-                ...(approvalUntil !== undefined ? { approvalUntil } : {}), assertBeforeSend });
+                ...(approvalUntil !== undefined ? { approvalUntil } : {}), assertBeforeSend, signal });
         } else if (identity?.providerKind === "custom") {
             let token: unknown;
             try { token = await identity.provider.getToken(relay.resource.resource, { sessionId: relay.sessionId, server: relay.server, tool: grant.method, executor: grant.executor }); }
@@ -220,7 +222,7 @@ export function createIdentityMcpRelayHost(options: {
                 throw new RelayError(IDENTITY_RELAY_EXECUTOR_UNAVAILABLE, `'${grant.executor}''s provider issued no token; nothing was sent.`);
             }
             assertBeforeSend();
-            res = await fetchImpl(url, { method, headers: { ...headers, authorization: `Bearer ${token}` }, ...(body !== undefined ? { body } : {}), redirect: "error" });
+            res = await fetchImpl(url, { method, headers: { ...headers, authorization: `Bearer ${token}` }, ...(body !== undefined ? { body } : {}), redirect: "error", signal });
         } else {
             throw new RelayError(IDENTITY_RELAY_EXECUTOR_UNAVAILABLE, `MCP server "${relay.server}" runs as '${grant.executor}', which has no credential route through the relay; nothing was sent.`);
         }
@@ -242,7 +244,8 @@ export function createIdentityMcpRelayHost(options: {
 
     const serve = (relay: Relay, socket: net.Socket) => {
         relay.sockets.add(socket);
-        socket.on("close", () => relay.sockets.delete(socket));
+        const gone = new AbortController();
+        socket.on("close", () => { relay.sockets.delete(socket); gone.abort(); });
         socket.on("error", () => {});
         socket.setEncoding("utf8");
         let buffer = "";
@@ -274,7 +277,7 @@ export function createIdentityMcpRelayHost(options: {
                 }
                 if (inFlight >= MAX_IN_FLIGHT) { write(errorFrame(frame?.id, new RelayError(IDENTITY_RELAY_FRAME_INVALID, "Too many requests in flight."))); continue; }
                 inFlight++;
-                handleFrame(relay, frame).then(write, (err) => {
+                handleFrame(relay, frame, gone.signal).then(write, (err) => {
                     if (err?.code === IDENTITY_SIGNIN_PENDING) signInPending.add(relay.sessionId);
                     write(errorFrame(frame?.id, err));
                 }).finally(() => { inFlight--; });

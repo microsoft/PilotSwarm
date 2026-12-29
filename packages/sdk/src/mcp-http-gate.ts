@@ -89,6 +89,8 @@ export type McpHttpGateUserSend = (request: {
     headers: Record<string, string>;
     body: string | undefined;
     assertBeforeSend: () => void;
+    /** Aborted when the caller goes away: a wait for the owner's sign-in ends too. */
+    signal?: AbortSignal;
 }) => Promise<Response>;
 
 export interface McpHttpGateOptions {
@@ -300,7 +302,7 @@ export function createMcpHttpGate(options: McpHttpGateOptions): McpHttpGateHost 
                     const send = options.userSend?.() ?? null;
                     if (!send) throw new GateRefusal(TOOL_RUN_AS_DENIED, `MCP server "${endpoint.server}": the owner's route is not available; nothing was sent.`);
                     upstream = await send({ sessionId: endpoint.sessionId, server: endpoint.server, resource, url, method: "POST", headers,
-                        body: body ?? undefined, assertBeforeSend });
+                        body: body ?? undefined, assertBeforeSend, signal: gone.signal });
                 } else {
                     let token: unknown;
                     try {

@@ -537,10 +537,8 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
                 rootSessionId: req.rootSessionId, ...callContext,
             },
         };
-        log(JSON.stringify({
-            event: "identity_token_prompt", requestId, kind, sessionId: req.sessionId, rootSessionId: req.rootSessionId,
-            resource: req.resourceKey, agent,
-        }));
+        // Operators can read worker logs: the request's id, resource and action stay in the owner's session events.
+        log(JSON.stringify({ event: "identity_token_prompt", kind, sessionId: req.sessionId }));
         await recordEvent(req.sessionId, event);
         // The owner watches the tree root; a sub-agent's request would otherwise never be shown there.
         if (req.rootSessionId !== req.sessionId) await recordEvent(req.rootSessionId, event);

@@ -1268,8 +1268,8 @@ export class NodeSdkTransport {
     }
 
     /** Identity sessions: Map<sessionId, identity> for the given ids. Throws when unavailable (fail closed). */
-    async getSessionIdentities(sessionIds) {
-        return this.mgmt.getSessionIdentities(sessionIds);
+    async getSessionIdentities(sessionIds, opts) {
+        return this.mgmt.getSessionIdentities(sessionIds, opts);
     }
 
     /** Identity sessions: one token approval request (null = unknown). */

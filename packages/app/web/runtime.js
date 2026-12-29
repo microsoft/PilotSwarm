@@ -750,7 +750,7 @@ export class PortalRuntime {
                     decision: effectiveEnforce ? "deny" : "would_deny",
                     reason: "session not found or deleted",
                 });
-                if (!effectiveEnforce) return { snapshot: null };
+                if (!effectiveEnforce && !(await this._deletedForOthers(sessionId, owner))) return { snapshot: null };
                 throw notFoundError();
             }
             return this._decideSessionAccess(method, accessClass, snapshot, sessionId, authContext, { isAdmin, effectiveEnforce, narrowing });
@@ -758,6 +758,13 @@ export class PortalRuntime {
 
         const snapshot = await this._getAccessSnapshot(sessionId, owner);
         return this._decideSessionAccess(method, accessClass, snapshot, sessionId, authContext, { isAdmin, effectiveEnforce, narrowing });
+    }
+
+    /** Whether a session without a snapshot is a deleted owner-bound session of someone else: its kept history stays its owner's. */
+    async _deletedForOthers(sessionId, owner) {
+        const id = String(sessionId);
+        const identity = (await this._sessionIdentities([id], { includeDeleted: true })).get(id);
+        return identity?.mode === "user" && !identityOwnedBy(identity, owner);
     }
 
     /**
@@ -1244,13 +1251,13 @@ export class PortalRuntime {
         });
     }
 
-    async _sessionIdentities(ids) {
+    async _sessionIdentities(ids, opts) {
         const unique = [...new Set((ids || []).filter((id) => typeof id === "string" && id).map(String))];
         const transport = this.transport;
         const lookup = typeof transport?.getSessionIdentities === "function"
-            ? (list) => transport.getSessionIdentities(list)
+            ? (list) => transport.getSessionIdentities(list, opts)
             : typeof transport?.mgmt?.getSessionIdentities === "function"
-                ? (list) => transport.mgmt.getSessionIdentities(list)
+                ? (list) => transport.mgmt.getSessionIdentities(list, opts)
                 : null;
         if (!lookup) throw identityTransportIncompatibleError();
         if (unique.length === 0) return new Map();

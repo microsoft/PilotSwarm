@@ -389,7 +389,7 @@ export function createIdentityUserFetch(options: IdentityUserFetchOptions)
     return createIdentityUserAccess(options).userFetchFor;
 }
 
-/** userFetch and getToken for one invocation, sharing the identity, broker, stop and audit checks. */
+/** userFetch and getToken for one invocation, sharing the identity, broker and audit checks. */
 export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
     userFetchFor: (invocation: any) => IdentityUserFetch;
     getTokenFor: (invocation: any) => IdentityUserGetToken;
@@ -490,7 +490,19 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
             throw new Err(code, `User tokens are not configured on this worker; nothing was sent. ${IDENTITY_NEXT_ENABLE_TOKENS}`);
         }
         const { action, ...describe } = request.describe ?? {};
+        // The caller's abort and a stopped run end the wait for the owner's answer too.
         const controller = new AbortController();
+        const onCallerAbort = () => controller.abort();
+        init.signal?.addEventListener("abort", onCallerAbort, { once: true });
+        if (init.signal?.aborted) controller.abort();
+        const unlinkStop = linkSendGateStop(gate, controller);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const release = () => {
+            clearTimeout(timer);
+            init.signal?.removeEventListener("abort", onCallerAbort);
+            unlinkStop();
+        };
+        const refuse = (err: Error): Error => { release(); return err; };
         let token: string | IdentitySecret;
         let expiresAt: number | undefined;
         let lease: unknown;
@@ -509,10 +521,11 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
                 signal: controller.signal,
             }));
         } catch (err: any) {
-            if (err?.code === IDENTITY_SIGNIN_PENDING) throw signInPending(label, err);
-            throw unavailable(label, typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_UNAVAILABLE);
+            if (err?.code === IDENTITY_SIGNIN_PENDING) throw refuse(signInPending(label, err));
+            if (controller.signal.aborted && !sendGateStopped(gate)) throw refuse(cancelled());
+            throw refuse(unavailable(label, typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_UNAVAILABLE));
         }
-        if (typeof expiresAt !== "number" || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw expired(label);
+        if (typeof expiresAt !== "number" || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw refuse(expired(label));
         // The owning provider attaches the credential; the caller never sees it.
         try {
             const provider = providers.get(resource.provider);
@@ -526,22 +539,23 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
             const applied = await provider.apply(new Request(url.href, { headers }), credential, credentialTargetOf(resource, [url.host]));
             headers = new Headers(applied.headers);
         } catch (err: any) {
-            throw unavailable(label, typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_UNAVAILABLE);
+            throw refuse(unavailable(label, typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_UNAVAILABLE));
         }
         // The caller may have aborted while the owner's token was being fetched.
-        if (init.signal?.aborted) throw cancelled();
+        if (init.signal?.aborted) throw refuse(cancelled());
         const timeoutMs = typeof init.timeoutMs === "number" && init.timeoutMs > 0 ? init.timeoutMs : (options.timeoutMs ?? IDENTITY_USER_FETCH_DEFAULT_TIMEOUT_MS);
-        // Register the abort listener and the timeout before the awaited check, so an abort during the check is seen.
-        const timer = setTimeout(() => controller.abort(), timeoutMs);
-        const onCallerAbort = () => controller.abort();
-        init.signal?.addEventListener("abort", onCallerAbort, { once: true });
-        const unlinkStop = linkSendGateStop(gate, controller);
-        const release = () => {
-            clearTimeout(timer);
-            init.signal?.removeEventListener("abort", onCallerAbort);
-            unlinkStop();
-        };
-        // The last step before dispatch: a revoke that committed while the token was read or decrypted stops the call.
+        // The request's own time starts here, after the owner's answer.
+        timer = setTimeout(() => controller.abort(), timeoutMs);
+        // The asking session is read again: it must still be live, in the same tree, bound to the same owner and to the
+        // same registered owner-bound identity. A session deleted or changed since admission sends nothing.
+        let now: IdentityTreeInfo | null = null;
+        try { now = await options.resolveIdentity(sessionId); } catch { now = null; }
+        if (!now || now.rootSessionId !== identity.rootSessionId || (now.binding ?? null) !== (identity.binding ?? null) || now.provider !== identity.provider
+            || now.subject !== identity.subject || (now.identity ?? null) !== (identity.identity ?? null) || !ownerTokenIdentityValid(now)) {
+            release();
+            throw new Err(IDENTITY_TOKEN_NOT_IDENTITY_TREE, "The owner's token is only used in the owner's own owner-bound session; nothing was sent.");
+        }
+        // The last awaited step before dispatch: a revoke that committed while the token was read or decrypted stops the call.
         // Accepted best effort: a call is refused if its generation check sees the committed revoke. A call whose
         // check used an earlier snapshot may still be sent after the revoke commits. The window has no guaranteed duration.
         try {
@@ -552,15 +566,6 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
         } catch (err: any) {
             release();
             throw unavailable(label, typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_UNAVAILABLE);
-        }
-        // The asking session is read again: it must still be live, in the same tree, bound to the same owner and to the
-        // same registered owner-bound identity. A session deleted or changed since admission sends nothing.
-        let now: IdentityTreeInfo | null = null;
-        try { now = await options.resolveIdentity(sessionId); } catch { now = null; }
-        if (!now || now.rootSessionId !== identity.rootSessionId || (now.binding ?? null) !== (identity.binding ?? null) || now.provider !== identity.provider
-            || now.subject !== identity.subject || (now.identity ?? null) !== (identity.identity ?? null) || !ownerTokenIdentityValid(now)) {
-            release();
-            throw new Err(IDENTITY_TOKEN_NOT_IDENTITY_TREE, "The owner's token is only used in the owner's own owner-bound session; nothing was sent.");
         }
         // From here to the send nothing is awaited. A stopped run sends nothing.
         if (sendGateStopped(gate)) {
@@ -635,6 +640,7 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
         const controller = new AbortController();
         const onCallerAbort = () => controller.abort();
         opts.signal?.addEventListener("abort", onCallerAbort, { once: true });
+        if (opts.signal?.aborted) controller.abort();
         const unlinkStop = linkSendGateStop(gate, controller);
         try {
             let token: string | IdentitySecret;
@@ -671,6 +677,12 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
             } catch (err: any) {
                 throw unavailable(label, typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_UNAVAILABLE);
             }
+            let now: IdentityTreeInfo | null = null;
+            try { now = await options.resolveIdentity(sessionId); } catch { now = null; }
+            if (!now || now.rootSessionId !== identity.rootSessionId || (now.binding ?? null) !== (identity.binding ?? null) || now.provider !== identity.provider
+                || now.subject !== identity.subject || (now.identity ?? null) !== (identity.identity ?? null) || !ownerTokenIdentityValid(now)) {
+                throw new Err(IDENTITY_TOKEN_NOT_IDENTITY_TREE, "The owner's token is only used in the owner's own owner-bound session; nothing was sent.");
+            }
             try {
                 if (typeof options.broker.assertCurrent !== "function") {
                     throw Object.assign(new Error("no dispatch check"), { code: IDENTITY_TOKEN_UNAVAILABLE });
@@ -678,12 +690,6 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
                 await options.broker.assertCurrent(lease);
             } catch (err: any) {
                 throw unavailable(label, typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_UNAVAILABLE);
-            }
-            let now: IdentityTreeInfo | null = null;
-            try { now = await options.resolveIdentity(sessionId); } catch { now = null; }
-            if (!now || now.rootSessionId !== identity.rootSessionId || (now.binding ?? null) !== (identity.binding ?? null) || now.provider !== identity.provider
-                || now.subject !== identity.subject || (now.identity ?? null) !== (identity.identity ?? null) || !ownerTokenIdentityValid(now)) {
-                throw new Err(IDENTITY_TOKEN_NOT_IDENTITY_TREE, "The owner's token is only used in the owner's own owner-bound session; nothing was sent.");
             }
             if (sendGateStopped(gate)) throw new Err(IDENTITY_SCRIPT_STOPPED, "The call was stopped; nothing was sent.");
             if (controller.signal.aborted) throw cancelled();

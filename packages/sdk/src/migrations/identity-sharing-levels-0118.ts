@@ -84,7 +84,10 @@ CREATE TRIGGER cms_identity_sessions_level_bi
     FOR EACH ROW
     WHEN (NEW.visibility = 'shared_write')
     EXECUTE FUNCTION ${s}.cms_identity_sessions_level_bi();
-${groupFunctions(logicalIdentitiesSql, s)}`;
+${groupFunctions(logicalIdentitiesSql, s)}
+-- Earlier builds of 0116 created this table; nothing reads it.
+DROP TABLE IF EXISTS ${s}.identity_token_stop;
+`;
 }
 
 /** 0115's viewer-scoped group functions, each with the shared owner-bound tree added to its owner-bound condition. */

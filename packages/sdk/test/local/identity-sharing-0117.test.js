@@ -158,7 +158,7 @@ describe("row 9: sharing follows each identity's registered policy", () => {
         const can = async (catalog, id, who, kind) => evaluateSessionAccess(`session:${kind}`, await catalog.getSessionAccess(id, who), { isAdmin: false }).allowed;
         const contact = (catalog, who, opts) => checkSessionInteraction(catalog, { access: { owner: who } }, "m1", { action: "sendMessage", ...opts });
         const rawAccess = (access) => pool.query(`UPDATE ${S}.session_shares SET access = $1 WHERE session_id = 'm1'`, [access]);
-        const inGroup = async (catalog, who) => (await catalog.listGroupSessions("bobs", who)).map((row) => row.sessionId);
+        const inGroup = async (catalog, who) => (await catalog.listGroupSessions("bobs", who)).map((row) => row.sessionId).sort();
 
         // Allowed: it starts private, whatever was asked; then its owner shares it.
         let catalog = await level("allowed");
@@ -181,7 +181,7 @@ describe("row 9: sharing follows each identity's registered policy", () => {
         await expect(contact(catalog, carol, { sharedWrite: true })).rejects.toMatchObject({ code: "IDENTITY_SESSION_DENIED" });
         // Bob files the shared session in his own folder.
         expect((await catalog.placeSessionsInGroup({ ...bob, isAdmin: false }, ["m1"], "bobs"))[0]).toMatchObject({ placed: true });
-        expect(await inGroup(catalog, bob)).toEqual(["m1"]);
+        expect(await inGroup(catalog, bob)).toEqual(["m1", "m1c"]);
         expect((await catalog.listSessionGroups({ ...bob, isAdmin: false }))[0].memberCount).toBe(1);
         await expect(catalog.setCanvasShareLink("m1", 1, "hash", "alice")).rejects.toMatchObject({ code: "SHARING_DISABLED_BY_IDENTITY_POLICY" });
 

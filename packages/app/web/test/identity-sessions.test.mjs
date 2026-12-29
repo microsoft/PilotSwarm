@@ -233,6 +233,17 @@ test("P09b a person the session is shared with reads its events without the owne
     await assert.rejects(runtime.authorizeSessionSubscribe("ida", bob), notFound, "the check an open socket repeats");
 });
 
+test("P09c the kept events of a deleted identity session are its owner's; ownership switch off", async () => {
+    const { runtime, called } = fixture();
+    const lookup = runtime.transport.getSessionIdentities;
+    runtime.transport.getSessionIdentities = async (ids, opts) => (opts?.includeDeleted ? new Map(ids.map((id) => [id, identityOf(id === "deleted-ida" ? "ida" : "m1")])) : lookup(ids));
+    for (const who of [bob, admin]) await assert.rejects(runtime.call("getSessionEvents", { sessionId: "deleted-ida" }, who), notFound);
+    assert.equal(called("getSessionEvents").length, 0);
+    await runtime.call("getSessionEvents", { sessionId: "deleted-ida" }, alice);
+    await runtime.call("getSessionEvents", { sessionId: "deleted-m1" }, bob);
+    assert.equal(called("getSessionEvents").length, 2);
+});
+
 test("P10 artifact list/read/download are denied to non-owners", async () => {
     const { runtime, called } = fixture();
     for (const [method, params] of [

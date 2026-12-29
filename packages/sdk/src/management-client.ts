@@ -1750,12 +1750,12 @@ export class PilotSwarmManagementClient {
     }
 
     /** Identity sessions: identity bindings of many sessions (missing ids are absent from the map). */
-    async getSessionIdentities(sessionIds: string[]): Promise<Map<string, SessionIdentity>> {
+    async getSessionIdentities(sessionIds: string[], opts?: { includeDeleted?: boolean }): Promise<Map<string, SessionIdentity>> {
         this._ensureStarted();
         if (typeof this._catalog!.getSessionIdentities !== "function") {
             throw new Error("Session identity lookup is unavailable on this catalog.");
         }
-        return this._catalog!.getSessionIdentities(sessionIds);
+        return this._catalog!.getSessionIdentities(sessionIds, opts);
     }
 
     /**
