@@ -85,7 +85,7 @@ export function toolsSandboxStateLine({ label, computeState, isOver = false, isD
     const state = isDetached ? "detached" : pending && (computeState === "stopped" || !computeState) ? "starting" : computeState || "not started";
     return {
         line: `${state[0].toUpperCase()}${state.slice(1)} · ${label}`,
-        note: isOver ? "The session is over, so its sandbox does not start again. The files in its folders stay."
+        note: isOver ? "The session is over, so its sandbox does not start again. The files in its folders stay. Other files of the sandbox are deleted."
             : state === "stopped" || state === "not started" ? "It starts with the agent's next command." : "Where the commands of this session run.",
         canRestart: !pending && (state === "starting" || state === "running"),
     };
@@ -99,7 +99,7 @@ const commandName = (call) => call.description || (call.toolName === "workflow_s
  * session that is open. `titleOf`: the title of a session.
  */
 export function toolsSandboxRestartQuestion({ detail, shared = false, sessionId, titleOf = (id) => id }) {
-    const after = "Files in its folders stay. Temporary files are lost. It starts again at once.";
+    const after = "Files in its folders stay. Programs end, and other files can be lost. It starts again at once.";
     if (!Array.isArray(detail?.openCalls)) {
         return { who: shared ? "Other sessions can use it too." : null, ends: "Commands that still run in it end.", groups: [], after };
     }

@@ -7038,13 +7038,13 @@ export class PgSessionCatalog implements SessionCatalog, ToolsSandboxCleanupStor
                 await commitEarly();
                 return rowToToolsSandboxRow(cur);
             }
-            // The administrator who retired it was told that the files stay.
+            // The administrator who retired it was told that the files in the folders stay.
             if (cur.retired_at !== null && cur.workspace_ref !== null) {
                 await commitEarly();
                 throw new ToolsSandboxError({
                     code: "SANDBOX_DETACHED",
                     retryable: false,
-                    message: `Sandbox "${input.sandboxId}" was retired. Its files stay.`,
+                    message: `Sandbox "${input.sandboxId}" was retired. Files in its folders stay; files that were only in the sandbox are deleted.`,
                 });
             }
             if (cur.compute_state !== "preparing") {

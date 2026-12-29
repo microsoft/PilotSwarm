@@ -394,7 +394,7 @@ All ToolsSandbox tools derive their schemas directly from the shared Web API ope
 | `detach_tools_sandbox_session` | Permanently detach a bound session from an owned named sandbox with optimistic `version` check |
 | `delete_tools_sandbox` | Delete an owned named sandbox when zero active or detaching members remain |
 | `retire_tools_sandbox` **[admin]** | Preview (`dryRun: true`) or retire a named sandbox. Retiring keeps the files in its folders and deletes files that are only in the sandbox |
-| `stop_tools_sandbox_compute` | Stop the compute of an owned sandbox with an optimistic `version` check. Mounted workspace files stay; other files in the sandbox are cleared. An unrestricted admin can also stop another owner's sandbox |
+| `stop_tools_sandbox_compute` | Stop the compute of an owned sandbox with an optimistic `version` check. Files in its folders stay; other files can be lost. An unrestricted admin can also stop another owner's sandbox |
 | `restart_tools_sandbox` | Restart the sandbox of a session: everything that runs in it ends, and it starts again with the same folders. Returns when it runs, or after 2 minutes |
 | `list_admin_contributions` **[admin]** | List startup-registered host administrative extensions (empty when no host extension is registered) |
 | `invoke_admin_operation` **[admin]** | Invoke one startup-registered host administrative operation (also published as snake_case tools when registered) |

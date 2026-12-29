@@ -145,7 +145,7 @@ The sandbox stops when it was idle for as long as its profile allows. A sandbox 
 
 **Stop** in the chat ends the current turn and its commands. Programs that the agent started in the background in an earlier turn go on.
 
-**Restart sandbox** gives you a fresh sandbox whenever a command hangs or an installation went wrong. You find it under **Manage session → General → Sandbox**. The portal first shows what is still running, because a restart ends everything in the sandbox, including the commands of other sessions that share it. Your files and your conversation stay.
+**Restart sandbox** gives you a fresh sandbox whenever a command hangs or an installation went wrong. You find it under **Manage session → General → Sandbox**. The portal first shows what is still running, because a restart ends everything in the sandbox, including the commands of other sessions that share it. Files in its folders and your conversation stay; other files can be lost.
 
 **Delete** a Shared sandbox under **Settings → Sandboxes**. Detach or delete its sessions first. To detach is final: you can still read the session, but it runs no more commands. A Dedicated sandbox needs no clean-up, because it goes with its session.
 

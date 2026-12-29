@@ -1502,7 +1502,7 @@ for (const [device, use] of [
             const dialog = page.locator(".ps-sandbox-confirm-dialog");
             const question = dialog.locator(".ps-sandbox-restart-question");
             const confirm = dialog.getByRole("button", { name: "Restart sandbox" });
-            const after = "Files in its folders stay. Temporary files are lost. It starts again at once.";
+            const after = "Files in its folders stay. Programs end, and other files can be lost. It starts again at once.";
             try {
                 await page.goto(`http://127.0.0.1:${h.port}`, { waitUntil: "networkidle" });
                 await open("Fix totals");

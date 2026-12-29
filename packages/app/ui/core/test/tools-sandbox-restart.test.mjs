@@ -5,7 +5,7 @@ import { selectSessionToolsSandbox } from "../src/selectors.js";
 import { restartToolsSandbox, toolsSandboxRestartQuestion, toolsSandboxStateLine } from "../src/tools-sandbox-admin.js";
 import { PilotSwarmUiController } from "../src/controller.js";
 
-const AFTER = "Files in its folders stay. Temporary files are lost. It starts again at once.";
+const AFTER = "Files in its folders stay. Programs end, and other files can be lost. It starts again at once.";
 const call = (sessionId, description, toolName = "bash") => ({ callId: `c-${description}`, sessionId, toolName, ...(description ? { description } : {}) });
 const member = (sessionId, membershipState = "active") => ({ sessionId, membershipState });
 const titleOf = (id) => ({ b: "Fix the build" })[id];
@@ -51,7 +51,7 @@ test("the section names the state and the type, and offers a restart while the s
 test("the section of a session that is over does not promise a start", () => {
     const session = (isOver) => ({ sessionId: "a", toolsSandbox: { kind: "dedicated", profileId: "linux", computeState: "stopped", ...(isOver ? { isOver } : {}) } });
     const note = (isOver) => toolsSandboxStateLine(selectSessionToolsSandbox({ sessions: { byId: { a: session(isOver) } } }, "a")).note;
-    assert.equal(note(true), "The session is over, so its sandbox does not start again. The files in its folders stay.");
+    assert.equal(note(true), "The session is over, so its sandbox does not start again. The files in its folders stay. Other files of the sandbox are deleted.");
     assert.equal(note(false), "It starts with the agent's next command.");
 });
 

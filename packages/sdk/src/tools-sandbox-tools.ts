@@ -252,7 +252,7 @@ const OPERATION_BINDINGS: Record<string, OperationBindingMeta> = {
     },
     restartToolsSandbox: {
         cliPath: ["sandboxes", "restart"],
-        description: "Restart the sandbox of a session: everything that runs in it ends, and it starts again with the same folders. Files in its folders stay. Returns when it runs.",
+        description: "Restart the sandbox of a session: everything that runs in it ends, and it starts again with the same folders. Files in its folders stay; other files can be lost. Returns when it runs.",
         requiredParams: ["sessionId"],
         agentExposed: false,
         mcpExposed: true,
