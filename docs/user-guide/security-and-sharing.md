@@ -151,11 +151,11 @@ share it. An administrator sees it only if you share it with them.
 
 - A person with **read** access sees the conversation, including what the session read with your sign-in.
 - A person with **write** access can make the session act with your sign-in, also where you already pressed Allow.
-  Access says so where you give it. Give write access only to people you would let act for you.
+  Access says so where you give it. They can also add files, as in any session shared to write. Give write access only to people you would let act for you.
 - New sign-in requests still come to you alone. Your connected sessions, the **Your sign-in** tab, settings, files,
   deletion and sharing stay yours. Public canvas links are not available.
 
-To end this, remove the share or make the session private. To stop the sign-in itself, open **Connected sessions**.
+To end this, remove each person's share and set general access to private. Private alone does not remove a person's share. To stop the sign-in itself, open **Connected sessions**.
 
 If sharing becomes unavailable while Access is open, the dialog clears draft changes that would widen access.
 After a rejected visibility change, pending grant removals remain available to apply.
@@ -428,44 +428,6 @@ the tool, its result, an event or a log.
 parameters a tool may use (its host allow-list and request rules) is the
 application's policy. The tool checks it before it calls `userFetch`. The SDK
 keeps no host allow-list.
-
-### Emergency stop
-
-An admin can stop all calls made as users at once, with no restart, with the
-admin operation `setIdentityTokenStop` (`{ "stopped": true, "reason": "..." }`,
-reason at most 200 characters); `getIdentityTokenStop` shows the state, who
-changed it and why. Only a signed-in admin can read or change the stop. A
-portal without sign-in refuses both operations to every visitor. The changer
-recorded is the admin who signed in. While the stop is on, the portal takes no token you hand
-over (Deny still works); an Allow that is still being processed when the stop
-takes effect is refused too, and your request stays pending. No token is
-released for a call, a wait for your
-approval ends, and each worker aborts the calls made as you that are in flight
-within `PILOTSWARM_IDENTITY_TOKEN_STOP_POLL_MS` (15 s by default). Those calls
-fail with `IDENTITY_TOKEN_STOPPED`. A worker still aborts them if the stop was
-lifted again before it next looked, and a call that started before a stop is
-refused before it is sent even if the stop was lifted meanwhile: ask again. A
-worker that has just started makes no call as you until it has read the stop
-once. A request that had already been sent may still have reached the service.
-
-A worker that cannot check the stop, because the catalog does not answer, ends
-the calls made as you that it is running once it has gone
-`PILOTSWARM_IDENTITY_TOKEN_STOP_UNVERIFIED_MS` (45 s by default) without a good
-read. Those calls fail with `IDENTITY_TOKEN_STOP_UNAVAILABLE`; ask again a
-little later.
-
-The stop is required. If a worker or the portal cannot read it, the worker
-releases no token for calls made as you and the portal takes no token you hand
-over (Deny still works). A worker whose token store has no stop flag does not
-turn on calls made as users. Workers and portals from before the stop ignore
-it, so administrators should upgrade or drain both before relying on it. The
-15 s is how often each worker reads the stop, not a promise that calls in
-flight end within that time.
-
-The admin resumes with `{ "stopped": false }`. The stop does not delete or
-revoke your stored tokens: after the resume your sessions use them again until
-they expire or you revoke them. See
-[Configuration](../developer/reference/configuration.md#emergency-stop-of-user-tokens).
 
 ## A note on prompt-injection blast radius
 

@@ -50,9 +50,6 @@ import { attachIdentityToolDelegates, createIdentityUserDelegation } from "./ide
 import { registerBuiltinDelegatedCredentialProvidersForStartup } from "./identity-providers/index.js";
 import type { IdentityUserDelegation } from "./identity-user-fetch.js";
 import { createIdentityMcpRelayHost, identityMcpRelaySendFor, type IdentityMcpRelayHost } from "./identity-mcp-relay.js";
-import {
-    afterIdentityTokenStopBaseline, identityDelegationStopSupport, startIdentityTokenStopWatcher, type IdentityTokenStopWatcher,
-} from "./identity-token-stop.js";
 import { identityToolAuditFromEnv, parseIdentityToolAudit, type IdentityToolAuditMode } from "./identity-tool-audit.js";
 import { maybeInstallIdentityRedaction } from "./identity-secret-redaction.js";
 import { getDuroxideStorageProvider, getRuntimeStorageProvider } from "./storage-providers.js";
@@ -395,10 +392,8 @@ export class PilotSwarmWorker {
     private _mcpCredentialTargets = new Map<string, string>();
     /** The relay that lets a "user" session's MCP server process act as the owner. Null without user-token delegation. */
     private _identityMcpRelay: IdentityMcpRelayHost | null = null;
-    /** The relay host, created only once the stop watcher has its baseline; null before (no relay opens). */
+    /** The relay host, created on first use; null while this worker has no user-token delegation. */
     private _identityMcpRelayWhenReady: () => IdentityMcpRelayHost | null = () => null;
-    /** Owner-bound sessions: polls the operator's stop and aborts this worker's calls made as users (only with user-token delegation). */
-    private _identityTokenStopWatcher: IdentityTokenStopWatcher | null = null;
     /**
      * Server names defined by the DEPLOYMENT (plugin dirs + direct config),
      * as opposed to installed packages. A package may not redefine one: the
@@ -626,7 +621,7 @@ export class PilotSwarmWorker {
                 mcpCredentialTargets: this._mcpCredentialTargets,
                 identityMcpRelay: () => this._identityMcpRelayWhenReady(),
                 // An owner-bound executor's HTTP MCP calls through the dispatch gate use the same user fetch as the relay,
-                // and only once the relay is ready (after the token-stop baseline).
+                // and only once the relay is ready.
                 mcpUserSend: () => this._identityUserDelegation && this._identityMcpRelayWhenReady()
                     ? identityMcpRelaySendFor(this._identityUserDelegation) : null,
                 runAsMeAgentEligibility: (agent: { name: string; packageId?: string | null; identityId?: string | null }) => this.runAsMeAgentEligibility(agent),
@@ -1539,33 +1534,20 @@ export class PilotSwarmWorker {
                 onApprovalWaiting: (sessionId: string) => this.sessionManager.abortWarmSessionTurn(sessionId, { reason: "identity approval waiting" }),
             },
         });
-        // The operator's stop is mandatory: a token store that cannot read it gets no delegation (logged once), so the
-        // owner-token tools refuse as they do without delegation, and no MCP relay or stop watcher starts.
-        const stopSupport = identityDelegationStopSupport(identityUserDelegation, this._catalog as any);
-        // The stop baseline comes before any admission: the watcher starts and its first read is awaited (one read,
-        // bounded by the read timeout, at most 10 s) before the delegation is set. Until a read succeeds, every owner-token
-        // call is refused (IDENTITY_TOKEN_STOP_UNAVAILABLE) and no MCP relay opens, so no call predates the baseline.
-        if (stopSupport.delegation && stopSupport.stopStore && !this._identityTokenStopWatcher) {
-            this._identityTokenStopWatcher = startIdentityTokenStopWatcher({
-                store: stopSupport.stopStore,
-                relays: () => this._identityMcpRelay,
-            });
-            await this._identityTokenStopWatcher.poll();
-        }
-        this._identityUserDelegation = stopSupport.delegation;
+        this._identityUserDelegation = identityUserDelegation;
         if (this._identityUserDelegation && attachIdentityToolDelegates(this.toolRegistry.values(), this._identityUserDelegation)) {
             this._pushMergedToolRegistry();
         }
         if (this._identityUserDelegation && this._mcpCredentialTargets.size > 0) {
             const delegation = this._identityUserDelegation;
-            this._identityMcpRelayWhenReady = afterIdentityTokenStopBaseline(() =>
-                (this._identityMcpRelay = createIdentityMcpRelayHost({
+            this._identityMcpRelayWhenReady = () =>
+                (this._identityMcpRelay ??= createIdentityMcpRelayHost({
                     delegation,
                     // Every relayed request needs its call's live grant; the call's row is decided again for the session's
                     // trusted caller, and the session's owner must be the grant's.
                     callerIdentity: (sessionId) => this.sessionManager.mcpCallerIdentityId(sessionId),
                     sessionOwner: (sessionId) => this.sessionManager.mcpSessionOwner(sessionId),
-                })));
+                }));
         }
         // The registered tools are final here: bind the tool identity rows to them before anything is served.
         this._validateToolIdentities("start");
@@ -1667,8 +1649,6 @@ export class PilotSwarmWorker {
         // while the catalog/provider it uses are still open.
         await this._providerReconciliation;
         await this.sessionManager.shutdown();
-        this._identityTokenStopWatcher?.stop();
-        this._identityTokenStopWatcher = null;
         this._identityMcpRelayWhenReady = () => null;
         this._identityMcpRelay?.closeAll();
         this._identityMcpRelay = null;

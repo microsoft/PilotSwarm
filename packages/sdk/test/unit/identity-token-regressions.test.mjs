@@ -218,7 +218,6 @@ function memoryStore() {
             requests.delete(id);
             return { ...h, currentGeneration: gen(h.rootSessionId) };
         },
-        async getStop() { return { stopped: false, generation: 0 }; },
     };
 }
 
@@ -365,4 +364,28 @@ test("REG-12b stdout masking passes byte chunks through unchanged (binary is not
     const text = all.toString("latin1");
     assert.ok(text.includes("[REDACTED]"));
     assert.equal(text.includes(CANARY), false, "a token reached stdout");
+});
+
+test("a caller that aborts ends a wait for the owner's answer at once; an approval taken meanwhile is neither returned nor stored", async () => {
+    const { setup, BROKER_OWNER, BROKER_TREE } = await import("../support/identity-token-broker-fixture.mjs");
+    const { FIXTURE_RESOURCE_KEY: resourceKey } = await import("../support/identity-token-fixture.mjs");
+    const request = { sessionId: "s-1", rootSessionId: BROKER_TREE, owner: BROKER_OWNER, resourceKey, action: "read", agent: "a" };
+    for (const deferred of [false, true]) {
+        const extra = deferred ? { deferApproval: true, deferApprovalUntil: Date.parse("2026-12-03T17:00:30Z") } : {};
+        let entered;
+        const waiting = new Promise((resolve) => { entered = resolve; });
+        const asleep = await setup({ options: { sleep: () => { entered(); return new Promise(() => {}); } } });
+        const first = new AbortController();
+        const wait = asleep.broker.getToken({ ...request, ...extra, signal: first.signal });
+        await waiting;
+        first.abort();
+        await assert.rejects(wait, { code: "IDENTITY_TOKEN_CALL_CANCELLED" });
+
+        const second = new AbortController();
+        const ctx = await setup({ onSleep: (c) => c.handOff("CANARY", c.now() + 3_600_000) });
+        const take = ctx.store.takeHandoff.bind(ctx.store);
+        ctx.store.takeHandoff = async (...a) => { const answer = await take(...a); if (answer) second.abort(); return answer; };
+        await assert.rejects(ctx.broker.getToken({ ...request, ...extra, signal: second.signal }), { code: "IDENTITY_TOKEN_CALL_CANCELLED" });
+        assert.deepEqual([ctx.store.handoffs.size, ctx.store.tokens.size], [0, 0]);
+    }
 });

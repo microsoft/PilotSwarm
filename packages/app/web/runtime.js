@@ -1,5 +1,5 @@
 import { NodeSdkTransport } from "pilotswarm/host";
-import { identityToolCallView, IDENTITY_TOKEN_STOPPED, IDENTITY_TOKEN_STOP_REASON_MAX } from "pilotswarm-sdk";
+import { identityToolCallView } from "pilotswarm-sdk";
 import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, IDENTITY_TOOL_NOT_SUPPORTED, identitySessionsEnabled, assertNoUserSessionSettings, RESTRICTIVE_IDENTITY_FEATURES, registeredIdentityFeatures, ownerBoundIdentitiesFeatures, ownerBoundIdentityIds, canvasScriptIdentityIds, runAsMeEligibilityFromSnapshot, runAsMeCopyKey, WORKFLOWS_NOT_AS_YOU } from "pilotswarm-sdk";
 import { isRestrictedClient, personSignedIn } from "./auth/client-restriction.js";
 import { discoveryContext, identityRegistry, sealIdentityRegistry, legacyIdentityPins, DEFAULT_IDENTITY_MODE, identitySharingFor, sharingRefusalFor, SharingDisabledError, identityBindError, identityCreateRefusal, IDENTITY_BIND_CHECK_UNAVAILABLE } from "pilotswarm-sdk";
@@ -88,20 +88,6 @@ function assertNamedEcho(created, selection, named) {
 
 function normalizeParams(params) {
     return params && typeof params === "object" ? params : {};
-}
-
-/** The emergency stop as the admin ops answer it. A malformed state reads as stopped. */
-function identityTokenStopView(state) {
-    const changedAt = Number(state?.changedAt);
-    const by = state?.changedBy;
-    return {
-        stopped: state?.stopped !== false,
-        generation: Number.isSafeInteger(Number(state?.generation)) ? Number(state.generation) : 0,
-        changedAtUtc: Number.isFinite(changedAt) && changedAt > 0 ? new Date(changedAt).toISOString() : null,
-        changedBy: typeof by?.provider === "string" && by.provider && typeof by?.subject === "string" && by.subject
-            ? { provider: by.provider, subject: by.subject } : null,
-        reason: typeof state?.reason === "string" && state.reason ? state.reason : null,
-    };
 }
 
 /**
@@ -218,6 +204,19 @@ function normalizeOwnerPrincipal(principal) {
     };
 }
 
+/**
+ * An event of an owner-bound session as a person it is shared with sees it: a sign-in request is its owner's, so its data
+ * stays with the owner. The event keeps its place and number, so paging and live order do not change.
+ */
+function eventForViewer(event, snapshot) {
+    if (snapshot?.identityMode !== "user" || snapshot.viewerIsIdentityOwner === true) return event;
+    return String(event?.eventType ?? "").startsWith("identity.") ? { ...event, data: {} } : event;
+}
+
+function eventsForViewer(events, snapshot) {
+    return Array.isArray(events) ? events.map((event) => eventForViewer(event, snapshot)) : events;
+}
+
 /** Identity sessions: whether the principal is the identity owner. */
 function identityOwnedBy(identity, owner) {
     const provider = String(identity?.provider || "").trim();
@@ -243,18 +242,6 @@ function placementPrincipal(authContext) {
     const principal = normalizeSessionOwner(authContext);
     if (principal) return { provider: principal.provider, subject: principal.subject };
     return { provider: "anonymous", subject: "anonymous" };
-}
-
-/**
- * The signed-in admin of this request, or null. The admin role comes only from server auth on a real principal
- * (authorizePrincipal): a portal without sign-in admits every caller with the role "anonymous" and the placeholder
- * principal none/unknown, which is never a signed-in admin, whatever the deployment's admin model grants it elsewhere.
- */
-function signedInAdmin(authContext) {
-    if (authContext?.authorization?.role !== "admin") return null;
-    const principal = normalizeSessionOwner(authContext);
-    if (!principal || principal.provider === "none") return null;
-    return { provider: principal.provider, subject: principal.subject };
 }
 
 function requireUserPrincipal(authContext, methodName) {
@@ -1140,77 +1127,6 @@ export class PortalRuntime {
         }
     }
 
-    /**
-     * Owner-bound emergency stop, before a submit reads the request, seals or writes: refused with IDENTITY_TOKEN_STOPPED
-     * while the stop is on, and with IDENTITY_TOKEN_STOP_UNAVAILABLE when the flag cannot be read (fail closed). Stop
-     * support is mandatory: a transport without the stop reader cannot check it, so it takes no token either.
-     */
-    async _assertIdentityTokensNotStopped() {
-        if (typeof this.transport.getIdentityTokenStopState !== "function") {
-            throw new IdentitySessionError("unavailable", "IDENTITY_TOKEN_STOP_UNAVAILABLE", 503);
-        }
-        let state;
-        try {
-            state = await this.transport.getIdentityTokenStopState();
-        } catch {
-            throw new IdentitySessionError("unavailable", "IDENTITY_TOKEN_STOP_UNAVAILABLE", 503);
-        }
-        if (state?.stopped !== false) throw new IdentitySessionError("stopped", IDENTITY_TOKEN_STOPPED, 503);
-    }
-
-    /**
-     * Owner-bound emergency stop, the operator's view and switch. Only a signed-in admin reads or changes it, whatever the
-     * ownership enforcement says: _authorizeCall refuses and audits a signed-in non-admin (fleet:admin), and this
-     * handler, which /api/v1 and /api/rpc both reach through runtime.call, refuses and audits every caller who is not
-     * a signed-in admin, a portal without sign-in ("anonymous") included. setIdentityTokenStop takes stopped (boolean)
-     * and an optional reason of at most 200 characters; the changer is the signed-in admin from server auth, never a
-     * parameter. Every change is audited as identity_token_stop. A stop deletes and revokes nothing.
-     */
-    async _identityTokenStopCall(method, params, authContext) {
-        const admin = signedInAdmin(authContext);
-        if (!admin) {
-            this._recordAudit({
-                actor: this._auditActor(authContext),
-                action: method,
-                decision: "deny",
-                reason: "requires a signed-in admin",
-            });
-            throw forbiddenError("This operation requires a signed-in admin.");
-        }
-        if (!identitySessionsEnabled(process.env)) {
-            throw new IdentitySessionError("disabled", "IDENTITY_SESSIONS_DISABLED", 403);
-        }
-        const unavailable = () => new IdentitySessionError("unavailable", "IDENTITY_TOKEN_STOP_UNAVAILABLE", 503);
-        if (method === "getIdentityTokenStop") {
-            let state;
-            try { state = await this.transport.getIdentityTokenStopState(); } catch { throw unavailable(); }
-            return identityTokenStopView(state);
-        }
-        const invalid = (message) => Object.assign(new Error(message), { code: "INVALID_REQUEST", status: 400 });
-        if (typeof params?.stopped !== "boolean") throw invalid("stopped must be true or false.");
-        const rawReason = params?.reason;
-        if (rawReason !== undefined && rawReason !== null && typeof rawReason !== "string") throw invalid("reason must be a string.");
-        const reason = typeof rawReason === "string" ? rawReason.trim() : "";
-        if (reason.length > IDENTITY_TOKEN_STOP_REASON_MAX) {
-            throw invalid(`reason is at most ${IDENTITY_TOKEN_STOP_REASON_MAX} characters.`);
-        }
-        let state;
-        try {
-            state = await this.transport.setIdentityTokenStopState({ stopped: params.stopped, reason: reason || null, by: admin });
-        } catch {
-            throw unavailable();
-        }
-        const view = identityTokenStopView(state);
-        await this._recordAudit({
-            actor: this._auditActor(authContext),
-            action: "identity_token_stop",
-            decision: "allow",
-            reason: view.stopped ? "stopped" : "resumed",
-            details: { generation: view.generation, reason: view.reason },
-        });
-        return view;
-    }
-
     async _identityTokenCallInner(method, params, owner, authContext, verified = {}) {
         if (!identitySessionsEnabled(process.env)) {
             throw new IdentitySessionError("disabled", "IDENTITY_SESSIONS_DISABLED", 403);
@@ -1238,9 +1154,6 @@ export class PortalRuntime {
         }
 
         if (method === "submitIdentityToken") {
-            // The operator's stop: nothing is read, sealed or written. A deny is still taken. The store checks the stop
-            // again when it writes the approval, serialized with the stop itself.
-            await this._assertIdentityTokensNotStopped();
             this._assertIdentityTokenPortalConfig();
         }
 
@@ -1266,9 +1179,6 @@ export class PortalRuntime {
                     ttlMs: Math.min(IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS, Math.max(1, Math.min(request.expiresAt - nowMs, tokenLeft))) });
             } catch (error) {
                 if (error?.code === IDENTITY_TOKEN_REQUEST_NOT_FOUND) throw notFound();
-                // The store reads the stop again in the approved write's own transaction (a stop that committed while
-                // the token was checked and sealed): the same fixed refusal as the early check; nothing was written.
-                if (error?.code === IDENTITY_TOKEN_STOPPED) throw new IdentitySessionError("stopped", IDENTITY_TOKEN_STOPPED, 503);
                 throw new IdentitySessionError("store", "IDENTITY_TOKEN_STORE_UNAVAILABLE", 503);
             }
         };
@@ -2958,9 +2868,6 @@ export class PortalRuntime {
                 return this._identityTokenOwnerCall(method, owner, authContext);
             case "listIdentityToolCalls":
                 return this._identityToolCallsCall(safeParams, owner);
-            case "getIdentityTokenStop":
-            case "setIdentityTokenStop":
-                return this._identityTokenStopCall(method, safeParams, authContext);
             case "renameSession":
                 // The caller's own view of the agent catalog: another user's
                 // private package must never shape this session's title.
@@ -3049,9 +2956,9 @@ export class PortalRuntime {
             case "getDefaultModel":
                 return this.transport.getDefaultModel();
             case "getSessionEvents":
-                return this.transport.getSessionEvents(safeParams.sessionId, safeParams.afterSeq, safeParams.limit, safeParams.eventTypes);
+                return eventsForViewer(await this.transport.getSessionEvents(safeParams.sessionId, safeParams.afterSeq, safeParams.limit, safeParams.eventTypes), gate.snapshot);
             case "getSessionEventsBefore":
-                return this.transport.getSessionEventsBefore(safeParams.sessionId, safeParams.beforeSeq, safeParams.limit, safeParams.eventTypes);
+                return eventsForViewer(await this.transport.getSessionEventsBefore(safeParams.sessionId, safeParams.beforeSeq, safeParams.limit, safeParams.eventTypes), gate.snapshot);
             case "getCanvasLive":
                 return this.transport.getCanvasLive(safeParams.sessionId);
             case "getLive":
@@ -3378,16 +3285,20 @@ export class PortalRuntime {
         const isAdmin = role === "admin" || role === "anonymous";
         const owner = normalizeSessionOwner(authContext);
         const ownerOnly = isOwnerOnlyArtifact(filename);
-        await this._gateSession(action, ownerOnly ? "session:manage" : "session:read", sessionId, authContext, { owner, isAdmin, enforce: ownerOnly });
+        return this._gateSession(action, ownerOnly ? "session:manage" : "session:read", sessionId, authContext, { owner, isAdmin, enforce: ownerOnly });
     }
 
     /**
      * WebSocket subscription gate (api/ws.js). Throws 403/404 when the
      * caller cannot read the session; audited like every other decision.
+     * Answers what the socket applies to the subscription: `ownerBound`, whose
+     * access is checked again whatever the ownership switch says, and
+     * `showEvent`, the event as this viewer may see it.
      */
     async authorizeSessionSubscribe(sessionId, authContext) {
         await this.start();
-        await this._gateBespokeRead("subscribeSession", sessionId, authContext);
+        const { snapshot } = await this._gateBespokeRead("subscribeSession", sessionId, authContext) ?? {};
+        return { ownerBound: snapshot?.identityMode === "user", showEvent: (event) => eventForViewer(event, snapshot) };
     }
 
     /** Log tail is fleet-wide observability: admin (or dark-launch). */

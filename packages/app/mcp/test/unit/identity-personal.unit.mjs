@@ -71,7 +71,7 @@ test("REQ16-M5 the personal mode: lifted only for web + personal login + stdio +
     assert.equal(mcpPersonalMode({ webMode: true, personalLogin: true, transport: undefined, accountKey: "alice-oid.tenant", me: ME }).personalCaller?.subject, "alice-oid", "stdio when omitted");
 });
 
-// ─── The identity guard, lifted for the personal caller's own As Me sessions only ───────────────────────────────
+// ─── The identity guard, lifted for the owner-bound sessions the portal shows the personal caller ───────────────────────────────
 
 const ALICE = { provider: "entra", subject: "alice-oid" };
 const OWN = "11111111-1111-4111-8111-111111111111";
@@ -100,15 +100,16 @@ function guarded(personalCaller) {
 }
 const denied = (result) => result?.isError === true && JSON.stringify(result).includes(IDENTITY_SESSION_DENIED);
 
-test("REQ16-M6 a personal caller reaches its own As Me session, lists it and may ask for As Me; never another person's", async () => {
+test("REQ16-M6 a personal caller reaches and lists the As Me sessions the portal shows it, its own and shared ones, and may ask for As Me", async () => {
     const { tools, reached, mgmt } = guarded(ALICE);
     assert.equal(denied(await tools.get("send_message")({ session_id: OWN, message: "hi" }, {})), false, "own As Me session");
-    assert.equal(denied(await tools.get("send_message")({ session_id: OTHERS, message: "hi" }, {})), true, "another person's As Me session");
+    assert.equal(denied(await tools.get("send_message")({ session_id: OTHERS, message: "hi" }, {})), false, "one shared with them: the portal answers not-found for any other");
+    assert.equal(denied(await tools.get("send_message")({ session_id: "44444444-4444-4444-8444-444444444444", message: "hi" }, {})), true, "one the portal does not show");
     assert.equal(denied(await tools.get("send_message")({ session_id: SHARED, message: "hi" }, {})), false, "a default session as before");
     assert.equal(denied(await tools.get("create_session")({ identity_mode: "user" }, {})), false, "may ask for As Me");
-    assert.deepEqual(reached.map((a) => a.session_id ?? a.identity_mode), [OWN, SHARED, "user"]);
-    assert.deepEqual((await mgmt.listSessions()).map((r) => r.sessionId), [OWN, SHARED]);
-    assert.deepEqual((await mgmt.listSessionsPage({ limit: 10 })).sessions.map((r) => r.sessionId), [OWN, SHARED]);
+    assert.deepEqual(reached.map((a) => a.session_id ?? a.identity_mode), [OWN, OTHERS, SHARED, "user"]);
+    assert.deepEqual((await mgmt.listSessions()).map((r) => r.sessionId), [OWN, OTHERS, SHARED]);
+    assert.deepEqual((await mgmt.listSessionsPage({ limit: 10 })).sessions.map((r) => r.sessionId), [OWN, OTHERS, SHARED]);
 });
 
 test("REQ16-M6 a non-personal connection (static, shared, direct, or no /auth/me person) keeps the guard exactly as before", async () => {
@@ -160,13 +161,12 @@ test("REQ16-M7 createContext over a static PILOTSWARM_API_TOKEN: every Web API r
 });
 
 // ─── Subscriptions: MCP's resource subscriptions poll the guarded listing; an As Me session never notifies a
-// non-personal connection, and the personal caller hears only its own. (The portal's WebSocket gate is per session:
-// web/api/ws.js:243-257 → runtime.authorizeSessionSubscribe → _gateSession session:read, owner-only for an identity
-// session, re-checked every 5 s at ws.js:144-165.)
+// non-personal connection, and the personal caller hears those the portal shows it. (The portal's WebSocket gate is per session:
+// web/api/ws.js:243-257 → runtime.authorizeSessionSubscribe → _gateSession session:read, re-checked every 5 s at ws.js:144-165.)
 
-test("REQ16-M8 resource subscriptions: a non-personal connection never hears an As Me session; a personal caller hears only its own", async () => {
+test("REQ16-M8 resource subscriptions: a non-personal connection never hears an As Me session; a personal caller hears those the portal shows it", async () => {
     const { enableResourceSubscriptions } = await import("../../dist/src/resources/subscriptions.js");
-    for (const [personalCaller, expected] of [[null, [SHARED]], [ALICE, [OWN, SHARED]]]) {
+    for (const [personalCaller, expected] of [[null, [SHARED]], [ALICE, [OWN, OTHERS, SHARED]]]) {
         const { mgmt } = guarded(personalCaller);
         const handlers = [];
         const updated = [];

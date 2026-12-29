@@ -10,8 +10,6 @@
  *   delete bump them, and a row from an older generation is refused. revoke_seq counts revokes; swept_seq is the last
  *   revoke the background sweep has finished.
  * - identity_token_waiting: a session whose sign-in request expired unanswered.
- * - identity_token_stop: the operator's emergency stop (one row, seeded not stopped). While stopped, no token is handed
- *   over, released or sent; generation moves on with every change and last_stop_generation keeps the last stop.
  * Triggers keep rows to live owner-bound trees under the bound owner. A request, handoff or token insert holds the tree's
  * generation row (cms_identity_token_lock_tree) and must carry the current generation and writer_epoch = 1. Request,
  * handoff, token and waiting rows are under forced row security: a connection sees or writes them only after it sets
@@ -269,21 +267,7 @@ CREATE TRIGGER cms_identity_token_sweep_fence
     BEFORE INSERT OR UPDATE ON ${s}.identity_token_owner_generations
     FOR EACH ROW EXECUTE FUNCTION ${s}.cms_identity_token_sweep_fence();
 
--- 2. The operator's emergency stop of owner tokens.
-CREATE TABLE IF NOT EXISTS ${s}.identity_token_stop (
-    id                   SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
-    stopped              BOOLEAN NOT NULL DEFAULT false,
-    generation           BIGINT NOT NULL DEFAULT 0 CHECK (generation >= 0),
-    changed_by_provider  TEXT,
-    changed_by_subject   TEXT,
-    reason               TEXT CHECK (reason IS NULL OR char_length(reason) <= 200),
-    changed_at           TIMESTAMPTZ,
-    last_stop_generation BIGINT NOT NULL DEFAULT 0
-);
-INSERT INTO ${s}.identity_token_stop (id, stopped, generation) VALUES (1, false, 0)
-    ON CONFLICT (id) DO NOTHING;
-
--- 3. The audit of every tool call made with an owner's token.
+-- 2. The audit of every tool call made with an owner's token.
 CREATE TABLE IF NOT EXISTS ${s}.identity_tool_calls (
     call_id              UUID PRIMARY KEY,
     owner_provider       TEXT,

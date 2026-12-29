@@ -41,10 +41,6 @@ import { getIdentityTokenResource, identityTokenTargetBinding, type IdentityToke
 import { identitySecret, type IdentitySecret } from "./identity-secret-redaction.js";
 import { sanitizeIdentityTokenRequestedScope, type IdentityTokenRequestContext } from "./identity-token-store.js";
 import {
-    IDENTITY_TOKEN_STOPPED, assertIdentityTokenStopAdmission, identityTokenAbortError, identityTokenCallTracked, identityTokenStopAborted,
-    identityTokenStoppedError, trackIdentityTokenCall,
-} from "./identity-token-stop.js";
-import {
     decodeDelegatedCredential,
     requireSynchronousPolicyResult,
     delegatedCredentialProviders,
@@ -61,6 +57,8 @@ export const IDENTITY_TOKEN_APPROVAL_DENIED = "IDENTITY_TOKEN_APPROVAL_DENIED";
 export const IDENTITY_SIGNIN_EXPIRED = "IDENTITY_SIGNIN_EXPIRED";
 export const IDENTITY_TOKEN_NOT_IDENTITY_TREE = "IDENTITY_TOKEN_NOT_IDENTITY_TREE";
 export const IDENTITY_TOKEN_STORE_UNAVAILABLE = "IDENTITY_TOKEN_STORE_UNAVAILABLE";
+/** The caller aborted the call; no token was released. */
+export const IDENTITY_TOKEN_CALL_CANCELLED = "IDENTITY_TOKEN_CALL_CANCELLED";
 export const IDENTITY_TOKEN_REVOKED = "IDENTITY_TOKEN_REVOKED";
 export const IDENTITY_TOKEN_WRITER_OUTDATED = "IDENTITY_TOKEN_WRITER_OUTDATED";
 /** A deferred call needs the owner's sign-in: it returned at once, and the request stays open for the owner. */
@@ -144,17 +142,9 @@ export interface IdentityTokenStore {
     /** The request, while it is still pending or answered; null once revoke, cancel or delete dropped it. */
     getRequest?(requestId: string): Promise<unknown | null>;
     /**
-     * The dispatch check: true only while the tree and owner generations equal the lease's. One indexed read. A store
-     * with the operator's stop (getStop) throws IDENTITY_TOKEN_STOPPED from it while the stop is on, and, when the lease
-     * names the last stop its call was admitted under, when the row's last stop differs (a stop came since).
+     * The dispatch check: true only while the tree and owner generations equal the lease's. One indexed read.
      */
-    isCurrent?(lease: { rootSessionId: string; owner: IdentityTokenOwner; generation: number; ownerGeneration: number; lastStopGeneration?: number }): Promise<boolean>;
-    /**
-     * The operator's emergency stop (migration 0116): read at the start of every call and on every poll of a wait.
-     * Optional in the type for older callers only: a store without it serves nothing (IDENTITY_TOKEN_STORE_UNAVAILABLE).
-     * The last stop read at the start of a call is the generation that call was admitted under.
-     */
-    getStop?(): Promise<{ stopped: boolean; lastStopGeneration?: number }>;
+    isCurrent?(lease: { rootSessionId: string; owner: IdentityTokenOwner; generation: number; ownerGeneration: number }): Promise<boolean>;
     /** Flag the asking session "waiting on your approval" after its request expired unanswered. */
     markWaiting?(input: {
         sessionId: string; rootSessionId: string; resource: string; owner: IdentityTokenOwner;
@@ -182,11 +172,7 @@ export interface IdentityTokenRequest {
      * prompt are kept. Default: no wait.
      */
     deferApprovalUntil?: number;
-    /**
-     * The signal of the caller's own registration with the in-flight calls (userFetch registers its call at admission).
-     * When it is registered, this call uses it as its only registration, so one stop abort ends the whole call; otherwise
-     * the broker registers the call itself.
-     */
+    /** The caller's signal: once it aborts, the call ends at its next step and releases no token. */
     signal?: AbortSignal;
 }
 
@@ -231,11 +217,6 @@ export interface IdentityTokenLease {
     owner: IdentityTokenOwner;
     generation: number;
     ownerGeneration: number;
-    /**
-     * The operator's last stop (generation) the call was admitted under, read at the start of getToken. The dispatch
-     * check refuses the call when the stop row's last stop has moved on since. Absent when the store did not name one.
-     */
-    lastStopGeneration?: number;
 }
 
 export interface IdentityTokenBroker {
@@ -281,8 +262,6 @@ export interface IdentityTokenBrokerOptions {
 interface DeferredRun {
     expired: boolean;
     pending?: PendingRequest;
-    /** Set when the call runs on its caller's registration: registers the work that goes on after the deadline answered. */
-    detach?: () => void;
 }
 
 interface PendingRequest {
@@ -408,47 +387,17 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         IDENTITY_TOKEN_APPROVAL_TIMEOUT_MS,
         Math.max(1, options.approvalTimeoutMs ?? IDENTITY_TOKEN_APPROVAL_TIMEOUT_MS),
     );
-    /** A store that cannot read the operator's stop: the stop cannot be checked, so nothing is served (fail closed). */
-    const stopUnreadable = () => new IdentitySessionError("The identity token store is unavailable.", IDENTITY_TOKEN_STORE_UNAVAILABLE, 503);
-    /**
-     * The operator's stop: refuses while it is on. Stop support is mandatory: a store without the stop reader, a
-     * missing row and a failed read all refuse (IDENTITY_TOKEN_STORE_UNAVAILABLE). Looked up on the raw store at each
-     * call, so a reader the store gains or loses after the broker is built is honoured.
-     */
-    /**
-     * A getToken call the worker's stop watcher aborted (a stop, or a stop it could not verify) goes no further. Checked
-     * after every awaited step, store reads included, so what a read answers after the abort is neither delivered nor
-     * stored: a handoff it took is dropped (handoffs are single use) and no token is returned.
-     */
+    /** After an abort nothing a read answers is delivered or stored: a handoff it took is dropped (handoffs are single use). */
+    const cancelled = () => new IdentitySessionError("The request was cancelled.", IDENTITY_TOKEN_CALL_CANCELLED, 499);
     const throwIfAborted = (signal: AbortSignal) => {
-        if (signal.aborted) throw identityTokenAbortError(signal.reason);
+        if (signal.aborted) throw cancelled();
     };
-    // The last stop each running call was admitted under (read at its start), by the call's signal.
-    const admittedUnder = new WeakMap<AbortSignal, number>();
-    /**
-     * Refuses while the stop is on, and once the last stop has moved on since the call was admitted (a stop and resume
-     * during a wait). Answers the state read.
-     */
-    const assertNotStopped = async (signal: AbortSignal) => {
-        if (typeof rawStore.getStop !== "function") throw stopUnreadable();
-        const state = await guarded(() => rawStore.getStop!());
-        throwIfAborted(signal);
-        if (state?.stopped !== false) throw identityTokenStoppedError();
-        const admitted = admittedUnder.get(signal);
-        if (admitted !== undefined && state.lastStopGeneration !== admitted) throw identityTokenStoppedError();
-        return state;
-    };
-    /** The first stop read of a call: the last stop it is admitted under, kept for its waits and its lease. */
-    const admitUnderStop = async (signal: AbortSignal) => {
-        const state = await assertNotStopped(signal);
-        if (Number.isSafeInteger(state.lastStopGeneration)) admittedUnder.set(signal, state.lastStopGeneration as number);
-    };
-    /** One poll interval of a wait for the owner's answer; the stop watcher's abort ends it at once. */
-    const stoppableSleep = async (ms: number, signal: AbortSignal) => {
+    /** One poll interval of a wait for the owner's answer; the caller's abort ends it at once. */
+    const abortableSleep = async (ms: number, signal: AbortSignal) => {
         throwIfAborted(signal);
         let onAbort = () => {};
         const aborted = new Promise<never>((_, reject) => {
-            onAbort = () => reject(identityTokenAbortError(signal.reason));
+            onAbort = () => reject(cancelled());
             signal.addEventListener("abort", onAbort, { once: true });
         });
         aborted.catch(() => {});
@@ -458,34 +407,6 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             signal.removeEventListener("abort", onAbort);
         }
     };
-    /**
-     * Run one getToken call registered with the process's in-flight calls, from its first store read to its answer
-     * (waits for the owner included), so an operator stop seen by the stop watcher aborts it wherever it is. A caller
-     * that registered its call already (userFetch, from admission) passes its signal: that registration is the only one,
-     * and its abort ends this call with the same reason. Should a deferred call's deadline answer the caller while the
-     * work goes on, the work is registered on its own from then.
-     */
-    const asStoppableCall = async <T>(caller: AbortSignal | undefined, run: DeferredRun, call: (signal: AbortSignal) => Promise<T>): Promise<T> => {
-        if (caller && identityTokenStopAborted(caller)) throw identityTokenAbortError(caller.reason);
-        const controller = new AbortController();
-        let untrack = () => {};
-        let unlink = () => {};
-        if (caller && identityTokenCallTracked(caller)) {
-            const onAbort = () => controller.abort(caller.reason);
-            caller.addEventListener("abort", onAbort, { once: true });
-            unlink = () => caller.removeEventListener("abort", onAbort);
-            if (caller.aborted) controller.abort(caller.reason);
-            run.detach = () => { unlink(); untrack(); untrack = trackIdentityTokenCall(controller); };
-        } else {
-            untrack = trackIdentityTokenCall(controller);
-        }
-        try {
-            return await call(controller.signal);
-        } finally {
-            unlink();
-            untrack();
-        }
-    };
     /** Renewal requests in flight, by (tree, resource, owner): no duplicate prompts; their handoff is taken by id. */
     const pendingRenewals = new Map<string, PendingRequest>();
 
@@ -493,14 +414,10 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         purpose: "cache", rootSessionId: root, resource: resourceKey, ownerProvider: owner.provider, ownerSubject: owner.subject,
     });
 
-    /** The lease of a released token: its generations and the last stop its call was admitted under. */
-    const leaseOf = (rootSessionId: string, owner: IdentityTokenOwner, generation: unknown, ownerGeneration: unknown, signal: AbortSignal) => {
-        const lastStopGeneration = admittedUnder.get(signal);
-        return ({
-            rootSessionId, owner: { provider: owner.provider, subject: owner.subject }, generation, ownerGeneration,
-            ...(lastStopGeneration !== undefined ? { lastStopGeneration } : {}),
-        }) as IdentityTokenLease;
-    };
+    /** The lease of a released token: the generations it was released under. */
+    const leaseOf = (rootSessionId: string, owner: IdentityTokenOwner, generation: unknown, ownerGeneration: unknown) => ({
+        rootSessionId, owner: { provider: owner.provider, subject: owner.subject }, generation, ownerGeneration,
+    }) as IdentityTokenLease;
 
     function signInExpired(sessionId: string, displayName: string): IdentitySessionError {
         try { void Promise.resolve(options.onSignInExpired?.(sessionId)).catch(() => {}); } catch { /* the pause is best effort */ }
@@ -571,7 +488,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         return {
             token: identitySecret(token),
             expiresAt: tokenExpiresAt,
-            lease: leaseOf(pending.rootSessionId, pending.owner, pending.generation, ownerGeneration, signal),
+            lease: leaseOf(pending.rootSessionId, pending.owner, pending.generation, ownerGeneration),
             ...(credential ? { credential } : {}),
         };
     }
@@ -635,11 +552,9 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         for (;;) {
             const remaining = pending.expiresAt - now();
             if (remaining <= 0) throw late();
-            await stoppableSleep(Math.min(pollMs, remaining), signal);
-            // An answer that arrives while the operator's stop is on is never taken or delivered.
-            await assertNotStopped(signal);
+            await abortableSleep(Math.min(pollMs, remaining), signal);
             const handoff = await store.takeHandoff(pending.requestId, now());
-            // Taken after the stop watcher aborted this call: not released.
+            // Taken after the caller aborted: not released.
             throwIfAborted(signal);
             if (!handoff) {
                 // A revoke marker, cancel or tree delete hides the request: stop waiting at once.
@@ -704,7 +619,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             }
             run.pending = pending;
             const handoff = await takeDeferredHandoff(pending.requestId);
-            // Taken after the stop watcher aborted this call: not released.
+            // Taken after the caller aborted: not released.
             throwIfAborted(signal);
             if (handoff) return acceptDeferred(req, resource, pending, handoff, checkGrant, run, signal);
             // Still unanswered: the same request. An answered request whose handoff is gone is used up: ask again.
@@ -756,8 +671,6 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         const expired = new Promise<never>((_, reject) => {
             cancel = setTimer(Math.max(0, deadline - now()), () => {
                 run.expired = true;
-                // The caller is answered now and releases its registration; the work that goes on keeps one of its own.
-                run.detach?.();
                 reject(run.pending ? signInPending(req, resource.displayName, run.pending) : signInPendingNoRequest(resource.displayName));
             });
         });
@@ -803,10 +716,9 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             if (run.expired) throw late();
             const remaining = deadline - now();
             if (remaining <= 0) throw late();
-            await stoppableSleep(Math.min(pollMs, remaining), signal);
-            await assertNotStopped(signal);
+            await abortableSleep(Math.min(pollMs, remaining), signal);
             const handoff = await takeDeferredHandoff(pending.requestId);
-            // Taken after the stop watcher aborted this call: not released.
+            // Taken after the caller aborted: not released.
             throwIfAborted(signal);
             if (handoff) return accept(handoff);
             if (denialTaken(pending.requestId)) throw deniedForWaiter();
@@ -833,8 +745,6 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
 
     return {
         async getToken(request) {
-            // No admission before this process's stop watcher has its baseline (when one is installed): nothing is read.
-            assertIdentityTokenStopAdmission();
             const startedAt = now();
             const owner = request?.owner;
             if (!request?.rootSessionId || !request?.sessionId || !owner?.provider || !owner?.subject) {
@@ -873,12 +783,10 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             // A deferred call with a deadline is settled by its timer from here on, before the first store operation: a
             // slow renewal read, token-cache read or request write cannot hold the pending answer past the deadline.
             const run: DeferredRun = { expired: false };
-            // The whole lookup is registered with the in-flight calls: a stop the watcher applies (or a stop it cannot
-            // verify) aborts it wherever it is, and every awaited step below is followed by a check of that abort.
-            const lookup = (): ReturnType<IdentityTokenBroker["getToken"]> => asStoppableCall<Awaited<ReturnType<IdentityTokenBroker["getToken"]>>>(request.signal, run, async (signal) => {
-                // The operator's stop, before any handoff, stored token or vault use. Its last stop is the one this call
-                // is admitted under: a wait refuses once it moves on, and the dispatch check gets it with the lease.
-                await admitUnderStop(signal);
+            const signal = request.signal ?? new AbortController().signal;
+            // Every awaited step below is followed by a check of the caller's abort.
+            const lookup = async (): Promise<Awaited<ReturnType<IdentityTokenBroker["getToken"]>>> => {
+                throwIfAborted(signal);
                 // A silent renewal this broker asked for may have been answered: take that request's handoff only.
                 const renewal = pendingRenewals.get(renewalKey);
                 if (renewal) {
@@ -888,7 +796,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
                         pendingRenewals.delete(renewalKey);
                     } else {
                         const answered = await store.takeHandoff(renewal.requestId, now());
-                        // A renewal answer taken after the stop watcher aborted this call is not released.
+                        // A renewal answer taken after the caller aborted is not released.
                         throwIfAborted(signal);
                         if (answered) {
                             pendingRenewals.delete(renewalKey);
@@ -952,7 +860,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
                     return {
                         token: identitySecret(token),
                         expiresAt: cached.expiresAt + IDENTITY_TOKEN_EXPIRY_SKEW_MS,
-                        lease: leaseOf(req.rootSessionId, req.owner, cached.generation, cached.ownerGeneration, signal),
+                        lease: leaseOf(req.rootSessionId, req.owner, cached.generation, cached.ownerGeneration),
                         ...(credential ? { credential } : {}),
                     };
                 }
@@ -990,7 +898,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
                     if ((err as any)?.code === IDENTITY_TOKEN_APPROVAL_TIMEOUT) await approvalWaiting(req, pending);
                     throw err;
                 }
-            });
+            };
             return req.deferApproval === true ? settleByDeadline(req, resource, run, lookup) : lookup();
         },
 
@@ -1002,19 +910,13 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
                 && Number.isSafeInteger(lease.generation) && Number.isSafeInteger(lease.ownerGeneration);
             if (!valid) throw revoked();
             if (typeof rawStore.isCurrent !== "function") throw revoked();
-            // Stop support is mandatory here too: a store that cannot read the operator's stop sends nothing. The catalog
-            // store reads the flag in the same statement as the generations (isCurrent), so no second read is made.
-            if (typeof rawStore.getStop !== "function") throw stopUnreadable();
-            // The last stop the call was admitted under: the store refuses it once a stop came since (one statement).
-            const admitted = Number.isSafeInteger(lease.lastStopGeneration) ? { lastStopGeneration: lease.lastStopGeneration } : {};
             let current: boolean;
             try {
                 current = await rawStore.isCurrent({
                     rootSessionId: lease.rootSessionId, owner: { provider: lease.owner.provider, subject: lease.owner.subject },
-                    generation: lease.generation, ownerGeneration: lease.ownerGeneration, ...admitted,
+                    generation: lease.generation, ownerGeneration: lease.ownerGeneration,
                 });
-            } catch (err) {
-                if ((err as { code?: unknown })?.code === IDENTITY_TOKEN_STOPPED) throw identityTokenStoppedError();
+            } catch {
                 throw new IdentitySessionError("The identity token store is unavailable.", IDENTITY_TOKEN_STORE_UNAVAILABLE, 503);
             }
             if (current !== true) throw revoked();

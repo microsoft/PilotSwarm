@@ -80,6 +80,8 @@ test("a session READER writes only when BOTH switches are on: policy readers|lin
 test("deployment-wide visibility counts as the share it grants", () => {
     const sharedRead = resolveCanvasKvViewer(BOB, snapshot({ visibility: "shared_read" }), { kvAccess: "readers", kvManifest: VIEWERS });
     assert.equal(sharedRead.me.canWrite, true);
+    const readOnly = resolveCanvasKvViewer(BOB, snapshot({ visibility: "shared_read", sharing: "read" }), { kvAccess: "readers", kvManifest: VIEWERS });
+    assert.equal(readOnly.me.canWrite, false, "the session's identity shares to read only");
     assert.equal(sharedRead.privileged, false);
     const sharedWrite = resolveCanvasKvViewer(BOB, snapshot({ visibility: "shared_write" }), { kvAccess: "owner", kvManifest: null });
     assert.equal(sharedWrite.privileged, true);

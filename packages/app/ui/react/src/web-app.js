@@ -8265,7 +8265,7 @@ function SessionModifyModal({ controller, sessionId, initialTitle, titlePrefix =
                     : React.createElement(React.Fragment, null,
                         draftShares.map((row) => React.createElement("div", { key: `${row.provider}/${row.subject}`, className: "ps-share-grant-row" },
                             React.createElement("span", { className: "ps-share-grant-name" }, row.displayName || row.subject),
-                            React.createElement("span", { className: "ps-share-grant-access" }, sharingRestricted ? `inactive (${row.access})` : `can ${row.access}`),
+                            React.createElement("span", { className: "ps-share-grant-access" }, sharingRestricted ? `inactive (${row.access})` : writeReason ? "can read" : `can ${row.access}`),
                             React.createElement("button", { className: "ps-mini-button", disabled: busy, onClick: () => stageRevoke(row) }, "Remove"))),
                         removedShares.map((row) => React.createElement("div", { key: `removed-${row.provider}/${row.subject}`, className: "ps-share-grant-row" },
                             React.createElement("span", { className: "ps-share-grant-name" }, row.displayName || row.subject),

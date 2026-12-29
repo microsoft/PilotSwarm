@@ -19,10 +19,6 @@ import {
 import type { IdentityTokenBrokerOptions, IdentityTokenCallDescription, IdentityTokenStore } from "./identity-token-broker.js";
 import { IDENTITY_TOKEN_LOGIN_BYPASSES_RLS } from "./identity-token-store.js";
 import {
-    IDENTITY_TOKEN_STOPPED, IDENTITY_TOKEN_STOP_UNAVAILABLE, assertIdentityTokenStopAdmission, identityTokenStopAbortCode, identityTokenStopAborted,
-    trackIdentityTokenCall,
-} from "./identity-token-stop.js";
-import {
     IDENTITY_TOKEN_KEY_PROVIDER_MISSING, IDENTITY_TOKEN_KEY_PROVIDER_REFUSED, IDENTITY_TOKEN_LIVE_DISABLED, identityTokenConfigFromEnv,
     keyProviderFromEnv,
 } from "./identity-token-crypto.js";
@@ -68,7 +64,7 @@ const BROKER_CODES: ReadonlySet<string> = new Set([
     IDENTITY_TOKEN_REVOKED, IDENTITY_TOKEN_STORE_UNAVAILABLE, IDENTITY_TOKEN_LIVE_DISABLED, IDENTITY_TOKEN_PROFILE_MISMATCH,
     IDENTITY_TOKEN_PROFILE_UNCONFIGURED, IDENTITY_TOKEN_KEY_PROVIDER_MISSING, IDENTITY_TOKEN_KEY_PROVIDER_REFUSED,
     IDENTITY_TOKEN_CLAIMS_REFUSED, IDENTITY_TOKEN_LOGIN_BYPASSES_RLS, IDENTITY_TOKEN_RESOURCE_UNKNOWN,
-    IDENTITY_TOKEN_PROVIDER_UNKNOWN, IDENTITY_TOKEN_CREDENTIAL_UNSUPPORTED, IDENTITY_TOKEN_STOPPED, IDENTITY_TOKEN_STOP_UNAVAILABLE,
+    IDENTITY_TOKEN_PROVIDER_UNKNOWN, IDENTITY_TOKEN_CREDENTIAL_UNSUPPORTED,
 ]);
 
 const NEXT_REISSUE = "nothing was sent and the request was cancelled. Ask again, then click Allow when the prompt appears on any portal page.";
@@ -84,9 +80,6 @@ export function identityTokenNextStep(code: string): string {
         case IDENTITY_SIGNIN_EXPIRED: return "Next: sign in to the portal again, then ask again.";
         case IDENTITY_SIGNIN_PENDING: return "Next: approve the sign-in in the portal when you can, then ask again; the request stays open for hours.";
         case IDENTITY_TOKEN_REVOKED: return "Next: ask again and click Allow to give this session access again.";
-        case IDENTITY_TOKEN_STOPPED: return "Next: an administrator has stopped calls made as users; ask again after they resume them.";
-        case IDENTITY_TOKEN_STOP_UNAVAILABLE:
-            return "Next: this worker could not confirm that calls made as users are allowed; wait a minute, then ask again.";
         case IDENTITY_TOKEN_CLAIMS_REFUSED:
             return "Next: the sign-in returned an application token, not your user token. "
                 + "Ask an administrator to fix the sign-in app's configuration, then ask again.";
@@ -420,16 +413,6 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
     };
     const Err = IdentityUserFetchError;
     const cancelled = () => new Err(IDENTITY_DELEGATED_REQUEST_FAILED, "The request was cancelled; nothing was sent.");
-    /**
-     * The stop watcher aborted the request: the operator's stop, or a stop this worker could not verify for too long.
-     * It may already have reached the service.
-     */
-    const stopped = (signal: AbortSignal) => {
-        const code = identityTokenStopAbortCode(signal) ?? IDENTITY_TOKEN_STOPPED;
-        return new Err(code, code === IDENTITY_TOKEN_STOP_UNAVAILABLE
-            ? `The request was cancelled because this worker could not confirm that calls made as users are allowed. ${identityTokenNextStep(code)}`
-            : `The request was cancelled because calls made as users were stopped. ${identityTokenNextStep(code)}`);
-    };
     const unavailable = (label: string, code: string) => new Err(code,
         `Your ${label} token is not available, and an owner-bound session never uses the deployment's own credentials; nothing was sent. ${identityTokenNextStep(code)}`);
     const expired = (label: string) => new Err(IDENTITY_SIGNIN_EXPIRED,
@@ -507,17 +490,7 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
             throw new Err(code, `User tokens are not configured on this worker; nothing was sent. ${IDENTITY_NEXT_ENABLE_TOKENS}`);
         }
         const { action, ...describe } = request.describe ?? {};
-        // Admission. Refused before any credential read while this process's stop watcher has no baseline yet.
-        try { assertIdentityTokenStopAdmission(); } catch (err: any) {
-            throw unavailable(label, err?.code === IDENTITY_TOKEN_STOP_UNAVAILABLE ? IDENTITY_TOKEN_STOP_UNAVAILABLE : IDENTITY_TOKEN_UNAVAILABLE);
-        }
-        // One registration with the process's in-flight calls, from admission until the response body is read or the call
-        // fails: the broker's credential application runs on it too (its signal is passed in), so an operator stop seen
-        // by the watcher at any point aborts this one controller.
         const controller = new AbortController();
-        const untrack = trackIdentityTokenCall(controller);
-        /** A refusal before the request's own cleanup is set up: the registration is released with it. */
-        const refuse = (err: Error): Error => { untrack(); return err; };
         let token: string | IdentitySecret;
         let expiresAt: number | undefined;
         let lease: unknown;
@@ -536,10 +509,10 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
                 signal: controller.signal,
             }));
         } catch (err: any) {
-            if (err?.code === IDENTITY_SIGNIN_PENDING) throw refuse(signInPending(label, err));
-            throw refuse(unavailable(label, typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_UNAVAILABLE));
+            if (err?.code === IDENTITY_SIGNIN_PENDING) throw signInPending(label, err);
+            throw unavailable(label, typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_UNAVAILABLE);
         }
-        if (typeof expiresAt !== "number" || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw refuse(expired(label));
+        if (typeof expiresAt !== "number" || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw expired(label);
         // The owning provider attaches the credential; the caller never sees it.
         try {
             const provider = providers.get(resource.provider);
@@ -553,10 +526,10 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
             const applied = await provider.apply(new Request(url.href, { headers }), credential, credentialTargetOf(resource, [url.host]));
             headers = new Headers(applied.headers);
         } catch (err: any) {
-            throw refuse(unavailable(label, typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_UNAVAILABLE));
+            throw unavailable(label, typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_UNAVAILABLE);
         }
         // The caller may have aborted while the owner's token was being fetched.
-        if (init.signal?.aborted) throw refuse(cancelled());
+        if (init.signal?.aborted) throw cancelled();
         const timeoutMs = typeof init.timeoutMs === "number" && init.timeoutMs > 0 ? init.timeoutMs : (options.timeoutMs ?? IDENTITY_USER_FETCH_DEFAULT_TIMEOUT_MS);
         // Register the abort listener and the timeout before the awaited check, so an abort during the check is seen.
         const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -567,10 +540,8 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
             clearTimeout(timer);
             init.signal?.removeEventListener("abort", onCallerAbort);
             unlinkStop();
-            untrack();
         };
-        // The last step before dispatch: a revoke that committed while the token was read or decrypted stops the call, and
-        // so does a stop that came since the call was admitted (the lease names the last stop it was admitted under).
+        // The last step before dispatch: a revoke that committed while the token was read or decrypted stops the call.
         // Accepted best effort: a call is refused if its generation check sees the committed revoke. A call whose
         // check used an earlier snapshot may still be sent after the revoke commits. The window has no guaranteed duration.
         try {
@@ -596,11 +567,10 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
             release();
             throw new Err(IDENTITY_SCRIPT_STOPPED, "The call was stopped; nothing was sent.");
         }
-        // An abort, timeout or operator stop during the credential application or the checks: nothing is sent.
+        // An abort or timeout during the credential application or the checks: nothing is sent.
         if (controller.signal.aborted) {
             release();
-            throw identityTokenStopAborted(controller.signal)
-                ? unavailable(label, identityTokenStopAbortCode(controller.signal) ?? IDENTITY_TOKEN_STOPPED) : cancelled();
+            throw cancelled();
         }
         // The dispatch check can wait; a token that expired meanwhile is not sent.
         if (expiresAt <= Date.now()) {
@@ -620,7 +590,6 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
                 : { method, headers, signal: controller.signal, redirect: "error" });
         } catch {
             release();
-            if (identityTokenStopAborted(controller.signal)) throw stopped(controller.signal);
             throw new Err(IDENTITY_DELEGATED_REQUEST_FAILED, `The ${label} request did not complete.`);
         }
         if (gate) gate.state = "answered";
@@ -628,11 +597,6 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
         // The body is read here under the cap, with the timeout and the caller's abort still in force.
         try {
             res = await cappedResponse(res, maxBytes, () => controller.abort());
-            // A stop that came while the body was read: the answer is not handed on, even when the read completed.
-            if (identityTokenStopAborted(controller.signal)) throw stopped(controller.signal);
-        } catch (err) {
-            if (identityTokenStopAborted(controller.signal)) throw stopped(controller.signal);
-            throw err;
         } finally {
             release();
         }
@@ -668,11 +632,7 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
             throw new Err(code, `User tokens are not configured on this worker; nothing was sent. ${IDENTITY_NEXT_ENABLE_TOKENS}`);
         }
         const { action, ...describe } = request.describe ?? {};
-        try { assertIdentityTokenStopAdmission(); } catch (err: any) {
-            throw unavailable(label, err?.code === IDENTITY_TOKEN_STOP_UNAVAILABLE ? IDENTITY_TOKEN_STOP_UNAVAILABLE : IDENTITY_TOKEN_UNAVAILABLE);
-        }
         const controller = new AbortController();
-        const untrack = trackIdentityTokenCall(controller);
         const onCallerAbort = () => controller.abort();
         opts.signal?.addEventListener("abort", onCallerAbort, { once: true });
         const unlinkStop = linkSendGateStop(gate, controller);
@@ -696,6 +656,7 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
                 }));
             } catch (err: any) {
                 if (err?.code === IDENTITY_SIGNIN_PENDING) throw signInPending(label, err);
+                if (controller.signal.aborted) throw cancelled();
                 throw unavailable(label, typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_UNAVAILABLE);
             }
             if (typeof expiresAt !== "number" || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw expired(label);
@@ -725,10 +686,7 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
                 throw new Err(IDENTITY_TOKEN_NOT_IDENTITY_TREE, "The owner's token is only used in the owner's own owner-bound session; nothing was sent.");
             }
             if (sendGateStopped(gate)) throw new Err(IDENTITY_SCRIPT_STOPPED, "The call was stopped; nothing was sent.");
-            if (controller.signal.aborted) {
-                throw identityTokenStopAborted(controller.signal)
-                    ? unavailable(label, identityTokenStopAbortCode(controller.signal) ?? IDENTITY_TOKEN_STOPPED) : cancelled();
-            }
+            if (controller.signal.aborted) throw cancelled();
             if (expiresAt <= Date.now()) throw expired(label);
             track?.dispatched();
             track?.answered();
@@ -737,7 +695,6 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
         } finally {
             opts.signal?.removeEventListener("abort", onCallerAbort);
             unlinkStop();
-            untrack();
         }
     };
     return {

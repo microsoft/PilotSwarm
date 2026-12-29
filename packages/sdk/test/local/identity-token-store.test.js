@@ -117,7 +117,7 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0116)", () => {
         const { rows } = await q(
             `SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND (table_name LIKE 'identity\\_token\\_%' OR table_name = 'identity_tokens') ORDER BY table_name COLLATE "C"`,
             [SCHEMA]);
-        expect(rows.map((r) => r.table_name)).toEqual(["identity_token_generations", "identity_token_handoffs", "identity_token_owner_generations", "identity_token_requests", "identity_token_stop", "identity_token_waiting", "identity_tokens"]);
+        expect(rows.map((r) => r.table_name)).toEqual(["identity_token_generations", "identity_token_handoffs", "identity_token_owner_generations", "identity_token_requests", "identity_token_waiting", "identity_tokens"]);
         const { rows: v } = await q(`SELECT version, name FROM ${S}.schema_migrations WHERE version = '0116'`);
         expect(v.map((r) => `${r.version}:${r.name}`)).toEqual(["0116:identity_token_store"]);
         // A handoff answers exactly one request: it is keyed by the request id.

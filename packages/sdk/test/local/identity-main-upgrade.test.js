@@ -272,7 +272,7 @@ describe("CMS 0115-0117: fresh install", () => {
         const q = async (sql) => (await getPool().query(sql, [schema])).rows;
         const relations = (await q("SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relkind = 'r'")).map((r) => r.relname);
         for (const table of ["identity_main_upgrade", "identity_sharing", "identity_token_requests", "identity_token_handoffs", "identity_tokens",
-            "identity_token_generations", "identity_token_owner_generations", "identity_token_waiting", "identity_token_stop",
+            "identity_token_generations", "identity_token_owner_generations", "identity_token_waiting",
             "identity_tool_calls", "identity_eligibility"]) expect(relations).toContain(table);
         for (const gone of ["identity_legacy_pins", "identity_runasme_eligibility"]) expect(relations).not.toContain(gone);
 

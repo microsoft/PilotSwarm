@@ -446,16 +446,6 @@ export class HttpApiTransport {
         return this.api.call("getIdentityTokenRevokeStatus", {});
     }
 
-    /** Owner-bound emergency stop (admin): whether user tokens and calls made as users are stopped. */
-    async getIdentityTokenStop() {
-        return this.api.call("getIdentityTokenStop", {});
-    }
-
-    /** Owner-bound emergency stop (admin): stop (true) or resume (false), with an optional reason of at most 200 characters. */
-    async setIdentityTokenStop({ stopped, reason } = {}) {
-        return this.api.call("setIdentityTokenStop", { stopped, ...(reason !== undefined ? { reason } : {}) });
-    }
-
     async revokeAllIdentityTokens() {
         return this.api.call("revokeAllIdentityTokens", {});
     }

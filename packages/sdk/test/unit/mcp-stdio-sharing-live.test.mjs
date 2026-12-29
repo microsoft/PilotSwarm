@@ -204,7 +204,6 @@ async function tokenStore(rows) {
         async createRequest() { lookups.push({ request: true }); return { generation: 0, ownerGeneration: 0 }; },
         async takeHandoff() { return null; },
         async getRequest() { return null; },
-        async getStop() { return { stopped: false, generation: 0 }; },
     };
 }
 

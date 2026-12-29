@@ -212,6 +212,27 @@ test("P09 WebSocket subscribe is denied to non-owners (admin included)", async (
     await runtime.authorizeSessionSubscribe("ida", alice);
 });
 
+test("P09b a person the session is shared with reads its events without the owner's sign-in requests; ownership switch off", async () => {
+    const { runtime } = fixture();
+    const request = { seq: 2, eventType: "identity.token_approval_requested", data: { requestId: "r-1", resource: "code", maskedCall: "GET /x" } };
+    const rows = [{ seq: 1, eventType: "assistant.message", data: { content: "hi" } }, request];
+    runtime.transport.getSessionEvents = async () => rows;
+    runtime.transport.getSessionEventsBefore = async () => rows;
+    const access = runtime.transport.getSessionAccess;
+    let share = "read";
+    runtime.transport.getSessionAccess = async (id, viewer) => ({ ...(await access(id, viewer)), sharing: "allowed", viewerShareAccess: same(BOB, viewer) ? share : null });
+    for (const [method, params] of [["getSessionEvents", {}], ["getSessionEventsBefore", { beforeSeq: 9 }]]) {
+        assert.deepEqual(await runtime.call(method, { sessionId: "ida", ...params }, bob), [rows[0], { ...request, data: {} }], method);
+        assert.deepEqual(await runtime.call(method, { sessionId: "ida", ...params }, alice), rows, method);
+        await assert.rejects(runtime.call(method, { sessionId: "ida", ...params }, admin), notFound);
+    }
+    const live = await runtime.authorizeSessionSubscribe("ida", bob);
+    assert.deepEqual([live.ownerBound, live.showEvent(request).data, live.showEvent(rows[0])], [true, {}, rows[0]]);
+    assert.equal((await runtime.authorizeSessionSubscribe("ida", alice)).showEvent(request), request);
+    share = null;
+    await assert.rejects(runtime.authorizeSessionSubscribe("ida", bob), notFound, "the check an open socket repeats");
+});
+
 test("P10 artifact list/read/download are denied to non-owners", async () => {
     const { runtime, called } = fixture();
     for (const [method, params] of [

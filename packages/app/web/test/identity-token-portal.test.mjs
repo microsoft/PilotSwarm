@@ -129,7 +129,6 @@ function fixture({ requests = {}, cacheRows = [], pendingRows = [], waitingRows 
             targetBinding: bindingOf(requests[requestId].resource), ...requests[requestId], requestId,
         } : null),
         writeIdentityTokenHandoff: async (row) => { handoffs.push(row); return { ok: true }; },
-        getIdentityTokenStopState: async () => ({ stopped: false, generation: 0 }),
         revokeIdentityTokenCache: async (row) => { revokes.push(row); return true; },
         listOwnerIdentityTokens: async ({ owner }) => { lists.push(owner); return cacheRows.filter((r) => same(r.owner, owner)).map(({ owner: _o, ...r }) => ({ ...r })); },
         listOwnerIdentityTokenRequests: async ({ owner }) => {
@@ -497,7 +496,6 @@ test("PT-30 one bound scope end to end: the broker's event, the stored request, 
         createRequest: async (row) => { rows.set(row.requestId, { ...row, context: sanitizeIdentityTokenRequestContext(row.context), status: "pending", generation: 0, ownerGeneration: 0 }); return { generation: 0, ownerGeneration: 0 }; },
         takeHandoff: async () => null,
         markWaiting: async () => true,
-        getStop: async () => ({ stopped: false, generation: 0 }),
     };
     const brokerResources = resolveIdentityTokenResources({ PILOTSWARM_IDENTITY_TOKEN_RESOURCES: FIXTURE_RESOURCES_JSON });
     const broker = createIdentityTokenBroker({
@@ -823,42 +821,4 @@ test("PT-31 diagnostics expose only fixed booleans for kid, nonce and signature 
         assertNoTokenBytes(JSON.stringify(d), foreign);
         assert.equal(JSON.stringify(d).includes("WorkIQAgent.Ask"), false);
     }
-});
-
-
-// ── STOP-INTAKE: the approved write is serialized with the operator's stop ──
-
-test("PT-32 STOP-INTAKE a stop that commits while the token is sealed: the store refuses the write, the submit answers the fixed stopped error, nothing is stored", async () => {
-    const { runtime, handoffs, audits, revokes, ownerRevokes } = fixture({ requests: REQ });
-    let stopReads = 0;
-    runtime.transport.getIdentityTokenStopState = async () => { stopReads += 1; return { stopped: false, generation: 0 }; };
-    // The store's approved write reads the stop row first in its transaction. Here the stop committed after the
-    // portal's early check, so the write rolls back (no handoff, the request is not answered) and says so.
-    const attempts = [];
-    runtime.transport.writeIdentityTokenHandoff = async (row) => {
-        attempts.push(row.status);
-        throw Object.assign(new Error("Calls made as users are stopped by an administrator."), { code: "IDENTITY_TOKEN_STOPPED", status: 503 });
-    };
-    const token = await mint();
-    const con = captureConsole();
-    let err;
-    try {
-        err = await rejectsWith(runtime.call("submitIdentityToken", { sessionId: "idc", requestId: "r-1", action: "read repos", token }, as(ALICE)),
-            { status: 503, code: "IDENTITY_TOKEN_STOPPED" });
-    } finally { con.restore(); }
-    assert.equal(err.message, "Calls made as users are stopped by an administrator.", "the same fixed error as the early check");
-    assert.equal(stopReads, 1, "the early check passed");
-    assert.deepEqual(attempts, ["approved"], "the token was sealed and the write tried once");
-    assert.deepEqual(handoffs, []);
-    assert.deepEqual(revokes, []);
-    assert.deepEqual(ownerRevokes, []);
-    assert.ok(audits.some((a) => a.action === "identity_token_handoff_failed" && a.reason === "IDENTITY_TOKEN_STOPPED"));
-    for (const sink of [String(err.message), JSON.stringify(audits), con.lines.join("\n")]) assert.ok(!sink.includes(token), "token leaked to a sink");
-
-    // A deny does not read the stop and is still taken.
-    runtime.transport.writeIdentityTokenHandoff = async (row) => { handoffs.push(row); return { ok: true }; };
-    assert.deepEqual(await runtime.call("denyIdentityToken", { sessionId: "idc", requestId: "r-1", action: "read repos" }, as(ALICE)),
-        { ok: true, status: "denied" });
-    assert.deepEqual(handoffs.map((h) => h.status), ["denied"]);
-    assert.equal(stopReads, 1, "the deny did not read the stop");
 });

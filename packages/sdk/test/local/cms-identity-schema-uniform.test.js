@@ -280,8 +280,6 @@ describe("one CMS schema for everyone: the identity migrations are inert with th
                 const { rows: [{ n }] } = await pool.query(`SELECT count(*)::int AS n FROM ${S}.${table}`);
                 expect(n, table).toBe(0);
             }
-            const { rows: stop } = await pool.query(`SELECT id, stopped, generation::int AS generation FROM ${S}.identity_token_stop`);
-            expect(stop).toEqual([{ id: 1, stopped: false, generation: 0 }]);
             const { rows: fenced } = await pool.query(
                 `SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
                   WHERE n.nspname = $1 AND c.relname = ANY($2) ORDER BY c.relname`,

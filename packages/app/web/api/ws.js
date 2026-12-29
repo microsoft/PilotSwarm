@@ -143,13 +143,22 @@ function createConnectionSetup(runtime, { allowThemeMessages = false } = {}) {
         // An open socket must not preserve a revoked grant indefinitely.
         // One bounded check per subscribed session per interval, not per delta;
         // session/live/canvas subscriptions share the same check.
-        const accessRevalidateTimer = !shareScope && runtime.authz?.enforce
+        // With ownership enforcement off, only owner-bound sessions are checked: their access is always enforced.
+        const ownerBoundSessions = new Set();
+        const admit = async (sessionId) => {
+            if (typeof runtime.authorizeSessionSubscribe !== "function") return null;
+            const access = await runtime.authorizeSessionSubscribe(sessionId, auth);
+            if (access?.ownerBound) ownerBoundSessions.add(sessionId);
+            return access;
+        };
+        const accessRevalidateTimer = !shareScope
             ? setInterval(async () => {
                 if (accessCheckPending || ws.readyState !== ws.OPEN) return;
                 accessCheckPending = true;
                 try {
                     const ids = new Set([...sessionSubscriptions.keys(), ...canvasSubscriptions.keys(), ...liveSubscriptions.keys()]);
                     for (const sessionId of ids) {
+                        if (!runtime.authz?.enforce && !ownerBoundSessions.has(sessionId)) continue;
                         try {
                             await runtime.authorizeSessionSubscribe(sessionId, auth);
                         } catch {
@@ -247,11 +256,9 @@ function createConnectionSetup(runtime, { allowThemeMessages = false } = {}) {
                     await runtime.start();
                     // Ownership/visibility gate: live events are a content
                     // read, same predicate as the REST catch-up path.
-                    if (typeof runtime.authorizeSessionSubscribe === "function") {
-                        await runtime.authorizeSessionSubscribe(sessionId, auth);
-                    }
+                    const access = await admit(sessionId);
                     const unsubscribe = runtime.subscribeSession(sessionId, (event) => {
-                        send({ type: "sessionEvent", sessionId, event });
+                        send({ type: "sessionEvent", sessionId, event: access?.showEvent ? access.showEvent(event) : event });
                     });
                     sessionSubscriptions.set(sessionId, unsubscribe);
                     send({ type: "subscribedSession", sessionId });
@@ -283,9 +290,7 @@ function createConnectionSetup(runtime, { allowThemeMessages = false } = {}) {
                     await runtime.start();
                     // A canvas subscription is a session content read — the
                     // exact predicate live events use.
-                    if (typeof runtime.authorizeSessionSubscribe === "function") {
-                        await runtime.authorizeSessionSubscribe(sessionId, auth);
-                    }
+                    await admit(sessionId);
                     const unsubscribe = plane.subscribe(sessionId, (update) => {
                         send({ type: "canvasLive", sessionId, ...update });
                     });
@@ -331,9 +336,7 @@ function createConnectionSetup(runtime, { allowThemeMessages = false } = {}) {
                 }
                 try {
                     await runtime.start();
-                    if (typeof runtime.authorizeSessionSubscribe === "function") {
-                        await runtime.authorizeSessionSubscribe(sessionId, auth);
-                    }
+                    await admit(sessionId);
                     if (liveSubscriptionGeneration.get(sessionId) !== generation) return;
 
                     // Subscribe before reading the burst so no notification is

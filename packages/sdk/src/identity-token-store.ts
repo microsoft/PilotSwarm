@@ -16,10 +16,6 @@
 import { IdentitySessionError } from "./identity-sessions.js";
 import type { IdentityTokenEnvelope } from "./identity-token-crypto.js";
 import { isIdentityBaseUrl } from "./identity-base-url.js";
-import {
-    assertIdentityTokenStopInput, cleanIdentityTokenStopReason, identityTokenStopActor, identityTokenStoppedError,
-    type IdentityTokenStopInput, type IdentityTokenStopState,
-} from "./identity-token-stop.js";
 
 export const IDENTITY_TOKEN_HANDOFF_TTL = "IDENTITY_TOKEN_HANDOFF_TTL";
 export const IDENTITY_TOKEN_REQUEST_NOT_FOUND = "IDENTITY_TOKEN_REQUEST_NOT_FOUND";
@@ -175,11 +171,7 @@ export interface IdentityTokenStore {
         requestId: string; rootSessionId: string; resource: string; owner: IdentityTokenOwner; action: string;
         status: string; expiresAt: number; generation: number; ownerGeneration: number;
     } | null>;
-    /**
-     * Answer a pending request, once. An approval reads the operator's stop first in the same transaction (FOR SHARE,
-     * so it is serialized with setStop) and is refused with IDENTITY_TOKEN_STOPPED while the stop is on or its row is
-     * missing: no handoff is written and the request stays pending. A denial does not read the stop.
-     */
+    /** Answer a pending request, once. */
     writeHandoff(input: {
         requestId: string;
         status: "approved" | "denied";
@@ -195,12 +187,9 @@ export interface IdentityTokenStore {
     getStoredToken(rootSessionId: string, resource: string, owner: IdentityTokenOwner, nowMs?: number): Promise<{ envelope: IdentityTokenEnvelope; expiresAt: number; generation: number; ownerGeneration: number } | null>;
     /**
      * The dispatch check: true only when the tree and owner revoke generations still equal the ones a token was read
-     * under. One statement, two primary-key reads and the stop flag; no decrypt and no vault call. While the operator's
-     * stop is on (or its row is missing) it throws IDENTITY_TOKEN_STOPPED. With `lastStopGeneration` (the last stop the
-     * call was admitted under) it also throws IDENTITY_TOKEN_STOPPED when the row's last stop differs: a stop came since
-     * the call was admitted, even if it is already resumed. Without it the check is as before.
+     * under. One statement and two primary-key reads; no decrypt and no vault call.
      */
-    isCurrent(lease: { rootSessionId: string; owner: IdentityTokenOwner; generation: number; ownerGeneration: number; lastStopGeneration?: number }): Promise<boolean>;
+    isCurrent(lease: { rootSessionId: string; owner: IdentityTokenOwner; generation: number; ownerGeneration: number }): Promise<boolean>;
     /** Stamp "last served": the broker calls it only after it served the live stored token. */
     markStoredTokenServed(rootSessionId: string, resource: string, owner: IdentityTokenOwner): Promise<void>;
     /** `expiresAtMost` (epoch ms) keeps a row that expires later: the cleanup of an expired token never drops a newer grant. */
@@ -248,13 +237,6 @@ export interface IdentityTokenStore {
     bumpGeneration(rootSessionId: string): Promise<number>;
     getGeneration(rootSessionId: string): Promise<number>;
     purgeExpired(nowMs?: number): Promise<{ requests: number; handoffs: number; tokens: number }>;
-    /** The operator's emergency stop (migration 0116). A failed read throws; callers fail closed. */
-    getStop(): Promise<IdentityTokenStopState>;
-    /**
-     * Set or clear the stop; the generation moves on. A stop also records its generation as the last stop, which a
-     * resume keeps. Deletes and revokes nothing.
-     */
-    setStop(input: IdentityTokenStopInput): Promise<IdentityTokenStopState>;
 }
 
 /** How long a session stays flagged "waiting on your approval" with no wake, revoke or later turn. */
@@ -297,18 +279,6 @@ function requestBindingOf(context: unknown): { requestedScope?: string; targetBi
 function contextJson(context: unknown): string | null {
     const clean = sanitizeIdentityTokenRequestContext(context);
     return Object.keys(clean).length ? JSON.stringify(clean) : null;
-}
-
-function stopStateOf(r: any): IdentityTokenStopState {
-    const changedAt = r?.changed_ms == null ? null : Math.round(Number(r.changed_ms));
-    return {
-        stopped: r?.stopped !== false,
-        generation: Number(r?.generation ?? 0),
-        lastStopGeneration: Number(r?.last_stop_generation ?? 0),
-        changedAt: Number.isFinite(changedAt) ? changedAt : null,
-        changedBy: identityTokenStopActor({ provider: r?.changed_by_provider, subject: r?.changed_by_subject }),
-        reason: typeof r?.reason === "string" && r.reason ? r.reason : null,
-    };
 }
 
 function requireOwner(owner: IdentityTokenOwner | undefined): IdentityTokenOwner {
@@ -499,16 +469,6 @@ function createStore(options: { pool: any; schema: string }): IdentityTokenStore
                 await client.query("BEGIN");
                 let answered;
                 try {
-                    // The operator's stop (migration 0116), first and only for an approval. FOR SHARE holds the stop row
-                    // until this transaction ends, and setStop's update needs that row, so the two are serialized: a stop
-                    // that committed first is seen here (a stop in flight is waited for, then seen), and a stop issued
-                    // now waits until this answer commits, after which the dispatch check and the broker refuse it. A
-                    // missing row reads as stopped. Refused: nothing is written and the request stays pending. A denial
-                    // does not read the stop.
-                    if (approved) {
-                        const stop = await client.query(`SELECT stopped FROM ${s}.identity_token_stop WHERE id = 1 FOR SHARE`);
-                        if (stop.rows[0]?.stopped !== false) throw identityTokenStoppedError();
-                    }
                     // Lock order is generation row, then token rows (migration 0116): take the tree lock before the request.
                     await client.query(
                         `SELECT ${s}.cms_identity_token_lock_tree(r.root_session_id) FROM ${s}.identity_token_requests r WHERE r.request_id = $1`,
@@ -632,17 +592,10 @@ function createStore(options: { pool: any; schema: string }): IdentityTokenStore
             const owner = requireOwner(lease?.owner);
             if (typeof lease.rootSessionId !== "string" || !lease.rootSessionId
                 || !Number.isSafeInteger(lease.generation) || !Number.isSafeInteger(lease.ownerGeneration)) return false;
-            // The stop flag and its last stop ride the same statement; a missing row reads as stopped.
             const { rows } = await query(
-                `SELECT (${GEN(s, "$1")} = $2::bigint AND ${OGEN(s, "$3", "$4")} = $5::bigint) AS current,
-                        COALESCE((SELECT st.stopped FROM ${s}.identity_token_stop st WHERE st.id = 1), true) AS stopped,
-                        (SELECT st.last_stop_generation FROM ${s}.identity_token_stop st WHERE st.id = 1) AS last_stop_generation`,
+                `SELECT (${GEN(s, "$1")} = $2::bigint AND ${OGEN(s, "$3", "$4")} = $5::bigint) AS current`,
                 [lease.rootSessionId, lease.generation, owner.provider, owner.subject, lease.ownerGeneration],
             );
-            if (rows[0]?.stopped !== false) throw identityTokenStoppedError();
-            // A call admitted before the last stop is refused, even when that stop is already resumed.
-            const admitted = lease.lastStopGeneration;
-            if (Number.isSafeInteger(admitted) && Number(rows[0]?.last_stop_generation) !== admitted) throw identityTokenStoppedError();
             return rows[0]?.current === true;
         },
 
@@ -930,34 +883,6 @@ function createStore(options: { pool: any; schema: string }): IdentityTokenStore
         async getGeneration(rootSessionId) {
             const { rows } = await query(`SELECT ${GEN(s, "$1")} AS generation`, [rootSessionId]);
             return Number(rows[0]?.generation ?? 0);
-        },
-
-        async getStop() {
-            const { rows } = await query(
-                `SELECT stopped, generation, last_stop_generation, changed_by_provider, changed_by_subject, reason, ${MS("changed_at")} AS changed_ms
-                   FROM ${s}.identity_token_stop WHERE id = 1`,
-            );
-            if (!rows[0]) throw new Error("The identity token stop row is missing.");
-            return stopStateOf(rows[0]);
-        },
-
-        async setStop(input) {
-            const checked = assertIdentityTokenStopInput(input);
-            const by = identityTokenStopActor(checked.by);
-            // A stop records its generation as the last stop; a resume keeps it, so a worker that reads only the resumed
-            // state still sees that a stop happened since its previous read.
-            const { rows } = await query(
-                `INSERT INTO ${s}.identity_token_stop AS st (id, stopped, generation, last_stop_generation, changed_by_provider, changed_by_subject, reason, changed_at)
-                 VALUES (1, $1::boolean, 1, CASE WHEN $1::boolean THEN 1 ELSE 0 END, $2, $3, $4, now())
-                 ON CONFLICT (id) DO UPDATE SET
-                    stopped = EXCLUDED.stopped, generation = st.generation + 1,
-                    last_stop_generation = CASE WHEN EXCLUDED.stopped THEN st.generation + 1 ELSE st.last_stop_generation END,
-                    changed_by_provider = EXCLUDED.changed_by_provider, changed_by_subject = EXCLUDED.changed_by_subject,
-                    reason = EXCLUDED.reason, changed_at = EXCLUDED.changed_at
-                 RETURNING stopped, generation, last_stop_generation, changed_by_provider, changed_by_subject, reason, ${MS("changed_at")} AS changed_ms`,
-                [checked.stopped, by?.provider ?? null, by?.subject ?? null, cleanIdentityTokenStopReason(checked.reason)],
-            );
-            return stopStateOf(rows[0]);
         },
 
         async purgeExpired(nowMs = Date.now()) {

@@ -59,14 +59,13 @@ export function guardIdentityContact(
     const mgmt = ctx.mgmt as any;
     const getSession = mgmt.getSession.bind(mgmt);
     // REQ16 section M, guard lift (a): a personal pilotswarm auth login in Web API mode, confirmed by the portal's
-    // /auth/me personSignedIn, reaches its OWN owner-bound sessions. Nothing else changes: another person's owner-bound session,
-    // any other identity and every non-personal connection stay unreachable here (the portal also checks each call).
+    // /auth/me personSignedIn, reaches the owner-bound sessions the portal shows that person: their own, and those shared with
+    // them. The portal answers not-found for any other and checks each call. Every non-personal connection stays out.
     // Finding 1: the caller is decided per request (currentPersonalCaller): only while the credential is still on the
     // account /auth/me confirmed. Any change, absence or error drops the lift for that request.
     type Caller = { provider: string; subject: string } | null;
-    const ownAsMe = (row: any, caller: Caller): boolean => Boolean(caller) && row?.identityMode === "user"
-        && row?.owner?.provider === caller!.provider && row?.owner?.subject === caller!.subject;
-    const visibleRow = (row: any, caller: Caller): boolean => row?.identityMode === DEFAULT_IDENTITY_MODE || ownAsMe(row, caller);
+    const visibleRow = (row: any, caller: Caller): boolean => row?.identityMode === DEFAULT_IDENTITY_MODE
+        || (Boolean(caller) && row?.identityMode === "user");
 
     // Whether the guard (not the tool) answers for this session: identity, missing or unreadable.
     // A loose argument (agent_id) that is not session-shaped is an agent name when missing.
@@ -79,7 +78,7 @@ export function guardIdentityContact(
             return true;
         }
         if (!view) return !ref.loose || SESSION_ID_SHAPE.test(ref.id);
-        // "user", or any identity mode this server does not know (fail closed), except the personal caller's own owner-bound sessions.
+        // "user", or any identity mode this server does not know (fail closed), except owner-bound sessions the portal shows the personal caller.
         return !visibleRow(view, caller);
     };
 
