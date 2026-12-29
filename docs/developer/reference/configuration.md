@@ -1438,7 +1438,7 @@ What a session may use is declared by its identity's registration, in `policy.fe
 registerIdentity({
     id: "personal", label: "Personal", provider: ownerTokenBrokerProvider(),
     // Optional: lines the picker shows when this identity is chosen (1-6 lines). PilotSwarm adds none of its own.
-    notice: ["Personal sessions are in beta.", "- Tools stop when your sign-in expires."],
+    notice: ["Personal sessions are in beta.", "- When your sign-in expires, the session asks you to allow it again."],
     policy: { ownerBound: true, sharing: "private", features: { canvasKv: false, canvasApps: false, facts: "off" } },
 });
 ```
