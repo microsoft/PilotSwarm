@@ -1063,7 +1063,7 @@ reset before it runs the merged build. An environment that ran only main's relea
   a PR 457 worker recorded at 1.0.90 has history from a different 1.0.90.
 - **CMS migrations.** PR 457 builds recorded interim identity migrations (0112..0119, later 0113..0121, later 0113..0116). The final build
   has main's 0112 webhooks and 0113 workflow tool readmission migrations, 0114 `reader_floor` and the identity migrations 0115 `logical_identities`, 0116
-  `identity_token_store` and 0117 `identity_eligibility`. A database that recorded an interim build's identity
+  `identity_token_store`, 0117 `identity_eligibility` and 0118 `identity_sharing_levels`. A database that recorded an interim build's identity
   migrations is refused at startup (`IDENTITY_SCHEMA_HISTORY_MIXED`) and must be reset; it is never converted.
 
 Before you upgrade such an environment: stop every worker, then either drain it (no running or pending sessions,

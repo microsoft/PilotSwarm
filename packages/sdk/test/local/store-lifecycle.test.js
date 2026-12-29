@@ -235,15 +235,15 @@ describe("explicit migration of an existing store", () => {
         const run = { ...destinations(s), approvedRoles: ["postgres"], checks: [liveExclusionCheck({ sampleGapMs: 10 })] };
         expect((await caught(() => runtimeOpens(s)))?.code).toBe("STORE_MIGRATION_PENDING");
         const dry = await migrateStore({ ...run, dryRun: true });
-        expect(dry).toMatchObject({ state: "dry-run", pending: { cms: ["0114", "0115", "0116", "0117"], facts: [], queue: [] } });
+        expect(dry).toMatchObject({ state: "dry-run", pending: { cms: ["0114", "0115", "0116", "0117", "0118"], facts: [], queue: [] } });
         expect(await hasTable(s.cms, "store_transition")).toBe(false);
         const result = await migrateStore(run);
-        expect(result).toMatchObject({ state: "done", applied: { cms: ["0114", "0115", "0116", "0117"], facts: [], queue: [] } });
+        expect(result).toMatchObject({ state: "done", applied: { cms: ["0114", "0115", "0116", "0117", "0118"], facts: [], queue: [] } });
         const [record] = await transitions(s.cms);
         expect(record).toMatchObject({ target: "store-generation-2", kind: "migrate", state: "done", approved_roles: ["postgres"] });
         expect(record.token).toBe("1");
         expect(states(record)).toEqual(["open", "blocked", "drained", "migrating", "verifying", "done"]);
-        expect(record.evidence[0]).toMatchObject({ state: "open", resume: false, token: "1", pending: { cms: ["0114", "0115", "0116", "0117"] } });
+        expect(record.evidence[0]).toMatchObject({ state: "open", resume: false, token: "1", pending: { cms: ["0114", "0115", "0116", "0117", "0118"] } });
         for (const phase of ["blocked", "drained"]) {
             expect(record.evidence.find((e) => e.state === phase).checks.map((c) => [c.destination.kind, c.phase, c.ok])).toEqual([["cms", phase, true], ["facts", phase, true], ["queue", phase, true]]);
         }
@@ -374,7 +374,7 @@ describe("the transition is closed until done, and a lost lock or stale holder w
                 expect(error?.code, at).toBe("STORE_TRANSITION_LOCK_LOST");
                 const [record] = await transitions(s.cms);
                 expect(record, at).toMatchObject({ state: at, token: "5" });
-                expect((await history(s.cms)).at(-1), at).toBe(at === "verifying" ? "0117" : "0113");
+                expect((await history(s.cms)).at(-1), at).toBe(at === "verifying" ? "0118" : "0113");
                 expect((await caught(() => runtimeOpens(s)))?.code, at).toBe("STORE_TRANSITION_INCOMPLETE");
                 h.lost = false;
                 const fenced = await caught(() => migrateStore({ ...run, lease: h.lease(5) }));

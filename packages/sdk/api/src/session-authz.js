@@ -65,7 +65,7 @@ function ownerLabel(snapshot) {
  */
 export function relationFor(snapshot, { isAdmin, adminScope = "unrestricted" } = {}) {
     if (snapshot?.viewerIsOwner) return "owner";
-    if (adminCanAccessResource(isAdmin, adminScope, snapshot?.isSystem)) return "admin";
+    if (snapshot?.identityMode !== "user" && adminCanAccessResource(isAdmin, adminScope, snapshot?.isSystem)) return "admin";
     return "collaborator";
 }
 
@@ -89,16 +89,29 @@ export function evaluateSessionAccess(accessClass, snapshot, { isAdmin = false, 
         return { allowed: true };
     }
 
-    // Identity sessions: bound to their owner's identity. Nobody (the
-    // owner included) can share them; only the identity owner reaches them;
-    // everyone else, admins included (no break-glass), gets not-found.
+    // Identity sessions: bound to their owner's identity. Its identity's
+    // sharing policy decides whether the owner may share it. A person it is
+    // shared with reads it, or writes to it with a write share; everything
+    // else is the owner's. Everyone else, admins included (no break-glass),
+    // gets not-found.
     if (snapshot.identityMode === "user") {
-        // Anyone but the identity owner must not learn the session exists.
-        if (snapshot.viewerIsIdentityOwner !== true) return { allowed: false, notFound: true, identity: true };
-        if (accessClass === "session:share" && !narrowing) {
-            return { allowed: false, reason: "Identity sessions cannot be shared.", identity: true, ...typedSharing(snapshot) };
+        const shareable = snapshot.sharing === "allowed" || snapshot.sharing === "read";
+        if (snapshot.viewerIsIdentityOwner === true) {
+            if (accessClass === "session:share" && !narrowing && !shareable) {
+                return { allowed: false, reason: "Identity sessions cannot be shared.", identity: true, ...typedSharing(snapshot) };
+            }
+            return { allowed: true };
         }
-        return { allowed: true };
+        const shared = shareable && (Boolean(snapshot.viewerShareAccess) || snapshot.visibility === "shared_read" || snapshot.visibility === "shared_write");
+        // Anyone it is not shared with must not learn the session exists.
+        if (!shared) return { allowed: false, notFound: true, identity: true };
+        if (accessClass === "session:read") return { allowed: true };
+        if (accessClass === "session:write") {
+            return snapshot.sharing === "allowed" && (snapshot.viewerShareAccess === "write" || snapshot.visibility === "shared_write")
+                ? { allowed: true }
+                : { allowed: false, reason: `You have read access to this session; write access is required. Ask ${ownerLabel(snapshot)} for write access.`, identity: true };
+        }
+        return { allowed: false, reason: `Only the session owner (${ownerLabel(snapshot)}) can do this.`, identity: true };
     }
 
     // A private identity's tree (its registered sharing policy): nobody shares it. Who cannot read it gets not-found.

@@ -4994,7 +4994,7 @@ export class PilotSwarmUiController {
     /** Inspector "As you": load the calls made as the owner in an owner-bound session's tree. Display fields only. */
     async refreshIdentityToolCalls(sessionId = this.getState().sessions.activeSessionId) {
         const id = String(sessionId ?? "");
-        if (!id || !identityToolCallsTabVisible(this.getState().sessions.byId?.[id], this.transport, defaultBindableIdentityId(this.getState()))) return;
+        if (!id || !identityToolCallsTabVisible(this.getState().sessions.byId?.[id], this.transport, this.getState().auth?.principal)) return;
         this.dispatch({ type: "identityToolCalls/patch", sessionId: id, patch: { loading: true, error: null } });
         try {
             const result = await this.transport.listIdentityToolCalls(id);
@@ -12784,7 +12784,7 @@ export class PilotSwarmUiController {
             return;
         }
         const next = cycleValue(
-            ["private", "shared_read", "shared_write"],
+            sharingState.writeReason ? ["private", "shared_read"] : ["private", "shared_read", "shared_write"],
             session.visibility || "private",
             1,
         );
@@ -14110,7 +14110,7 @@ export class PilotSwarmUiController {
             // "As you" is a tab of an owner-bound session only.
             const { activeSessionId, byId } = this.getState().sessions;
             if (inspectorTab !== IDENTITY_TOOL_CALLS_TAB
-                || !identityToolCallsTabVisible(byId?.[activeSessionId], this.transport, defaultBindableIdentityId(this.getState()))) return;
+                || !identityToolCallsTabVisible(byId?.[activeSessionId], this.transport, this.getState().auth?.principal)) return;
         }
         this.dispatch({
             type: "ui/inspectorTab",

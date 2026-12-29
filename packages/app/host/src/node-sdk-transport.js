@@ -605,8 +605,8 @@ export class NodeSdkTransport {
         return user?.provider && user?.subject ? { owner: { provider: user.provider, subject: user.subject } } : null;
     }
 
-    async _assertIdentityContact(sessionId, options, action) {
-        await checkSessionInteraction(this.mgmt?._catalog, { access: this._identityAccess(options) }, sessionId, { action });
+    async _assertIdentityContact(sessionId, options, action, { sharedWrite = false } = {}) {
+        await checkSessionInteraction(this.mgmt?._catalog, { access: this._identityAccess(options) }, sessionId, { action, sharedWrite });
     }
 
     getCurrentUserPrincipal() {
@@ -1879,7 +1879,7 @@ export class NodeSdkTransport {
     }
 
     async sendMessage(sessionId, prompt, options = {}) {
-        await this._assertIdentityContact(sessionId, options, "sendMessage");
+        await this._assertIdentityContact(sessionId, options, "sendMessage", { sharedWrite: true });
         const session = await this.mgmt.getSession(sessionId);
         if (!session) {
             throw new Error(`Session ${sessionId.slice(0, 8)} was not found.`);
@@ -3051,7 +3051,7 @@ export class NodeSdkTransport {
     async getSessionHandle(sessionId, options = {}) {
         // A handle sends and enqueues, so a cached one is no authority: an identity session is checked on every use.
         const identityAccess = this._identityAccess(options);
-        await this._assertIdentityContact(sessionId, { identityAccess }, "Session handle");
+        await this._assertIdentityContact(sessionId, { identityAccess }, "Session handle", { sharedWrite: true });
         if (this.sessionHandles.has(sessionId)) {
             return this.sessionHandles.get(sessionId);
         }

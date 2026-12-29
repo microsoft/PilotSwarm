@@ -67,7 +67,7 @@ const ALICE = { provider: P, subject: "alice" };
 const BOB = { provider: P, subject: "bob" };
 const CAROL = { provider: P, subject: "carol" };
 const VIEWERS = [ALICE, BOB, CAROL];
-const NEW_HISTORY = [["0114", "reader_floor"], ["0115", "logical_identities"], ["0116", "identity_token_store"], ["0117", "identity_eligibility"]];
+const NEW_HISTORY = [["0114", "reader_floor"], ["0115", "logical_identities"], ["0116", "identity_token_store"], ["0117", "identity_eligibility"], ["0118", "identity_sharing_levels"]];
 const FLOOR = ["0114", "reader_floor"];
 
 const tag = () => randomUUID().replace(/-/g, "").slice(0, 10);
@@ -299,6 +299,7 @@ describe("CMS 0115-0117: fresh install", () => {
             "session_shares.cms_identity_session_shares_guard",
             "sessions.cms_identity_sessions_bi",
             "sessions.cms_identity_sessions_bu",
+            "sessions.cms_identity_sessions_level_bi",
             "sessions.cms_identity_sharing_visibility_bu",
             "sessions.cms_identity_token_rows_on_delete",
             "workflow_runs.cms_workflow_runs_identity_biu",

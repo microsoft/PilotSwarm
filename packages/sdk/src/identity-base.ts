@@ -33,10 +33,21 @@ export const SHARING_DISABLED_BY_IDENTITY_POLICY = "SHARING_DISABLED_BY_IDENTITY
 export const LEGACY_PRIVATE_SHARING_REASON = "This session\u2019s identity policy does not allow sharing.";
 
 export type SharingDisabled = Readonly<{ allowed: false; reasonCode: typeof SHARING_DISABLED_BY_IDENTITY_POLICY; reason: string }>;
-/** allowed: true means the identity's policy permits the ordinary sharing checks; it is neither a share nor permission. */
-export type SessionSharing = Readonly<{ allowed: true }> | SharingDisabled;
+/** What an identity's sessions may be shared for: not at all, to read, or to read and write. */
+export type IdentitySharingLevel = "private" | "read" | "allowed";
+/** Sharing to read only: `reason` is why a write share is refused. */
+export type SharingReadOnly = Readonly<{ allowed: true; access: "read"; reasonCode: typeof SHARING_DISABLED_BY_IDENTITY_POLICY; reason: string }>;
+/**
+ * allowed: true means the identity's policy permits the ordinary sharing checks; it is neither a share nor permission.
+ * `usesOwnerSignIn`: the session acts with its owner's own sign-in, so whoever may write to it can use that sign-in.
+ */
+export type SessionSharing = Readonly<{ allowed: true; access?: undefined; usesOwnerSignIn?: true }> | (SharingReadOnly & { readonly usesOwnerSignIn?: true }) | SharingDisabled;
 
 export const SHARING_ALLOWED: SessionSharing = Object.freeze({ allowed: true as const });
+/** The reason a write share is refused when the read-only identity registered none. */
+export const READ_ONLY_SHARING_REASON = "This session\u2019s identity policy allows sharing to read only.";
+/** The reason a public canvas link is refused on a session that acts with its owner's sign-in. */
+export const OWNER_BOUND_LINK_REASON = "Public canvas links are not available for sessions that use their owner\u2019s sign-in.";
 
 export function sharingDisabled(reason: string): SharingDisabled {
     return Object.freeze({ allowed: false as const, reasonCode: SHARING_DISABLED_BY_IDENTITY_POLICY, reason });

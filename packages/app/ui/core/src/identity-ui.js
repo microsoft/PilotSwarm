@@ -187,6 +187,25 @@ export const SHARING_DISABLED_BY_IDENTITY_POLICY = "SHARING_DISABLED_BY_IDENTITY
 /** Shown when a session's sharing decision is missing or malformed (Developer default pending Architect, Q5). */
 export const SHARING_UNKNOWN_TEXT = "Sharing status is unavailable. Refresh to try again.";
 
+/** Why a write share is off when the server gave no reason. */
+export const SHARING_READ_ONLY_TEXT = "This session can be shared to read only.";
+/** Shown where an owner may give write access to a session that acts with their sign-in. */
+export const SHARED_SIGN_IN_WARNING = "People with write access can use your sign-in through this session.";
+/** Why a session that acts with its owner's sign-in has no public canvas link. */
+export const OWNER_SIGN_IN_LINK_TEXT = "Public links are not available for sessions that use your sign-in.";
+
+/** The sharing state for a public canvas link: also off for a session that acts with its owner's sign-in. */
+export function publicLinkSharingState(state) {
+    return state?.state === "allowed" && state.usesOwnerSignIn ? { state: "disabled", reason: OWNER_SIGN_IN_LINK_TEXT } : state;
+}
+
+/** Whether `viewer` (the signed-in principal) is known not to own the session. */
+export function sessionOwnedByAnother(session, viewer) {
+    const owner = session?.owner;
+    return Boolean(owner?.subject && viewer && typeof viewer === "object" && viewer.subject)
+        && (String(owner.provider) !== String(viewer.provider) || String(owner.subject) !== String(viewer.subject));
+}
+
 /** A well-formed disabled decision from the server, or null. Its reason is display text only: never parsed. */
 export function sharingDisabledDecision(value) {
     if (!value || typeof value !== "object" || value.allowed !== false || value.reasonCode !== SHARING_DISABLED_BY_IDENTITY_POLICY) return null;
@@ -198,11 +217,16 @@ export function sharingDisabledDecision(value) {
 /**
  * A session's sharing state from the server's decision on its view (`sharing`), never from its identity's id, label or
  * mode: "allowed" (the ordinary checks apply), "disabled" with the server's reason, or "unknown" (missing or malformed:
- * sharing actions stay disabled until a refresh brings a decision).
+ * sharing actions stay disabled until a refresh brings a decision). An allowed session that may be shared to read only
+ * carries `writeReason`; one that acts with its owner's sign-in carries `usesOwnerSignIn`.
  */
 export function sessionSharingState(session) {
     const sharing = session?.sharing;
-    if (sharing && typeof sharing === "object" && sharing.allowed === true) return { state: "allowed", reason: null };
+    if (sharing && typeof sharing === "object" && sharing.allowed === true) {
+        return { state: "allowed", reason: null,
+            ...(sharing.access === "read" ? { writeReason: textOrNull(sharing.reason) ?? SHARING_READ_ONLY_TEXT } : {}),
+            ...(sharing.usesOwnerSignIn === true ? { usesOwnerSignIn: true } : {}) };
+    }
     const disabled = sharingDisabledDecision(sharing);
     if (disabled) return { state: "disabled", reason: disabled.reason };
     return { state: "unknown", reason: SHARING_UNKNOWN_TEXT };
@@ -229,17 +253,18 @@ export const IDENTITY_TOOL_CALLS_LOAD_FAILED = "Could not load the calls made wi
 
 /**
  * The sign-in calls tab is offered only for a session that uses its owner's sign-in (the server's user mode, or the legacy
- * user sentinel), and only when the transport can read its calls. Another identity makes no such calls.
+ * user sentinel), only to that owner (`viewer`, when known), and only when the transport can read its calls. Another
+ * identity makes no such calls.
  */
-export function identityToolCallsTabVisible(session, transport) {
-    return Boolean(session) && !session.isGroup && (session.identityMode === "user" || session.identityId === LEGACY_USER_IDENTITY_ID)
+export function identityToolCallsTabVisible(session, transport, viewer = null) {
+    return Boolean(session) && !session.isGroup && !sessionOwnedByAnother(session, viewer) && (session.identityMode === "user" || session.identityId === LEGACY_USER_IDENTITY_ID)
         && typeof transport?.listIdentityToolCalls === "function";
 }
 
 /** The Inspector tabs for a session: the usual ones, plus "As you" where identityToolCallsTabVisible allows it. */
-export function inspectorTabsForSession(tabs, session, transport, defaultIdentityId = null) {
+export function inspectorTabsForSession(tabs, session, transport, viewer = null) {
     const base = Array.isArray(tabs) ? [...tabs] : [];
-    return identityToolCallsTabVisible(session, transport, defaultIdentityId) ? [...base, IDENTITY_TOOL_CALLS_TAB] : base;
+    return identityToolCallsTabVisible(session, transport, viewer) ? [...base, IDENTITY_TOOL_CALLS_TAB] : base;
 }
 
 /** Keep only the display fields of a call made as the owner in UI state. */

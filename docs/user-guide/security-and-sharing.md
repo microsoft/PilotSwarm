@@ -141,6 +141,22 @@ request shows the current reason and the session is read again; the change is no
 session private, remove existing grants and remove an existing public canvas link. Someone without access to the session
 sees the same "not found" as for a session that does not exist, never the reason.
 
+An identity can also allow sharing to read only. Then the write choices are off, with the reason beside them, and an
+existing write share counts as read.
+
+## Sharing a session that uses your sign-in
+
+A deployment can let you share a session that runs with your own sign-in. The session starts private, and only you can
+share it. An administrator sees it only if you share it with them.
+
+- A person with **read** access sees the conversation, including what the session read with your sign-in.
+- A person with **write** access can make the session act with your sign-in, also where you already pressed Allow.
+  Access says so where you give it. Give write access only to people you would let act for you.
+- New sign-in requests still come to you alone. Your connected sessions, the **Your sign-in** tab, settings, files,
+  deletion and sharing stay yours. Public canvas links are not available.
+
+To end this, remove the share or make the session private. To stop the sign-in itself, open **Connected sessions**.
+
 If sharing becomes unavailable while Access is open, the dialog clears draft changes that would widen access.
 After a rejected visibility change, pending grant removals remain available to apply.
 Opening Access when sharing is already unavailable does not mark existing grants for removal.

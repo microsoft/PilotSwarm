@@ -40,7 +40,7 @@ import {
 } from "./context-usage.js";
 import { canonicalSystemTitle } from "./system-titles.js";
 import { identityTokenApprovalDetails, identityTokenServiceLabel } from "./identity-token-prompt.js";
-import { defaultBindableIdentityId, identityPickerView, sessionBoundToNonDefaultIdentity, sessionIdentityLabel,
+import { defaultBindableIdentityId, identityPickerView, sessionBoundToNonDefaultIdentity, sessionIdentityLabel, sessionOwnedByAnother,
     LEGACY_MANAGED_IDENTITY_ID, LEGACY_USER_IDENTITY_ID } from "./identity-ui.js";
 import { isWorkflowSession, WORKFLOW_SESSION_GLYPH } from "./workflow-sessions.js";
 import { isWorkflowChild, sessionGrowsWorkflows, WORKFLOW_OWNER_MARK_TITLE, workflowHighlightedSessionId, workflowNodeSessionTitle, workflowRowTitle, workflowStateOf,
@@ -8191,7 +8191,10 @@ function identityBadgeRun(state, session) {
     const id = session?.identityId;
     const legacy = id === LEGACY_MANAGED_IDENTITY_ID || id === LEGACY_USER_IDENTITY_ID;
     const label = (session?.identityLabel || !legacy) ? sessionIdentityLabel(state, session) : null;
-    return { text: ` ${label || "Not default"}`, color: "yellow", role: "identityBadge" };
+    const owner = sessionOwnedByAnother(session, state?.auth?.principal) ? session.owner : null;
+    const title = session?.identityMode !== "user" ? `Runs as ${label || "another identity"}.`
+        : owner ? `Uses the sign-in of ${owner.displayName || owner.email || owner.subject}.` : "Uses your sign-in.";
+    return { text: ` ${label || "Not default"}`, color: "yellow", role: "identityBadge", title };
 }
 
 function identityPendingRun() {

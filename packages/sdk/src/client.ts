@@ -745,7 +745,7 @@ export class PilotSwarmClient {
         identityAccess?: IdentityAccess;
     }): Promise<PilotSwarmSession> {
         // The handle sends and enqueues; an identity session gives one only to its owner or its own tree.
-        await checkSessionInteraction(this._catalog as any, { access: config?.identityAccess }, sessionId, { action: "Resume session", kind: "resume" });
+        await checkSessionInteraction(this._catalog as any, { access: config?.identityAccess }, sessionId, { action: "Resume session", kind: "resume", sharedWrite: true });
         if (config) {
             const { identityAccess: _identityAccess, ...rest } = config;
             config = rest as typeof config;
@@ -994,7 +994,7 @@ export class PilotSwarmClient {
     async cancelPendingMessage(sessionId: string, clientMessageIds: string[], options: { identityAccess?: IdentityAccess } = {}): Promise<void> {
         const ids = (clientMessageIds || []).filter((id): id is string => typeof id === "string" && Boolean(id));
         if (ids.length === 0) return;
-        await checkSessionInteraction(this._catalog as any, { access: options.identityAccess }, sessionId, { action: "Cancel pending message", kind: "control" });
+        await checkSessionInteraction(this._catalog as any, { access: options.identityAccess }, sessionId, { action: "Cancel pending message", kind: "control", sharedWrite: true });
         if (!this.duroxideClient) return;
         const orchestrationId = `session-${sessionId}`;
         await this._assertOrchestrationVersionSupported(orchestrationId, sessionId, "cancelPendingMessage");

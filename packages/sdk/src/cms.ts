@@ -324,9 +324,10 @@ export interface SessionAccessSnapshot {
     viewerIsIdentityOwner?: boolean;
     /**
      * The tree's registered identity sharing policy. "private": its grants and shared visibility are not applied
-     * (visibility reads "private", viewerShareAccess null) and nobody may share it. Absent: the name is not registered.
+     * (visibility reads "private", viewerShareAccess null) and nobody may share it. "read": write grants and shared-write
+     * visibility read as read. Absent: the name is not registered.
      */
-    sharing?: "allowed" | "private";
+    sharing?: import("./identity-base.js").IdentitySharingLevel;
     /**
      * The typed decision of the same policy and the identity it belongs to (sessionSharingFor). Present only when the
      * identity resolves; disclosed only to a viewer the access rules already let see the session.
@@ -2020,7 +2021,7 @@ export class PgSessionCatalog implements SessionCatalog {
     }
 
     /**
-     * Migration 0115: record each stored identity name's sharing policy from this process's sealed registry, so the
+     * Migrations 0115 and 0118: record each stored identity name's sharing policy from this process's sealed registry, so the
      * database share, canvas-link and visibility guards follow it. Replaces the whole set. A named identity stored on a
      * session that this registry does not know is recorded "private" (fail closed).
      *
@@ -2035,9 +2036,8 @@ export class PgSessionCatalog implements SessionCatalog {
         const registry = identityRegistry();
         for (const name of registry.ids()) {
             const entry = registry.get(name)!;
-            const sharing = !entry.ownerBound && entry.sharing !== "private" ? "allowed" : "private";
             names.push(name);
-            values.push(sharing);
+            values.push(entry.sharing);
         }
         const S = `"${this.sql.schema}"`;
         const table = `${S}.identity_sharing`;
@@ -3098,17 +3098,17 @@ export class PgSessionCatalog implements SessionCatalog {
 
     /**
      * Refuse sharing/visibility/public links on a private identity's tree with the typed refusal of its current policy
-     * (sharingRefusalFor); the migration 0115 triggers are the backstop.
+     * (sharingRefusalFor); the migration 0118 triggers are the backstop.
      */
-    private async refuseIdentitySharing(sessionId: string): Promise<void> {
-        const refusal = sharingRefusalFor(await this.getSessionIdentity(sessionId));
+    private async refuseIdentitySharing(sessionId: string, want: "read" | "write" | "link"): Promise<void> {
+        const refusal = sharingRefusalFor(await this.getSessionIdentity(sessionId), want);
         if (refusal) throw refusal;
     }
 
     /** A trigger RAISE of the sharing backstop, re-decided from the current policy: the same typed refusal, never a guess. */
-    private async rethrowSharingRefusal(sessionId: string, error: unknown): Promise<never> {
+    private async rethrowSharingRefusal(sessionId: string, error: unknown, want: "read" | "write" | "link"): Promise<never> {
         if (!(error instanceof IdentitySessionError)) {
-            const refusal = sharingRefusalFor(await this.getSessionIdentity(sessionId).catch(() => null));
+            const refusal = sharingRefusalFor(await this.getSessionIdentity(sessionId).catch(() => null), want);
             if (refusal) throw refusal;
         }
         rethrowIdentityError(error);
@@ -3212,7 +3212,7 @@ export class PgSessionCatalog implements SessionCatalog {
         try {
             // Narrowing to private stays open on every tree: an owner can always withdraw a retained shared visibility
             // (Developer default pending Architect, Q4).
-            if (visibility !== "private") await this.refuseIdentitySharing(sessionId);
+            if (visibility !== "private") await this.refuseIdentitySharing(sessionId, visibility === "shared_write" ? "write" : "read");
             await this.pool.query(
                 `SELECT ${this.sql.fn.setSessionVisibility}($1, $2)`,
                 [sessionId, visibility],
@@ -3222,7 +3222,7 @@ export class PgSessionCatalog implements SessionCatalog {
                 await this.auditSystemSharingRefusal("setSessionVisibility", sessionId, auditActor);
                 throw systemSessionSharingError();
             }
-            if (isIdentitySessionRefusal(error)) await this.rethrowSharingRefusal(sessionId, error);
+            if (isIdentitySessionRefusal(error)) await this.rethrowSharingRefusal(sessionId, error, visibility === "shared_write" ? "write" : "read");
             throw error;
         }
     }
@@ -3235,7 +3235,7 @@ export class PgSessionCatalog implements SessionCatalog {
         auditActor?: SessionShareAuditActor | null,
     ): Promise<void> {
         try {
-            await this.refuseIdentitySharing(sessionId);
+            await this.refuseIdentitySharing(sessionId, access);
             await this.pool.query(
                 `SELECT ${this.sql.fn.grantSessionShare}($1, $2, $3, $4, $5, $6, $7, $8)`,
                 [
@@ -3259,7 +3259,7 @@ export class PgSessionCatalog implements SessionCatalog {
                 );
                 throw systemSessionSharingError();
             }
-            if (isIdentitySessionRefusal(error)) await this.rethrowSharingRefusal(sessionId, error);
+            if (isIdentitySessionRefusal(error)) await this.rethrowSharingRefusal(sessionId, error, access);
             throw error;
         }
     }
@@ -3967,7 +3967,7 @@ export class PgSessionCatalog implements SessionCatalog {
     }
 
     async setCanvasShareLink(sessionId: string, slot: number, tokenHash: string, createdBy: string): Promise<void> {
-        await this.refuseIdentitySharing(sessionId);
+        await this.refuseIdentitySharing(sessionId, "link");
         try {
             await this.pool.query(
                 `INSERT INTO "${this.sql.schema}".canvas_share_links (session_id, slot, token_hash, created_at, created_by)
@@ -3979,7 +3979,7 @@ export class PgSessionCatalog implements SessionCatalog {
                 [sessionId, slot, tokenHash, createdBy],
             );
         } catch (error) {
-            if (isIdentitySessionRefusal(error)) await this.rethrowSharingRefusal(sessionId, error);
+            if (isIdentitySessionRefusal(error)) await this.rethrowSharingRefusal(sessionId, error, "link");
             throw error;
         }
     }

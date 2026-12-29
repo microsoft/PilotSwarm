@@ -8,6 +8,17 @@ Moving to an agent or Workflow that cannot use the chosen identity no longer
 switches the choice to the default. The window names the agent, the identity
 and the cause, and Create stays off until the person chooses again.
 
+### Sharing has three levels per identity, owner-bound identities included
+
+`policy.sharing` is now `"private"`, `"read"` or `"allowed"`. An owner-bound
+identity may use any of them and must name one. Its sessions still start
+private, and only the owner can share them. With `"allowed"`, a person the
+owner gives write access can make the session use the owner's sign-in; the
+portal says so where the owner shares it. Administrators without a share, public
+canvas links, sign-in approvals and the owner's call history are unchanged.
+CMS migration 0118 records the level and updates the database guards. An older
+build refuses a database that has this migration.
+
 ### How an identity's sessions run is declared per identity (`policy.session`); tools are decided by exact name
 
 `registerIdentity()` takes a complete `policy.session: { nativeSubagents, customAgents, fileHooks, teardownResume,

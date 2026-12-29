@@ -528,7 +528,9 @@ export class PortalRuntime {
             .then(() => "recorded", () => "failed");
     }
 
+    /** An admin has no special access to another person's owner-bound session, shared or not: `snapshot` says whether it is one. */
     _resourceAdmin(isAdmin, snapshot = null) {
+        if (snapshot?.identityMode === "user") return false;
         return adminCanAccessResource(isAdmin, this.authz.adminScope, snapshot?.isSystem);
     }
 
@@ -1346,15 +1348,29 @@ export class PortalRuntime {
         return result instanceof Map ? result : new Map(Object.entries(result || {}));
     }
 
-    /** Identity sessions: whether a session row is shown to `owner` (rows bound to another identity are not, admins included). */
-    _identityRowVisible(row, owner) {
-        return row?.identityMode !== "user" || identityOwnedBy(row.identityOwner || row.identity, owner);
+    /**
+     * Identity sessions: which of these session rows `owner` may see. A row bound to another person's identity shows only
+     * when it is shared with `owner` and its identity's policy allows that; admins get no more (fail closed on an error).
+     */
+    async _identityRowFilter(rows, owner) {
+        const own = (row) => row?.identityMode !== "user" || identityOwnedBy(row.identityOwner || row.identity, owner);
+        const others = rows.filter((row) => row && !own(row)).map((row) => String(row.sessionId ?? "")).filter(Boolean);
+        const lookup = this.transport?.mgmt?.filterVisibleSessionIds;
+        if (!others.length || !owner || typeof lookup !== "function") return own;
+        let shared;
+        try {
+            shared = new Set(await lookup.call(this.transport.mgmt, others, { provider: owner.provider, subject: owner.subject }));
+        } catch {
+            return own;
+        }
+        return (row) => own(row) || shared.has(String(row?.sessionId ?? ""));
     }
 
-    /** Identity sessions: drop session rows bound to another identity (admins included). */
-    _filterIdentityRows(result, owner) {
+    /** Identity sessions: drop session rows bound to another person's identity that are not shared with `owner`. */
+    async _filterIdentityRows(result, owner) {
         this._assertIdentityTransportCompatible();
-        const keep = (row) => this._identityRowVisible(row, owner);
+        const rows = Array.isArray(result) ? result : Array.isArray(result?.sessions) ? result.sessions : [];
+        const keep = await this._identityRowFilter(rows, owner);
         if (Array.isArray(result)) return result.filter(keep);
         if (result && Array.isArray(result.sessions)) return { ...result, sessions: result.sessions.filter(keep) };
         return result;
@@ -1370,7 +1386,6 @@ export class PortalRuntime {
      */
     async _listVisibleSessionsPage(options, owner) {
         this._assertIdentityTransportCompatible();
-        const keep = (row) => this._identityRowVisible(row, owner);
         const limit = options.limit;
         const visible = [];
         let cursor = options.cursor ?? null;
@@ -1382,6 +1397,7 @@ export class PortalRuntime {
                 break;
             }
             first ??= page;
+            const keep = await this._identityRowFilter(page.sessions, owner);
             for (const row of page.sessions) {
                 if (!keep(row)) continue;
                 visible.push(row);
@@ -1670,7 +1686,7 @@ export class PortalRuntime {
      * The identity a create binds to, resolved by the sealed registry for the authenticated caller: the request's
      * identityId and legacy identityMode as given, or the registry default when it names neither. Unknown, unauthorized
      * and denied selectors (the default included) are the same 403; a conflict is disclosed only after every candidate
-     * may be. Returns the projected mode, whether the tree is private, and the selectors to forward unchanged (the
+     * may be. Returns the projected mode, the visibility the tree starts with, and the selectors to forward unchanged (the
      * writer resolves them again at the authoritative create boundary).
      */
     _resolveIdentitySelection(params, owner, ctx) {
@@ -1682,7 +1698,11 @@ export class PortalRuntime {
         // client (ctx.restrictedClient, from the verified token) reaches no owner-bound identity, the default included.
         const identity = registry.resolveCreate(selectors, principal, { surface: "portal", ...ctx },
             { legacyPins: legacyIdentityPins(), bindCheck: params?.identityId !== undefined });
-        return { id: identity.id, mode: registry.projectedMode(identity.id), private: identity.sharing === "private", selectors };
+        return { id: identity.id, mode: registry.projectedMode(identity.id), selectors,
+            // The visibility a new root is stored with: an owner-bound or private one starts private, and a read-only
+            // identity's is at most shared_read. Its owner may share an owner-bound one later, as its policy allows.
+            visibility: (wanted) => identity.ownerBound || identity.sharing === "private" ? "private"
+                : identity.sharing === "read" && wanted === "shared_write" ? "shared_read" : wanted };
     }
 
     /**
@@ -1944,8 +1964,9 @@ export class PortalRuntime {
             });
             throw systemSessionSharingError();
         }
-        if (gate.snapshot?.identityMode === "user" && getMethodAccess(method)?.access === "session:share" && !shareCallNarrows(method, safeParams)) {
-            // Identity sessions are never shared — the owner included (the typed refusal of the identity's policy).
+        if (gate.snapshot?.identityMode === "user" && getMethodAccess(method)?.access === "session:share" && !shareCallNarrows(method, safeParams)
+            && (gate.snapshot.sharing ?? "private") === "private") {
+            // Not shared while its identity's policy is private — the owner included (the typed refusal of that policy).
             throw await this._typedSharingRefusal(safeParams.sessionId,
                 Object.assign(forbiddenError("Identity sessions cannot be shared."), { identityShareRefusal: true }));
         }
@@ -1954,7 +1975,7 @@ export class PortalRuntime {
             // An owner-bound session's canvases take page actions and reach session files only when its identity declares
             // canvasActions, and shared KV only when it declares canvasKv. Another principal (admins included) gets NOT_FOUND first; the owner
             // gets a clear refusal.
-            const snapshot = await this._assertIdentityReachable(safeParams.sessionId, owner);
+            const snapshot = gate.snapshot ?? await this._assertIdentityReachable(safeParams.sessionId, owner);
             if (snapshot?.identityMode === "user") {
                 const features = await this._sessionIdentityFeatures(safeParams.sessionId);
                 const allowed = IDENTITY_CANVAS_KV_METHODS.has(method) ? features.canvasKv === true : features.canvasActions === true;
@@ -2373,7 +2394,7 @@ export class PortalRuntime {
                     contextTier: safeParams.contextTier,
                     groupId: safeParams.groupId,
                     owner,
-                    visibility: prepared.private ? "private" : normalizeVisibility(safeParams.visibility, this.authz.defaultVisibility),
+                    visibility: prepared.visibility(normalizeVisibility(safeParams.visibility, this.authz.defaultVisibility)),
                     ...(safeParams.workspace != null ? { workspace: safeParams.workspace } : {}),
                     ...prepared.selectors,
                     identityBindContext: { surface: "portal", route: "generic", ...restriction, personSignedIn: person },
@@ -2418,7 +2439,7 @@ export class PortalRuntime {
                     groupId: safeParams.groupId,
                     owner,
                     isAdmin: resourceAdmin,
-                    visibility: prepared.private ? "private" : normalizeVisibility(safeParams.visibility, this.authz.defaultVisibility),
+                    visibility: prepared.visibility(normalizeVisibility(safeParams.visibility, this.authz.defaultVisibility)),
                     ...(safeParams.workspace != null ? { workspace: safeParams.workspace } : {}),
                     ...prepared.selectors,
                     identityBindContext: { surface: "portal", route: "agent", agentName: String(safeParams.agentName ?? ""), ...restriction, personSignedIn: person },
@@ -2457,7 +2478,7 @@ export class PortalRuntime {
                     contextTier: safeParams.contextTier,
                     groupId: safeParams.groupId,
                     owner,
-                    visibility: prepared.private ? "private" : normalizeVisibility(safeParams.visibility, this.authz.defaultVisibility),
+                    visibility: prepared.visibility(normalizeVisibility(safeParams.visibility, this.authz.defaultVisibility)),
                     ...(safeParams.originatingSessionId !== undefined ? { originatingSessionId: safeParams.originatingSessionId } : {}),
                     ...prepared.selectors,
                     identityBindContext: { surface: "portal", route: "workflow", ...restriction, personSignedIn: person },

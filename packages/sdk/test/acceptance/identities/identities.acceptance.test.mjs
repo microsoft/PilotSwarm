@@ -146,6 +146,30 @@ test("17: every identity may use the same models", async () => {
     assert.deepEqual(lists, [lists[0], lists[0], lists[0]]);
 });
 
+test("9: the deployment sets how far sessions that use their owner's sign-in are shared", async () => {
+    const share = (id, access) => call("alice", "POST", `/sessions/${id}/shares`, { user: { provider: "dev", subject: "bob" }, access });
+    const listed = async (user) => (await ok(user, "GET", "/management/sessions?limit=200")).sessions.map((row) => row.sessionId);
+    await start("amber-allowed");
+    const id = await create("alice", "amber"); await offered("alice", id);
+    for (const user of ["bob", "ada"]) { await refused(user, "GET", `/sessions/${id}`); assert.ok(!(await listed(user)).includes(id)); }
+    assert.ok((await share(id, "write")).status < 300);
+    await ok("bob", "GET", `/sessions/${id}`); assert.ok((await listed("bob")).includes(id));
+    await offered("bob", id);
+    // The rest stays Alice's, and an administrator without a share still sees nothing.
+    for (const [method, route, body] of [["DELETE", ""], ["PUT", "/visibility", { visibility: "shared_read" }], ["GET", "/identity-tool-calls"], ["POST", "/identity-token/revoke", {}]]) await refused("bob", method, `/sessions/${id}${route}`, body);
+    await refused("ada", "GET", `/sessions/${id}`); assert.ok(!(await listed("ada")).includes(id));
+    await refused("alice", "POST", `/management/sessions/${id}/canvas-share-link/reset`, { slot: 1 });
+
+    await start("amber-read");
+    await ok("bob", "GET", `/sessions/${id}`);
+    await refused("bob", "POST", `/sessions/${id}/messages`, { prompt: "Hello." });
+    const answer = await share(id, "write"); assert.equal(answer.status, 403); assert.match(answer.text, /Amber is for reading\./);
+    assert.ok((await share(id, "read")).status < 300);
+
+    await start("full");
+    await refused("bob", "GET", `/sessions/${id}`); assert.ok(!(await listed("bob")).includes(id));
+});
+
 test("4: when the deployment stops offering an identity, its sessions stop and do not become the default", async () => {
     const robot = await create("alice", "robot"), house = await create("alice", "house"); await offered("alice", robot); await offered("alice", house);
     await start("without-robot");

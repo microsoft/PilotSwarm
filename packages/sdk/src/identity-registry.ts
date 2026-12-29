@@ -15,7 +15,7 @@
  * identity whose provider is neither the worker's own credentials nor the owner-token broker cannot be bound yet.
  */
 import { createHash } from "node:crypto";
-import { DEFAULT_IDENTITY_MODE, IdentitySessionError, LEGACY_PRIVATE_SHARING_REASON, identityPlatformRefusal, type IdentityPlatformStorage, type SessionIdentityMode } from "./identity-base.js";
+import { DEFAULT_IDENTITY_MODE, IdentitySessionError, LEGACY_PRIVATE_SHARING_REASON, READ_ONLY_SHARING_REASON, identityPlatformRefusal, type IdentityPlatformStorage, type IdentitySharingLevel, type SessionIdentityMode } from "./identity-base.js";
 import { assertNoUserSessionSettings, IMPLICIT_SESSION_INTERACTION } from "./user-session-settings.js";
 
 export const IDENTITY_REGISTRY_INVALID = "IDENTITY_REGISTRY_INVALID";
@@ -343,11 +343,15 @@ export type IdentitySessionPolicy = {
 export interface IdentityPolicy {
     /** New roots record the creating principal as owner; only that principal reaches the tree. */
     ownerBound?: boolean;
-    /** private: the tree is created private and can never be shared or widened. Owner-bound identities must say private. */
-    sharing?: "allowed" | "private";
     /**
-     * Private policies only: the plain text shown to a viewer who may see the session when sharing is refused (1-240
-     * characters, no control characters or interpolation markers). Omitted: the legacy private reason. Display only.
+     * What this identity's sessions may be shared for. "private": never shared or widened. "read": to read only.
+     * "allowed" (the default): to read and write. An owner-bound identity must name one, and its sessions start private:
+     * with "allowed", a person its owner gives write access can make the session use the owner's sign-in.
+     */
+    sharing?: IdentitySharingLevel;
+    /**
+     * Private and read-only policies: the plain text shown to a viewer who may see the session when a share is refused
+     * (1-240 characters, no control characters or interpolation markers). Omitted: a built-in reason. Display only.
      */
     sharingDisabledReason?: string;
     /** What this identity's sessions may use (IdentityFeaturePolicy). Absent: DEFAULT_IDENTITY_FEATURES. */
@@ -388,8 +392,8 @@ export interface RegisteredIdentity {
     readonly provider: IdentityTokenProvider;
     readonly providerKind: IdentityProviderKind;
     readonly ownerBound: boolean;
-    readonly sharing: "allowed" | "private";
-    /** The reason a viewer sees when sharing is refused: set only for a private identity (configured or legacy). */
+    readonly sharing: IdentitySharingLevel;
+    /** The reason a viewer sees when a share is refused: null when the identity refuses none ("allowed"). */
     readonly sharingReason: string | null;
     /** The effective feature policy: the registration's policy.features over DEFAULT_IDENTITY_FEATURES. */
     readonly features: IdentityFeatures;
@@ -573,8 +577,8 @@ function checkRegistrationShape(reg: IdentityRegistration): void {
     const policy = reg.policy;
     if (policy !== undefined && (policy === null || typeof policy !== "object" || Array.isArray(policy))) throw invalid(`identity ${reg.id}: policy must be an object.`);
     if (policy?.ownerBound !== undefined && typeof policy.ownerBound !== "boolean") throw invalid(`identity ${reg.id}: policy.ownerBound must be a boolean.`);
-    if (policy?.sharing !== undefined && policy.sharing !== "allowed" && policy.sharing !== "private") {
-        throw invalid(`identity ${reg.id}: policy.sharing must be "allowed" or "private".`);
+    if (policy?.sharing !== undefined && !SHARING_LEVELS.includes(policy.sharing)) {
+        throw invalid(`identity ${reg.id}: policy.sharing must be "private", "read" or "allowed".`);
     }
     if (policy?.sharingDisabledReason !== undefined) checkSharingDisabledReason(reg.id, policy);
     if (policy?.features !== undefined) checkFeaturePolicy(reg.id, policy.features);
@@ -622,6 +626,8 @@ function checkSessionPolicy(id: string, session: unknown): void {
     }
 }
 
+const SHARING_LEVELS: readonly unknown[] = ["private", "read", "allowed"];
+
 /** Template and format markers a reason must not hold: ${…}, {{…}}, printf %x and $NAME (Developer default pending Architect, Q6). */
 const SHARING_REASON_INTERPOLATION = /\$\{|\{\{|\}\}|%[sdifjoO%]|\$[A-Za-z_]/;
 const SHARING_REASON_MAX = 240;
@@ -634,7 +640,7 @@ function checkSharingDisabledReason(id: string, policy: IdentityPolicy): void {
         || SHARING_REASON_INTERPOLATION.test(text)) {
         throw invalid(`identity ${id}: policy.sharingDisabledReason must be plain text of 1-${SHARING_REASON_MAX} characters without control characters or interpolation.`);
     }
-    if (policy.sharing !== "private") throw invalid(`identity ${id}: policy.sharingDisabledReason is only for sharing: "private".`);
+    if (policy.sharing !== "private" && policy.sharing !== "read") throw invalid(`identity ${id}: policy.sharingDisabledReason is only for sharing: "private" or "read".`);
 }
 
 /** Register one identity. Trusted startup code only; throws once the registry is sealed. */
@@ -742,8 +748,9 @@ function freezeIdentity(reg: IdentityRegistration, implicitFeatures?: IdentityFe
         providerKind: identityProviderKind(reg.provider),
         ownerBound: policy.ownerBound === true,
         sharing: policy.sharing ?? "allowed",
-        sharingReason: policy.sharing === "private"
-            ? (typeof policy.sharingDisabledReason === "string" ? policy.sharingDisabledReason.trim() : LEGACY_PRIVATE_SHARING_REASON)
+        sharingReason: policy.sharing === "private" || policy.sharing === "read"
+            ? (typeof policy.sharingDisabledReason === "string" ? policy.sharingDisabledReason.trim()
+                : policy.sharing === "read" ? READ_ONLY_SHARING_REASON : LEGACY_PRIVATE_SHARING_REASON)
             : null,
         features,
         session: sessionPolicy,
@@ -867,8 +874,8 @@ function buildSealed(state: PendingState): SealedIdentityRegistry {
     const defaults = identities.filter((identity) => identity.default);
     if (defaults.length !== 1) throw invalid(`exactly one identity must be the default; ${defaults.length} are.`);
     for (const identity of identities) {
-        if (identity.ownerBound && identity.policy.sharing !== "private") {
-            throw invalid(`identity ${identity.id} is owner-bound and must declare sharing: "private".`);
+        if (identity.ownerBound && identity.policy.sharing === undefined) {
+            throw invalid(`identity ${identity.id} is owner-bound and must declare sharing: "private", "read" or "allowed".`);
         }
         if (identity.providerKind === "ambient" && identity.ownerBound) {
             throw invalid(`identity ${identity.id} uses the worker's credentials and cannot be owner-bound.`);

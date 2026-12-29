@@ -39,7 +39,7 @@ test("CMS_MIGRATIONS through 0113 are main's: same versions, names and SQL as ma
 test("after main's last migration: the reader floor 0114, then the identity migrations 0115-0117 with their final names", () => {
     const all = CMS_MIGRATIONS("x");
     const after = all.filter((m) => m.version > MAIN_LAST_MIGRATION).map((m) => [m.version, m.name]);
-    assert.deepEqual(after, [["0114", "reader_floor"], ["0115", "logical_identities"], ["0116", "identity_token_store"], ["0117", "identity_eligibility"]]);
+    assert.deepEqual(after, [["0114", "reader_floor"], ["0115", "logical_identities"], ["0116", "identity_token_store"], ["0117", "identity_eligibility"], ["0118", "identity_sharing_levels"]]);
     assert.deepEqual(IDENTITY_MIGRATIONS.map((e) => [...e]), after);
     for (const m of all.filter((x) => x.version > MAIN_LAST_MIGRATION)) assert.equal(typeof m.sql, "string", `${m.version} is one transaction`);
 });

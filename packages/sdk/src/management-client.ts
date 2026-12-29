@@ -1173,17 +1173,19 @@ function normalizeShareSlot(slot: unknown): number {
 
 /**
  * Whether a viewer sees a session row under the identity rules: it agrees with its canonical root, and a row of a private
- * or owner-bound identity is the viewer's own. Each registered identity's own current policy decides, also between
- * identities of one provider; a name that is not registered now is never shown.
+ * identity is the viewer's own. The rows are already the catalog's for this viewer (own, shared or granted), so a row of
+ * an identity that allows sharing is shown. Each registered identity's own current policy decides, also between identities
+ * of one provider; a name that is not registered now is never shown.
  */
 function identityRowShownTo(viewerProvider: string, viewerSubject: string): (row: any) => boolean {
     const registry = identityRegistry();
     return (row: any): boolean => {
         if (row?.identityRootAgrees === false) return false;
-        if (row?.identityMode === "user") return row.identity?.provider === viewerProvider && row.identity?.subject === viewerSubject;
         const entry = registry.get(resolveSessionIdentityId(row?.identityId ?? null, null, row?.identityBinding ?? null));
+        if (row?.identityMode === "user" && row.identity?.provider === viewerProvider && row.identity?.subject === viewerSubject) return true;
         if (!entry) return false;
-        if (!entry.ownerBound && entry.sharing !== "private") return true;
+        if (entry.sharing !== "private") return true;
+        if (row?.identityMode === "user") return false;
         return row.owner?.provider === viewerProvider && row.owner?.subject === viewerSubject;
     };
 }
@@ -1781,8 +1783,17 @@ export class PilotSwarmManagementClient {
      * effect on an identity session unless `access` names its owner or a
      * session of its own tree. Sender attribution is not authorization.
      */
-    private async _assertIdentityContact(sessionId: string, access: IdentityAccess | null | undefined, action: string): Promise<void> {
-        await checkSessionInteraction(this._catalog as any, { access }, sessionId, { action });
+    private async _assertIdentityContact(sessionId: string, access: IdentityAccess | null | undefined, action: string, opts?: { sharedWrite?: boolean }): Promise<void> {
+        await checkSessionInteraction(this._catalog as any, { access }, sessionId, { action, ...opts });
+    }
+
+    /**
+     * Which of these sessions a person may see: their own, shared or granted ones, under each identity's current sharing
+     * policy. `systemVisible` adds system sessions.
+     */
+    async filterVisibleSessionIds(sessionIds: string[], viewer: { provider: string; subject: string }, systemVisible = false): Promise<string[]> {
+        this._ensureStarted();
+        return this._catalog!.filterVisibleSessionIds(sessionIds, viewer, systemVisible);
     }
 
     /** Set the sharing level on the ROOT of the given session's tree. */
@@ -4311,7 +4322,7 @@ export class PilotSwarmManagementClient {
      */
     async steerSessionTurn(sessionId: string, opts: SteerTurnOptions): Promise<SteerTurnResult> {
         this._ensureStarted();
-        await this._assertIdentityContact(sessionId, opts?.identityAccess, "steerSessionTurn");
+        await this._assertIdentityContact(sessionId, opts?.identityAccess, "steerSessionTurn", { sharedWrite: true });
         const text = opts?.text;
         if (typeof text !== "string" || !text.trim()) {
             throw invalidTurnControlRequest("steerSessionTurn requires non-empty text");
@@ -4369,7 +4380,7 @@ export class PilotSwarmManagementClient {
      */
     async stopSessionTurn(sessionId: string, opts?: StopTurnOptions): Promise<StopTurnResult> {
         this._ensureStarted();
-        await this._assertIdentityContact(sessionId, opts?.identityAccess, "stopSessionTurn");
+        await this._assertIdentityContact(sessionId, opts?.identityAccess, "stopSessionTurn", { sharedWrite: true });
         const reason = opts?.reason ?? "Stopped by user";
         if (typeof reason !== "string") {
             throw invalidTurnControlRequest("stopSessionTurn reason must be a string");
@@ -6063,7 +6074,7 @@ export class PilotSwarmManagementClient {
         options?: { clientMessageIds?: string[]; sender?: MessageSender; attachments?: PromptAttachmentRef[]; identityAccess?: IdentityAccess },
     ): Promise<void> {
         this._ensureStarted();
-        await this._assertIdentityContact(sessionId, options?.identityAccess, "sendMessage");
+        await this._assertIdentityContact(sessionId, options?.identityAccess, "sendMessage", { sharedWrite: true });
         const session = await this.getSession(sessionId);
         if (!session) {
             throw new Error(`Session ${sessionId.slice(0, 8)} was not found.`);
@@ -6196,7 +6207,7 @@ export class PilotSwarmManagementClient {
      */
     async sendAnswer(sessionId: string, answer: string, options?: { sender?: MessageSender; expectedQuestion?: { question: string; iteration?: number } | null; identityAccess?: IdentityAccess }): Promise<void> {
         this._ensureStarted();
-        await this._assertIdentityContact(sessionId, options?.identityAccess, "sendAnswer");
+        await this._assertIdentityContact(sessionId, options?.identityAccess, "sendAnswer", { sharedWrite: true });
         if ((await this.getSession(sessionId))?.sessionKind === "workflow") {
             throw workflowNotConversationalError(sessionId);
         }
@@ -6225,7 +6236,7 @@ export class PilotSwarmManagementClient {
      */
     async cancelPendingMessage(sessionId: string, clientMessageIds: string[], options: { identityAccess?: IdentityAccess } = {}): Promise<void> {
         this._ensureStarted();
-        await this._assertIdentityContact(sessionId, options.identityAccess, "cancelPendingMessage");
+        await this._assertIdentityContact(sessionId, options.identityAccess, "cancelPendingMessage", { sharedWrite: true });
         const ids = (clientMessageIds || []).filter((id): id is string => typeof id === "string" && Boolean(id));
         if (ids.length === 0) return;
         const orchId = `session-${sessionId}`;

@@ -3,6 +3,8 @@
 import * as sdk from "pilotswarm-sdk";
 
 const variant = process.env.DEPLOYMENT ?? "full";
+// Amber's sharing level; its own words are for the refusals of a private or read-only one.
+const amberSharing = { "amber-read": "read", "amber-allowed": "allowed" }[variant] ?? "private";
 export const ALL = ["house", "robot", "amber"];
 
 if (variant !== "none") {
@@ -13,7 +15,8 @@ if (variant !== "none") {
             policy: { sharing: "allowed", canBind: (person) => person?.subject === "alice" } });
     }
     sdk.registerIdentity({ id: "amber", label: "Amber", description: "The visitor's own key.", provider: sdk.ownerTokenBrokerProvider(),
-        policy: { ownerBound: true, sharing: "private", sharingDisabledReason: "Amber stays private.",
+        policy: { ownerBound: true, sharing: amberSharing,
+            ...(amberSharing === "allowed" ? {} : { sharingDisabledReason: amberSharing === "read" ? "Amber is for reading." : "Amber stays private." }),
             session: { nativeSubagents: false, customAgents: false, fileHooks: false, teardownResume: false, skills: "byName", workflowBinding: false, agents: "eligible" } } });
     // House and Robot may write to each other across trees; nothing crosses to or from Amber.
     sdk.registerInteractionPolicy((a, b) => (a.ownerBound || b.ownerBound) && a.rootSessionId !== b.rootSessionId ? { refuse: "HOUSE_RULES" } : "allow",

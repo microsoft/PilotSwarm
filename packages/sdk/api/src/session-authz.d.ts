@@ -17,12 +17,12 @@ export interface SessionAccessSnapshot {
     owner: { displayName?: string | null; email?: string | null; subject?: string | null } | null;
     viewerIsOwner: boolean;
     viewerShareAccess: "read" | "write" | null;
-    /** Identity sessions: "user" = bound to its owner's identity, reachable only by that owner. */
+    /** Identity sessions: "user" = bound to its owner's identity, reachable by that owner and whom they shared it with. */
     identityMode?: "default" | "user";
     identityOwner?: { provider: string; subject: string } | null;
     viewerIsIdentityOwner?: boolean;
-    /** The tree's registered identity sharing policy; "private": nobody may share it. */
-    sharing?: "allowed" | "private";
+    /** The tree's registered identity sharing policy; "private": nobody may share it; "read": to read only. */
+    sharing?: "allowed" | "read" | "private";
 }
 
 export interface SessionAccessDecision {

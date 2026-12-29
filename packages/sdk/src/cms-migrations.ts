@@ -47,6 +47,7 @@ import { readerFloorMigration } from "./migrations/reader-floor-0114.js";
 import { logicalIdentitiesMigration, type IdentityUpgradeDefault } from "./migrations/logical-identities-0115.js";
 import { identityTokenStoreMigration } from "./migrations/identity-token-store-0116.js";
 import { identityEligibilityMigration } from "./migrations/identity-eligibility-0117.js";
+import { identitySharingLevelsMigration } from "./migrations/identity-sharing-levels-0118.js";
 
 export type { IdentityUpgradeDefault } from "./migrations/logical-identities-0115.js";
 
@@ -61,6 +62,7 @@ export const IDENTITY_MIGRATIONS: ReadonlyArray<readonly [string, string]> = Obj
     Object.freeze(["0115", "logical_identities"] as const),
     Object.freeze(["0116", "identity_token_store"] as const),
     Object.freeze(["0117", "identity_eligibility"] as const),
+    Object.freeze(["0118", "identity_sharing_levels"] as const),
 ]);
 
 export interface CmsMigrationOptions {
@@ -73,7 +75,7 @@ export interface CmsMigrationOptions {
 
 /**
  * Return the ordered list of CMS migrations for a given schema: main's (0001-0113), the store reader floor (0114, its
- * own transaction, before any identity migration), then the identity migrations (0115-0117). Main's migrations are idempotent (CREATE IF NOT EXISTS / ADD COLUMN IF NOT EXISTS); 0115 runs only on a
+ * own transaction, before any identity migration), then the identity migrations (0115-0118). Main's migrations are idempotent (CREATE IF NOT EXISTS / ADD COLUMN IF NOT EXISTS); 0115 runs only on a
  * proven main-0113 history (logical-identities-0115.ts).
  */
 export function CMS_MIGRATIONS(schema: string, options: CmsMigrationOptions = {}): MigrationEntry[] {
@@ -502,6 +504,7 @@ export function CMS_MIGRATIONS(schema: string, options: CmsMigrationOptions = {}
         "0115": logicalIdentitiesMigration(schema, history, options.identityUpgrade ?? null),
         "0116": identityTokenStoreMigration(schema),
         "0117": identityEligibilityMigration(schema),
+        "0118": identitySharingLevelsMigration(schema),
     };
     return [...main, ...IDENTITY_MIGRATIONS.map(([version, name]) => ({ version, name, sql: sql[version] }))];
 }

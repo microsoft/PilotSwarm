@@ -24,7 +24,8 @@ import { delegatedToolNames, identityRouteRefusal, identitySettingFlag, identity
 export * from "./identity-base.js";
 import {
     DEFAULT_IDENTITY_MODE, IDENTITY_FACTS_DISABLED, IDENTITY_SESSION_DENIED, IdentitySessionError, identityPlatformRefusal,
-    LEGACY_PRIVATE_SHARING_REASON, SHARING_ALLOWED, SharingDisabledError, sharingDisabled, type SessionIdentityMode, type SessionSharing,
+    LEGACY_PRIVATE_SHARING_REASON, OWNER_BOUND_LINK_REASON, READ_ONLY_SHARING_REASON, SHARING_ALLOWED, SHARING_DISABLED_BY_IDENTITY_POLICY, SharingDisabledError, sharingDisabled,
+    type IdentitySharingLevel, type SessionIdentityMode, type SessionSharing,
 } from "./identity-base.js";
 // Whether owner-bound sessions exist is the sealed registry's answer.
 export { identitySessionsDisabledReason, identitySessionsEnabled, runAsMeRegistered } from "./identity-registry.js";
@@ -363,6 +364,11 @@ export interface SessionInteractionOptions {
     settings?: Pick<UserSessionSettings, "interaction">;
     /** What the caller does to the target. Omitted: "control", which drives the target (fail closed). */
     kind?: InteractionKind;
+    /**
+     * An `access` person may also reach an owner-bound session its owner shared with them to write, when the identity
+     * allows it. Only for what a write share permits (send, answer, steer, stop, cancel a queued message).
+     */
+    sharedWrite?: boolean;
 }
 
 /** The kinds that carry a message or input into another session (the cross-tree messaging rule applies to them). */
@@ -486,6 +492,7 @@ export async function checkSessionInteraction(
     const targetIsUser = sessionIsOwnerBound(target);
     if (accessForm && !callerSessionId) {
         if (!targetIsUser) return;
+        if (opts.sharedWrite === true && access?.owner && await sharedToWrite(catalog, targetSessionId, access.owner)) return;
         refuse(`${action} refused: session ${targetSessionId} is an identity session; only its owner can reach it.`);
     }
     const caller = callerSessionId ? await read(callerSessionId) : null;
@@ -506,6 +513,22 @@ export async function checkSessionInteraction(
         refuse(`${action} refused: session ${targetSessionId} is an identity session; only its owner can reach it.`);
     }
     refuse(`${action} refused: session ${callerSessionId} is an identity session; it cannot reach sessions outside its own tree.`);
+}
+
+/** Whether the catalog's access snapshot (its identity's sharing policy applied) lets this person write. False on any failure. */
+async function sharedToWrite(catalog: SessionIdentityCatalog | null | undefined, sessionId: string,
+    person: { provider?: string | null; subject?: string | null }): Promise<boolean> {
+    const read = (catalog as { getSessionAccess?: (id: string, viewer: { provider: string; subject: string }) => Promise<{
+        visibility?: string; viewerShareAccess?: string | null } | null> } | null | undefined)?.getSessionAccess;
+    const provider = String(person.provider ?? "").trim();
+    const subject = String(person.subject ?? "").trim();
+    if (typeof read !== "function" || !provider || !subject) return false;
+    try {
+        const access = await read.call(catalog, sessionId, { provider, subject });
+        return access?.viewerShareAccess === "write" || access?.visibility === "shared_write";
+    } catch {
+        return false;
+    }
 }
 
 /**
@@ -558,8 +581,8 @@ export function filterIdentityVisibleSessions<T extends {
 
 /**
  * Principal-based (portal) check. Returns a refusal reason, or null when
- * allowed. Sharing an identity session is refused for everyone, its owner
- * included; any other access is refused unless the principal is the owner.
+ * allowed. Sharing is refused when the identity's policy is private. An owner-bound session is
+ * its owner's here: a share is read from the access snapshot (applyIdentitySharing), not from this check.
  */
 export function identityDenialFor(
     identity: SessionIdentity | null | undefined,
@@ -569,11 +592,9 @@ export function identityDenialFor(
     if (!identity) return null;
     const registered = boundSessionIdentity(identity);
     // A row whose name and pin do not resolve is private and owner-bound (fail closed): nobody shares or reaches it.
-    const privateTree = registered ? registered.ownerBound || registered.sharing === "private" : true;
     const ownerBound = registered ? registered.ownerBound : true;
-    if (opts?.isShareOrVisibility && privateTree) return "Identity sessions cannot be shared.";
+    if (opts?.isShareOrVisibility && (registered?.sharing ?? "private") === "private") return "Identity sessions cannot be shared.";
     if (!ownerBound) return null;
-    if (opts?.isShareOrVisibility) return "Identity sessions cannot be shared.";
     if (principalMatchesIdentity(identity, principal)) return null;
     return "Session not found.";
 }
@@ -584,49 +605,57 @@ export function isLegacyIdentityName(stored: string | null | undefined): boolean
 }
 
 /**
- * The sharing policy of a stored identity (name and pin) under this process's sealed registry: "private" for an
- * owner-bound or private identity, "allowed" otherwise. A row that does not resolve is "private" (fail closed): it
+ * The sharing policy of a stored identity (name and pin) under this process's sealed registry. A row that does not resolve is "private" (fail closed): it
  * keeps no share permissions. `mode` is accepted only so existing callers compile; it decides nothing.
  */
-export function identitySharingFor(stored: string | null | undefined, mode: string | null | undefined, binding?: string | null): "allowed" | "private" {
+export function identitySharingFor(stored: string | null | undefined, mode: string | null | undefined, binding?: string | null): IdentitySharingLevel {
     const decision = sessionSharingFor(stored, mode, binding);
-    return decision?.allowed ? "allowed" : "private";
+    return !decision?.allowed ? "private" : decision.access ?? "allowed";
 }
 
 /**
  * The one sharing decision of a stored session identity: the current policy of the exact identity its name and pin
- * resolve to (children store their root's). Private (or owner-bound) gives the identity's registered reason. Null when
+ * resolve to (children store their root's). Private and read-only give the identity's registered reason. Null when
  * the identity cannot be established: never another identity's policy.
  */
 export function sessionSharingFor(stored: string | null | undefined, mode: string | null | undefined, binding?: string | null): SessionSharing | null {
     const id = resolveSessionIdentityId(stored, mode, binding);
     const entry = id ? identityRegistry().get(id) : null;
     if (!entry) return null;
-    if (!entry.ownerBound && entry.sharing !== "private") return SHARING_ALLOWED;
-    return sharingDisabled(entry.sharingReason ?? LEGACY_PRIVATE_SHARING_REASON);
+    if (entry.sharing === "private") return sharingDisabled(entry.sharingReason ?? LEGACY_PRIVATE_SHARING_REASON);
+    const signIn = entry.ownerBound ? { usesOwnerSignIn: true as const } : {};
+    if (entry.sharing === "read") {
+        return Object.freeze({ allowed: true as const, access: "read" as const, reasonCode: SHARING_DISABLED_BY_IDENTITY_POLICY,
+            reason: entry.sharingReason ?? READ_ONLY_SHARING_REASON, ...signIn });
+    }
+    return entry.ownerBound ? Object.freeze({ allowed: true as const, ...signIn }) : SHARING_ALLOWED;
 }
 
 /**
  * The refusal of a share, a shared visibility or a public link on a stored session identity, or null when its policy
  * permits the ordinary checks. A known private policy is the typed SharingDisabledError; an identity that cannot be
  * established where today's rules deny is IDENTITY_UNAVAILABLE (never a policy reason). A legacy default row that does
- * not resolve keeps its mode rule (allowed).
+ * not resolve keeps its mode rule (allowed). `want`: "read" (the default) is any share; "write" is also refused by a
+ * read-only identity; a public "link" is refused for every owner-bound identity.
  */
-export function sharingRefusalFor(identity: SessionIdentity | null | undefined): IdentitySessionError | null {
+export function sharingRefusalFor(identity: SessionIdentity | null | undefined, want: "read" | "write" | "link" = "read"): IdentitySessionError | null {
     if (!identity) return null;
     const entry = boundSessionIdentity(identity);
     // A row whose name and pin do not resolve cannot be shared (IDENTITY_UNAVAILABLE 409), whatever its stored mode.
     if (!entry) return identityBindError(IDENTITY_UNAVAILABLE);
     const decision = sessionSharingFor(identity.identity, null, identity.binding ?? null)!;
-    if (decision.allowed) return null;
-    return new SharingDisabledError(entry.id, entry.label, decision);
+    if (!decision.allowed) return new SharingDisabledError(entry.id, entry.label, decision);
+    if (want === "write" && decision.access === "read") return new SharingDisabledError(entry.id, entry.label, sharingDisabled(decision.reason));
+    if (want === "link" && entry.ownerBound) return new SharingDisabledError(entry.id, entry.label, sharingDisabled(OWNER_BOUND_LINK_REASON));
+    return null;
 }
 
 /**
  * Apply the tree's identity sharing policy to a raw access snapshot. A private identity's grants and shared visibility
- * give nobody access: the viewer's share and the tree's visibility read as none. Ownership is untouched.
+ * give nobody access: the viewer's share and the tree's visibility read as none. A read-only identity's write grants and
+ * shared-write visibility count as read. Ownership is untouched.
  */
-export function applyIdentitySharing<T extends { visibility: string; viewerShareAccess: "read" | "write" | null; sharing?: "allowed" | "private"; sharingDecision?: SessionSharing; identityId?: string; identityLabel?: string }>(
+export function applyIdentitySharing<T extends { visibility: string; viewerShareAccess: "read" | "write" | null; sharing?: IdentitySharingLevel; sharingDecision?: SessionSharing; identityId?: string; identityLabel?: string }>(
     access: T,
     stored: string | null | undefined,
     mode: string | null | undefined,
@@ -638,6 +667,10 @@ export function applyIdentitySharing<T extends { visibility: string; viewerShare
     const entry = decision ? identityRegistry().get(resolveSessionIdentityId(stored, mode, binding)!) : null;
     const typed = decision && entry ? { sharingDecision: decision, identityId: entry.id, identityLabel: entry.label } : {};
     if (sharing === "allowed") return { ...access, sharing, ...typed };
+    if (sharing === "read") {
+        return { ...access, sharing, ...typed, visibility: access.visibility === "shared_write" ? "shared_read" : access.visibility,
+            viewerShareAccess: access.viewerShareAccess ? "read" : null };
+    }
     return { ...access, sharing, ...typed, visibility: "private", viewerShareAccess: null };
 }
 

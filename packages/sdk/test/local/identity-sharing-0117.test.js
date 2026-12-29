@@ -16,7 +16,9 @@ import { useSuiteEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { PgSessionCatalog } from "../../src/cms.ts";
 import {
     registerIdentity, declareNoInteractionPolicy, sealIdentityRegistry, resetIdentityRegistryForTests, ambientProvider,
+    ownerTokenBrokerProvider,
 } from "../../src/identity-registry.ts";
+import { checkSessionInteraction } from "../../src/identity-sessions.ts";
 import { evaluateSessionAccess } from "../../api/src/session-authz.js";
 import { rootBinding } from "../helpers/identity-root-src.js";
 
@@ -137,5 +139,72 @@ describe("row 9: sharing follows each identity's registered policy", () => {
         expect(await read(catalog, "x1", carol)).toEqual({ allowed: false, notFound: true });
         await catalog.setSessionVisibility("x1", "shared_read");
         expect(await read(catalog, "x1", carol)).toEqual({ allowed: true });
+    });
+
+    it("an owner-bound identity's sessions follow its level: private, read, allowed (migration 0118)", { timeout: 180_000 }, async () => {
+        const schema = `idshr_${tag()}`;
+        schemas.push(schema);
+        const S = `"${schema}"`;
+        const person = (name) => ({ provider: "test", subject: `${name}-${tag()}` });
+        const [alice, bob, carol] = ["alice", "bob", "carol"].map(person);
+        const level = (sharing) => {
+            resetIdentityRegistryForTests();
+            registerIdentity({ id: "default", label: "Default", provider: ambientProvider(), default: true, policy: { sharing: sharing === "read" ? "read" : "allowed" } });
+            registerIdentity({ id: "mine", label: "Mine", provider: ownerTokenBrokerProvider(), policy: { ownerBound: true, sharing } });
+            declareNoInteractionPolicy();
+            sealIdentityRegistry({ env: {} });
+            return startup(schema);
+        };
+        const can = async (catalog, id, who, kind) => evaluateSessionAccess(`session:${kind}`, await catalog.getSessionAccess(id, who), { isAdmin: false }).allowed;
+        const contact = (catalog, who, opts) => checkSessionInteraction(catalog, { access: { owner: who } }, "m1", { action: "sendMessage", ...opts });
+        const rawAccess = (access) => pool.query(`UPDATE ${S}.session_shares SET access = $1 WHERE session_id = 'm1'`, [access]);
+        const inGroup = async (catalog, who) => (await catalog.listGroupSessions("bobs", who)).map((row) => row.sessionId);
+
+        // Allowed: it starts private, whatever was asked; then its owner shares it.
+        let catalog = await level("allowed");
+        for (const who of [bob, carol]) await pool.query(`INSERT INTO ${S}.users (provider, subject) VALUES ($1, $2)`, [who.provider, who.subject]);
+        await catalog.createSession("m1", { owner: alice, visibility: "shared_write", identityMode: "user", trustedBootstrap: true, ...rootBinding("mine") });
+        await catalog.createSession("m1c", { owner: alice, parentSessionId: "m1" });
+        await catalog.createSessionGroup({ groupId: "bobs", title: "Bob's", owner: bob });
+        expect((await catalog.getSessionAccess("m1", alice)).visibility).toBe("private");
+        expect(await catalog.filterVisibleSessionIds(["m1", "m1c"], bob, true)).toEqual([]);
+        await expect(contact(catalog, bob, { sharedWrite: true })).rejects.toMatchObject({ code: "IDENTITY_SESSION_DENIED" });
+        expect((await catalog.placeSessionsInGroup({ ...bob, isAdmin: false }, ["m1"], "bobs"))[0]).toMatchObject({ placed: false });
+
+        await catalog.grantSessionShare("m1", bob, "write", alice);
+        expect([await can(catalog, "m1", bob, "write"), await can(catalog, "m1c", bob, "read"), await can(catalog, "m1", bob, "manage")]).toEqual([true, true, false]);
+        expect((await catalog.filterVisibleSessionIds(["m1", "m1c"], bob, true)).sort()).toEqual(["m1", "m1c"]);
+        expect(await catalog.filterVisibleSessionIds(["m1", "m1c"], carol, true)).toEqual([]);
+        await contact(catalog, bob, { sharedWrite: true });
+        // A write share never drives what is the owner's (delete, workspace, commands), and carol reaches nothing.
+        await expect(contact(catalog, bob, {})).rejects.toMatchObject({ code: "IDENTITY_SESSION_DENIED" });
+        await expect(contact(catalog, carol, { sharedWrite: true })).rejects.toMatchObject({ code: "IDENTITY_SESSION_DENIED" });
+        // Bob files the shared session in his own folder.
+        expect((await catalog.placeSessionsInGroup({ ...bob, isAdmin: false }, ["m1"], "bobs"))[0]).toMatchObject({ placed: true });
+        expect(await inGroup(catalog, bob)).toEqual(["m1"]);
+        expect((await catalog.listSessionGroups({ ...bob, isAdmin: false }))[0].memberCount).toBe(1);
+        await expect(catalog.setCanvasShareLink("m1", 1, "hash", "alice")).rejects.toMatchObject({ code: "SHARING_DISABLED_BY_IDENTITY_POLICY" });
+
+        // Read: the write grant counts as read; no new write share, in the catalog or behind it. The default is read-only too here.
+        catalog = await level("read");
+        expect([await can(catalog, "m1", bob, "read"), await can(catalog, "m1", bob, "write")]).toEqual([true, false]);
+        await expect(contact(catalog, bob, { sharedWrite: true })).rejects.toMatchObject({ code: "IDENTITY_SESSION_DENIED" });
+        await expect(catalog.grantSessionShare("m1", carol, "write", alice)).rejects.toMatchObject({ code: "SHARING_DISABLED_BY_IDENTITY_POLICY", message: "This session\u2019s identity policy allows sharing to read only." });
+        await expect(catalog.setSessionVisibility("m1", "shared_write")).rejects.toMatchObject({ code: "SHARING_DISABLED_BY_IDENTITY_POLICY" });
+        await expect(rawAccess("write")).rejects.toThrow(/IDENTITY_SESSION_DENIED/);
+        await expect(pool.query(`UPDATE ${S}.sessions SET visibility = 'shared_write' WHERE session_id = 'm1'`)).rejects.toThrow(/IDENTITY_SESSION_DENIED/);
+        await catalog.grantSessionShare("m1", carol, "read", alice);
+        expect(await can(catalog, "m1", carol, "read")).toBe(true);
+        await catalog.createSession("d1", { owner: alice, visibility: "shared_write", ...rootBinding("default") });
+        expect((await pool.query(`SELECT visibility FROM ${S}.sessions WHERE session_id = 'd1'`)).rows[0].visibility).toBe("shared_read");
+
+        // Private: the stored grants give nobody anything, and the shared folder no longer shows it.
+        catalog = await level("private");
+        for (const who of [bob, carol]) expect(await can(catalog, "m1", who, "read")).toBe(false);
+        expect(await catalog.filterVisibleSessionIds(["m1", "m1c"], bob, true)).toEqual([]);
+        expect(await inGroup(catalog, bob)).toEqual([]);
+        await expect(rawAccess("read")).rejects.toThrow(/IDENTITY_SESSION_DENIED/);
+        await expect(catalog.grantSessionShare("m1", bob, "read", alice)).rejects.toMatchObject({ code: "SHARING_DISABLED_BY_IDENTITY_POLICY" });
+        expect(await can(catalog, "m1", alice, "manage")).toBe(true);
     });
 });

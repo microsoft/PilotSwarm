@@ -21,7 +21,7 @@ export const CMS_LOCK_SEED = 0x63_6D_73; // "cms"
  * hosts use initializeNewStore (a new store) or migrateStore (the explicit migration of an existing store), never this
  * directly; runtime start never migrates (verifyCmsStore).
  *
- * Every deployment gets every migration, the identity ones (0115-0117) included: one schema for everyone. The registry
+ * Every deployment gets every migration, the identity ones (0115-0118) included: one schema for everyone. The registry
  * gates behaviour, never the schema.
  *
  * Under the migration lock, before any migration runs, a recorded identity version with another name (an interim build's

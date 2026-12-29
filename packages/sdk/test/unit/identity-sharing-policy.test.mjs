@@ -199,3 +199,46 @@ test("row 9b: the access snapshot carries the typed decision and the identity of
     assert.equal(gone.sharingDecision, undefined);
     assert.equal(gone.identityId, undefined);
 });
+
+// ── Sharing levels, owner-bound identities included ─────────────────
+
+test("sharing levels: an owner-bound session follows its identity's level, and only its owner manages it", async (t) => {
+    t.after(resetIdentityRegistryForTests);
+    const { ownerTokenBrokerProvider } = await import("../../dist/identity-registry.js");
+    const { sharingRefusalFor, sessionSharingFor } = await import("../../dist/identity-sessions.js");
+    const seal = (sharing, extra = {}) => {
+        resetIdentityRegistryForTests();
+        registerIdentity({ id: "default", label: "Default", provider: ambientProvider(), default: true });
+        registerIdentity({ id: "mine", label: "Mine", provider: ownerTokenBrokerProvider(), policy: { ownerBound: true, sharing, ...extra } });
+        declareNoInteractionPolicy();
+        sealIdentityRegistry({ env: {} });
+    };
+    const alice = { provider: "test", subject: "alice" };
+    const stored = { mode: "user", ...alice, rootSessionId: "r1", incarnation: null, identity: "mine", binding: "owner-token-broker" };
+    const seen = (over) => applyIdentitySharing(raw({ identityMode: "user", identityOwner: alice, ...over }), "mine", "user", "owner-token-broker");
+    const may = (snapshot, isAdmin = false) => Object.fromEntries(["read", "write", "manage", "destroy", "share", "files"].map((kind) => {
+        const answer = evaluateSessionAccess(`session:${kind}`, snapshot, { isAdmin });
+        return [kind, answer.allowed ? "yes" : answer.notFound ? "hidden" : "no"];
+    }));
+    const hidden = { read: "hidden", write: "hidden", manage: "hidden", destroy: "hidden", share: "hidden", files: "hidden" };
+    const reader = { read: "yes", write: "no", manage: "no", destroy: "no", share: "no", files: "no" };
+    const owner = { viewerIsOwner: true, viewerIsIdentityOwner: true };
+
+    for (const [sharing, wantRead, wantWrite] of [["private", hidden, hidden], ["read", reader, reader], ["allowed", reader, { ...reader, write: "yes" }]]) {
+        seal(sharing);
+        for (const isAdmin of [false, true]) {
+            assert.deepEqual(may(seen({ viewerShareAccess: "read" }), isAdmin), wantRead, `${sharing}, read grant`);
+            assert.deepEqual(may(seen({ viewerShareAccess: "write" }), isAdmin), wantWrite, `${sharing}, write grant`);
+            assert.deepEqual(may(seen({ visibility: "shared_write" }), isAdmin), wantWrite, `${sharing}, shared_write`);
+            assert.deepEqual(may(seen({}), isAdmin), hidden, `${sharing}, no share`);
+        }
+        assert.equal(may(seen(owner)).share, sharing === "private" ? "no" : "yes");
+        assert.equal(sharingRefusalFor(stored, "read")?.code ?? null, sharing === "private" ? "SHARING_DISABLED_BY_IDENTITY_POLICY" : null);
+        assert.equal(sharingRefusalFor(stored, "write")?.code ?? null, sharing === "allowed" ? null : "SHARING_DISABLED_BY_IDENTITY_POLICY");
+        assert.equal(sharingRefusalFor(stored, "link")?.code, "SHARING_DISABLED_BY_IDENTITY_POLICY", "no public link at any level");
+    }
+    seal("read", { sharingDisabledReason: REASON });
+    assert.deepEqual(sessionSharingFor("mine", "user", "owner-token-broker"),
+        { allowed: true, access: "read", reasonCode: "SHARING_DISABLED_BY_IDENTITY_POLICY", reason: REASON, usesOwnerSignIn: true });
+    assert.throws(() => seal(undefined), { code: "IDENTITY_REGISTRY_INVALID" }, "an owner-bound identity names its level");
+});

@@ -100,9 +100,9 @@ test("invalid registrations are startup errors, never defaults", () => {
         () => { registerIdentity({ id: "a", label: "A", provider: ambientProvider() }); declareNoInteractionPolicy(); },
         // two defaults
         () => { registerIdentity({ id: "a", label: "A", provider: ambientProvider(), default: true }); registerIdentity({ id: "b", label: "B", provider: ambientProvider(), default: true }); declareNoInteractionPolicy(); },
-        // owner-bound without explicit private (F3)
+        // owner-bound without an explicit, known sharing level
         () => { registerIdentity({ id: "a", label: "A", provider: ambientProvider(), default: true }); registerIdentity({ id: "u", label: "U", provider: ownerTokenBrokerProvider(), policy: { ownerBound: true } }); declareNoInteractionPolicy(); },
-        () => { registerIdentity({ id: "a", label: "A", provider: ambientProvider(), default: true }); registerIdentity({ id: "u", label: "U", provider: ownerTokenBrokerProvider(), policy: { ownerBound: true, sharing: "allowed" } }); declareNoInteractionPolicy(); },
+        () => { registerIdentity({ id: "a", label: "A", provider: ambientProvider(), default: true }); registerIdentity({ id: "u", label: "U", provider: ownerTokenBrokerProvider(), policy: { ownerBound: true, sharing: "public" } }); declareNoInteractionPolicy(); },
         // identities registered but the interaction rule not named: expected-but-missing is a startup error
         () => { registerIdentity({ id: "a", label: "A", provider: ambientProvider(), default: true }); },
         // a rule without identities
