@@ -117,3 +117,23 @@ test("loading or failed discovery sends no create and retry requires a fresh exp
     expect(state.creates[0].body.identity).toBe("base");
     await expect(page.locator(".ps-chat-panel")).toContainText("Created session");
 });
+
+test("an agent that cannot use the chosen identity keeps the choice, says why and creates nothing", async ({ page }) => {
+    const reason = "Off for this identity: create_work_pod (uses the deployment's own credentials)";
+    const state = await fixture(page, { agents: [{ name: "alpha", title: "Alpha", runAsMe: { eligible: false, reason } }] });
+    const modal = await openPicker(page), create = modal.getByRole("button", { name: "Create Session", exact: true });
+    await modal.locator(".ps-modal-list-button", { hasText: "Generic Session" }).click();
+    await modal.getByRole("radio", { name: "Personal identity", exact: true }).check();
+    await modal.locator(".ps-modal-list-button", { hasText: "Alpha" }).click();
+    await expect(modal.getByRole("radio", { name: /Personal identity/ })).toBeChecked();
+    await expect(modal.getByRole("alert")).toContainText("Alpha cannot run with Personal identity.");
+    await expect(modal.getByRole("alert")).toContainText("create_work_pod");
+    await expect(create).toBeDisabled();
+    await page.keyboard.press("Enter");
+    expect(state.creates).toEqual([]);
+    await modal.getByRole("radio", { name: "Base identity", exact: true }).check();
+    await expect(modal.getByRole("alert")).toHaveCount(0);
+    await create.click();
+    await expect.poll(() => state.creates.length).toBe(1);
+    expect(state.creates[0].body.identity).toBe("base");
+});

@@ -15987,7 +15987,8 @@ export function ModalLayer({ controller }) {
         }
         return React.createElement("section", { className: "ps-identity-section", "aria-label": identity.label, title: identity.tooltip },
             React.createElement("div", { className: "ps-identity-title" }, identity.label),
-            body);
+            body,
+            identity.conflict ? React.createElement("div", { className: "ps-identity-message is-error ps-identity-conflict", role: "alert" }, identity.conflict) : null);
     };
 
     const renderListModal = (presentation, confirmLabel = "Apply", footerExtras = null, headerExtras = null, { bodyExtras = null, confirmDisabled = false } = {}) => {

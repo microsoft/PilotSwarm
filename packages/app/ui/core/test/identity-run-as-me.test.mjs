@@ -233,9 +233,28 @@ test("R04 non-default identities follow the row: off with the row's reason; the 
         assert.equal(personal().enabled, false);
         assert.equal(personal().reason, reason);
         assert.equal(base().enabled, true, "the default stays selectable");
-        assert.equal(picker(store).identity.selectedId, "id-base", "a chosen non-default identity returns to the default on the way");
+        const view = picker(store).identity;
+        assert.equal(view.selectedId, "id-personal", "the person's choice is never replaced");
+        const row = store.getState().ui.modal.items[index];
+        assert.ok(view.conflict.startsWith(`${row.title} cannot run with ${personal().label}.`), view.conflict);
+        assert.ok(view.conflict.includes(reason.replace("Off for this identity: ", "")), "the message names the cause");
+        assert.equal(view.canCreate, false);
+        await controller.confirmModal();
+        assert.equal(calls.createSessionForAgent.length + calls.createSessionForWorkflow.length, 0, "nothing is created");
+        assert.ok(picker(store), "the picker stays open");
+        setIdentity(controller, "id-base");
+        assert.equal(picker(store).identity.conflict, null);
         setIdentity(controller, "id-personal");
-        assert.equal(picker(store).identity.selectedId, "id-base", "cannot be chosen");
+        assert.equal(picker(store).identity.selectedId, "id-base", "an identity the row cannot use cannot be chosen");
+        select(store, indexOf(store, "reader"));
+        setIdentity(controller, "id-personal");
+    }
+
+    const folder = store.getState().ui.modal.items.findIndex((i) => i.kind === "section");
+    if (folder >= 0) {
+        select(store, folder);
+        assert.equal(picker(store).identity.selectedId, "id-personal");
+        assert.equal(picker(store).identity.conflict, null, "a folder row has no identity rules");
     }
 
     select(store, genericIndex(store));
@@ -329,7 +348,7 @@ test("R04c the keyboard moves between the identities a row may use", async () =>
     assert.equal(picker(store).identity.selectedId, "id-personal");
     select(store, indexOf(store, "alpha"));
     controller.cycleSessionIdentity(1);
-    assert.equal(picker(store).identity.selectedId, "id-base", "an ineligible row stays on the default");
+    assert.equal(picker(store).identity.selectedId, "id-base", "the keys leave an identity the row cannot use");
     assert.match(JSON.stringify(ui.selectStatusBar(store.getState())), /alt\+←\/→ identity/, "the footer names the keys");
 });
 

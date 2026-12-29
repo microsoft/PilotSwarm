@@ -8348,6 +8348,7 @@ export function selectSessionAgentPickerModal(state, maxWidth = 76) {
                 : identityView ? `Identity: ${identityView.message || "none chosen"}` : "Identity: the deployment's default",
             color: identityView?.status === "error" ? "red" : "gray",
         }],
+        ...(identityView?.conflict ? [[{ text: identityView.conflict, color: "red" }]] : []),
         ...(chosenIdentity?.notice ?? []).map((line) => [{ text: line, color: "yellow" }]),
     ];
     const detailsLines = selectedItem?.kind === "workflow"

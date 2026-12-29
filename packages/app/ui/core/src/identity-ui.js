@@ -22,13 +22,14 @@ export const RUN_AS_ME_WORKFLOW_OFF = "Workflows cannot use this identity";
 export const RUN_AS_ME_AGENT_UNKNOWN = "Not available with this identity on this deployment";
 
 /**
- * Why the highlighted picker row cannot use a non-default identity, or null when it can. Generic always can; a Workflow or a
+ * Why the highlighted picker row cannot use a non-default identity, or null when it can. Generic always can, and a folder
+ * row starts nothing, so it has no rules; a Workflow or a
  * named agent can when its row says so (the server computes it; it decides again at create). The row names each identity
  * that has limits; one it does not name has none. An older server gives one answer for all of them, and a row without an
  * answer stays off.
  */
 export function runAsMeOffReason(item, identityId = null) {
-    if (!item || item.kind === "generic") return null;
+    if (!item || item.kind === "generic" || item.kind === "section") return null;
     const named = item.runAsMe?.identities;
     const perIdentity = identityId !== null && named !== null && typeof named === "object";
     if (perIdentity && !Object.hasOwn(named, identityId)) return null;
@@ -97,6 +98,13 @@ export function initialIdentityId(options) {
     return defaultIdentityIdOf(list) ?? (list.length === 1 ? list[0].id : null);
 }
 
+/** Why the chosen identity and the highlighted row do not go together, naming both and what the person can do. */
+function identityConflictText(selectedItem, chosen) {
+    const name = selectedItem?.title || selectedItem?.agentName || selectedItem?.name || "This choice";
+    const reason = String(chosen.reason || "").replace(/^Off for this identity: /, "It needs what this identity cannot use: ").replace(/\.?\s*$/, "");
+    return `${name} cannot run with ${chosen.label}.${reason ? ` ${reason}.` : ""} Choose another identity or another agent.`;
+}
+
 /**
  * The picker's Identity section for the highlighted row: its state (loading, error, ready), the options with their
  * row rules, the selection, the one message to show in place of the options, and whether Create may go ahead (with
@@ -115,7 +123,7 @@ export function identityPickerView(identity, selectedItem) {
         : status === "error" ? IDENTITY_LOAD_FAILED_TEXT
         : options.length === 0 ? IDENTITY_EMPTY_TEXT
         : !chosen ? "Choose an identity."
-        : !chosen.enabled ? `${String(chosen.reason || "This identity cannot be used here").replace(/\.?\s*$/, "")}.` : null;
+        : !chosen.enabled ? identityConflictText(selectedItem, chosen) : null;
     return {
         label: IDENTITY_PICKER_LABEL,
         tooltip: IDENTITY_PICKER_TOOLTIP,
@@ -127,6 +135,8 @@ export function identityPickerView(identity, selectedItem) {
         canRetry: status === "error",
         readOnly: status === "ready" && options.length === 1,
         canCreate: refusal === null,
+        // The person's choice is kept when the row cannot use it; this says why, and Create stays off.
+        conflict: chosen && !chosen.enabled ? refusal : null,
         refusal,
     };
 }

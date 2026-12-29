@@ -15,7 +15,7 @@ import { SYSTEM_OWNER_KEY, isSessionListed, ownerKeyForOwner, selectSessionRows 
 import { systemSessionSortOrder } from "./system-titles.js";
 import { createMotdState, createMotdAdminState, canReadMotd, motdPrincipal } from "./motd.js";
 import { positiveEventSeq } from "./canvas-actions.js";
-import { defaultIdentityIdOf, identitySelectable } from "./identity-ui.js";
+import { identitySelectable } from "./identity-ui.js";
 import {
     normalizeWorkflowPanelHeights, normalizeWorkflowPanelWidths, selectWorkflowTabContext, WORKFLOW_SIDE_TAB, workflowAncestorOf, workflowDefinitionName, workflowNodeStateOfSession, workflowOwnerId,
     workflowSelectionTarget,
@@ -2165,10 +2165,7 @@ function baseReducer(state, action) {
             }
             const nextIndex = Math.max(0, Math.min(action.index ?? 0, modal.items.length - 1));
             const previewThemeId = modal.type === "themePicker" ? modal.items[nextIndex]?.id : null;
-            // Moving to a row that cannot use the chosen identity returns the picker to the default identity.
-            const identityReset = modal.type === "sessionAgentPicker" && modal.identity?.selectedId
-                && !identitySelectable(modal.identity, modal.items[nextIndex], modal.identity.selectedId);
-            const defaultId = identityReset ? defaultIdentityIdOf(modal.identity.options) : null;
+            // The chosen identity never changes with the row: a row that cannot use it shows why (identityPickerView).
             return {
                 ...state,
                 ui: {
@@ -2177,8 +2174,6 @@ function baseReducer(state, action) {
                     modal: {
                         ...modal,
                         selectedIndex: nextIndex,
-                        ...(identityReset ? { identity: { ...modal.identity,
-                            selectedId: defaultId && identitySelectable(modal.identity, modal.items[nextIndex], defaultId) ? defaultId : null } } : {}),
                     },
                 },
             };
