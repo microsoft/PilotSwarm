@@ -108,7 +108,7 @@ test("REQ16-F1a the guard: confirmed A reaches its own As Me; after the account 
     assert.deepEqual(await currentPersonalCaller(ctx), { provider: "entra", subject: A.oid });
     const { tools, reached, mgmt } = guardedTools(ctx);
     assert.equal(denied(await tools.get("send_message")({ session_id: OWN }, {})), false);
-    assert.deepEqual((await mgmt.listSessions()).map((r) => r.sessionId), [OWN, SHARED]);
+    assert.deepEqual((await mgmt.listSessions()).map((r) => r.sessionId), [OWN, B_OWN, SHARED], "what the portal shows A, a session shared with A included");
     for (const [label, change] of [["switched to B", () => { state.account = key(B); }], ["account gone", () => { state.account = null; }],
         ["cache unreadable", () => { state.fail = true; }]]) {
         state.account = key(A); state.fail = false; change();
