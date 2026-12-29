@@ -14983,7 +14983,7 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   border-color: #3a3a3a;
 }
 
-/* Workbench panes: the active pane must stand out. The base colours it from
+/* Master of Agents panes: the active pane must stand out. The base colours it from
    the selection colour, which in this theme is quiet, so active and resting
    panes looked alike. Active: accent frame, accent rail, tinted header, full
    title. Resting: plain header, dimmed title, faint frame. */
@@ -15199,7 +15199,7 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   border-color: #e0dccf;
 }
 
-/* Workbench panes: the active pane must stand out. The base colours it from
+/* Master of Agents panes: the active pane must stand out. The base colours it from
    the selection colour, which in this theme is quiet, so active and resting
    panes looked alike. Active: accent frame, accent rail, tinted header, full
    title. Resting: plain header, dimmed title, faint frame. */
