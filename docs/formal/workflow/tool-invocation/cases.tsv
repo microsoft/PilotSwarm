@@ -6,3 +6,5 @@ inv.replayed-callback	inv.replayed-callback.cfg	WorkflowToolInvocation
 inv.missing-release-abort	inv.missing-release-abort.cfg	WorkflowToolInvocation
 inv.cross-cancel	inv.cross-cancel.cfg	WorkflowToolInvocation
 inv.stale-release	inv.stale-release.cfg	WorkflowToolInvocation
+inv.shared-callid-collision	inv.shared-callid-collision.cfg	WorkflowToolInvocation
+inv.wit-shared-same-callid	inv.wit-shared-same-callid.cfg	WorkflowToolInvocation

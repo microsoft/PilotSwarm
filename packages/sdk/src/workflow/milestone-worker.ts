@@ -63,11 +63,18 @@ function childSessionClient(options: PilotSwarmClientOptions, shared: WorkflowCh
     return {
         start: () => (shared ? client._startOnShared(shared) : client.start()),
         stop: () => client.stop(),
-        createSession: ({ reasoningEffort, contextTier, ...config }) => client.createSession({
-            ...config, ...(isReasoningEffort(reasoningEffort) ? { reasoningEffort } : {}),
-            // OF-S2-7: the session's (or the chosen) context tier, when it names a known one.
-            ...(contextTier === "default" || contextTier === "long_context" ? { contextTier } : {}),
-        }),
+        createSession: ({ reasoningEffort, contextTier, toolsSandbox, resolvedToolsSandboxProfile, ...config }) => {
+            const normalizedTier: "default" | "long_context" | undefined =
+                contextTier === "default" || contextTier === "long_context" ? contextTier : undefined;
+            const payload = {
+                ...config,
+                ...(isReasoningEffort(reasoningEffort) ? { reasoningEffort } : {}),
+                ...(normalizedTier ? { contextTier: normalizedTier } : {}),
+            };
+            return toolsSandbox
+                ? client._createSessionWithToolsSandbox({ ...payload, toolsSandbox, resolvedToolsSandboxProfile })
+                : client.createSession(payload);
+        },
     };
 }
 
@@ -82,12 +89,32 @@ export function workflowMilestoneAgentNodes(deps: {
     clientOptions: PilotSwarmClientOptions;
     /** Review L4: the worker's own storage, lent to each child's client; null starts each client on its own (tests). */
     shared?: WorkflowChildSharedStorage | null;
+    /** Record the workflow session's ToolsSandbox kind & lifetime from the row already read. */
+    noteSessionSandboxKind?: (
+        sessionId: string,
+        lifetimeId: string | null,
+        kind: "null" | "dedicated" | "shared",
+    ) => void;
+    /** Derive inherited ToolsSandbox placement from the Workflow parent session. */
+    resolveChildToolsSandbox?: (
+        parentSessionId: string,
+        childOwner: import("../types.js").SessionOwnerInfo | null,
+        parentLifetimeId?: string | null,
+    ) => Promise<{
+        toolsSandbox?: import("../tools-sandbox.js").ToolsSandboxSelection;
+        resolvedToolsSandboxProfile?: import("../cms.js").ResolvedToolsSandboxProfileRef | null;
+    }>;
 }): WorkflowAgentNodeHost {
     return createWorkflowAgentNodeHost({
         getSession: sessionId => deps.catalog.getSession(sessionId),
         ...(deps.catalog.workflowStore ? { readLineage: sessionId => deps.catalog.workflowStore!().readWorkflowLineage(sessionId) } : {}),
         getSessionCreationConfig: sessionId => deps.catalog.getSessionCreationConfig?.(sessionId) ?? Promise.resolve(null),
+        ...(deps.noteSessionSandboxKind ? { noteSessionSandboxKind: deps.noteSessionSandboxKind } : {}),
         resolveAgent: createWorkflowAgentResolver({ catalog: deps.catalog, deploymentAgents: deps.deploymentAgents }),
-        createChild: clientWorkflowAgentChildCreator(() => childSessionClient(deps.clientOptions, deps.shared ?? null), deps.catalog),
+        createChild: clientWorkflowAgentChildCreator(
+            () => childSessionClient(deps.clientOptions, deps.shared ?? null),
+            deps.catalog,
+            deps.resolveChildToolsSandbox,
+        ),
     });
 }

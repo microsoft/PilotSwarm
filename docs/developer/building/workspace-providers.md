@@ -50,6 +50,7 @@ type WorkspaceAttachResult =
     | { ok: true; path: string;
         adopt?: { agents: boolean; skills: boolean; instructions: boolean; folder?: boolean };
         readOnly?: boolean;       // the model is told; your mount must enforce it
+        sandboxWritable?: boolean; // tool sandboxes can write it: nothing in it is followed
         notice?: string }         // a note for the model, delivered with a turn attach only
     | { ok: false; code: string; message: string; retryAfterMs?: number };
 ```
@@ -145,6 +146,16 @@ it a default extra folder for everyone (a folder per person, below).
 For a read-only share (logs, for example), mount it read-only and answer
 `readOnly: true`, so the model is told.
 
+**A folder that a tool sandbox can write.** A session on the Worker must not
+follow files that a sandbox could have written. PilotSwarm takes care of this for
+everything below a folder named `.sandbox`, where each sandbox provider has its
+part of a person's home. If your own code runs programs or reads instructions in
+such folders, it needs the same rule. If a sandbox can write any other folder that a session on
+the Worker can attach, answer `sandboxWritable: true` for it. PilotSwarm then adopts
+nothing from it, whatever `adopt` says. Its CLI reads no instructions or settings
+there and runs no Git for its own context. Decide by the folder's real path, so
+that a link to it does not help.
+
 ## Recipe: git repos
 
 The reference keeps one repo service next to the file server. Summary; the
@@ -158,6 +169,9 @@ On the repo server's disk:
   remotes/<repo>.git            a sandbox remote per repo (optional)
 ```
 
+- **No lock for writers.** Several sessions of the tree can write at the same
+  time, as on a Worker. A host can ask for
+  [one writer per clone](../../sandboxes/provider-guide.md#one-writer-per-clone).
 - **One clone per session tree**, not a git worktree: worktrees share
   branches, stash and hooks through the mirror.
 - **Two uids.** The mirrors belong to the service; sessions run as another
@@ -229,6 +243,21 @@ Rules to know:
   paths, as `session.workspace_opened`. The portal's Workspace tab serves
   only folders a worker opened, so your `ensureAttached` answer also
   decides what the session's owner can see there.
+
+- **Sandbox sessions.** For a session with a managed sandbox, `ctx.target`
+  names the provider, profile, revision and `sandboxOs`. For
+  `sandboxOs: "windows"`, return only folders that a Windows sandbox can use,
+  with `home` as the working folder. To refuse, throw an error with
+  `code: "WORKSPACE_FORBIDDEN"`; any other error is retryable. Put no path in
+  the message, because the person sees it. PilotSwarm asks once, at creation,
+  saves the answer with the session, and still calls `describeForSandbox`
+  before it shows or mounts the folder.
+- **Profile lists.** PilotSwarm asks the same question for each Windows profile
+  when it lists the profiles for a person. There is no session yet, so decide
+  from `ctx.owner` and `ctx.target`, not from `ctx.sessionId`. If you refuse
+  with `WORKSPACE_FORBIDDEN` within 2 seconds, the person sees the profile as
+  unavailable, with your message as the reason. Any other answer leaves the
+  list as it is, because creation asks again.
 
 Defaults are never saved in the record, and they do not count against the
 four extra folders a session may set. A default is optional unless you say

@@ -202,6 +202,8 @@ export async function completeWorkflowNodeFromTool(args: Record<string, unknown>
     client?: WorkflowAgentWakeClient | null;
     /** A continued session's turn visit (the turn-to-visit fence; review RT-3): only that visit may be completed in this turn. */
     turnVisit?: string | null;
+    /** The caller's turn, as its commands in a sandbox name it. */
+    sandboxTurnId?: string;
     /** Close local tool admission before waiting for the controller wake. */
     onDecided?: () => void;
     /**
@@ -220,6 +222,7 @@ export async function completeWorkflowNodeFromTool(args: Record<string, unknown>
             childSessionId: context.callerSessionId, operationId: args.operation_id as string, call,
             ...(typeof args.node_execution_id === "string" && args.node_execution_id ? { nodeExecutionId: args.node_execution_id } : {}),
             ...(typeof context.turnVisit === "string" || context.turnVisit === null ? { turnVisit: context.turnVisit } : {}),
+            ...(context.sandboxTurnId !== undefined ? { sandboxTurnId: context.sandboxTurnId } : {}),
         });
         const decided = result.kind === "accepted" || result.code === "OUTPUT_ATTEMPTS_EXHAUSTED";
         if (decided || result.code === "NODE_CLOSED" || result.code === "NODE_EXPIRED" || result.code === "COMPLETION_CONFLICT") {

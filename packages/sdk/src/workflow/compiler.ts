@@ -74,6 +74,9 @@ export const WORKFLOW_MAX_YAML_BYTES = 256 * 1024;
 export const WORKFLOW_MAX_NODES = 100;
 export const WORKFLOW_DEFAULT_MAX_NODE_EXECUTIONS = 1_000;
 export const WORKFLOW_MAX_NODE_EXECUTIONS = 10_000;
+export const WORKFLOW_UNLIMITED_NODE_EXECUTIONS = "unlimited" as const;
+export type WorkflowMaxNodeExecutions = number | typeof WORKFLOW_UNLIMITED_NODE_EXECUTIONS;
+export const UNLIMITED_ALLOWED_NODE_TYPES = ["script", "wait", "decision", "messaging", "terminal"] as const;
 export const SCRIPT_DEFAULT_TIMEOUT_SECONDS = 300;
 export const SCRIPT_MAX_TIMEOUT_SECONDS = 3_600;
 export const TERMINAL_OUTCOMES = ["succeeded", "blocked", "failed", "cancelled"] as const;
@@ -519,7 +522,7 @@ export interface WorkflowIR extends WorkflowIRAnnotations {
      * maxNodeExecutions, and an optional run deadline: timeoutSeconds, counted from when the run begins,
      * with its policy onExceeded (expired: the run ends failed with timed_out). Both are absent without a deadline.
      */
-    limits: { maxNodeExecutions: number; timeoutSeconds?: number; onExceeded?: typeof WORKFLOW_RUN_ON_EXCEEDED[number] };
+    limits: { maxNodeExecutions: WorkflowMaxNodeExecutions; timeoutSeconds?: number; onExceeded?: typeof WORKFLOW_RUN_ON_EXCEEDED[number] };
     schemaDefs: Record<string, JsonValue>;
     /** The root contracts (an empty map when there are none). Its messaging states name them. */
     contracts: Record<string, WorkflowIRContract>;
@@ -1917,6 +1920,17 @@ function checkGraph(ir: { initial: string; catchAll: string | null; nodes: Recor
     }
 }
 
+function unlimitedDisallowedNode(node: WorkflowIRNode): { kind: string; field: "type" | "mode" } | null {
+    if (node.type === "messaging") {
+        return node.mode === "request" ? { kind: "messaging request", field: "mode" } : null;
+    }
+    if (!(UNLIMITED_ALLOWED_NODE_TYPES as readonly string[]).includes(node.type)) {
+        return { kind: node.type, field: "type" };
+    }
+    return null;
+}
+
+// TLA+: docs/formal/workflow/unlimited/WorkflowUnlimitedRetention.tla PreparePlan
 /** Compile one document. Never throws for document content; returns diagnostics instead. */
 export function compileWorkflow(yaml: string): WorkflowCompileResult {
     const diagnostics = new Diagnostics();
@@ -2044,7 +2058,7 @@ export function compileWorkflow(yaml: string): WorkflowCompileResult {
         }
     }
 
-    let maxNodeExecutions = WORKFLOW_DEFAULT_MAX_NODE_EXECUTIONS;
+    let maxNodeExecutions: WorkflowMaxNodeExecutions = WORKFLOW_DEFAULT_MAX_NODE_EXECUTIONS;
     // A run deadline: seconds from when the run begins, and what happens when it passes.
     let runDeadline: { timeoutSeconds: number; onExceeded: typeof WORKFLOW_RUN_ON_EXCEEDED[number] } | null = null;
     if (root.limits !== undefined) {
@@ -2053,8 +2067,10 @@ export function compileWorkflow(yaml: string): WorkflowCompileResult {
             checkKeys(root.limits, ["maxNodeExecutions", "timeoutSeconds", "onExceeded"], "limits", diagnostics);
             const value = root.limits.maxNodeExecutions;
             if (value !== undefined) {
-                if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > WORKFLOW_MAX_NODE_EXECUTIONS) {
-                    diagnostics.error("WORKFLOW_FIELD_INVALID", "limits.maxNodeExecutions", `maxNodeExecutions must be an integer from 1 to ${WORKFLOW_MAX_NODE_EXECUTIONS}.`
+                if (value === WORKFLOW_UNLIMITED_NODE_EXECUTIONS) {
+                    maxNodeExecutions = WORKFLOW_UNLIMITED_NODE_EXECUTIONS;
+                } else if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > WORKFLOW_MAX_NODE_EXECUTIONS) {
+                    diagnostics.error("WORKFLOW_FIELD_INVALID", "limits.maxNodeExecutions", `maxNodeExecutions must be '${WORKFLOW_UNLIMITED_NODE_EXECUTIONS}' or an integer from 1 to ${WORKFLOW_MAX_NODE_EXECUTIONS}.`
                         + ` The default is ${WORKFLOW_DEFAULT_MAX_NODE_EXECUTIONS}; every state visit counts, including waits, branches and terminals.`
                         + " Reserve visits for the exit path and end loops before the limit; see workflow-polling.");
                 } else maxNodeExecutions = value;
@@ -2245,6 +2261,26 @@ export function compileWorkflow(yaml: string): WorkflowCompileResult {
         }
         const nodeIds = new Set(entries.map(([id]) => id));
         for (const [id, rawNode] of entries) compileState(id, rawNode, nodeIds, null, diagnostics);
+        if (maxNodeExecutions === WORKFLOW_UNLIMITED_NODE_EXECUTIONS) {
+            for (const [id, rawNode] of entries) {
+                const compiled = nodes[id];
+                const disallowed = compiled !== undefined
+                    ? unlimitedDisallowedNode(compiled)
+                    : isJsonObject(rawNode) && typeof rawNode.type === "string"
+                        ? (rawNode.type === "messaging"
+                            ? (rawNode.mode === "request" ? { kind: "messaging request", field: "mode" as const } : null)
+                            : (SUPPORTED_NODE_TYPES as readonly string[]).includes(rawNode.type)
+                                && !(UNLIMITED_ALLOWED_NODE_TYPES as readonly string[]).includes(rawNode.type)
+                                ? { kind: rawNode.type, field: "type" as const }
+                                : null)
+                        : null;
+                if (disallowed !== null) {
+                    diagnostics.error("WORKFLOW_FIELD_INVALID", `states.${id}.${disallowed.field}`,
+                        `state '${id}' uses ${disallowed.kind}, which is not supported when limits.maxNodeExecutions is '${WORKFLOW_UNLIMITED_NODE_EXECUTIONS}';`
+                        + " allowed types are script, wait, decision, messaging send, messaging receive and terminal.");
+                }
+            }
+        }
         // State ids are unique across the workflow, body states included (a node execution names its state by id).
         const seen = new Set(nodeIds);
         for (const [bodyId, parallel] of bodyOf) {
@@ -2901,6 +2937,7 @@ function storedClockWait(value: unknown): WorkflowIRClockWait | null {
     };
 }
 
+// TLA+: docs/formal/workflow/unlimited/WorkflowUnlimitedRetention.tla PreparePlan
 export function parseWorkflowIr(value: JsonValue): WorkflowIR {
     need(isJsonObject(value), "stored IR is not an object");
     need(value.irVersion === WORKFLOW_IR_VERSION, `stored IR version ${String(value.irVersion)} is not supported by this worker`);
@@ -2910,7 +2947,12 @@ export function parseWorkflowIr(value: JsonValue): WorkflowIR {
     need(typeof value.name === "string" && typeof value.version === "string" && typeof value.initial === "string"
         && nullableString(value.description) && nullableString(value.inputsSchema) && nullableString(rootOutputSchema)
         && nullableString(catchAll), "stored IR header is invalid");
-    need(isJsonObject(value.limits) && typeof value.limits.maxNodeExecutions === "number", "stored IR limits are invalid");
+    need(isJsonObject(value.limits), "stored IR limits are invalid");
+    const rawMaxNodeExecutions = value.limits.maxNodeExecutions;
+    const maxNodeExecutions: WorkflowMaxNodeExecutions = rawMaxNodeExecutions === WORKFLOW_UNLIMITED_NODE_EXECUTIONS
+        ? WORKFLOW_UNLIMITED_NODE_EXECUTIONS
+        : (need(typeof rawMaxNodeExecutions === "number" && Number.isSafeInteger(rawMaxNodeExecutions) && rawMaxNodeExecutions >= 1,
+            "stored IR limits are invalid"), rawMaxNodeExecutions);
     // A run deadline is stored with both its fields, or neither.
     const deadlineSeconds = value.limits.timeoutSeconds;
     const onExceeded = value.limits.onExceeded;
@@ -3201,13 +3243,20 @@ export function parseWorkflowIr(value: JsonValue): WorkflowIR {
     need(!bodyMembers.has(value.initial), "stored IR initial state is a body state");
     need(catchAll === null || Object.hasOwn(nodes, catchAll), "stored IR catch-all state is missing");
     need(catchAll === null || !bodyMembers.has(catchAll), "stored IR catch-all state is a body state");
+    if (maxNodeExecutions === WORKFLOW_UNLIMITED_NODE_EXECUTIONS) {
+        for (const node of Object.values(nodes)) {
+            const disallowed = unlimitedDisallowedNode(node);
+            need(disallowed === null,
+                `stored IR state ${node.id} uses ${disallowed?.kind}, which is not supported when limits.maxNodeExecutions is '${WORKFLOW_UNLIMITED_NODE_EXECUTIONS}'`);
+        }
+    }
     need(!Object.hasOwn(value, "notes") || validNote(value.notes), "stored IR root notes are invalid");
     return {
         irVersion: WORKFLOW_IR_VERSION, apiVersion: WORKFLOW_API_VERSION, name: value.name, version: value.version,
         description: value.description, initial: value.initial, initialInput: value.initialInput,
         ...(typeof value.notes === "string" ? { notes: value.notes } : {}),
         inputsSchema: value.inputsSchema, outputSchema: rootOutputSchema, catchAll,
-        limits: { maxNodeExecutions: value.limits.maxNodeExecutions,
+        limits: { maxNodeExecutions,
             ...(typeof deadlineSeconds === "number" ? { timeoutSeconds: deadlineSeconds, onExceeded: "expired" as const } : {}) },
         schemaDefs, contracts, nodes,
     };

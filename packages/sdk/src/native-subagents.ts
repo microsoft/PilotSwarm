@@ -112,6 +112,34 @@ Native tasks inherit the parent model, reasoning effort and context tier.
 Omit the model, reasoning_effort, and context_tier arguments; overrides are unavailable.
 `;
 
+/**
+ * The same guidance for a session with a sandbox. `tasks` are the native tasks that this sandbox admits, with their
+ * tools. Null without any: the session then has no `task` tool.
+ */
+export function sandboxNativeTaskGuidance(tasks: ReadonlyMap<string, ReadonlySet<string>>): string | null {
+    if (tasks.size === 0) return null;
+    const lines = [...tasks].map(([name, tools]) => {
+        const use = name === "swarm-explore" ? " performs bounded investigation"
+            : name !== "swarm-task" ? "" : tools.has("bash") ? " performs bounded commands or builds" : " performs bounded work with files, without a shell";
+        const more = [...tools].filter(tool => !childTools.has(tool));
+        return `- task(agent_type="${name}", mode="sync")${use}${more.length ? `, also with ${more.join(", ")}` : ""}.`;
+    });
+    return `
+## Native local delegation
+This session has these native tasks, and no others:
+${lines.join("\n")}
+Use them to keep verbose, verdict-shaped work out of your own context: test runs and failure triage,
+log or diff reading, searches, debug loops. Ask for a short verdict, the evidence
+(file:line, counts, artifact paths) and what remains uncertain.
+A native task runs in this session's sandbox with tools of that sandbox. It shares its files and your turn budget, and returns its result directly.
+It has no MCP servers. It cannot delegate, schedule work or leave a command running.
+Provide the objective, relevant instructions, exact scope, input locations and expected evidence.
+Files of a durable parent or sibling may not be in this sandbox: get published artifacts with read_artifact(toFile) first.
+Durable child contracts, timers and complete_agent apply only to spawn_agent children.
+Native tasks inherit your model and settings: omit the model, reasoning_effort, and context_tier arguments.
+`;
+}
+
 export function nativeSubagentGuidance(access?: NativeTaskAccess, version: "v1" | "v2" = "v1"): string {
     if (!access) return version === "v2" ? NATIVE_SUBAGENT_GUIDANCE_V2 : NATIVE_SUBAGENT_GUIDANCE;
     const profiles = version === "v2"

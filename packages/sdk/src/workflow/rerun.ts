@@ -1419,8 +1419,10 @@ export function checkRerunCompatibility(input: {
     }
 
     // C8: maxNodeExecutions (plus maxVisits for supplied visit V')
+    // TLA+: docs/formal/workflow/unlimited/WorkflowUnlimitedRetention.tla RerunAttempt
+    // TLA+: docs/formal/workflow/rerun/WorkflowRerun.tla ClaimRerun
     const neededPreCut = reused.length + (mode === "supply" ? 1 : 0);
-    if (neededPreCut >= targetIr.limits.maxNodeExecutions) {
+    if (typeof targetIr.limits.maxNodeExecutions === "number" && neededPreCut >= targetIr.limits.maxNodeExecutions) {
         problems.push({
             code: "limit_too_low",
             stateId: null,

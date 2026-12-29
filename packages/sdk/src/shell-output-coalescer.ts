@@ -51,12 +51,8 @@ interface Pending {
     timer: ReturnType<typeof setTimeout> | null;
 }
 
-/** Slice `text` to at most `maxBytes` UTF-8 bytes without splitting multi-byte code points. */
-function truncateUtf8(text: string, maxBytes: number): string {
-    if (maxBytes <= 0 || !text) return "";
-    const buf = Buffer.from(text, "utf8");
-    if (buf.length <= maxBytes) return text;
-    let end = maxBytes;
+/** The longest length up to `end` that does not split the last UTF-8 character of `buf`. */
+export function utf8Boundary(buf: Uint8Array, end: number): number {
     let lead = end - 1;
     while (lead >= 0 && end - lead <= 3 && (buf[lead]! & 0xc0) === 0x80) {
         lead--;
@@ -64,9 +60,17 @@ function truncateUtf8(text: string, maxBytes: number): string {
     if (lead >= 0 && (buf[lead]! & 0x80) !== 0) {
         const b = buf[lead]!;
         const needed = (b & 0xe0) === 0xc0 ? 2 : (b & 0xf0) === 0xe0 ? 3 : (b & 0xf8) === 0xf0 ? 4 : 1;
-        if (end - lead < needed) end = lead;
+        if (end - lead < needed) return lead;
     }
-    return buf.subarray(0, end).toString("utf8");
+    return end;
+}
+
+/** Slice `text` to at most `maxBytes` UTF-8 bytes without splitting multi-byte code points. */
+export function truncateUtf8(text: string, maxBytes: number): string {
+    if (maxBytes <= 0 || !text) return "";
+    const buf = Buffer.from(text, "utf8");
+    if (buf.length <= maxBytes) return text;
+    return buf.subarray(0, utf8Boundary(buf, maxBytes)).toString("utf8");
 }
 
 export class ShellOutputCoalescer {

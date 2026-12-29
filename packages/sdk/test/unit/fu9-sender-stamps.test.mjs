@@ -140,6 +140,7 @@ function eventSession() {
         sessionId: "owner-1",
         client: {
             _workflowStoreOrNull: () => null,
+            _assertSessionNotDetached: async () => {},
             _getDuroxideClient: () => ({ enqueueEvent: async (instanceId, queue, payload) => { enqueued.push({ instanceId, queue, payload: JSON.parse(payload) }); } }),
         },
     });

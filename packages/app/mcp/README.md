@@ -362,7 +362,7 @@ with `get_capabilities` to see the shape of this server.
 
 | Tool | Description |
 |------|-------------|
-| `create_session` | Create a new PilotSwarm session, optionally bound to a named agent |
+| `create_session` | Create a new PilotSwarm session, optionally bound to a named agent and an explicit `toolsSandbox` placement (`{ kind: "null" }`, `{ kind: "dedicated", profileId }`, or `{ kind: "shared", sandboxId }`) |
 | `send_message` | Send a fire-and-forget message to a session |
 | `send_and_wait` | Send a message and wait for the response (default timeout: 120 s) |
 | `send_answer` | Answer a pending `input_required` question in a session |
@@ -378,6 +378,26 @@ with `get_capabilities` to see the shape of this server.
 | `list_session_shares` | Owner/admin listing of targeted grants on a session tree |
 | `list_known_users` | Bounded member directory used to resolve a grantee; helper only, not an allowlist |
 | `list_authz_audit` | Owner audit for one session or admin fleet-wide authorization audit |
+
+### ToolsSandbox Management
+
+All ToolsSandbox tools derive their schemas directly from the shared Web API operation table and pass service refusal codes (`INVALID_INPUT`, `PROFILE_UNAVAILABLE`, `NAME_IN_USE`, `IDEMPOTENCY_CONFLICT`, `WORKSPACE_MISMATCH`, `WORKSPACE_BUSY`, `SANDBOX_IN_USE`, `SANDBOX_DETACHED`, `VERSION_CONFLICT`, `FORBIDDEN`, `NOT_FOUND`) through unchanged. Direct-mode (`--store`) sandbox calls require explicit `PILOTSWARM_MCP_ACTOR_PROVIDER` and `PILOTSWARM_MCP_ACTOR_SUBJECT` (and `PILOTSWARM_MCP_SANDBOX_ADMIN=true` for admin tools); use `--api-url` to access the deployment's full provider and host admin catalog.
+
+| Tool | Description |
+|------|-------------|
+| `list_tools_sandbox_profiles` | List permitted sandbox profiles and effective Worker, Dedicated, or Shared defaults. `unavailableReason` says why your account cannot use a profile. `whenToChoose` and `whatToExpect` are the provider's texts for people |
+| `get_tools_sandbox_defaults` | Read deployment, user, and effective sandbox defaults |
+| `set_tools_sandbox_default` | Set a user or deployment default (deployment scope requires admin and forbids shared sandboxes) |
+| `create_tools_sandbox` | Create a named shared sandbox with an owner-scoped `idempotencyKey` and retain its workspace |
+| `list_tools_sandboxes` | List only the caller's own named sandboxes |
+| `get_tools_sandbox` | Inspect one owned sandbox (pinned profile, workspace, members, state, version, pending cleanup) |
+| `detach_tools_sandbox_session` | Permanently detach a bound session from an owned named sandbox with optimistic `version` check |
+| `delete_tools_sandbox` | Delete an owned named sandbox when zero active or detaching members remain |
+| `retire_tools_sandbox` **[admin]** | Preview (`dryRun: true`) or retire a named sandbox while preserving workspace files |
+| `stop_tools_sandbox_compute` | Stop the compute of an owned sandbox with an optimistic `version` check. Mounted workspace files stay; other files in the sandbox are cleared. An unrestricted admin can also stop another owner's sandbox |
+| `restart_tools_sandbox` | Restart the sandbox of a session: everything that runs in it ends, and it starts again with the same folders. Returns when it runs, or after 2 minutes |
+| `list_admin_contributions` **[admin]** | List startup-registered host administrative extensions (empty when no host extension is registered) |
+| `invoke_admin_operation` **[admin]** | Invoke one startup-registered host administrative operation (also published as snake_case tools when registered) |
 
 ### Turn & Queue Control
 

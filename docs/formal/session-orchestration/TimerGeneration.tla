@@ -24,7 +24,8 @@ PromptChangesSchedule ==
     /\ phase' = "old-fire"
     /\ UNCHANGED <<now, firedGeneration, earlyFire, firstRun>>
 
-\* The queued old fire runs next. processTimer reads the current schedule.
+\* The queued old fire runs next. processTimer reads the current schedule. With CheckGeneration
+\* (since 1.0.90), a turn that changes the schedule has removed this fire from the queue.
 OldFireRuns ==
     /\ phase = "old-fire"
     /\ LET run == schedule # 0 /\ (~CheckGeneration \/ schedule = 1)

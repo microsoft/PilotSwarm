@@ -10,6 +10,7 @@
     "test/local/context-usage.test.js",
     "test/local/copilot-chat-completions-live.test.js",
     "test/local/copilot-integration-id-live.test.js",
+    "test/local/everyday-work-real-model.test.js",
     "test/local/inspect-tools.test.js",
     "test/local/knowledge-pipeline.test.js",
     "test/local/kv-transport.test.js",

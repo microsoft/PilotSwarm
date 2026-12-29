@@ -368,6 +368,7 @@ describe("the canvasWorkspace call", () => {
             artifactStore: { downloadArtifactText: async (sessionId, filename) => { assert.equal(filename, "canvas.html"); return html; } },
         });
         client._started = true;
+        client._toolsSandboxService = { assertSessionNotDetached: async () => {} };
         client._catalog = {
             getSessionCanvases: async () => [{ slot: 1, latestRev: rev }],
             // The draw event: new draws carry the page's checked block;

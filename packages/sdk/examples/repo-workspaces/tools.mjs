@@ -41,6 +41,7 @@ export function createRepoTools({ serviceUrl, getCatalog }) {
     return [
         {
             name: "create_session_clone",
+            sandboxTrustedControl: true,
             description:
                 "Make a clone of a repo for this session tree (or return the existing one) and give back its workspace "
                 + "record { root, folder }. Then call set_session_workspace with it to work there, or pass it to "
@@ -60,6 +61,7 @@ export function createRepoTools({ serviceUrl, getCatalog }) {
         },
         {
             name: "list_session_clones",
+            sandboxTrustedControl: true,
             description: "List this session tree's repo clones and their workspace records, when each was last used, "
                 + "and the clones that were removed (when, why, and their last branch and commit).",
             parameters: { type: "object", properties: {} },
@@ -68,6 +70,7 @@ export function createRepoTools({ serviceUrl, getCatalog }) {
         },
         {
             name: "remove_session_clone",
+            sandboxTrustedControl: true,
             description: "Delete one of this session tree's clones. Refused while any session is using it. Uncommitted work is lost.",
             parameters: {
                 type: "object",

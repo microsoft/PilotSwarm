@@ -789,7 +789,8 @@ export class WebhookRuntime {
         if (code === "SESSION_TERMINAL" || code === "NOT_FOUND" || code === "ORCHESTRATION_VERSION_RETIRED") {
             return "target_terminal";
         }
-        if (code === "SIGNALS_UNSUPPORTED") {
+        // A session detached from its ToolsSandbox never accepts work again.
+        if (code === "SIGNALS_UNSUPPORTED" || code === "SANDBOX_DETACHED") {
             return "target_terminal";
         }
         if (code === "WEBHOOK_DISABLED" || code === "WEBHOOK_CONNECTOR_DISABLED" || code === "WEBHOOK_BINDING_DISABLED") {

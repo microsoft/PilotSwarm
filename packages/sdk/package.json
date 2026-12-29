@@ -18,6 +18,10 @@
             "types": "./dist/telemetry.d.ts",
             "import": "./dist/telemetry.js"
         },
+        "./testing": {
+            "types": "./dist/testing/index.d.ts",
+            "import": "./dist/testing/index.js"
+        },
         "./package.json": "./package.json"
     },
     "scripts": {

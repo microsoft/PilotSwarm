@@ -275,10 +275,55 @@ async function stoppedState(run: GitRun, files: WorkspaceGitFile[]): Promise<"me
     return rebase.ok ? "rebase" : null;
 }
 
-async function status(run: GitRun, since: unknown): Promise<Record<string, any>> {
+function matchGlobLinear(text: string, pattern: string): boolean {
+    let ti = 0;
+    let pi = 0;
+    let starIdx = -1;
+    let matchIdx = 0;
+    while (ti < text.length) {
+        if (pi < pattern.length && (pattern[pi] === "?" || pattern[pi] === text[ti])) {
+            ti += 1;
+            pi += 1;
+        } else if (pi < pattern.length && pattern[pi] === "*") {
+            starIdx = pi;
+            matchIdx = ti;
+            pi += 1;
+        } else if (starIdx !== -1) {
+            pi = starIdx + 1;
+            matchIdx += 1;
+            ti = matchIdx;
+        } else {
+            return false;
+        }
+    }
+    while (pi < pattern.length && pattern[pi] === "*") pi += 1;
+    return pi === pattern.length;
+}
+
+function matchesTransientBasename(filePath: string, patterns?: readonly string[]): boolean {
+    if (!patterns || patterns.length === 0 || !filePath) return false;
+    const slash = filePath.lastIndexOf("/");
+    const base = slash >= 0 ? filePath.slice(slash + 1) : filePath;
+    if (!base) return false;
+    for (const pattern of patterns) {
+        if (!pattern || pattern.includes("/") || pattern.includes("\\")) continue;
+        const collapsed = pattern.replace(/\*+/g, "*");
+        if (!/[^*?]/.test(collapsed)) continue;
+        if (matchGlobLinear(base, collapsed)) return true;
+    }
+    return false;
+}
+
+function filterTransientUntracked(files: WorkspaceGitFile[], patterns?: readonly string[]): WorkspaceGitFile[] {
+    if (!patterns || patterns.length === 0) return files;
+    return files.filter((file) => !(file.letter === "U" && matchesTransientBasename(file.path, patterns)));
+}
+
+async function status(run: GitRun, since: unknown, transientEntryPatterns?: readonly string[]): Promise<Record<string, any>> {
     const listed = await output(run, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=normal", "--ignore-submodules=all"]);
     if (!listed.ok) return { repo: true, available: false, reason: listed.stderr.trim() || "git status failed" };
-    const parsed = parseGitStatus(listed.text);
+    const parsedRaw = parseGitStatus(listed.text);
+    const parsed = { ...parsedRaw, files: filterTransientUntracked(parsedRaw.files, transientEntryPatterns) };
     const base = {
         repo: true, available: true, head: parsed.head, branch: parsed.branch, upstream: parsed.upstream, ahead: parsed.ahead, behind: parsed.behind,
         // On a commit (detached): the branch it came from, to go back to.
@@ -395,7 +440,7 @@ async function tabStash(run: GitRun): Promise<{ ref: string; message: string } |
  * and changes nothing, unless `stash` is true: then it stashes them first,
  * and restore puts them back. Ignored files stay where they are.
  */
-async function checkout(run: GitRun, call: Record<string, unknown>): Promise<Record<string, any>> {
+async function checkout(run: GitRun, call: Record<string, unknown>, transientEntryPatterns?: readonly string[]): Promise<Record<string, any>> {
     const C = WORKSPACE_FILE_ERROR_CODES;
     let target: string;
     let label: string;
@@ -419,7 +464,7 @@ async function checkout(run: GitRun, call: Record<string, unknown>): Promise<Rec
     }
     const listed = await output(run, ["status", "--porcelain=v2", "-z", "--untracked-files=normal", "--ignore-submodules=all"]);
     if (!listed.ok) return { repo: true, available: true, done: false, error: listed.stderr.trim() || "git status failed" };
-    const changes = parseGitStatus(listed.text).files.length;
+    const changes = filterTransientUntracked(parseGitStatus(listed.text).files, transientEntryPatterns).length;
     const head = await output(run, ["rev-parse", "--abbrev-ref", "HEAD"], 4096);
     const from = head.text.trim() === "HEAD" ? (await output(run, ["rev-parse", "--short", "HEAD"], 4096)).text.trim() : head.text.trim();
     if (changes && call.stash !== true) return { repo: true, available: true, done: false, needsStash: true, changes };
@@ -495,17 +540,24 @@ async function fileAt(run: GitRun, rev: unknown, value: unknown): Promise<Record
  * repository. `run` runs git there (the canvas commands' local runner).
  * A repository the runner refuses answers { available: false, reason }.
  */
-export async function workspaceGit(run: GitRun, call: Record<string, unknown>): Promise<Record<string, any>> {
+export async function workspaceGit(
+    run: GitRun,
+    call: Record<string, unknown>,
+    opts?: { transientEntryPatterns?: readonly string[] },
+): Promise<Record<string, any>> {
     const what = call?.what;
     if (!(WORKSPACE_GIT_WHAT as readonly unknown[]).includes(what)) {
         throw workspaceFileError(WORKSPACE_FILE_ERROR_CODES.PATH_INVALID, `git call "what" must be ${WORKSPACE_GIT_WHAT.join(", ")}`);
     }
+    // Only trusted opts.transientEntryPatterns from the workspace descriptor is accepted;
+    // never read transientEntryPatterns from the untrusted request body `call`.
+    const transientEntryPatterns = opts?.transientEntryPatterns;
     try {
-        if (what === "status") return await status(run, call.since);
+        if (what === "status") return await status(run, call.since, transientEntryPatterns);
         if (what === "log") return await log(run, call.skip);
         if (what === "file") return await fileAt(run, call.rev, call.path);
         if (what === "compare") return await compare(run, call.from, call.to);
-        if (what === "checkout") return await checkout(run, call);
+        if (what === "checkout") return await checkout(run, call, transientEntryPatterns);
         if (what === "restore") return await restore(run);
         return await show(run, call.sha);
     } catch (error: any) {

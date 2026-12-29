@@ -34,7 +34,7 @@ export const elapse = (ms) => ({ elapseMs: ms });
  * @param {object[]} script
  * @param {{ start?: object, version?: string, stopAt?: string, turn?: (input: object, log: object) => any,
  *     childStatus?: (nowMs: number, log: object) => string, eager?: boolean, maxExecutions?: number, nowMs?: number, kv?: Map<string, any>,
- *     activityMs?: (name: string, input: object) => number, activity?: (name: string, input: object) => any }} [options]
+ *     activityMs?: (name: string, input: object) => number, activity?: (name: string, input: object) => any, status?: (text: string) => void }} [options]
  *   `turn` gives a turn's result, or throws; `stopAt` ends the run at the first continue-as-new to that version. `activityMs` is
  *   how long an activity takes, `clockReadMs` a clock read and `restartMs` a continue-as-new, zero by default; `activity` answers other activities first, or throws.
  */
@@ -94,6 +94,7 @@ export async function driveSession(script, options = {}) {
                 if (key.startsWith(COMMAND_RESPONSE_PREFIX)) log.answers.push({ atMs: log.nowMs - startedAt, ...JSON.parse(value) });
             },
             clearValue: (key) => void kv.delete(key),
+            setCustomStatus: (text) => options.status?.(text),
             scheduleTimer: (ms) => ({ timer: ms }), dequeueEvent: () => ({ dequeue: true }), race: (...sides) => ({ race: sides }),
             scheduleActivity: call, scheduleActivityOnSession: (name, payload) => call(name, payload),
             continueAsNewVersioned: (next, to) => ({ next: structuredClone(next), to }),

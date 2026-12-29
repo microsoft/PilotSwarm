@@ -247,6 +247,8 @@ All activity bodies are one-liners. All logic lives in `ManagedSession` (turn ex
 
 The Web API is part of the existing portal process (port 3001), not a separate service — existing ingress covers `/api/v1` and `/api/v1/ws`, and readiness stays `/api/health`. A portal or SDK user needs exactly one value: the portal URL. Workers never go through the API — they speak SQL and blob directly. Operators can still pass `--store "$DATABASE_URL"` to `pilotswarm agents` as a break-glass path, but Web API mode is the supported path.
 
+**Where the tools run.** In this picture, a worker also runs the tools of its sessions. A session can instead run them in a [tool sandbox](../sandboxes/architecture.md): compute of its own that a provider of the host makes. The `CopilotSession`, the model calls and the platform tools stay on the worker. A command in a sandbox goes on when its worker stops, and the next worker takes its result.
+
 ### 3.3 Data Flow Summary
 
 | Flow | Path | Mechanism | Durable? |

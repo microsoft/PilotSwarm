@@ -466,6 +466,40 @@ The same classifier handles both `runTurn` throws and `TurnResult` of type
 toward the same retry budget as thrown errors; returned authentication failures
 stop immediately with the fix-your-key guidance rather than entering retry.
 
+**The first message of a system agent (1.0.90)** has no last attempt, because the
+agent sets its timer in this turn. While `state.firstMessageOwed` is set, every
+failure of the table except the missing session state takes the "any other error"
+way, also a sign-in error and an error with `retryable: false`: an admin can
+correct the key or the model meanwhile. The pauses are 15 s, 30 s, 1, 2 and 4
+minutes, then 5 minutes each. The attempt is the same turn, kept in
+`state.ownedRetry`. The pause is a wait with the gate `first_message`, so commands
+go on, and a message starts the next attempt at once. The row has the state
+`error`, and its text gives the time of the next attempt. `session.error` comes
+once, after the third attempt. A change of the model starts the next attempt, and
+no other turn. A first message that began on an older version keeps its three
+attempts.
+
+A Stop of this turn is no answer to the message either. The message comes again
+after 5 minutes in the same way, as a turn with a new name. The parent hears of
+no failure, and the count of the attempts begins anew. The Stop of any other turn
+is final.
+
+**A schedule after a turn that failed for good (1.0.90, issue \#614).**
+`scheduleGoesOn` is the last step of every such turn. If the session has a `cron`
+or `cron_at` schedule, it arms the next wake-up as after a turn that worked: at
+its normal time, or after the rest of an interrupted interval. A failed wake-up of
+`cron_at` counts for `max_fires`. The status stays `error` until a turn works.
+A sub-agent tells its parent once when it begins to fail (`state.failureTold`),
+for every kind of failure but a sign-in error. It tells it again after a turn
+worked, or when a message came.
+
+**What a failed turn did (1.0.90).** An error result carries the schedule changes
+(`cron`, `cron_at`, set and cancel) and the folder changes that the tools accepted
+before the failure (`acceptedChanges` in `managed-session.ts`). They apply before
+the next attempt. So a cancelled schedule does not come back, and a schedule that
+the agent set is there. When a turn sets or cancels a schedule, a fire of the old
+one that still waits in the queue goes with it.
+
 #### Copilot runtime loss
 
 When the Copilot runtime child of a pooled client exits during a turn (an OOM
@@ -500,6 +534,12 @@ before the exit keeps its type. Before it returns, the worker:
 - drops the warm session (`invalidateWarmSession`, with a bounded destroy);
 - skips the snapshot commit and leaves the turn sentinel dirty, emitting
   `session.snapshot_unpublished { reason: "transport_loss" }`.
+
+A turn that ends with an error before its model ran (`notRun: true`, for example
+because its sandbox gave no answer) has nothing to save. It skips the commit in
+the same way, with the reason `not_run`. The orchestration keeps what came with
+the prompt for the next attempt, as after a gate refusal: held prompts, their
+images and the workspace notes (`modelGotPrompt` in `orchestration/turn.ts`).
 
 Other warm sessions on the same runtime are dropped when they are next used, by
 a turn or by a spawn or workflow capture. The idle eviction sweep, the one

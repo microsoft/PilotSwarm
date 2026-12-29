@@ -21,6 +21,8 @@ import {
     type FactStore,
     type EnhancedFactStore,
     type GraphStore,
+    type SerializableAdminContribution,
+    type ToolsSandboxCallerPrincipal,
 } from "pilotswarm-sdk";
 import { ApiClient } from "pilotswarm-sdk/api";
 import { createApiTokenProvider } from "./auth.js";
@@ -137,6 +139,13 @@ interface ServerContextBase {
      * hardcoding their names.
      */
     systemAgentIds: Set<string>;
+    /**
+     * Trusted startup-registered host AdminContributions discovered at boot
+     * (admin sessions only; empty when no host contribution is registered).
+     */
+    adminContributions?: readonly SerializableAdminContribution[];
+    /** Optional explicit direct-mode caller principal for ToolsSandbox operations (tests/direct mode). */
+    toolsSandboxCaller?: ToolsSandboxCallerPrincipal;
     /**
      * Re-query the management API to refresh `systemAgentIds`. Tool/resource
      * handlers may call this when they suspect the list has drifted (e.g. a
@@ -391,6 +400,25 @@ export async function createContext(opts: CreateContextOptions): Promise<ServerC
     }
     await refreshSystemAgentIds();
 
+    let adminContributions: readonly SerializableAdminContribution[] = [];
+    if (admin) {
+        try {
+            if (handles.web) {
+                const listed = await handles.web.listAdminContributions();
+                if (Array.isArray(listed?.contributions)) {
+                    adminContributions = listed.contributions;
+                }
+            } else {
+                const reg = (mgmt as any).getAdminContributionRegistry?.();
+                if (reg && typeof reg.listSerializable === "function") {
+                    adminContributions = reg.listSerializable();
+                }
+            }
+        } catch {
+            adminContributions = [];
+        }
+    }
+
     return {
         client,
         mgmt,
@@ -400,6 +428,7 @@ export async function createContext(opts: CreateContextOptions): Promise<ServerC
         enhancedFacts,
         graph,
         admin,
+        adminContributions,
         // A typo in a RESTRICTION flag must not resolve to the most permissive
         // tier. Only the three documented values are accepted.
         agentMgmt: ((): "off" | "read" | "full" => {

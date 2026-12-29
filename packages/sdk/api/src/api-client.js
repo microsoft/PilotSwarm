@@ -49,6 +49,8 @@ function errorExtras(error) {
         ...(Object.prototype.hasOwnProperty.call(error, "etag") && (error.etag === null || typeof error.etag === "string") ? { etag: error.etag } : {}),
         ...(Number.isFinite(error.size) ? { size: error.size } : {}),
         ...(error.details !== undefined && error.details !== null ? { details: error.details } : {}),
+        ...(typeof error.retryable === "boolean" ? { retryable: error.retryable } : {}),
+        ...(Number.isFinite(error.retryAfterMs) ? { retryAfterMs: error.retryAfterMs } : {}),
     };
 }
 

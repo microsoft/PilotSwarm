@@ -12,10 +12,13 @@
  * Every turn the file is read again, so edits take effect. A loaded agent or
  * skill wins over the repo's and the person's own of the same name.
  */
+import { isBelowSandboxHomeFolder } from "./tools-sandbox.js";
 import path from "node:path";
 import type { WorkspaceLoad } from "./capability-catalog.js";
 import { readWorkspaceFiles, type WorkspaceFileResult } from "./workspace-check.js";
 import { parseRepoAgentFile, type AdoptionSource } from "./workspace-repo-agents.js";
+import { frontmatterFields } from "./skills.js";
+import { translateWindowsSandboxPathForWorker } from "./tools-sandbox-windows-path.js";
 
 /** A folder this turn attached: where its root is, and where the folder is. */
 export interface AttachedFolder { root: string; rootPath: string; path: string }
@@ -41,11 +44,24 @@ const within = (child: string, parent: string) => child === parent || child.star
  * folder. It must be inside an attached folder (the deepest one that holds
  * it wins). The load keeps the path relative to that folder's root.
  */
-export function resolveLoadPath(input: unknown, folders: AttachedFolder[]):
-    { ok: true; folder: AttachedFolder; absolute: string; rootRelative: string } | { ok: false; reason: string } {
+export function resolveLoadPath(
+    input: unknown,
+    folders: AttachedFolder[],
+    opts?: { readonly sandboxOs?: "linux" | "windows" },
+): { ok: true; folder: AttachedFolder; absolute: string; rootRelative: string } | { ok: false; reason: string } {
     if (typeof input !== "string" || !input.trim() || input.includes("\0")) return { ok: false, reason: "path is required" };
     if (folders.length === 0) return { ok: false, reason: "this session has no attached folders in this turn" };
-    const absolute = path.isAbsolute(input) ? path.normalize(input) : path.resolve(folders[0].path, input);
+    let candidate = input;
+    if (opts?.sandboxOs === "windows") {
+        const translated = translateWindowsSandboxPathForWorker(
+            candidate,
+            folders.map((f) => path.normalize(f.path)),
+            { allowTrailingSeparator: true },
+        );
+        if (!translated.ok) return { ok: false, reason: translated.error };
+        candidate = translated.workerPath;
+    }
+    const absolute = path.isAbsolute(candidate) ? path.normalize(candidate) : path.resolve(folders[0].path, candidate);
     const folder = folders
         .filter((candidate) => within(absolute, path.normalize(candidate.path)))
         .sort((a, b) => b.path.length - a.path.length)[0];
@@ -66,10 +82,7 @@ export function parseSkillFile(folderName: string, content: string): { ok: true;
     if (/^---[ \t]*$/.test(lines[0] ?? "")) {
         const close = lines.findIndex((line, index) => index > 0 && /^---[ \t]*$/.test(line));
         if (close < 0) return { ok: false, reason: "the frontmatter has no closing ---" };
-        for (const line of lines.slice(1, close)) {
-            const pair = /^([A-Za-z][\w-]*)\s*:\s*(.*)$/.exec(line);
-            if (pair) meta[pair[1]] = pair[2].trim().replace(/^(["'])(.*)\1$/, "$2");
-        }
+        meta = frontmatterFields(lines.slice(1, close).join("\n"), { topLevelOnly: true });
         body = lines.slice(close + 1).join("\n");
     }
     const name = meta.name || folderName;
@@ -81,10 +94,18 @@ export function parseSkillFile(folderName: string, content: string): { ok: true;
 /** Read the files behind loads (tools and the per-turn setup share this). */
 export async function readLoadFiles(
     requests: Array<{ kind: "agent" | "skill"; absolute: string; folder: AttachedFolder }>,
-    timeoutMs?: number,
+    timeoutMsOrOpts?: number | { timeoutMs?: number; strictNoFollow?: boolean; windowsCaseCheck?: boolean },
 ): Promise<WorkspaceFileResult[]> {
-    return readWorkspaceFiles(requests.map((request) => ({ kind: request.kind, path: request.absolute, within: request.folder.path })),
-        timeoutMs !== undefined ? { timeoutMs } : {});
+    const opts = typeof timeoutMsOrOpts === "number" ? { timeoutMs: timeoutMsOrOpts } : (timeoutMsOrOpts ?? {});
+    const results = await readWorkspaceFiles(requests.map((request) => ({ kind: request.kind, path: request.absolute, within: request.folder.path, rootPath: request.folder.rootPath })), opts);
+    // A session with a sandbox reads strictly, and may load what sandboxes wrote. A session on the Worker follows none of it.
+    if (opts.strictNoFollow) return results;
+    return results.map((result, index) => {
+        const { absolute } = requests[index];
+        if (![absolute, ...(result.ok ? [result.realPath, result.folder ?? ""] : [])].some(isBelowSandboxHomeFolder)) return result;
+        return { ok: false, reason: `${absolute} is in a folder that tool sandboxes can write, so a session on the Worker does not load it. `
+            + "Your user can move it to .github/skills or .github/agents in their home." };
+    });
 }
 
 export interface ResolvedLoads {
@@ -101,7 +122,7 @@ export interface ResolvedLoads {
  * load whose folder is not attached, or whose file is gone or changed its
  * name, is left out with the reason.
  */
-export async function resolveWorkspaceLoads(loads: WorkspaceLoad[], folders: AttachedFolder[], timeoutMs?: number): Promise<ResolvedLoads> {
+export async function resolveWorkspaceLoads(loads: WorkspaceLoad[], folders: AttachedFolder[], timeoutMsOrOpts?: number | { timeoutMs?: number; strictNoFollow?: boolean; windowsCaseCheck?: boolean }): Promise<ResolvedLoads> {
     const skipped: ResolvedLoads["skipped"] = [];
     const wanted: Array<{ load: WorkspaceLoad; absolute: string; folder: AttachedFolder }> = [];
     for (const load of loads) {
@@ -115,9 +136,9 @@ export async function resolveWorkspaceLoads(loads: WorkspaceLoad[], folders: Att
         }
         wanted.push({ load, absolute: path.join(folder.rootPath, load.path), folder });
     }
-    const results = await readLoadFiles(wanted.map((w) => ({ kind: w.load.kind, absolute: w.absolute, folder: w.folder })), timeoutMs);
+    const results = await readLoadFiles(wanted.map((w) => ({ kind: w.load.kind, absolute: w.absolute, folder: w.folder })), timeoutMsOrOpts);
     const agents: Array<{ file: string; content: string }> = [];
-    const skillFolders: Array<{ name: string; path: string }> = [];
+    const skillFolders: Array<{ name: string; path: string; files?: Array<{ relPath: string; content: string }> }> = [];
     const skillCatalog: ResolvedLoads["skillCatalog"] = [];
     wanted.forEach((w, index) => {
         const file = `${w.load.root}:${w.load.path}`;
@@ -141,7 +162,8 @@ export async function resolveWorkspaceLoads(loads: WorkspaceLoad[], folders: Att
                     reason: parsed.ok ? `the file now names skill "${parsed.name}"; load it again` : parsed.reason });
                 return;
             }
-            skillFolders.push({ name: parsed.name, path: result.folder! });
+            const strict = typeof timeoutMsOrOpts === "object" && timeoutMsOrOpts?.strictNoFollow === true;
+            skillFolders.push({ name: parsed.name, path: result.folder!, ...(strict ? { files: [{ relPath: "SKILL.md", content: result.content }] } : {}) });
             skillCatalog.push({ name: parsed.name, description: parsed.description, prompt: parsed.body });
         }
     });

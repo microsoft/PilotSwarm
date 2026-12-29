@@ -1,6 +1,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
+import { placePass } from "./test/helpers/place/plugin.mjs";
 import { runtimeProviderFromEnv, vitestTimeouts } from "./test/helpers/time-scale.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -10,8 +11,13 @@ const maxWorkers = Number.isInteger(configuredWorkers) && configuredWorkers > 0 
 const { testTimeout, hookTimeout } = vitestTimeouts(runtimeProviderFromEnv());
 const testModelProvidersPath = path.join(__dirname, "test/fixtures/model-providers.test.json");
 
+// PS_TEST_PLACE: every session that names no place runs its tools in a sandbox.
+const { plugins, setupFiles } = placePass();
+
 export default defineConfig({
+    plugins,
     test: {
+        setupFiles,
         include: ["test/local/**/*.test.js"],
         pool: "forks",
         maxWorkers,

@@ -194,12 +194,14 @@ CONSTANTS
     F317a, F317b, F317c, F376, F386, F329, F175, F466, F520,
     OldB,
     Fault,
-    Fix         \* proposed fixes that are NOT in the code (see Fixes); {} is the code
+    Fix,        \* proposed fixes that are NOT in the code (see Fixes); {} is the code
+    SbxKind     \* ToolsSandbox selection kind: "null" (Worker, direct) or "dedicated"
 
 W == {"a", "b"}
 Turns == 1..MaxTurn
 Faults == {"none", "no-adopt", "no-cas", "no-store-fence", "commit-stopped", "no-sentinel",
-           "no-wb-fence", "warm-no-compare", "no-drop-on-hydrate", "no-unpub-record"}
+           "no-wb-fence", "warm-no-compare", "no-drop-on-hydrate", "no-unpub-record",
+           "sbx-unfenced-acquire-reply", "sbx-tool-after-delete", "sbx-unconfirmed-complete"}
 
 ASSUME MaxTurn \in 1..2 /\ MaxTry \in 1..3
 ASSUME Head0 \in {"none", "ver", "legacy"} /\ Warm0 \in BOOLEAN /\ DiskLoss \in BOOLEAN
@@ -235,7 +237,7 @@ ASSUME {F317a, F317b, F317c, F376, F386, F329, F175, F466, F520} \subseteq BOOLE
 (*                  folder and swaps it in, as hydrateSnapshot does        *)
 Fixes == {"hydrate-key", "first-reset", "end-state", "fence-start", "fence-end", "fence-run",
           "cond-upload", "read-cond", "del-fence", "giveup-index", "legacy-swap"}
-ASSUME OldB \subseteq W /\ Fault \in Faults /\ Fix \subseteq Fixes
+ASSUME OldB \subseteq W /\ Fault \in Faults /\ Fix \subseteq Fixes /\ SbxKind \in {"null", "dedicated"}
 
 VARIABLES
     \* the orchestration history, reduced
@@ -273,13 +275,14 @@ VARIABLES
             \* it will write and the row version it read
     \* the environment and the history
     bud,    \* the failures still allowed
-    gh      \* ghost flags, read by no action
+    gh,     \* ghost flags, read by no action
+    sbx     \* ToolsSandbox binding, allocation, cleanup and provider state (migration 0115)
 
 orchV == <<oT, oG, oIx, oTry, hold, nid, oFresh, oPend, rep, del, oDead>>
 wrkV == <<at, d, wm, sw, tch>>
 stoV == <<head, prev>>
 cmsV == <<cms, stop, unp, rec, recp, cr>>
-vars == <<oT, oG, oIx, oTry, hold, nid, oFresh, oPend, rep, del, oDead, at, d, wm, sw, tch, head, prev, cms, stop, unp, rec, recp, cr, bud, gh>>
+vars == <<oT, oG, oIx, oTry, hold, nid, oFresh, oPend, rep, del, oDead, at, d, wm, sw, tch, head, prev, cms, stop, unp, rec, recp, cr, bud, gh, sbx>>
 
 -----------------------------------------------------------------------------
 (* Content.                                                                *)
@@ -300,6 +303,11 @@ NoWarm == [st |-> "none", c |-> Empty]
 NoRead == [ph |-> "none", to |-> "none", rv |-> 0]
 Idle == [pc |-> "idle", t |-> 0, g |-> 0, ix |-> 0, id |-> 0, base |-> 0, res |-> "none",
          cut |-> FALSE, hc |-> "u", pub |-> FALSE, fr |-> "no"]
+NoAcq == [ph |-> "idle", ep |-> 0]
+InitSbx == [st |-> IF SbxKind = "dedicated" THEN "stopped" ELSE "none",
+            mem |-> IF SbxKind = "dedicated" THEN "active" ELSE "none",
+            alloc |-> 0, ep |-> 0, cl |-> "none", prov |-> "unseen",
+            acq |-> [w \in W |-> NoAcq], rel |-> "idle"]
 
 Has(k) == bud[k] > 0
 Spend(k) == bud' = [bud EXCEPT ![k] = @ - 1]
@@ -357,6 +365,7 @@ Init ==
               rt |-> BRt, res |-> BRefuse, sweep |-> BSweep, stop |-> BStop, err |-> BErr, del |-> BDel,
               read |-> BRead]
     /\ gh = {}
+    /\ sbx = InitSbx
 
 -----------------------------------------------------------------------------
 (* The orchestration's side of an attempt that ends.                       *)
@@ -538,6 +547,7 @@ RestoreCrash(w) ==
     /\ hold' = IF Holds(w) THEN 0 ELSE hold
     /\ wm' = [wm EXCEPT ![w] = NoWarm]
     /\ tch' = [tch EXCEPT ![w] = FALSE]
+    /\ sbx' = [sbx EXCEPT !.acq[w] = NoAcq]
     /\ UNCHANGED <<oDead, oFresh, oT, oG, oIx, oTry, nid, oPend, rep, del, sw, stoV, cmsV, gh>>
 
 (* Already-committed recovery: restore the head and read the result saved  *)
@@ -1172,6 +1182,11 @@ Delete ==
     /\ del' = TRUE /\ hold' = 0 /\ oPend' = "none"
     /\ cms' = IF F175 THEN [cms EXCEPT !.act = 0, !.wa = Wid(nid), !.rv = Rv] ELSE cms
     /\ stop' = IF F175 /\ stop.s = "open" THEN [stop EXCEPT !.s = "stopped"] ELSE stop
+    /\ sbx' = IF SbxKind = "dedicated"
+              THEN [sbx EXCEPT !.mem = "revoked",
+                               !.st = IF sbx.alloc = 0 THEN "deleted" ELSE "deleting",
+                               !.cl = IF sbx.alloc # 0 /\ sbx.cl = "none" THEN "pending" ELSE sbx.cl]
+              ELSE sbx
     /\ UNCHANGED <<oDead, oFresh, oT, oG, oIx, oTry, nid, rep, wrkV, stoV, unp, rec, recp, cr, gh>>
 
 (* A client reads the session (getSession). It reads the row first ...     *)
@@ -1258,6 +1273,7 @@ Crash(w) ==
     /\ \/ d' = [d EXCEPT ![w].c = IF at[w].pc = "run" /\ d[w].ex THEN Junk(@) ELSE @]
        \/ /\ DiskLoss
           /\ d' = [d EXCEPT ![w] = NoDir]
+    /\ sbx' = [sbx EXCEPT !.acq[w] = NoAcq]
     /\ UNCHANGED <<oDead, oFresh, oT, oG, oIx, oTry, nid, oPend, rep, del, stoV, cmsV, gh>>
 
 (* The Copilot runtime child dies. A run in flight may leave junk in the   *)
@@ -1351,29 +1367,148 @@ SweepUpload(w) ==
     /\ UNCHANGED <<orchV, at, wm, cmsV>>
 
 -----------------------------------------------------------------------------
+(* ToolsSandbox dedicated-session lifecycle (Promise A, migration 0115).   *)
+
+MaxSbxEp == 2
+
+BeginSandboxAcquire(w) ==
+    /\ SbxKind = "dedicated"
+    /\ at[w].pc = "run" /\ wm[w].st = "live" /\ ~at[w].cut
+    /\ sbx.acq[w].ph = "idle" /\ sbx.ep < MaxSbxEp
+    /\ ~del /\ sbx.mem = "active" /\ sbx.st \in {"stopped", "starting", "running"}
+    /\ LET nep == sbx.ep + 1
+           nst == IF sbx.st = "stopped" THEN "starting" ELSE sbx.st
+           nsbx == [sbx EXCEPT !.alloc = 1, !.st = nst, !.ep = nep,
+                               !.acq[w] = [ph |-> "req", ep |-> nep]]
+       IN \/ /\ sbx' = nsbx
+             /\ UNCHANGED <<orchV, wrkV, bud>>
+          \/ /\ Has("cms") /\ Spend("cms")
+             /\ \E applied \in BOOLEAN :
+                   sbx' = IF applied THEN [nsbx EXCEPT !.acq[w] = NoAcq] ELSE sbx
+             /\ Thrown(w)
+             /\ UNCHANGED <<d, wm, sw, tch>>
+    /\ UNCHANGED <<stoV, cmsV, gh>>
+
+ProviderAcquire(w) ==
+    /\ SbxKind = "dedicated"
+    /\ sbx.acq[w].ph = "req"
+    /\ IF sbx.prov = "closed"
+       THEN sbx' = [sbx EXCEPT !.acq[w].ph = "err"]
+       ELSE \/ /\ sbx.prov = "unseen"
+               /\ sbx' = [sbx EXCEPT !.prov = "creating"]
+            \/ /\ sbx.prov \in {"unseen", "creating", "live"}
+               /\ sbx' = [sbx EXCEPT !.prov = "live", !.acq[w].ph = "ok"]
+            \/ /\ sbx' = [sbx EXCEPT !.acq[w].ph = "err"]
+    /\ UNCHANGED <<orchV, wrkV, stoV, cmsV, bud, gh>>
+
+ProviderFinishCreating ==
+    /\ SbxKind = "dedicated"
+    /\ sbx.prov = "creating"
+    /\ \/ sbx' = [sbx EXCEPT !.prov = "live"]
+       \/ sbx' = [sbx EXCEPT !.prov = "unseen"]
+    /\ UNCHANGED <<orchV, wrkV, stoV, cmsV, bud, gh>>
+
+CompleteSandboxAcquire(w) ==
+    /\ SbxKind = "dedicated"
+    /\ sbx.acq[w].ph \in {"ok", "err"}
+    /\ IF sbx.acq[w].ph = "err"
+       THEN /\ sbx' = [sbx EXCEPT !.acq[w] = NoAcq]
+            /\ UNCHANGED <<orchV, wrkV, bud, gh>>
+       ELSE LET valid == ~del /\ sbx.mem = "active" /\ sbx.st \in {"starting", "running"}
+                         /\ sbx.alloc = 1 /\ sbx.ep = sbx.acq[w].ep
+                accept == valid \/ Fault = "sbx-unfenced-acquire-reply"
+            IN \/ /\ sbx' = IF accept
+                            THEN [sbx EXCEPT !.st = "running", !.acq[w].ph = "ready"]
+                            ELSE [sbx EXCEPT !.acq[w] = NoAcq]
+                  /\ gh' = gh \cup Flag("sbxLateReplyRejected", ~valid /\ Fault # "sbx-unfenced-acquire-reply")
+                              \cup Flag("sbxLateReplyAccepted", ~valid /\ accept)
+                  /\ UNCHANGED <<orchV, wrkV, bud>>
+               \/ /\ Has("cms") /\ Spend("cms")
+                  /\ sbx' = [sbx EXCEPT !.acq[w] = NoAcq]
+                  /\ Thrown(w)
+                  /\ UNCHANGED <<d, wm, sw, tch, gh>>
+    /\ UNCHANGED <<stoV, cmsV>>
+
+ManagedToolDispatch(w) ==
+    /\ SbxKind = "dedicated"
+    /\ at[w].pc = "run" /\ wm[w].st = "live" /\ ~at[w].cut
+    /\ sbx.acq[w].ph = "ready"
+    /\ ((~del /\ sbx.mem = "active" /\ sbx.st = "running" /\ sbx.ep = sbx.acq[w].ep)
+        \/ Fault = "sbx-tool-after-delete")
+    /\ sbx' = [sbx EXCEPT !.acq[w].ph = "done"]
+    /\ gh' = gh \cup Flag("sbxToolRanAfterDelete", del)
+    /\ UNCHANGED <<orchV, wrkV, stoV, cmsV, bud>>
+
+DispatchSandboxCleanup ==
+    /\ SbxKind = "dedicated"
+    /\ sbx.cl = "pending" /\ sbx.rel = "idle"
+    /\ sbx' = [sbx EXCEPT !.cl = "in_progress", !.rel = "req"]
+    /\ UNCHANGED <<orchV, wrkV, stoV, cmsV, bud, gh>>
+
+ProviderReleaseSandbox ==
+    /\ SbxKind = "dedicated"
+    /\ sbx.rel = "req"
+    /\ IF Fault = "sbx-unconfirmed-complete" /\ sbx.prov \in {"unseen", "creating"}
+       THEN /\ sbx' = [sbx EXCEPT !.rel = "confirmed"]
+            /\ UNCHANGED gh
+       ELSE IF sbx.prov = "creating"
+       THEN /\ sbx' = [sbx EXCEPT !.rel = "unconfirmed"]
+            /\ UNCHANGED gh
+       ELSE \/ /\ sbx' = [sbx EXCEPT !.prov = "closed", !.rel = "confirmed"]
+               /\ UNCHANGED gh
+            \/ /\ "sbxReleaseRetried" \notin gh
+               /\ sbx' = [sbx EXCEPT !.prov = "closed", !.rel = "unconfirmed"]
+               /\ UNCHANGED gh
+    /\ UNCHANGED <<orchV, wrkV, stoV, cmsV, bud>>
+
+ConfirmSandboxCleanup ==
+    /\ SbxKind = "dedicated"
+    /\ sbx.rel \in {"confirmed", "unconfirmed"}
+    /\ IF sbx.rel = "confirmed"
+       THEN /\ sbx' = [sbx EXCEPT !.cl = "completed",
+                        !.st = IF sbx.st = "deleting" THEN "deleted" ELSE sbx.st,
+                        !.rel = "idle"]
+            /\ UNCHANGED gh
+       ELSE /\ sbx' = [sbx EXCEPT !.cl = "pending", !.rel = "idle"]
+            /\ gh' = gh \cup {"sbxReleaseRetried"}
+    /\ UNCHANGED <<orchV, wrkV, stoV, cmsV, bud>>
+
+SbxCleanupStep ==
+    \/ DispatchSandboxCleanup \/ ProviderReleaseSandbox \/ ConfirmSandboxCleanup
+    \/ ProviderFinishCreating
+
+-----------------------------------------------------------------------------
 (* Nothing runs any more, and nothing will.                                *)
 Quiescent ==
     /\ oT > MaxTurn \/ del \/ oDead
     /\ hold = 0 /\ oPend = "none" /\ cr.ph = "none"
     /\ \A w \in W : at[w].pc = "idle" /\ sw[w] = "idle"
+    /\ sbx.cl \notin {"pending", "in_progress"} /\ sbx.rel = "idle" /\ sbx.prov # "creating"
 
 Done == Quiescent /\ UNCHANGED vars
 
-Step(w) == \/ Take(w) \/ Probe(w) \/ ProofRead(w) \/ Hyd(w) \/ Rec(w) \/ Open(w) \/ OpenFail(w) \/ Recov(w)
+StepCore(w) ==
+           \/ Take(w) \/ Probe(w) \/ ProofRead(w) \/ Hyd(w) \/ Rec(w) \/ Open(w) \/ OpenFail(w) \/ Recov(w)
            \/ Lossy(w) \/ LossyFail(w) \/ FailWrite(w)
            \/ CmsRun(w) \/ TStart(w)
            \/ RunOk(w) \/ RunErr(w) \/ RunStop(w) \/ RunCut(w) \/ RunDead(w)
            \/ CutBeforeSave(w) \/ Wb(w) \/ Cas(w) \/ Adopt(w) \/ Cl(w) \/ Unp(w) \/ TEnd(w) \/ Ack(w)
            \/ SweepProbe(w) \/ SweepUpload(w)
-Env(w) == LockLoss(w) \/ ObserveCut(w) \/ Crash(w) \/ RestoreCrash(w) \/ RtDie(w) \/ Sweep(w)
+Step(w) == \/ (StepCore(w) /\ UNCHANGED sbx)
+           \/ BeginSandboxAcquire(w) \/ ProviderAcquire(w) \/ CompleteSandboxAcquire(w) \/ ManagedToolDispatch(w)
+Env(w) == \/ ((LockLoss(w) \/ ObserveCut(w) \/ RtDie(w) \/ Sweep(w)) /\ UNCHANGED sbx)
+          \/ Crash(w) \/ RestoreCrash(w)
 
 Next == \/ \E w \in W : Step(w) \/ Env(w)
-        \/ OrchCms \/ StopAdd \/ Delete \/ ClientReadRow \/ ClientReadStatus \/ ClientWrite
+        \/ ((OrchCms \/ StopAdd \/ ClientReadRow \/ ClientReadStatus \/ ClientWrite) /\ UNCHANGED sbx)
+        \/ Delete \/ SbxCleanupStep
         \/ Done
 
 Spec == Init /\ [][Next]_vars
 (* Fairness on the code's own steps; the environment is never forced.      *)
-LiveSpec == Spec /\ \A w \in W : WF_vars(Step(w)) /\ WF_vars(OrchCms) /\ WF_vars(ClientReadStatus) /\ WF_vars(ClientWrite)
+LiveSpec == Spec /\ \A w \in W : WF_vars(Step(w)) /\ WF_vars(OrchCms /\ UNCHANGED sbx)
+                 /\ WF_vars(ClientReadStatus /\ UNCHANGED sbx) /\ WF_vars(ClientWrite /\ UNCHANGED sbx)
+                 /\ WF_vars(SbxCleanupStep)
 
 -----------------------------------------------------------------------------
 MaxV == 9
@@ -1388,7 +1523,8 @@ GhostFlags == {"warmStale", "deadReuse", "tornReuse", "staleOverNewerRow", "stal
                "staleCommit", "fencedWb", "unsavedNoRecord", "blind317", "openFail", "handoff", "handoffThrown",
                "strayStop", "orchWriteFailed", "fatal", "staleLossyDelete", "stopClosedByStale", "ranPastStop",
                "recovAdopt", "staleErrorText", "idleReadAfterGiveUp", "errorToIdleAsFiled", "guardThrew",
-               "guardTry1", "guardTry2", "guardTry3"}
+               "guardTry1", "guardTry2", "guardTry3",
+               "sbxLateReplyRejected", "sbxLateReplyAccepted", "sbxToolRanAfterDelete", "sbxReleaseRetried"}
 TypeOK ==
     /\ oT \in 1..(MaxTurn + 1) /\ oG \in 0..MaxG /\ oIx \in 1..MaxIx /\ oTry \in 0..MaxTry
     /\ hold \in 0..MaxId /\ nid \in 1..(MaxId + 1)
@@ -1417,6 +1553,13 @@ TypeOK ==
                      "read"}
     /\ \A k \in DOMAIN bud : bud[k] \in 0..3
     /\ gh \subseteq GhostFlags
+    /\ sbx.st \in {"none", "stopped", "starting", "running", "deleting", "deleted"}
+    /\ sbx.mem \in {"none", "active", "revoked"}
+    /\ sbx.alloc \in 0..1 /\ sbx.ep \in 0..MaxId
+    /\ sbx.cl \in {"none", "pending", "in_progress", "completed"}
+    /\ sbx.prov \in {"unseen", "creating", "live", "closed"}
+    /\ \A w \in W : sbx.acq[w].ph \in {"idle", "req", "ok", "err", "ready", "done"} /\ sbx.acq[w].ep \in 0..MaxId
+    /\ sbx.rel \in {"idle", "req", "confirmed", "unconfirmed"}
 
 -----------------------------------------------------------------------------
 (* The promises (promises.md).                                             *)
@@ -1498,6 +1641,17 @@ Inv_UnsavedReplyRecorded == "unsavedNoRecord" \notin gh
 Inv_DeleteClosesControls == del => stop.s # "open"
 (* ... and its row names no active turn when nothing runs any more.        *)
 Inv_DeletedRowQuiet == Quiescent /\ del => cms.act = 0
+(* ToolsSandbox Promise A: once deleted, the lifetime never accepts a late *)
+(* acquire reply or runs a managed tool, null sessions enqueue no cleanup, *)
+(* and dedicated cleanup completes only after permanent provider closure.  *)
+Inv_DeletedLifetimeNeverRunsAgain ==
+    /\ "sbxToolRanAfterDelete" \notin gh
+    /\ "sbxLateReplyAccepted" \notin gh
+    /\ (del /\ SbxKind = "dedicated") => (sbx.mem = "revoked" /\ sbx.st \in {"deleting", "deleted"})
+Inv_DeletedDedicatedCleanupTracksAllocation ==
+    /\ SbxKind = "null" => (sbx.alloc = 0 /\ sbx.cl = "none" /\ sbx.st = "none")
+    /\ (del /\ SbxKind = "dedicated" /\ sbx.alloc # 0) => sbx.cl \in {"pending", "in_progress", "completed"}
+    /\ sbx.cl = "completed" => (sbx.prov = "closed" /\ sbx.st = "deleted")
 
 (* P9. A prompt that failed for good stays shown as failed until the next  *)
 (* prompt is taken.                                                        *)
@@ -1592,4 +1746,7 @@ W_NoFatalCommit == ~(head.k = "ver" /\ head.res = "fatal")
 W_NoGuardThrow == "guardThrew" \notin gh
 W_NoGuardGiveUp == ~(rep[1] = "gaveup" /\ {"guardTry1", "guardTry2", "guardTry3"} \subseteq gh
                      /\ head.k = "ver" /\ head.v = 1 /\ head.c = Base)
+W_NoSbxDeleteDuringAcquire ==
+    ~("sbxLateReplyRejected" \in gh /\ "sbxReleaseRetried" \in gh
+      /\ sbx.cl = "completed" /\ sbx.prov = "closed")
 =============================================================================

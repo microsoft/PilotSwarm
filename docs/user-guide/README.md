@@ -85,5 +85,6 @@ The advanced scenarios deliberately include real durability moments —
 - [Workflows: a guided tour](./workflows.md) — why and when to use a Workflow, a walkthrough in the portal, sharing one in a package, working with Workflows from the SDK, the HTTP API, and the MCP server, and a reference for agents
 - [Access, sharing & security](./security-and-sharing.md) — who can see and act on a session, visibility levels, targeted shares, roles, and admin break-glass
 - [Working in folders and repos](./workspaces.md) — repo clones, your own folder, the shared folder, and loading agents and skills from files
+- [Tools sandboxes](../sandboxes/user-guide.md) — Worker, Dedicated, and Shared tool environments, live checkouts, and version-1 limits
 - [Configuration](../developer/reference/configuration.md) — environment variables, blob storage, worker/client options
 - [Architecture](../architecture/system.md) — what's underneath the UI

@@ -112,6 +112,8 @@
       "Actor",
       "MaxVisits",
       "StepLimit",
+      "SrcPruned",
+      "AllowPrunedRerun",
       "StartVars",
       "InputHashMismatch",
       "AllowDeleters",

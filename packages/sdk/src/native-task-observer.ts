@@ -18,7 +18,7 @@ export interface NativeTaskSummary {
      * 4.12): "personal" for one from the person's own folder, "path" for one
      * loaded by path. A viewer names it a loaded agent.
      */
-    loaded?: "personal" | "path";
+    loaded?: "personal" | "path" | "sandbox";
     model?: string;
     status: "running" | "waiting" | "completed" | "failed" | "cancelled" | "interrupted";
     startedAt: string;
@@ -50,7 +50,7 @@ interface Options {
     /** The agents adopted from the working folder's repo, and the repo's name. */
     repoAgents?: { repo?: string; names: readonly string[] };
     /** The agents from the person's own folder, and those loaded by path (sections 4.11, 4.12). */
-    loadedAgents?: { personal?: readonly string[]; path?: readonly string[] };
+    loadedAgents?: { personal?: readonly string[]; path?: readonly string[]; sandbox?: readonly string[] };
     /** Maps a model the runtime reports (an SDK 2 runtime id) to the catalog name; identity when absent. */
     catalogModel?: (model: string) => string;
 }
@@ -193,6 +193,7 @@ export class NativeTaskObserver {
         if (loadedAgents?.path?.includes(task.profile)) task.loaded = "path";
         else if (repoAgents?.names.includes(task.profile)) task.repo = repoAgents.repo ?? "repo";
         else if (loadedAgents?.personal?.includes(task.profile)) task.loaded = "personal";
+        else if (loadedAgents?.sandbox?.includes(task.profile)) task.loaded = "sandbox";
     }
 
     private setTerminal(task: NativeTaskSummary, status: NativeTaskSummary["status"], timestamp?: string): void {
@@ -312,12 +313,16 @@ export function nativeTaskAgentMarks(adoption: {
     agents: readonly string[];
     personal?: { agents: readonly string[] };
     loaded?: { agents: readonly string[] };
+    sandbox?: { agents: readonly string[] };
 } | null | undefined): Pick<Options, "repoAgents" | "loadedAgents"> {
     if (!adoption) return {};
     const personal = adoption.personal?.agents ?? [];
     const path = adoption.loaded?.agents ?? [];
+    const sandbox = adoption.sandbox?.agents ?? [];
     return {
         ...(adoption.agents.length > 0 ? { repoAgents: { ...(adoption.repo ? { repo: adoption.repo } : {}), names: adoption.agents } } : {}),
-        ...(personal.length > 0 || path.length > 0 ? { loadedAgents: { ...(personal.length > 0 ? { personal } : {}), ...(path.length > 0 ? { path } : {}) } } : {}),
+        ...(personal.length > 0 || path.length > 0 || sandbox.length > 0 ? { loadedAgents: {
+            ...(personal.length > 0 ? { personal } : {}), ...(path.length > 0 ? { path } : {}), ...(sandbox.length > 0 ? { sandbox } : {}),
+        } } : {}),
     };
 }

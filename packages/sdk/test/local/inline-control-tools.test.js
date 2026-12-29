@@ -428,6 +428,29 @@ describe("inline control tool execution", () => {
             .toEqual(["Catalog verified."]);
     });
 
+    it("a required schedule must be set: a refused call or a cancel is corrected, and a second one fails the turn", async () => {
+        const refused = { toolCalls: [{ name: "cron", args: { seconds: 5, reason: "look" } }], assistantContent: "The timer is set." };
+        const cancelled = { toolCalls: [{ name: "cron", args: { action: "cancel" } }], assistantContent: "The old timer is gone." };
+        const set = { toolCalls: [{ name: "cron", args: { seconds: 900, reason: "look" } }], assistantContent: "Now it is set." };
+        for (const [first, second, type] of [[refused, set, "completed"], [refused, refused, "error"], [cancelled, set, "completed"], [cancelled, cancelled, "error"]]) {
+            const fakeSession = new FakeCopilotSession();
+            fakeSession.scriptedSends = [first, second];
+            const result = await new ManagedSession("required-schedule", fakeSession, {}).runTurn("Set your timer.", { requiredTool: "cron" });
+            expect(result.type).toBe(type);
+            expect(fakeSession.sentPrompts).toHaveLength(2);
+            expect((result.queuedActions ?? []).filter(({ action }) => action === "set")).toHaveLength(type === "completed" ? 1 : 0);
+        }
+    });
+
+    it("a model that failed before the required tool gives its own error, and the turn can be tried again", async () => {
+        const fakeSession = new FakeCopilotSession();
+        const away = { assistantContent: null, events: [{ type: "session.error", data: { message: "the model is away", errorType: "provider" } }] };
+        fakeSession.scriptedSends = [away, away];
+        const result = await new ManagedSession("required-tool-model-away", fakeSession, {}).runTurn("Set your timer.", { requiredTool: "cron" });
+        expect(result).toMatchObject({ type: "error", message: "Execution failed: the model is away" });
+        expect(result.retryable).toBeUndefined();
+    });
+
     it("fails closed when a required tool is omitted again after correction", async () => {
         const fakeSession = new FakeCopilotSession();
         fakeSession.scriptedSends = [

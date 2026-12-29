@@ -52,6 +52,7 @@ function createHarness(opts = {}) {
         updateSession: async (_id, changes) => {
             Object.assign(row, changes);
         },
+        requireSessionSandboxBinding: async (id) => ({ sessionId: id, lifetimeId: `lt-${id}`, kind: "null", sandboxId: null, membershipState: "active" }),
     };
 
     const getStatusImpl = opts.getStatus ?? (async () => ({

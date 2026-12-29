@@ -143,4 +143,18 @@ export class BrowserPortalTransport extends HttpApiTransport {
     supportsPromptImageAttachments() {
         return true;
     }
+
+    // ── ToolsSandbox & declarative host AdminContributions ──────────────
+    listToolsSandboxProfiles(o = {}) { return this.api.call("listToolsSandboxProfiles", o?.agentId ? { agentId: o.agentId } : {}); }
+    getToolsSandboxDefaults() { return this.api.call("getToolsSandboxDefaults"); }
+    setToolsSandboxDefault({ scope, selection } = {}) { return this.api.call("setToolsSandboxDefault", { scope, selection }); }
+    createToolsSandbox({ name, profileId, workspace, idempotencyKey } = {}) { return this.api.call("createToolsSandbox", { name, profileId, idempotencyKey, ...(workspace !== undefined ? { workspace } : {}) }); }
+    listToolsSandboxes(o = {}) { return this.api.call("listToolsSandboxes", o?.includeDeleted !== undefined ? { includeDeleted: Boolean(o.includeDeleted) } : {}); }
+    getToolsSandbox(sandboxId) { return this.api.call("getToolsSandbox", { sandboxId }); }
+    detachToolsSandboxSession({ sandboxId, sessionId, version } = {}) { return this.api.call("detachToolsSandboxSession", { sandboxId, sessionId, version }); }
+    deleteToolsSandbox({ sandboxId, version } = {}) { return this.api.call("deleteToolsSandbox", { sandboxId, version }); }
+    restartToolsSandbox({ sessionId } = {}) { return this.api.call("restartToolsSandbox", { sessionId }); }
+    retireToolsSandbox({ sandboxId, version, reason, dryRun } = {}) { return this.api.call("retireToolsSandbox", { sandboxId, version, ...(reason !== undefined ? { reason } : {}), ...(dryRun !== undefined ? { dryRun: Boolean(dryRun) } : {}) }); }
+    listAdminContributions() { return this.api.call("listAdminContributions"); }
+    invokeAdminOperation({ operation, input } = {}) { return this.api.call("invokeAdminOperation", { operation, input: input ?? {} }); }
 }

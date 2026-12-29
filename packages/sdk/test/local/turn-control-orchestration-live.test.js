@@ -165,11 +165,11 @@ describe("B2 live orchestration turn controls after A4", () => {
                 const sessionId = randomUUID();
                 const capture = captureLateSteer(worker, sessionId, "B2 carried stop");
                 const start = worker._catalog.turnStart;
-                worker._catalog.turnStart = async function (id, turn) {
-                    const opened = await start.call(this, id, turn);
+                worker._catalog.turnStart = async function (id, turn, ...rest) {
+                    const opened = await start.call(this, id, turn, ...rest);
                     if (atStart && id === sessionId && turn === 1) {
                         await this.turnControlAdd(id, "stop", "stop consuming start", randomUUID(), null);
-                        return start.call(this, id, turn);
+                        return start.call(this, id, turn, ...rest);
                     }
                     return opened;
                 };

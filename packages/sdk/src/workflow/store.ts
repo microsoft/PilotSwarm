@@ -3,7 +3,7 @@ import type { CapabilityToolGrant } from "../tool-grant.js";
 import { carrySnapshotText, readCarrySnapshot } from "./carry.js";
 import {
     AGENT_REPORTED_ERROR_CODES, MESSAGE_SENT, parseDiagnostics, parseWorkflowIr, RECEIVE_RECEIVED, REQUEST_DECLINED, REQUEST_RESPONDED, WAIT_ELAPSED, STATE_TIMEOUT_MAX_SECONDS, WORKFLOW_ENDED_CONTRACT,
-    WORKFLOW_API_VERSION, WORKFLOW_MAX_NODE_EXECUTIONS, WORKFLOW_MAX_YAML_BYTES, type WorkflowCompileResult, type WorkflowDiagnostic, type WorkflowIR,
+    WORKFLOW_API_VERSION, WORKFLOW_MAX_YAML_BYTES, WORKFLOW_UNLIMITED_NODE_EXECUTIONS, type WorkflowCompileResult, type WorkflowDiagnostic, type WorkflowIR,
     type WorkflowIRClockWait, type WorkflowIRNode,
 } from "./compiler.js";
 import { computeCronAtNextFire } from "../cron-at.js";
@@ -44,6 +44,20 @@ import {
     type WorkflowRerunMode,
     type WorkflowRerunResume,
 } from "./rerun.js";
+import {
+    assertSystemWorkflowPolicy,
+    policyActorFromWorkflowActor,
+    type SystemWorkflowPolicyActor,
+} from "./system-workflow-policy.js";
+import { getSystemWorkflowDescriptor, type SystemWorkflowStartOption } from "./system-workflows.js";
+import {
+    isSystemWorkflowHeldForLifetime,
+    lockSystemWorkflowControl,
+    raiseSystemWorkflowFloorInTx,
+    resetSystemWorkflowPassCountersInTx,
+    writeSystemWorkflowHoldInTx,
+    type SystemWorkflowControlSeed,
+} from "../cms.js";
 
 /**
  * PostgreSQL persistence for workflow (tables from migration 0088).
@@ -58,8 +72,8 @@ import {
 
 export type WorkflowActor =
     | { kind: "agent"; sessionId: string }
-    | { kind: "user"; provider: string; subject: string }
-    | { kind: "system"; name: string };
+    | { kind: "user"; provider: string; subject: string; admin?: boolean }
+    | { kind: "system"; name: string; admin?: boolean };
 
 /**
  * UXP-AD-01: a run's latest control action that names who took it (WorkflowStore.readLastRunControl). `displayName`: a
@@ -101,6 +115,17 @@ export type CancelledNodeWinner = "cancel" | "delete" | "stop" | "fail_fast" | "
 /** A run whose controller has not begun it: admitted, or paused before it began. */
 export function runNotBegun(run: { status: WorkflowRunStatus; pausedFrom: "admitted" | "running" | null }): boolean {
     return run.status === "admitted" || (run.status === "paused" && run.pausedFrom === "admitted");
+}
+
+/**
+ * Lifetime fence carried by Sandbox Manager ensure mutations (re-drive and recover).
+ * Enforces lock order `control row -> manager session row -> marked run` and exact equality
+ * with both the locked manager `sessions.lifetime_id` and `workflow_runs.system_manager_lifetime_id`.
+ */
+export interface SystemRunLifetimeFence {
+    marker: string;
+    managerSessionId?: string | null;
+    managerLifetimeId: string;
 }
 
 /**
@@ -212,6 +237,10 @@ export interface WorkflowDefinitionRow {
      */
     sessionDefinitionId: string | null;
     sessionRevision: number | null;
+    /** Pinned ToolsSandbox kind joined from session_sandbox_bindings on readDefinition (0 extra queries on Worker script states). */
+    toolsSandboxKind?: "null" | "dedicated" | "shared";
+    /** Current session lifetime_id joined from sessions on readDefinition so resolveScriptToolsSandbox honours the per-lifetime cache. */
+    sessionLifetimeId?: string | null;
 }
 
 export interface WorkflowRevisionRow {
@@ -254,6 +283,10 @@ export interface WorkflowRunRow {
     pausedFrom: "admitted" | "running" | null;
     toolPause?: JsonObject;
     toolAudit?: JsonObject[];
+    /** The system marker of the run's session. Only readRun reads it, with the run; undefined from another read. */
+    sessionSystemRef?: string | null;
+    /** Where the session of the run runs its tools ("null": the Worker). Only readRun reads it, with the run. */
+    toolsSandboxKind?: "null" | "dedicated" | "shared";
     /** The controller version the run was admitted for (migration 0088); null for a run admitted before it. */
     controllerVersion: string | null;
     /** The run's accepted stop (migration 0088), written once; null when none was requested. */
@@ -295,6 +328,15 @@ export interface WorkflowRunRow {
     rerunReused?: number | null;
     rerunUnwalked?: number | null;
     rerunActor?: JsonValue;
+    /** System Workflow immutable marker and attestation (migration 0119); null for ordinary runs. */
+    systemRef?: string | null;
+    systemVersion?: string | null;
+    systemYamlSha256?: string | null;
+    systemManagerLifetimeId?: string | null;
+    /** Unlimited run retention counters, per-(scope,node) ordinal floors, and re-run freeze flag (migration 0118). */
+    prunedExecutions: number;
+    prunedOrdinalFloors: Record<string, number>;
+    rerunFrozen: boolean;
 }
 
 /**
@@ -336,6 +378,8 @@ export interface WorkflowNodeExecutionRow {
     ordinal: number;
     nodeType: string;
     predecessorId: string | null;
+    /** Original predecessor_id preserved when the predecessor row was pruned by unlimited retention (migration 0118). */
+    unlinkedPredecessorId: string | null;
     arrivalRoute: string | null;
     input: JsonValue;
     inputSha256: string;
@@ -595,17 +639,30 @@ function jsonOrNull(row: Row, column: string): JsonValue {
     return text === null ? null : parseStoredJson(text, column);
 }
 
+/** The place of a session's tools ("null": the Worker), when the read joined it. */
+export function toolsSandboxKindOf(row: Row): "null" | "dedicated" | "shared" | undefined {
+    const kind = row["tsbx_kind"];
+    return kind === "null" || kind === "dedicated" || kind === "shared" ? kind : undefined;
+}
+
 function definitionFrom(row: Row): WorkflowDefinitionRow {
     const state = str(row, "state");
     if (state !== "draft" && state !== "published" && state !== "deleted") throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `Unknown definition state ${state}.`);
+    const toolsSandboxKind = toolsSandboxKindOf(row);
+    const rawSessionLifetimeId = row["session_lifetime_id"];
+    const sessionLifetimeId = typeof rawSessionLifetimeId === "string" && rawSessionLifetimeId.length > 0
+        ? rawSessionLifetimeId
+        : undefined;
     return {
         workflowSessionId: str(row, "workflow_session_id"), parentSessionId: strOrNull(row, "parent_session_id"),
         apiVersion: str(row, "api_version"), semver: strOrNull(row, "semver"), state,
         currentRevision: int(row, "current_revision"), publishedRevision: intOrNull(row, "published_revision"),
         publishedYamlSha256: strOrNull(row, "published_yaml_sha256"), publishedIrSha256: strOrNull(row, "published_ir_sha256"),
         notifyParent: bool(row, "notify_parent"), createdAt: date(row, "created_at"), updatedAt: date(row, "updated_at"),
+        ...(sessionLifetimeId ? { sessionLifetimeId } : {}),
         publishedAt: dateOrNull(row, "published_at"), publishedAgentPins: jsonOrNull(row, "published_agent_pins"),
         sessionDefinitionId: strOrNull(row, "session_definition_id"), sessionRevision: intOrNull(row, "session_revision"),
+        ...(toolsSandboxKind ? { toolsSandboxKind } : {}),
     };
 }
 
@@ -642,6 +699,24 @@ function revisionFrom(row: Row): WorkflowRevisionRow {
 const RUN_STATUSES: readonly WorkflowRunStatus[] = ["admitted", "running", "paused", "completed", "failed", "cancelled", "stopped"];
 function isRunStatus(value: string): value is WorkflowRunStatus {
     return (RUN_STATUSES as readonly string[]).includes(value);
+}
+
+function parsePrunedOrdinalFloors(row: Row): Record<string, number> {
+    if (!Object.hasOwn(row, "pruned_ordinal_floors") || row.pruned_ordinal_floors === null || row.pruned_ordinal_floors === undefined) {
+        return {};
+    }
+    const parsed = parseStoredJson(str(row, "pruned_ordinal_floors"), "pruned_ordinal_floors");
+    if (!isJsonObject(parsed)) {
+        throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", "Column pruned_ordinal_floors is not a JSON object.");
+    }
+    const entries: Array<[string, number]> = [];
+    for (const [key, value] of Object.entries(parsed)) {
+        if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+            throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `Column pruned_ordinal_floors has invalid ordinal for ${key}.`);
+        }
+        entries.push([key, value]);
+    }
+    return Object.fromEntries(entries);
 }
 
 function runFrom(row: Row): WorkflowRunRow {
@@ -682,6 +757,13 @@ function runFrom(row: Row): WorkflowRunRow {
         rerunReused: Object.hasOwn(row, "rerun_reused") ? intOrNull(row, "rerun_reused") : null,
         rerunUnwalked: Object.hasOwn(row, "rerun_unwalked") ? intOrNull(row, "rerun_unwalked") : null,
         rerunActor: Object.hasOwn(row, "rerun_actor") ? jsonOrNull(row, "rerun_actor") : null,
+        systemRef: Object.hasOwn(row, "system_ref") ? strOrNull(row, "system_ref") : null,
+        systemVersion: Object.hasOwn(row, "system_version") ? strOrNull(row, "system_version") : null,
+        systemYamlSha256: Object.hasOwn(row, "system_yaml_sha256") ? strOrNull(row, "system_yaml_sha256") : null,
+        systemManagerLifetimeId: Object.hasOwn(row, "system_manager_lifetime_id") ? strOrNull(row, "system_manager_lifetime_id") : null,
+        prunedExecutions: Object.hasOwn(row, "pruned_executions") ? int(row, "pruned_executions") : 0,
+        prunedOrdinalFloors: parsePrunedOrdinalFloors(row),
+        rerunFrozen: Object.hasOwn(row, "rerun_frozen") ? bool(row, "rerun_frozen") : false,
     };
 }
 
@@ -715,7 +797,9 @@ function nodeFrom(row: Row): WorkflowNodeExecutionRow {
         ...(row.tool_change ? { toolChange: JSON.parse(str(row, "tool_change")), toolNoticeSent: row.tool_notice_sent === true } : {}),
         nodeExecutionId: str(row, "node_execution_id"), runId: str(row, "run_id"), scopeId: str(row, "scope_id"),
         nodeId: str(row, "node_id"), ordinal: int(row, "ordinal"), nodeType: str(row, "node_type"),
-        predecessorId: strOrNull(row, "predecessor_id"), arrivalRoute: strOrNull(row, "arrival_route"),
+        predecessorId: strOrNull(row, "predecessor_id"),
+        unlinkedPredecessorId: Object.hasOwn(row, "unlinked_predecessor_id") ? strOrNull(row, "unlinked_predecessor_id") : null,
+        arrivalRoute: strOrNull(row, "arrival_route"),
         input: parseStoredJson(str(row, "input"), "input"), inputSha256: str(row, "input_sha256"), state,
         carrySnapshot: readCarrySnapshot(strOrNull(row, "carry_snapshot")),
         // SF-6: a stored error is read with its secrets hidden, so no reader (the read model, a notification) shows them.
@@ -979,6 +1063,8 @@ export interface WorkflowLineage {
     agentRoot: { childSessionId: string; nodeExecutionId: string; workflowSessionId: string; controllingSessionId: string | null; distance: number } | null;
     /** Review DR2-001: the session's own row is deleted (a tombstone). A turn of such a session runs no model and no tool. */
     deleted?: boolean;
+    /** A system session: it cannot be deleted, and a restart gives a new session the same id. */
+    isSystem?: boolean;
 }
 
 /** The longest lineage readWorkflowLineage follows. */
@@ -2036,9 +2122,10 @@ export class WorkflowStore {
     private readonly t: {
         definitions: string; revisions: string; operations: string; runs: string; nodes: string; kvRevisions: string; inbox: string; outbox: string;
         requests: string; requestResponses: string; requestOperations: string; responseWakes: string; intake: string; intakeInvocations: string;
-        intakeExposures: string; agentInvocations: string; agentCompletions: string; testInterceptions: string;
+        sandboxBindings: string; sandboxCalls: string; intakeExposures: string; agentInvocations: string; agentCompletions: string; testInterceptions: string;
         decisionInferenceOperations: string;
         sessions: string; sessionOwners: string; users: string; sessionEvents: string; recordEvents: string; updateSession: string; softDeleteSession: string;
+        createWorkflowSession: string;
         recordWorkflowTerminalOutcome: string;
     };
 
@@ -2058,9 +2145,11 @@ export class WorkflowStore {
             intakeInvocations: `${s}.workflow_intake_invocations`, intakeExposures: `${s}.workflow_intake_exposures`,
             agentInvocations: `${s}.workflow_agent_invocations`, agentCompletions: `${s}.workflow_agent_completions`,
             testInterceptions: `${s}.workflow_test_interceptions`, decisionInferenceOperations: `${s}.provider_inference_operations`,
+            sandboxBindings: `${s}.session_sandbox_bindings`, sandboxCalls: `${s}.managed_tool_calls`,
             sessions: `${s}.sessions`, sessionOwners: `${s}.session_owners`, users: `${s}.users`, sessionEvents: `${s}.session_events`,
             recordEvents: `${s}.cms_record_events`, updateSession: `${s}.cms_update_session`,
-            softDeleteSession: `${s}.cms_soft_delete_session`, recordWorkflowTerminalOutcome: `${s}.workflow_record_terminal_outcome`,
+            softDeleteSession: `${s}.cms_soft_delete_session`, createWorkflowSession: `${s}.cms_create_workflow_session`,
+            recordWorkflowTerminalOutcome: `${s}.workflow_record_terminal_outcome`,
         };
     }
 
@@ -2074,6 +2163,156 @@ export class WorkflowStore {
         const { rows } = await client.query(
             `SELECT deleted_at FROM ${this.t.sessions} WHERE session_id = $1 FOR NO KEY UPDATE`, [workflowSessionId]);
         return Boolean(rows[0]) && rows[0].deleted_at === null;
+    }
+
+    /**
+     * Same FOR NO KEY UPDATE session lock as `lockLiveSession`, also reading
+     * the immutable `system_ref` column in the same statement so callers do not
+     * issue a redundant `SELECT system_ref` for the row they already locked.
+     */
+    private async lockLiveSessionRow(
+        client: PoolClient,
+        workflowSessionId: string,
+    ): Promise<{ live: boolean; systemRef: string | null }> {
+        try {
+            const { rows } = await client.query(
+                `SELECT deleted_at, system_ref FROM ${this.t.sessions} WHERE session_id = $1 FOR NO KEY UPDATE`,
+                [workflowSessionId],
+            );
+            return {
+                live: Boolean(rows[0]) && rows[0].deleted_at === null,
+                systemRef: rows[0] ? strOrNull(rows[0], "system_ref") : null,
+            };
+        } catch (error) {
+            if ((error as { code?: unknown })?.code !== "42703") throw error;
+            const { rows } = await client.query(
+                `SELECT deleted_at FROM ${this.t.sessions} WHERE session_id = $1 FOR NO KEY UPDATE`,
+                [workflowSessionId],
+            );
+            return {
+                live: Boolean(rows[0]) && rows[0].deleted_at === null,
+                systemRef: null,
+            };
+        }
+    }
+
+    private async readSessionSystemRefIn(client: PoolClient, sessionId: string): Promise<string | null> {
+        try {
+            const { rows } = await client.query(`SELECT system_ref FROM ${this.t.sessions} WHERE session_id = $1`, [sessionId]);
+            return rows[0] ? strOrNull(rows[0], "system_ref") : null;
+        } catch (error) {
+            if ((error as { code?: unknown })?.code === "42703") return null;
+            throw error;
+        }
+    }
+
+    /**
+     * Lock-free read of a run's and workflow session's immutable system marker and
+     * attestation fields, so stop/cancel transactions can acquire the control-row
+     * FOR UPDATE lock BEFORE taking session/definition/run locks (design rev 3
+     * global lock order: control row -> session -> definition -> run).
+     */
+    private async readRunSystemMarkerHintIn(
+        client: PoolClient,
+        workflowSessionId: string,
+        runId: string,
+    ): Promise<{
+        marker: string | null;
+        seed?: SystemWorkflowControlSeed;
+    }> {
+        try {
+            const { rows } = await client.query(
+                `SELECT r.system_ref AS run_system_ref,
+                        r.system_version,
+                        r.system_yaml_sha256,
+                        s.system_ref AS session_system_ref
+                   FROM ${this.t.sessions} s
+                   LEFT JOIN ${this.t.runs} r ON r.run_id = $2 AND r.workflow_session_id = s.session_id
+                  WHERE s.session_id = $1`,
+                [workflowSessionId, runId],
+            );
+            if (!rows[0]) return { marker: null };
+            const marker = strOrNull(rows[0], "run_system_ref") ?? strOrNull(rows[0], "session_system_ref");
+            if (!marker) return { marker: null };
+            const minVersion = strOrNull(rows[0], "system_version");
+            const minVersionSha256 = strOrNull(rows[0], "system_yaml_sha256");
+            return {
+                marker,
+                ...(minVersion && minVersionSha256 ? { seed: { minVersion, minVersionSha256 } } : {}),
+            };
+        } catch (error) {
+            if ((error as { code?: unknown })?.code === "42703") return { marker: null };
+            throw error;
+        }
+    }
+
+    private async readParentSessionLifetimeIdIn(client: PoolClient, workflowSessionId: string): Promise<string | null> {
+        const { rows } = await client.query(
+            `SELECT p.lifetime_id
+               FROM ${this.t.sessions} c
+               JOIN ${this.t.sessions} p ON p.session_id = c.parent_session_id
+              WHERE c.session_id = $1`,
+            [workflowSessionId],
+        );
+        return rows[0] ? strOrNull(rows[0], "lifetime_id") : null;
+    }
+
+    private async readRunSystemRefIn(client: PoolClient, runId: string): Promise<string | null> {
+        try {
+            const { rows } = await client.query(`SELECT system_ref FROM ${this.t.runs} WHERE run_id = $1`, [runId]);
+            return rows[0] ? strOrNull(rows[0], "system_ref") : null;
+        } catch (error) {
+            if ((error as { code?: unknown })?.code === "42703") return null;
+            throw error;
+        }
+    }
+
+    private async readLatestRunSystemRefIn(client: PoolClient, workflowSessionId: string): Promise<string | null> {
+        try {
+            const { rows } = await client.query(
+                `SELECT system_ref FROM ${this.t.runs} WHERE workflow_session_id = $1 AND system_ref IS NOT NULL LIMIT 1`,
+                [workflowSessionId],
+            );
+            return rows[0] ? strOrNull(rows[0], "system_ref") : null;
+        } catch (error) {
+            if ((error as { code?: unknown })?.code === "42703") return null;
+            throw error;
+        }
+    }
+
+    /** Read a session's immutable system workflow marker (`sessions.system_ref`), or null when unmarked. */
+    async readSessionSystemRef(sessionId: string): Promise<string | null> {
+        try {
+            const { rows } = await this.pool.query(`SELECT system_ref FROM ${this.t.sessions} WHERE session_id = $1`, [sessionId]);
+            return rows[0] ? strOrNull(rows[0], "system_ref") : null;
+        } catch (error) {
+            if ((error as { code?: unknown })?.code === "42703") return null;
+            throw error;
+        }
+    }
+
+    /** Read system-workflow markers for an owner/workflow session (`system_ref`, `agent_id`, `workflow_ref`). */
+    async readSessionSystemInfo(sessionId: string): Promise<{ systemRef: string | null; agentId: string | null; workflowRef: string | null } | null> {
+        try {
+            const { rows } = await this.pool.query(
+                `SELECT system_ref, agent_id, workflow_ref FROM ${this.t.sessions} WHERE session_id = $1`,
+                [sessionId],
+            );
+            if (!rows[0]) return null;
+            return {
+                systemRef: strOrNull(rows[0], "system_ref"),
+                agentId: strOrNull(rows[0], "agent_id"),
+                workflowRef: strOrNull(rows[0], "workflow_ref"),
+            };
+        } catch (error) {
+            if ((error as { code?: unknown })?.code !== "42703") throw error;
+            const { rows } = await this.pool.query(
+                `SELECT agent_id FROM ${this.t.sessions} WHERE session_id = $1`,
+                [sessionId],
+            );
+            if (!rows[0]) return null;
+            return { systemRef: null, agentId: strOrNull(rows[0], "agent_id"), workflowRef: null };
+        }
     }
 
     /**
@@ -2329,10 +2568,12 @@ export class WorkflowStore {
         return nodeFrom(rows[0]);
     }
 
-    private async requireLiveSession(client: PoolClient, workflowSessionId: string): Promise<void> {
-        if (!await this.lockLiveSession(client, workflowSessionId)) {
+    private async requireLiveSession(client: PoolClient, workflowSessionId: string): Promise<string | null> {
+        const locked = await this.lockLiveSessionRow(client, workflowSessionId);
+        if (!locked.live) {
             throw new WorkflowStoreError("WORKFLOW_DELETED", `Workflow session ${workflowSessionId} was deleted or does not exist.`);
         }
+        return locked.systemRef;
     }
 
     /** The workflow that owns a run (an immutable column, read before any lock). */
@@ -2340,6 +2581,128 @@ export class WorkflowStore {
         const { rows } = await client.query(`SELECT workflow_session_id FROM ${this.t.runs} WHERE run_id = $1`, [runId]);
         if (!rows[0]) throw new WorkflowStoreError("RUN_NOT_FOUND", `Workflow run ${runId} does not exist.`);
         return str(rows[0], "workflow_session_id");
+    }
+
+    /**
+     * Lock a marked system workflow run in the design rev 3 global lock order:
+     *   1. control row (`system_workflow_control` FOR UPDATE, when present)
+     *   2. manager session row (`sessions` FOR NO KEY UPDATE) -> verify live and `sessions.lifetime_id === managerLifetimeId`
+     *   3. marked workflow session (`FOR NO KEY UPDATE`) and marked run (`FOR UPDATE`) -> verify `system_manager_lifetime_id === managerLifetimeId`
+     * Refuses any mismatch with `STALE_MANAGER_LIFETIME`.
+     */
+    private async lockSystemRunWithLifetimeFenceIn(
+        client: PoolClient,
+        runId: string,
+        fence: SystemRunLifetimeFence,
+        options?: { allowMissing?: boolean },
+    ): Promise<{ live: boolean; run: WorkflowRunRow | null }> {
+        const expectedLifetimeId =
+            typeof fence.managerLifetimeId === "string" && fence.managerLifetimeId.trim().length > 0
+                ? fence.managerLifetimeId.trim()
+                : null;
+        if (!expectedLifetimeId) {
+            throw new WorkflowStoreError("STALE_MANAGER_LIFETIME", "System workflow operation requires a manager lifetime.");
+        }
+        const { rows: hintRows } = await client.query(
+            `SELECT r.workflow_session_id,
+                    r.system_ref AS run_system_ref,
+                    s.system_ref AS session_system_ref,
+                    s.parent_session_id
+               FROM ${this.t.runs} r
+               JOIN ${this.t.sessions} s ON s.session_id = r.workflow_session_id
+              WHERE r.run_id = $1`,
+            [runId],
+        );
+        const hint = hintRows[0] ?? null;
+        const hintMarker = hint ? (strOrNull(hint, "run_system_ref") ?? strOrNull(hint, "session_system_ref")) : null;
+        if (hintMarker && fence.marker && hintMarker !== fence.marker) {
+            throw new WorkflowStoreError("SYSTEM_WORKFLOW_LOCKED", "System workflow marker mismatch.");
+        }
+        const effectiveMarker = hintMarker ?? fence.marker;
+        const parentSessionId = hint ? strOrNull(hint, "parent_session_id") : null;
+        const requestedManagerId =
+            typeof fence.managerSessionId === "string" && fence.managerSessionId.trim().length > 0
+                ? fence.managerSessionId.trim()
+                : null;
+        if (parentSessionId && requestedManagerId && parentSessionId !== requestedManagerId) {
+            throw new WorkflowStoreError("STALE_MANAGER_LIFETIME", "Marked run does not belong to this manager session.");
+        }
+        const managerSessionId = requestedManagerId ?? parentSessionId;
+        if (!managerSessionId) {
+            throw new WorkflowStoreError("STALE_MANAGER_LIFETIME", "System workflow operation requires a manager session.");
+        }
+
+        // Lock #1: control row FOR UPDATE (when present) before session/run locks.
+        // TLA+: docs/formal/tools-sandbox/ToolsSandboxCleanupDriver.tla Ensure
+        await lockSystemWorkflowControl(client, this.schema, effectiveMarker);
+
+        // Lock #2: manager session row FOR NO KEY UPDATE -> exact lifetime equality.
+        // TLA+: docs/formal/tools-sandbox/ToolsSandboxCleanupDriver.tla ManagerRestart
+        const { rows: mgrRows } = await client.query(
+            `SELECT state, deleted_at, lifetime_id
+               FROM ${this.t.sessions}
+              WHERE session_id = $1
+              FOR NO KEY UPDATE`,
+            [managerSessionId],
+        );
+        const mgr = mgrRows[0];
+        const currentLifetimeId =
+            mgr && mgr.deleted_at === null && !["completed", "cancelled", "failed"].includes(String(mgr.state))
+                ? strOrNull(mgr, "lifetime_id")
+                : null;
+        if (!currentLifetimeId || currentLifetimeId !== expectedLifetimeId) {
+            throw new WorkflowStoreError(
+                "STALE_MANAGER_LIFETIME",
+                "The manager lifetime changed before this system workflow operation completed.",
+            );
+        }
+
+        if (!hint) {
+            if (options?.allowMissing) return { live: false, run: null };
+            throw new WorkflowStoreError("RUN_NOT_FOUND", `Workflow run ${runId} does not exist.`);
+        }
+
+        // Lock #3: marked workflow session row -> marked run row -> exact attestation equality.
+        const workflowSessionId = str(hint, "workflow_session_id");
+        const live = await this.lockLiveSession(client, workflowSessionId);
+        const run = await this.lockRun(client, runId);
+        if (!run.systemManagerLifetimeId || run.systemManagerLifetimeId !== expectedLifetimeId) {
+            throw new WorkflowStoreError(
+                "STALE_MANAGER_LIFETIME",
+                "The marked run's manager lifetime attestation does not match the caller's lifetime.",
+            );
+        }
+        return { live, run };
+    }
+
+    /**
+     * Verify a marked system workflow run for dispatch or re-drive under the global
+     * lock order (control row -> manager session row -> marked run): exact equality
+     * with both the locked manager `sessions.lifetime_id` and `system_manager_lifetime_id`,
+     * and (for re-drive) that the exact same run is still not begun.
+     */
+    async verifySystemRunForDispatch(input: {
+        runId: string;
+        workflowSessionId: string;
+        controllerInstanceId: string;
+        fence: SystemRunLifetimeFence;
+        requireNotBegun?: boolean;
+    }): Promise<{ allowed: boolean; run: WorkflowRunRow | null }> {
+        return this.transaction(async client => {
+            // TLA+: docs/formal/tools-sandbox/ToolsSandboxCleanupDriver.tla RedriveRun
+            const { live, run } = await this.lockSystemRunWithLifetimeFenceIn(client, input.runId, input.fence, { allowMissing: true });
+            if (!run) return { allowed: false, run: null };
+            if (run.workflowSessionId !== input.workflowSessionId || run.controllerInstanceId !== input.controllerInstanceId) {
+                throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", "The stored run no longer matches its admission receipt.");
+            }
+            if (!live || !ACTIVE_RUN_STATUSES.includes(run.status)) {
+                return { allowed: false, run };
+            }
+            if (input.requireNotBegun && !runNotBegun(run)) {
+                return { allowed: false, run };
+            }
+            return { allowed: true, run };
+        });
     }
 
     /** The workflow that owns a node execution (immutable columns, read before any lock). */
@@ -2569,11 +2932,24 @@ export class WorkflowStore {
      * starts it again (duroxide ignores a second start of an instance), so
      * the stored receipt never disagrees with the dispatch its request made.
      */
-    async recordRecoverDispatch(input: { runId: string; receipt: OperationReceiptInput; projection: SessionProjection })
-        : Promise<{ recorded: boolean; run: WorkflowRunRow }> {
+    async recordRecoverDispatch(input: {
+        runId: string;
+        receipt: OperationReceiptInput;
+        projection: SessionProjection;
+        systemLifetimeFence?: SystemRunLifetimeFence | null;
+    }): Promise<{ recorded: boolean; run: WorkflowRunRow }> {
         return this.transaction(async client => {
-            const live = await this.lockLiveSession(client, await this.workflowOfRun(client, input.runId));
-            const run = await this.lockRun(client, input.runId);
+            let live: boolean;
+            let run: WorkflowRunRow;
+            if (input.systemLifetimeFence) {
+                // TLA+: docs/formal/tools-sandbox/ToolsSandboxCleanupDriver.tla RedriveRun
+                const locked = await this.lockSystemRunWithLifetimeFenceIn(client, input.runId, input.systemLifetimeFence);
+                live = locked.live;
+                run = locked.run!;
+            } else {
+                live = await this.lockLiveSession(client, await this.workflowOfRun(client, input.runId));
+                run = await this.lockRun(client, input.runId);
+            }
             if (!live || !runNotBegun(run)) return { recorded: false, run };
             await this.insertReceiptOnce(client, run.workflowSessionId, input.receipt);
             await this.project(client, input.projection, run);
@@ -2620,7 +2996,29 @@ export class WorkflowStore {
         return revisionFrom(rows[0]);
     }
 
-    private async insertRun(client: PoolClient, definition: WorkflowDefinitionRow, revision: WorkflowRevisionRow, start: RunAdmission, operationId: string, rerun?: RerunAdmissionSpec | null): Promise<WorkflowRunReceipt> {
+    private async insertRun(client: PoolClient, definition: WorkflowDefinitionRow, revision: WorkflowRevisionRow, start: RunAdmission, operationId: string, rerun?: RerunAdmissionSpec | null, knownSessionMarker?: string | null): Promise<WorkflowRunReceipt> {
+        const sessionMarker = knownSessionMarker !== undefined
+            ? knownSessionMarker
+            : await this.readSessionSystemRefIn(client, definition.workflowSessionId);
+        const sysStart = start.systemStart ?? null;
+        const effectiveMarker = sessionMarker ?? sysStart?.ref ?? null;
+        if (effectiveMarker) {
+            const operation = rerun ? "rerun" : start.mode === "test" ? "test" : "start";
+            const actor: SystemWorkflowPolicyActor = sysStart && start.mode === "live" && !rerun
+                ? { kind: "manager_ensure", marker: sysStart.ref, sessionId: definition.parentSessionId ?? undefined }
+                : { kind: "system", name: "untrusted-start" };
+            assertSystemWorkflowPolicy({
+                marker: effectiveMarker,
+                operation,
+                actor,
+            });
+            if (!sysStart || sessionMarker !== sysStart.ref || revision.yamlSha256 !== sysStart.yamlSha256) {
+                throw new WorkflowStoreError(
+                    "SYSTEM_WORKFLOW_LOCKED",
+                    "System workflow attestation does not match the marked session or revision.",
+                );
+            }
+        }
         if (!revision.valid || !revision.irSha256) throw new WorkflowStoreError("DEFINITION_INVALID", "Only a valid revision can run.");
         if (start.mode === "live") {
             const { rows } = await client.query(
@@ -2643,6 +3041,12 @@ export class WorkflowStore {
             ...(typeof start.agentModelsText === "string" ? [["agent_models", start.agentModelsText] as [string, unknown]] : []),
             ...(typeof start.decisionProviderBindingsText === "string"
                 ? [["decision_provider_bindings", start.decisionProviderBindingsText] as [string, unknown]] : []),
+            ...(sysStart ? [
+                ["system_ref", sysStart.ref] as [string, unknown],
+                ["system_version", sysStart.version] as [string, unknown],
+                ["system_yaml_sha256", sysStart.yamlSha256] as [string, unknown],
+                ["system_manager_lifetime_id", sysStart.managerLifetimeId] as [string, unknown],
+            ] : []),
             ...(rerun ? [
                 ["rerun_of_workflow_session_id", rerun.sourceWorkflowSessionId] as [string, unknown],
                 ["rerun_of_run_id", rerun.sourceRunId] as [string, unknown],
@@ -2680,15 +3084,27 @@ export class WorkflowStore {
                 runKvRev = cutKvRev;
             }
         }
-        await client.query(
-            `INSERT INTO ${this.t.runs}
-                (run_id, workflow_session_id, mode, revision, yaml_sha256, ir_sha256, inputs, controller_instance_id, status, test_agent_mode, start_operation_id, kv, kv_revision
-                 ${extra.map(([column]) => `, ${column}`).join("")})
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'admitted', $9, $10, $11, $12 ${extra.map((_, index) => `, $${13 + index}`).join("")})`,
-            [start.runId, definition.workflowSessionId, start.mode, revision.revision, revision.yamlSha256, revision.irSha256,
-                start.inputsText, start.controllerInstanceId, test ? start.testAgentMode : null, operationId, runKvText, runKvRev,
-                ...extra.map(([, value]) => value)],
-        );
+        try {
+            // TLA+: docs/formal/tools-sandbox/ToolsSandboxCleanupDriver.tla UniqueActive
+            await client.query(
+                `INSERT INTO ${this.t.runs}
+                    (run_id, workflow_session_id, mode, revision, yaml_sha256, ir_sha256, inputs, controller_instance_id, status, test_agent_mode, start_operation_id, kv, kv_revision
+                     ${extra.map(([column]) => `, ${column}`).join("")})
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'admitted', $9, $10, $11, $12 ${extra.map((_, index) => `, $${13 + index}`).join("")})`,
+                [start.runId, definition.workflowSessionId, start.mode, revision.revision, revision.yamlSha256, revision.irSha256,
+                    start.inputsText, start.controllerInstanceId, test ? start.testAgentMode : null, operationId, runKvText, runKvRev,
+                    ...extra.map(([, value]) => value)],
+            );
+        } catch (error) {
+            const pgError = error as { code?: unknown; constraint?: unknown };
+            if (pgError?.code === "23505" && pgError?.constraint === "workflow_runs_one_active_system") {
+                throw new WorkflowStoreError(
+                    "SYSTEM_WORKFLOW_ACTIVE_RUN_EXISTS",
+                    "An active run for this system workflow already exists.",
+                );
+            }
+            throw error;
+        }
         if (rerun) {
             await client.query(
                 `INSERT INTO ${this.t.kvRevisions} (run_id, revision, kv, operation_id)
@@ -2839,6 +3255,15 @@ export class WorkflowStore {
         spawn?: { nodeExecutionId: string } | null;
         /** Re-run from a chosen visit (I7): locks source #2 FOR SHARE + #3 FOR NO KEY UPDATE in ascending order and copies/supplies visits atomically. */
         rerun?: RerunAdmissionSpec | null;
+        /**
+         * Internal guarded system-workflow admission:
+         * acquires locks in global order (control row -> manager session row -> marked run),
+         * checks lifetime, hold and floor, and commits the marked session shell and run in one transaction.
+         */
+        systemStart?: {
+            attestation: SystemWorkflowStartAttestation;
+            creationConfig: Record<string, unknown>;
+        } | null;
     }): Promise<StoredOperation<WorkflowDefinitionReceipt>> {
         requireStoredYamlWithinLimit(input.yaml);
         requirePublishable(input.compiled, input.publish || Boolean(input.start));
@@ -2846,7 +3271,147 @@ export class WorkflowStore {
         if (input.rerun && (!input.start || input.start.mode !== "live")) {
             throw new WorkflowStoreError("WORKFLOW_COMMAND_INVALID", "A re-run admission requires a live run start.");
         }
+        if (input.systemStart) {
+            const att = input.systemStart.attestation;
+            const descriptor = getSystemWorkflowDescriptor(att.ref);
+            if (!descriptor) {
+                throw new WorkflowStoreError("SYSTEM_WORKFLOW_LOCKED", "Unknown system workflow ref.");
+            }
+            if (!input.publish || !input.start || input.start.mode !== "live" || input.rerun || input.spawn || !input.parentSessionId) {
+                throw new WorkflowStoreError("SYSTEM_WORKFLOW_LOCKED", "System workflow admission requires a live start under its owning system agent.");
+            }
+            if (input.compiled.yamlSha256 !== att.yamlSha256
+                || input.compiled.version !== att.version
+                || !input.start.systemStart
+                || input.start.systemStart.ref !== att.ref
+                || input.start.systemStart.version !== att.version
+                || input.start.systemStart.yamlSha256 !== att.yamlSha256
+                || input.start.systemStart.managerLifetimeId !== att.managerLifetimeId
+                || input.start.systemStart.expectedGeneration !== att.expectedGeneration) {
+                throw new WorkflowStoreError("DIGEST_MISMATCH", "System workflow attestation does not match the compiled revision.");
+            }
+            if (att.expectedGeneration !== undefined
+                && (!Number.isSafeInteger(att.expectedGeneration) || att.expectedGeneration < 1)) {
+                throw new WorkflowStoreError("SYSTEM_WORKFLOW_STALE_GENERATION", "System workflow expected generation must be a positive integer.");
+            }
+        }
         return this.transaction(async client => {
+            let lockedSessionMarker: string | null | undefined;
+            if (input.systemStart) {
+                const att = input.systemStart.attestation;
+                const descriptor = getSystemWorkflowDescriptor(att.ref)!;
+                // Lock #1: control row FOR UPDATE BEFORE any session or run lock.
+                // TLA+: docs/formal/tools-sandbox/ToolsSandboxCleanupDriver.tla Start
+                const control = await lockSystemWorkflowControl(client, this.schema, att.ref, {
+                    minVersion: att.version,
+                    minVersionSha256: att.yamlSha256,
+                });
+                if (!control) {
+                    throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", "System workflow control row could not be locked.");
+                }
+                // Lock #2: manager session row FOR NO KEY UPDATE.
+                const { rows: mgrRows } = await client.query(
+                    `SELECT state, deleted_at, lifetime_id, agent_id
+                       FROM ${this.t.sessions}
+                      WHERE session_id = $1
+                      FOR NO KEY UPDATE`,
+                    [input.parentSessionId],
+                );
+                const mgr = mgrRows[0];
+                // TLA+: docs/formal/tools-sandbox/ToolsSandboxCleanupDriver.tla ManagerFails
+                if (!mgr || mgr.deleted_at !== null) {
+                    throw new WorkflowStoreError("SESSION_NOT_FOUND", "The Sandbox Manager session does not exist or was deleted.");
+                }
+                if (["completed", "cancelled", "failed"].includes(String(mgr.state))) {
+                    throw new WorkflowStoreError("SESSION_NOT_LIVE", "The Sandbox Manager session is not live.");
+                }
+                if (strOrNull(mgr, "agent_id") !== descriptor.ownerAgentId) {
+                    throw new WorkflowStoreError("SYSTEM_WORKFLOW_LOCKED", "Only the owning system agent may admit this system workflow.");
+                }
+                // Idempotent replay of an already-committed admission before checking mutable hold/floor state.
+                const replay = await this.priorReceipt(client, input.workflowSessionId, input.operationId, "create", input.requestSha256);
+                if (replay) return { receipt: replay, replayed: true };
+
+                const currentLifetimeId = strOrNull(mgr, "lifetime_id");
+                if (!currentLifetimeId || currentLifetimeId !== att.managerLifetimeId) {
+                    throw new WorkflowStoreError(
+                        "STALE_MANAGER_LIFETIME",
+                        "The manager lifetime changed before admission completed.",
+                    );
+                }
+                if (isSystemWorkflowHeldForLifetime(control, att.managerLifetimeId)) {
+                    throw new WorkflowStoreError(
+                        "SYSTEM_WORKFLOW_HELD",
+                        "An admin hold is active for this manager lifetime.",
+                        {
+                            hold: control.hold ? { kind: control.hold.kind, at: control.hold.at.toISOString() } : null,
+                            floor: control.minVersion,
+                        },
+                    );
+                }
+                const floorResult = await raiseSystemWorkflowFloorInTx(client, this.schema, {
+                    ref: att.ref,
+                    version: att.version,
+                    sha256: att.yamlSha256,
+                });
+                if (floorResult.outcome === "below_floor") {
+                    throw new WorkflowStoreError(
+                        "SYSTEM_WORKFLOW_DEFERRED",
+                        "This Worker ships an older system workflow version than the floor.",
+                        { floor: floorResult.row.minVersion, version: att.version },
+                    );
+                }
+                if (floorResult.outcome === "digest_mismatch") {
+                    throw new WorkflowStoreError(
+                        "DIGEST_MISMATCH",
+                        "The system workflow digest does not match the floor digest for this version.",
+                        { floor: floorResult.row.minVersion, version: att.version },
+                    );
+                }
+                // Lock #3: any existing active marked run FOR UPDATE (singleton guard before shell insert).
+                // TLA+: docs/formal/tools-sandbox/ToolsSandboxCleanupDriver.tla UniqueActive
+                const { rows: activeMarked } = await client.query(
+                    `SELECT run_id, status
+                       FROM ${this.t.runs}
+                      WHERE system_ref = $1
+                        AND mode = 'live'
+                        AND status IN ('admitted', 'running', 'paused')
+                      ORDER BY created_at DESC, run_id DESC
+                      FOR UPDATE`,
+                    [att.ref],
+                );
+                if (activeMarked.length > 0) {
+                    throw new WorkflowStoreError(
+                        "SYSTEM_WORKFLOW_ACTIVE_RUN_EXISTS",
+                        "An active run for this system workflow already exists.",
+                        { status: str(activeMarked[0], "status") },
+                    );
+                }
+                // Verify monotonic run_generation under the control-row FOR UPDATE lock so a stale
+                // concurrent ensure cannot reuse a generation after a prior admission committed.
+                // TLA+: docs/formal/tools-sandbox/ToolsSandboxCleanupDriver.tla GenerationKey, Start
+                if (att.expectedGeneration !== undefined && att.expectedGeneration !== control.runGeneration + 1) {
+                    throw new WorkflowStoreError(
+                        "SYSTEM_WORKFLOW_STALE_GENERATION",
+                        "System workflow run generation advanced before admission completed.",
+                        { expectedGeneration: att.expectedGeneration, currentGeneration: control.runGeneration },
+                    );
+                }
+                if (input.sessionPin) {
+                    await requireSessionStartLocked(client, this.schema, input.sessionPin, input.compiled.yamlSha256);
+                }
+                // Commit the marked Workflow session shell and its run in this same transaction.
+                const { rows: shellRows } = await client.query(
+                    `SELECT ${this.t.createWorkflowSession}($1, $2, $3::jsonb, $4) AS created`,
+                    [input.workflowSessionId, input.parentSessionId, JSON.stringify(input.systemStart.creationConfig), att.ref],
+                );
+                if (shellRows[0]?.created !== true) {
+                    const existingReplay = await this.priorReceipt(client, input.workflowSessionId, input.operationId, "create", input.requestSha256);
+                    if (existingReplay) return { receipt: existingReplay, replayed: true };
+                    throw new WorkflowStoreError("WORKFLOW_EXISTS", `Workflow ${input.workflowSessionId} already exists with a different creation request.`);
+                }
+                lockedSessionMarker = await this.requireLiveSession(client, input.workflowSessionId);
+            } else {
             if (input.sessionPin) {
                 // Stage 2.1 (Q3): a replay of a stored Start is answered first (its session may have ended since); otherwise the
                 // session, the definition and the revision are checked under their locks, before this Workflow's own rows.
@@ -2906,7 +3471,7 @@ export class WorkflowStore {
                     );
                 }
                 const { rows: srcRunRows } = await client.query(
-                    `SELECT status FROM ${this.t.runs} WHERE run_id = $1 AND workflow_session_id = $2`,
+                    `SELECT status, pruned_executions FROM ${this.t.runs} WHERE run_id = $1 AND workflow_session_id = $2 FOR SHARE`,
                     [input.rerun.sourceRunId, input.rerun.sourceWorkflowSessionId],
                 );
                 if (!srcRunRows[0]) {
@@ -2923,9 +3488,27 @@ export class WorkflowStore {
                         { sourceWorkflowId: input.rerun.sourceWorkflowSessionId, status: str(srcRunRows[0], "status") },
                     );
                 }
+                const sourceMarker = await this.readRunSystemRefIn(client, input.rerun.sourceRunId)
+                    ?? await this.readSessionSystemRefIn(client, input.rerun.sourceWorkflowSessionId);
+                if (sourceMarker) {
+                    assertSystemWorkflowPolicy({
+                        marker: sourceMarker,
+                        operation: "rerun",
+                        actor: policyActorFromWorkflowActor(input.actor),
+                    });
+                }
+                const prunedExecutions = int(srcRunRows[0], "pruned_executions");
+                if (prunedExecutions > 0) {
+                    throw new WorkflowStoreError(
+                        "RERUN_HISTORY_PRUNED",
+                        "Older visits of the source Workflow were pruned, so step-level re-run is unavailable. Use Run again.",
+                        { sourceWorkflowId: input.rerun.sourceWorkflowSessionId, sourceRunId: input.rerun.sourceRunId, prunedExecutions },
+                    );
+                }
                 await this.verifyRerunLimitsAndApprovalsIn(client, input.rerun);
             } else {
-                await this.requireLiveSession(client, input.workflowSessionId);
+                lockedSessionMarker = await this.requireLiveSession(client, input.workflowSessionId);
+            }
             }
             const created = await client.query(
                 `INSERT INTO ${this.t.definitions}
@@ -2942,6 +3525,18 @@ export class WorkflowStore {
                 throw new WorkflowStoreError("WORKFLOW_EXISTS", `Workflow ${input.workflowSessionId} already exists with a different creation request.`);
             }
             if (input.versionGuard) await this.requireVersionFreeLocked(client, input.versionGuard);
+            if (!input.systemStart && !input.start) {
+                const sessionMarker = lockedSessionMarker !== undefined
+                    ? lockedSessionMarker
+                    : await this.readSessionSystemRefIn(client, input.workflowSessionId);
+                if (sessionMarker) {
+                    assertSystemWorkflowPolicy({
+                        marker: sessionMarker,
+                        operation: "start",
+                        actor: policyActorFromWorkflowActor(input.actor),
+                    });
+                }
+            }
             if (input.sessionPin) {
                 await client.query(`UPDATE ${this.t.definitions} SET session_definition_id = $2, session_revision = $3 WHERE workflow_session_id = $1`,
                     [input.workflowSessionId, input.sessionPin.definitionId, input.sessionPin.revision]);
@@ -2962,7 +3557,15 @@ export class WorkflowStore {
                 definition = definitionFrom(rows[0]);
             }
             const revision = await this.readRevisionRow(client, input.workflowSessionId, 1);
-            if (input.start) run = await this.insertRun(client, definition, revision, input.start, input.operationId, input.rerun);
+            if (input.start) run = await this.insertRun(client, definition, revision, input.start, input.operationId, input.rerun, lockedSessionMarker);
+            if (input.systemStart && run) {
+                // TLA+: docs/formal/tools-sandbox/ToolsSandboxCleanupDriver.tla GenerationKey, Start
+                await resetSystemWorkflowPassCountersInTx(client, this.schema, {
+                    ref: input.systemStart.attestation.ref,
+                    clearStaleHoldForLifetimeId: input.systemStart.attestation.managerLifetimeId,
+                    incrementRunGeneration: true,
+                });
+            }
             if (input.delegatedTools !== undefined) {
                 const events = [{ eventType: "workflow.tools_delegated",
                     data: jsonbSafeValue(redactWorkflowEventData({ delegated: input.delegatedTools })) }];
@@ -3504,8 +4107,17 @@ export class WorkflowStore {
     }): Promise<StoredOperation<WorkflowDefinitionReceipt>> {
         requireStoredYamlWithinLimit(input.yaml);
         return this.transaction(async client => {
-            await this.requireLiveSession(client, input.workflowSessionId);
+            const sessionMarker = await this.requireLiveSession(client, input.workflowSessionId);
             const definition = await this.lockDefinition(client, input.workflowSessionId);
+            const marker = sessionMarker
+                ?? await this.readLatestRunSystemRefIn(client, input.workflowSessionId);
+            if (marker) {
+                assertSystemWorkflowPolicy({
+                    marker,
+                    operation: "replace",
+                    actor: policyActorFromWorkflowActor(input.actor),
+                });
+            }
             const prior = await this.priorReceipt(client, input.workflowSessionId, input.operationId, "replace_definition", input.requestSha256);
             if (prior) return { receipt: prior, replayed: true };
             assertNotDeleted(definition);
@@ -3562,8 +4174,17 @@ export class WorkflowStore {
     }): Promise<StoredOperation<WorkflowDefinitionReceipt>> {
         const kind = input.start ? "publish_and_start" : "publish";
         return this.transaction(async client => {
-            await this.requireLiveSession(client, input.workflowSessionId);
+            const sessionMarker = await this.requireLiveSession(client, input.workflowSessionId);
             const definition = await this.lockDefinition(client, input.workflowSessionId);
+            const marker = sessionMarker
+                ?? await this.readLatestRunSystemRefIn(client, input.workflowSessionId);
+            if (marker) {
+                assertSystemWorkflowPolicy({
+                    marker,
+                    operation: input.start ? "start" : "replace",
+                    actor: { kind: "system", name: "publish" },
+                });
+            }
             const prior = await this.priorReceipt(client, input.workflowSessionId, input.operationId, kind, input.requestSha256);
             if (prior) return { receipt: prior, replayed: true };
             assertNotDeleted(definition);
@@ -3593,7 +4214,7 @@ export class WorkflowStore {
                 [input.workflowSessionId, revision.revision, revision.yamlSha256, revision.irSha256, ...(pinned ? [input.agentPinsText] : [])],
             );
             const published = definitionFrom(rows[0]);
-            const run = input.start ? await this.insertRun(client, published, revision, input.start, input.operationId) : null;
+            const run = input.start ? await this.insertRun(client, published, revision, input.start, input.operationId, null, sessionMarker) : null;
             if (run) await this.setNotifyParent(client, published, input.notifyParent);
             const receipt = this.receiptFor(kind, published, revision, run);
             await this.recordReceipt(client, input.workflowSessionId, input.operationId, kind, input.requestSha256, receipt);
@@ -3622,8 +4243,17 @@ export class WorkflowStore {
         notifyParent?: boolean;
     }): Promise<StoredOperation<WorkflowDefinitionReceipt>> {
         return this.transaction(async client => {
-            await this.requireLiveSession(client, input.workflowSessionId);
+            const sessionMarker = await this.requireLiveSession(client, input.workflowSessionId);
             const definition = await this.lockDefinition(client, input.workflowSessionId);
+            const marker = sessionMarker
+                ?? await this.readLatestRunSystemRefIn(client, input.workflowSessionId);
+            if (marker) {
+                assertSystemWorkflowPolicy({
+                    marker,
+                    operation: "start",
+                    actor: { kind: "system", name: "start-live" },
+                });
+            }
             const prior = await this.priorReceipt(client, input.workflowSessionId, input.operationId, "start", input.requestSha256);
             if (prior) return { receipt: prior, replayed: true };
             assertNotDeleted(definition);
@@ -3636,7 +4266,7 @@ export class WorkflowStore {
                     { publishedRevision: definition.publishedRevision, yamlSha256: definition.publishedYamlSha256 });
             }
             const revision = await this.readRevisionRow(client, input.workflowSessionId, definition.publishedRevision);
-            const run = await this.insertRun(client, definition, revision, input.start, input.operationId);
+            const run = await this.insertRun(client, definition, revision, input.start, input.operationId, null, sessionMarker);
             await this.setNotifyParent(client, definition, input.notifyParent);
             const receipt = this.receiptFor("start", definition, revision, run);
             await this.recordReceipt(client, input.workflowSessionId, input.operationId, "start", input.requestSha256, receipt);
@@ -3670,6 +4300,7 @@ export class WorkflowStore {
      * pins it, one already admitted keeps its own. Limits apply to the whole
      * resulting map; nothing is applied when any limit or the revision fails.
      */
+    // TLA+: docs/formal/workflow/unlimited/WorkflowRetentionReads.tla SetVars
     async setRunVars(input: {
         workflowSessionId: string;
         runId: string;
@@ -3681,12 +4312,21 @@ export class WorkflowStore {
         actor: WorkflowActor;
     }): Promise<StoredOperation<WorkflowRunCommandReceipt>> {
         return this.transaction(async client => {
-            if (!await this.lockLiveSession(client, input.workflowSessionId)) throw new WorkflowStoreError("WORKFLOW_DELETED", "This workflow was deleted.");
+            const lockedSession = await this.lockLiveSessionRow(client, input.workflowSessionId);
+            if (!lockedSession.live) throw new WorkflowStoreError("WORKFLOW_DELETED", "This workflow was deleted.");
             await this.lockDefinition(client, input.workflowSessionId);
             const prior = await this.priorRunCommand(client, input.workflowSessionId, input.operationId, "set_vars", input.requestSha256);
-            if (prior) return { receipt: prior, replayed: true };
             const run = await this.lockRun(client, input.runId);
             if (run.workflowSessionId !== input.workflowSessionId) throw new WorkflowStoreError("RUN_NOT_FOUND", `Run ${input.runId} is not a run of this workflow.`);
+            const marker = run.systemRef ?? lockedSession.systemRef;
+            if (marker) {
+                assertSystemWorkflowPolicy({
+                    marker,
+                    operation: "set_vars",
+                    actor: policyActorFromWorkflowActor(input.actor),
+                });
+            }
+            if (prior) return { receipt: prior, replayed: true };
             if (!ACTIVE_RUN_STATUSES.includes(run.status)) {
                 throw new WorkflowStoreError("RUN_ENDED", `Run ${run.runId} has ended (${run.status}); its KV no longer changes.`, { status: run.status });
             }
@@ -3721,7 +4361,8 @@ export class WorkflowStore {
      * already admitted finishes and its result is kept, and a cancel, a
      * deletion and KV updates still apply. Resume returns to the status the
      * run was paused from. A stopping run (requestRunStop) is neither paused
-     * nor resumed: RUN_STOPPING.
+     * nor resumed: RUN_STOPPING. `asked`: the run as its sandbox was asked for a
+     * resume. If it changed since then, the answer is not for it: RUN_CHANGED.
      */
     async setRunPaused(input: {
         workflowSessionId: string;
@@ -3731,15 +4372,25 @@ export class WorkflowStore {
         requestSha256: string;
         actor: WorkflowActor;
         reason: string | null;
+        asked?: { status: WorkflowRunStatus; updatedAt: Date };
     }): Promise<StoredOperation<WorkflowRunCommandReceipt>> {
         const kind = input.pause ? "pause" : "resume";
         return this.transaction(async client => {
-            if (!await this.lockLiveSession(client, input.workflowSessionId)) throw new WorkflowStoreError("WORKFLOW_DELETED", "This workflow was deleted.");
+            const lockedSession = await this.lockLiveSessionRow(client, input.workflowSessionId);
+            if (!lockedSession.live) throw new WorkflowStoreError("WORKFLOW_DELETED", "This workflow was deleted.");
             await this.lockDefinition(client, input.workflowSessionId);
             const prior = await this.priorRunCommand(client, input.workflowSessionId, input.operationId, kind, input.requestSha256);
-            if (prior) return { receipt: prior, replayed: true };
             const run = await this.lockRun(client, input.runId);
             if (run.workflowSessionId !== input.workflowSessionId) throw new WorkflowStoreError("RUN_NOT_FOUND", `Run ${input.runId} is not a run of this workflow.`);
+            const marker = run.systemRef ?? lockedSession.systemRef;
+            if (marker) {
+                assertSystemWorkflowPolicy({
+                    marker,
+                    operation: kind,
+                    actor: policyActorFromWorkflowActor(input.actor),
+                });
+            }
+            if (prior) return { receipt: prior, replayed: true };
             if (!ACTIVE_RUN_STATUSES.includes(run.status)) {
                 throw new WorkflowStoreError("RUN_ENDED", `Run ${run.runId} has ended (${run.status}).`, { status: run.status });
             }
@@ -3758,6 +4409,9 @@ export class WorkflowStore {
                 // TLA+: docs/formal/workflow/orchestration/WfPaused.tla Resume, Readmit
                 // TLA+: docs/formal/workflow/orchestration/WfToolReadmission.tla Manual, Resume
                 if (run.toolPause) throw new WorkflowStoreError("WORKFLOW_TOOL_CHANGED", "This pause requires readmit, not resume.");
+                if (input.asked && (input.asked.status !== run.status || input.asked.updatedAt.getTime() !== run.updatedAt.getTime())) {
+                    throw new WorkflowStoreError("RUN_CHANGED", "The run changed while its sandbox was asked, so it was not resumed. Try again.");
+                }
                 ({ rows } = await client.query(
                     `UPDATE ${this.t.runs} SET status = paused_from, paused_from = NULL, updated_at = now() WHERE run_id = $1 RETURNING *`, [run.runId]));
             }
@@ -3798,11 +4452,36 @@ export class WorkflowStore {
             throw new WorkflowStoreError("WORKFLOW_COMMAND_INVALID", `grace_seconds must be an integer from 0 to ${WORKFLOW_STOP_MAX_GRACE_SECONDS}.`);
         }
         return this.transaction(async client => {
-            if (!await this.lockLiveSession(client, input.workflowSessionId)) throw new WorkflowStoreError("WORKFLOW_DELETED", "This workflow was deleted.");
+            // Design rev 3 lock order: on a marked run, lock the control row FIRST (FOR UPDATE), before session/definition/run locks.
+            const hint = await this.readRunSystemMarkerHintIn(client, input.workflowSessionId, input.runId);
+            if (hint.marker) {
+                assertSystemWorkflowPolicy({
+                    marker: hint.marker,
+                    operation: "stop",
+                    actor: policyActorFromWorkflowActor(input.actor),
+                });
+                const lockedControl = await lockSystemWorkflowControl(client, this.schema, hint.marker, hint.seed);
+                if (!lockedControl) {
+                    throw new WorkflowStoreError("SYSTEM_WORKFLOW_CONTROL_NOT_FOUND", "System workflow control row is missing.");
+                }
+            }
+            const lockedSession = await this.lockLiveSessionRow(client, input.workflowSessionId);
+            if (!lockedSession.live) throw new WorkflowStoreError("WORKFLOW_DELETED", "This workflow was deleted.");
             await this.lockDefinition(client, input.workflowSessionId);
             const prior = await this.priorRunCommand(client, input.workflowSessionId, input.operationId, "stop", input.requestSha256);
             const run = await this.lockRun(client, input.runId);
             if (run.workflowSessionId !== input.workflowSessionId) throw new WorkflowStoreError("RUN_NOT_FOUND", `Run ${input.runId} is not a run of this workflow.`);
+            const marker = run.systemRef ?? lockedSession.systemRef;
+            if (marker) {
+                assertSystemWorkflowPolicy({
+                    marker,
+                    operation: "stop",
+                    actor: policyActorFromWorkflowActor(input.actor),
+                });
+                if (hint.marker !== marker) {
+                    throw new WorkflowStoreError("SYSTEM_WORKFLOW_LOCKED", "System workflow control lock order mismatch.");
+                }
+            }
             // The request hash names the run, so the stored receipt is this run's.
             if (prior) return { receipt: prior, replayed: true, run };
             if (!ACTIVE_RUN_STATUSES.includes(run.status)) {
@@ -3824,6 +4503,23 @@ export class WorkflowStore {
                   WHERE run_id = $1 RETURNING *`,
                 [run.runId, input.graceSeconds, request]);
             const updated = runFrom(rows[0]);
+            if (marker) {
+                const lifetimeId = run.systemManagerLifetimeId ?? await this.readParentSessionLifetimeIdIn(client, input.workflowSessionId);
+                if (!lifetimeId) {
+                    throw new WorkflowStoreError("SYSTEM_WORKFLOW_HOLD_FAILED", "System workflow hold requires a manager lifetime.");
+                }
+                const seed = run.systemVersion && run.systemYamlSha256
+                    ? { minVersion: run.systemVersion, minVersionSha256: run.systemYamlSha256 }
+                    : hint.seed;
+                await writeSystemWorkflowHoldInTx(client, this.schema, {
+                    ref: marker,
+                    kind: "stop",
+                    runId: run.runId,
+                    lifetimeId,
+                    at: updated.stop!.requestedAt,
+                    ...(seed ? { seed } : {}),
+                });
+            }
             await this.project(client, { sessionId: input.workflowSessionId, events: [{ eventType: "workflow.stop_requested", data: {
                 runId: run.runId, actor: await this.eventActorIn(client, input.actor), graceSeconds: input.graceSeconds, deadlineAt: updated.stop!.deadlineAt.toISOString(),
                 ...(input.reason ? { reason: redactThenClip(input.reason, 500) } : {}),
@@ -3870,20 +4566,67 @@ export class WorkflowStore {
         actor?: WorkflowActor;
     }): Promise<StoredOperation<WorkflowRunCommandReceipt> & { run: WorkflowRunRow }> {
         return this.transaction(async client => {
-            if (!await this.lockLiveSession(client, input.workflowSessionId)) throw new WorkflowStoreError("WORKFLOW_DELETED", "This workflow was deleted.");
+            // Design rev 3 lock order: on a marked run, lock the control row FIRST (FOR UPDATE), before session/definition/run locks.
+            const hint = await this.readRunSystemMarkerHintIn(client, input.workflowSessionId, input.runId);
+            if (hint.marker) {
+                assertSystemWorkflowPolicy({
+                    marker: hint.marker,
+                    operation: "cancel",
+                    actor: policyActorFromWorkflowActor(input.actor ?? null),
+                });
+                const lockedControl = await lockSystemWorkflowControl(client, this.schema, hint.marker, hint.seed);
+                if (!lockedControl) {
+                    throw new WorkflowStoreError("SYSTEM_WORKFLOW_CONTROL_NOT_FOUND", "System workflow control row is missing.");
+                }
+            }
+            const lockedSession = await this.lockLiveSessionRow(client, input.workflowSessionId);
+            if (!lockedSession.live) throw new WorkflowStoreError("WORKFLOW_DELETED", "This workflow was deleted.");
             await this.lockDefinition(client, input.workflowSessionId);
             const prior = await this.priorRunCommand(client, input.workflowSessionId, input.operationId, "cancel", input.requestSha256);
             const run = await this.lockRun(client, input.runId);
             if (run.workflowSessionId !== input.workflowSessionId) throw new WorkflowStoreError("RUN_NOT_FOUND", `Run ${input.runId} is not a run of this workflow.`);
-            const end = (repaired: boolean): Promise<WorkflowRunRow> => !ACTIVE_RUN_STATUSES.includes(run.status) ? Promise.resolve(run)
+            const marker = run.systemRef ?? lockedSession.systemRef;
+            if (marker) {
+                assertSystemWorkflowPolicy({
+                    marker,
+                    operation: "cancel",
+                    actor: policyActorFromWorkflowActor(input.actor ?? null),
+                });
+                if (hint.marker !== marker) {
+                    throw new WorkflowStoreError("SYSTEM_WORKFLOW_LOCKED", "System workflow control lock order mismatch.");
+                }
+            }
+            const wasActive = ACTIVE_RUN_STATUSES.includes(run.status);
+            const end = (repaired: boolean): Promise<WorkflowRunRow> => !wasActive ? Promise.resolve(run)
                 : runNotBegun(run) ? this.cancelBeforeBegin(client, run, input, repaired)
                     : this.endRunForCommandIn(client, run, { command: "cancel", reason: input.reason, requestedBy: input.requestedBy,
                         operationId: input.operationId, repaired, ...(input.actor ? { actor: input.actor } : {}) });
+            const writeHoldIfEnded = async (ended: WorkflowRunRow): Promise<void> => {
+                if (!marker || !wasActive) return;
+                const lifetimeId = run.systemManagerLifetimeId ?? await this.readParentSessionLifetimeIdIn(client, input.workflowSessionId);
+                if (!lifetimeId) {
+                    throw new WorkflowStoreError("SYSTEM_WORKFLOW_HOLD_FAILED", "System workflow hold requires a manager lifetime.");
+                }
+                const seed = run.systemVersion && run.systemYamlSha256
+                    ? { minVersion: run.systemVersion, minVersionSha256: run.systemYamlSha256 }
+                    : hint.seed;
+                await writeSystemWorkflowHoldInTx(client, this.schema, {
+                    ref: marker,
+                    kind: "cancel",
+                    runId: run.runId,
+                    lifetimeId,
+                    ...(ended.finishedAt ? { at: ended.finishedAt } : {}),
+                    ...(seed ? { seed } : {}),
+                });
+            };
             if (prior) {
                 // The request hash names the run, so the stored receipt is this run's.
-                return { receipt: prior, replayed: true, run: await end(true) };
+                const current = await end(true);
+                await writeHoldIfEnded(current);
+                return { receipt: prior, replayed: true, run: current };
             }
             const current = await end(false);
+            await writeHoldIfEnded(current);
             const receipt: WorkflowRunCommandReceipt = { workflowSessionId: input.workflowSessionId, operation: "cancel", runId: run.runId, status: current.status, kvRevision: current.kvRevision };
             await this.recordReceipt(client, input.workflowSessionId, input.operationId, "cancel", input.requestSha256, receipt);
             return { receipt, replayed: false, run: current };
@@ -3980,18 +4723,32 @@ export class WorkflowStore {
          * passes it; an operator's command (requestedBy null) has no parent check today and keeps none.
          */
         expectedParentSessionId?: string | null;
+        /** Optional explicit policy actor for internal bridges; defaults to agent (when requestedBy) or unattested operator. */
+        policyActor?: SystemWorkflowPolicyActor | null;
+        /**
+         * Set only by applySessionCommandToWorkflow for a parent shutdown cancel cascade.
+         * Elevates the policy actor to owner_cascade ONLY when expectedParentSessionId matches the
+         * current owner under lock AND that parent session row is ended/archived (no extra row lock).
+         */
+        ownerCascadeIfParentEnded?: boolean;
     }): Promise<{ receipt: WorkflowSessionCommandReceipt; replayed: boolean; run: WorkflowRunRow | null; wake: boolean }> {
         return this.transaction(async client => {
-            if (!await this.lockLiveSession(client, input.workflowSessionId)) throw new WorkflowStoreError("WORKFLOW_DELETED", "This workflow was deleted.");
+            const lockedSession = await this.lockLiveSessionRow(client, input.workflowSessionId);
+            if (!lockedSession.live) throw new WorkflowStoreError("WORKFLOW_DELETED", "This workflow was deleted.");
             await this.lockDefinition(client, input.workflowSessionId);
             // The re-check, after both locks. The session row and the definition row are the two that record a
-            // Workflow's parent, and lockLiveSession holds the session row FOR NO KEY UPDATE, so any writer that
+            // Workflow's parent, and lockLiveSessionRow holds the session row FOR NO KEY UPDATE, so any writer that
             // changed a parent would have to serialize wholly before this read or wholly after this transaction.
+            let parentEnded = false;
             if (typeof input.expectedParentSessionId === "string") {
                 const { rows: parentRows } = await client.query(
-                    `SELECT s.parent_session_id AS session_parent, d.parent_session_id AS definition_parent
+                    `SELECT s.parent_session_id AS session_parent,
+                            d.parent_session_id AS definition_parent,
+                            p.state AS parent_state,
+                            p.deleted_at AS parent_deleted_at
                        FROM ${this.t.sessions} AS s
                        LEFT JOIN ${this.t.definitions} AS d ON d.workflow_session_id = s.session_id
+                       LEFT JOIN ${this.t.sessions} AS p ON p.session_id = s.parent_session_id
                       WHERE s.session_id = $1`, [input.workflowSessionId]);
                 const sessionParent = parentRows[0] ? strOrNull(parentRows[0], "session_parent") : null;
                 const definitionParent = parentRows[0] ? strOrNull(parentRows[0], "definition_parent") : null;
@@ -4000,6 +4757,12 @@ export class WorkflowStore {
                         `Only the session that currently owns workflow ${input.workflowSessionId} may send it ${input.command}; `
                         + "its owning session changed after this command was authorized.");
                 }
+                const parentState = parentRows[0] ? strOrNull(parentRows[0], "parent_state") : null;
+                const parentDeleted = parentRows[0] ? parentRows[0].parent_deleted_at !== null : false;
+                parentEnded = parentDeleted
+                    || parentState === "completed"
+                    || parentState === "cancelled"
+                    || parentState === "failed";
             }
             const kind = `session-${input.command}`;
             const { rows: priorRows } = await client.query(
@@ -4013,6 +4776,16 @@ export class WorkflowStore {
                 `SELECT * FROM ${this.t.runs} WHERE workflow_session_id = $1 AND mode = 'live' ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
                 [input.workflowSessionId]);
             let run = liveRows[0] ? runFrom(liveRows[0]) : null;
+            const marker = run?.systemRef ?? lockedSession.systemRef;
+            if (marker) {
+                const policyActor: SystemWorkflowPolicyActor = input.policyActor
+                    ?? (input.ownerCascadeIfParentEnded === true
+                        && typeof input.expectedParentSessionId === "string"
+                        && parentEnded
+                        ? { kind: "owner_cascade", ownerSessionId: input.expectedParentSessionId }
+                        : input.requestedBy ? { kind: "agent", sessionId: input.requestedBy } : { kind: "system", name: "operator" });
+                assertSystemWorkflowPolicy({ marker, operation: input.command, actor: policyActor });
+            }
             // Locks held: the session row (the soft delete updates it), the definition and the run, which the trigger updates.
             const softDelete = async (): Promise<void> => {
                 await client.query(`SELECT ${this.t.softDeleteSession}($1)`, [input.workflowSessionId]);
@@ -4070,6 +4843,30 @@ export class WorkflowStore {
             `SELECT session_kind, parent_session_id, deleted_at FROM ${this.t.sessions} WHERE session_id = $1`, [sessionId]);
         if (!rows[0]) return null;
         return { sessionKind: strOrNull(rows[0], "session_kind"), parentSessionId: strOrNull(rows[0], "parent_session_id"), deleted: rows[0].deleted_at !== null };
+    }
+
+    /** Narrow session metadata needed by locked system Workflow entry checks (migration 0119). */
+    async readSessionSystemMeta(sessionId: string): Promise<{
+        sessionKind: string | null;
+        parentSessionId: string | null;
+        systemRef: string | null;
+        lifetimeId: string | null;
+        deleted: boolean;
+    } | null> {
+        const { rows } = await this.pool.query(
+            `SELECT session_kind, parent_session_id, system_ref, lifetime_id, deleted_at
+               FROM ${this.t.sessions}
+              WHERE session_id = $1`,
+            [sessionId],
+        );
+        if (!rows[0]) return null;
+        return {
+            sessionKind: strOrNull(rows[0], "session_kind"),
+            parentSessionId: strOrNull(rows[0], "parent_session_id"),
+            systemRef: strOrNull(rows[0], "system_ref"),
+            lifetimeId: strOrNull(rows[0], "lifetime_id"),
+            deleted: rows[0].deleted_at !== null,
+        };
     }
 
     /**
@@ -4259,7 +5056,18 @@ export class WorkflowStore {
     }
 
     async readDefinition(workflowSessionId: string): Promise<WorkflowDefinitionRow | null> {
-        const { rows } = await this.pool.query(`SELECT * FROM ${this.t.definitions} WHERE workflow_session_id = $1`, [workflowSessionId]);
+        const s = `"${this.schema}"`;
+        // Join the session's current lifetime_id and ToolsSandbox binding kind in the existing
+        // definition read so Worker script states cost 0 extra DB queries and resolveScriptToolsSandbox honours the cache.
+        const { rows } = await this.pool.query(
+            `SELECT d.*, b.kind AS tsbx_kind, sess.lifetime_id AS session_lifetime_id
+               FROM ${this.t.definitions} d
+               LEFT JOIN ${this.t.sessions} sess ON sess.session_id = d.workflow_session_id
+               LEFT JOIN ${s}.session_sandbox_bindings b
+                 ON b.session_id = sess.session_id AND b.lifetime_id = sess.lifetime_id
+              WHERE d.workflow_session_id = $1`,
+            [workflowSessionId],
+        );
         return rows[0] ? definitionFrom(rows[0]) : null;
     }
 
@@ -4475,7 +5283,35 @@ export class WorkflowStore {
     }
 
     async readRun(runId: string): Promise<WorkflowRunRow | null> {
-        const { rows } = await this.pool.query(`SELECT * FROM ${this.t.runs} WHERE run_id = $1`, [runId]);
+        // One read for the run, the marker of its session and the place of its tools: a run on the Worker asks nothing more.
+        const { rows } = await this.pool.query(
+            `SELECT r.*, sess.system_ref AS session_system_ref, b.kind AS tsbx_kind
+               FROM ${this.t.runs} r
+               LEFT JOIN ${this.t.sessions} sess ON sess.session_id = r.workflow_session_id
+               LEFT JOIN "${this.schema}".session_sandbox_bindings b
+                 ON b.session_id = sess.session_id AND b.lifetime_id = sess.lifetime_id
+              WHERE r.run_id = $1`, [runId]);
+        if (!rows[0]) return null;
+        const toolsSandboxKind = toolsSandboxKindOf(rows[0]);
+        return { ...runFrom(rows[0]), sessionSystemRef: strOrNull(rows[0], "session_system_ref"), ...(toolsSandboxKind ? { toolsSandboxKind } : {}) };
+    }
+
+    /**
+     * Read the active live marked run (`admitted`, `running`, or `paused`) for a locked
+     * system Workflow ref when one exists; otherwise read the latest terminal live marked
+     * run (used only for status/reporting; ensure start keys come from `system_workflow_control.run_generation`),
+     * or null when none exists.
+     */
+    async readLatestMarkedRun(ref: string): Promise<WorkflowRunRow | null> {
+        const { rows } = await this.pool.query(
+            `SELECT * FROM ${this.t.runs}
+              WHERE system_ref = $1 AND mode = 'live'
+              ORDER BY CASE WHEN status IN ('admitted', 'running', 'paused') THEN 0 ELSE 1 END ASC,
+                       created_at DESC,
+                       run_id DESC
+              LIMIT 1`,
+            [ref],
+        );
         return rows[0] ? runFrom(rows[0]) : null;
     }
 
@@ -4919,9 +5755,11 @@ export class WorkflowStore {
         immediate: NodeResultInput | null;
         projection?: SessionProjection;
     }): Promise<{ admitted: true; inserted: boolean; node: WorkflowNodeExecutionRow }
+        | { admitted: true; inserted: false; stalePruned: true }
         | { admitted: false; reason: "inactive" | "kv_changed" | "stopping" | "expired" | "cut"; run: WorkflowRunRow }> {
         const inputSha256 = sha256Hex(input.inputText);
         const carryText = input.carryText == null ? null : carrySnapshotText(parseStoredJson(input.carryText, "carry_snapshot"));
+        // TLA+: docs/formal/workflow/unlimited/WorkflowRetentionReads.tla Admit, RetryEnter
         return this.transaction(async client => {
             const workflowSessionId = await this.workflowOfRun(client, input.runId);
             const sender = input.receive?.from ?? null;
@@ -4930,13 +5768,15 @@ export class WorkflowStore {
             const live = decided === null ? await this.lockLiveSession(client, workflowSessionId) : decided.live;
             const senderAuthority = decided === null || sender === null ? null : decided.authority;
             const run = await this.lockRun(client, input.runId);
+            // TLA+: docs/formal/workflow/unlimited/WorkflowRetentionReads.tla Lookup
             const existing = await client.query(`SELECT * FROM ${this.t.nodes} WHERE node_execution_id = $1`, [input.nodeExecutionId]);
             if (existing.rows[0]) {
                 const node = nodeFrom(existing.rows[0]);
                 // An input evaluated with another KV revision may differ; the stored admission stands.
                 const sameBasis = node.kvRevision === input.kvRevision;
+                const originalPredecessorId = node.predecessorId ?? node.unlinkedPredecessorId;
                 const coordMismatch = node.runId !== input.runId || node.scopeId !== input.scopeId || node.nodeId !== input.nodeId || node.ordinal !== input.ordinal
-                    || node.predecessorId !== input.predecessorId || node.arrivalRoute !== input.arrivalRoute;
+                    || originalPredecessorId !== input.predecessorId || node.arrivalRoute !== input.arrivalRoute;
                 const payloadMismatch = sameBasis && (node.inputSha256 !== inputSha256
                     || (node.carrySnapshot === null ? null : canonicalJson(node.carrySnapshot)) !== carryText);
                 if (coordMismatch || payloadMismatch) {
@@ -4944,7 +5784,7 @@ export class WorkflowStore {
                         const ended = await this.failRerunDivergedIn(client, run, {
                             reason: "pre_cut_coord_mismatch",
                             nodeExecutionId: input.nodeExecutionId,
-                            expected: { predecessorId: node.predecessorId, arrivalRoute: node.arrivalRoute },
+                            expected: { predecessorId: originalPredecessorId, arrivalRoute: node.arrivalRoute },
                             actual: { predecessorId: input.predecessorId, arrivalRoute: input.arrivalRoute },
                         });
                         return { admitted: false as const, reason: "inactive" as const, run: ended };
@@ -4952,6 +5792,11 @@ export class WorkflowStore {
                     throw new WorkflowStoreError("NONDETERMINISTIC_ADMISSION", `Node execution ${input.nodeExecutionId} was admitted with different coordinates.`);
                 }
                 return { admitted: true as const, inserted: false, node };
+            }
+            const floorKey = `${input.scopeId}/${input.nodeId}`;
+            const floor = Object.hasOwn(run.prunedOrdinalFloors, floorKey) ? run.prunedOrdinalFloors[floorKey] : 0;
+            if (input.ordinal <= floor) {
+                return { admitted: true as const, inserted: false as const, stalePruned: true as const };
             }
             // A run past its deadline (migration 0088) admits nothing, stopping or paused or not: its controller ends it.
             if (live && ACTIVE_RUN_STATUSES.includes(run.status) && run.deadlineAt !== null && await this.runExpiredIn(client, run.runId)) {
@@ -5236,6 +6081,7 @@ export class WorkflowStore {
             // statement, so entered_at, an immediate result's completed_at and
             // a wait's deadline_at share it exactly. A receive passes its
             // deciding reading instead; every other state reads the clock here.
+            // TLA+: docs/formal/workflow/unlimited/WorkflowRetentionReads.tla Admit, AdmissionWindow
             const { rows } = await client.query(
                 `WITH accepted AS (SELECT COALESCE($22::timestamptz, clock_timestamp()) AS at)
                  INSERT INTO ${this.t.nodes}
@@ -5432,6 +6278,7 @@ export class WorkflowStore {
     // a run's current state is listed on every read whatever the pages passed.
 
     /** One page of a run's node executions, newest first by entry time, then by id; with each one's exact entry time. */
+    // TLA+: docs/formal/workflow/unlimited/WorkflowUnlimitedRetention.tla ReaderKeysetPage
     async pageNodeExecutions(runId: string, limit: number, after: { enteredAt: string; nodeExecutionId: string } | null)
         : Promise<{ rows: Array<{ node: WorkflowNodeExecutionRow; enteredAt: string }>; more: boolean }> {
         const { rows } = await this.pool.query(
@@ -5558,18 +6405,29 @@ export class WorkflowStore {
      * execution and admit its start while the locks are held. Existing script
      * callers keep this method name. A deletion or cancellation commits either
      * first, so no effect starts, or after entry, so its late result must win the
-     * node's terminal compare-and-swap.
+     * node's terminal compare-and-swap. With `after`, only the attempt that follows
+     * that one is admitted, and with `leaseEpoch` only while the caller still has the
+     * sandbox channel of the Workflow's session with that epoch.
      */
-    async enterScript(nodeExecutionId: string, start: (attempt: number) => void): Promise<{ entered: boolean; attempt: number }> {
+    // TLA+: docs/formal/tools-sandbox/ToolsSandboxScript.tla Allow
+    async enterScript(nodeExecutionId: string, start: (attempt: number) => void, options: { after?: number; leaseEpoch?: number } = {}): Promise<{ entered: boolean; attempt: number }> {
         return this.transaction(async client => {
             const workflowSessionId = await this.workflowOfNode(client, nodeExecutionId);
             if (!await this.lockLiveSession(client, workflowSessionId)) return { entered: false, attempt: 0 };
             const { rows: nodes } = await client.query(`SELECT run_id FROM ${this.t.nodes} WHERE node_execution_id = $1`, [nodeExecutionId]);
             const run = await this.lockRun(client, str(nodes[0], "run_id"));
             if (!ACTIVE_RUN_STATUSES.includes(run.status)) return { entered: false, attempt: 0 };
+            if (options.leaseEpoch !== undefined) {
+                // Who takes the channel reads the session's row under a lock too, so this answer holds until the commit.
+                const { rows: held } = await client.query(
+                    `SELECT 1 FROM ${this.t.sandboxBindings} b JOIN ${this.t.sessions} s ON s.session_id = b.session_id AND s.lifetime_id = b.lifetime_id
+                      WHERE b.session_id = $1 AND b.agent_lease_epoch = $2`, [workflowSessionId, options.leaseEpoch]);
+                if (!held[0]) return { entered: false, attempt: 0 };
+            }
             const { rows } = await client.query(
                 `UPDATE ${this.t.nodes} SET effect_attempts = effect_attempts + 1
-                  WHERE node_execution_id = $1 AND state = 'pending' RETURNING effect_attempts`, [nodeExecutionId]);
+                  WHERE node_execution_id = $1 AND state = 'pending' AND ($2::integer IS NULL OR effect_attempts = $2) RETURNING effect_attempts`,
+                [nodeExecutionId, options.after ?? null]);
             if (!rows[0]) return { entered: false, attempt: 0 };
             const attempt = int(rows[0], "effect_attempts");
             start(attempt);
@@ -5586,7 +6444,8 @@ export class WorkflowStore {
     }
 
     // TLA+: docs/formal/workflow/orchestration/WfToolReadmission.tla Refuse
-    async pauseForToolChange(executionId: string, binding: WorkflowToolBinding, changes: WorkflowToolChange[], childId?: string): Promise<boolean> {
+    /** `attempt`: for a script in a sandbox, only while that is its newest attempt. */
+    async pauseForToolChange(executionId: string, binding: WorkflowToolBinding, changes: WorkflowToolChange[], childId?: string, attempt?: number): Promise<boolean> {
         const visit = await this.readNodeExecution(executionId);
         if (!visit || visit.state !== "pending") return false;
         const observed = await this.readRun(visit.runId);
@@ -5609,9 +6468,10 @@ export class WorkflowStore {
             const decided = await client.query(`UPDATE ${this.t.nodes} SET state='completed', outcome='tool_changed',
                 result_kind='runtime_error', winner='tool_changed', completed_at=$2, error=$3, tool_change=$4
                 WHERE node_execution_id=$1 AND state='pending' AND node_type=$5 AND (deadline_at IS NULL OR deadline_at > $2)
+                AND ($7::integer IS NULL OR effect_attempts = $7)
                 AND EXISTS (SELECT 1 FROM ${this.t.runs} WHERE run_id=$6 AND (deadline_at IS NULL OR deadline_at > $2))`,
             [executionId, at, canonicalJson(error), canonicalJson({ ...details, pauseId: run.toolPause?.pauseId ?? executionId }),
-                childId ? "agent" : "script", run.runId]);
+                childId ? "agent" : "script", run.runId, attempt ?? null]);
             if (!decided.rowCount) return false;
             if (!run.toolPause) {
                 const pause = { reason: "tool_changed", pauseId: executionId, stateId: visit.nodeId,
@@ -5767,16 +6627,96 @@ export class WorkflowStore {
         return rows[0]?.state === "pending";
     }
 
+    /** For a script in a sandbox: also its newest attempt. An older attempt starts no tool. */
+    // TLA+: docs/formal/tools-sandbox/ToolsSandboxScript.tla Admit
+    async readScriptAttempt(nodeExecutionId: string): Promise<{ pending: boolean; attempt: number }> {
+        const { rows } = await this.pool.query(`SELECT state, effect_attempts FROM ${this.t.nodes} WHERE node_execution_id = $1`, [nodeExecutionId]);
+        return { pending: rows[0]?.state === "pending", attempt: rows[0] ? int(rows[0], "effect_attempts") : 0 };
+    }
+
+    /** All script executions of a run. One can have a place in a sandbox before the database admits its first attempt. */
+    async listScriptExecutions(runId: string): Promise<string[]> {
+        const { rows } = await this.pool.query(`SELECT node_execution_id FROM ${this.t.nodes}
+            WHERE run_id = $1 AND node_type = 'script'`, [runId]);
+        return rows.map(row => str(row, "node_execution_id"));
+    }
+
+    /**
+     * Which of these decided steps still have an open command in a sandbox, by what the step is: its script with the tool calls
+     * of it, its agent with the agents that it started, or for a parallel state those of all its branches. For an end, it is the
+     * step before it: when the output of the end is wrong, another step follows. Each such command is
+     * ordered to end here, so it ends also when nobody else does it: the clean-up looks for these orders.
+     *
+     * An agent that goes on in its next visit keeps the background commands of its earlier turns. Its agents go on too, but what
+     * they started in this visit, and not after it, ends. Of the turn that reported, the
+     * decision itself ordered the end (completeAgentNode). A visit that something else decided keeps nothing that it started.
+     */
+    // TLA+: docs/formal/tools-sandbox/ToolsSandboxScript.tla Route
+    async stepsWithOpenCommands(runId: string, workflowSessionId: string, nodeExecutionIds: readonly string[],
+        isCallOfScript: (callId: string, step: { workflowRunId: string; nodeExecutionId: string }) => boolean): Promise<Array<{ nodeExecutionId: string; tools: string[] }>> {
+        if (nodeExecutionIds.length === 0) return [];
+        const { rows } = await this.pool.query(
+            `WITH RECURSIVE decided AS (
+                SELECT a.node_execution_id AS decided, n.* FROM ${this.t.nodes} a
+                  JOIN ${this.t.nodes} n ON n.node_execution_id = CASE a.node_type WHEN 'terminal' THEN a.predecessor_id ELSE a.node_execution_id END
+                 WHERE a.run_id = $1 AND a.node_execution_id = ANY($3::text[]) AND a.state = 'completed' AND n.state = 'completed'
+             ), work AS (
+                SELECT d.decided, d.node_execution_id AS step, d.node_type, d.winner, d.entered_at, d.completed_at FROM decided d WHERE d.node_type IN ('script', 'agent')
+                UNION ALL
+                SELECT d.decided, w.node_execution_id, w.node_type, w.winner, w.entered_at, w.completed_at
+                  FROM decided d JOIN ${this.t.nodes} w ON w.run_id = d.run_id AND starts_with(w.scope_id, d.node_execution_id || '#')
+                 WHERE d.node_type = 'parallel' AND w.node_type IN ('script', 'agent')
+             ), members AS (
+                SELECT w.decided, w.step, w.node_type, w.winner, w.entered_at, w.completed_at, i.child_session_id,
+                       CASE w.node_type WHEN 'script' THEN $2 ELSE i.child_session_id END AS session_id, 0 AS depth
+                  FROM work w LEFT JOIN ${this.t.agentInvocations} i ON i.node_execution_id = w.step
+                UNION ALL
+                SELECT m.decided, m.step, m.node_type, m.winner, m.entered_at, m.completed_at, m.child_session_id, s.session_id, m.depth + 1
+                  FROM members m JOIN ${this.t.sessions} s ON s.parent_session_id = m.session_id
+                 WHERE m.node_type = 'agent' AND m.depth < ${WORKFLOW_LINEAGE_MAX_DEPTH}
+             )
+             SELECT m.decided, m.step, m.node_type, m.child_session_id, m.depth,
+                    c.sandbox_id, c.lifetime_id, c.call_id, c.tool_name, c.cancel_requested_at IS NOT NULL AS ordered,
+                    c.status = 'pending' AS pending, m.winner = 'agent' AS reported, c.created_at >= m.entered_at AND c.created_at <= m.completed_at AS own
+               FROM members m
+               JOIN ${this.t.sandboxBindings} b ON b.kind <> 'null' AND b.session_id = m.session_id
+               JOIN ${this.t.sandboxCalls} c ON c.sandbox_id = b.sandbox_id AND c.lifetime_id = b.lifetime_id AND c.role = 'agent'
+                AND (c.status = 'pending' OR c.job_tree_state <> 'exited') AND (m.node_type = 'agent' OR c.call_id LIKE 'wf%')`,
+            [runId, workflowSessionId, [...nodeExecutionIds]]);
+        const open = rows.filter(row => {
+            const nodeExecutionId = str(row, "step");
+            if (str(row, "node_type") === "script") return isCallOfScript(str(row, "call_id"), { workflowRunId: runId, nodeExecutionId });
+            if (!workflowAgentSessionContinues({ nodeExecutionId, childSessionId: str(row, "child_session_id") })) return true;
+            if (int(row, "depth") > 0) return bool(row, "own");
+            return bool(row, "ordered") || bool(row, "pending") || (row.reported !== true && bool(row, "own"));
+        });
+        const unordered = open.filter(row => !bool(row, "ordered"));
+        if (unordered.length > 0) {
+            await this.pool.query(
+                `UPDATE ${this.t.sandboxCalls} c SET cancel_requested_at = now(), updated_at = now()
+                   FROM unnest($1::text[], $2::text[], $3::text[]) AS o(sandbox_id, lifetime_id, call_id)
+                  WHERE c.sandbox_id = o.sandbox_id AND c.lifetime_id::text = o.lifetime_id AND c.role = 'agent' AND c.call_id = o.call_id
+                    AND c.cancel_requested_at IS NULL AND (c.status = 'pending' OR c.job_tree_state <> 'exited')`,
+                ["sandbox_id", "lifetime_id", "call_id"].map(column => unordered.map(row => String(row[column]))));
+        }
+        const held = new Map<string, string[]>();
+        for (const row of open) held.set(str(row, "decided"), [...held.get(str(row, "decided")) ?? [], str(row, "tool_name")]);
+        return [...held].map(([nodeExecutionId, tools]) => ({ nodeExecutionId, tools }));
+    }
+
     /**
      * The single terminal compare-and-swap for a node execution. Returns the
      * stored winner: this result when it won, otherwise the earlier one. Its
      * completed_at is the store's clock read after the session lock (not the
      * transaction's start), so the results of one workflow are stamped in the
      * order they commit: a parallel state's join of the first k and its time
-     * limit read that order (owner decision join-k-of-n, J1b).
+     * limit read that order (owner decision join-k-of-n, J1b). `attempt`: the
+     * result counts only while no newer attempt was admitted.
      */
     // TLA+: docs/formal/workflow/orchestration/WfToolReadmission.tla Finish
-    async completeNode(nodeExecutionId: string, result: NodeResultInput, projection?: SessionProjection): Promise<{ won: boolean; node: WorkflowNodeExecutionRow }> {
+    // TLA+: docs/formal/tools-sandbox/ToolsSandboxScript.tla Store
+    async completeNode(nodeExecutionId: string, result: NodeResultInput, projection?: SessionProjection,
+        options: { attempt?: number } = {}): Promise<{ won: boolean; node: WorkflowNodeExecutionRow }> {
         return this.transaction(async client => {
             const live = await this.lockLiveSession(client, await this.workflowOfNode(client, nodeExecutionId));
             const { rows } = live ? await client.query(
@@ -5785,9 +6725,9 @@ export class WorkflowStore {
                         output = CASE WHEN $3 = 'business' THEN $4 END,
                         error = CASE WHEN $3 = 'runtime_error' THEN $4 END,
                         winner = $5, completed_at = clock_timestamp()
-                  WHERE node_execution_id = $1 AND state = 'pending'
+                  WHERE node_execution_id = $1 AND state = 'pending' AND ($6::integer IS NULL OR effect_attempts = $6)
                   RETURNING *`,
-                [nodeExecutionId, result.outcome, result.resultKind, storedResultText(result), result.winner],
+                [nodeExecutionId, result.outcome, result.resultKind, storedResultText(result), result.winner, options.attempt ?? null],
             ) : { rows: [] };
             if (rows[0]) {
                 await this.project(client, projection);
@@ -5884,6 +6824,7 @@ export class WorkflowStore {
      * accepted before is answered as any repeat, also after the send was
      * decided: an acceptance is never taken back.
      */
+    // TLA+: docs/formal/workflow/unlimited/WorkflowRetentionReads.tla RetryInput, RateLimited
     async acceptInput(input: {
         workflowSessionId: string;
         runId: string;
@@ -5913,10 +6854,27 @@ export class WorkflowStore {
             }
         }
         return this.idempotentTransaction(async client => {
-            const decided = input.trustedPersonSender === true
-                ? { live: await this.lockLiveSession(client, input.workflowSessionId), authority: "allowed" as const, senderParentSessionId: null }
-                : await this.lockInputSessions(client, input.workflowSessionId, input.senderSessionId);
+            let decided: { live: boolean; authority: TypedInputAuthority; senderParentSessionId: string | null };
+            let lockedSessionMarker: string | null | undefined;
+            if (input.trustedPersonSender === true) {
+                const locked = await this.lockLiveSessionRow(client, input.workflowSessionId);
+                decided = { live: locked.live, authority: "allowed" as const, senderParentSessionId: null };
+                lockedSessionMarker = locked.systemRef;
+            } else {
+                decided = await this.lockInputSessions(client, input.workflowSessionId, input.senderSessionId);
+            }
             if (!decided.live) throw new WorkflowStoreError("WORKFLOW_DELETED", "This workflow was deleted.");
+            const sessionMarker = lockedSessionMarker !== undefined
+                ? lockedSessionMarker
+                : await this.readSessionSystemRefIn(client, input.workflowSessionId);
+            const runMarker = await this.readRunSystemRefIn(client, input.runId);
+            const inputMarker = runMarker ?? sessionMarker;
+            if (inputMarker) {
+                const inputActor: SystemWorkflowPolicyActor = input.trustedPersonSender === true
+                    ? { kind: "user" }
+                    : { kind: "agent", sessionId: input.senderSessionId };
+                assertSystemWorkflowPolicy({ marker: inputMarker, operation: "input", actor: inputActor });
+            }
             const { rows: priorRows } = await client.query(
                 `SELECT run_id, request_sha256, receipt, contract FROM ${this.t.inbox}
                   WHERE workflow_session_id = $1 AND sender_session_id = $2 AND operation_id = $3`,
@@ -7712,7 +8670,8 @@ export class WorkflowStore {
             isSystem: row.is_system === true,
             isAgentStep: strOrNull(row, "node_execution_id") !== null,
         })));
-        return { sessionId, level: detail?.level ?? null, hasWorkflow: detail?.hasWorkflow ?? false, agentRoot, deleted: rows[0].deleted === true };
+        return { sessionId, level: detail?.level ?? null, hasWorkflow: detail?.hasWorkflow ?? false, agentRoot, deleted: rows[0].deleted === true,
+            ...(rows[0].is_system === true ? { isSystem: true } : {}) };
     }
 
     /**
@@ -8403,6 +9362,26 @@ export class WorkflowStore {
         return rows.map(agentInvocationFrom);
     }
 
+    /** Distinct continued agent session IDs (`session: continue`) started by `runId`, without a 10,000-row cap. */
+    async listContinuedAgentSessionIds(runId: string): Promise<string[]> {
+        const { rows } = await this.pool.query(
+            `SELECT DISTINCT ON (child_session_id) child_session_id, node_execution_id
+               FROM ${this.t.agentInvocations}
+              WHERE run_id = $1
+              ORDER BY child_session_id, created_at, node_execution_id`,
+            [runId],
+        );
+        const ids: string[] = [];
+        for (const row of rows) {
+            const childSessionId = str(row, "child_session_id");
+            const nodeExecutionId = str(row, "node_execution_id");
+            if (workflowAgentSessionContinues({ nodeExecutionId, childSessionId })) {
+                ids.push(childSessionId);
+            }
+        }
+        return ids;
+    }
+
     /**
      * One page of a run's agent invocations whose end command is still owed (end_sent_at IS NULL), or was marked sent
      * when the child did not exist yet after a spawn attempt began (end_child_status NotFound, spawn_attempts above 0:
@@ -8608,7 +9587,8 @@ export class WorkflowStore {
      * The caller wakes the run's controller after the commit (a hint; its
      * backstop collection finds the result too).
      */
-    async completeAgentNode(input: { childSessionId: string; operationId: string; call: unknown; nodeExecutionId?: string; turnVisit?: string | null })
+    async completeAgentNode(input: { childSessionId: string; operationId: string; call: unknown; nodeExecutionId?: string; turnVisit?: string | null;
+        /** The caller's turn, as its sandbox commands name it. The decision orders their end with it. */ sandboxTurnId?: string })
         : Promise<WorkflowAgentCompletionResult> {
         const notFound = () => new WorkflowStoreError("AGENT_NODE_NOT_FOUND", "This session is not running a workflow agent state.");
         if (!storableId(input.childSessionId)) throw notFound();
@@ -8707,6 +9687,14 @@ export class WorkflowStore {
                     [nodeExecutionId, operationId, resultSha256, outcome, problems === null ? null : canonicalJson(problems),
                         receipt === null ? null : canonicalJson(receipt), at]);
             };
+            const endTurnCommands = async (): Promise<void> => {
+                if (input.sandboxTurnId === undefined) return;
+                await client.query(
+                    `UPDATE ${this.t.sandboxCalls} c SET cancel_requested_at = now(), updated_at = now() FROM ${this.t.sessions} s
+                      WHERE s.session_id = $1 AND c.session_id = s.session_id AND c.lifetime_id = s.lifetime_id AND c.role = 'agent' AND c.turn_id = $2
+                        AND c.cancel_requested_at IS NULL AND (c.status = 'pending' OR c.job_tree_state <> 'exited')`,
+                    [input.childSessionId, input.sandboxTurnId]);
+            };
             if (node.state === "completed") {
                 // Decided by a completion of the agent: the same result again is that completion; another is a conflict. Any other
                 // decision (its deadline, a cancel, a stop, a deletion, the correction budget spent) closed the state.
@@ -8786,6 +9774,7 @@ export class WorkflowStore {
                             completed_at = $3::timestamptz
                       WHERE node_execution_id = $1 AND state = 'pending' RETURNING *`, [nodeExecutionId, errorText, at]);
                 if (!failed[0]) throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `Agent state ${nodeExecutionId} changed under its lock.`);
+                await endTurnCommands();
                 await bind("invalid", { code: "OUTPUT_ATTEMPTS_EXHAUSTED", problems: fields });
                 await this.project(client, { sessionId: run.workflowSessionId, update: { touch: true }, events: [{ eventType: "workflow.state_failed", data: {
                     runId: run.runId, nodeExecutionId, stateId: node.nodeId, step: node.ordinal, outcome: "invalid_output", resultKind: "runtime_error",
@@ -8808,6 +9797,7 @@ export class WorkflowStore {
                   WHERE node_execution_id = $1 AND state = 'pending' RETURNING *`,
                 [nodeExecutionId, outcome, resultKind, storedText, at]);
             if (!completed[0]) throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `Agent state ${nodeExecutionId} changed under its lock.`);
+            await endTurnCommands();
             const receipt: WorkflowAgentCompletionReceipt = {
                 nodeExecutionId, workflowSessionId: run.workflowSessionId, runId: run.runId, stateId: node.nodeId, childSessionId: invocation.childSessionId,
                 operationId, kind, outcome, resultSha256, decidedAt: atIso,
@@ -8852,11 +9842,34 @@ export class WorkflowStore {
          */
         receipt?: OperationReceiptInput | null;
         projection?: SessionProjection;
+        /**
+         * Recheck under the session + run row locks that the run
+         * did not transition to `paused` during an external controller probe; if
+         * paused, leave the run untouched and return `{ ended: false, run }`.
+         */
+        skipIfPaused?: boolean;
+        /**
+         * Sandbox Manager lifetime fence for marked system-workflow recovery.
+         * Acquires locks in global order (control row -> manager session row -> marked run)
+         * and enforces exact equality with locked `sessions.lifetime_id` and `system_manager_lifetime_id`.
+         */
+        systemLifetimeFence?: SystemRunLifetimeFence | null;
     }): Promise<{ ended: boolean; run: WorkflowRunRow }> {
         return this.transaction(async client => {
-            const live = await this.lockLiveSession(client, await this.workflowOfRun(client, input.runId));
-            const run = await this.lockRun(client, input.runId);
+            let live: boolean;
+            let run: WorkflowRunRow;
+            if (input.systemLifetimeFence) {
+                // TLA+: docs/formal/tools-sandbox/ToolsSandboxCleanupDriver.tla RepairRun
+                const locked = await this.lockSystemRunWithLifetimeFenceIn(client, input.runId, input.systemLifetimeFence);
+                live = locked.live;
+                run = locked.run!;
+            } else {
+                live = await this.lockLiveSession(client, await this.workflowOfRun(client, input.runId));
+                run = await this.lockRun(client, input.runId);
+            }
             if (!live || !ACTIVE_RUN_STATUSES.includes(run.status)) return { ended: false, run };
+            // TLA+: docs/formal/tools-sandbox/ToolsSandboxCleanupDriver.tla Recover
+            if (input.skipIfPaused && run.status === "paused") return { ended: false, run };
             if (input.receipt) await this.insertReceiptOnce(client, run.workflowSessionId, input.receipt);
             return { ended: true, run: await this.endRunIn(client, run, input) };
         });
@@ -9544,8 +10557,7 @@ export class WorkflowStore {
     /**
      * Oldest unclaimed inbox message eligible for a senderless receive that lists
      * WorkflowEnded@1: skips end notices whose child belongs to a cut parallel branch,
-     * scanning in bounded pages up to the run's inbox + node-execution cap and locking
-     * only the chosen row FOR UPDATE.
+     * paging by seq > lastSeq (LIMIT 200) until an empty page and locking only the chosen row FOR UPDATE.
      */
     private async findEligibleReceiveMessageIn(
         client: PoolClient,
@@ -9554,13 +10566,10 @@ export class WorkflowStore {
         correlationText: string,
         decidedAt: string,
     ): Promise<Row | null> {
-        const maxScan = WORKFLOW_INBOX_LIMITS.maxUnconsumed + WORKFLOW_MAX_NODE_EXECUTIONS;
         const pageSize = 200;
         const cache: { ir?: WorkflowIR; branchCut: Map<string, boolean> } = { branchCut: new Map() };
-        let scanned = 0;
         let lastSeq: string | null = null;
-        while (scanned < maxScan) {
-            const limit = Math.min(pageSize, maxScan - scanned);
+        for (;;) {
             const { rows } = await client.query(
                 `SELECT message_id, seq::text AS seq_text, contract, sender_session_id, operation_id
                    FROM ${this.t.inbox}
@@ -9568,10 +10577,9 @@ export class WorkflowStore {
                     AND correlation = $3 AND expires_at > $4::timestamptz
                     AND ($5::bigint IS NULL OR seq > $5::bigint)
                   ORDER BY seq LIMIT $6`,
-                [run.runId, contractsList, correlationText, decidedAt, lastSeq, limit]);
+                [run.runId, contractsList, correlationText, decidedAt, lastSeq, pageSize]);
             if (rows.length === 0) return null;
             for (const row of rows) {
-                scanned++;
                 lastSeq = str(row, "seq_text");
                 const contract = str(row, "contract");
                 const opId = str(row, "operation_id");
@@ -9587,9 +10595,8 @@ export class WorkflowStore {
                     [str(row, "message_id")]);
                 if (locked[0]) return locked[0];
             }
-            if (rows.length < limit) return null;
+            if (rows.length < pageSize) return null;
         }
-        return null;
     }
 
     /**
@@ -9674,6 +10681,8 @@ export class WorkflowStore {
         start: RunAdmission;
         /** S2RT-F6: a session's hidden test bench: its session and definition are checked under their locks before its own rows. */
         bench?: { ownerSessionId: string; definitionId: string } | null;
+        /** Scripts run in the sandbox of the Workflow, also with prepared answers. So the test is refused if this sandbox is over. */
+        runsScripts?: boolean;
     }): Promise<StoredOperation<WorkflowDefinitionReceipt>> {
         if (input.start.mode !== "test") throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", "A test admission must be a test run.");
         return this.transaction(async client => {
@@ -9682,8 +10691,17 @@ export class WorkflowStore {
                 if (prior) return { receipt: prior, replayed: true };
                 await requireBenchLiveLocked(client, this.schema, input.bench);
             }
-            await this.requireLiveSession(client, input.workflowSessionId);
+            const sessionMarker = await this.requireLiveSession(client, input.workflowSessionId);
             const definition = await this.lockDefinition(client, input.workflowSessionId);
+            const marker = sessionMarker
+                ?? await this.readLatestRunSystemRefIn(client, input.workflowSessionId);
+            if (marker) {
+                assertSystemWorkflowPolicy({
+                    marker,
+                    operation: "test",
+                    actor: { kind: "system", name: "test-start" },
+                });
+            }
             const prior = await this.priorReceipt(client, input.workflowSessionId, input.operationId, "test", input.requestSha256);
             if (prior) return { receipt: prior, replayed: true };
             assertNotDeleted(definition);
@@ -9704,7 +10722,15 @@ export class WorkflowStore {
                 throw new WorkflowStoreError("DEFINITION_HASH_MISMATCH", "The definition hash does not match the revision to test.",
                     { revision: revision.revision, yamlSha256: revision.yamlSha256 });
             }
-            const run = await this.insertRun(client, definition, revision, input.start, input.operationId);
+            if (input.runsScripts && (await client.query(
+                `SELECT 1 FROM ${this.t.sessions} sess
+                   JOIN ${this.t.sandboxBindings} b ON b.session_id = sess.session_id AND b.lifetime_id = sess.lifetime_id
+                   JOIN "${this.schema}".tools_sandboxes sb ON sb.sandbox_id = b.sandbox_id AND sb.over_at IS NOT NULL
+                  WHERE sess.session_id = $1`, [input.workflowSessionId])).rows.length > 0) {
+                throw new WorkflowStoreError("SESSION_NOT_LIVE",
+                    "The session that made this Workflow has ended, so its sandbox does not start again. Nothing was tested. To test it, save it in another session.");
+            }
+            const run = await this.insertRun(client, definition, revision, input.start, input.operationId, null, sessionMarker);
             const receipt = this.receiptFor("test", definition, revision, run);
             await this.recordReceipt(client, input.workflowSessionId, input.operationId, "test", input.requestSha256, receipt);
             return { receipt, replayed: false };
@@ -10109,12 +11135,444 @@ export class WorkflowStore {
             return { pruned: true as const, run, deleted: { interceptions, inbox, nodes, kvRevisions } };
         });
     }
+
+    /**
+     * Lock the exact ended source Workflow run (`lockLiveSession` -> `FOR UPDATE` on `(run_id, workflow_session_id)`),
+     * verify it has not pruned any history (`pruned_executions === 0`), and mark `rerun_frozen = TRUE` before a
+     * step-level re-run claims a child session.
+     */
+    async freezeRerunSource(workflowSessionId: string, runId: string): Promise<WorkflowRunRow> {
+        return this.transaction(async client => {
+            if (!await this.lockLiveSession(client, workflowSessionId)) {
+                throw new WorkflowStoreError(
+                    "RERUN_SOURCE_GONE",
+                    `Source Workflow ${workflowSessionId} has been deleted and cannot be re-run.`,
+                    { sourceWorkflowId: workflowSessionId, sourceRunId: runId },
+                );
+            }
+            const { rows } = await client.query(
+                `SELECT * FROM ${this.t.runs} WHERE run_id = $1 AND workflow_session_id = $2 FOR UPDATE`,
+                [runId, workflowSessionId],
+            );
+            if (!rows[0]) {
+                throw new WorkflowStoreError(
+                    "RERUN_SOURCE_GONE",
+                    "The source Workflow run was cleaned up. Only its result is kept. Use Run again.",
+                    { sourceWorkflowId: workflowSessionId, sourceRunId: runId },
+                );
+            }
+            const run = runFrom(rows[0]);
+            if (ACTIVE_RUN_STATUSES.includes(run.status) || run.finishedAt === null) {
+                throw new WorkflowStoreError(
+                    "RERUN_SOURCE_ACTIVE",
+                    `Source Workflow ${workflowSessionId} is still ${run.status}; wait for it to finish before re-running.`,
+                    { sourceWorkflowId: workflowSessionId, sourceRunId: run.runId, status: run.status },
+                );
+            }
+            if (run.prunedExecutions > 0) {
+                throw new WorkflowStoreError(
+                    "RERUN_HISTORY_PRUNED",
+                    "Older visits of the source Workflow were pruned, so step-level re-run is unavailable. Use Run again.",
+                    { sourceWorkflowId: workflowSessionId, sourceRunId: run.runId, prunedExecutions: run.prunedExecutions },
+                );
+            }
+            if (run.rerunFrozen) return run;
+            const { rows: updated } = await client.query(
+                `UPDATE ${this.t.runs} SET rerun_frozen = TRUE, updated_at = now() WHERE run_id = $1 RETURNING *`,
+                [run.runId],
+            );
+            return runFrom(updated[0]);
+        });
+    }
+
+    // TLA+: docs/formal/workflow/unlimited/WorkflowRetentionReads.tla Lookup
+    /**
+     * Locked row-first lookup + ordinal-floor + run-row read (`lockLiveSession` -> `lockRun`) so `enterNodeActivity`
+     * can resolve delayed duplicates of pruned visits and concurrent `set_vars` + prune KV-revision races atomically.
+     */
+    async checkPrunedAdmissionState(
+        runId: string,
+        scopeId: string,
+        nodeId: string,
+        ordinal: number,
+        nodeExecutionId: string,
+    ): Promise<
+        { stalePruned: true; node: null; run: WorkflowRunRow }
+        | { stalePruned: false; node: WorkflowNodeExecutionRow | null; run: WorkflowRunRow }
+    > {
+        return this.transaction(async client => {
+            const workflowSessionId = await this.workflowOfRun(client, runId);
+            await this.lockLiveSession(client, workflowSessionId);
+            const run = await this.lockRun(client, runId);
+            const existing = await client.query(
+                `SELECT * FROM ${this.t.nodes} WHERE node_execution_id = $1`,
+                [nodeExecutionId],
+            );
+            if (existing.rows[0]) {
+                return { stalePruned: false as const, node: nodeFrom(existing.rows[0]), run };
+            }
+            const floorKey = `${scopeId}/${nodeId}`;
+            const floor = Object.hasOwn(run.prunedOrdinalFloors, floorKey) ? run.prunedOrdinalFloors[floorKey] : 0;
+            if (ordinal <= floor) {
+                return { stalePruned: true as const, node: null, run };
+            }
+            return { stalePruned: false as const, node: null, run };
+        });
+    }
+
+    /**
+     * Locked row-first lookup + ordinal-floor check (`lockLiveSession` -> `lockRun`) so `enterNodeActivity` can
+     * short-circuit delayed duplicate admissions of pruned visits before running `arrival()` or `readKv()`.
+     */
+    async checkStalePrunedAdmission(
+        runId: string,
+        scopeId: string,
+        nodeId: string,
+        ordinal: number,
+        nodeExecutionId: string,
+    ): Promise<{ stalePruned: true; node: null } | { stalePruned: false; node: WorkflowNodeExecutionRow | null }> {
+        const res = await this.checkPrunedAdmissionState(runId, scopeId, nodeId, ordinal, nodeExecutionId);
+        return res.stalePruned ? { stalePruned: true as const, node: null } : { stalePruned: false as const, node: res.node };
+    }
+
+    /**
+     * Shared SQL fragment for completed rows eligible for unlimited-run retention outside the 6-rule Protected Set:
+     *   1. Newest `retainedExecutions` rows of the run (`admission_seq DESC NULLS LAST, entered_at DESC, node_execution_id DESC`) or `state = 'pending'`.
+     *   2. Latest completed business output per `(scope_id, node_id)` (`${states.<id>.output}`).
+     *   3. Earliest receive wait anchor (`receive_contract IS NOT NULL AND deadline_at IS NOT NULL`) per `(scope_id, node_id)`.
+     *   4. Visits referenced by `workflow_inbox.consumed_by` accepted within `inboxRetentionSeconds` of `$at`.
+     *   5. Visits with pending `workflow_outbox` rows or immutable `workflow_intake` rows.
+     *   6. Visits that a changed tool interrupted: `countToolInterruptions` counts their rows, and `maxVisits` leaves them out.
+     */
+    // TLA+: docs/formal/workflow/unlimited/WorkflowRetentionReads.tla Admit, AdmissionWindow
+    private unlimitedEligibleCteSql(): string {
+        // $1 = runId, $2 = retainedExecutions, $3 = at::timestamptz, $4 = inboxRetentionSeconds
+        return `WITH window_rows AS (
+                    SELECT node_execution_id
+                      FROM ${this.t.nodes}
+                     WHERE run_id = $1
+                     ORDER BY admission_seq DESC NULLS LAST, entered_at DESC, node_execution_id DESC
+                     LIMIT $2
+                ),
+                latest_outputs AS (
+                    SELECT DISTINCT ON (scope_id, node_id) node_execution_id
+                      FROM ${this.t.nodes}
+                     WHERE run_id = $1
+                       AND state = 'completed'
+                       AND result_kind = 'business'
+                     ORDER BY scope_id, node_id, ordinal DESC, completed_at DESC NULLS LAST, node_execution_id DESC
+                ),
+                receive_anchors AS (
+                    SELECT DISTINCT ON (scope_id, node_id) node_execution_id
+                      FROM ${this.t.nodes}
+                     WHERE run_id = $1
+                       AND receive_contract IS NOT NULL
+                       AND deadline_at IS NOT NULL
+                     ORDER BY scope_id, node_id, ordinal ASC, node_execution_id ASC
+                )
+                SELECT n.node_execution_id, n.scope_id, n.node_id, n.ordinal, n.node_type,
+                       (n.receive_contract IS NOT NULL) AS is_receive
+                  FROM ${this.t.nodes} n
+                 WHERE n.run_id = $1
+                   AND n.state = 'completed'
+                   AND n.winner IS DISTINCT FROM 'tool_changed'
+                   AND n.node_execution_id NOT IN (SELECT node_execution_id FROM window_rows)
+                   AND n.node_execution_id NOT IN (SELECT node_execution_id FROM latest_outputs)
+                   AND n.node_execution_id NOT IN (SELECT node_execution_id FROM receive_anchors)
+                   AND NOT EXISTS (
+                       SELECT 1 FROM ${this.t.inbox} m
+                        WHERE m.run_id = $1
+                          AND m.consumed_by = n.node_execution_id
+                          AND ${this.inboxKeptSql("m", "$3", "$4")}
+                   )
+                   AND NOT EXISTS (
+                       SELECT 1 FROM ${this.t.outbox} o
+                        WHERE o.node_execution_id = n.node_execution_id
+                          AND (o.state = 'pending' OR EXISTS (SELECT 1 FROM ${this.t.intake} i WHERE i.exchange_id = o.exchange_id))
+                   )`;
+    }
+
+    /**
+     * Whether a received message stays: until the retention is over, and as long as the send that it answers is undecided in the
+     * outbox of its sender. The sender looks for this row before it sends again. The choice of the visits and the delete of the
+     * messages both read this, so a message never stays without the visit that took it.
+     */
+    // TLA+: docs/formal/workflow/unlimited/WorkflowRetentionReads.tla Kept
+    private inboxKeptSql(row: string, at: string, seconds: string): string {
+        return `(${row}.accepted_at > ${at}::timestamptz - (${seconds}::integer * interval '1 second')
+                 OR EXISTS (SELECT 1 FROM ${this.t.outbox} sent
+                             WHERE sent.exchange_id = ${row}.operation_id AND sent.workflow_session_id = ${row}.sender_session_id
+                               AND sent.state = 'pending'))`;
+    }
+
+    /**
+     * Phase-1 unlocked candidate scan for unlimited-run retention: returns up to `limit` completed visits outside the
+     * 6-rule Protected Set, oldest first, carrying `nodeType` and `isReceive` so the runtime can separate helper-free
+     * visits (`wait`, `messaging` `receive`, `terminal`) from helper-backed visits (`script`, `decision`, `messaging` `send`).
+     */
+    async listPrunableUnlimitedCandidates(
+        runId: string,
+        options: { retainedExecutions: number; inboxRetentionSeconds: number; limit: number },
+    ): Promise<PrunableUnlimitedCandidate[]> {
+        if (!Number.isSafeInteger(options.retainedExecutions) || options.retainedExecutions < 2) {
+            throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", "Unlimited retention requires retainedExecutions >= 2.");
+        }
+        if (!Number.isSafeInteger(options.inboxRetentionSeconds) || options.inboxRetentionSeconds < 0) {
+            throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", "Unlimited retention requires non-negative inboxRetentionSeconds.");
+        }
+        if (!Number.isSafeInteger(options.limit) || options.limit < 1) {
+            throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", "Unlimited retention candidate limit must be >= 1.");
+        }
+        const run = await this.readRun(runId);
+        if (!run || run.mode !== "live" || !ACTIVE_RUN_STATUSES.includes(run.status)
+            || run.finishedAt !== null || run.stop !== null || run.rerunFrozen
+            || (run.rerunResume !== null && run.rerunResumedAt === null)) {
+            return [];
+        }
+        const ir = await this.readRevisionIr(run.workflowSessionId, run.revision, run.irSha256);
+        if (ir.limits.maxNodeExecutions !== WORKFLOW_UNLIMITED_NODE_EXECUTIONS) {
+            return [];
+        }
+        const { rows: clock } = await this.pool.query(`SELECT clock_timestamp()::text AS at`);
+        const at = str(clock[0], "at");
+        const { rows } = await this.pool.query(
+            `${this.unlimitedEligibleCteSql()}
+             ORDER BY n.admission_seq ASC NULLS FIRST, n.entered_at ASC, n.node_execution_id ASC
+             LIMIT $5`,
+            [runId, options.retainedExecutions, at, options.inboxRetentionSeconds, options.limit],
+        );
+        return rows.map(row => ({
+            nodeExecutionId: str(row, "node_execution_id"),
+            scopeId: str(row, "scope_id"),
+            nodeId: str(row, "node_id"),
+            ordinal: int(row, "ordinal"),
+            nodeType: str(row, "node_type"),
+            isReceive: bool(row, "is_receive"),
+        }));
+    }
+
+    /**
+     * Phase-2 locked retention commit for unlimited live runs: locks `sessions` -> `workflow_runs`, enforces Guard H2
+     * (no prune once ended, stopping, or frozen for re-run) and Guard H1 (`del = Eligible ∩ clearedNodeExecutionIds`),
+     * preserves `unlinked_predecessor_id` before unlinking surviving rows, deletes expired inbox rows (inboxKeptSql) with
+     * their acceptance events, also when no visit is cleared, and deletes
+     * non-pending non-intake outbox rows, test interceptions, exact `nodeExecutionId` session events, unreferenced
+     * older KV revisions, and advances `pruned_ordinal_floors` and `pruned_executions` atomically.
+     */
+    // TLA+: docs/formal/workflow/unlimited/WorkflowRetentionReads.tla Prune, Needed
+    // TLA+: docs/formal/workflow/unlimited/WorkflowUnlimitedRetention.tla PruneCommitCms, Control, RerunAttempt
+    async pruneUnlimitedRunHistory(
+        runId: string,
+        options: { clearedNodeExecutionIds: readonly string[]; retainedExecutions: number; inboxRetentionSeconds: number },
+    ): Promise<
+        {
+            pruned: true;
+            run: WorkflowRunRow;
+            deleted: { nodes: number; events: number; inbox: number; outbox: number; interceptions: number; kvRevisions: number };
+        }
+        | { pruned: false; reason: "not_found" | "not_live" | "not_unlimited" | "inactive" | "rerun_pass_over" }
+    > {
+        if (!Number.isSafeInteger(options.retainedExecutions) || options.retainedExecutions < 2) {
+            throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", "Unlimited retention requires retainedExecutions >= 2.");
+        }
+        if (!Number.isSafeInteger(options.inboxRetentionSeconds) || options.inboxRetentionSeconds < 0) {
+            throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", "Unlimited retention requires non-negative inboxRetentionSeconds.");
+        }
+        const cleared = [...new Set(options.clearedNodeExecutionIds)];
+        return this.transaction(async client => {
+            const { rows: found } = await client.query(`SELECT workflow_session_id FROM ${this.t.runs} WHERE run_id = $1`, [runId]);
+            if (!found[0] || !await this.lockLiveSession(client, str(found[0], "workflow_session_id"))) {
+                return { pruned: false as const, reason: "not_found" as const };
+            }
+            const run = await this.lockRun(client, runId);
+            if (run.mode !== "live") {
+                return { pruned: false as const, reason: "not_live" as const };
+            }
+            const ir = await this.revisionIrIn(client, run.workflowSessionId, run.revision, run.irSha256);
+            if (ir.limits.maxNodeExecutions !== WORKFLOW_UNLIMITED_NODE_EXECUTIONS) {
+                return { pruned: false as const, reason: "not_unlimited" as const };
+            }
+            if (!ACTIVE_RUN_STATUSES.includes(run.status) || run.finishedAt !== null || run.stop !== null || run.rerunFrozen) {
+                return { pruned: false as const, reason: "inactive" as const };
+            }
+            if (run.rerunResume !== null && run.rerunResumedAt === null) {
+                return { pruned: false as const, reason: "rerun_pass_over" as const };
+            }
+            const at = await this.lockedClockText(client);
+            let del: string[] = [];
+            if (cleared.length > 0) {
+                const { rows: eligibleRows } = await client.query(
+                    `${this.unlimitedEligibleCteSql()}
+                     AND n.node_execution_id = ANY($5::text[])`,
+                    [runId, options.retainedExecutions, at, options.inboxRetentionSeconds, cleared],
+                );
+                del = eligibleRows.map(row => str(row, "node_execution_id"));
+            }
+
+            let interceptions = 0;
+            let outbox = 0;
+            if (del.length > 0) {
+                await client.query(
+                    `UPDATE ${this.t.nodes}
+                        SET unlinked_predecessor_id = COALESCE(unlinked_predecessor_id, predecessor_id),
+                            predecessor_id = NULL
+                      WHERE predecessor_id = ANY($1::text[])
+                        AND NOT (node_execution_id = ANY($1::text[]))`,
+                    [del],
+                );
+                interceptions = (await client.query(
+                    `DELETE FROM ${this.t.testInterceptions} WHERE node_execution_id = ANY($1::text[])`,
+                    [del],
+                )).rowCount ?? 0;
+                outbox = (await client.query(
+                    `DELETE FROM ${this.t.outbox} o
+                      WHERE o.node_execution_id = ANY($1::text[])
+                        AND o.state <> 'pending'
+                        AND NOT EXISTS (SELECT 1 FROM ${this.t.intake} i WHERE i.exchange_id = o.exchange_id)`,
+                    [del],
+                )).rowCount ?? 0;
+            }
+
+            const { rows: expired } = await client.query(
+                `DELETE FROM ${this.t.inbox} m
+                  WHERE m.run_id = $1 AND NOT ${this.inboxKeptSql("m", "$2", "$3")}
+                  RETURNING m.message_id`,
+                [runId, at, options.inboxRetentionSeconds],
+            );
+            const inbox = expired.length;
+
+            let nodes = 0;
+            let events = 0;
+            if (inbox > 0) {
+                events += (await client.query(
+                    `DELETE FROM ${this.t.sessionEvents}
+                      WHERE session_id = $1 AND event_type = 'workflow.input_accepted' AND (data ->> 'messageId') = ANY($2::text[])`,
+                    [run.workflowSessionId, expired.map(row => str(row, "message_id"))],
+                )).rowCount ?? 0;
+            }
+            let kvRevisions = 0;
+            let updatedRun = run;
+
+            if (del.length > 0) {
+                const { rows: deletedNodes } = await client.query(
+                    `DELETE FROM ${this.t.nodes}
+                      WHERE run_id = $1 AND node_execution_id = ANY($2::text[])
+                      RETURNING scope_id, node_id, ordinal`,
+                    [runId, del],
+                );
+                nodes = deletedNodes.length;
+                if (nodes > 0) {
+                    events += (await client.query(
+                        `DELETE FROM ${this.t.sessionEvents}
+                          WHERE session_id = $1
+                            AND data ? 'nodeExecutionId'
+                            AND (data ->> 'nodeExecutionId') = ANY($2::text[])`,
+                        [run.workflowSessionId, del],
+                    )).rowCount ?? 0;
+
+                    kvRevisions = (await client.query(
+                        `DELETE FROM ${this.t.kvRevisions} kv
+                          WHERE kv.run_id = $1
+                            AND kv.revision < $2
+                            AND NOT EXISTS (
+                                SELECT 1 FROM ${this.t.nodes} n
+                                 WHERE n.run_id = $1 AND n.kv_revision = kv.revision
+                            )`,
+                        [runId, run.kvRevision],
+                    )).rowCount ?? 0;
+
+                    // TLA+: docs/formal/workflow/unlimited/WorkflowRetentionReads.tla AdvanceFloor
+                    const nextFloors: Record<string, number> = { ...run.prunedOrdinalFloors };
+                    for (const row of deletedNodes) {
+                        const key = `${str(row, "scope_id")}/${str(row, "node_id")}`;
+                        const ord = int(row, "ordinal");
+                        const prev = Object.hasOwn(nextFloors, key) ? nextFloors[key] : 0;
+                        if (ord > prev) nextFloors[key] = ord;
+                    }
+                    const { rows: runRows } = await client.query(
+                        `UPDATE ${this.t.runs}
+                            SET pruned_executions = pruned_executions + $2,
+                                pruned_ordinal_floors = $3,
+                                updated_at = now()
+                          WHERE run_id = $1
+                          RETURNING *`,
+                        [runId, nodes, canonicalJson(nextFloors)],
+                    );
+                    updatedRun = runFrom(runRows[0]);
+                }
+            }
+
+            return {
+                pruned: true as const,
+                run: updatedRun,
+                deleted: { nodes, events, inbox, outbox, interceptions, kvRevisions },
+            };
+        });
+    }
+}
+
+export interface PrunableUnlimitedCandidate {
+    nodeExecutionId: string;
+    scopeId: string;
+    nodeId: string;
+    ordinal: number;
+    nodeType: string;
+    /** True when the visit is a messaging receive (`receive_contract IS NOT NULL`); false for send and other types. */
+    isReceive: boolean;
+}
+
+/**
+ * Duroxide helper orchestration instance IDs that a candidate visit in an unlimited run could have started.
+ * Helper-free visits (`wait`, `messaging` `receive`, `terminal`) return `[]`; `script` and `decision` return
+ * `["wfx-<id>"]`; `messaging` `send` returns `["wfs-<id>"]`. Any unknown or unsupported node type returns `null`
+ * (fail-closed marker that `composeClearedNodeExecutionIds` never clears).
+ */
+export function helperInstanceIdsForPrunableCandidate(
+    candidate: Pick<PrunableUnlimitedCandidate, "nodeExecutionId" | "nodeType" | "isReceive">,
+): string[] | null {
+    if (candidate.nodeType === "wait" || candidate.nodeType === "terminal") return [];
+    if (candidate.nodeType === "messaging") {
+        return candidate.isReceive ? [] : [`wfs-${candidate.nodeExecutionId}`];
+    }
+    if (candidate.nodeType === "script" || candidate.nodeType === "decision") {
+        return [`wfx-${candidate.nodeExecutionId}`];
+    }
+    return null;
+}
+
+/**
+ * Compose `clearedNodeExecutionIds` for Phase 2 of unlimited retention.
+ * `clearedIds = (candidates whose node type has no helper: wait, messaging receive, terminal)`
+ * `           ∪ (candidates whose every helper instance ID is in confirmedNotFoundHelperIds)`.
+ * Unknown node types (`helperInstanceIdsForPrunableCandidate(c) === null`) are never cleared.
+ */
+export function composeClearedNodeExecutionIds(
+    candidates: readonly Pick<PrunableUnlimitedCandidate, "nodeExecutionId" | "nodeType" | "isReceive">[],
+    confirmedNotFoundHelperIds: Iterable<string>,
+    helpersFor: (candidate: Pick<PrunableUnlimitedCandidate, "nodeExecutionId" | "nodeType" | "isReceive">) => readonly string[] | null = helperInstanceIdsForPrunableCandidate,
+): string[] {
+    const confirmed = confirmedNotFoundHelperIds instanceof Set ? confirmedNotFoundHelperIds : new Set(confirmedNotFoundHelperIds);
+    const cleared: string[] = [];
+    const seen = new Set<string>();
+    for (const candidate of candidates) {
+        if (seen.has(candidate.nodeExecutionId)) continue;
+        const helpers = helpersFor(candidate);
+        if (helpers === null) continue;
+        if (helpers.length === 0 || helpers.every(id => confirmed.has(id))) {
+            seen.add(candidate.nodeExecutionId);
+            cleared.push(candidate.nodeExecutionId);
+        }
+    }
+    return cleared;
 }
 
 /** The identity of a test response: its kind and value (canonical JSON). */
 export function testResponseSha256(kind: WorkflowTestResponseKind, valueText: string): string {
     return sha256Hex(canonicalJson({ kind, value: parseStoredJson(valueText, "response") }));
 }
+
+/** Trusted internal start attestation for a locked system Workflow (alias of SystemWorkflowStartOption). */
+export type SystemWorkflowStartAttestation = SystemWorkflowStartOption;
 
 export interface RunAdmission {
     runId: string;
@@ -10137,8 +11595,10 @@ export interface RunAdmission {
     testAgentPinsText?: string | null;
     /** OF-S2-7: the agent nodes' models chosen at start as canonical JSON (migration 0088); only a start that chose any. */
     agentModelsText?: string | null;
-    /** Immutable shared-provider incarnations for the run's Decision states (migration 0100). */
+    /** Immutable shared-provider bindings for Decision states (migration 0100). */
     decisionProviderBindingsText?: string | null;
+    /** Internal trusted system-workflow start attestation; written ONLY by guarded admission. */
+    systemStart?: SystemWorkflowStartAttestation | null;
 }
 
 /** The receipt of a run command (set_vars, pause, resume, cancel). */

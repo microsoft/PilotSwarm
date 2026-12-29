@@ -1,0 +1,35 @@
+apiVersion: pilotswarm.dev/v1
+kind: Workflow
+metadata:
+  name: tools-sandbox-cleanup
+  version: "1.0.1"
+  description: Release ToolsSandbox compute and workspaces that the catalog queued.
+description: >-
+  System Workflow of the Sandbox Manager. One pass, then a 2 s or 10 s wait, for the life of the run.
+initial: pass
+limits: { maxNodeExecutions: unlimited }
+states:
+  pass:
+    type: script
+    description: One cleanup pass. The SDK runs it in-process for the marked run.
+    timeoutSeconds: 300
+    outcomes: [busy, idle, retire]
+    source: |
+      // The SDK pass handler runs this state for the marked Cleanup run.
+      // As a plain script it fails, so the run takes its idle wait.
+      throw new Error("tools-sandbox-cleanup: this Worker cannot run the SDK pass");
+    transition:
+      next: { busy: busy_wait, idle: idle_wait, retire: retired, failure: idle_wait }
+  busy_wait:
+    type: wait
+    seconds: 2
+    transition:
+      next: { elapsed: pass, failure: idle_wait }
+  idle_wait:
+    type: wait
+    seconds: 10
+    transition:
+      next: { elapsed: pass, failure: pass }
+  retired:
+    type: terminal
+    outcome: succeeded

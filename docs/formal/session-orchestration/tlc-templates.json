@@ -165,7 +165,8 @@
     "indent": 2,
     "constants": [
       "TimerKinds",
-      "RestoreOnNoTurn"
+      "RestoreOnNoTurn",
+      "FailedTurnRearms"
     ],
     "lists": "block",
     "deadlockFirst": true
