@@ -10,7 +10,8 @@
  * guard is unchanged). A process from before this migration records owner-bound identities as private: it only narrows.
  *
  * The group listings and placement show an owner-bound tree also to a person its owner shared it with, under the same level.
- * Those three functions are 0115's text (`logicalIdentitiesSql`) with that one condition added, so the two cannot drift.
+ * Those three functions are 0115's text (`logicalIdentitiesSql`) with that one condition added, and the guard on
+ * session updates is 0115's text without its own refusal of a shared visibility, so they cannot drift.
  *
  * Both providers (postgres, horizondb) run it through CMS_MIGRATIONS.
  */
@@ -84,10 +85,26 @@ CREATE TRIGGER cms_identity_sessions_level_bi
     FOR EACH ROW
     WHEN (NEW.visibility = 'shared_write')
     EXECUTE FUNCTION ${s}.cms_identity_sessions_level_bi();
-${groupFunctions(logicalIdentitiesSql, s)}
+${ownerBoundUpdateGuard(logicalIdentitiesSql, s)}${groupFunctions(logicalIdentitiesSql, s)}
 -- Earlier builds of 0116 created this table; nothing reads it.
 DROP TABLE IF EXISTS ${s}.identity_token_stop;
 `;
+}
+
+/** 0115's guard on session updates without its refusal of a shared visibility: cms_identity_sharing_visibility_bu decides that. */
+function ownerBoundUpdateGuard(source: string, s: string): string {
+    const refusal = `        IF NEW.visibility IS DISTINCT FROM 'private' AND NEW.visibility IS DISTINCT FROM OLD.visibility THEN
+            RAISE EXCEPTION 'IDENTITY_SESSION_IMMUTABLE: owner-bound session % cannot be shared', OLD.session_id
+                USING ERRCODE = 'P0001';
+        END IF;\n`;
+    const text = functionText(source, `CREATE OR REPLACE FUNCTION ${s}.cms_identity_sessions_bu()`);
+    if (text.split(refusal).length !== 2) throw new Error("migration 0118: the update guard of migration 0115 changed");
+    return `\n${text.replace(refusal, "")}`;
+}
+
+function functionText(source: string, head: string): string {
+    const from = source.indexOf(head), end = "$$ LANGUAGE plpgsql;\n";
+    return from < 0 ? "" : source.slice(from, source.indexOf(end, from) + end.length);
 }
 
 /** 0115's viewer-scoped group functions, each with the shared owner-bound tree added to its owner-bound condition. */
@@ -105,10 +122,8 @@ function groupFunctions(source: string, s: string): string {
             "                   ELSE COALESCE(\n                       r.identity_provider = BTRIM(p_provider)",
             `                   WHEN ${s}.cms_identity_tree_shared_with(r.session_id, p_provider, p_subject) THEN TRUE`],
     ];
-    const end = "$$ LANGUAGE plpgsql;\n";
     return edits.map(([head, own, added]) => {
-        const from = source.indexOf(head);
-        const text = from < 0 ? "" : source.slice(from, source.indexOf(end, from) + end.length);
+        const text = functionText(source, head);
         if (text.split(own).length !== 2) throw new Error("migration 0118: a group function of migration 0115 changed");
         return `\n${text.replace(own, () => `${added.replace(/^\n/, "")}\n${own}`)}`;
     }).join("");

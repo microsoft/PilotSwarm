@@ -185,6 +185,12 @@ describe("row 9: sharing follows each identity's registered policy", () => {
         expect((await catalog.listSessionGroups({ ...bob, isAdmin: false }))[0].memberCount).toBe(1);
         await expect(catalog.setCanvasShareLink("m1", 1, "hash", "alice")).rejects.toMatchObject({ code: "SHARING_DISABLED_BY_IDENTITY_POLICY" });
 
+        // Its owner can open it to everyone and close it again.
+        await catalog.setSessionVisibility("m1", "shared_write");
+        expect([await can(catalog, "m1", carol, "write"), await can(catalog, "m1c", carol, "read"), await can(catalog, "m1", carol, "manage")]).toEqual([true, true, false]);
+        await catalog.setSessionVisibility("m1", "private");
+        expect(await can(catalog, "m1", carol, "read")).toBe(false);
+
         // Read: the write grant counts as read; no new write share, in the catalog or behind it. The default is read-only too here.
         catalog = await level("read");
         expect([await can(catalog, "m1", bob, "read"), await can(catalog, "m1", bob, "write")]).toEqual([true, false]);
@@ -193,6 +199,9 @@ describe("row 9: sharing follows each identity's registered policy", () => {
         await expect(catalog.setSessionVisibility("m1", "shared_write")).rejects.toMatchObject({ code: "SHARING_DISABLED_BY_IDENTITY_POLICY" });
         await expect(rawAccess("write")).rejects.toThrow(/IDENTITY_SESSION_DENIED/);
         await expect(pool.query(`UPDATE ${S}.sessions SET visibility = 'shared_write' WHERE session_id = 'm1'`)).rejects.toThrow(/IDENTITY_SESSION_DENIED/);
+        await catalog.setSessionVisibility("m1", "shared_read");
+        expect([await can(catalog, "m1", carol, "read"), await can(catalog, "m1", carol, "write")]).toEqual([true, false]);
+        await catalog.setSessionVisibility("m1", "private");
         await catalog.grantSessionShare("m1", carol, "read", alice);
         expect(await can(catalog, "m1", carol, "read")).toBe(true);
         await catalog.createSession("d1", { owner: alice, visibility: "shared_write", ...rootBinding("default") });
