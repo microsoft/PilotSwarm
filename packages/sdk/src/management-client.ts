@@ -1787,15 +1787,6 @@ export class PilotSwarmManagementClient {
         await checkSessionInteraction(this._catalog as any, { access }, sessionId, { action, ...opts });
     }
 
-    /**
-     * Which of these sessions a person may see: their own, shared or granted ones, under each identity's current sharing
-     * policy. `systemVisible` adds system sessions.
-     */
-    async filterVisibleSessionIds(sessionIds: string[], viewer: { provider: string; subject: string }, systemVisible = false): Promise<string[]> {
-        this._ensureStarted();
-        return this._catalog!.filterVisibleSessionIds(sessionIds, viewer, systemVisible);
-    }
-
     /** Set the sharing level on the ROOT of the given session's tree. */
     async setSessionVisibility(
         sessionId: string,

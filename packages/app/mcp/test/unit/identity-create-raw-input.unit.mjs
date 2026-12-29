@@ -124,6 +124,12 @@ test("SEC-3 stdio: a repeated selector, retired or override key in the raw creat
     }
 });
 
+test("a repeated selector is refused from the raw text of create_session_for_workflow too", async () => {
+    const { ctx } = context({ webMode: false });
+    const call = rawCall(7, `{"ref":"demo/echo","identity":"work","identity":"as-me"}`).replace('"create_session"', '"create_session_for_workflow"');
+    assert.deepEqual(toolBody((await overStdio(ctx, [call])).get(7)), CONFLICT);
+});
+
 test("SEC-3 stdio: an override is refused and one plain name still creates once (control)", async () => {
     const { ctx, calls } = context({ webMode: false });
     const responses = await overStdio(ctx, [rawCall(8, `{"identity":"work","owner":{"provider":"x","subject":"y"}}`), rawCall(9, `{"identity":"work"}`)]);

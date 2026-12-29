@@ -1355,11 +1355,11 @@ export class PortalRuntime {
     async _identityRowFilter(rows, owner) {
         const own = (row) => row?.identityMode !== "user" || identityOwnedBy(row.identityOwner || row.identity, owner);
         const others = rows.filter((row) => row && !own(row)).map((row) => String(row.sessionId ?? "")).filter(Boolean);
-        const lookup = this.transport?.mgmt?.filterVisibleSessionIds;
+        const lookup = this.transport?.filterVisibleSessionIds;
         if (!others.length || !owner || typeof lookup !== "function") return own;
         let shared;
         try {
-            shared = new Set(await lookup.call(this.transport.mgmt, others, { provider: owner.provider, subject: owner.subject }));
+            shared = new Set(await lookup.call(this.transport, others, { provider: owner.provider, subject: owner.subject }));
         } catch {
             return own;
         }

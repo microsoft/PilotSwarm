@@ -41,9 +41,11 @@ function conflictResult(id: unknown, code: typeof IDENTITY_SELECTOR_CONFLICT | t
     return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError: true } };
 }
 
-/** Whether one raw message text is a create_session call whose raw arguments repeat a selector-like key. */
+const IDENTITY_CREATE_TOOLS: ReadonlySet<unknown> = new Set(["create_session", "create_session_for_workflow"]);
+
+/** Whether one raw message text is a session create call whose raw arguments repeat a selector-like key. */
 function repeatsSelector(text: string, message: any): boolean {
-    if (!message || typeof message !== "object" || message.method !== "tools/call" || message.params?.name !== "create_session") return false;
+    if (!message || typeof message !== "object" || message.method !== "tools/call" || !IDENTITY_CREATE_TOOLS.has(message.params?.name)) return false;
     const keys = rawJsonKeysAt(text, ["params", "arguments"]);
     if (!keys) return false;
     const seen = new Set<string>();

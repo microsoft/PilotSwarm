@@ -176,6 +176,38 @@ test("T8 a personal connection gets the one generic selection refusal for an una
     assert.equal(parsed(await createCall(ctx, { identity_id: "as-me" })).session_id, NEW_ID, "the personal caller's own As Me binds");
 });
 
+test("a Workflow's session takes an identity with the same checks and refusals as any other session", async () => {
+    deploy({ ownerBoundDefault: false });
+    const run = async (opts, args) => {
+        const made = fakeContext(opts);
+        const created = [];
+        const mgmt = made.ctx.mgmt;
+        made.ctx.mgmt = new Proxy(mgmt, { get: (t, p) => (p === "createSessionForWorkflow" ? async (ref, o) => {
+            created.push(o);
+            if (!["work", "as-me", undefined].includes(o.identity)) throw identityBindError("IDENTITY_NOT_BINDABLE");
+            if (opts.leave) made.state.account = key(B);
+            return { sessionId: NEW_ID, workflowRef: ref, title: "T" };
+        } : t[p]) });
+        const result = await tools(made.ctx).get("create_session_for_workflow")({ ref: "demo/echo", ...args }, {});
+        return { answer: parsed(result), created };
+    };
+    const personal = { personal: true };
+    const named = await run(personal, { identity: "as-me" });
+    assert.equal(named.answer.session_id, NEW_ID);
+    assert.equal(named.created[0].identity, "as-me");
+    assert.equal("identity" in (await run(personal, {})).created[0], false, "omitted: the deployment's default decides");
+    assert.equal((await run(personal, { identity: "never-registered" })).answer.code, "IDENTITY_NOT_BINDABLE");
+    assert.equal((await run(personal, { identity: "work", identity_id: "work" })).answer.code, "IDENTITY_SELECTOR_CONFLICT");
+    for (const opts of Object.values(NOT_PERSONAL)) {
+        const { answer, created } = await run(opts, { identity: "as-me" });
+        assert.deepEqual([answer, created], [SERVICE_ONLY, []]);
+        assert.equal((await run(opts, { identity: "work" })).answer.session_id, NEW_ID);
+    }
+    const left = await run({ personal: true, leave: true }, { identity: "as-me" });
+    assert.equal(left.answer.session_id, undefined, "the account changed: no reference");
+    assert.deepEqual(left.answer.completed, ["create"]);
+});
+
 // ─── T4: the reference is released only while the confirmed caller still holds ──────────────────────────────────
 
 const AUTH_REQUIRED = {

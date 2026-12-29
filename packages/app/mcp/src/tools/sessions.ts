@@ -30,6 +30,65 @@ function mcpRefusesIdentity(id: string | undefined): boolean {
     return id !== undefined && identityRegistry().get(id)?.ownerBound === true;
 }
 
+/** The identity argument of the create tools. */
+export const identitySelectorShape = {
+    identity: z.unknown().optional()
+        .describe("The logical identity to bind the new session to, exactly as registered (list_bindable_identities); an explicit \"default\" is the identity named default. Omitted: the configured default. Owner-bound identities only for a personal pilotswarm auth login in Web API mode"),
+    identity_id: z.unknown().optional().describe("Deprecated: use identity (the same single name; both together are refused)"),
+    identity_mode: z.unknown().optional().describe("Retired: refused. Use identity"),
+};
+
+/**
+ * START-ID over MCP: the identity a create tool's raw arguments name, checked in the one refusal order before anything is
+ * created. `callerHolds` answers whether a personal login still is the account that asked: a create releases its reference
+ * and runs follow-ups only while it does.
+ */
+export async function readIdentityForCreate(ctx: ServerContext, args: Record<string, unknown>): Promise<
+    { refused: ReturnType<typeof connectionRefusal> } | { identity: { identity?: string }; callerHolds: () => Promise<boolean> }> {
+    // Step 1 (SEC-3): a personal login whose pinned account is not confirmed — at start or now — gets the fixed
+    // missing-login refusal before anything else: no create, reference or follow-up. It never falls back to a nonpersonal
+    // create. A deliberately nonpersonal connection is not affected.
+    const confirmed = ctx.webMode ? await currentPersonalCaller(ctx) : null;
+    if (ctx.personalConnection === true && !confirmed) {
+        return { refused: identityBindResult(identityBindError(IDENTITY_USER_AUTHENTICATION_REQUIRED))! };
+    }
+    // Step 2: the selector on the raw arguments (retired identity_mode, override keys, identity with identity_id, a
+    // malformed name, any other spelling), before the connection class or any create.
+    let id: string | undefined;
+    try {
+        id = readCreateSelector(args, { accepted: ["identity", "identity_id"] }).identityId;
+    } catch (error) {
+        const refused = identityBindResult(error);
+        if (refused) return { refused };
+        throw error;
+    }
+    // REQ16 section M: a personal login on its confirmed account lets the portal decide; a connection that is not personal
+    // gets the one connection refusal for every create that would not bind, whatever the name class (an owner-bound name or
+    // default, here before any call).
+    if (!confirmed && (mcpRefusesIdentity(id) || (id === undefined && defaultIsOwnerBound()))) return { refused: connectionRefusal() };
+    return {
+        identity: id !== undefined ? { identity: id } : {},
+        callerHolds: async () => {
+            if (!confirmed) return true;
+            const now = await currentPersonalCaller(ctx);
+            return Boolean(now) && now!.provider === confirmed.provider && now!.subject === confirmed.subject;
+        },
+    };
+}
+
+/** The answer of a create whose caller no longer holds: the safe 401, no reference, and what was already done. */
+export const createWithheld = (completed: string[]) => identityBindResult(identityBindError(IDENTITY_USER_AUTHENTICATION_REQUIRED), { completed: [...completed] })!;
+
+/**
+ * An identity refusal of a create (the writer's or the Web API's) as the tool's answer, or null for any other error: the
+ * connection refusal on a connection that is not personal; the generic selection refusal for the feature being off on a
+ * personal one; every other identity refusal as fixed.
+ */
+export async function identityCreateResult(ctx: ServerContext, error: unknown) {
+    const personalNow = ctx.webMode && Boolean(await currentPersonalCaller(ctx).catch(() => null));
+    return identityBindResult(identityCreateRefusal(error, { supported: personalNow }) ?? error);
+}
+
 // Cache session objects so send_and_wait can reuse them instead of
 // calling resumeSession() which incorrectly assumes the orchestration
 // is already running. Mirrors the host pattern of holding onto sess.
@@ -96,10 +155,7 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                 splash: z.string().optional().describe("Splash text shown in the portal UI (agent-bound sessions only)"),
                 workspace_root: z.string().optional().describe("Session workspaces: a root name the deployment serves; the session works in that root"),
                 workspace_folder: z.string().optional().describe("Session workspaces: a folder relative to workspace_root (needs workspace_root)"),
-                identity: z.unknown().optional()
-                    .describe("The logical identity to bind the new session to, exactly as registered (list_bindable_identities); an explicit \"default\" is the identity named default. Omitted: the configured default. Owner-bound identities only for a personal pilotswarm auth login in Web API mode"),
-                identity_id: z.unknown().optional().describe("Deprecated: use identity (the same single name; both together are refused)"),
-                identity_mode: z.unknown().optional().describe("Retired: refused. Use identity"),
+                ...identitySelectorShape,
             }).passthrough(),
         },
         async (args: Record<string, unknown>) => {
@@ -108,34 +164,12 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                 context_tier?: string; group_id?: string; splash?: string; workspace_root?: string; workspace_folder?: string;
             };
             try {
-                // START-ID refusal order, step 1 (SEC-3): a personal login whose pinned account is not confirmed — at start or
-                // now — gets the fixed missing-login refusal before anything else: no create, reference or follow-up. It never
-                // falls back to a nonpersonal create. A deliberately nonpersonal connection is not affected.
-                const confirmed = ctx.webMode ? await currentPersonalCaller(ctx) : null;
-                if (ctx.personalConnection === true && !confirmed) {
-                    return identityBindResult(identityBindError(IDENTITY_USER_AUTHENTICATION_REQUIRED))!;
-                }
-                // START-ID refusal order, step 2: the selector on the raw arguments (retired identity_mode, override keys,
-                // identity with identity_id, a malformed name, any other spelling), before the connection class or any create.
-                let identity_id: string | undefined;
-                try {
-                    identity_id = readCreateSelector(args, { accepted: ["identity", "identity_id"] }).identityId;
-                } catch (error) {
-                    const refused = identityBindResult(error);
-                    if (refused) return refused;
-                    throw error;
-                }
-                // REQ16 section M: a personal login on its confirmed account lets the portal decide; anything else refuses.
-                // START-ID refusal order: a connection that is not personal gets the one connection refusal for every create
-                // that would not bind, whatever the name class (an owner-bound name or default, here before any call).
-                const personal = Boolean(confirmed);
-                if (!personal && (mcpRefusesIdentity(identity_id) || (identity_id === undefined && defaultIsOwnerBound()))) {
-                    return connectionRefusal();
-                }
+                const selected = await readIdentityForCreate(ctx, args);
+                if ("refused" in selected) return selected.refused;
                 // The one name travels as identity: in Web mode the web client sends it only on the named create operation
                 // and checks the echo; in direct mode the in-process writer binds it with the MCP bind context.
                 const identity = {
-                    ...(identity_id !== undefined ? { identity: identity_id } : {}),
+                    ...selected.identity,
                     ...(ctx.webMode ? {} : { identityBindContext: { surface: "mcp", route: agent ? "agent" : "generic", ...(agent ? { agentName: agent } : {}) } }),
                 };
                 if (workspace_folder !== undefined && !workspace_root) {
@@ -195,12 +229,8 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                 // only while that caller still holds. Otherwise: the safe 401 with no reference, nothing more, and the actions
                 // already done in `completed`; the committed root stays as it is (no rename, prompt, delete or rebind).
                 const completed: string[] = ["create"];
-                const callerHolds = async () => {
-                    if (!personal) return true;
-                    const now = await currentPersonalCaller(ctx);
-                    return Boolean(now) && now!.provider === confirmed!.provider && now!.subject === confirmed!.subject;
-                };
-                const withheld = () => identityBindResult(identityBindError(IDENTITY_USER_AUTHENTICATION_REQUIRED), { completed: [...completed] })!;
+                const callerHolds = selected.callerHolds;
+                const withheld = () => createWithheld(completed);
 
                 // Persist title via management client (createSession doesn't accept title)
                 if (title) {
@@ -259,11 +289,7 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                     ],
                 };
             } catch (err: unknown) {
-                // START-ID refusal order: the connection refusal on a connection that is not personal; the generic selection
-                // refusal for the feature being off on a personal one; every other identity refusal as fixed.
-                const personalNow = ctx.webMode && Boolean(await currentPersonalCaller(ctx).catch(() => null));
-                const ordered = identityCreateRefusal(err, { supported: personalNow });
-                const bound = identityBindResult(ordered ?? err);
+                const bound = await identityCreateResult(ctx, err);
                 if (bound) return bound;
                 const message = err instanceof Error ? err.message : String(err);
                 return {

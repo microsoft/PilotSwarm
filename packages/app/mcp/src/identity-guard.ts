@@ -16,7 +16,7 @@ const LOOSE_IDS_KEY = /^agent_ids$/;
 const IDENTITY_REQUEST_KEY = /(^|_)identity(_mode|_only)?$|^include_identity(_sessions)?$/;
 // START-ID: tools that read their own identity selector in the refusal order; their selector values are names, never
 // "user" mode flags here (a registered name "user" is an ordinary name). Their session-id arguments are still guarded.
-const SELF_CHECKED_SELECTOR_TOOLS: ReadonlySet<string> = new Set(["create_session"]);
+const SELF_CHECKED_SELECTOR_TOOLS: ReadonlySet<string> = new Set(["create_session", "create_session_for_workflow"]);
 
 interface SessionRef { id: string; loose: boolean }
 

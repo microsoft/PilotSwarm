@@ -19,6 +19,12 @@ canvas links, sign-in approvals and the owner's call history are unchanged.
 CMS migration 0118 records the level and updates the database guards. An older
 build refuses a database that has this migration.
 
+### MCP can choose the identity of a Workflow's session
+
+`create_session_for_workflow` takes `identity`, with the same checks and
+refusals as `create_session`. Generic, agent and Workflow sessions now take an
+identity on every surface: the portal, the Web API, the SDK and MCP.
+
 ### How an identity's sessions run is declared per identity (`policy.session`); tools are decided by exact name
 
 `registerIdentity()` takes a complete `policy.session: { nativeSubagents, customAgents, fileHooks, teardownResume,

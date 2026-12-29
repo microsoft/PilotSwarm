@@ -605,6 +605,11 @@ export class NodeSdkTransport {
         return user?.provider && user?.subject ? { owner: { provider: user.provider, subject: user.subject } } : null;
     }
 
+    /** Which of these sessions a person may see: their own, shared or granted ones, under each identity's sharing policy. */
+    async filterVisibleSessionIds(sessionIds, viewer) {
+        return this.mgmt._catalog.filterVisibleSessionIds(sessionIds, viewer, false);
+    }
+
     async _assertIdentityContact(sessionId, options, action, { sharedWrite = false } = {}) {
         await checkSessionInteraction(this.mgmt?._catalog, { access: this._identityAccess(options) }, sessionId, { action, sharedWrite });
     }
