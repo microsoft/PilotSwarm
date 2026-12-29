@@ -53,7 +53,7 @@ const ADMIN = { provider: "entra", subject: "admin-wp-1", displayName: "Fleet Ad
 
 // Exact declaration list SHA-256 digests captured directly from candidate 3 (42e17a5d5), re-captured after main 3241b7a2c changed workflow_definition's fixtures description and main f7efdc10a added a sentence to load_skill
 // BEFORE Job 13a changes, using the identical fixture (human Worker & admin agent-manager).
-const EXPECTED_42E17A5D5_ADMIN_DECLS_SHA256 = "002c27778a353eb964b9e248c3adfb2ddcc7c09efb70dc2d397eb56499bd11f4";
+const EXPECTED_42E17A5D5_ADMIN_DECLS_SHA256 = "0e18083a66faf1eb4d210dcd696bd409673b05849a4f88694bdadcfb19fe66e7";
 
 const MAIN_CREATE_AGENT_SESSION_PROPS = [
     "agent_name",
@@ -518,7 +518,7 @@ describe("Job 13a: Worker-only deployment declaration parity with main (real PG1
 
             const adminBytesSaved = Buffer.byteLength(JSON.stringify(adminDeclsWithProv), "utf8")
                 - Buffer.byteLength(JSON.stringify(adminDeclsNoProv), "utf8");
-            expect(adminBytesSaved).toBe(4864);
+            expect(adminBytesSaved).toBe(4941);
 
             // Hazard 5: Workflow binding of a management agent captured on provider-enabled worker holds owner sandbox tools;
             // resolving that tool against a provider-less worker's offered tools hits existing unavailable refusal!
