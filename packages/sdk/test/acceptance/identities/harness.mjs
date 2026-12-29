@@ -82,7 +82,7 @@ export async function start(DEPLOYMENT) {
     const worker = run("worker", [`${HERE}/worker.mjs`], { DEPLOYMENT });
     await until("the worker", () => worker.log.includes("WORKER READY") || (worker.exit !== null && assert.fail(worker.log.slice(-3000))), 120_000);
     run("portal", ["--import", `${HERE}/deployment.mjs`, SERVE, "--workers", "0", "--port", String(port)],
-        { DEPLOYMENT, PORTAL_AUTH_PROVIDER: "dev", PORTAL_AUTH_DEV_ALLOW: "true", PORTAL_TUI_MODE: "remote", PORTAL_HOST: "127.0.0.1", AUTHZ_ENFORCE_OWNERSHIP: "true" });
+        { DEPLOYMENT, PORTAL_AUTH_PROVIDER: "dev", PORTAL_AUTH_DEV_ALLOW: "true", PORTAL_HOST: "127.0.0.1", AUTHZ_ENFORCE_OWNERSHIP: "true" });
     api = `http://127.0.0.1:${port}/api/v1`;
     await until("the portal", () => fetch(`http://127.0.0.1:${port}/api/health`).then((r) => r.ok, () => false), 90_000);
     for (const user of ["alice", "bob"]) await ok(user, "GET", "/sessions");
