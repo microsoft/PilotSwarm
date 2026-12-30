@@ -322,6 +322,14 @@ export interface WorkspaceFileFolder {
     available: boolean;
     /** An optional folder that the session's sandbox runs without now. */
     missing?: true;
+    /** Only the tab shows this folder (WorkspaceProvider.foldersToShow). The sandbox does not have it, and Git runs on the portal host. */
+    shown?: true;
+    /** Whether a shown folder has Git. For every other folder, the one answer for the whole session counts. */
+    git?: boolean;
+    /** A few words about a shown folder, for the person. */
+    note?: string;
+    /** Why a shown folder cannot be opened now. */
+    unavailable?: string;
     /** True when the effective sandbox/provider pinned this folder read-only. */
     readOnly?: boolean;
     /** The one folder directly inside a read-only folder that stays writable. */
@@ -426,6 +434,21 @@ export function workspaceFileFolders(view: SessionWorkspaceView | null | undefin
             folder: missing.folder ?? "",
             opened: false,
             missing: true,
+        });
+    }
+    for (const { name, root, folder, note, unavailable } of view?.sandboxProjection?.shown ?? []) {
+        add({
+            id: `shown:${name}`,
+            name,
+            role: "extra",
+            home: false,
+            root,
+            folder,
+            opened: !unavailable,
+            readOnly: true,
+            shown: true,
+            ...(note ? { note } : {}),
+            ...(unavailable ? { unavailable } : {}),
         });
     }
     return folders;

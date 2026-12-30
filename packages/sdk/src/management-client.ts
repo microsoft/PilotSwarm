@@ -62,6 +62,7 @@ import type {
     SessionWorkspace,
     SessionWorkspaceView,
     SessionWorkspaceSandboxProjection,
+    WorkspaceFolderToShow,
     WorkflowReadOptions,
 } from "./types.js";
 import { validateManagedWorkspaceExtraNames, validateWorkspaceText } from "./workspace-check.js";
@@ -76,7 +77,7 @@ import {
     type ToolsSandboxSelection,
 } from "./tools-sandbox.js";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { ToolsSandboxProviderRegistry } from "./null-tools-sandbox.js";
+import { ToolsSandboxProviderRegistry, raceWithTimeoutAndSignal } from "./null-tools-sandbox.js";
 import { askForEndOfProgram } from "./tools-sandbox-cleanup.js";
 import { NULL_TOOLS_SANDBOX_PROVIDER_ID, TOOLS_SANDBOX_SESSION_OVER_MESSAGE, OLD_SANDBOX_FOLDERS_MESSAGE, SHARED_SANDBOX_FOLDERS_MESSAGE, buildToolsSandboxCatalogRef, foldersBusyMessage } from "./tools-sandbox.js";
 import {
@@ -442,6 +443,10 @@ function clampInteger(value: number | undefined, defaultValue: number, min: numb
     if (!Number.isFinite(value)) return defaultValue;
     return Math.max(min, Math.min(Math.trunc(value), max));
 }
+
+/** How long an answer of WorkspaceProvider.foldersToShow is used, and how long the tab waits for one. */
+const FOLDERS_TO_SHOW_CACHE_MS = 5_000;
+const FOLDERS_TO_SHOW_TIMEOUT_MS = 3_000;
 
 const missingFoldersOf = (specs: readonly WorkspaceSandboxFolderSpec[]): Pick<SessionWorkspaceSandboxProjection, "missing"> => (specs.length === 0 ? {} : {
     missing: [...new Map(specs.map((spec) => [spec.name, spec])).values()].map((spec) => ({ name: spec.name, root: spec.root, ...(spec.folder ? { folder: spec.folder } : {}), ...(spec.home ? { home: true as const } : {}) })),
@@ -1249,6 +1254,7 @@ export class PilotSwarmManagementClient {
      * session delete, or new lifetime).
      */
     private static readonly SANDBOX_DESCRIBE_CACHE_TTL_MS = 5_000;
+    private readonly _foldersToShow = new Map<string, { askedAt: number; folders: Promise<WorkspaceFolderToShow[]> }>();
     private readonly _sandboxDescribeCache = new Map<string, {
         sandboxId: string;
         sessionId: string;
@@ -3782,7 +3788,50 @@ export class PilotSwarmManagementClient {
     async getSessionWorkspace(sessionId: string): Promise<SessionWorkspaceView> {
         this._ensureStarted();
         const { view } = await this._getSessionWorkspaceWithSandbox(sessionId);
-        return view;
+        return this._withFoldersToShow(sessionId, view);
+    }
+
+    /**
+     * Adds the folders that only the tab shows (WorkspaceProvider.foldersToShow). A Worker session and a caller without
+     * access to the files have no projection, and get none. They do not depend on the sandbox: they are there also when it
+     * is over, when the session left it, or when its folders cannot be checked. The answer is kept for some seconds; when
+     * the provider fails, the last one stays, so that an open folder does not go away.
+     */
+    private async _withFoldersToShow(sessionId: string, view: SessionWorkspaceView): Promise<SessionWorkspaceView> {
+        const provider = this.config.workspaceProvider;
+        const projection = view.sandboxProjection;
+        if (!provider?.foldersToShow || !projection) return view;
+        const now = Date.now();
+        let known = this._foldersToShow.get(sessionId);
+        if (!known || now - known.askedAt >= FOLDERS_TO_SHOW_CACHE_MS) {
+            const before = known?.folders;
+            known = {
+                askedAt: now,
+                folders: this._askFoldersToShow(provider, sessionId).catch(() => before ?? []),
+            };
+            this._foldersToShow.delete(sessionId);
+            this._foldersToShow.set(sessionId, known);
+            if (this._foldersToShow.size > 1024) this._foldersToShow.delete(this._foldersToShow.keys().next().value!);
+        }
+        const shown = await known.folders;
+        return shown.length > 0 ? { ...view, sandboxProjection: { ...projection, shown } } : view;
+    }
+
+    private async _askFoldersToShow(provider: WorkspaceProvider, sessionId: string): Promise<WorkspaceFolderToShow[]> {
+        const row = await this._catalog!.getSession(sessionId);
+        const binding = await (this._catalog as unknown as PgSessionCatalog).getSessionSandboxBinding(sessionId);
+        const sandbox = binding?.sandboxId ? await (this._catalog as unknown as PgSessionCatalog).getToolsSandbox(binding.sandboxId) : null;
+        if (!row || !sandbox) return [];
+        const answer = await raceWithTimeoutAndSignal((signal) => provider.foldersToShow!({
+            sessionId, rootSessionId: row.rootSessionId ?? sessionId, owner: row.owner ?? null, providerId: sandbox.providerId, signal,
+        }), { timeoutMs: FOLDERS_TO_SHOW_TIMEOUT_MS, makeTimeoutError: () => new Error("the workspace provider gave no answer about folders to show") });
+        const names = new Set<string>();
+        return (Array.isArray(answer) ? answer : []).filter((one) => {
+            const ok = typeof one?.name === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(one.name) && !names.has(one.name) && typeof one.root === "string"
+                && typeof one.folder === "string" && one.folder.split("/").every((part) => part !== "" && part !== "." && part !== "..");
+            if (ok) names.add(one.name);
+            return ok;
+        });
     }
 
     private _makeUnavailableSandboxProjection(
@@ -4771,9 +4820,10 @@ export class PilotSwarmManagementClient {
         const windows = view.sandboxProjection?.sandboxOs === "windows";
         const git = gitConfigured && !windows && view.sandboxProjection?.commandsUnavailable !== true;
         const folders = workspaceFileFolders(view, config).map((folder) => {
+            if (folder.shown) folder = { ...folder, git: gitConfigured };
             if (!folder.available) return folder;
             const { base } = resolveWorkspaceFileFolder([folder], folder.id, config);
-            return { ...folder, base, ...(windows ? { displayPath: workerPathToWindowsSandboxPath(base) } : {}) };
+            return { ...folder, base, ...(windows && !folder.shown ? { displayPath: workerPathToWindowsSandboxPath(base) } : {}) };
         });
         const computeState = view.sandboxProjection?.computeState;
         return {
@@ -5002,8 +5052,8 @@ export class PilotSwarmManagementClient {
             ? await this._resolvePortalSessionSandbox(sessionId, { requireWritable: opts.requireWritable })
             : "null";
         if (sandboxKind !== "null") assertSandboxedSessionHost();
-        const { view: workspaceView, sandboxWorkspace, computeState } = await this._getSessionWorkspaceWithSandbox(sessionId);
-        return { sandboxKind, workspaceView, sandboxWorkspace, computeState };
+        const { view, sandboxWorkspace, computeState } = await this._getSessionWorkspaceWithSandbox(sessionId);
+        return { sandboxKind, workspaceView: await this._withFoldersToShow(sessionId, view), sandboxWorkspace, computeState };
     }
 
     async sessionWorkspaceFiles(
@@ -5151,11 +5201,14 @@ export class PilotSwarmManagementClient {
         if (!commands || !commands.allow.includes("git")) return { repo: false, enabled: false };
         const { sandboxKind, workspaceView, sandboxWorkspace, computeState } = await this._readWorkspaceForPortalOp(sessionId, {
             checkSandbox: true,
-            requireWritable: true,
+            // Git in the sandbox needs a session that is still in it. A folder that only the tab shows does not.
+            requireWritable: !String(call.folder ?? "").startsWith("shown:"),
         });
+        // A folder that only the tab shows is not in the sandbox, so its Git runs here, as for a session on the Worker.
+        const isShown = workspaceFileFolders(workspaceView, config).some((folder) => folder.shown && folder.id === call.folder);
         // A Windows sandbox has no Git here: nothing is searched and no compute starts.
-        if (workspaceView.sandboxProjection?.sandboxOs === "windows") return { repo: false, enabled: false };
-        const isManaged = sandboxKind !== "null";
+        if (!isShown && workspaceView.sandboxProjection?.sandboxOs === "windows") return { repo: false, enabled: false };
+        const isManaged = sandboxKind !== "null" && !isShown;
         const writes = call.what === "checkout" || call.what === "restore";
         let effectiveComputeState = computeState ?? workspaceView.sandboxProjection?.computeState;
         if (isManaged && effectiveComputeState === undefined && typeof (this._catalog as any)?.getSessionSandboxBinding === "function") {
@@ -5186,7 +5239,7 @@ export class PilotSwarmManagementClient {
         const checkoutRootBase = workingRelPrefix
             ? this._stripCheckoutSubpath(from.base, workingRelPrefix, from.rootPath)
             : null;
-        const at = { base: from.base, rootPath: from.rootPath, ...(isManaged ? { noLinks: true } : {}) };
+        const at = { base: from.base, rootPath: from.rootPath, ...(isManaged || isShown ? { noLinks: true } : {}) };
         const isRepo = async (dir: string) => {
             try {
                 await runWorkspaceFileCall({ op: "stat", ...at, path: dir ? `${dir}/.git` : ".git" }, config);
@@ -5385,7 +5438,8 @@ export class PilotSwarmManagementClient {
             checkSandbox: op !== "info" && op !== "watch",
             requireWritable: isCanvasMutating,
         });
-        const folders = workspaceFileFolders(workspaceView, config);
+        // A canvas app gets the folders of the session, not those that only the tab shows.
+        const folders = workspaceFileFolders(workspaceView, config).filter((folder) => !folder.shown);
         const byName = new Map(folders.map((folder) => [canvasFolderName(folder), folder]));
         const commands = this.config.canvasCommands ?? null;
 

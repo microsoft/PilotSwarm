@@ -33,6 +33,7 @@ interface WorkspaceProvider {
     ensureAttached(req: WorkspaceAttachRequest): Promise<WorkspaceAttachResult>;
     release?(req: WorkspaceReleaseRequest): Promise<void>;          // best effort
     defaultFolders?(ctx: WorkspaceDefaultsContext): WorkspaceDefaults | null | Promise<WorkspaceDefaults | null>;
+    foldersToShow?(req: WorkspaceFoldersToShowRequest): Promise<WorkspaceFolderToShow[]>;  // more read-only folders in the Workspace tab
 }
 
 interface WorkspaceAttachRequest {

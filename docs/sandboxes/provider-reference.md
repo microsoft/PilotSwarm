@@ -586,6 +586,14 @@ The folders of a session come from a **`WorkspaceProvider`**, which is a second 
 - With `req.root`, ask only the service of this root. Without it, ask every service that you have.
 - If this Worker cannot reach the service, return `WORKSPACE_UNAVAILABLE` with `retryable: true`. Never return `ok`, because nobody would ask again.
 
+**`foldersToShow(req)`** is optional. It names more folders that the portal's Workspace tab shows to the person, beside the folders of the sandbox. Use it when a sandbox keeps its repositories on its own disk, and you have a copy of the saved work on a root of the portal.
+
+- Return `[{ name, root, folder, note?, unavailable? }]`. `note` is a few words for the person, such as "saved by the agent". `unavailable` says why the folder cannot be opened now.
+- The sandbox does not get these folders, and nobody can change them in the tab. The agent and canvas apps do not see them.
+- Git runs on the portal host, also while the sandbox is stopped. "Since main" uses `origin/HEAD` of the repository.
+- Return only folders of `req.rootSessionId`. PilotSwarm has checked that the caller can read the files of `req.sessionId`.
+- Answer within 3 seconds. The tab asks again after some seconds. If you fail, it keeps the folders of your last answer.
+
 **`release(req)`** also comes when a member leaves a Shared sandbox, or when its session is deleted. No Worker holds the folder then, so accept `workerNodeId: ""`, `turnIndex: -1` and `revision: 1`.
 
 **Optional folders.** `combineWorkspaceProviders` leaves out a folder with `required: false` if it is refused, fails, or does not answer in 10 seconds. It names the folder in `missing`. If an optional home is the only folder and is away, the answer is `workspace: null` with `missingHome`, and the sandbox runs without folders. A Shared sandbox cannot be created while its home is away.

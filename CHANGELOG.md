@@ -108,6 +108,11 @@ folders, and a change there is refused with `WORKSPACE_FORBIDDEN`. A folder with
 `required: false` that is away holds no turn back. The agent and the portal say which
 one is missing, and the next start of the sandbox has it again.
 
+A workspace provider can show more folders in the Workspace tab of a session with a
+sandbox (`foldersToShow`), read-only. Use it when a sandbox keeps its repositories on its
+own disk, and the provider has a copy of the saved work. The sandbox does not get these
+folders. Git in them runs on the portal host, also while the sandbox is stopped.
+
 A tool call in a sandbox may run without output for more than 5 minutes. The
 turn waits for it, as it waits for a quiet shell on the Worker, up to the time
 limit of the whole turn (20 minutes by default). No notification comes when a
