@@ -2,9 +2,8 @@
 // another package carries already bundled inside its own dist: @dagrejs/dagre's dist includes @dagrejs/graphlib with no
 // import, so the license plugin never lists it by itself (batch 5 notices follow-up).
 //
-// It also carries the full license text of every asset that ships from the source tree (today: the Sora and JetBrains
-// Mono fonts, both SIL OFL 1.1), not only the npm packages; the last two cases read a built bundle (npm run build:web)
-// and skip only when there is none.
+// It also carries the full license text for fonts from the source tree. The bundle tests read the output of
+// npm run build:web and skip only when there is no bundle.
 //
 // Run: node --test packages/app/web/test/third-party-notices.test.mjs
 import test from "node:test";
@@ -66,11 +65,13 @@ test("the notices keep their header, elected licenses and sources as before", ()
 test("the assets that ship from the source tree follow the packages, each with its full license text", () => {
     const text = thirdPartyNotices([listed("react")]);
     assert.deepEqual(BUNDLED_ASSETS.map(asset => [asset.name, asset.license]),
-        [["Sora (fonts for the Horizon Dawn theme)", "OFL-1.1"], ["JetBrains Mono (the portal's monospace font)", "OFL-1.1"]]);
+        [["Sora (fonts for the Horizon Dawn theme)", "OFL-1.1"], ["JetBrains Mono (the portal's monospace font)", "OFL-1.1"], ["Geist Mono", "OFL-1.1"]]);
     assert.match(text, /\nSora \(fonts for the Horizon Dawn theme\)\nLicense: OFL-1\.1\nSource: https:\/\/github\.com\/sora-xor\/sora-font\n/);
     assert.match(text, /Copyright 2019 The Sora Project Authors/);
     assert.match(text, /\nJetBrains Mono \(the portal's monospace font\)\nLicense: OFL-1\.1\nSource: https:\/\/github\.com\/JetBrains\/JetBrainsMono\n/);
     assert.match(text, /Copyright 2020 The JetBrains Mono Project Authors/);
+    assert.match(text, /\nGeist Mono\nLicense: OFL-1\.1\nSource: https:\/\/github\.com\/vercel\/geist-font/);
+    assert.match(text, /Copyright 2026 The Geist Project Authors/);
     assert.match(text, /SIL OPEN FONT LICENSE Version 1\.1/);
     // After the packages, in their order.
     assert.ok(text.indexOf("react ") < text.indexOf("Sora (fonts") && text.indexOf("Sora (fonts") < text.indexOf("JetBrains Mono (the"));
@@ -99,4 +100,12 @@ test("JetBrains Mono ships with the full SIL Open Font License text", { skip: !b
     assert.match(text, /Copyright 2020 The JetBrains Mono Project Authors/);
     const fonts = readdirSync(new URL("assets/", dist)).filter((name) => /^jetbrains-mono-.*\.woff2$/.test(name));
     assert.ok(fonts.length >= 4, "the bundle ships the JetBrains Mono font files this notice covers");
+});
+
+test("the built portal includes Geist Mono and its full license", { skip: !built && "no built bundle (run npm run build:web)" }, () => {
+    const text = readFileSync(notices, "utf8");
+    const license = readFileSync(new URL("../src/assets/fonts/geist-mono/GeistMono-OFL.txt", import.meta.url), "utf8");
+    assert.ok(text.includes(license.trim()));
+    const fonts = readdirSync(new URL("assets/", dist)).filter((name) => /^geist-mono-.*\.woff2$/.test(name));
+    assert.equal(fonts.length, 4);
 });

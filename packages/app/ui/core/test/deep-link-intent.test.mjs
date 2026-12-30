@@ -59,12 +59,12 @@ test("pending intent survives profileSettings/apply first-apply and then resolve
     state = appReducer(state, { type: "sessions/navigationIntent", sessionId: "target" });
     state = appReducer(state, {
         type: "profileSettings/apply",
-        settings: { activeSessionId: "mine", themeId: "dark" },
+        settings: { activeSessionId: "mine", themeId: "github-dark" },
     });
 
     assert.equal(state.sessions.activeSessionId, null);
     assert.deepEqual(selectNavigationIntent(state), { sessionId: "target", status: "pending" });
-    assert.equal(state.ui.themeId, "dark");
+    assert.equal(state.ui.themeId, "github-dark");
 
     state = appReducer(state, {
         type: "sessions/loaded",
