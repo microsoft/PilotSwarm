@@ -94,10 +94,10 @@ export class SandboxSessionFiles {
 
     /** Looks at a place, and wakes a sandbox that sleeps. */
     async look<T>(place: SandboxPlace, look: Look<T>, caller: Caller & Limits = {}): Promise<T> {
-        let found = await this._look(place, look, caller);
+        let found = await this._lookOnce(place, look, caller);
         if (!found) {
             await this._session.start({ ...(caller.signal ? { signal: caller.signal } : {}), ...(caller.workflowStep ? { workflowStep: caller.workflowStep } : {}) });
-            found = await this._look(place, look, caller);
+            found = await this._lookOnce(place, look, caller);
         }
         if (!found) throw workspaceFileError(C.ASLEEP, `The sandbox stopped again before ${place.file} was read. Try again.`);
         return found.value;
@@ -117,7 +117,7 @@ export class SandboxSessionFiles {
                 if (!place) return { from: "host" };
                 const { hasFolder, neverStarted, binding } = await this._now(place.folder);
                 if (isFromSandbox ? neverStarted : !hasFolder) return { from: "host" };
-                const read = () => this._look(place, look, { signal, timeoutMs, ...(maxBytes ? { maxBytes } : {}) });
+                const read = () => this._lookOnce(place, look, { signal, timeoutMs, ...(maxBytes ? { maxBytes } : {}) });
                 // It can also stop between these two looks: the idle stop ran already when the turn began.
                 let found = binding && await read();
                 if (!found) {
@@ -181,7 +181,7 @@ export class SandboxSessionFiles {
     }
 
     /** Null: the sandbox does not run, or not with this folder. */
-    private async _look<T>({ folder, path: at }: SandboxPlace, look: Look<T>, { signal, maxBytes = DEFAULT_WORKSPACE_FILE_MAX_BYTES, timeoutMs = READ_TIMEOUT_MS }: Caller & Limits): Promise<{ value: T } | null> {
+    private async _lookOnce<T>({ folder, path: at }: SandboxPlace, look: Look<T>, { signal, maxBytes = DEFAULT_WORKSPACE_FILE_MAX_BYTES, timeoutMs = READ_TIMEOUT_MS }: Caller & Limits): Promise<{ value: T } | null> {
         const { binding } = await this._now(folder);
         if (!binding) return null;
         const reader = new SandboxFolderReader({ files: this._session.provider.files, folder: { name: folder.name, path: folder.path }, binding },
