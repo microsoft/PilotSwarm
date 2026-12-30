@@ -70,10 +70,9 @@ Existing size controls for this pattern:
 - **Session cleanup.** Soft-deleting a session marks `sessions` and
   `session_metric_summaries` deleted; facts cleanup deletes session-scoped facts.
   Raw `session_events` remain diagnostic/audit rows until event-log pruning.
-- **Event-log pruning.** Resource Manager exposes `purge_old_events`, which
-  deletes `session_events` older than a caller-specified age (default 24h,
-  minimum 60m), followed by `compact_database` / `VACUUM ANALYZE` when needed.
-  That pruning removes skill-usage and future retrieval-usage raw events together.
+- **Event-log pruning.** None today. The Resource Manager tool
+  `purge_old_events` was removed: it deleted `session_events` by age for all
+  sessions, and so also the chat history of live sessions.
 
 ## Functionality
 
@@ -557,8 +556,7 @@ metrics:
 
 - Raw retrieval usage rows live in `copilot_sessions.session_events`.
 - They are append-only diagnostic/audit rows, not fact-store content.
-- They are removed by the existing Resource Manager `purge_old_events` tool along
-  with other CMS events.
+- No tool removes them today, like all other CMS events (see "Event-log pruning").
 - Aggregation APIs should require or strongly encourage `since` / `since_iso` for
   fleet-wide views. Inspect-tool descriptions must tell agents to pass a bounded
   window, mirroring `read_fleet_skill_usage`.
@@ -658,7 +656,7 @@ Per repo rules, the CMS migration needs a companion file under
 - No returned graph/fact data is persisted, so event volume stays bounded by tool
   call volume.
 - Raw retrieval metrics have the same retention behavior as other
-  `session_events`: they remain until session-event pruning deletes old rows.
+  `session_events`: they remain, because nothing prunes session events today.
 
 ## Decisions
 

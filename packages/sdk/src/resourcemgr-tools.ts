@@ -3,7 +3,8 @@
  * for tracking compute, storage, database, and runtime footprint.
  *
  * Provides read-only stats (infra, storage, DB) plus controlled cleanup
- * operations (orphan purge, event purge, DB compaction, scaling, termination).
+ * operations (orphan purge, DB compaction, scaling, termination). No tool here
+ * deletes the event history of a session.
  *
  * These are registered as worker-level tools and referenced by the Resource
  * Manager Agent session via toolNames.
@@ -18,6 +19,50 @@ import { execSync } from "node:child_process";
 import type { SessionCatalog } from "./cms.js";
 import type { SessionBlobStore } from "./blob-store.js";
 import type { Tool } from "@github/copilot-sdk";
+
+export type BlobClassification =
+    | { kind: "sessionState"; sessionId: string; statsSessionId?: string }
+    | { kind: "metadata"; sessionId: string; statsSessionId?: string }
+    | { kind: "epochSnapshot"; sessionId: string }
+    | { kind: "artifact"; sessionId: string }
+    | { kind: "other" };
+
+/**
+ * Classify a container blob name for storage stats and orphan cleanup.
+ * A name containing "/" is never a saved session state, metadata, or epoch snapshot.
+ */
+export function classifyBlobName(name: string): BlobClassification {
+    if (name.startsWith("artifacts/")) {
+        const rest = name.slice("artifacts/".length);
+        const slash = rest.indexOf("/");
+        return slash > 0 ? { kind: "artifact", sessionId: rest.slice(0, slash) } : { kind: "other" };
+    }
+    if (name.includes("/")) return { kind: "other" };
+    if (name.endsWith(".tar.gz")) {
+        const sessionId = name.slice(0, -".tar.gz".length);
+        if (!sessionId) return { kind: "other" };
+        const statsSessionId = name.replace(".tar.gz", "");
+        return statsSessionId !== sessionId
+            ? { kind: "sessionState", sessionId, statsSessionId }
+            : { kind: "sessionState", sessionId };
+    }
+    if (name.endsWith(".meta.json")) {
+        const sessionId = name.slice(0, -".meta.json".length);
+        if (!sessionId) return { kind: "other" };
+        const statsSessionId = name.replace(".meta.json", "");
+        return statsSessionId !== sessionId
+            ? { kind: "metadata", sessionId, statsSessionId }
+            : { kind: "metadata", sessionId };
+    }
+    if (name.endsWith(".tar.br")) {
+        const dotE = name.indexOf(".e");
+        const candidate = dotE > 0 ? name.slice(0, dotE) : "";
+        if (candidate && parseEpochSnapshotName(candidate, name)) {
+            return { kind: "epochSnapshot", sessionId: candidate };
+        }
+    }
+    return { kind: "other" };
+}
 
 /**
  * Create resource manager tools bound to the given dependencies.
@@ -186,41 +231,18 @@ export function createResourceManagerTools(opts: {
                     stats.totalBlobs++;
                     stats.totalSizeBytes += size;
 
-                    const name = blob.name;
-                    if (name.startsWith("artifacts/")) {
-                        stats.byType.artifacts.count++;
-                        stats.byType.artifacts.sizeBytes += size;
-                        // Extract session ID from artifacts/<sessionId>/...
-                        const parts = name.split("/");
-                        if (parts[1]) stats.sessionIds.add(parts[1]);
-                    } else if (name.endsWith(".tar.gz")) {
-                        stats.byType.sessionState.count++;
-                        stats.byType.sessionState.sizeBytes += size;
-                        stats.sessionIds.add(name.replace(".tar.gz", ""));
-                    } else if (name.endsWith(".meta.json")) {
-                        stats.byType.metadata.count++;
-                        stats.byType.metadata.sizeBytes += size;
-                        stats.sessionIds.add(name.replace(".meta.json", ""));
-                    } else if (name.endsWith(".tar.br")) {
-                        // Epoch-scoped snapshot chains (session regeneration):
-                        // attribute to the OWNING session via the fail-closed
-                        // parser — an unparseable name is counted as other,
-                        // never guessed at.
-                        const dotE = name.indexOf(".e");
-                        const candidate = dotE > 0 ? name.slice(0, dotE) : "";
-                        const parsed = candidate ? parseEpochSnapshotName(candidate, name) : null;
-                        if (parsed) {
-                            stats.byType.sessionState.count++;
-                            stats.byType.sessionState.sizeBytes += size;
-                            stats.sessionIds.add(candidate);
-                        } else {
-                            stats.byType.other.count++;
-                            stats.byType.other.sizeBytes += size;
-                        }
-                    } else {
-                        stats.byType.other.count++;
-                        stats.byType.other.sizeBytes += size;
+                    const classified = classifyBlobName(blob.name);
+                    if (classified.kind !== "other") {
+                        stats.sessionIds.add("statsSessionId" in classified && classified.statsSessionId
+                            ? classified.statsSessionId
+                            : classified.sessionId);
                     }
+                    const bucket = classified.kind === "artifact" ? stats.byType.artifacts
+                        : classified.kind === "sessionState" || classified.kind === "epochSnapshot" ? stats.byType.sessionState
+                        : classified.kind === "metadata" ? stats.byType.metadata
+                        : stats.byType.other;
+                    bucket.count++;
+                    bucket.sizeBytes += size;
                 }
 
                 stats.totalSizeMB = Math.round(stats.totalSizeBytes / 1024 / 1024 * 100) / 100;
@@ -455,23 +477,18 @@ export function createResourceManagerTools(opts: {
 
                 // Collect all session IDs referenced in blob storage
                 const blobSessionIds = new Set<string>();
-                for await (const blob of containerClient.listBlobsFlat()) {
-                    const name = blob.name;
-                    if (name.endsWith(".tar.gz")) {
-                        blobSessionIds.add(name.replace(".tar.gz", ""));
-                    } else if (name.endsWith(".tar.br")) {
-                        // Epoch chains (session regeneration): candidate ONLY
-                        // when the fail-closed parser accepts the shape — an
-                        // unparseable name is never nominated for deletion.
-                        const dotE = name.indexOf(".e");
-                        const candidate = dotE > 0 ? name.slice(0, dotE) : "";
-                        if (candidate && parseEpochSnapshotName(candidate, name)) {
-                            blobSessionIds.add(candidate);
-                        }
-                    } else if (name.startsWith("artifacts/")) {
-                        const parts = name.split("/");
-                        if (parts[1]) blobSessionIds.add(parts[1]);
-                    }
+                const stateSessionIds = new Set<string>();
+                const epochSessionIds = new Set<string>();
+                const artifactSessionIds = new Set<string>();
+                for await (const blob of containerClient.listBlobsFlat({ includeMetadata: true })) {
+                    const classified = classifyBlobName(blob.name);
+                    if (classified.kind === "other" || classified.kind === "metadata") continue;
+                    if (classified.kind === "sessionState" && classified.statsSessionId) continue;
+                    if (classified.kind === "artifact" && blob.metadata?.pinned === "1") continue;
+                    blobSessionIds.add(classified.sessionId);
+                    if (classified.kind === "sessionState") stateSessionIds.add(classified.sessionId);
+                    else if (classified.kind === "epochSnapshot") epochSessionIds.add(classified.sessionId);
+                    else artifactSessionIds.add(classified.sessionId);
                 }
 
                 // Cross-reference with CMS
@@ -499,63 +516,24 @@ export function createResourceManagerTools(opts: {
                 // Actually delete
                 let deletedBlobs = 0;
                 for (const sessionId of orphanIds) {
-                    try {
-                        // Legacy family + every epoch chain, via the fail-closed
-                        // enumerator (unparseable names survive).
-                        await blobStore.deleteAllEpochs(sessionId);
-                        deletedBlobs += 2; // legacy .tar.gz + .meta.json (epoch chains uncounted)
-                    } catch {}
-                    // Also delete artifacts
-                    try {
-                        const artCount = await blobStore.deleteArtifacts(sessionId);
-                        deletedBlobs += artCount;
-                    } catch {}
+                    if (epochSessionIds.has(sessionId) || stateSessionIds.has(sessionId)) {
+                        try {
+                            if (epochSessionIds.has(sessionId)) await blobStore.deleteAllEpochs(sessionId);
+                            else await blobStore.delete(sessionId);
+                            deletedBlobs += 2; // legacy .tar.gz + .meta.json (epoch chains uncounted)
+                        } catch {}
+                    }
+                    if (artifactSessionIds.has(sessionId)) {
+                        try {
+                            deletedBlobs += await blobStore.deleteArtifacts(sessionId);
+                        } catch {}
+                    }
                 }
 
                 return {
                     dryRun: false,
                     orphansDeleted: orphanIds.length,
                     blobsDeleted: deletedBlobs,
-                };
-            } catch (err: any) {
-                return { error: err.message };
-            }
-        },
-    });
-
-    // ── purge_old_events ─────────────────────────────────────
-
-    const purgeEventsTool = defineTool("purge_old_events", {
-        description:
-            "Delete CMS session_events rows older than N minutes. Events are write-once " +
-            "diagnostic logs — safe to prune after consumption. The events table is the " +
-            "fastest-growing table. Minimum age: 60 minutes (enforced).",
-        parameters: {
-            type: "object" as const,
-            properties: {
-                olderThanMinutes: {
-                    type: "number",
-                    description: "Delete events older than this many minutes. Default: 1440 (24h). Minimum: 60.",
-                },
-            },
-        },
-        handler: async (args: { olderThanMinutes?: number }) => {
-            try {
-                const pool = (catalog as any).pool;
-                if (!pool) return { error: "Database pool not available." };
-
-                const minutes = Math.max(args.olderThanMinutes ?? 1440, 60);
-                const cutoff = new Date(Date.now() - minutes * 60 * 1000);
-
-                const result = await pool.query(
-                    `DELETE FROM ${cmsSchema}.session_events WHERE created_at < $1`,
-                    [cutoff],
-                );
-
-                return {
-                    eventsDeleted: result.rowCount ?? 0,
-                    cutoff: cutoff.toISOString(),
-                    olderThanMinutes: minutes,
                 };
             } catch (err: any) {
                 return { error: err.message };
@@ -744,7 +722,6 @@ export function createResourceManagerTools(opts: {
         storageStatsTool,
         dbStatsTool,
         purgeOrphansTool,
-        purgeEventsTool,
         compactDbTool,
         scaleWorkersTool,
         forceTerminateTool,
