@@ -5,6 +5,7 @@
 // payloads; detail lives in the Inspector.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { appendEventToHistory, buildHistoryModel, CHAT_HISTORY_EVENT_TYPES, mergeHistoryEvents } from "../src/history.js";
 import {
     createInitialState,
     appReducer,
@@ -171,6 +172,83 @@ test("cron/command turns anchor elapsed on the current turn_start, not the old u
     }));
     assert.match(text, /1m 05s/, "elapsed measures the current turn, not the gap since the last user message");
     assert.match(text, /— thinking…/);
+});
+
+const T0 = 1_700_000_000_000;
+const lineAt = (seconds, chat, activity = [], maxWidth = 120) => flatten(selectLiveActivityLines(loadRunningSessionWithActivity(activity, [
+    { id: "u1", role: "user", text: "Test it.", createdAt: T0 }, ...chat,
+]), { spinnerFrame: "*", now: T0 + seconds * 1000, maxWidth }));
+const bash = (id, status, second, description) => ({ id, kind: "chat-call", role: "tool", name: "bash", status, createdAt: T0 + second * 1000,
+    arguments: { command: "cargo test --token SECRET", description } });
+
+test("the line names the oldest call that runs, with its own time, and not a shorter one that has ended", () => {
+    const text = lineAt(1200, [bash("tests", "Called", 780, "Run all tests"), bash("lint", "Done", 780, "Lint")],
+        [{ seq: 9, eventType: "tool.execution_complete", text: "✓ bash", createdAt: T0 + 900_000 }]);
+    assert.match(text, /Working · 20m 00s — Run all tests \(7m 00s\)$/);
+});
+
+test("on a narrow screen the line has only the time of the call, and the words are cut and not the time", () => {
+    const text = lineAt(1200, [bash("tests", "Called", 780, "Run full workspace tests without feature flags")], [], 48);
+    assert.match(text, /^\* Working — Run full workspace te… \(7m 00s\)$/);
+    assert.ok(text.length <= 44, `${text.length}: ${text}`);
+});
+
+test("without the agent's words, the line names the tool and never its arguments", () => {
+    const text = lineAt(60, [bash("x", "Called", 30, undefined)]);
+    assert.match(text, /— running tool: bash… \(30s\)$/);
+    assert.doesNotMatch(text, /SECRET/);
+});
+
+test("a helper task counts as a running call, and an ended one does not", () => {
+    const group = (status) => ({ id: "g", kind: "native-task-group", role: "system", createdAt: T0 + 5000, tasks: [{ id: "t", title: "Validate tests", status, startedAt: T0 + 5000 }] });
+    assert.match(lineAt(965, [group("running")]), /— Validate tests \(16m 00s\)$/);
+    assert.doesNotMatch(lineAt(965, [group("completed")]), /Validate/);
+});
+
+/** The line after these events, live and after a reload. */
+function lineAfter(seconds, events) {
+    const list = events.map(([eventType, second, data = {}], i) => ({ sessionId: "s", seq: i + 1, eventType, createdAt: new Date(T0 + second * 1000).toISOString(), data }));
+    const [live, reloaded] = [list.reduce(appendEventToHistory, { chat: [], activity: [], events: [] }), buildHistoryModel(list)]
+        .map(({ chat, activity }) => flatten(selectLiveActivityLines(loadRunningSessionWithActivity(activity, chat), { spinnerFrame: "*", now: T0 + seconds * 1000, maxWidth: 120 })));
+    assert.equal(live, reloaded);
+    return live;
+}
+const starts = (toolCallId, second, description, more = {}) => ["tool.execution_start", second, { toolCallId, toolName: "bash", arguments: { command: "x", description }, ...more }];
+
+test("a message after a Stop does not bring back the call of the stopped turn", () => {
+    const events = [["user.message", 0, { content: "Test it." }], starts("tests", 1, "Run all tests"), starts("lint", 1, "Lint"), ["tool.execution_complete", 3, { toolCallId: "lint", success: true }]];
+    assert.match(lineAfter(5, events), /— Run all tests \(4s\)$/);
+    assert.doesNotMatch(lineAfter(20, [...events, ["user.stop", 9], ["session.turn_stopped", 10], ["user.message", 15, { content: "Go on." }]]), /Run all tests/);
+});
+
+test("after a Stop, a scheduled turn counts from its own start, and nothing of the stopped one is shown", () => {
+    const events = [["user.message", 0, { content: "Test it." }], starts("tests", 1, "Run all tests"), ["user.stop", 9], ["session.turn_stopped", 10]];
+    assert.equal(lineAfter(3600, events), "* Working", "the state says running before the first event of the new turn is here");
+    assert.equal(lineAfter(3605, [...events, ["assistant.turn_start", 3600]]), "* Working · 5s");
+});
+
+test("scrolling back to a call without an end does not make it run again: the page brings the next step of the agent too", () => {
+    const events = [["user.message", 0, { content: "Test it." }], starts("lost", 1, "Lint"), ["assistant.turn_start", 20],
+        ...Array.from({ length: 5 }, (_, i) => ["session.info", 21 + i]), starts("tests", 30, "Run all tests")]
+        .map(([eventType, second, data = {}], i) => ({ sessionId: "s", seq: i + 1, eventType, createdAt: new Date(T0 + second * 1000).toISOString(), data }));
+    // The window has only the end. The server gives the older events by type.
+    const older = events.slice(0, 7).filter(({ eventType }) => CHAT_HISTORY_EVENT_TYPES.includes(eventType));
+    const window = { ...buildHistoryModel(events.slice(7)), hasOlderEvents: true };
+    const statesOf = ({ chat }) => chat.filter(({ kind }) => kind === "chat-call").map(({ status }) => status);
+    const joined = mergeHistoryEvents(window, [...older, ...window.events]);
+    assert.deepEqual(statesOf(joined), ["End unknown", "Called"]);
+    assert.deepEqual(statesOf(joined), statesOf(buildHistoryModel(events)));
+});
+
+test("a slow call stays in the line when another one starts beside it 11 seconds later", () => {
+    assert.match(lineAfter(60, [starts("tests", 0, "Run all tests"), starts("lint", 11, "Lint"), ["tool.execution_complete", 12, { toolCallId: "lint", success: true }]]), /— Run all tests \(1m 00s\)$/);
+});
+
+test("a command that a turn before started in the background is found when the agent waits for it", () => {
+    assert.match(lineAfter(300, [starts("tests", 0, "Run all tests"),
+        ["tool.execution_complete", 30, { toolCallId: "tests", success: true, result: { content: "<command with shellId: 7 is still running after 30 seconds.>" } }],
+        ["session.turn_completed", 100], ["user.message", 110, { content: "And?" }],
+        ["tool.execution_start", 120, { toolCallId: "wait", toolName: "read_bash", arguments: { shellId: "7", delay: 600 } }]]), /— Run all tests \(5m 00s\)$/);
 });
 
 test("hides when the session is no longer running", () => {

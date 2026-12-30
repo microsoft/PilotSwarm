@@ -1,7 +1,7 @@
 import { INSPECTOR_TABS, FOCUS_REGIONS } from "./commands.js";
 import { canReadMotd } from "./motd.js";
 import { selectSessionSignalWait } from "./session-signals.js";
-import { chatCallLine, firstCallLine } from "./chat-activity.js";
+import { chatCallLine, firstCallLine, runningCall } from "./chat-activity.js";
 import { CANVAS_SLOT_MAX, canvasKey as canvasSlotKey, parseCanvasKey } from "./state.js";
 import { buildSessionTree, isManuallyOrderableSession, isUnstartedWorkflowChild } from "./session-tree.js";
 import { isFailedSession, isTerminatedMember, isVirtualSessionRowId, terminatedRowId, terminatedRowWords } from "./terminated-group.js";
@@ -3591,7 +3591,7 @@ export function selectLiveActivityLines(state, options = {}) {
         const type = item?.eventType;
         const at = Number(item?.createdAt || 0);
         if (!lastTurnStartAt && type === "assistant.turn_start") lastTurnStartAt = at;
-        if (!lastTurnEndAt && (type === "assistant.turn_end" || type === "session.turn_completed")) lastTurnEndAt = at;
+        if (!lastTurnEndAt && ["assistant.turn_end", "session.turn_completed", "session.turn_stopped"].includes(type)) lastTurnEndAt = at;
         if (lastTurnStartAt && lastTurnEndAt) break;
     }
     let startAt = 0;
@@ -3611,16 +3611,28 @@ export function selectLiveActivityLines(state, options = {}) {
         break;
     }
     const nowMs = Number.isFinite(options.now) ? options.now : Date.now();
-    const elapsedLabel = startAt > 0 ? formatElapsed(nowMs - startAt) : "";
+    let elapsedLabel = startAt > 0 ? formatElapsed(nowMs - startAt) : "";
     const spinner = String(options.spinnerFrame || "").trim() || "\u25cf";
-    const phase = latest ? liveActivityPhaseText(latest) : "";
+    // A call that runs says more than the newest event, which can be the end of a shorter call beside it.
+    const running = runningCall(chat.flatMap((item) => item.kind === "chat-call" ? item
+        : (item.tasks || []).map((task) => ({ name: "task", arguments: { description: task.title }, createdAt: task.startedAt,
+            status: /^(starting|running)$/.test(task.status) ? "Called" : "" }))));
+    const maxWidth = Math.max(24, Math.min(120, Math.floor(Number(options.maxWidth) || 80)));
+    let phase = latest ? liveActivityPhaseText(latest) : "", time = "";
+    if (running) {
+        time = ` (${formatElapsed(nowMs - running.from.createdAt)})`;
+        // A phone has room for one time, the one of the call, and the words give way to it. 17: all other text, and the padding.
+        if (maxWidth < 60) elapsedLabel = "";
+        const words = running.text || liveActivityPhaseText({ eventType: "tool.execution_start", text: running.call.name });
+        phase = fitDisplayText(words, maxWidth - elapsedLabel.length - time.length - 17);
+    }
     const runs = [
         { text: `${spinner} `, color: "cyan" },
         { text: "Working", color: "cyan" },
         ...(elapsedLabel ? [{ text: ` \u00b7 ${elapsedLabel}`, color: "gray" }] : []),
         ...(phase ? [{ text: ` \u2014 ${phase}`, color: "gray" }] : []),
+        ...(time ? [{ text: time, color: "gray", keep: true }] : []),
     ];
-    const maxWidth = Math.max(24, Math.min(120, Math.floor(Number(options.maxWidth) || 80)));
     return [fitRuns(runs, maxWidth)];
 }
 

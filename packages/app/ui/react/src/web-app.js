@@ -2270,7 +2270,7 @@ function ChatActivityRun({ calls }) {
     // The header's words (ui/core chat-activity.js): a failed state never sits beside the name of a call that succeeded;
     // a group with a failed call says "N of M failed" and names them. The group itself reads failed only when its latest
     // call failed, and it starts closed (main #278).
-    const { countLabel, latestName, latestTitle, active, failed, status, failedNames } = chatActivityRunHeader(calls);
+    const { countLabel, latestName, latestTitle, active, failed, status, since, failedNames } = chatActivityRunHeader(calls);
     const latestFailed = latest.status === "Failed";
     const [open, setOpen] = React.useState(false);
     const viewportRef = React.useRef(null);
@@ -2293,7 +2293,11 @@ function ChatActivityRun({ calls }) {
         React.createElement("span", { className: "ps-native-tasks-title" },
             React.createElement("span", { className: "ps-native-task-branch", "aria-hidden": true }, "⌘"),
             countLabel),
-        React.createElement("span", { className: "ps-activity-run-latest", title: latestTitle }, `latest: ${latestName}`),
+        // While a call runs, only its words give way on a narrow screen. The time stays. On a phone (a grid) it has the whole row.
+        since ? React.createElement("span", { className: "ps-activity-run-latest", title: latestTitle, style: { display: "flex", flexBasis: 0, gridColumn: "1 / -1" } },
+            React.createElement("span", { style: { overflow: "hidden", textOverflow: "ellipsis" } }, `running: ${latestName}`),
+            React.createElement("span", { style: { flex: "none" } }, `\u00a0· since ${since}`))
+            : React.createElement("span", { className: "ps-activity-run-latest", title: latestTitle }, `latest: ${latestName}`),
         React.createElement("span", { className: `ps-activity-run-status${failed ? " is-failed" : ""}`,
             title: failed && failedNames.length ? `Failed: ${failedNames.join(", ")}` : undefined }, status),
         React.createElement("span", { className: "ps-activity-run-chevron", "aria-hidden": true }, "›")),
@@ -8290,7 +8294,7 @@ function SessionComposer({ controller, onReadOnlyFocus = null, mobile = false, c
 // The compact focus views use their existing header for activity. The same
 // selector powers the desktop footer, so stale-status and elapsed-time rules
 // remain identical; queued prompt bodies stay readable in the transcript.
-function SessionHeaderStatus({ controller }) {
+function SessionHeaderStatus({ controller, mobile = false }) {
     const view = useControllerSelector(controller, (state) => {
         const activeSessionId = state.sessions.activeSessionId;
         const session = activeSessionId ? state.sessions.byId[activeSessionId] || null : null;
@@ -8321,8 +8325,10 @@ function SessionHeaderStatus({ controller }) {
             bySessionId: view.activeSessionId ? { [view.activeSessionId]: view.outbox } : {},
         },
     }), [view.activeSessionId, view.session, view.chat, view.activity, view.outbox]);
-    const activity = selectLiveActivityLines(selectorState, { spinnerFrame, maxWidth: 120 });
-    const status = activity[0]?.map(run => run.text || "").join("")
+    const activity = selectLiveActivityLines(selectorState, { spinnerFrame, maxWidth: mobile ? 59 : 120 });
+    const textOf = runs => runs?.map(run => run.text || "").join("");
+    const time = textOf(activity[0]?.filter(run => run.keep));
+    const status = textOf(activity[0])
         || (view.session ? String(view.session.status || "idle").replace(/^./, c => c.toUpperCase()) : "");
     const messages = selectActiveOutboxMessages(selectorState);
     const queue = ["pending", "queued", "steering", "cancelling", "rejected", "undelivered"].map(phase => {
@@ -8331,7 +8337,8 @@ function SessionHeaderStatus({ controller }) {
         return phase === "undelivered" ? `${count} not delivered` : `${count} ${phase}`;
     }).filter(Boolean).join(" · ");
     return React.createElement("div", { className: "ps-mobile-session-status", "aria-label": "Session status" },
-        React.createElement("span", { className: "ps-mobile-activity", title: status }, status),
+        React.createElement("span", { className: "ps-mobile-activity", title: status }, time ? status.slice(0, -time.length) : status),
+        time ? React.createElement("span", { className: "ps-mobile-call-time" }, time) : null,
         queue ? React.createElement("span", { className: "ps-mobile-queue", title: queue }, queue) : null);
 }
 

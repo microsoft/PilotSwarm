@@ -5,7 +5,7 @@ import { canonicalSystemTitle } from "./system-titles.js";
 import { matchesSessionError } from "./session-warning.js";
 import { appendNativeTaskEvent, appendNativeTaskCall } from "./native-tasks.js";
 import { buildSessionWarning } from "./session-errors.js";
-import { appendChatCall, CHAT_CALL_EVENT_TYPES } from "./chat-activity.js";
+import { appendChatCall, CHAT_CALL_EVENT_TYPES, settleChatCalls } from "./chat-activity.js";
 import { describeWorkflowEvent, isWorkflowEvent, WORKFLOW_EVENT_TYPES } from "./workflow-sessions.js";
 import { appendWorkflowProgress } from "./workflow-progress.js";
 import { buildFifoOverflowItem, formatFifoOverflowActivityDetail } from "./fifo-overflow.js";
@@ -32,6 +32,8 @@ export const CHAT_HISTORY_EVENT_TYPES = [
     // when an older transcript page is loaded.
     "session.turn_completed",
     "session.turn_stopped",
+    // No item of its own: it closes the calls before it that lost their end.
+    "assistant.turn_start",
     // Warnings belong at the error's position in the transcript, including
     // after recovery and when paging backward through a noisy session.
     "session.error",
@@ -2033,6 +2035,7 @@ export function buildHistoryModel(events = [], options = {}) {
     for (const event of events) {
         storedEvents.push(event);
         appendNativeTaskEvent(chat, event);
+        settleChatCalls(chat, event);
         appendParentChatCall(chat, event);
         appendSessionWarning(chat, event);
         if (["user.message", "session.turn_completed", "session.turn_stopped", "session.epoch_committed"].includes(event.eventType)) {
@@ -2156,6 +2159,7 @@ export function appendEventToHistory(history, event) {
     };
 
     appendNativeTaskEvent(next.chat, event);
+    settleChatCalls(next.chat, event);
     appendParentChatCall(next.chat, event);
     appendSessionWarning(next.chat, event);
     next.chat = clampHistoryItems(next.chat, loadedEventLimit);
@@ -2194,6 +2198,7 @@ export function appendEventToHistory(history, event) {
         if (legacyStop && !next.chat.some((item) => item.id === legacyStop.id)) {
             next.chat = clampHistoryItems([...next.chat, legacyStop], loadedEventLimit);
         }
+        next.activity = clampHistoryItems([...next.activity, formatActivity(event)], loadedEventLimit);
         Object.assign(next, clearLiveTurnFromHistory(next));
         return next;
     }

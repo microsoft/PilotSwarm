@@ -59,6 +59,7 @@ export function appendChatCall(chat, event) {
         createdAt: previous?.createdAt || new Date(event.createdAt).getTime(),
         status: complete ? (failed ? "Failed" : "Done") : previous?.status || (spawned ? "Started" : "Called"),
     };
+    if (!("launch" in item) && args && /^read_(bash|powershell)$/.test(name)) item.launch = launchOf(chat, item);
     if (complete) {
         item.result = data.result ?? data.output;
         item.error = data.error;
@@ -98,21 +99,52 @@ export function chatCallLine(item) {
         kind: "chatCall", callKey: item.id, category: item.category,
         text: `${item.name}${item.text ? ` — ${item.text}` : ""}`,
         body: sections.join("\n\n") || "Call recorded; no output has been recorded yet.",
-        status: item.status, time: item.time,
+        status: item.status, time: item.time, item,
     };
+}
+
+/**
+ * An open call is over when its turn has ended, and when the agent begins its next step: it does that only after all calls
+ * before. Such a call never says "Done", because nobody saw its end. If its end comes later, it wins.
+ */
+export function settleChatCalls(chat, event) {
+    if (!["assistant.turn_start", "session.turn_completed", "session.turn_stopped"].includes(event?.eventType)) return;
+    const status = event.eventType === "session.turn_stopped" ? "Interrupted" : "End unknown";
+    chat.forEach((item, i) => { if (item?.kind === "chat-call" && item.status === "Called") chat[i] = { ...item, status }; });
+}
+
+/** What a call does, in the words of the agent. Only shells and helper tasks have such words. All other arguments stay in the disclosure. */
+const wordsOf = (call) => (/^(bash|powershell|task)$/.test(call?.name) ? firstCallLine(call.arguments?.description) : "");
+
+/** The command for which a call waits (read_bash): the last one before it in the same kind of shell with the same ID. */
+function launchOf(chat, { name, namespace, arguments: args }) {
+    const shellOf = ({ arguments: given, result }) => given?.shellId ?? result?.shellId
+        ?? callText(result?.content ?? result).trimEnd().split("\n").at(-1).match(/^<.*\bshellId: ([\w.-]+)/)?.[1];
+    const call = args?.shellId && chat.findLast((one) => one.kind === "chat-call" && one.namespace === namespace && one.name === name.slice(5) && shellOf(one) === args.shellId);
+    return call ? { text: wordsOf(call), time: call.time, createdAt: call.createdAt } : undefined;
+}
+
+/** The oldest call that still runs, or null. A call that only waits for a shell has the words and the start of the command in it. */
+export function runningCall(calls) {
+    const call = calls.find((one) => one?.status === "Called");
+    if (!call) return null;
+    return { call, text: call.launch?.text || wordsOf(call) || (/^read_(bash|powershell)$/.test(call.name) ? "waits for a command" : ""), from: call.launch || call };
 }
 
 /**
  * The header of a group of calls in the session (one collapsed run of tool or agent calls): what it counts, the latest
  * call's name, and its state. A failed state is never shown beside the name of a call that succeeded: a group of more
  * than one call in which some failed says how many ("1 of 3 failed"), whichever call came last; a single failed call
- * says "Failed". While the latest call runs it says "Working"; when none failed, "Done". `failedNames` lists the names
- * of the calls that failed (for a tooltip).
+ * says "Failed". While a call runs it says "Working" and names that call, also when later ones have ended; when none
+ * failed, "Done", or "Interrupted" and "End unknown" (settleChatCalls). `since` is the start of the running call to the
+ * minute, in the time zone of the person, and empty when none runs. `failedNames` lists the names of the calls that failed (for a tooltip).
  */
 export function chatActivityRunHeader(calls) {
     const list = Array.isArray(calls) ? calls : [];
-    const latest = list[list.length - 1] || {};
-    const active = latest.status === "Called" || latest.status === "Started";
+    const last = list[list.length - 1] || {};
+    const running = runningCall(list.map((line) => line?.item || line));
+    const latest = running ? list.find((line) => (line?.item || line) === running.call) : last;
+    const active = Boolean(running) || last.status === "Started";
     const failedCalls = list.filter((call) => call?.status === "Failed");
     const failed = failedCalls.length > 0;
     const categories = new Set(list.map((call) => call?.category || "Tool"));
@@ -123,9 +155,10 @@ export function chatActivityRunHeader(calls) {
             : `${list.length} activities`;
     const nameOf = (call) => String(call?.text || call?.category || "activity").split(" — ")[0];
     const status = active ? "Working"
-        : !failed ? "Done"
+        : !failed ? list.find((call) => /^(Interrupted|End unknown)$/.test(call?.status))?.status || "Done"
             : list.length === 1 ? "Failed"
                 : `${failedCalls.length} of ${list.length} failed`;
-    return { countLabel, latestName: nameOf(latest), latestTitle: latest.text || "", active, failed, status,
+    return { countLabel, latestName: running?.text || nameOf(latest), latestTitle: latest.text || "", active, failed, status,
+        since: running?.from.time?.slice(0, -3) || "",
         failedNames: [...new Set(failedCalls.map(nameOf))] };
 }

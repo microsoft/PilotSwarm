@@ -26,6 +26,13 @@ of Git status and other reads of the Workspace tab go 7 days after their content
 `PILOTSWARM_TOOLS_SANDBOX_CALL_RETENTION_HOURS` changes the one day. The events of a
 session stay as before.
 
+### The chat says which call runs, and since when
+
+A group of tool calls no longer says "Done" while one of its calls still runs.
+The group and the line above the input now name this call in the agent's words,
+for example "Run all tests", and say how long it runs. After a Stop, a call that did
+not end says "Interrupted".
+
 ## 0.8.29 — 2026-12-30
 
 **Upgrade: stop every process of the old version, deploy, then start the new
