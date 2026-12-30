@@ -19,7 +19,7 @@ import "../support/identity-token-fixture.mjs";
 import { PilotSwarmWorker } from "../../dist/worker.js";
 import { SessionManager, packageAgentKey } from "../../dist/session-manager.js";
 import { IdentitySessionError, IDENTITY_SESSION_DENIED } from "../../dist/identity-sessions.js";
-import { declareMcpToolIdentities, declareToolIdentity, mcpPublishedBinding, publishMcpToolPolicy, LEGACY_RESTRICTED_SESSION_POLICY, validateToolIdentityDeclarations } from "../../dist/identity-registry.js";
+import { declareMcpToolIdentities, declareToolIdentity, mcpPublishedBinding, publishMcpToolPolicy, setMcpPackagesInService, LEGACY_RESTRICTED_SESSION_POLICY, validateToolIdentityDeclarations } from "../../dist/identity-registry.js";
 import { PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../dist/builtin-tool-names.js";
 import { identityAgentLimit } from "../../dist/identity-eligibility.js";
 import { declareTestMcpMethods, declareTestTools, identityRegistryFor } from "../helpers/identity-registry.mjs";
@@ -442,4 +442,45 @@ test("a server scoped to another package's definition is decided by that package
         const mounted = configs.at(-1).mcpServers?.lookup;
         assert.equal(mounted && manager._mcpGate().describe(mounted.url).canonicalId, allowed === "q" ? "pkg:q/lookup" : undefined);
     }
+});
+
+test("a package that leaves and comes back: a session being composed gets no server, the next turn opens a new connection", async (t) => {
+    identityRegistryFor(t, true, { userSession: { ...LEGACY_RESTRICTED_SESSION_POLICY } });
+    declareMcpToolIdentities({ "pkg:kit/lookup": { tools: { read: { visibleTo: ["default"], runAs: "default" } } } });
+    setMcpPackagesInService(["kit"]);
+    const back = () => { setMcpPackagesInService([]); setMcpPackagesInService(["kit"]); };
+    const home = tmp("ps-raw-home-"), configs = [];
+    let during = null;
+    const lookup = { lookup: { type: "http", url: "https://kit.example.com/mcp", tools: ["read"] } };
+    const manager = new SessionManager(undefined, null, { deploymentMcpNames: new Set(), getCapabilitySources: () => [],
+        agentPromptLookup: { reviewer: { prompt: "x", toolNames: [], kind: "app-agent", packageId: "kit", packageScope: "shared", packageOwner: null } },
+        agentMcpServers: { [packageAgentKey("kit", "reviewer")]: lookup },
+        mcpCanonicalServerId: (name) => `pkg:kit/${name}` }, home);
+    manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }), storeFact: async () => ({ stored: true }), deleteFact: async () => ({ deleted: true }) });
+    const open = async (c) => {
+        configs.push(c);
+        fs.mkdirSync(path.join(home, "s"), { recursive: true });
+        return { disconnect: async () => {}, rpc: { tasks: { list: async () => ({ tasks: [] }), cancel: async () => ({ cancelled: true }) } } };
+    };
+    manager.ensureClient = async () => { during?.(); return { createSession: open, resumeSession: (_id, c) => open(c), deleteSession: async () => {} }; };
+    manager.setSessionCatalog({
+        getSessionIdentity: async (id) => ({ mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" }),
+        getSession: async (id) => ({ sessionId: id, owner: { provider: "test", subject: "alice" }, state: "running", status: "running", isSystem: false }),
+        recordEvents: async () => {},
+    });
+    t.after(async () => { for (const id of [...manager.sessions.keys()]) await manager.dropWarmSession(id); fs.rmSync(home, { recursive: true, force: true }); });
+    const turn = (turnIndex) => manager.getOrCreate("s", { toolNames: [], boundAgentName: "reviewer", boundAgentPackageId: "kit" }, { turnIndex });
+    during = back;
+    await turn(0);
+    assert.equal(configs.at(-1).mcpServers?.lookup, undefined, "its definition was read before the package left");
+    during = null;
+    await turn(1);
+    const url = configs.at(-1).mcpServers.lookup.url, opened = configs.length;
+    await turn(2);
+    assert.equal(configs.length, opened, "an unchanged package keeps the warm session");
+    back();
+    await turn(3);
+    assert.equal(configs.length, opened + 1);
+    assert.notEqual(configs.at(-1).mcpServers.lookup.url, url);
+    assert.ok(manager._mcpGate().describe(configs.at(-1).mcpServers.lookup.url));
 });

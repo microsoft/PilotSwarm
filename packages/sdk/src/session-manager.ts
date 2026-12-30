@@ -1,6 +1,6 @@
 import { foldersOfPod, onlyOptionalFoldersDiffer, sandboxFoldersRevision, startedWithoutFolders } from "./tools-sandbox-workspace.js";
 import { CapabilityCatalog, capabilityHash, ownedAndStaticCapabilityInventory, withWorkflowsOn, capabilityOwnership, visibleCapabilitySource, parseCapabilityRef, resolveCapabilitySource, workspaceCapabilityHits, type CapabilitySelection, type CapabilitySource, type CapabilityState } from "./capability-catalog.js";
-import { declareBuiltinToolIdentities, identityRegistry, isBuiltinToolDefinition, packageToolOrigin, mcpCanonicalServerId as mcpCanonicalServerIdFor, mcpDeclaredToolNames, mcpStdioRunAsConflict, mcpTransportBindingOf } from "./identity-registry.js";
+import { captureMcpServicePeriods, declareBuiltinToolIdentities, identityRegistry, isBuiltinToolDefinition, packageToolOrigin, mcpCanonicalServerId as mcpCanonicalServerIdFor, mcpDeclaredToolNames, mcpPackageServicePeriod, mcpStdioRunAsConflict, mcpTransportBindingOf } from "./identity-registry.js";
 import { boundSessionIdentity, resolveSessionIdentityId, storedIdentityBinding } from "./identity-sessions.js";
 import { listLogicalIdentities, LogicalIdentityCatalogError, LOGICAL_IDENTITY_BINDING_UNRESOLVED, LOGICAL_IDENTITY_OWNER_UNKNOWN, type LogicalIdentityCatalog, type LogicalIdentityPickerContext } from "./logical-identity-catalog.js";
 import { cliBuiltinIdentityBinding, defaultOnlyCallerIdentity, evaluateToolIdentity, mcpPreCallDecision, mcpToolIdentityDecision, TOOL_CALLER_DENIED, toolIdentityBinding, toolIdentityCallDecision, toolIdentityHookDecision, markMcpToolOrigin, markSandboxTool, markSessionToolOrigin, type McpSessionServers, type SessionToolBindingView } from "./tool-identity-check.js";
@@ -926,6 +926,8 @@ export function buildBindingFingerprintInput(parts: {
     boundAgentSource: unknown;
     boundAgentCopy: unknown;
     mcpServers: unknown;
+    /** The service period of each package server (mcpPackageServicePeriod). */
+    mcpServicePeriods?: string[];
     excludedTools: unknown;
     tools: unknown;
     workspace?: WorkspaceFingerprintPart;
@@ -950,6 +952,7 @@ export function buildBindingFingerprintInput(parts: {
         boundAgentSource: parts.boundAgentSource,
         boundAgentCopy: parts.boundAgentCopy,
         mcpServers: parts.mcpServers,
+        ...(parts.mcpServicePeriods?.length ? { mcpServicePeriods: parts.mcpServicePeriods } : {}),
         excludedTools: parts.excludedTools,
         tools: parts.tools,
         ...(parts.sdkVersion ? { sdkVersion: parts.sdkVersion } : {}),
@@ -5048,7 +5051,8 @@ export class SessionManager {
      * (fail closed).
      */
     private async _dispatchMcpServers(sessionId: string, servers: Record<string, any>,
-        canonicalOf: (server: string) => string | null): Promise<Record<string, any>> {
+        canonicalOf: (server: string) => string | null,
+        periodOf: (canonicalId: string) => number = (id) => mcpPackageServicePeriod(id)): Promise<Record<string, any>> {
         const pending = this.mcpHostTeardowns.get(sessionId);
         if (pending) await pending;
         const out: Record<string, any> = {};
@@ -5071,7 +5075,7 @@ export class SessionManager {
                 }
                 try {
                     const shim = this._stdioHosts().issue({ sessionId, server: name, canonicalId, relayEnv,
-                        ...(canonicalId.startsWith("pkg:") ? { attached: mcpTransportBindingOf({ ...cfg, env: definitionEnv }) } : {}) });
+                        ...(canonicalId.startsWith("pkg:") ? { attached: mcpTransportBindingOf({ ...cfg, env: definitionEnv }), period: periodOf(canonicalId) } : {}) });
                     out[name] = { ...(cfg.type ? { type: cfg.type } : {}), command: shim.command, args: shim.args, env: shim.env, ...tools, ...timeout };
                 } catch (error) {
                     console.warn(`[SessionManager] MCP server "${name}" not offered: ${normalizeError(error).message}`);
@@ -5085,7 +5089,7 @@ export class SessionManager {
             }
             try {
                 const { url } = await this._mcpGate().open({ sessionId, server: name, canonicalId,
-                    ...(canonicalId.startsWith("pkg:") ? { attached: mcpTransportBindingOf(cfg) } : {}) });
+                    ...(canonicalId.startsWith("pkg:") ? { attached: mcpTransportBindingOf(cfg), period: periodOf(canonicalId) } : {}) });
                 out[name] = { type: "http", url, ...tools, ...timeout };
             } catch (error) {
                 console.warn(`[SessionManager] MCP server "${name}" not offered: ${normalizeError(error).message}`);
@@ -5431,6 +5435,9 @@ export class SessionManager {
                 ? `Session ${sessionId} is an owner-bound session; a Workflow script cannot open a tool session in an owner-bound session. Scripts run only in the sandbox. Nothing was run.`
                 : `Session ${sessionId} is an owner-bound session; a Workflow cannot run in an owner-bound session. Nothing was run.`);
         }
+        // Read before any package definition: one whose package leaves while this session is composed is not opened.
+        const mcpServicePeriods = captureMcpServicePeriods();
+        const mcpPeriodOf = (canonicalId: string) => mcpPackageServicePeriod(canonicalId, mcpServicePeriods);
         let agentBinding: WorkflowToolBinding | null = null;
         let agentBindingRefusal: string | null = null;
         const earlierVisit = this.workflowParentAgentTools.get(sessionId);
@@ -7511,6 +7518,11 @@ export class SessionManager {
             boundAgentSource: config.boundAgentSource,
             boundAgentCopy,
             mcpServers: effectiveMcpServers,
+            // A package that left and came back ended this session's connections: the next turn opens new ones.
+            mcpServicePeriods: Object.keys(effectiveMcpServers).flatMap(name => {
+                const id = canonicalMcpServerId(name);
+                return id?.startsWith("pkg:") ? [`${id}#${mcpPeriodOf(id)}`] : [];
+            }).sort(),
             excludedTools,
             tools: allTools.map(toolDeclarationForFingerprint),
             sdkVersion,
@@ -7563,7 +7575,7 @@ export class SessionManager {
                 servers = await identityMcpRelayServers(admitted, sessionId, targets, meRelay);
             }
             const definitions = servers;
-            servers = await this._dispatchMcpServers(sessionId, servers, canonicalMcpServerId);
+            servers = await this._dispatchMcpServers(sessionId, servers, canonicalMcpServerId, mcpPeriodOf);
             // A native task's MCP servers, built from the trusted side only: the server's canonical id and its published
             // worker binding, intersected with the servers that dispatched for the parent (only their presence and offered
             // methods are read, never their launch or endpoint) and the task's exact methods. Each HTTP server gets its own
@@ -7580,7 +7592,7 @@ export class SessionManager {
                         const parentEntry = servers[name];
                         const canonicalId = canonicalMcpServerId(name);
                         if (!parentEntry) continue;
-                        const own = canonicalId?.startsWith("pkg:") ? { attached: mcpTransportBindingOf(definitions[name] ?? {}) } : {};
+                        const own = canonicalId?.startsWith("pkg:") ? { attached: mcpTransportBindingOf(definitions[name] ?? {}), period: mcpPeriodOf(canonicalId) } : {};
                         const published = canonicalId ? mcpServingBinding({ canonicalId, ...own }) : null;
                         if (!canonicalId || !published) continue;
                         if (published.binding.transport !== "http") continue;

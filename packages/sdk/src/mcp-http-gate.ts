@@ -48,6 +48,8 @@ export interface McpHttpGateOpen {
      * bound agent (mcpServingBinding). A deployment id never uses it.
      */
     attached?: McpTransportBinding;
+    /** The service period its definition was read in (mcpPackageServicePeriod); absent: now. An ended one is refused. */
+    period?: number;
     /**
      * A native task's endpoint: the task's exact methods. Only these are decided and forwarded (any other tools/call is
      * TOOL_CALLER_DENIED, nothing sent), and protocol traffic and tools/list cover only these. Absent: every method the
@@ -379,8 +381,8 @@ export function createMcpHttpGate(options: McpHttpGateOptions): McpHttpGateHost 
                 throw new Error("The MCP gate needs a session, a server and its canonical id.");
             }
             const attached = request.attached && structuredClone(request.attached);
-            const period = mcpPackageServicePeriod(request.canonicalId);
-            const published = mcpServingBinding({ canonicalId: request.canonicalId, attached });
+            const period = request.period ?? mcpPackageServicePeriod(request.canonicalId);
+            const published = period === mcpPackageServicePeriod(request.canonicalId) ? mcpServingBinding({ canonicalId: request.canonicalId, attached }) : null;
             if (!published || published.binding.transport !== "http" || typeof published.binding.url !== "string") {
                 throw new Error(`MCP server "${request.server}" has no published HTTP binding; not offered.`);
             }

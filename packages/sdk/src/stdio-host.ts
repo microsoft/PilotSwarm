@@ -40,7 +40,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import {
-    MCP_DISPATCH_STALE, identityRegistry, mcpDeclaredToolNames, mcpPackageServicePeriod, mcpStdioHostExecutor, mcpToolPolicyGeneration,
+    MCP_DISPATCH_STALE, identityRegistry, mcpDeclaredToolNames, mcpPackageInService, mcpPackageServicePeriod, mcpStdioHostExecutor, mcpToolPolicyGeneration,
     onMcpToolPolicyPublished, type McpTransportBinding, type PublishedMcpBinding,
 } from "./identity-registry.js";
 import { mcpToolIdentityDecision, TOOL_CALLER_DENIED } from "./tool-identity-check.js";
@@ -125,6 +125,8 @@ export interface StdioHostIssueRequest {
     canonicalId: string;
     /** A "pkg:" server: the definition its session was composed with (mcpServingBinding). */
     attached?: McpTransportBinding;
+    /** The service period its definition was read in (mcpPackageServicePeriod); absent: now. An ended one is refused. */
+    period?: number;
     /** The identity relay's socket and ticket for this session's server, if it has one (the only PILOTSWARM_* keys kept). */
     relayEnv?: Record<string, string>;
 }
@@ -810,9 +812,13 @@ export function createStdioHostRegistry(options: StdioHostRegistryOptions): Stdi
             if (!request?.sessionId || !request.canonicalId || !request.server) {
                 throw new HostError(STDIO_HOST_TICKET_REFUSED, "A STDIO host ticket needs a session, a server and its canonical id.");
             }
+            const period = request.period ?? mcpPackageServicePeriod(request.canonicalId);
+            if (period !== mcpPackageServicePeriod(request.canonicalId) || !mcpPackageInService(request.canonicalId)) {
+                throw new HostError(STDIO_HOST_TICKET_REFUSED, "The server's package left service.");
+            }
             ensureListening();
             const value = randomBytes(32).toString("base64url");
-            tickets.push({ value: Buffer.from(value), expiresAt: now() + TICKET_TTL_MS, request: structuredClone(request), epoch: epochOf(request.sessionId), period: mcpPackageServicePeriod(request.canonicalId) });
+            tickets.push({ value: Buffer.from(value), expiresAt: now() + TICKET_TTL_MS, request: structuredClone(request), epoch: epochOf(request.sessionId), period });
             return { command: process.execPath, args: [stdioHostShimPath()], env: { [STDIO_HOST_SOCKET_ENV]: socketPath, [STDIO_HOST_TICKET_ENV]: value } };
         },
         closeSession,

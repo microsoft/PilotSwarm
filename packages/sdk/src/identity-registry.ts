@@ -2109,9 +2109,14 @@ export function setMcpPackagesInService(packageIds: Iterable<string>): void {
  * The service period of a server's package: it moves each time the package leaves. An endpoint, host or ticket of an earlier
  * period stays ended when the package comes back, perhaps with another owner.
  */
-export function mcpPackageServicePeriod(server: string): number {
+export function mcpPackageServicePeriod(server: string, periods: ReadonlyMap<string, number> = mcpPackageDepartures): number {
     const packageId = /^pkg:([^/]+)\//.exec(server)?.[1];
-    return packageId === undefined ? 0 : mcpPackageDepartures.get(packageId) ?? 0;
+    return packageId === undefined ? 0 : periods.get(packageId) ?? 0;
+}
+
+/** The service periods now, for a session that is composed over several awaits. */
+export function captureMcpServicePeriods(): ReadonlyMap<string, number> {
+    return new Map(mcpPackageDepartures);
 }
 
 /** Whether the package of a "pkg:<packageId>/<name>" server is in service (any other server: yes; never said: yes). */
