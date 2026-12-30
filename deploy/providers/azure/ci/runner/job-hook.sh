@@ -8,7 +8,8 @@
 # from one of the listed workflow files on the main branch. Before and after a
 # job, it removes what a job leaves behind: sign-ins, the checkout, temporary
 # files and Docker state. The machine is not rebuilt between jobs. Before a
-# job it also waits for the machine's OS update, if one is being installed.
+# job it also waits for the machine's OS update, if one is being installed. It
+# does not wait for an update that looks stuck; it prints a warning instead.
 #
 # Fixed absolute paths on purpose: nothing here is read from the job's
 # environment except the values the runner program sets itself.
@@ -24,6 +25,11 @@ DOCKER=/usr/bin/docker
 LOGGER=/usr/bin/logger
 SYSTEMCTL=/usr/bin/systemctl
 SLEEP=/usr/bin/sleep
+UPTIME=/proc/uptime
+UPDATE=apt-daily-upgrade.service
+# An update takes minutes. One that has been running for longer than this many
+# seconds looks stuck.
+UPDATE_STUCK_AFTER=3600
 
 clean() {
   : "${HOME:?}"
@@ -55,13 +61,35 @@ clean() {
   fi
 }
 
+# True when the update started more than UPDATE_STUCK_AFTER seconds ago. Both
+# times count from the start of the machine. An unknown start is not stuck.
+update_is_stuck() {
+  started="$("$SYSTEMCTL" show --property=InactiveExitTimestampMonotonic --value "$UPDATE" 2>/dev/null)"
+  case "$started" in ''|0|*[!0-9]*) return 1 ;; esac
+  read -r uptime _ < "$UPTIME" || return 1
+  [ $((${uptime%.*} - started / 1000000)) -gt "$UPDATE_STUCK_AFTER" ]
+}
+
+warn() {
+  echo "::warning::$1"
+  if [ -x "$LOGGER" ]; then "$LOGGER" -t pilotswarm-ci-runner "$1" || true; fi
+}
+
 # The machine installs its own OS updates. That replaces libraries and can
 # restart Docker, so a job must not start in the middle of it. The update
 # itself never starts while a job runs (see setup.sh).
 wait_for_os_update() {
   [ -x "$SYSTEMCTL" ] || return 0
   waited=0
-  while [ "$("$SYSTEMCTL" is-active apt-daily-upgrade.service 2>/dev/null)" = activating ] && [ "$waited" -lt 180 ]; do
+  while [ "$("$SYSTEMCTL" is-active "$UPDATE" 2>/dev/null)" = activating ]; do
+    if update_is_stuck; then
+      warn "The OS update of the runner machine has been running for more than $((UPDATE_STUCK_AFTER / 60)) minutes and looks stuck. This job does not wait for it. Check $UPDATE on the machine."
+      return 0
+    fi
+    if [ "$waited" -ge 180 ]; then
+      warn "The runner machine is still installing OS updates after 30 minutes. This job starts now."
+      return 0
+    fi
     if [ "$waited" -eq 0 ]; then echo "The runner machine is installing OS updates. This job waits until that is done."; fi
     "$SLEEP" 10
     waited=$((waited + 1))
