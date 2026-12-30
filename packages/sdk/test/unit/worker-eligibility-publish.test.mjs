@@ -7,7 +7,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { sealIdentityRegistry, resetIdentityRegistryForTests } from "../../dist/identity-registry.js";
+import { ambientProvider, declareNoInteractionPolicy, registerIdentity, sealIdentityRegistry, resetIdentityRegistryForTests } from "../../dist/identity-registry.js";
 import { buildRunAsMeEligibilitySnapshot } from "../../dist/identity-eligibility.js";
 import { PilotSwarmWorker } from "../../dist/worker.js";
 import { registerRunAsMeIdentities } from "../helpers/identity-registry.mjs";
@@ -57,4 +57,20 @@ test("the worker's eligibility publish logs only a fixed line when the store or 
     const ok = await capture(() => publish(worker(async (s) => { written.push(s); })));
     assert.deepEqual(ok, [], "a successful publish logs nothing");
     assert.deepEqual(written, [snapshot]);
+});
+
+test("a worker publishes what each identity cannot use whenever there is more than one identity, owner-bound or not", async (t) => {
+    t.after(() => resetIdentityRegistryForTests());
+    for (const [others, expected] of [[[], 0], [["robot"], 1]]) {
+        resetIdentityRegistryForTests();
+        registerIdentity({ id: "default", label: "Default", provider: ambientProvider(), default: true, policy: { sharing: "allowed" } });
+        for (const id of others) registerIdentity({ id, label: id, provider: ambientProvider(), policy: { sharing: "allowed" } });
+        declareNoInteractionPolicy();
+        sealIdentityRegistry({ env: {} });
+        const snapshot = buildRunAsMeEligibilitySnapshot([], { catalog: {}, flags: {} }, { workerVersion: "t", computedAt: "now" });
+        const written = [];
+        await PilotSwarmWorker.prototype._publishRunAsMeEligibility.call({
+            _catalog: { runAsMeEligibilityStore: () => ({ write: async (s) => { written.push(s); } }) }, runAsMeEligibilitySnapshot: () => snapshot });
+        assert.equal(written.length, expected);
+    }
 });

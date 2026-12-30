@@ -917,6 +917,15 @@ test("P25f: each identity gets its own answer in agent and Workflow rows and at 
     register();
     const unlimited = { eligible: true, reason: null, identities: {} };
     assert.deepEqual(await rowsOf(eligibilityFixture().runtime), [unlimited, unlimited]);
+
+    // No owner-bound identity at all: an agent that does not work with one of the others is still off for that one.
+    const ordinary = eligibilityFixture();
+    ordinary.runtime.transport.readRunAsMeEligibility = async () => ({ ...SNAPSHOT, agents: {}, identities: { robot: { "deployment:reader": no } } });
+    const [limitedRow] = await rowsOf(ordinary.runtime);
+    assert.deepEqual(Object.entries(limitedRow.identities).map(([id, { eligible }]) => [id, eligible]), [["robot", false]]);
+    await assert.rejects(ordinary.runtime.call("createSessionForAgentWithIdentity", { agentName: "reader", identity: "robot" }, alice), denied(/wiki/));
+    await ordinary.runtime.call("createSessionForAgent", { agentName: "reader" }, alice);
+    assert.equal(ordinary.agentCalls.length, 1);
 });
 
 // ── ROW 8: once created, a session's owning logical identity cannot change ──
