@@ -32,7 +32,7 @@ const TIMEOUT = testTime.ms(300_000);
 const TURN_TIMEOUT = testTime.ms(120_000);
 const SWITCH_TIMEOUT = testTime.ms(90_000);
 const getEnv = useSuiteEnv(import.meta.url);
-const RETAINED_OLDER_VERSIONS = ["1.0.82", "1.0.83", "1.0.84", "1.0.85", "1.0.86", "1.0.87", "1.0.88", "1.0.89"];
+const RETAINED_OLDER_VERSIONS = ["1.0.82", "1.0.83", "1.0.84", "1.0.85", "1.0.86", "1.0.87", "1.0.88", "1.0.89", "1.0.90"];
 const UPGRADED_MODEL_NAME = "fixture-model-v2";
 const UPGRADED_QUALIFIED_MODEL = `${FIXTURE_PROVIDER}:${UPGRADED_MODEL_NAME}`;
 
@@ -73,7 +73,7 @@ async function readPublishedStatus(duroxideClient, orchId) {
     return { status: customStatus?.status ?? null, responseVersion: Number(customStatus?.responseVersion) || 0 };
 }
 
-describe("retained older orchestration versions (1.0.82..1.0.89 -> 1.0.91)", () => {
+describe("retained older orchestration versions (1.0.82..1.0.90 -> 1.0.91)", () => {
     it("replays tools, waits, and multi-turn history on each older version and upgrades cleanly to 1.0.91", { timeout: TIMEOUT }, async () => {
         const env = await getEnv();
         const markerCalls = [];

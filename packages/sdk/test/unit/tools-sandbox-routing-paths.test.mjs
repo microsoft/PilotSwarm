@@ -129,6 +129,7 @@ describe("Unit 4: Separate execution paths (workflow, artifacts, portal control 
             abort: async () => undefined,
         };
 
+        let mayCall = true;
         const executor = await createWorkflowToolExecutor({
             session,
             grants: captureWorkflowTools(metadata),
@@ -144,6 +145,7 @@ describe("Unit 4: Separate execution paths (workflow, artifacts, portal control 
                 nodeExecutionId: "step-1",
                 attempt: 1,
                 classifyExecution: (toolName) => (toolName === "echo" ? "read" : "write"),
+                checkIdentity: async (toolName) => { if (!mayCall) throw new Error(`TOOL_CALLER_DENIED: ${toolName}`); },
             },
         });
 
@@ -151,6 +153,12 @@ describe("Unit 4: Separate execution paths (workflow, artifacts, portal control 
         assert.deepEqual(readOut?.result ?? readOut, { hello: "sandbox" });
         const writeOut = await executor.call("append_counter", { tag: "wf" });
         assert.equal((writeOut?.result ?? writeOut).count, 1);
+        // The identity's permission is read again at each call: revoked while the script runs, the sandbox gets no call.
+        mayCall = false;
+        await assert.rejects(executor.call("append_counter", { tag: "wf" }), /TOOL_CALLER_DENIED: append_counter/);
+        mayCall = true;
+        const afterRefusal = await executor.call("append_counter", { tag: "wf" });
+        assert.equal((afterRefusal?.result ?? afterRefusal).count, 2);
         assert.equal(localRpcCalled, 0, "managed workflow tool calls must never fall back to local worker RPC");
         await executor.close();
     });

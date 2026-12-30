@@ -18,6 +18,11 @@ export interface WorkflowManagedSandboxOptions {
     attempt: number;
     /** "read" or "write" for a tool of the sandbox, "worker" for a tool of the platform that runs on the Worker. */
     classifyExecution: (toolName: string) => ToolsSandboxExecutionClass | "worker" | "refuse";
+    /**
+     * Refuses (throws) a call that the session's identity may not make now. The dispatcher skips the tool's handler, which
+     * checks this for every other call.
+     */
+    checkIdentity?: (toolName: string) => Promise<void>;
     /** The tool definitions that `classifyExecution` reads. */
     definitions?: ToolsSandboxTurnDefinitions;
     /** The channel of the script, when the script runs in the sandbox too: no call of it takes another one. */
@@ -232,6 +237,8 @@ export async function createWorkflowToolExecutor(options: WorkflowToolExecutorOp
                             });
                         }
                         if (ms && executionClass !== "worker") {
+                            await ms.checkIdentity?.(tool.name);
+                            refuse();
                             // TLA+: docs/formal/workflow/tool-invocation/WorkflowToolInvocation.tla Bind, Callback, DeliverResult
                             const derived = deriveInjectiveWorkflowCallId({
                                 workflowRunId: ms.workflowRunId,

@@ -2022,7 +2022,8 @@ describe("ToolsSandbox Unit 2 — Review Fix Round Phase 1 (B1, B2, M1, M2, M3, 
                         resolvedToolsSandboxProfile: prof,
                     })).rejects.toThrow();
 
-                    // After initialize() applies 0115, the SAME catalog instance MUST create bound sessions (no cached false)!
+                    // After the store job applies 0115, the SAME catalog instance MUST create bound sessions (no cached false)!
+                    await runMigrations(pool, preSchema, CMS_MIGRATIONS(preSchema, { identityUpgrade: { identity: "default" } }), CMS_LOCK_SEED);
                     await preCat.initialize();
                     const okId = randomUUID();
                     await preCat.createSession(okId, {

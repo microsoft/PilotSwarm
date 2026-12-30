@@ -537,13 +537,13 @@ export function CMS_MIGRATIONS(schema: string, options: CmsMigrationOptions = {}
 }
 
 /**
- * Mixed history: a recorded version after main's last one whose name is not the registered identity migration of that
- * version (from an interim build, for example). Such a database is refused before any migration runs.
+ * Mixed history: from 0112 on, a recorded version whose name is not this build's (an interim build's identity migrations took
+ * numbers that main uses now). Such a database is refused before any migration runs.
  */
 export function mixedIdentityHistory(applied: ReadonlyArray<{ version: string; name: string }>): string[] {
-    const expected = new Map(IDENTITY_MIGRATIONS.map(([version, name]) => [version, name]));
+    const expected = new Map(CMS_MIGRATIONS("names_only").map(({ version, name }) => [version, name]));
     return applied
-        .filter((row) => row.version > MAIN_LAST_MIGRATION && expected.get(row.version) !== row.name)
+        .filter((row) => row.version >= "0112" && expected.get(row.version) !== row.name)
         .map((row) => `${row.version}:${row.name}`);
 }
 

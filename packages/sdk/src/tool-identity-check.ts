@@ -365,19 +365,24 @@ export function guardToolIdentityHandlers<T extends { name: string; handler?: (.
         return {
             ...tool,
             handler: async (args: unknown, invocation?: Record<string, unknown>) => {
-                let caller: string | null = null;
-                try { caller = await opts.resolveCaller(); } catch { caller = null; }
-                // Every session alike: a built-in is visible to every configured identity unless overridden; a deployment
-                // tool without a declaration is refused for everyone (TOOL_UNDECLARED); a registry that cannot be read
-                // fails closed.
-                const binding = toolIdentityBinding(tool, sessionTools);
-                const undeclared = binding === null && !isBuiltinToolDefinition(tool) && registryReadable();
-                const decision = evaluateToolIdentity({ binding, callerIdentityId: caller, tool: tool.name, undeclared });
+                const decision = await toolIdentityCallDecision(tool, { resolveCaller: opts.resolveCaller, sessionTools });
                 if (!decision.ok) return toolIdentityRefusal(decision);
                 return handler(args, { ...(invocation ?? {}), callerIdentityId: decision.callerIdentityId, runAsIdentityId: decision.runAsIdentityId });
             },
         };
     });
+}
+
+/** The decision for one call of a composed tool, on its current row. For a call that does not go through its handler, too. */
+export async function toolIdentityCallDecision(tool: { name: string }, opts: ToolIdentityGuardOptions): Promise<ToolIdentityCheckResult> {
+    let caller: string | null = null;
+    try { caller = await opts.resolveCaller(); } catch { caller = null; }
+    // Every session alike: a built-in is visible to every configured identity unless overridden; a deployment
+    // tool without a declaration is refused for everyone (TOOL_UNDECLARED); a registry that cannot be read
+    // fails closed.
+    const binding = toolIdentityBinding(tool, opts.sessionTools);
+    const undeclared = binding === null && !isBuiltinToolDefinition(tool) && registryReadable();
+    return evaluateToolIdentity({ binding, callerIdentityId: caller, tool: tool.name, undeclared });
 }
 
 function registryReadable(): boolean {

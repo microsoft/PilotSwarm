@@ -3,7 +3,7 @@ import { CapabilityCatalog, capabilityHash, ownedAndStaticCapabilityInventory, w
 import { declareBuiltinToolIdentities, identityRegistry, isBuiltinToolDefinition, packageToolOrigin, mcpCanonicalServerId as mcpCanonicalServerIdFor, mcpDeclaredToolNames, mcpPublishedBinding, mcpStdioRunAsConflict, mcpTransportBindingOf } from "./identity-registry.js";
 import { boundSessionIdentity, resolveSessionIdentityId, storedIdentityBinding } from "./identity-sessions.js";
 import { listLogicalIdentities, LogicalIdentityCatalogError, LOGICAL_IDENTITY_BINDING_UNRESOLVED, LOGICAL_IDENTITY_OWNER_UNKNOWN, type LogicalIdentityCatalog, type LogicalIdentityPickerContext } from "./logical-identity-catalog.js";
-import { cliBuiltinIdentityBinding, defaultOnlyCallerIdentity, evaluateToolIdentity, mcpPreCallDecision, mcpToolIdentityDecision, TOOL_CALLER_DENIED, toolIdentityBinding, toolIdentityHookDecision, markMcpToolOrigin, markSessionToolOrigin, type McpSessionServers, type SessionToolBindingView } from "./tool-identity-check.js";
+import { cliBuiltinIdentityBinding, defaultOnlyCallerIdentity, evaluateToolIdentity, mcpPreCallDecision, mcpToolIdentityDecision, TOOL_CALLER_DENIED, toolIdentityBinding, toolIdentityCallDecision, toolIdentityHookDecision, markMcpToolOrigin, markSessionToolOrigin, type McpSessionServers, type SessionToolBindingView } from "./tool-identity-check.js";
 import { cliToolsOfPermissionKind, COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
 import { systemSender } from "./message-sender.js";
 import { bindCapabilities, nextCapabilityState, validatePackageRequest } from "./capability-runtime.js";
@@ -2402,6 +2402,9 @@ export class SessionManager {
         definitions?: ToolsSandboxTurnDefinitions;
         /** null: the session has no folders. */
         workspace?: ToolsSandboxWorkspace | null;
+        /** The session's composed tools, which carry the origin of their identity rows, and its own tools' live binding. */
+        tools: ReadonlyMap<string, { name: string }>;
+        sessionTools: SessionToolBindingView | null;
     }>();
 
     /** Cached names-only Worker CLI built-in tool list per CopilotClient + sdkVersion + model (never stores schemas). */
@@ -7613,6 +7616,8 @@ export class SessionManager {
                 catalog: managedSandboxCatalog,
                 ...(managedDefinitions ? { definitions: managedDefinitions } : {}),
                 workspace: managedSandboxWorkspace,
+                tools: new Map(allTools.map((tool: any) => [String(tool.name), tool])),
+                sessionTools: sessionToolBinding ? { bound: (name) => sessionToolBinding.bound(name) } : null,
             });
             const dispatcher = this.toolsSandboxDispatcher;
             const catalog = managedSandboxCatalog;
@@ -10674,6 +10679,11 @@ export class SessionManager {
                         endInTurn: async (callId: string, toolName: string) => {
                             if (this.runsAlone(managedWorkflowCtx, toolName)) return;
                             await this.endWorkflowSandboxCalls(sessionId, [callId], { ownLeaseEpoch: options.ownLeaseEpoch?.(), inTurn: true }).catch(() => undefined);
+                        },
+                        checkIdentity: async (toolName: string) => {
+                            const decision = await toolIdentityCallDecision(managedWorkflowCtx.tools.get(toolName) ?? { name: toolName }, {
+                                resolveCaller: () => this._toolCallerIdentityId(sessionId), sessionTools: managedWorkflowCtx.sessionTools });
+                            if (!decision.ok) throw new Error(`${decision.code}: ${decision.message}`);
                         },
                         classifyExecution: (toolName: string) => {
                             const route = managedWorkflowCtx.routingTable.routeFor(toolName);

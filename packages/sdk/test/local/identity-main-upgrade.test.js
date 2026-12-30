@@ -296,6 +296,7 @@ describe("CMS 0127-0129: fresh install", () => {
             "identity_tokens.cms_identity_tokens_guard",
             "identity_tool_calls.identity_tool_calls_settle_only",
             "session_owners.cms_identity_session_owners_guard",
+            "session_sandbox_bindings.cms_identity_sandbox_guard",
             "session_shares.cms_identity_session_shares_guard",
             "sessions.cms_identity_sessions_bi",
             "sessions.cms_identity_sessions_bu",
@@ -936,9 +937,9 @@ describe("CMS 0127: the upgrade and a fresh install widen nothing (Security 03:3
         const schema = await newSchema();
         await migrateMain(schema);
         const seeded = await seedMain(schema);
-        for (const [version, name] of [["0126", "identity_sessions"], ["0121", "identity_binding"]]) {
-            await getPool().query(`INSERT INTO "${schema}".schema_migrations (version, name) VALUES ($1, $2)`, [version, name]);
-        }
+        // An interim build used numbers that main uses now (0115), and one after them (0126).
+        await getPool().query(`UPDATE "${schema}".schema_migrations SET name = 'logical_identities' WHERE version = '0115'`);
+        await getPool().query(`INSERT INTO "${schema}".schema_migrations (version, name) VALUES ('0126', 'identity_sessions')`);
         const before = await snapshot(schema, seeded);
         // Runtime refuses the unknown history; the explicit migration refuses it as an interim build's.
         const catalog = await catalogFor(schema);

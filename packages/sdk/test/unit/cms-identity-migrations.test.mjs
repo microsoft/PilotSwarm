@@ -52,6 +52,9 @@ test("a recorded identity version with another name is mixed history; main's his
     assert.deepEqual(mixedIdentityHistory([...main, { version: "0126", name: "identity_sessions" }]), ["0126:identity_sessions"]);
     assert.deepEqual(mixedIdentityHistory([...main, { version: "0131", name: "identity_binding" }]), ["0131:identity_binding"]);
     assert.deepEqual(mixedIdentityHistory([...main, { version: "0129", name: "logical_identities" }]), ["0129:logical_identities"]);
+    // An interim build used numbers that main uses now.
+    assert.deepEqual(mixedIdentityHistory(main.map((m) => (m.version === "0115" ? { ...m, name: "logical_identities" } : m))), ["0115:logical_identities"]);
+    assert.deepEqual(mixedIdentityHistory([...main, { version: "0114", name: "reader_floor" }]), ["0114:reader_floor"]);
 });
 
 const fake = (identity) => ({ defaultIdentity: () => identity });

@@ -21,7 +21,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { createTestEnv } from "../helpers/local-env.js";
+import { createTestEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { PortalRuntime } from "../../../app/web/runtime.js";
 import { createApiRouter } from "../../../app/web/api/router.js";
 import { registerWorkflowTools } from "../../../app/mcp/src/tools/workflows.ts";
@@ -1105,6 +1105,7 @@ describe("T24: ToolsSandbox Cleanup policy matrix, ingress, guard, cascade, and 
     it("refuses raw commands before queueing on a live Cleanup run and keeps the real Duroxide controller healthy (D7)", { timeout: TIMEOUT }, async () => {
         const env = createTestEnv("tsbx_live_d7");
         const pool = new pg.Pool(pgPoolConfig(env.store));
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalog.create(env.store, env.cmsSchema);
         await catalog.initialize();
         const store = catalog.workflowStore();

@@ -18,7 +18,6 @@ import { childBudgetCountSql, childBudgetWords } from "./child-budget.js";
  */
 
 import { createHash, randomBytes, randomUUID } from "crypto";
-import { withCmsMigrationLock } from "./cms-migrator.js";
 import { verifyCmsStore } from "./store-lifecycle.js";
 import { CANVAS_LIVE_STATE_MAX_BYTES } from "./canvas-support.js";
 import { mergeProfileReceipts, profileReceiptOmittedSessions } from "./profile-receipts.js";
@@ -7272,9 +7271,9 @@ export class PgSessionCatalog implements SessionCatalog, ToolsSandboxCleanupStor
 
     async verifyToolsSandboxBackfill(opts?: { fullScan?: boolean }): Promise<ToolsSandboxBackfillCheck> {
         const s = `"${this.sql.schema}"`;
-        const readMarker = async (queryable: { query: (sql: string, params?: any[]) => Promise<any> }): Promise<boolean> => {
+        const readMarker = async (): Promise<boolean> => {
             try {
-                const { rows } = await queryable.query(
+                const { rows } = await this.pool.query(
                     `SELECT 1 FROM ${s}.tools_sandbox_migration_markers WHERE marker_key = '0115_backfill_complete' LIMIT 1`,
                 );
                 return rows.length > 0;
@@ -7283,8 +7282,8 @@ export class PgSessionCatalog implements SessionCatalog, ToolsSandboxCleanupStor
                 throw err;
             }
         };
-        const runCountScan = async (queryable: { query: (sql: string, params?: any[]) => Promise<any> }) => {
-            const { rows: [counts] } = await queryable.query(
+        const runCountScan = async () => {
+            const { rows: [counts] } = await this.pool.query(
                 `SELECT
                     COUNT(*) FILTER (WHERE sess.lifetime_id IS NULL)::int AS missing_lifetime_ids,
                     COUNT(*) FILTER (WHERE b.session_id IS NULL)::int AS missing_bindings
@@ -7298,7 +7297,7 @@ export class PgSessionCatalog implements SessionCatalog, ToolsSandboxCleanupStor
             };
         };
 
-        const hasMarker = await readMarker(this.pool);
+        const hasMarker = await readMarker();
         const forceFullScan = opts?.fullScan === true;
 
         // Fast path: already-migrated schema with marker present -> O(1) lookup, ZERO scan!
@@ -7306,53 +7305,10 @@ export class PgSessionCatalog implements SessionCatalog, ToolsSandboxCleanupStor
             return { ok: true, missingLifetimeIds: 0, missingBindings: 0 };
         }
 
-        // Marker missing on an already-migrated schema (e.g. upgraded from an earlier
-        // draft of 0115 where the marker table/row did not exist yet). If 0115 is recorded as
-        // applied in schema_migrations, acquire the migration advisory lock, run the full check
-        // ONCE, write the marker if bindings are complete, or refuse without writing if not.
-        if (!forceFullScan && !hasMarker) {
-            let applied0115 = false;
-            try {
-                const { rows } = await this.pool.query(
-                    `SELECT 1 FROM ${s}.schema_migrations WHERE version = '0115' LIMIT 1`,
-                );
-                applied0115 = rows.length > 0;
-            } catch (err: any) {
-                if (err?.code !== "42P01") throw err;
-            }
-            if (!applied0115) {
-                return { ok: false, missingLifetimeIds: 0, missingBindings: 0, missingMarker: true };
-            }
-            return withCmsMigrationLock(this.pool, this.sql.schema, async (client) => {
-                // Re-check inside lock so concurrent pods do not duplicate the one-time scan.
-                if (await readMarker(client)) {
-                    return { ok: true, missingLifetimeIds: 0, missingBindings: 0 };
-                }
-                const { missingLifetimeIds, missingBindings } = await runCountScan(client);
-                if (missingLifetimeIds > 0 || missingBindings > 0) {
-                    return { ok: false, missingLifetimeIds, missingBindings, missingMarker: true };
-                }
-                await client.query(`
-                    CREATE TABLE IF NOT EXISTS ${s}.tools_sandbox_migration_markers (
-                        marker_key   TEXT        PRIMARY KEY,
-                        completed_at TIMESTAMPTZ NOT NULL DEFAULT now()
-                    )
-                `);
-                await client.query(
-                    `INSERT INTO ${s}.tools_sandbox_migration_markers (marker_key)
-                     VALUES ('0115_backfill_complete')
-                     ON CONFLICT (marker_key) DO NOTHING`,
-                );
-                return { ok: true, missingLifetimeIds: 0, missingBindings: 0 };
-            }).catch((error: any) => {
-                // A runtime login that may not write the marker: the worker names it and does not start.
-                if (error?.code === "42501") return { ok: false, missingLifetimeIds: 0, missingBindings: 0, missingMarker: true };
-                throw error;
-            });
-        }
+        // Migration 0115 writes the marker when its backfill is complete. A runtime process only checks: it writes no marker.
+        if (!forceFullScan) return { ok: false, missingLifetimeIds: 0, missingBindings: 0, missingMarker: true };
 
-        // Full scan requested explicitly or in the process that just applied 0115.
-        const { missingLifetimeIds, missingBindings } = await runCountScan(this.pool);
+        const { missingLifetimeIds, missingBindings } = await runCountScan();
         const ok = hasMarker && missingLifetimeIds === 0 && missingBindings === 0;
         return {
             ok,
