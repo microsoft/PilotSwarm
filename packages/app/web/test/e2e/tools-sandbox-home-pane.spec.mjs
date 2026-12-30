@@ -13,7 +13,7 @@ test.afterAll(async () => { await new Promise((resolve) => stub.server.close(res
 
 /** Ana's home on the server. It marks and refuses as the real one does. */
 function homeOfAna() {
-    const dirs = new Set([".github", ".github/skills", ".sandbox", ".sandbox/aks", ".sandbox/aks/.github", SKILLS, ...["big-data", "cart-report", "with-link"].map((name) => `${SKILLS}/${name}`), ".sandbox/docker", "notes"]);
+    const dirs = new Set([".github", ".github/skills", ".sandbox", ".sandbox/aks", ".sandbox/aks/.github", SKILLS, ...["big-data", "cart-report", "with-link"].map((name) => `${SKILLS}/${name}`), ".sandbox/aks/cart", ".sandbox/docker", "notes"]);
     const files = new Set([`${SKILLS}/cart-report/SKILL.md`, ".sandbox/aks/result.txt", "notes/todo.md"]);
     const changes = [];
     const inside = (path, one) => one === path || one.startsWith(`${path}/`);
@@ -52,7 +52,9 @@ async function openHome({ page, isMobile, git = null }) {
     ] } } }));
     await page.route(`**/management/sessions/${sessionId}/workspace/files`, (route) => {
         const { call } = route.request().postDataJSON();
-        return route.fulfill(call.op === "git" ? { json: { ok: true, result: git?.(call) ?? {} } } : home.answer(call));
+        if (call.op !== "git") return route.fulfill(home.answer(call));
+        const result = git?.(call) ?? {};
+        return route.fulfill(result.refused ? { status: 400, json: { ok: false, error: { code: "INVALID_INPUT", message: result.refused } } } : { json: { ok: true, result } });
     });
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${sessionId}`);
     await page.getByRole("button", { name: "Show canvas" }).click();
@@ -161,7 +163,26 @@ async function sayWhyGitIsOff({ page, isMobile }) {
     await expect(page.locator(".ps-ws-git-off-reason")).toHaveText(reason);
 }
 
-const TESTS = [["a move that the server refuses says why, and the rows stay", sayWhatStays], ["Git off says why", sayWhyGitIsOff], ["the person changes everything in home, and sees where the agent writes", changeHome], ["the folder that the sandbox has mounted keeps its name and place", keepMounted]];
+/** In a sandbox, Git runs as a command. As the real server does, this one refuses a call without an ID of its own. */
+async function showGitOfTheSandbox({ page, isMobile }) {
+    const repo = ".sandbox/aks/cart", ids = [];
+    // Only HTTPS and localhost have crypto.randomUUID.
+    await page.addInitScript(() => { delete Crypto.prototype.randomUUID; });
+    const { row, open } = await openHome({ page, isMobile, git: (call) => {
+        if (call.what === "repos") return { top: false, repos: [repo], truncated: false };
+        if (!call.operationId || ids.includes(call.operationId)) return { refused: "Managed portal workspace Git commands require a client-supplied operationId." };
+        ids.push(call.operationId);
+        return { repo: true, branch: "fix-totals", head: "a".repeat(40), upstream: null, ahead: 0, behind: 0, since: null, files: [], state: null, stash: null };
+    } });
+    await open(".sandbox", ".sandbox/aks");
+    await row(repo).click();
+    await expect(page.locator(".ps-ws-branch")).toContainText("fix-totals");
+    // The tab looks again every 10 seconds.
+    await expect.poll(() => ids.length, { timeout: 15_000 }).toBeGreaterThan(1);
+    await expect(page.locator(".ps-ws-branch")).toContainText("fix-totals");
+}
+
+const TESTS = [["Git of a repository in the sandbox's folder shows its branch", showGitOfTheSandbox], ["a move that the server refuses says why, and the rows stay", sayWhatStays], ["Git off says why", sayWhyGitIsOff], ["the person changes everything in home, and sees where the agent writes", changeHome], ["the folder that the sandbox has mounted keeps its name and place", keepMounted]];
 for (const [title, run] of TESTS) test(title, run);
 test.describe("phone", () => {
     test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });

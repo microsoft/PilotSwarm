@@ -19,6 +19,7 @@ import {
 import { WORKFLOW_LIFECYCLE_READ_MS, sessionLifecycleStamp, workflowDefinitionsReadDelay, workflowLifecycleNeedsAttention } from "../../core/src/workflow-lifecycle.js";
 import { normalizeSidePaneTab } from "../../core/src/state.js";
 import { providerDeleteConfirmText } from "../../core/src/controller.js";
+import { randomUuid } from "../../core/src/random-id.js";
 import { ModalDialog, dialogKey, focusGivenBack } from "./modal-dialog.js";
 import { WorkflowInputWait, workflowInputWait } from "./workflow-input-wait.js";
 import { themeSoundPlayer } from "./theme-sound-player.js";
@@ -10176,6 +10177,8 @@ function CanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible
                 }
                 const call = { op };
                 for (const field of CANVAS_WS_FIELDS) if (payload[field] !== undefined) call[field] = payload[field];
+                // In a sandbox, a command needs an ID. A page that asks again for the same run can send its own.
+                if (op === "run" && selectSessionToolsSandbox(controller.getState(), sessionId).kind !== "null") call.operationId = typeof payload.operationId === "string" && payload.operationId ? payload.operationId : randomUuid();
                 transport.canvasWorkspace(sessionId, slot, call)
                     .then((result) => {
                         if (op === "watch") canvasWatchersRef.current.add(source);

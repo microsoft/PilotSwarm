@@ -1,5 +1,6 @@
 import React from "react";
 import { useControllerSelector } from "./use-controller-state.js";
+import { randomUuid } from "../../core/src/random-id.js";
 import {
     WORKSPACE_CHANGED_EVENT,
     announceWorkspaceChange,
@@ -797,7 +798,8 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
     const dirsRef = React.useRef({});
 
     const call = React.useCallback(async (request) => {
-        const result = await transport.sessionWorkspaceFiles(sessionId, request);
+        // In a sandbox, Git runs as a command and needs an ID. A request that is sent again keeps it, so a checkout runs once.
+        const result = await transport.sessionWorkspaceFiles(sessionId, request?.op === "git" ? { ...request, operationId: randomUuid() } : request);
         if (["write", "mkdir", "move", "delete"].includes(request?.op)
             || (request?.op === "git" && (request.what === "checkout" || request.what === "restore"))) announceWorkspaceChange(sessionId, "pane");
         return result;

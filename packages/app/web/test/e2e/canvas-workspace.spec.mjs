@@ -111,6 +111,26 @@ test("the page's calls reach the server for this canvas, and a click runs a decl
     expect(calls.find((c) => c.call.op === "write").call).toEqual({ op: "write", path: "work/notes.md", contentBase64: Buffer.from("from the canvas").toString("base64"), ifMatch: null });
 });
 
+test("in a sandboxed session, each run carries an ID of its own, also on plain HTTP", async ({ page }) => {
+    // Only HTTPS and localhost have crypto.randomUUID.
+    await page.addInitScript(() => { delete Crypto.prototype.randomUUID; });
+    await page.route(/\/api\/v1\/(management\/)?sessions(\/[^/]+)?(\?.*)?$/, async (route) => {
+        const response = await route.fetch();
+        const body = await response.json();
+        for (const session of [body.result, ...(body.result?.sessions ?? [])]) if (session?.sessionId === sessionId) session.toolsSandbox = { kind: "dedicated", profileId: "linux", computeState: "running" };
+        return route.fulfill({ response, json: body });
+    });
+    const { calls, frame } = await drawApp(page, ANSWERS);
+    await expect(frame.locator("#info")).toHaveText("commands on, folders work");
+    const runs = () => calls.filter((c) => c.call.op === "run").map((c) => c.call.operationId);
+    for (const count of [1, 2]) {
+        await frame.getByRole("button", { name: "Run history" }).click();
+        await expect.poll(() => runs().length).toBe(count);
+    }
+    for (const id of runs()) expect(id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(new Set(runs()).size).toBe(2);
+});
+
 test("a refusal comes back to the page with its code", async ({ page }) => {
     const { frame } = await drawApp(page, ANSWERS);
     await expect(frame.locator("#info")).toHaveText(/commands on/);
