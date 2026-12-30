@@ -730,6 +730,24 @@ async function openPhoneView(page, view, { viewport, ...options } = {}) {
     return { portal, wire: portal.wire(SID, { composerScope: page.locator(view === "zen" ? ".ps-mobile-zen-composer" : ".ps-chat-composer") }) };
 }
 
+for (const themeId of ["graphite", "clay"]) {
+    test(`${themeId} hides the idle label but shows the selected message's mode`, async ({ page }) => {
+        const wire = await open(page, { profile: { themeId } });
+        await expect(page.locator("html")).toHaveAttribute("data-ps-theme", themeId);
+        const label = wire.composer.locator(".ps-prompt-label");
+        await expect(label).toHaveText("you");
+        await expect(label).toBeHidden();
+        await queueMessage(wire);
+        await queuedRows(wire).item.click();
+        await expect(wire.input).toHaveAttribute("readonly", "");
+        await expect(label).toHaveText("queued");
+        await expect(label).toBeVisible();
+        await wire.input.press("Escape");
+        await expect(label).toHaveText("you");
+        await expect(label).toBeHidden();
+    });
+}
+
 for (const theme of THEMES) {
     test(`desktop (${theme.name}): typed text steers; the empty box steers both queued messages (↪ 2), each leaves the strip once read`, async ({ page }) => {
         await page.setViewportSize({ width: 1600, height: 950 });
