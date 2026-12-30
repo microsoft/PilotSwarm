@@ -285,6 +285,14 @@ and start again. Now each step after the first has **Back**. It opens the step
 before, and every choice stays. The button that opens the next step now says
 **Next**; before, it said "Create Session". **Switch model** has both too.
 
+### Portal appearance: Graphite and Clay
+
+Choose Graphite (dark) or Clay (light) under Others.
+Both use Geist Mono by default and show the composer mode when active.
+You can also select Geist Mono in Appearance on desktop and phone.
+Workspace Dark remains the default and replaces the retired SpongeBob
+theme in saved profiles. Other saved theme and font choices still apply.
+
 ## 0.8.28 — 2026-12-27
 
 **Upgrade: stop every worker, deploy, then start them. Do not roll the

@@ -4,6 +4,7 @@ import { normalizeWorkflowLayouts, workflowLayoutsWith } from "./workflow-layout
 import { SESSION_DEFINITION_READS_MAX, isWorkflowTestBench } from "./workflow-session-definitions.js";
 import { workflowArrivalAutoOpen, workflowLifecycleObserve } from "./workflow-lifecycle.js";
 import { normalizeThemeSound } from "./theme-sound.js";
+import { DEFAULT_THEME_ID, getTheme } from "./themes/index.js";
 import { normalizeCodeFont } from "./code-font.js";
 import { retainSessionWarnings } from "./session-errors.js";
 import { buildSessionTree, isManuallyOrderableSession } from "./session-tree.js";
@@ -1764,7 +1765,7 @@ function baseReducer(state, action) {
                     ...selection.ui,
                     moa: !state.ui.moaDirty && Object.prototype.hasOwnProperty.call(settings, "moa") ? normalizeMoa(settings.moa) : selection.ui.moa,
                     moaLoaded: true,
-                    themeId: hasTheme ? settings.themeId.trim() : selection.ui.themeId,
+                    themeId: hasTheme ? (getTheme(settings.themeId.trim())?.id || DEFAULT_THEME_ID) : selection.ui.themeId,
                     touchScale: hasTouchScale ? settings.touchScale : selection.ui.touchScale,
                     chatReading: nextChatReading || selection.ui.chatReading,
                     themeSound: nextThemeSound || selection.ui.themeSound,

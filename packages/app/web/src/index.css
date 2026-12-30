@@ -35,6 +35,41 @@
   unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
 }
 
+/* Geist Mono v1.10.0, subset from the two variable webfonts using the
+   same Unicode ranges as JetBrains Mono. SIL OFL 1.1, see THIRD-PARTY-NOTICES. */
+@font-face {
+  font-family: "PS Geist Mono";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("./assets/fonts/geist-mono/geist-mono-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "PS Geist Mono";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("./assets/fonts/geist-mono/geist-mono-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "PS Geist Mono";
+  font-style: italic;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("./assets/fonts/geist-mono/geist-mono-italic-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "PS Geist Mono";
+  font-style: italic;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("./assets/fonts/geist-mono/geist-mono-italic-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
 :root {
   --ps-page-background: #0d1117;
   --ps-page-foreground: #f0f6fc;
@@ -9187,172 +9222,6 @@ body.ps-dragging-sessions .ps-session-list-button.is-insert-before {
 }
 
 
-/* ═══════════════════════════════════════════════════════════════════════════
-   SPONGEBOB — Bikini Bottom, not a yellow screen.
-   Scoped to [data-ps-theme="spongebob"]. The theme file keeps the ground deep
-   and the yellow rationed; this block spends the yellow in the one place it
-   belongs — the header, rendered as actual SPONGE. The pores are a stack of
-   radial-gradients, which is the only part of this that colours alone cannot
-   express, and it is what stops the theme reading as "blue theme, yellow
-   accent" and makes it read as the character.
-   ═══════════════════════════════════════════════════════════════════════════ */
-:root[data-ps-theme="spongebob"] {
-  --sb-sponge: #ffe01b;
-  /* Deepened from #e8c40f, which was only ~1.1:1 against the sponge and read
-     as a printing artefact rather than as holes. */
-  --sb-pore: #e0b000;
-  --sb-water: #07293c;
-  --sb-water-2: #0e3852;
-  --sb-kelp: #1d6a8c;
-  --sb-tie: #d2232a;
-  /* Rounded and hand-drawn, in that order of preference. Chalkboard ships on
-     macOS, so on this user's machine the first entry actually lands. */
-  --ps-ui-font: "Chalkboard SE", "Comic Sans MS", "Marker Felt", "Bradley Hand",
-    -apple-system, BlinkMacSystemFont, sans-serif;
-}
-
-:root[data-ps-theme="spongebob"] .portal-header,
-:root[data-ps-theme="spongebob"] .ps-panel-title {
-  font-family: var(--ps-ui-font);
-}
-
-/* The header is a slab of sponge: irregular pores over the yellow. The offsets
-   are deliberately non-uniform — evenly spaced holes read as polka dots. */
-:root[data-ps-theme="spongebob"] .portal-header {
-  background:
-    radial-gradient(circle at 8% 62%, var(--sb-pore) 5px, transparent 5.5px),
-    radial-gradient(circle at 17% 28%, var(--sb-pore) 3.5px, transparent 4px),
-    radial-gradient(circle at 29% 74%, var(--sb-pore) 4.5px, transparent 5px),
-    radial-gradient(circle at 41% 34%, var(--sb-pore) 3px, transparent 3.5px),
-    radial-gradient(circle at 53% 70%, var(--sb-pore) 5px, transparent 5.5px),
-    radial-gradient(circle at 64% 26%, var(--sb-pore) 4px, transparent 4.5px),
-    radial-gradient(circle at 77% 66%, var(--sb-pore) 3.5px, transparent 4px),
-    radial-gradient(circle at 88% 32%, var(--sb-pore) 4.5px, transparent 5px),
-    radial-gradient(circle at 96% 72%, var(--sb-pore) 3px, transparent 3.5px),
-    var(--sb-sponge);
-  border-bottom: 3px solid var(--sb-tie);
-  color: #23303a;
-}
-/* Everything in the header is INK on yellow — the theme's own foreground is a
-   sea white and would be invisible up there. */
-:root[data-ps-theme="spongebob"] .portal-header-kicker,
-:root[data-ps-theme="spongebob"] .portal-header-name {
-  color: #1a2630;
-}
-:root[data-ps-theme="spongebob"] .portal-header-email,
-:root[data-ps-theme="spongebob"] .portal-header-status,
-:root[data-ps-theme="spongebob"] .portal-header-identity.is-muted {
-  color: #4a3d10;
-}
-
-:root[data-ps-theme="spongebob"] .portal-logo-frame {
-  background: #1a7fa8;
-  border: 2px solid #23303a;
-  border-radius: 10px;
-  box-shadow: none;
-}
-
-/* Panes are soft-cornered — nothing in this show has a hard edge except the
-   sponge himself. */
-:root[data-ps-theme="spongebob"] .ps-panel {
-  background: var(--sb-water);
-  border: 1px solid var(--sb-kelp);
-  border-radius: 12px;
-}
-:root[data-ps-theme="spongebob"] .ps-panel.is-focused {
-  border-color: var(--sb-sponge);
-}
-:root[data-ps-theme="spongebob"] .ps-panel-header {
-  background: linear-gradient(180deg, #14496b 0%, var(--sb-water-2) 100%);
-  border-bottom: 1px solid var(--sb-kelp);
-  border-radius: 12px 12px 0 0;
-}
-:root[data-ps-theme="spongebob"] .ps-panel-title,
-:root[data-ps-theme="spongebob"] .ps-panel-title * {
-  /* !important for the inline host colour runs, as in every other chrome
-     theme here. */
-  color: var(--sb-sponge) !important;
-}
-
-:root[data-ps-theme="spongebob"] .ps-mini-button,
-:root[data-ps-theme="spongebob"] .ps-toolbar-button,
-:root[data-ps-theme="spongebob"] .ps-icon-button,
-:root[data-ps-theme="spongebob"] .ps-modal-button,
-:root[data-ps-theme="spongebob"] .ps-modal-close,
-:root[data-ps-theme="spongebob"] .ps-send-button,
-:root[data-ps-theme="spongebob"] .ps-artifact-overlay-btn,
-:root[data-ps-theme="spongebob"] .portal-primary-button,
-:root[data-ps-theme="spongebob"] .portal-secondary-button {
-  background: var(--sb-water-2);
-  border: 2px solid var(--sb-sponge);
-  border-radius: 999px;
-  color: var(--sb-sponge);
-}
-:root[data-ps-theme="spongebob"] .ps-mini-button:hover,
-:root[data-ps-theme="spongebob"] .ps-toolbar-button:hover,
-:root[data-ps-theme="spongebob"] .ps-icon-button:hover,
-:root[data-ps-theme="spongebob"] .ps-modal-button:hover,
-:root[data-ps-theme="spongebob"] .ps-send-button:hover,
-:root[data-ps-theme="spongebob"] .portal-primary-button:hover,
-:root[data-ps-theme="spongebob"] .portal-secondary-button:hover {
-  background: var(--sb-sponge);
-  color: var(--sb-water);
-}
-
-/* Selection is the sponge: a filled yellow block, type knocked to the water. */
-:root[data-ps-theme="spongebob"] .ps-list-button.is-selected,
-:root[data-ps-theme="spongebob"] .ps-session-list-button.is-selected {
-  background-color: var(--sb-sponge);
-  border-radius: 8px;
-  box-shadow: none;
-}
-:root[data-ps-theme="spongebob"] .ps-list-button.is-selected,
-:root[data-ps-theme="spongebob"] .ps-list-button.is-selected *,
-:root[data-ps-theme="spongebob"] .ps-session-list-button.is-selected,
-:root[data-ps-theme="spongebob"] .ps-session-list-button.is-selected * {
-  color: var(--sb-water) !important;
-}
-
-/* ── Selected-row marks ───────────────────────────────────────────
-   Inverted, like LCARS was: the bar is BRIGHT here, so the owner disc and the
-   status dot go dark instead of white. The water reads 12.4:1 on the yellow. */
-:root[data-ps-theme="spongebob"] .ps-session-list-button.is-selected .ps-owner-avatar {
-  background-color: var(--ps-owner-fg) !important;
-  color: var(--sb-water) !important;
-  box-shadow: 0 0 0 1.5px var(--sb-water);
-}
-:root[data-ps-theme="spongebob"] .ps-session-list-button.is-selected .ps-session-status-dot {
-  background-color: var(--sb-water) !important;
-}
-:root[data-ps-theme="spongebob"] .ps-session-list-button.is-selected .ps-session-status-dot.is-node {
-  background-color: transparent !important;
-  border-color: var(--sb-water) !important;
-}
-
-:root[data-ps-theme="spongebob"] .ps-input,
-:root[data-ps-theme="spongebob"] .ps-textarea,
-:root[data-ps-theme="spongebob"] .ps-prompt-input {
-  background: #05202f;
-  border: 2px solid var(--sb-kelp);
-  border-radius: 10px;
-  color: var(--sb-sponge);
-}
-:root[data-ps-theme="spongebob"] .ps-input:focus,
-:root[data-ps-theme="spongebob"] .ps-textarea:focus,
-:root[data-ps-theme="spongebob"] .ps-prompt-input:focus {
-  border-color: var(--sb-sponge);
-  outline: none;
-}
-
-:root[data-ps-theme="spongebob"] ::-webkit-scrollbar-thumb {
-  background: var(--sb-sponge);
-  border-radius: 999px;
-}
-:root[data-ps-theme="spongebob"] ::-webkit-scrollbar-track {
-  background: var(--sb-water-2);
-}
-
-
 /* ── Artifact previews: let the browser zoom ────────────────────────────────
    An artifact is CONTENT, not chrome. A chart, a wide table or a fixed-width
    HTML document is routinely unreadable at phone width, and the only remedy
@@ -14804,11 +14673,442 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   .ps-canvas-pinch-hint { animation: none; }
 }
 
-/* The code font: JetBrains Mono when the person picks it in Appearance, or
-   when the theme names it as its default (data-ps-mono, set from the profile).
-   Last in the file so it outranks a theme's own monospace stack. */
+/* ═══ Graphite ══════════════════════════════════════════════════════════════
+   Scoped to [data-ps-theme="graphite"]. A quiet desktop-app look: neutral
+   greys, soft rounded panes, quiet pane frames with one clear active pane, and
+   the person's own messages in grey bubbles on the right. The whole screen
+   uses the portal font (--ps-mono); the theme's default is Geist Mono.
+   ═══════════════════════════════════════════════════════════════════════════ */
+:root[data-ps-theme="graphite"] {
+  --ps-radius-sm: 10px;
+  color-scheme: dark;
+  scrollbar-color: #3a3a3a transparent;
+}
+:root[data-ps-theme="graphite"] ::selection { background: #3d4a5e; color: #ffffff; }
+
+/* Header: flat, one hairline below. */
+:root[data-ps-theme="graphite"] .portal-header {
+  background: #181818;
+  border-bottom: 1px solid #262626;
+  backdrop-filter: none;
+}
+:root[data-ps-theme="graphite"] .portal-header-kicker {
+  color: #a3a3a3;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+:root[data-ps-theme="graphite"] .portal-header-name { color: #ececec; font-weight: 600; }
+:root[data-ps-theme="graphite"] .portal-header-email { color: #a3a3a3; }
+
+/* Panes: one step lighter than the page, a faint edge, no shadow. */
+:root[data-ps-theme="graphite"] .ps-panel {
+  background: #212121;
+  border: 1px solid #2e2e2e;
+  border-radius: 12px;
+  box-shadow: none;
+}
+/* Each pane carries its own accent inline (Sessions yellow, chat cyan); this
+   theme uses one neutral grey for all of them. !important beats the inline value. */
+:root[data-ps-theme="graphite"] .ps-panel { --ps-panel-accent: #8a8a8a !important; }
+:root[data-ps-theme="graphite"] .ps-panel-header {
+  background: transparent;
+  border-bottom: 1px solid #2a2a2a;
+}
+:root[data-ps-theme="graphite"] :is(.ps-panel-title, .ps-moa-panel-title) {
+  color: #a3a3a3;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+/* Pane titles carry their own colour inline (Sessions yellow); one quiet colour here. */
+:root[data-ps-theme="graphite"] :is(.ps-panel-title, .ps-moa-panel-title) span { color: #a3a3a3 !important; font-weight: 600 !important; }
+:root[data-ps-theme="graphite"] .ps-panel.is-focused {
+  border-color: #4a4a4a;
+  box-shadow: none;
+}
+:root[data-ps-theme="graphite"] .ps-workspace-grid .ps-panel.is-focused {
+  box-shadow: inset 0 0 0 1px #4a4a4a;
+}
+
+/* Toolbar: icon buttons with no frame until hovered. */
+:root[data-ps-theme="graphite"] .ps-toolbar-button {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  box-shadow: none;
+  color: #d4d4d4;
+}
+:root[data-ps-theme="graphite"] .ps-toolbar-button:hover:not(:disabled) {
+  background: #2a2a2a;
+  border-color: #333333;
+  color: #ffffff;
+}
+:root[data-ps-theme="graphite"] .ps-toolbar-button.is-active {
+  background: #303030;
+  border-color: #404040;
+  color: #ffffff;
+  box-shadow: none;
+}
+
+/* Session list: rounded rows, a grey pill for the selected one. */
+:root[data-ps-theme="graphite"] .ps-session-list-button { border-radius: 8px; }
+:root[data-ps-theme="graphite"] .ps-session-pane .ps-session-list-button:hover { background: #262626; }
+:root[data-ps-theme="graphite"] .ps-list-button.is-selected,
+:root[data-ps-theme="graphite"] .ps-session-pane .ps-session-list-button.is-selected {
+  background: #303030;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+/* Transcript: room between lines. */
+:root[data-ps-theme="graphite"] .ps-chat-panel .ps-line {
+  line-height: 1.55;
+}
+/* An answer's timestamp and "Agent:" sit in their own header beside the text.
+   The header gets the text's size and spacing, so both share one baseline. */
+:root[data-ps-theme="graphite"] .ps-chat-panel .ps-assistant-preview > .ps-system-notice-summary {
+  line-height: 1.55;
+}
+:root[data-ps-theme="graphite"] .ps-chat-panel [data-testid="transcript-user-message"] {
+  width: fit-content;
+  max-width: min(85%, 720px);
+  margin: 12px 0 12px auto;
+  padding: 8px 14px;
+  background: #303030;
+  border-radius: 18px;
+}
+/* In the reading column the bubble ends where text and cards end, short of
+   the hairline: the same right edge the column gives tool runs. */
+:root[data-ps-theme="graphite"] .ps-chat-panel.is-reading .ps-scroll-panel > [data-testid="transcript-user-message"] {
+  max-width: min(80%, calc(var(--ps-reading-width, 720px) * 0.8));
+  margin-right: max(var(--ps-reading-edge), calc(100% - var(--ps-reading-pad, 0px) - var(--ps-reading-width, 720px) + var(--ps-reading-edge)));
+}
+:root[data-ps-theme="graphite"] .ps-chat-panel.is-reading.is-reading-center .ps-scroll-panel > [data-testid="transcript-user-message"] {
+  margin-right: calc(max(0px, (100% - min(100%, var(--ps-reading-width, 720px))) / 2) + var(--ps-reading-edge));
+}
+:root[data-ps-theme="graphite"] :is(.ps-activity-run, .ps-chat-call) {
+  background: #171717;
+  border: 1px solid #2c2c2c;
+  border-radius: 10px;
+}
+:root[data-ps-theme="graphite"] :is(.ps-activity-run-summary, .ps-chat-call-summary) {
+  color: #a3a3a3;
+  font-size: 0.86em;
+}
+
+/* Composer: a rounded grey field; Send is a white circle. */
+/* The label keeps its grid column (label | input | actions) but takes no room. */
+:root[data-ps-theme="graphite"] .ps-prompt-label.is-default {
+  width: 0;
+  padding: 0;
+  overflow: hidden;
+  visibility: hidden;
+}
+:root[data-ps-theme="graphite"] .ps-prompt-input {
+  background: #303030;
+  border: 1px solid #3a3a3a;
+  border-radius: 20px;
+  padding: 10px 16px;
+}
+:root[data-ps-theme="graphite"] .ps-prompt-input::placeholder { color: #9b9b9b; }
+:root[data-ps-theme="graphite"] .ps-prompt-input:focus {
+  border-color: #5c5c5c;
+  box-shadow: none;
+}
+:root[data-ps-theme="graphite"] .ps-send-button {
+  min-width: 40px;
+  padding: 0;
+  background: #ececec;
+  border: 0;
+  border-radius: 999px;
+  color: #121212;
+}
+:root[data-ps-theme="graphite"] .ps-send-button:hover:not(:disabled) { background: #ffffff; }
+:root[data-ps-theme="graphite"] :is(.ps-attach-button, .ps-steer-button) {
+  border-radius: 999px;
+}
+
+/* Tables: the base lines are the border colour at 34%, too faint on these panes. */
+:root[data-ps-theme="graphite"] :is(.ps-chat-table-wrap, .ps-md-table-wrap) {
+  border-color: #4d4d4d;
+}
+:root[data-ps-theme="graphite"] :is(.ps-chat-table, .ps-md-table) :is(th, td) {
+  border-right-color: #424242;
+  border-bottom-color: #424242;
+}
+:root[data-ps-theme="graphite"] :is(.ps-chat-table, .ps-md-table) th {
+  background: #272727;
+}
+
+/* Code blocks: the base colour for un-highlighted code is a fixed pale cyan
+   (#9fe3ff), made for dark panes. This theme sets its own, and gives the
+   block its own well. */
+:root[data-ps-theme="graphite"] .ps-md-code-block {
+  background: #181818;
+  border: 1px solid #2e2e2e;
+  border-radius: 10px;
+}
+:root[data-ps-theme="graphite"] .ps-md-code-header {
+  background: #1d1d1d;
+  border-bottom-color: #2e2e2e;
+  color: #a3a3a3;
+  text-transform: none;
+  letter-spacing: 0.02em;
+}
+:root[data-ps-theme="graphite"] .ps-md-code-pre code {
+  color: #e6e6e6;
+}
+:root[data-ps-theme="graphite"] .ps-md-code-inline {
+  background: #2c2c2c;
+  color: #e6e6e6;
+  border-color: #3a3a3a;
+}
+
+/* Master of Agents panes: the active pane must stand out. The base colours it from
+   the selection colour, which in this theme is quiet, so active and resting
+   panes looked alike. Active: accent frame, accent rail, tinted header, full
+   title. Resting: plain header, dimmed title, faint frame. */
+:root[data-ps-theme="graphite"] .ps-moa-workspace {
+  --ps-moa-head: #1d1d1d;
+  --ps-moa-head-rule: #2e2e2e;
+  --ps-moa-active: #8ab4f8;
+  --ps-moa-focus-ring: #8ab4f8;
+}
+:root[data-ps-theme="graphite"] .ps-moa-panel { border-color: #2e2e2e; }
+:root[data-ps-theme="graphite"] .ps-moa-panel > header { box-shadow: none; }
+:root[data-ps-theme="graphite"] .ps-moa-panel > header :is(.ps-moa-panel-title, .ps-moa-panel-title span) { color: #8f8f8f !important; }
+:root[data-ps-theme="graphite"] .ps-moa-panel.is-focused {
+  border-color: #8ab4f8;
+  box-shadow: 0 0 0 1px #8ab4f8;
+}
+:root[data-ps-theme="graphite"] .ps-moa-panel.is-focused > header {
+  background: #24344d;
+  box-shadow: inset 4px 0 0 #8ab4f8, inset 0 -2px 0 #8ab4f8;
+}
+:root[data-ps-theme="graphite"] .ps-moa-panel.is-focused > header :is(.ps-moa-panel-title, .ps-moa-panel-title span) { color: #ffffff !important; }
+
+/* ═══ Clay ══════════════════════════════════════════════════════════════════
+   Scoped to [data-ps-theme="clay"]. A warm, light reading room: ivory panes on
+   a paper page, soft shadows, a terracotta accent, and the person's own
+   messages in beige bubbles on the right. The whole screen uses the portal
+   font (--ps-mono); the theme's default is Geist Mono.
+   ═══════════════════════════════════════════════════════════════════════════ */
+:root[data-ps-theme="clay"] {
+  --ps-radius-sm: 10px;
+  color-scheme: light;
+  scrollbar-color: #d3cfc3 transparent;
+}
+:root[data-ps-theme="clay"] ::selection { background: #f3d9cc; color: #1f1e1d; }
+
+/* Header: paper, one hairline, the brand line in terracotta. */
+:root[data-ps-theme="clay"] .portal-header {
+  background: #efede4;
+  border-bottom: 1px solid #e2dfd5;
+  backdrop-filter: none;
+}
+:root[data-ps-theme="clay"] .portal-header-kicker {
+  color: #8f3f22;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+}
+:root[data-ps-theme="clay"] .portal-header-name { color: #1f1e1d; font-weight: 600; }
+:root[data-ps-theme="clay"] .portal-header-email { color: #66655f; }
+
+/* Panes: ivory cards with a soft shadow. */
+:root[data-ps-theme="clay"] .ps-panel {
+  background: #faf9f5;
+  border: 1px solid #e3e0d6;
+  border-radius: 14px;
+  box-shadow: 0 1px 2px rgba(31, 30, 29, 0.04), 0 6px 20px rgba(31, 30, 29, 0.05);
+}
+/* Each pane carries its own accent inline (Sessions yellow, chat cyan); this
+   theme uses the terracotta accent for all of them. !important beats the inline value. */
+:root[data-ps-theme="clay"] .ps-panel { --ps-panel-accent: #b4532f !important; }
+:root[data-ps-theme="clay"] .ps-panel-header {
+  background: transparent;
+  border-bottom: 1px solid #ebe8de;
+}
+:root[data-ps-theme="clay"] :is(.ps-panel-title, .ps-moa-panel-title) {
+  color: #3d3c38;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+/* Pane titles carry their own colour inline (Sessions yellow); one quiet colour here. */
+:root[data-ps-theme="clay"] :is(.ps-panel-title, .ps-moa-panel-title) span { color: #3d3c38 !important; font-weight: 600 !important; }
+:root[data-ps-theme="clay"] .ps-panel.is-focused {
+  border-color: #d9b5a3;
+  box-shadow: 0 0 0 1px #e7c9ba, 0 6px 20px rgba(31, 30, 29, 0.06);
+}
+:root[data-ps-theme="clay"] .ps-workspace-grid .ps-panel.is-focused {
+  box-shadow: inset 0 0 0 1px #d9b5a3;
+}
+
+/* Toolbar: frameless icon buttons, a beige pill when pressed. */
+:root[data-ps-theme="clay"] .ps-toolbar-button {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  box-shadow: none;
+  color: #3d3c38;
+}
+:root[data-ps-theme="clay"] .ps-toolbar-button:hover:not(:disabled) {
+  background: #e9e5d9;
+  border-color: #dedbd0;
+  color: #1f1e1d;
+}
+:root[data-ps-theme="clay"] .ps-toolbar-button.is-active {
+  background: #e6e1d3;
+  border-color: #d7d2c4;
+  color: #1f1e1d;
+  box-shadow: none;
+}
+
+/* Session list: rounded rows, a beige pill for the selected one. */
+:root[data-ps-theme="clay"] .ps-session-list-button { border-radius: 8px; }
+:root[data-ps-theme="clay"] .ps-session-pane .ps-session-list-button:hover { background: #f1eee6; }
+:root[data-ps-theme="clay"] .ps-list-button.is-selected,
+:root[data-ps-theme="clay"] .ps-session-pane .ps-session-list-button.is-selected {
+  background: #e9e5d9;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+/* Transcript: slightly larger text with book-like spacing. */
+:root[data-ps-theme="clay"] .ps-chat-panel .ps-line {
+  font-size: 1.04em;
+  line-height: 1.6;
+}
+/* An answer's timestamp and "Agent:" sit in their own header beside the text.
+   The header gets the text's size and spacing, so both share one baseline. */
+:root[data-ps-theme="clay"] .ps-chat-panel .ps-assistant-preview > .ps-system-notice-summary {
+  font-size: 1.04em;
+  line-height: 1.6;
+}
+:root[data-ps-theme="clay"] .ps-chat-panel [data-testid="transcript-user-message"] {
+  width: fit-content;
+  max-width: min(85%, 720px);
+  margin: 14px 0 14px auto;
+  padding: 8px 14px;
+  background: #efece3;
+  border-radius: 14px;
+}
+/* In the reading column the bubble ends where text and cards end, short of
+   the hairline: the same right edge the column gives tool runs. */
+:root[data-ps-theme="clay"] .ps-chat-panel.is-reading .ps-scroll-panel > [data-testid="transcript-user-message"] {
+  max-width: min(80%, calc(var(--ps-reading-width, 720px) * 0.8));
+  margin-right: max(var(--ps-reading-edge), calc(100% - var(--ps-reading-pad, 0px) - var(--ps-reading-width, 720px) + var(--ps-reading-edge)));
+}
+:root[data-ps-theme="clay"] .ps-chat-panel.is-reading.is-reading-center .ps-scroll-panel > [data-testid="transcript-user-message"] {
+  margin-right: calc(max(0px, (100% - min(100%, var(--ps-reading-width, 720px))) / 2) + var(--ps-reading-edge));
+}
+:root[data-ps-theme="clay"] .ps-chat-panel [data-testid="transcript-user-message"] .ps-line {
+  font-size: 1em;
+}
+:root[data-ps-theme="clay"] :is(.ps-activity-run, .ps-chat-call) {
+  background: #f4f2eb;
+  border: 1px solid #e3e0d6;
+  border-radius: 10px;
+}
+:root[data-ps-theme="clay"] :is(.ps-activity-run-summary, .ps-chat-call-summary) {
+  color: #57564f;
+  font-size: 0.86em;
+}
+
+/* Composer: a white card with a soft shadow; Send is terracotta. */
+/* The label keeps its grid column (label | input | actions) but takes no room. */
+:root[data-ps-theme="clay"] .ps-prompt-label.is-default {
+  width: 0;
+  padding: 0;
+  overflow: hidden;
+  visibility: hidden;
+}
+:root[data-ps-theme="clay"] .ps-prompt-input {
+  background: #ffffff;
+  border: 1px solid #dcd8cc;
+  border-radius: 16px;
+  padding: 10px 16px;
+  box-shadow: 0 2px 10px rgba(31, 30, 29, 0.05);
+}
+:root[data-ps-theme="clay"] .ps-prompt-input::placeholder { color: #8a8880; }
+:root[data-ps-theme="clay"] .ps-prompt-input:focus {
+  border-color: #d2a590;
+  box-shadow: 0 0 0 3px rgba(180, 83, 47, 0.12), 0 2px 10px rgba(31, 30, 29, 0.05);
+}
+:root[data-ps-theme="clay"] .ps-send-button {
+  min-width: 40px;
+  padding: 0;
+  background: #c6613f;
+  border: 0;
+  border-radius: 10px;
+  color: #ffffff;
+}
+:root[data-ps-theme="clay"] .ps-send-button:hover:not(:disabled) { background: #b4532f; }
+
+/* Tables: the base lines are the border colour at 34%, too faint on these panes. */
+:root[data-ps-theme="clay"] :is(.ps-chat-table-wrap, .ps-md-table-wrap) {
+  border-color: #c7c1b1;
+}
+:root[data-ps-theme="clay"] :is(.ps-chat-table, .ps-md-table) :is(th, td) {
+  border-right-color: #d3cdbe;
+  border-bottom-color: #d3cdbe;
+}
+:root[data-ps-theme="clay"] :is(.ps-chat-table, .ps-md-table) th {
+  background: #f2efe6;
+}
+
+/* Code blocks: the base colour for un-highlighted code is a fixed pale cyan
+   (#9fe3ff), made for dark panes. This theme sets its own, and gives the
+   block its own well. */
+:root[data-ps-theme="clay"] .ps-md-code-block {
+  background: #f4f2eb;
+  border: 1px solid #dedacd;
+  border-radius: 10px;
+}
+:root[data-ps-theme="clay"] .ps-md-code-header {
+  background: #eeebe2;
+  border-bottom-color: #dedacd;
+  color: #57564f;
+  text-transform: none;
+  letter-spacing: 0.02em;
+}
+:root[data-ps-theme="clay"] .ps-md-code-pre code {
+  color: #1f1e1d;
+}
+:root[data-ps-theme="clay"] .ps-md-code-inline {
+  background: #efece3;
+  color: #7a3418;
+  border-color: #e0dccf;
+}
+
+/* Master of Agents panes: the active pane must stand out. The base colours it from
+   the selection colour, which in this theme is quiet, so active and resting
+   panes looked alike. Active: accent frame, accent rail, tinted header, full
+   title. Resting: plain header, dimmed title, faint frame. */
+:root[data-ps-theme="clay"] .ps-moa-workspace {
+  --ps-moa-head: #f1efe8;
+  --ps-moa-head-rule: #e0dccf;
+  --ps-moa-active: #b4532f;
+  --ps-moa-focus-ring: #b4532f;
+}
+:root[data-ps-theme="clay"] .ps-moa-panel { border-color: #e0dccf; }
+:root[data-ps-theme="clay"] .ps-moa-panel > header { box-shadow: none; }
+:root[data-ps-theme="clay"] .ps-moa-panel > header :is(.ps-moa-panel-title, .ps-moa-panel-title span) { color: #8a8880 !important; }
+:root[data-ps-theme="clay"] .ps-moa-panel.is-focused {
+  border-color: #b4532f;
+  box-shadow: 0 0 0 1px #b4532f;
+}
+:root[data-ps-theme="clay"] .ps-moa-panel.is-focused > header {
+  background: #f6e3d9;
+  box-shadow: inset 4px 0 0 #b4532f, inset 0 -2px 0 #b4532f;
+}
+:root[data-ps-theme="clay"] .ps-moa-panel.is-focused > header :is(.ps-moa-panel-title, .ps-moa-panel-title span) { color: #1f1e1d !important; }
+
+/* A bundled code font, picked in Appearance or supplied by the theme.
+   These rules follow the themes so they outrank a theme's own stack. */
 :root[data-ps-mono="jetbrains"] {
   --ps-mono: "PS JetBrains Mono", ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, Liberation Mono, monospace;
+}
+:root[data-ps-mono="geist"] {
+  --ps-mono: "PS Geist Mono", ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, Liberation Mono, monospace;
 }
 
 /* A native picker on the phone's Appearance list; 16 px so iOS does not zoom. */
