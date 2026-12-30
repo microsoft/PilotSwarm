@@ -3788,8 +3788,9 @@ export class PilotSwarmManagementClient {
      */
     async getSessionWorkspace(sessionId: string): Promise<SessionWorkspaceView> {
         this._ensureStarted();
-        const { view } = await this._getSessionWorkspaceWithSandbox(sessionId);
-        return this._withFoldersToShow(sessionId, view);
+        const read: { lifetimeId?: string | null } = {};
+        const { view } = await this._getSessionWorkspaceWithSandbox(sessionId, read);
+        return this._withFoldersToShow(sessionId, view, read.lifetimeId);
     }
 
     /**
@@ -3797,22 +3798,25 @@ export class PilotSwarmManagementClient {
      * access to the files have no projection, and get none. They do not depend on the sandbox: they are there also when it
      * is over, when the session left it, or when its folders cannot be checked. The answer is kept for some seconds, for this
      * lifetime of the session and this sandbox. When the provider fails, the last one stays for a minute, so that an open folder
-     * does not go away at once.
+     * does not go away at once. `lifetimeId` is the one that the view was read for: a session that was made again with the same ID
+     * meanwhile gives nothing to it.
      */
-    private async _withFoldersToShow(sessionId: string, view: SessionWorkspaceView): Promise<SessionWorkspaceView> {
+    private async _withFoldersToShow(sessionId: string, view: SessionWorkspaceView, lifetimeId: string | null | undefined): Promise<SessionWorkspaceView> {
         const provider = this.config.workspaceProvider;
         const projection = view.sandboxProjection;
-        if (!provider?.foldersToShow || !projection) return view;
-        const binding = await (this._catalog as unknown as PgSessionCatalog).getSessionSandboxBinding(sessionId);
+        if (!provider?.foldersToShow || !projection || !lifetimeId) return view;
+        const access = this._portalAccessHintStorage?.getStore?.();
+        if (access?.sessionId === sessionId && access.lifetimeId && access.lifetimeId !== lifetimeId) return view;
+        const binding = await (this._catalog as unknown as PgSessionCatalog).getSessionSandboxBinding(sessionId, lifetimeId);
         if (!binding?.sandboxId) return view;
-        const key = JSON.stringify([sessionId, binding.lifetimeId, binding.sandboxId]);
+        const key = JSON.stringify([sessionId, lifetimeId, binding.sandboxId]);
         const now = Date.now();
         let known = this._foldersToShow.get(key);
         if (!known || now - known.askedAt >= FOLDERS_TO_SHOW_CACHE_MS) {
             const before = known?.answer;
             known = {
                 askedAt: now,
-                answer: this._askFoldersToShow(provider, sessionId, binding.sandboxId).then((folders) => ({ at: now, folders }), async () => {
+                answer: this._askFoldersToShow(provider, sessionId, lifetimeId, binding.sandboxId).then((folders) => ({ at: now, folders }), async () => {
                     const last = await before;
                     return last && now - last.at < FOLDERS_TO_SHOW_KEPT_MS ? last : { at: 0, folders: [] };
                 }),
@@ -3825,13 +3829,15 @@ export class PilotSwarmManagementClient {
         return shown.length > 0 ? { ...view, sandboxProjection: { ...projection, shown } } : view;
     }
 
-    private async _askFoldersToShow(provider: WorkspaceProvider, sessionId: string, sandboxId: string): Promise<WorkspaceFolderToShow[]> {
+    private async _askFoldersToShow(provider: WorkspaceProvider, sessionId: string, lifetimeId: string, sandboxId: string): Promise<WorkspaceFolderToShow[]> {
         const row = await this._catalog!.getSession(sessionId);
         const sandbox = await (this._catalog as unknown as PgSessionCatalog).getToolsSandbox(sandboxId);
-        if (!row || !sandbox) return [];
+        if (!row || row.lifetimeId !== lifetimeId || !sandbox) return [];
         const answer = await raceWithTimeoutAndSignal((signal) => provider.foldersToShow!({
             sessionId, rootSessionId: row.rootSessionId ?? sessionId, owner: row.owner ?? null, providerId: sandbox.providerId, signal,
         }), { timeoutMs: FOLDERS_TO_SHOW_TIMEOUT_MS, makeTimeoutError: () => new Error("the workspace provider gave no answer about folders to show") });
+        // The provider knows only the ID of the session, so its answer can be about a newer one.
+        if ((await this._catalog!.getSession(sessionId))?.lifetimeId !== lifetimeId) return [];
         const names = new Set<string>();
         return (Array.isArray(answer) ? answer : []).filter((one) => {
             const ok = typeof one?.name === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(one.name) && !names.has(one.name) && typeof one.root === "string"
@@ -3858,8 +3864,10 @@ export class PilotSwarmManagementClient {
         };
     }
 
+    /** `read` gets the lifetime of the session that the view is about. */
     private async _getSessionWorkspaceWithSandbox(
         sessionId: string,
+        read: { lifetimeId?: string | null },
     ): Promise<{ view: SessionWorkspaceView; sandboxWorkspace?: ToolsSandboxWorkspace; computeState?: import("./tools-sandbox.js").ToolsSandboxComputeState }> {
         const types = ["session.workspace_changed", "session.workspace_unavailable", "session.workspace_available", "session.workspace_adopted", "session.workspace_defaults", "session.workspace_opened"];
         const WINDOW = 200;
@@ -3897,6 +3905,7 @@ export class PilotSwarmManagementClient {
             fetched = evWithHint.events;
             turnStarted = ts;
             sandboxHint = evWithHint.sandboxHint;
+            read.lifetimeId = sandboxHint?.lifetimeId;
         } else {
             [fetched, turnStarted] = await Promise.all([
                 this._catalog!.getSessionEventsBefore(sessionId, Number.MAX_SAFE_INTEGER, WINDOW, types),
@@ -5059,8 +5068,9 @@ export class PilotSwarmManagementClient {
             ? await this._resolvePortalSessionSandbox(sessionId, { requireWritable: opts.requireWritable })
             : "null";
         if (sandboxKind !== "null") assertSandboxedSessionHost();
-        const { view, sandboxWorkspace, computeState } = await this._getSessionWorkspaceWithSandbox(sessionId);
-        return { sandboxKind, workspaceView: await this._withFoldersToShow(sessionId, view), sandboxWorkspace, computeState };
+        const read: { lifetimeId?: string | null } = {};
+        const { view, sandboxWorkspace, computeState } = await this._getSessionWorkspaceWithSandbox(sessionId, read);
+        return { sandboxKind, workspaceView: await this._withFoldersToShow(sessionId, view, read.lifetimeId), sandboxWorkspace, computeState };
     }
 
     async sessionWorkspaceFiles(

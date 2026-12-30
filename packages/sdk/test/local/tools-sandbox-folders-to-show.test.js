@@ -50,6 +50,17 @@ async function withStack(body) {
         },
         tab: (sessionId) => stack.call("listSessionWorkspaceFolders", { sessionId }),
         file: (sessionId, call, auth) => stack.call("sessionWorkspaceFiles", { sessionId, call: { folder: "shown:app", operationId: crypto.randomUUID(), ...call } }, auth),
+        /** The session is made again with the same ID: the row and its binding get another lifetime. */
+        again: async (sessionId) => {
+            const s = `"${getEnv().cmsSchema}"`, client = await stack.sqlPool.connect();
+            try {
+                await client.query("BEGIN");
+                await client.query("SET LOCAL session_replication_role = replica");
+                await client.query(`UPDATE ${s}.session_sandbox_bindings b SET lifetime_id = $2 FROM ${s}.sessions one WHERE one.session_id = $1 AND b.session_id = $1 AND b.lifetime_id = one.lifetime_id`, [sessionId, crypto.randomUUID()]);
+                await client.query(`UPDATE ${s}.sessions one SET lifetime_id = b.lifetime_id FROM ${s}.session_sandbox_bindings b WHERE one.session_id = $1 AND b.session_id = $1`, [sessionId]);
+                await client.query("COMMIT");
+            } finally { client.release(); }
+        },
         /** So many seconds pass for the kept answers. With 5 or more, the next call asks the provider again. */
         later: async (seconds = 6) => {
             for (const one of mgmt._foldersToShow.values()) { one.askedAt -= seconds * 1_000; const answer = await (one.answer ?? {}); if (answer.at) answer.at -= seconds * 1_000; }
@@ -171,11 +182,42 @@ describe("Folders that only the Workspace tab shows", () => {
         expect(await look()).toContain("saved/app");
         x.answer.now = () => { throw new Error("the service is away"); };
         const catalog = x.mgmt._catalog, read = catalog.getSessionSandboxBinding;
-        for (const other of [{ lifetimeId: crypto.randomUUID() }, { sandboxId: `sbx-${crypto.randomUUID()}` }]) {
-            catalog.getSessionSandboxBinding = async (...args) => ({ ...await read.apply(catalog, args), ...other });
-            try { expect(await look(), JSON.stringify(other)).not.toContain("saved/app"); } finally { catalog.getSessionSandboxBinding = read; }
-        }
+        catalog.getSessionSandboxBinding = async (...args) => ({ ...await read.apply(catalog, args), sandboxId: `sbx-${crypto.randomUUID()}` });
+        try { expect(await look(), "another sandbox").not.toContain("saved/app"); } finally { catalog.getSessionSandboxBinding = read; }
         expect(await look()).toContain("saved/app");
+        await x.again(sessionId);
+        expect(await look(), "another lifetime").not.toContain("saved/app");
+    }));
+
+    it("a session that is made again with the same ID while the view is read gives nothing to the old view", TIMEOUT, () => withStack(async (x) => {
+        const sessionId = await x.open(), catalog = x.mgmt._catalog, again = () => x.again(sessionId);
+        const during = (name, when) => {
+            const real = catalog[name];
+            let isDone = false;
+            catalog[name] = async (...args) => {
+                if (when === "before" && !isDone) { isDone = true; await again(); }
+                const got = await real.apply(catalog, args);
+                if (when === "after" && !isDone) { isDone = true; await again(); }
+                return got;
+            };
+            return () => { catalog[name] = real; return isDone; };
+        };
+        const views = { getSessionWorkspace: () => x.stack.call("getSessionWorkspace", { sessionId }), direct: () => x.mgmt.getSessionWorkspace(sessionId), listSessionWorkspaceFolders: () => x.tab(sessionId) };
+        for (const [what, view] of Object.entries(views)) {
+            for (const [name, when] of [["getSessionWorkspaceEventsWithSandboxHint", "after"], ["getSessionSandboxBinding", "before"], ["getSessionSandboxBinding", "after"]]) {
+                await x.later(60);
+                const end = during(name, when);
+                let answer;
+                try { answer = await view().catch((error) => ({ refused: error.message })); } finally { expect(end(), `${what}, ${name}`).toBe(true); }
+                expect(JSON.stringify(answer), `${what}, ${when} ${name}`).not.toMatch(/saved\/app|shown:app/);
+                expect(JSON.stringify(await view()), "the new session has its own").toMatch(/saved\/app|shown:app/);
+            }
+            // The provider knows only the ID, and it answers for the new session.
+            await x.later(60);
+            const usual = x.answer.now;
+            x.answer.now = async () => { x.answer.now = usual; await again(); return usual(); };
+            expect(JSON.stringify(await view().catch((error) => ({ refused: error.message }))), `${what}, during the question`).not.toMatch(/saved\/app|shown:app/);
+        }
     }));
 
     it("stays when the sandbox of the session is over", TIMEOUT, () => withStack(async (x) => {

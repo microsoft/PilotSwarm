@@ -840,9 +840,9 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
     const lastStoppedGitCheckRef = React.useRef(0);
     const gitAskedAtRef = React.useRef(0);
     const gitAsk = React.useRef(0);
-    // A checkout, a return or "Put them back": { key, after }. Its buttons stay off until the answer to a question after number `after`.
+    // A checkout, a return or "Put them back", per repository: { [gitKey]: after }. Its buttons stay off until the answer to a question after number `after`.
     // Before that, the status is the one from before the action, and a second click would take the next older stash.
-    const [gitMove, setGitMove] = React.useState(null);
+    const [gitMoves, setGitMoves] = React.useState({});
     // The repositories in each folder: the folder itself ("") and folders
     // inside it that hold .git (a clone in the person's own folder):
     // { [folderId]: { top, repos } }. And the one git shows, per folder.
@@ -1855,7 +1855,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
     const gitReady = gitOn && gitRepo !== null && (gitLoading || (gitResult?.repo === true && gitResult.available !== false));
     const gitTab = gitReady ? sideTab : "files";
     const gitKey = folderId && gitRepo !== null ? `${folderId}\u0000${gitRepo}` : null;
-    const isMoving = gitMove !== null && gitMove.key === gitKey && !(gitHere?.ask > gitMove.after);
+    const isMoving = gitMoves[gitKey] !== undefined && !(gitHere?.ask > gitMoves[gitKey]);
     const gitLog = gitKey ? gitLogs[gitKey] ?? null : null;
     const gitCommit = gitKey ? gitCommits[gitKey] ?? null : null;
     const compareMode = typeof gitSince !== "string" ? null
@@ -2475,11 +2475,11 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
                 result?.truncated ? h("div", { className: "ps-ws-row is-muted" }, "More files are not shown.") : null));
     };
     // ── Git: put the folder on a commit, go back, put stashed changes back ──
-    const beginMove = () => setGitMove({ key: gitKey, after: Infinity });
+    const setMove = (after) => setGitMoves((latest) => ({ ...latest, [gitKey]: after }));
+    const beginMove = () => setMove(Infinity);
     // Also after an error: the answer can be lost although git did it.
     const endMove = () => {
-        const after = gitAsk.current;
-        setGitMove((move) => (move?.key === gitKey ? { key: gitKey, after } : move));
+        setMove(gitAsk.current);
         if (folderRef.current === folderId && gitRepoRef.current === gitRepo) loadGitStatus(folderId, gitSinceRef.current, gitRepo);
         // Git was asked just now. In a sandbox, this check reads only the files.
         checkNow({ timed: true });
@@ -2489,7 +2489,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
         try {
             const result = await track(call({ op: "git", folder: folderId, what: "checkout", ...(gitRepo ? { repo: gitRepo } : {}), ...target, stash }));
             if (result.needsStash) {
-                setGitMove(null);
+                setMove(undefined);
                 setDialog({ kind: "checkout", target, changes: result.changes, stash: true });
                 return;
             }
