@@ -52,7 +52,6 @@ import { applyReasoningEffortToProviderConfig, catalogModelNames, providerTypeUs
 import { sessionCanReadWorkerDisk, SKILL_METADATA_FILES, skillsIndexLines } from "./skills.js";
 import { SKILL_FILES_CALL } from "./tools-sandbox-call-end.js";
 import { nothingFromSandbox, scanRepoInSandbox } from "./tools-sandbox-repo-scan.js";
-import { readyNewFolders } from "./tools-sandbox-new-folder.js";
 import { SandboxSessionFiles } from "./tools-sandbox-session-files.js";
 import { copySkillFilesToSandbox, formatSandboxSkillNote } from "./tools-sandbox-skill-files.js";
 import { createFactTools } from "./facts-tools.js";
@@ -6633,7 +6632,6 @@ export class SessionManager {
                         ...(turnId !== undefined ? { turnId } : {}),
                     });
                 },
-                ...(sandboxFiles ? { readyNewFolders: (folders, caller) => readyNewFolders(sandboxFiles, folders, caller) } : {}),
                 ...(managedBindingView.kind === "dedicated" && this.sessionCatalog?.listToolsSandboxBackgroundCommands ? {
                     checkNewFolders: async (next) => {
                         // A command can have ended since the pod was last asked.

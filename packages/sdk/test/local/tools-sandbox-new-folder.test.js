@@ -16,13 +16,14 @@ import { startScenarioStack } from "../helpers/tools-sandbox-scenario-harness.mj
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = { timeout: 120_000 };
 
-/** `run` sends one message, and the agent makes this one call. `starts: false`: the session does not have the clone yet. */
+/** `run` sends one message, and the agent makes these calls, one after the other. The answer is of the last one. `starts: false`: the session does not have the clone yet. */
 async function withStack(body, { inSandbox = true, starts = true } = {}) {
     const calls = new Map(), answers = new Map();
     const stack = await startScenarioStack(getEnv(), { respond: (_request, { step, lastUserText, toolResults }) => {
         const name = /RUN (\w+)/.exec(String(lastUserText ?? ""))?.[1];
-        if (step > 0) answers.set(name, toolResults[0]);
-        return step === 0 && calls.has(name) ? { tools: [calls.get(name)] } : { content: "done" };
+        if (step > 0) answers.set(name, toolResults.at(-1));
+        const call = calls.get(name)?.[step];
+        return call ? { tools: [call] } : { content: "done" };
     } });
     try {
         const { provider } = stack, sessionId = crypto.randomUUID(), { workspace } = await stack.createRepoClone(sessionId), schema = `"${getEnv().cmsSchema}"`;
@@ -50,9 +51,9 @@ async function withStack(body, { inSandbox = true, starts = true } = {}) {
         await stack.portal.transport.client.createSession({ model: FIXTURE_QUALIFIED_MODEL, owner: stack.auth.principal, sessionId, toolsSandbox: { kind: "dedicated", profileId: "proc-runtime24" },
             ...(starts ? { workspace: { schema: 1, ...workspace } } : {}) });
         let seen = 0;
-        const run = async (call) => {
+        const run = async (...each) => {
             const name = `r${crypto.randomBytes(4).toString("hex")}`;
-            calls.set(name, call);
+            calls.set(name, each);
             await stack.call("sendMessage", { sessionId, prompt: `RUN ${name}` });
             const turn = await stack.waitForTurn(sessionId, seen, 60_000);
             expect(turn.failed || turn.timedOut, turn.error).toBeFalsy();
@@ -126,6 +127,16 @@ describe("set_session_workspace with a folder that is only in the sandbox", () =
         expect(fs.existsSync(path.join(usual, "lib")), "all or none").toBe(false);
         expect(await run(extra(`${folder}/lib`))).toContain(`Added: lib at ${usual}/lib`);
     }));
+
+    it("a clone that an open session got as an extra folder: its new folders are found too", TIMEOUT, () => withStack(async ({ run, folder, usual, disk, stack }) => {
+        fs.mkdirSync(path.join(stack.sharedRoot, "logs"));
+        await run({ name: "set_session_workspace", args: { root: "shared", folder: "logs" } });
+        await run(bash("echo ran"));
+        expect(await run(extra(folder))).toContain(`Added: lib at ${usual}`);
+        fs.mkdirSync(path.join(disk, "fresh"));
+        expect(await run(bash("echo ran"), to(`${folder}/fresh`, { extra: { lib: null } }))).toMatch(/^Workspace change accepted/);
+        expect([fs.readdirSync(path.join(usual, "fresh")), git(usual)]).toEqual([[], ""]);
+    }, { starts: false }));
 
     for (const [what, options] of [["a clone that is not in the sandbox yet", { starts: false }], ["a sandbox that mounts the clone", { inSandbox: false }]]) {
         it(`${what}: this host is asked, as before`, TIMEOUT, () => withStack(async ({ run, folder, usual, asked }) => {

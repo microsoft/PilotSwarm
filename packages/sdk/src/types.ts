@@ -1292,10 +1292,6 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
          * whether the sandbox restarts. A change back to the folders that the pod has does neither.
          */
         checkNewFolders?: (next: SessionWorkspace | null) => Promise<{ running: string[]; restarts: boolean }>;
-        /** New folders in a clone whose files are only in the sandbox: null when all can be used, else what the agent reads. */
-        readyNewFolders?: (
-            folders: readonly import("./tools-sandbox-new-folder.js").NewWorkspaceFolder[], caller: { signal?: AbortSignal; workflowStep?: string },
-        ) => Promise<string | null>;
         /**
          * Copies the folder of a skill from the worker's disk into the sandbox (tools-sandbox-skill-files.ts).
          * Answers the note for the agent, or null when the skill has no files of its own.

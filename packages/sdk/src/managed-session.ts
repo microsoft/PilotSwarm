@@ -39,6 +39,7 @@ import { isRequiredWorkspaceExtra, mergeWorkspaceChange, sameWorkspace, validate
 import { attachedFoldersOf, loadsFromSandbox, parseSkillFile, readLoadFiles, resolveLoadPath } from "./workspace-loads.js";
 import { findOverlappingWorkerRoots } from "./tools-sandbox-windows-path.js";
 import { formatLoadSkillResult, sessionCanReadWorkerDisk, SKILL_FOLDER_CAPABILITY_NOTICE } from "./skills.js";
+import { readyNewFolders } from "./tools-sandbox-new-folder.js";
 import { formatSandboxSkillNote } from "./tools-sandbox-skill-files.js";
 import { groupSkipped, parseRepoAgentFile } from "./workspace-repo-agents.js";
 import { SHARED_SANDBOX_FOLDERS_MESSAGE, foldersBusyMessage, isToolsSandboxError, isToolsSandboxProviderError } from "./tools-sandbox.js";
@@ -4696,8 +4697,10 @@ export class ManagedSession {
                 }
             }
             const changedExtras = [...merged.added, ...merged.replaced];
-            if (sandbox?.readyNewFolders && next) {
-                const problem = await sandbox.readyNewFolders([
+            // Of this turn: a session that stays open can have got a clone since it was opened.
+            const sandboxFiles = sandbox?.artifacts?.sandboxFiles;
+            if (sandboxFiles && next) {
+                const problem = await readyNewFolders(sandboxFiles, [
                     ...(merged.changesWorkingFolder && next.root ? [{ root: next.root, folder: next.folder }] : []),
                     ...changedExtras.map((name) => ({ extra: name, root: next.extra![name].root, folder: next.extra![name].folder })),
                 ], loadCaller()).catch((error: any) => {
