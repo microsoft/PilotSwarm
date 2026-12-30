@@ -6,7 +6,14 @@ the turn loop and its queue, the commit of a turn across retries, the timers
 delivery of child updates, and the identity of delivered prompts. A TLC pass is
 a bounded check, not a proof. A FAIL is a model counterexample.
 
-## Status: 1.0.89 is the latest version; 1.0.88 is frozen
+## Status: 1.0.90 is the latest version; 1.0.89 is frozen
+
+1.0.89 is frozen in `orchestration_1_0_89/`; 1.0.90 is the live `orchestration/`.
+It gives a turn one lasting name for all its attempts, and keeps what a turn that
+did not run was given. The models of the end of a sandbox call are in
+[`tools-sandbox`](../tools-sandbox/README.md).
+
+## Earlier status: 1.0.89 is the latest version; 1.0.88 is frozen
 
 1.0.88 is frozen in `orchestration_1_0_88/`; 1.0.89 is the live `orchestration/`,
 and no release holds it yet. `CORRESPONDENCE-issue594-es1.md` records batch `es1`
@@ -83,6 +90,7 @@ continue-as-new. Models and batches below name the paths of the commit they were
 | Batch 3 delta review (2026-12-13, `3bb8fae3`: rulings R1 to R3 of the review of the audit-fix delta) | `OpeningPrompt` (issue #513) gets the paths that the review named. An attempt can return an error before its turn start. A gate (workspace or budget) can refuse a first or a later attempt, and the hold path then writes the record or leaves it. The new promise `Delivered` says: exactly one record once an attempt completed or a gate held the prompt. Mode `returned` is the head `1dd04397`: it breaks `Delivered` and `AtMostOnce` in four comparison cases. TLC found one more trace on the first form of the fix: a record, a throw, then an error before turn start. The fix covers it. 13 more cases, 25 in the model. Every case of the folder ran again: 379 of 379 as expected, 0 PARTIAL, 0 VOID. They are 144 PASS, 225 expected safety violations and 10 expected liveness violations. TLC 2.19, two workers, 2,400 s per case, the longest case 598 s. The run included 15 `TimerInterrupt` cases that the batch no longer holds |
 | Batch 3 without issue #517 (2026-12-13, `45a8509b`: the owner dropped the change for issue #517) | An interrupted wait always resumes, by design. `TimerInterrupt` is the model of main again, with its 5 cases. The 15 cases of the dropped rule are removed. Every case of the folder ran again: 364 of 364 as expected, 0 PARTIAL, 0 VOID. They are 143 PASS, 211 expected safety violations and 10 expected liveness violations. TLC 2.19, two workers, 2,400 s per case, the longest case 599 s |
 | Batch es1 (2026-12-24, issue #594, on main `30def7c3`) | `OwnedRetry` gets the end of a session that was told to end: a dropped message, the poll with and without its timer, the deadline, a last child update, any number of messages and model switches, a second failed turn, and the two start states that 1.0.88 hands over. 24 new cases. Every `OwnedRetry` case ran: 59 of 59 as expected (17 PASS, 34 expected safety and 8 expected liveness violations). The code before the fix loses the session on the issue's sequence |
+| Batch sc1 (2026-12-26, 1.0.90 in place, issue #614) | `TimerHandoff` gets a turn that failed for good (`FailPrompt`): a `cron` or `cron_at` schedule goes on, at its normal time or after the rest of its interval. The code before the fix (`fault.failed-turn-ends-schedule`) arms no timer. The 3 cases of the module ran: 3 of 3 as expected. An agent's one-time `wait` that such a turn interrupted does not go on by itself; that is as before. |
 
 1.0.83 (`src/orchestration/`, the durable Workflow intake) is the latest
 version: new sessions start at it, and every continue-as-new targets it. 1.0.82
@@ -110,7 +118,7 @@ by `RehydrationNotice` and `SnapshotWarmDrop`, bound to `e76a6133`
 | `TurnLoop.tla` | The turn loop: a FIFO of mixed inputs (user, session, agent, answer, kickoff), batching and arrival order, the bootstrap boundary, cancellation tombstones, the queue capacity, timer accounting; finite-input progress | 5 (3 + 2 deliberate faults) |
 | `TurnCommit.tla` | One turn across a crash and a retry: the snapshot key, a model call at most once, adoption of a saved result | 3 (1 hold, 1 fault, 1 limit) |
 | `TimerGeneration.tla` | A due timer that waits behind a prompt, when the prompt's turn replaces or cancels the schedule: the old fire and the new schedule | 7 (including 2 comparisons) |
-| `TimerHandoff.tla` | Release of an active timer for queued work and its restore when no turn runs (wait, cron, cron_at, budget and workspace gates) | 2 (1 hold, 1 fault) |
+| `TimerHandoff.tla` | Release of an active timer for queued work and its restore when no turn runs (wait, cron, cron_at, budget and workspace gates). Issue #614: a schedule goes on after a turn that failed for good | 3 (1 hold, 2 faults) |
 | `TimerInterrupt.tla` | A prompt that interrupts a wait or a cron or cron_at timer: the remaining time, `Math.round` to seconds, the release rule, a handling delay | 5 (including 3 comparisons) |
 | `OpeningPrompt.tla` | Issue #513: the attempts of a session's opening prompt. An attempt can throw or return an error, before or after turn start. A gate can refuse it, and it can end in a lossy handoff. The model has two record steps: turn start's rule for a record without ids, and the hold path. It also has the bit `promptRecorded`, the session row's highest started turn, and a later repeat of the same text. Modes: `fix` (1.0.88), `returned` (the head `1dd04397`), `transcript` (the batch head before the first fix) and `first_only` (a later attempt that 1.0.87 or older built) | 25 (including 11 comparisons, 5 faults, 8 witnesses) |
 | `TimerStarvation.tla` | People run before timers: progress with finite input, with gaps and with a continuous backlog | 4 (including 1 comparison) |
@@ -144,8 +152,8 @@ implementation is in `packages/sdk/src/orchestration/` and is selected by
 |---|---|
 | `TurnLoop` | `queue.ts`: FIFO (`appendToFifo` 169, `popNextDispatchFifoItem` 234), `drain` 653-1156, `sweepMessagesBeforePromptDispatch` 1157-1297, `decide` 1387-1552; `turn.ts` `processPrompt` 357-769 |
 | `TurnCommit` | `turn.ts`: `handleGenericRetry` 304-356 (`retryCount`, `thrownTurnKey`), the turn key and the snapshot 504-570 |
-| `TimerGeneration` | `queue.ts` `nextTimerCandidate` 433-474, `releaseTimerForQueuedWork` 529-580; `turn.ts` `processTimer` 1648; `lifecycle.ts` timer state (`activeTimer` 713, 1146-1167) |
-| `TimerHandoff` | `queue.ts` `releaseTimerForQueuedWork` 529-580 and `settleQueuedWorkAfterDecide` 618-652 (the restore of `interruptedWaitTimer` at 641) |
+| `TimerGeneration` | `queue.ts` `nextTimerCandidate` 433-474, `releaseTimerForQueuedWork` 529-580; `turn.ts` `processTimer` 1648; `lifecycle.ts` timer state (`activeTimer` 713, 1146-1167). `CheckGeneration`: `lifecycle.ts` `endOldSchedule` |
+| `TimerHandoff` | `queue.ts` `releaseTimerForQueuedWork` 529-580 and `settleQueuedWorkAfterDecide` 618-652 (the restore of `interruptedWaitTimer` at 641). `FailPrompt`: `turn.ts` `scheduleGoesOn` |
 | `TimerInterrupt` | `queue.ts` 975-1060 (a prompt interrupts a wait, cron or cron_at timer; `interruptedWaitTimer`, `Math.round`); `lifecycle.ts` 1146-1167 |
 | `OpeningPrompt` | `turn.ts` `retryContinueOverrides`, the turn input of `processPrompt`, the retry context of a returned error in `handleTurnResult`, the lossy handoff in `handleConnectionClosedRetry`, and the hold path (`heldPromptRecorded`, `holdForWorkspace`, the budget hold, the record in `stashBudgetRefusedPrompt`); `state.ts` `OwnedRetry.promptRecorded`; `session-proxy.ts` `recordsPrompt` in the prompt record step of `runTurn`, and `withOpeningRecord`; migration 0109, `cms_turn_start` |
 | `TimerStarvation` | `queue.ts` `shouldRunQueuedWorkNow` 503-528 and `decide` 1387-1552 (people before timers) |
@@ -213,7 +221,7 @@ and mode `"pass2"` to `07da727c`, the second pass, whose own binding is `CORRESP
 
 ## 3. Case taxonomy and expected results
 
-`cases.tsv` lists all 388 cases with their module; `cases.json` gives each case
+`cases.tsv` lists all 389 cases with their module; `cases.json` gives each case
 its `mode`, expected result, `meaning`, constants, invariants and properties.
 `expected` is `PASS`, or `safety` or `liveness` when a violation is expected.
 

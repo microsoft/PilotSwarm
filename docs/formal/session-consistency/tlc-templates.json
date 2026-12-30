@@ -31,7 +31,8 @@
       "F520",
       "OldB",
       "Fault",
-      "Fix"
+      "Fix",
+      "SbxKind"
     ],
     "lists": "block",
     "deadlockFirst": false

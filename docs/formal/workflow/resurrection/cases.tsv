@@ -26,3 +26,13 @@ find.rs3-wf-create-unchecked	find.rs3-wf-create-unchecked.cfg	SessionResurrectio
 wit.rs3-wf-created	wit.rs3-wf-created.cfg	SessionResurrection
 rs3.absent-parent-never-created	rs3.absent-parent-never-created.cfg	SessionResurrection
 find.fb052-adoption	find.fb052-adoption.cfg	SessionResurrection
+rs4.sbx-restore-churn	rs4.sbx-restore-churn.cfg	SessionResurrection
+fault.rs4-reuse-lifetime	fault.rs4-reuse-lifetime.cfg	SessionResurrection
+fault.rs4-cleanup-by-session	fault.rs4-cleanup-by-session.cfg	SessionResurrection
+fault.rs4-rotate-on-live-noop	fault.rs4-rotate-on-live-noop.cfg	SessionResurrection
+find.rs4-b2-old-writer-unbound	find.rs4-b2-old-writer-unbound.cfg	SessionResurrection
+find.rs4-m2-restore-downgrades-null	find.rs4-m2-restore-downgrades-null.cfg	SessionResurrection
+wit.rs4-restored-new-alloc-old-cleanup	wit.rs4-restored-new-alloc-old-cleanup.cfg	SessionResurrection
+rs4.b3-managed-parent-child-guard	rs4.b3-managed-parent-child-guard.cfg	SessionResurrection
+find.rs4-b3-managed-parent-child-null	find.rs4-b3-managed-parent-child-null.cfg	SessionResurrection
+wit.rs4-b3-managed-child-refused-and-wf-inherited	wit.rs4-b3-managed-child-refused-and-wf-inherited.cfg	SessionResurrection

@@ -39,6 +39,7 @@ import {
     NON_BLOCKING_TIMER_MS,
     PREDISPATCH_CANCEL_SWEEP_MS,
     addCancelledMessageIds,
+    gateHoldsTurn,
     touchRecentClientMessageIds,
     timerGate,
     type ActiveTimer,
@@ -289,7 +290,7 @@ function timerItemKind(item: any): string | null {
 }
 
 /** 1.0.82 (R5): running a timer item removes the other queued items of its kind. */
-function removeQueuedTimerItemsOfKind(runtime: DurableSessionRuntime, kind: string): number {
+export function removeQueuedTimerItemsOfKind(runtime: DurableSessionRuntime, kind: string): number {
     const { ctx } = runtime;
     let removed = 0;
     for (let i = 0; i < FIFO_BUCKET_COUNT; i++) {
@@ -665,7 +666,8 @@ function intakeDeadlineFirst(runtime: DurableSessionRuntime): boolean {
  */
 function shouldRunQueuedWorkNow(runtime: DurableSessionRuntime, stash: any[]): boolean {
     const { state } = runtime;
-    if (state.pendingShutdown) return false;
+    // What is queued behind a system agent's first message waits for that turn. An arrival has started its next attempt already.
+    if (state.pendingShutdown || gateHoldsTurn(state)) return false;
     const timer = state.activeTimer;
     const digestOpen = Boolean(state.pendingChildDigest && !state.pendingChildDigest.ready);
     if (!timer && !digestOpen) return false;
@@ -908,7 +910,7 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
             if (race.index === 1) break;
             msg = typeof race.value === "string" ? JSON.parse(race.value) : race.value;
 
-        } else if (state.ownedRetry !== null && !state.pendingShutdown) {
+        } else if (state.ownedRetry !== null && !state.pendingShutdown && !gateHoldsTurn(state)) {
             // 1.0.83 (ordinary retry ownership; review Q-W2-7): decide sends
             // the owed retry next, so drain never waits for an armed timer or
             // the digest window: it sweeps the queue once, commands first,
@@ -1000,7 +1002,8 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
                         }
                     } else {
                         // Issue 594: decide runs a shutdown's poll itself, so it is not queued (here and below).
-                        if (!state.pendingShutdown) stash.push({ kind: "timer", timer: { ...candidate.timer }, firedAtMs: now });
+                        // Nor is the pause of a first message: its attempt is owed, and needs no wake.
+                        if (!state.pendingShutdown && !gateHoldsTurn(state)) stash.push({ kind: "timer", timer: { ...candidate.timer }, firedAtMs: now });
                         state.activeTimer = null;
                         continue;
                     }
@@ -1018,7 +1021,7 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
                 if (race.index === 1) {
                     if (candidate.kind === "active" && candidate.timer) {
                         const firedAt: number = yield ctx.utcNow();
-                        if (!state.pendingShutdown) stash.push({ kind: "timer", timer: { ...candidate.timer }, firedAtMs: firedAt });
+                        if (!state.pendingShutdown && !gateHoldsTurn(state)) stash.push({ kind: "timer", timer: { ...candidate.timer }, firedAtMs: firedAt });
                         state.activeTimer = null;
                     } else if (state.pendingChildDigest && state.pendingChildDigest.updates.length > 0) {
                         state.pendingChildDigest.ready = true;
@@ -1249,6 +1252,7 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
 
             let userPrompt = msg.prompt;
             state.blockedError = undefined;
+            state.failureTold = false;
             // 1.0.82: remember the timer this message releases, so that it is
             // armed again if the message is cancelled before its turn runs
             // (settleQueuedWorkAfterDecide).
@@ -1257,7 +1261,10 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
             const priorInterruptedCron = state.interruptedCronTimer;
             const priorWaitingForAgentIds = state.waitingForAgentIds;
 
-            if (state.activeTimer?.type === "wait") {
+            if (gateHoldsTurn(state)) {
+                // The message goes behind a system agent's first message, whose next attempt starts now.
+                state.activeTimer = null;
+            } else if (state.activeTimer?.type === "wait") {
                 const now: number = yield ctx.utcNow();
                 const remainingMs = Math.max(0, state.activeTimer.deadlineMs - now);
                 const remainingSec = Math.round(remainingMs / 1000);
@@ -1760,6 +1767,9 @@ export function* decide(runtime: DurableSessionRuntime): Generator<any, boolean,
         return true;
     }
 
+    // A system agent's first message waits for its next attempt, and nothing starts before it.
+    if (gateHoldsTurn(state)) return false;
+
     // Priority 2a (1.0.83, ordinary retry ownership; reviews D-W2-1, Q-W2-7):
     // the owed retry of a failed turn goes before any other turn, held by no
     // agent wait (drain keeps the wait and queues its poll), and never during
@@ -1770,7 +1780,8 @@ export function* decide(runtime: DurableSessionRuntime): Generator<any, boolean,
     const ownedRetry = state.ownedRetry;
     if (ownedRetry !== null) {
         state.ownedRetry = null;
-        runtime.ownedRetryAttempt = { retryCount: ownedRetry.retryCount, thrownTurnKey: ownedRetry.thrownTurnKey };
+        runtime.ownedRetryAttempt = { retryCount: ownedRetry.retryCount, thrownTurnKey: ownedRetry.thrownTurnKey,
+            ...(ownedRetry.turnName ? { turnName: ownedRetry.turnName } : {}) };
         yield* processPrompt(
             runtime,
             ownedRetry.prompt,

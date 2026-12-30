@@ -1,0 +1,235 @@
+{
+  "ToolsSandboxCallEnd": {
+    "indent": 4,
+    "constants": [
+      "Without",
+      "World",
+      "MaxCalls",
+      "MaxTurns",
+      "MaxPods",
+      "Attempts",
+      "Faults"
+    ],
+    "lists": "block",
+    "deadlockFirst": false
+  },
+  "ToolsSandboxCancelDrain": {
+    "indent": 4,
+    "constants": [
+      "Mode"
+    ],
+    "lists": "block",
+    "deadlockFirst": false
+  },
+  "ToolsSandboxCatalogDiscovery": {
+    "indent": 4,
+    "constants": [
+      "Scenario",
+      "Fault",
+      "TrackWitness"
+    ],
+    "lists": "block",
+    "deadlockFirst": false
+  },
+  "ToolsSandboxCleanupDriver": {
+    "indent": 4,
+    "constants": [
+      "Fault",
+      "Witness"
+    ],
+    "lists": "block",
+    "deadlockFirst": false
+  },
+  "ToolsSandboxCleanupPass": {
+    "indent": 4,
+    "constants": [
+      "Fault",
+      "Witness",
+      "Mixed",
+      "Overlap"
+    ],
+    "lists": "block",
+    "deadlockFirst": false
+  },
+  "ToolsSandboxDefinitionDrift": {
+    "indent": 4,
+    "constants": [
+      "CheckClass",
+      "CheckInput",
+      "CheckReader",
+      "CheckAgain",
+      "ReopenFresh",
+      "SendRunning",
+      "CompareDigest",
+      "Images"
+    ],
+    "lists": "block",
+    "deadlockFirst": false
+  },
+  "ToolsSandboxFolderChange": {
+    "indent": 4,
+    "constants": [
+      "CheckTool",
+      "CheckBusy",
+      "PortalWaits",
+      "CheckAgain",
+      "WaitRelease",
+      "StopStarting",
+      "AllowReturn",
+      "OptionalGoesOn",
+      "StopOnce",
+      "UsePodList",
+      "RestartForBack",
+      "Changes",
+      "Pods",
+      "Faults",
+      "Flaps"
+    ],
+    "lists": "block",
+    "deadlockFirst": false
+  },
+  "ToolsSandboxLifecycle": {
+    "indent": 4,
+    "constants": [
+      "Scenario",
+      "MaxLifetimes",
+      "MaxBoxes",
+      "MaxMembers",
+      "MaxAllocs",
+      "AllowPurge",
+      "AllowLoss",
+      "AllowRetire",
+      "AllowStop",
+      "EnableRepinAndControlRead",
+      "EnableStoppingWait",
+      "EndedSession",
+      "Fault",
+      "TrackWitness"
+    ],
+    "lists": "block",
+    "deadlockFirst": false
+  },
+  "ToolsSandboxMembers": {
+    "indent": 4,
+    "constants": [
+      "Without",
+      "World",
+      "SecondCall",
+      "MaxEpoch"
+    ],
+    "lists": "block",
+    "deadlockFirst": false
+  },
+  "ToolsSandboxNamedCheckout": {
+    "indent": 4,
+    "constants": [
+      "Fault"
+    ],
+    "lists": "block",
+    "deadlockFirst": false
+  },
+  "ToolsSandboxOver": {
+    "indent": 4,
+    "constants": [
+      "Scenario",
+      "MaxLifetimes",
+      "MaxBoxes",
+      "MaxMembers",
+      "MaxAllocs",
+      "AllowPurge",
+      "AllowLoss",
+      "AllowRetire",
+      "AllowStop",
+      "EnableRepinAndControlRead",
+      "EnableStoppingWait",
+      "EndedSession",
+      "Fault",
+      "TrackWitness",
+      "OverFault"
+    ],
+    "lists": "block",
+    "deadlockFirst": false
+  },
+  "ToolsSandboxPodChange": {
+    "indent": 4,
+    "constants": [
+      "Without",
+      "MaxPods"
+    ],
+    "lists": "block",
+    "deadlockFirst": false
+  },
+  "ToolsSandboxSaveLock": {
+    "indent": 4,
+    "constants": [
+      "Without",
+      "World"
+    ],
+    "lists": "block",
+    "deadlockFirst": false
+  },
+  "ToolsSandboxScript": {
+    "indent": 4,
+    "constants": [
+      "CommandsApart",
+      "TakeCurrent",
+      "OrderFenced",
+      "LookAgain",
+      "NextAlone",
+      "AllowFirst",
+      "StartNeedsPlace",
+      "ProofFirst",
+      "BreakIsNoProof",
+      "ExpectAttempt",
+      "AttemptAtDoor",
+      "AttemptAtResult",
+      "QueueCleanup",
+      "PassQueues",
+      "SilenceAlways",
+      "CleanAtEnd",
+      "NeverTakeBack",
+      "OneLocal",
+      "OwnEndOnly",
+      "TakeOnce",
+      "EpochExact",
+      "ProofAtResult",
+      "LateEndsFirst",
+      "FailureEndsToo",
+      "CutIsUnsure",
+      "Steps",
+      "Execs",
+      "MaxAttempts",
+      "Faults"
+    ],
+    "lists": "block",
+    "deadlockFirst": false
+  },
+  "ToolsSandboxStart": {
+    "indent": 4,
+    "constants": [
+      "Without",
+      "World",
+      "MaxPods"
+    ],
+    "lists": "block",
+    "deadlockFirst": false
+  },
+  "ToolsSandboxWriterCommitWindows": {
+    "indent": 4,
+    "constants": [
+      "Mode",
+      "CodeVersion",
+      "LinkSupported",
+      "LinkReplayEexist",
+      "AllowFenceResidual",
+      "AllowUnlinkResidual",
+      "StaleReads",
+      "AllowTmpReplace",
+      "LargeFileIds",
+      "MaxForeign",
+      "Fault"
+    ],
+    "lists": "block",
+    "deadlockFirst": false
+  }
+}

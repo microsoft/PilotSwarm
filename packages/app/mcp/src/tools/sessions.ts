@@ -2,8 +2,10 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { sessionIdShape } from "../session-id.js";
 import type { PilotSwarmSession } from "pilotswarm-sdk";
+import { formatToolsSandboxError, isToolsSandboxCodedError } from "pilotswarm-sdk";
 import type { ServerContext } from "../context.js";
 import { jsonResult, errorResult, withToolErrors } from "../util/respond.js";
+import { resolveDirectModeOwner, toolsSandboxSelectionZod } from "./tools-sandbox.js";
 
 // Cache session objects so send_and_wait can reuse them instead of
 // calling resumeSession() which incorrectly assumes the orchestration
@@ -33,9 +35,10 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                 splash: z.string().optional().describe("Splash text shown in the portal UI (agent-bound sessions only)"),
                 workspace_root: z.string().optional().describe("Session workspaces: a root name the deployment serves; the session works in that root"),
                 workspace_folder: z.string().optional().describe("Session workspaces: a folder relative to workspace_root (needs workspace_root)"),
+                toolsSandbox: toolsSandboxSelectionZod().optional(),
             },
         },
-        async ({ model, agent, system_message, title, prompt, reasoning_effort, context_tier, group_id, splash, workspace_root, workspace_folder }) => {
+        async ({ model, agent, system_message, title, prompt, reasoning_effort, context_tier, group_id, splash, workspace_root, workspace_folder, toolsSandbox }) => {
             try {
                 if (workspace_folder !== undefined && !workspace_root) {
                     return errorResult("workspace_folder needs workspace_root", {});
@@ -50,6 +53,7 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                 // caller knows the session runs WITHOUT their prompt.
                 const systemMessageDropped = system_message !== undefined && ctx.webMode;
 
+                const directOwner = !ctx.webMode && toolsSandbox !== undefined ? resolveDirectModeOwner(ctx) : undefined;
                 let session;
                 if (agent) {
                     if (system_message !== undefined && !ctx.webMode) {
@@ -63,8 +67,10 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                             boundAgentName: agent,
                             model,
                             systemMessage: system_message,
+                            ...(directOwner ? { owner: directOwner } : {}),
                             ...(workspace ? { workspace } : {}),
-                        });
+                            ...(toolsSandbox !== undefined ? { toolsSandbox } : {}),
+                        } as any);
                     } else {
                         session = await ctx.client.createSessionForAgent(agent, {
                             model,
@@ -73,7 +79,9 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                             contextTier: context_tier,
                             groupId: group_id,
                             splash,
+                            ...(directOwner ? { owner: directOwner } : {}),
                             ...(workspace ? { workspace } : {}),
+                            ...(toolsSandbox !== undefined ? { toolsSandbox } : {}),
                         } as any);
                     }
                 } else {
@@ -83,7 +91,9 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                         reasoningEffort: reasoning_effort,
                         contextTier: context_tier,
                         groupId: group_id,
+                        ...(directOwner ? { owner: directOwner } : {}),
                         ...(workspace ? { workspace } : {}),
+                        ...(toolsSandbox !== undefined ? { toolsSandbox } : {}),
                     } as any);
                 }
 
@@ -130,6 +140,7 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                                 model: model ?? "default",
                                 title: title ?? null,
                                 ...(workspace ? { workspace } : {}),
+                                ...((session as any)?.toolsSandbox !== undefined ? { toolsSandbox: (session as any).toolsSandbox } : {}),
                                 ...(prompt !== undefined && {
                                     prompt_sent: promptSent,
                                     note: "Queued durably; monitor with get_session_detail (include: ['status']) or get_session_events (wait: true).",
@@ -149,7 +160,9 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                                 code: "MODEL_AMBIGUOUS",
                                 candidates: Array.isArray((err as any)?.candidates) ? (err as any).candidates : [],
                             })
-                            : `Error: ${message}`,
+                            : isToolsSandboxCodedError(err, toolsSandbox !== undefined)
+                                ? JSON.stringify(formatToolsSandboxError(err))
+                                : `Error: ${message}`,
                     }],
                     isError: true,
                 };
@@ -655,6 +668,7 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                     wait_reason: s.waitReason ?? null,
                     error: s.error ?? null,
                     pending_question: s.pendingQuestion ?? null,
+                    ...(s.toolsSandbox !== undefined ? { toolsSandbox: s.toolsSandbox } : {}),
                     created_at: s.createdAt,
                     updated_at: s.updatedAt ?? null,
                 }));

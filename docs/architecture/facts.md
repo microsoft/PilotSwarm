@@ -175,11 +175,11 @@ Deletes a fact by exact key, or deletes matching keys when explicitly requested.
 | `key` | string | yes | Fact key to delete |
 | `shared` | boolean | no | `true` to delete the shared fact; `false` (default) to delete the caller's session-scoped fact |
 | `pattern` | boolean | no | Must be `true` to treat `key` as a pattern. Supports `*` globs and SQL `%` wildcards. |
-| `scope` | string | no | Pattern-delete scope: `session`, `shared`, or `all`. `all` is Facts Manager only. |
+| `scope` | string | no | Pattern-delete scope (`pattern=true` only; exact-key deletes use `shared`): `session`, `shared`, or `all`. `all` is reserved for crawler and Facts Manager sessions (curation prefixes stay protected from crawlers). |
 
 **Returns:** `{ key, shared, deleted: boolean }`.
 
-For pattern deletes, returns `{ keyPattern, scope, deleted }`. Pattern deletes are opt-in so a key like `a/b/*` is literal unless `pattern=true`. Ordinary task agents can only delete facts they own; the Facts Manager can use `scope="all"` for shared and session cleanup.
+For pattern deletes, returns `{ keyPattern, scope, deleted }` (deleted row count). Pattern deletes are opt-in so a key like `a/b/*` is literal unless `pattern=true`. Ordinary task agents can delete their own session-scoped facts and non-reserved shared facts; crawler and Facts Manager sessions can use `scope="all"` to delete across all sessions (curation namespaces stay protected from crawlers).
 
 ## Scoping and Lifecycle
 

@@ -251,7 +251,8 @@
   "note": "reviewed case, confirmed; scenario scenario-timer-handoff",
   "constants": {
    "TimerKinds": "{\"wait\", \"cron\", \"cron_at\", \"budget\", \"workspace\", \"idle\", \"input-grace\", \"agent-poll\"}",
-   "RestoreOnNoTurn": "TRUE"
+   "RestoreOnNoTurn": "TRUE",
+   "FailedTurnRearms": "TRUE"
   },
   "invariants": [
    "TypeOK",
@@ -260,7 +261,8 @@
    "NoAgentPollRearm",
    "CancelledKeepsDeadline",
    "WallClockKeepsDeadline",
-   "RelativeWaitKeepsRemaining"
+   "RelativeWaitKeepsRemaining",
+   "ScheduleGoesOn"
   ],
   "properties": [],
   "section": "scenario-timer-handoff",
@@ -268,7 +270,8 @@
    "spec": "Spec",
    "constants": {
     "TimerKinds": "{\"wait\", \"cron\", \"cron_at\", \"budget\", \"workspace\", \"idle\", \"input-grace\", \"agent-poll\"}",
-    "RestoreOnNoTurn": "TRUE"
+    "RestoreOnNoTurn": "TRUE",
+    "FailedTurnRearms": "TRUE"
    },
    "invariants": [
     "TypeOK",
@@ -277,7 +280,8 @@
     "NoAgentPollRearm",
     "CancelledKeepsDeadline",
     "WallClockKeepsDeadline",
-    "RelativeWaitKeepsRemaining"
+    "RelativeWaitKeepsRemaining",
+    "ScheduleGoesOn"
    ],
    "properties": [],
    "deadlock": false
@@ -293,7 +297,8 @@
   "note": "deliberate case, deliberate; scenario fault-timer-restore",
   "constants": {
    "TimerKinds": "{\"wait\", \"cron\", \"cron_at\", \"budget\", \"workspace\", \"idle\", \"input-grace\", \"agent-poll\"}",
-   "RestoreOnNoTurn": "FALSE"
+   "RestoreOnNoTurn": "FALSE",
+   "FailedTurnRearms": "TRUE"
   },
   "invariants": [
    "TypeOK",
@@ -305,11 +310,46 @@
    "spec": "Spec",
    "constants": {
     "TimerKinds": "{\"wait\", \"cron\", \"cron_at\", \"budget\", \"workspace\", \"idle\", \"input-grace\", \"agent-poll\"}",
-    "RestoreOnNoTurn": "FALSE"
+    "RestoreOnNoTurn": "FALSE",
+    "FailedTurnRearms": "TRUE"
    },
    "invariants": [
     "TypeOK",
     "NoStrandedTimer"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.failed-turn-ends-schedule",
+  "module": "TimerHandoff",
+  "config": "fault.failed-turn-ends-schedule.cfg",
+  "mode": "deliberate",
+  "expected": "safety",
+  "meaning": "deliberate",
+  "note": "deliberate case; issue 614: a turn that failed for good arms no timer, so the schedule is dead",
+  "constants": {
+   "TimerKinds": "{\"wait\", \"cron\", \"cron_at\", \"budget\", \"workspace\", \"idle\", \"input-grace\", \"agent-poll\"}",
+   "RestoreOnNoTurn": "TRUE",
+   "FailedTurnRearms": "FALSE"
+  },
+  "invariants": [
+   "TypeOK",
+   "ScheduleGoesOn"
+  ],
+  "properties": [],
+  "section": "fault-failed-turn-ends-schedule",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "TimerKinds": "{\"wait\", \"cron\", \"cron_at\", \"budget\", \"workspace\", \"idle\", \"input-grace\", \"agent-poll\"}",
+    "RestoreOnNoTurn": "TRUE",
+    "FailedTurnRearms": "FALSE"
+   },
+   "invariants": [
+    "TypeOK",
+    "ScheduleGoesOn"
    ],
    "properties": [],
    "deadlock": false
@@ -534,7 +574,7 @@
   "mode": "reviewed",
   "expected": "safety",
   "meaning": "candidate-defect",
-  "note": "reviewed case, candidate-defect; scenario scenario-timer-generation",
+  "note": "reviewed case, candidate-defect; scenario scenario-timer-generation; the code before 1.0.90",
   "constants": {
    "Kind": "\"cron\"",
    "OneShot": "FALSE",
@@ -570,7 +610,7 @@
   "mode": "reviewed",
   "expected": "PASS",
   "meaning": "confirmed",
-  "note": "reviewed case, confirmed; scenario scenario-timer-generation",
+  "note": "reviewed case, confirmed; scenario scenario-timer-generation; the code before 1.0.90",
   "constants": {
    "Kind": "\"cron\"",
    "OneShot": "FALSE",
@@ -606,7 +646,7 @@
   "mode": "comparison",
   "expected": "PASS",
   "meaning": "proposed-fix",
-  "note": "comparison case, proposed-fix; scenario scenario-timer-generation",
+  "note": "comparison case, proposed-fix; scenario scenario-timer-generation; the code since 1.0.90: a turn that changes the schedule removes the queued fires of the old one",
   "constants": {
    "Kind": "\"cron\"",
    "OneShot": "FALSE",
@@ -648,7 +688,7 @@
   "mode": "reviewed",
   "expected": "safety",
   "meaning": "candidate-defect",
-  "note": "reviewed case, candidate-defect; scenario scenario-timer-wallclock",
+  "note": "reviewed case, candidate-defect; scenario scenario-timer-wallclock; the code before 1.0.90",
   "constants": {
    "Kind": "\"cron_at\"",
    "OneShot": "FALSE",
@@ -684,7 +724,7 @@
   "mode": "reviewed",
   "expected": "safety",
   "meaning": "candidate-defect",
-  "note": "reviewed case, candidate-defect; scenario scenario-timer-oneshot",
+  "note": "reviewed case, candidate-defect; scenario scenario-timer-oneshot; the code before 1.0.90",
   "constants": {
    "Kind": "\"cron_at\"",
    "OneShot": "TRUE",
@@ -720,7 +760,7 @@
   "mode": "comparison",
   "expected": "PASS",
   "meaning": "proposed-fix",
-  "note": "comparison case, proposed-fix; scenario scenario-timer-oneshot",
+  "note": "comparison case, proposed-fix; scenario scenario-timer-oneshot; the code since 1.0.90: a turn that changes the schedule removes the queued fires of the old one",
   "constants": {
    "Kind": "\"cron_at\"",
    "OneShot": "TRUE",

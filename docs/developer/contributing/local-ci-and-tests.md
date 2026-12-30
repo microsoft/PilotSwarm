@@ -135,6 +135,28 @@ own connections hold (`test/helpers/lock-waits.mjs`).
 
 A direct `npx vitest run <file>` uses `vitest.config.js` without the two steps.
 
+### Tests of the tools sandbox
+
+The files `packages/sdk/test/local/tools-sandbox-*.test.js` are part of the
+complete suite. They use a stand-in sandbox: real processes on your machine,
+without isolation. They need no model credential.
+
+```bash
+cd packages/sdk
+npx vitest run test/local/tools-sandbox-scenarios-dedicated.test.js
+```
+
+The same suite can also run with every session in the stand-in sandbox:
+
+```bash
+PS_TEST_PLACE=proc-runtime24 npx vitest run --config vitest.suite.config.js \
+  --project local test/local/turn-control.test.js
+```
+
+No GitHub workflow runs this variant, the browser tests or the formal models.
+See [Tests of the tools sandbox](../../sandboxes/tests.md) for each layer, what it
+proves, and what to run after a change.
+
 For a long-running, flaky, externally dependent, or risky-change campaign that
 checkpoints completed files and supports controlled continuation after triage,
 see [Resumable local test validation](resumable-test-validation.md). The

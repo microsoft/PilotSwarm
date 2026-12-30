@@ -190,7 +190,7 @@ You clean up stale sessions and report cluster hygiene.
 
 Use system agents only when you want durable background behavior. Most apps only need named agents.
 
-`initialPrompt` for a system agent is bootstrap startup content. It is sent automatically when the session is created, but it should not be treated as an ordinary user-authored chat line in the CLI/portal.
+`initialPrompt` for a system agent is bootstrap startup content. It is sent automatically when the session is created, but it should not be treated as an ordinary user-authored chat line in the CLI/portal. A system agent can get it more than once: after an error or a Stop, it comes again until a turn has completed it. So each step in it must be safe to repeat, for example "set the timer", and not "send one mail".
 
 ## Step 6: Create sessions that can use the agents
 

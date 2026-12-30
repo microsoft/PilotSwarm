@@ -21,13 +21,14 @@ import tlc_cases  # noqa: E402
 ORDER = ["MaxTurn", "MaxTry", "Head0", "Warm0", "DiskLoss",
          "BStore", "BLost", "BStale", "BCms", "BLock", "BCrash", "BRt", "BRefuse", "BSweep", "BStop", "BErr", "BDel",
          "BRead",
-         "F317a", "F317b", "F317c", "F376", "F386", "F329", "F175", "F466", "F520", "OldB", "Fault", "Fix"]
+         "F317a", "F317b", "F317c", "F376", "F386", "F329", "F175", "F466", "F520", "OldB", "Fault", "Fix",
+         "SbxKind"]
 # Shipped code at the bound head: PR 505 is in (317 items 1 and 2, 386, 175) and issue 520 (F520, the guard); 317 item 3 and 466 are not.
 MAIN = dict(MaxTurn=2, MaxTry=2, Head0="ver", Warm0=False, DiskLoss=False,
             BStore=0, BLost=0, BStale=0, BCms=0, BLock=0, BCrash=0, BRt=0, BRefuse=0, BSweep=0, BStop=0, BErr=0, BDel=0,
             BRead=0,
             F317a=True, F317b=True, F317c=False, F376=True, F386=True, F329=True, F175=True, F466=False, F520=True,
-            OldB=[], Fault="none", Fix=[])
+            OldB=[], Fault="none", Fix=[], SbxKind="null")
 
 P1 = ["Inv_SavedTurnKept", "Inv_TurnOnce", "Inv_TurnNotRunOnItself", "Inv_RunSeesSavedTurns"]
 P2 = ["Prop_HeadKeepsTurns", "Prop_VersionGrows", "Prop_NoLegacyOverVersioned"]
@@ -36,7 +37,8 @@ P4 = ["Inv_CmsShowsRunningTurn", "Inv_CmsQuietAtEnd", "Inv_StopHitsItsPrompt"]
 P5 = ["Inv_StaleLeavesNewerRow", "Inv_StaleLeavesNewerHead", "Inv_StoppedTurnNotSaved", "Inv_NoStaleStopClose"]
 P6 = ["Inv_WarmOnlyOnHead", "Inv_MemoryIsDir"]
 P7 = ["Inv_UnsavedReplyRecorded"]
-P8 = ["Inv_DeleteClosesControls", "Inv_DeletedRowQuiet"]
+P8 = ["Inv_DeleteClosesControls", "Inv_DeletedRowQuiet",
+      "Inv_DeletedLifetimeNeverRunsAgain", "Inv_DeletedDedicatedCleanupTracksAllocation"]
 P9 = ["Inv_FailureStaysVisible"]
 PROG = ["Inv_OrchWriteLands"]     # the safety form of "every prompt ends" (finding F12)
 ALL = ["TypeOK"] + P1 + P2 + P3 + P4 + P5 + P6 + P7 + P8 + P9 + PROG
@@ -129,6 +131,12 @@ promise("tc.stop-new",
         Head0="none", BStop=1, BErr=1, BRt=1)
 promise("tc.error", "Model errors until the orchestration gives up.", BErr=2)
 promise("tc.delete", "A delete and a Stop.", ["Inv_DeletedRowQuiet"], BDel=1, BStop=1)
+promise("tc.sbx-dedicated-delete",
+        "ToolsSandbox Promise A: a dedicated session under a delete, a Stop, a crash and a failed CMS call; "
+        "deleted lifetime never accepts a late acquire reply or runs a managed tool, and cleanup retries until "
+        "permanent provider closure.",
+        ["Inv_DeletedRowQuiet", "Inv_CmsQuietAtEnd", "Inv_OrchWriteLands"],
+        MaxTurn=1, SbxKind="dedicated", BDel=1, BStop=1, BCrash=1, BCms=1)
 promise("tc.legacy", "An old-format head, a crash and a failed store call; no sweep.",
         Head0="legacy", BCrash=1, BStore=1)
 promise("tc.sweep-probe",
@@ -520,6 +528,16 @@ FAULTS = [
     ("no-unpub-record", "P7", "Inv_UnsavedReplyRecorded", ["Inv_RunSeesSavedTurns", "Inv_WarmOnlyOnHead"],
      dict(Warm0=True, BStale=1),
      "No record of an unpublished snapshot. The stale probe is the way in."),
+    ("sbx-unfenced-acquire-reply", "P8", "Inv_DeletedLifetimeNeverRunsAgain",
+     ["Inv_DeletedRowQuiet", "Inv_DeletedDedicatedCleanupTracksAllocation"],
+     dict(MaxTurn=1, SbxKind="dedicated", BDel=1),
+     "ToolsSandbox Promise A fault: completeToolsSandboxAcquire accepts a late acquire reply after session delete."),
+    ("sbx-tool-after-delete", "P8", "Inv_DeletedLifetimeNeverRunsAgain", ["Inv_DeletedRowQuiet"],
+     dict(MaxTurn=1, SbxKind="dedicated", BDel=1),
+     "ToolsSandbox Promise A fault: managed tool dispatch skips the active-lifetime check and executes after delete."),
+    ("sbx-unconfirmed-complete", "P8", "Inv_DeletedDedicatedCleanupTracksAllocation", ["Inv_DeletedRowQuiet"],
+     dict(MaxTurn=1, SbxKind="dedicated", BDel=1),
+     "ToolsSandbox Promise A fault: cleanup marks completed while provider create is still unseen/creating."),
 ]
 for fault, promise_name, own, also, budget, note in FAULTS:
     case(f"fault.{fault}", "fault", "safety", [own], f"Deliberate fault, breaks {promise_name}. {note}",
@@ -592,6 +610,10 @@ witness("wit.giveup-index-lossy-replay", "W_NoLossyReplay",
 witness("wit.fresh-by-design", "W_NoFreshByDesign",
         "A later turn of a session that never saved a turn creates a fresh session and leaves the store alone.",
         Head0="none", BStop=1)
+witness("wit.sbx-delete-during-acquire", "W_NoSbxDeleteDuringAcquire",
+        "ToolsSandbox Promise A witness: delete arrives while acquire is pending, late reply is rejected, "
+        "unconfirmed release retries, and cleanup finishes after permanent closure.",
+        MaxTurn=1, SbxKind="dedicated", BDel=1)
 
 
 def tla(value):

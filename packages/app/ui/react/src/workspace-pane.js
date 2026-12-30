@@ -1,5 +1,7 @@
 import React from "react";
 import { useControllerSelector } from "./use-controller-state.js";
+import { randomUuid } from "../../core/src/random-id.js";
+import { selectSessionToolsSandbox } from "../../core/src/selectors.js";
 import {
     WORKSPACE_CHANGED_EVENT,
     announceWorkspaceChange,
@@ -24,6 +26,11 @@ const h = React.createElement;
 const IMAGE_TYPES = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml", avif: "image/avif", bmp: "image/bmp", ico: "image/x-icon" };
 const MARKDOWN_NAME = /\.(md|markdown|mdx)$/i;
 const POLL_MS = 10_000;
+// Slow Git status re-check while paused on stopped compute (server answers without acquire).
+const STOPPED_POLL_MS = 60_000;
+// In a sandbox, each Git question is a few commands that the server writes down, so the timer asks less often. What the person
+// does here and the end of a turn ask at once.
+const SANDBOX_GIT_POLL_MS = 60_000;
 // While a turn runs and no folder is open yet: a session's first turn opens
 // its folders, so look again sooner than the regular poll.
 const OPENING_POLL_MS = 2_000;
@@ -130,6 +137,8 @@ export function locateToolPath(folders, toolPath) {
 }
 
 const joinPath = (dir, name) => (dir ? `${dir}/${name}` : name);
+/** The folder as the pane names it: a Windows session's own path, else root/folder. */
+const placeOf = (folder) => folder.displayPath ?? `${folder.root}${folder.folder ? `/${folder.folder}` : ""}`;
 const parentOf = (path) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
 const baseName = (path) => (path.includes("/") ? path.slice(path.lastIndexOf("/") + 1) : path);
 const extensionOf = (name) => (name.includes(".") ? name.slice(name.lastIndexOf(".") + 1).toLowerCase() : "");
@@ -166,7 +175,7 @@ export function workspaceErrorText(error) {
         case CODES.ROOT_UNAVAILABLE: return "This portal does not serve this folder.";
         case CODES.TIMEOUT: return "The folder did not answer in time.";
         case CODES.OUTSIDE: return "This points outside the folder, so it cannot be opened here.";
-        case CODES.BUSY: return "The portal is busy with other file calls. Try again in a moment.";
+        case CODES.BUSY: return "The folder is busy. Try again in a moment.";
         default: return error?.message || String(error || "Something went wrong.");
     }
 }
@@ -224,6 +233,7 @@ const BACK = ["M15 18l-6-6 6-6"];
 
 // The repository picker's value for "none picked".
 const NO_REPO = "\u0000none";
+const AGENT_WRITES_HERE = "The agent of this session writes here. It can only read the rest of your home folder.";
 // A second click on a selected folder within this time opens or closes it.
 const FOLDER_TOGGLE_MS = 8_000;
 // A diff shows side by side only when the viewer is this wide; narrower, inline (as VS Code does).
@@ -693,6 +703,8 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
     const editorHandle = React.useRef(null);
     const [infoError, setInfoError] = React.useState(null);
     const [folderId, setFolderId] = React.useState(null);
+    const folderRef = React.useRef(folderId);
+    folderRef.current = folderId;
     const [dirs, setDirs] = React.useState({});
     const [expanded, setExpanded] = React.useState(() => new Set());
     const [file, setFile] = React.useState(null);
@@ -775,6 +787,8 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
     const finishedCalls = Number(finishedText) || 0;
     const selectRunning = React.useCallback((state) => state.sessions?.byId?.[sessionId]?.status === "running", [sessionId]);
     const turnRunning = useControllerSelector(controller, selectRunning);
+    const isSandboxed = useControllerSelector(controller, (state) => selectSessionToolsSandbox(state, sessionId).kind !== "null");
+    const sandboxIsOver = useControllerSelector(controller, (state) => state.sessions.byId[sessionId]?.toolsSandbox?.isOver === true);
     // Files changed on disk by someone else (the agent, a shell, another
     // session) in the last minute, and the ones this pane changed itself.
     const [recent, setRecent] = React.useState({});
@@ -790,8 +804,12 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
     }, []);
     const dirsRef = React.useRef({});
 
+    // Counts what this pane wrote: Git shows it at once.
+    const [writes, setWrites] = React.useState(0);
     const call = React.useCallback(async (request) => {
-        const result = await transport.sessionWorkspaceFiles(sessionId, request);
+        // In a sandbox, Git runs as a command and needs an ID. A request that is sent again keeps it, so a checkout runs once.
+        const result = await transport.sessionWorkspaceFiles(sessionId, request?.op === "git" ? { ...request, operationId: randomUuid() } : request);
+        if (["write", "mkdir", "move", "delete"].includes(request?.op)) setWrites((count) => count + 1);
         if (["write", "mkdir", "move", "delete"].includes(request?.op)
             || (request?.op === "git" && (request.what === "checkout" || request.what === "restore"))) announceWorkspaceChange(sessionId, "pane");
         return result;
@@ -816,6 +834,12 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
     // The status itself always compares with HEAD in those two views.
     gitSinceRef.current = typeof gitSince === "string" && /^(commit|range):/.test(gitSince) ? null : gitSince;
     const gitOnRef = React.useRef(false);
+    // Pause periodic Git status polling while sandbox compute is stopped so the
+    // pane never wakes stopped compute or polls pointlessly every 10 s.
+    const gitComputeStoppedRef = React.useRef(false);
+    const lastStoppedGitCheckRef = React.useRef(0);
+    const gitAskedAtRef = React.useRef(0);
+    const gitAsk = React.useRef(0);
     // The repositories in each folder: the folder itself ("") and folders
     // inside it that hold .git (a clone in the person's own folder):
     // { [folderId]: { top, repos } }. And the one git shows, per folder.
@@ -831,8 +855,13 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
         }
     }, [call]);
     const loadGitStatus = React.useCallback(async (fid, since, repo = "") => {
+        gitAskedAtRef.current = Date.now();
+        const ask = gitAsk.current += 1;
+        // The person can pick another folder, repository or comparison before the answer comes. Only the answer to the newest question counts.
+        const isShown = () => ask === gitAsk.current && folderRef.current === fid && gitRepoRef.current === repo;
         try {
             const result = await call({ op: "git", folder: fid, what: "status", ...(repo ? { repo } : {}), ...(since ? { since } : {}) });
+            if (!isShown()) return;
             setGitStatus({ folderId: fid, repo, since: since ?? null, result });
             // The open diff's file left its group (it was committed, staged,
             // unstaged or reverted): close it rather than show a wrong diff.
@@ -847,6 +876,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
                 }
             }
         } catch (error) {
+            if (!isShown()) return;
             setGitStatus((previous) => (previous?.folderId === fid && previous.repo === repo ? { ...previous, error } : { folderId: fid, repo, since: since ?? null, result: null, error }));
         }
     }, [call]);
@@ -1322,13 +1352,25 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
         });
     }, [loadDir]);
 
-    const refresh = React.useCallback(async () => {
+    const refresh = React.useCallback(async ({ forceGit = false, skipGit = false } = {}) => {
         await loadFolders({ quiet: true });
-        if (!folderId) return;
+        if (!folderId || folderRef.current !== folderId) return;
         const keys = [dirKey(folderId, ""), ...[...expanded].filter((key) => key.startsWith(`${folderId}\u0000`))];
+        const now = Date.now();
+        const stoppedRecheckDue = gitComputeStoppedRef.current
+            && (now - lastStoppedGitCheckRef.current >= STOPPED_POLL_MS);
+        const shouldPollGit = gitOnRef.current
+            && gitRepoRef.current !== null
+            && !skipGit
+            && (forceGit || !gitComputeStoppedRef.current || stoppedRecheckDue);
+        if (shouldPollGit && gitComputeStoppedRef.current) {
+            lastStoppedGitCheckRef.current = now;
+        }
         await Promise.all([
             ...[...new Set(keys)].map((key) => loadDir(folderId, key.slice(folderId.length + 1))),
-            gitOnRef.current && gitRepoRef.current !== null ? loadGitStatus(folderId, gitSinceRef.current, gitRepoRef.current) : null,
+            shouldPollGit
+                ? loadGitStatus(folderId, gitSinceRef.current, gitRepoRef.current)
+                : null,
         ]);
     }, [loadFolders, folderId, expanded, loadDir, loadGitStatus]);
 
@@ -1460,24 +1502,35 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
         if (from.folderId === toFolderId && (toPath === from.path || toDir === from.path || toDir.startsWith(`${from.path}/`))) return false;
         markMine(from.folderId, from.path);
         markMine(toFolderId, toPath);
-        let ok = false;
         try {
             await track(call({ op: "move", folder: from.folderId, path: from.path, toFolder: toFolderId, toPath }));
             followMove(from.folderId, from.path, toFolderId, toPath);
-            ok = true;
-        } catch (error) {
-            fail(error);
+            return true;
+        } finally {
+            loadDir(from.folderId, parentOf(from.path));
+            loadDir(toFolderId, toDir);
         }
-        loadDir(from.folderId, parentOf(from.path));
-        loadDir(toFolderId, toDir);
-        return ok;
-    }, [track, call, fail, loadDir, markMine, followMove]);
+    }, [track, call, loadDir, markMine, followMove]);
 
-    // Several items dragged at once.
+    // Several items dragged at once. One notice says all: what moved, and for the others the name and the reason.
     const moveEntries = React.useCallback(async (items, toFolderId, toDir) => {
-        let moved = 0;
-        for (const item of items) if (await moveEntry(item, toFolderId, toDir)) moved++;
-        if (moved) say(moved === 1 ? `Moved ${baseName(items[0].path)}` : `Moved ${moved} items`);
+        const moved = [];
+        const refused = new Map();
+        for (const item of items) {
+            const name = baseName(item.path);
+            try {
+                if (await moveEntry(item, toFolderId, toDir)) moved.push(name);
+            } catch (error) {
+                const reason = workspaceErrorText(error);
+                refused.set(reason, [...(refused.get(reason) ?? []), name]);
+            }
+        }
+        const done = moved.length === 1 ? `Moved ${moved[0]}` : `Moved ${moved.length} items`;
+        if (refused.size) {
+            const sentence = (text) => `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? "" : "."}`;
+            say([...(moved.length ? [`${done}.`] : []), ...[...refused].map(([reason, names]) =>
+                `${names.length > 3 ? `${names.length} items` : names.join(", ")} ${names.length === 1 ? "was" : "were"} not moved. ${sentence(reason)}`)].join(" "), "error");
+        } else if (moved.length) say(done);
         setPicked(new Set());
     }, [moveEntry, say]);
 
@@ -1631,9 +1684,11 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
     }, [dialog, visible]);
 
     // ── Checking for changes: new folders, changed listings, the open file changed on disk ──
-    const checkOnce = React.useCallback(async () => {
-        await refresh();
-        const shownDiff = diffRef.current;
+    // `timed`: nobody did anything, only time passed or a tool call of the agent ended.
+    const checkOnce = React.useCallback(async ({ timed }) => {
+        const skipGit = timed && isSandboxed && Date.now() - gitAskedAtRef.current < SANDBOX_GIT_POLL_MS;
+        await refresh({ skipGit });
+        const shownDiff = skipGit ? null : diffRef.current;
         const live = (side) => side?.rev === "WORKTREE" || side?.rev === "INDEX";
         if (shownDiff && !shownDiff.loading && !shownDiff.error && (live(shownDiff.left) || live(shownDiff.right))) openDiff(shownDiff, { quiet: true });
         const current = fileRef.current;
@@ -1659,24 +1714,51 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
         } catch {
             // Gone or unreadable: the next open shows why.
         }
-    }, [refresh, call, say, openFile, openDiff]);
+    }, [refresh, call, say, openFile, openDiff, isSandboxed]);
     // One check at a time: on a folder that hangs, checks would pile up.
     const checking = React.useRef(false);
-    const checkNow = React.useCallback(async () => {
-        if (checking.current) return;
+    // In a sandbox, the next check can be a minute away: what happens during a check is asked right after it.
+    const askAgain = React.useRef(false);
+    // The check that waits is for the folder shown then, not for the one shown when the first check began.
+    const latestCheck = React.useRef(checkOnce);
+    latestCheck.current = checkOnce;
+    const checkNow = React.useCallback(async ({ timed = false } = {}) => {
+        if (checking.current) {
+            if (isSandboxed && !timed) askAgain.current = true;
+            return;
+        }
         checking.current = true;
         try {
-            await checkOnce();
+            await checkOnce({ timed });
+            while (askAgain.current) {
+                askAgain.current = false;
+                await latestCheck.current({ timed: false });
+            }
         } finally {
             checking.current = false;
         }
-    }, [checkOnce]);
+    }, [checkOnce, isSandboxed]);
 
     React.useEffect(() => {
         if (!visible || !supported || !sessionId || infoError) return undefined;
-        const timer = setInterval(() => { if (!document.hidden) checkNow(); }, POLL_MS);
+        const timer = setInterval(() => { if (!document.hidden) checkNow({ timed: true }); }, POLL_MS);
         return () => clearInterval(timer);
     }, [visible, supported, sessionId, infoError, checkNow]);
+
+    // In a sandbox: a change made here, another list of the side column, and the return to this browser tab ask at once.
+    const shownSoFar = React.useRef({ writes, sideTab });
+    React.useEffect(() => {
+        const before = shownSoFar.current;
+        shownSoFar.current = { writes, sideTab };
+        if (isSandboxed && visible && (before.writes !== writes || before.sideTab !== sideTab)) checkNow();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [writes, sideTab]);
+    React.useEffect(() => {
+        if (!isSandboxed || !visible) return undefined;
+        const onShown = () => { if (!document.hidden) checkNow(); };
+        document.addEventListener("visibilitychange", onShown);
+        return () => document.removeEventListener("visibilitychange", onShown);
+    }, [isSandboxed, visible, checkNow]);
 
     const retryable = Boolean(infoError) && ![403, 404].includes(Number(infoError?.status)) && infoError?.code !== CODES.DISABLED;
     React.useEffect(() => {
@@ -1713,13 +1795,14 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
         };
     }, [visible, supported, infoError, sessionId, checkNow]);
 
-    // A tool call finished: refresh now rather than at the next poll.
+    // A tool call finished: refresh now rather than at the next poll (and re-check Git if compute woke).
     const lastFinished = React.useRef(finishedCalls);
     React.useEffect(() => {
         if (finishedCalls === lastFinished.current) return undefined;
         lastFinished.current = finishedCalls;
+        gitComputeStoppedRef.current = false;
         if (!visible || !supported || infoError) return undefined;
-        const timer = setTimeout(() => { checkNow(); }, 400);
+        const timer = setTimeout(() => { checkNow({ timed: true }); }, 400);
         return () => clearTimeout(timer);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [finishedCalls, visible, supported, infoError]);
@@ -1759,6 +1842,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
     }, [visible, gitOn, folderId, gitRepos, loadGitRepos]);
     const gitHere = gitStatus?.folderId === folderId && gitStatus.repo === gitRepo ? gitStatus : null;
     const gitResult = gitHere?.result ?? null;
+    gitComputeStoppedRef.current = Boolean(gitResult?.computeStopped === true);
     // While a repository's status loads (another repository was picked), the
     // git tabs stay: hiding them moved the tree under the pointer, and the
     // second click of a double-click landed on another folder.
@@ -1868,11 +1952,13 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
             put({ folderId: fid, sha, loading: false, error });
         }
     }, [call, folderId, gitRepo, closeDiff]);
-    // A turn that ended without a tool call can still have changed files.
+    // A turn that ended (even without a tool call) can have restarted compute or changed files.
     const wasRunning = React.useRef(turnRunning);
     React.useEffect(() => {
+        const changed = wasRunning.current !== turnRunning;
         const ended = wasRunning.current && !turnRunning;
         wasRunning.current = turnRunning;
+        if (changed) gitComputeStoppedRef.current = false;
         if (!ended || !visible || !supported || infoError) return undefined;
         // The turn may have cloned a repository: look for them again.
         if (folderId && gitOnRef.current) loadGitRepos(folderId);
@@ -1880,6 +1966,13 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
         return () => clearTimeout(timer);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [turnRunning]);
+    // If folder info reports compute running again while Git polling was paused, resume Git status immediately.
+    React.useEffect(() => {
+        if (info?.computeState === "running" && gitComputeStoppedRef.current && visible && gitOn && folderId && gitRepo !== null) {
+            gitComputeStoppedRef.current = false;
+            loadGitStatus(folderId, statusSince, gitRepo);
+        }
+    }, [info?.computeState, visible, gitOn, folderId, gitRepo, statusSince, loadGitStatus]);
     const gitMarks = React.useMemo(
         () => (gitReady && gitResult ? gitTreeMarks((gitResult.files || []).map((f) => ({ ...f, path: inRepo(gitRepo, f.path) }))) : null),
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2010,6 +2103,13 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
         if (key) treeRef.current?.querySelector(`[data-key="${encodeURIComponent(key)}"]`)?.focus();
     };
     const pickedItems = () => shownRows.filter((row) => picked.has(row.key)).map((row) => ({ folderId: row.fid, path: row.path, isDir: row.dir }));
+    // Renaming, moving and deleting change the folder that holds the item, so not in a read-only one. A `fixed` entry
+    // keeps its name and place, but takes new files: the folder that the session's sandbox has mounted, and those above it.
+    const staysIn = (holder, entry) => Boolean(holder?.readOnly || entry?.readOnly || entry?.fixed);
+    const canChange = (item) => {
+        const holder = dirs[dirKey(item.folderId, parentOf(item.path))];
+        return !staysIn(holder, holder?.entries?.find((entry) => entry.name === baseName(item.path)));
+    };
     // New file or folder, as in any file explorer: inside the picked folder,
     // or next to the picked file; at the top when nothing is picked.
     const newHere = (kind) => {
@@ -2068,7 +2168,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
             const raw = event.target?.getAttribute?.("data-key");
             const focused = raw ? shownRows.find((row) => row.key === decodeURIComponent(raw)) : null;
             const chosen = focused && !picked.has(focused.key) ? [{ folderId: focused.fid, path: focused.path, isDir: focused.dir }] : pickedItems();
-            const items = chosen.filter((item) => !dirs[dirKey(item.folderId, parentOf(item.path))]?.readOnly);
+            const items = chosen.filter(canChange);
             if (!items.length) return;
             event.preventDefault();
             setDialog({ kind: "delete", items });
@@ -2111,6 +2211,8 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
                 continue;
             }
             const readOnly = Boolean(entry.readOnly);
+            const fixed = staysIn(state, entry);
+            const agentWrites = dir && fid === folderId && folder?.writableSubfolder === entryPath;
             const gitLetter = gitMarks && !dir ? gitMarks.letter(entryPath) : null;
             const gitDot = gitMarks && dir ? gitMarks.dir(entryPath) : null;
             const row = { key, fid, path: entryPath, dir };
@@ -2127,14 +2229,14 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
                 "aria-selected": selected || isPicked || undefined,
                 tabIndex: (tabKey ? key === tabKey : shownRows.length === 1) ? 0 : -1,
                 onFocus: (event) => { if (event.target === event.currentTarget) setFocusKey(key); },
-                draggable: !readOnly,
+                draggable: !fixed,
                 title: entry.kind === "link" ? (entry.target === "outside" ? "A link to a place outside this folder" : "A link") : entryPath,
                 onClick: (event) => onRowClick(event, row),
                 onKeyDown: (event) => {
                     // Keys on the row's own buttons are theirs.
                     if (event.target !== event.currentTarget) return;
                     if (event.key === "Enter") (dir ? toggleDir(fid, entryPath) : openFile(fid, entryPath));
-                    if (event.key === "F2" && !readOnly) setInline({ kind: "rename", folderId: fid, path: entryPath });
+                    if (event.key === "F2" && !fixed) setInline({ kind: "rename", folderId: fid, path: entryPath });
                     // Moving around, as in any file tree.
                     const index = shownRows.findIndex((shown) => shown.key === key);
                     const to = {
@@ -2153,7 +2255,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
                 },
                 onDragStart: (event) => {
                     // A picked row carries every picked row with it.
-                    const items = isPicked && picked.size > 1 ? pickedItems().map(({ folderId, path: p }) => ({ folderId, path: p })) : [{ folderId: fid, path: entryPath }];
+                    const items = isPicked && picked.size > 1 ? pickedItems().filter(canChange).map(({ folderId, path: p }) => ({ folderId, path: p })) : [{ folderId: fid, path: entryPath }];
                     event.dataTransfer.setData("application/x-ps-workspace-path", JSON.stringify(items.length === 1 ? items[0] : items));
                     event.dataTransfer.effectAllowed = "move";
                 },
@@ -2179,13 +2281,16 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
             gitLetter ? h("span", { className: `ps-ws-git-letter is-git-${gitLetter}`, title: GIT_WORDS[gitLetter] }, gitLetter) : null,
             gitDot ? h("span", { className: `ps-ws-git-dot is-git-${gitDot}`, title: `${GIT_DOT_WORDS[gitDot]}: see the Changes tab` }) : null,
             dir && fid === folderId && repoRoots.has(entryPath) ? h("span", { className: `ps-ws-repo-mark${entryPath === gitRepo ? " is-shown" : ""}`, title: entryPath === gitRepo ? "A git repository: the one git shows now" : "A git repository: click to show its git" }, h(Icon, { d: BRANCH, size: 11 })) : null,
+            // A button, because a finger gets no tooltip.
+            agentWrites ? h("button", { type: "button", className: "ps-ws-agent-writes", title: AGENT_WRITES_HERE, "aria-label": AGENT_WRITES_HERE,
+                onClick: (event) => { event.stopPropagation(); say(AGENT_WRITES_HERE); } }, h(Icon, { d: PENCIL, size: 11 })) : null,
             readOnly ? h("span", { className: "ps-ws-row-lock", title: "Read-only" }, h(Icon, { d: LOCK, size: 11 })) : null,
             h("span", { className: "ps-ws-row-actions", onClick: (event) => event.stopPropagation() },
                 dir && !readOnly ? h("button", { type: "button", title: "New file here", "aria-label": `New file in ${entry.name}`, onClick: () => { if (!open) toggleDir(fid, entryPath); setInline({ kind: "newFile", folderId: fid, dir: entryPath }); } }, h(Icon, { d: PLUS_FILE, size: 12 })) : null,
                 dir && !readOnly ? h("button", { type: "button", title: "Upload here", "aria-label": `Upload into ${entry.name}`, onClick: () => { uploadDir.current = entryPath; uploadInput.current?.click(); } }, h(Icon, { d: UPLOAD, size: 12 })) : null,
                 h("button", { type: "button", title: dir ? "Download as .zip" : "Download", "aria-label": `Download ${entry.name}`, onClick: () => downloadEntry(fid, entryPath, dir) }, h(Icon, { d: DOWNLOAD, size: 12 })),
-                !readOnly ? h("button", { type: "button", title: "Rename", "aria-label": `Rename ${entry.name}`, onClick: () => setInline({ kind: "rename", folderId: fid, path: entryPath }) }, h(Icon, { d: PENCIL, size: 12 })) : null,
-                !readOnly ? h("button", { type: "button", title: "Delete", "aria-label": `Delete ${entry.name}`, onClick: () => setDialog({ kind: "delete", items: [{ folderId: fid, path: entryPath, isDir: dir }] }) }, h(Icon, { d: TRASH, size: 12 })) : null)));
+                !fixed ? h("button", { type: "button", title: "Rename", "aria-label": `Rename ${entry.name}`, onClick: () => setInline({ kind: "rename", folderId: fid, path: entryPath }) }, h(Icon, { d: PENCIL, size: 12 })) : null,
+                !fixed ? h("button", { type: "button", title: "Delete", "aria-label": `Delete ${entry.name}`, onClick: () => setDialog({ kind: "delete", items: [{ folderId: fid, path: entryPath, isDir: dir }] }) }, h(Icon, { d: TRASH, size: 12 })) : null)));
             if (open) rows.push(h(React.Fragment, { key: `${entryPath}/` }, renderDir(fid, entryPath, depth + 1)));
         }
         if (state.truncated) rows.push(h("div", { key: "__more", className: "ps-ws-row is-muted", style: { paddingLeft: 22 + depth * 14 } }, "More files are not shown."));
@@ -2824,7 +2929,8 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
                 className: `ps-ws-chip${f.id === folderId ? " is-on" : ""}`,
                 "aria-selected": f.id === folderId,
                 disabled: !f.available,
-                title: f.available ? `${f.root}${f.folder ? `/${f.folder}` : ""}`
+                title: f.available ? placeOf(f)
+                    : f.missing ? "The session's sandbox runs without this folder now. It has it after its next start, if the folder can be reached then."
                     : f.opened === false ? "The session's worker has not opened this folder yet. It opens at the session's next turn."
                     : `This portal does not serve the "${f.root}" root`,
                 onClick: () => switchFolder(f.id),
@@ -2833,8 +2939,21 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
             h("span", null, f.name),
             f.role === "working" ? h("span", { className: "ps-ws-chip-note" }, "working folder") : f.home ? h("span", { className: "ps-ws-chip-note" }, "your folder") : null))),
         folder ? h("div", { className: "ps-ws-toolbar" },
-            h("span", { className: "ps-ws-folder-path", title: `${folder.root}${folder.folder ? `/${folder.folder}` : ""}` }, `${folder.root}${folder.folder ? `/${folder.folder}` : ""}`),
+            h("span", { className: `ps-ws-folder-path${folder.displayPath ? " is-windows" : ""}`, title: placeOf(folder) }, placeOf(folder)),
+            folder.displayPath ? h("button", {
+                type: "button", className: "ps-ws-icon-btn", title: "Copy path", "aria-label": "Copy path",
+                onClick: () => Promise.resolve().then(() => navigator.clipboard.writeText(folder.displayPath)).then(() => say("Copied the path"), () => say("Could not copy the path", "error")),
+            }, h(Icon, { d: COPY, size: 13 })) : null,
             rootReadOnly ? h("span", { className: "ps-ws-pill" }, "Read-only") : null,
+            (info?.computeState === "stopped" || info?.computeState === "stopping") && !(gitOn && gitResult?.repo && gitResult.computeStopped === true)
+                ? h("span", {
+                    className: "ps-ws-pill ps-ws-compute-stopped",
+                    title: info.computeState === "stopping"
+                        ? "Sandbox compute is stopping; files remain accessible."
+                        : sandboxIsOver ? "The session is over, so its sandbox does not start again. Files remain accessible."
+                            : "Sandbox compute is stopped; files remain accessible and compute will start on the next turn.",
+                }, info.computeState === "stopping" ? "Compute stopping" : "Compute stopped")
+                : null,
             gitOn && (repoChoices.length > 1 || noRepoPicked) ? h("select", {
                 className: `ps-ws-git-repo-select${noRepoPicked ? " is-none" : ""}`,
                 "aria-label": "Repository",
@@ -2862,6 +2981,11 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
                 gitResult.behind ? h("span", { className: "ps-ws-branch-ab" }, `↓${gitResult.behind}`) : null,
                 gitResult.upstream && !gitResult.ahead && !gitResult.behind ? h("span", { className: "ps-ws-branch-ab", "aria-label": `in sync with ${gitResult.upstream}` }, "✓") : null,
                 gitResult.branch && !gitResult.upstream ? h("span", { className: "ps-ws-branch-ab" }, "not pushed") : null)
+            : gitOn && gitResult?.repo && gitResult.computeStopped === true
+                ? h("span", {
+                    className: "ps-ws-pill ps-ws-compute-stopped",
+                    title: gitResult.reason || "Sandbox compute is stopped.",
+                }, "Compute stopped")
             : gitOn && gitResult?.repo && gitResult.available === false ? h("span", { className: "ps-ws-pill", title: gitResult.reason || "" }, "Git off")
             : null,
             gitReady && gitResult && gitResult.branch === null && gitResult.previousBranch ? h("button", {
@@ -2892,8 +3016,9 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
                 title: "Refresh",
                 "aria-label": "Refresh",
                 onClick: () => {
+                    gitComputeStoppedRef.current = false;
                     if (folderId && gitOn) loadGitRepos(folderId);
-                    refresh();
+                    refresh({ forceGit: true });
                 },
             }, h(Icon, { d: REFRESH })),
             h("input", {
@@ -2907,6 +3032,9 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
                     event.currentTarget.value = "";
                 },
             })) : null,
+        // The reason is the tooltip of "Git off". A finger gets no tooltip, so on a touch screen it is text.
+        folder && gitOn && gitResult?.repo && gitResult.available === false && gitResult.computeStopped !== true && gitResult.reason
+            ? h("div", { className: "ps-ws-git-off-reason" }, gitResult.reason) : null,
         h("div", {
             className: "ps-ws-main",
             ref: mainRef,
@@ -2982,8 +3110,9 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
                             h("button", {
                                 type: "button",
                                 className: "ps-ws-btn is-danger",
-                                disabled: picked.size === 0 || rootReadOnly,
-                                onClick: () => setDialog({ kind: "delete", items: pickedItems() }),
+                                // The keys, not pickedItems(): the rows are collected only after this bar is drawn.
+                                disabled: ![...picked].map((key) => key.split("\u0000")).some(([folderId, path]) => canChange({ folderId, path })),
+                                onClick: () => setDialog({ kind: "delete", items: pickedItems().filter(canChange) }),
                             }, "Delete"),
                             h("button", { type: "button", className: "ps-ws-btn", onClick: () => { setPicked(new Set()); setSelectMode(false); } }, "Clear")) : null,
                         h("div", {
@@ -2996,7 +3125,9 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
                             onKeyDown: onTreeKeyDown,
                             ...(folder && !rootReadOnly ? dropProps(folder.id, "") : {}),
                         }, folder && !folder.available
-                            ? h("div", { className: "ps-ws-message" }, folder.opened === false
+                            ? h("div", { className: "ps-ws-message" }, folder.missing
+                                ? "The session's sandbox runs without this folder now."
+                                : folder.opened === false
                                 ? `${folder.root}${folder.folder ? `/${folder.folder}` : ""} opens at the session's next turn.`
                                 : `This portal does not serve the "${folder.root}" root.`)
                             : folder ? renderDir(folder.id, "", 0) : null)))),

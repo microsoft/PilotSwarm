@@ -1,7 +1,7 @@
 [
   {
     "path": "src/cms-migrations.ts",
-    "blob": "0c43685fae145ea9eb9f1bcae7ea477e0d4f1e2c"
+    "blob": "461e84dad9adfa929497625cf68fd9db42379b5e"
   },
   {
     "path": "src/facts-migrations.ts",
@@ -288,6 +288,34 @@
     "blob": "ddc6e053cfa9ab08b2f6c959ba7c8c7bbc360d66"
   },
   {
+    "path": "src/migrations/0115_diff.md",
+    "blob": "358b185ce2029a549b1dd816ab4f78b406cafb25"
+  },
+  {
+    "path": "src/migrations/0117_diff.md",
+    "blob": "2c7e557b238bf4bc023243e75564b22c324caeb9"
+  },
+  {
+    "path": "src/migrations/0118_diff.md",
+    "blob": "d7a8f3d5acc429b67e33c59552911d370c96e9d1"
+  },
+  {
+    "path": "src/migrations/0120_diff.md",
+    "blob": "4b9451aa847fb0b0e8d03ac2b68ac5882a8f5868"
+  },
+  {
+    "path": "src/migrations/0123_diff.md",
+    "blob": "d5b2f041c9f9ebc8f461faeb282c85f7ddf01628"
+  },
+  {
+    "path": "src/migrations/0124_diff.md",
+    "blob": "a8329cfa4380df73b764ea2e99113ab4456b5863"
+  },
+  {
+    "path": "src/migrations/0125_diff.md",
+    "blob": "836eb99ce0931775cb92ad1238f901e314005e97"
+  },
+  {
     "path": "src/migrations/base-agent-v2-0079.ts",
     "blob": "43e8d89bb3bb63bbfd93992f99d3d93f3ccb8c1d"
   },
@@ -318,6 +346,10 @@
   {
     "path": "src/migrations/decision-provider-identity-0100.ts",
     "blob": "9416f3792d441f352141b03e38382036dff8aeb2"
+  },
+  {
+    "path": "src/migrations/extension-storage-0125.ts",
+    "blob": "6650ff40b9d729e31290f55ccf18511b0f682298"
   },
   {
     "path": "src/migrations/facts-0003_diff.md",
@@ -388,6 +420,34 @@
     "blob": "2eb04769fb806fb7357f031bd91353d9d45c5a8d"
   },
   {
+    "path": "src/migrations/tools-sandbox-cleanup-guard-text-0121.ts",
+    "blob": "3fdb3ac1da91656cdf2b39812fb1a72588c0739f"
+  },
+  {
+    "path": "src/migrations/tools-sandbox-cleanup-run-generation-0122.ts",
+    "blob": "5a342bf78ee16fd413e9308e711e1509888efb44"
+  },
+  {
+    "path": "src/migrations/tools-sandbox-cleanup-workflow-0119.ts",
+    "blob": "29ad027cf2ba8590f3a90180242fe86a6efbf5d7"
+  },
+  {
+    "path": "src/migrations/tools-sandbox-compute-stop-0117.ts",
+    "blob": "4d287a5d15c952f8ac0b2efb2aeef3221b8d0f10"
+  },
+  {
+    "path": "src/migrations/tools-sandbox-flag-0123.ts",
+    "blob": "e6432344b1ce81a4d12f0ca9b07a672247278e84"
+  },
+  {
+    "path": "src/migrations/tools-sandbox-lifetime-0115.ts",
+    "blob": "12ef42722461d4c0959d859cfc8beef8b61a9ff6"
+  },
+  {
+    "path": "src/migrations/tools-sandbox-over-0124.ts",
+    "blob": "c257e77f0869e9275c68190b4848817768cfec68"
+  },
+  {
     "path": "src/migrations/turn-control-0082.ts",
     "blob": "11b3741a97fa5ec718797e5bbdd550606cb3d239"
   },
@@ -410,6 +470,10 @@
   {
     "path": "src/migrations/workflow-0088.ts",
     "blob": "7bd2b824670657af598f8d0006e12605926239c0"
+  },
+  {
+    "path": "src/migrations/workflow-admission-seq-0120.ts",
+    "blob": "a9eabe4f80f32364ac4bec47ba6790802845a981"
   },
   {
     "path": "src/migrations/workflow-approvals-0091.ts",
@@ -442,5 +506,9 @@
   {
     "path": "src/migrations/workflow-tool-readmission-0113.ts",
     "blob": "25b84e1b7802c063ddf00223ebd7f3fda0b9c0a8"
+  },
+  {
+    "path": "src/migrations/workflow-unlimited-runs-0118.ts",
+    "blob": "8375c55ae70ae09e585ed99f60caf0b9749e3ae8"
   }
 ]

@@ -989,7 +989,7 @@ states:
 | Inputs | `inputs.schema` is a JSON Schema 2020-12 document. A start whose inputs do not match is refused. |
 | Size limits | YAML and a state's output at most 256 KiB. Carry at most 64 KiB; the combined `{ carry, result }` at most 256 KiB of canonical UTF-8 JSON. An oversized wrapper fails the receiver with `invalid_input` before input mapping. Store larger data as a fact or artifact and pass its key. The `workflow-limits` skill lists every limit a run meets. |
 | Child results | A child's `WorkflowEnded@1` carries its whole output up to 195,584 bytes (outputs from about 16 KiB up used to arrive as metadata only, `outputTruncated: true`). The received value, passed on as is with a carry of up to 64 KiB, fits the next state's 256 KiB input; the next state's own input mapping and later limits are still checked as usual. A fan-out parent that passes whole outputs on can fail a parallel join (256 KiB, `invalid_output`), a collecting script's output (256 KiB), a `send` (16 KiB, `invalid_input`) or its run output (256 KiB). Keep only what you need from each child; a script reads the whole result with `child_workflows` `read` `full_output: true`. Saving warns `WORKFLOW_ENDED_WHOLE_OUTPUT` (`compiler.ts` `warnWholeChildOutputs`) when a whole output reaches a `send` or `request` message, a branch output joined with others, or (two or more) a root terminal's output with no mapping in between: through waits with no `input:` or carry, and through `${states.<receive>.output}` of a single-contract receive. |
-| Run limits | `limits.maxNodeExecutions` (default 1,000, at most 10,000) bounds the visits of a run, so a loop cannot run forever. `limits.timeoutSeconds` is an optional deadline of up to 30 days. |
+| Run limits | `limits.maxNodeExecutions` (default 1,000, at most 10,000) bounds the visits of a run. A definition may set it to `unlimited` only when it uses `script`, `wait`, `decision`, `messaging` send and receive, and `terminal` states. Such a run deletes older step visits, keeps the newest 500 and keeps its inputs for 24 hours, or longer while the Workflow that sent one does not know that it arrived. `limits.timeoutSeconds` is an optional deadline of up to 30 days. |
 
 The `workflow-reference` skill has every field of every state type. A type
 the compiler does not know is refused with the types it takes and, when one
@@ -1414,7 +1414,8 @@ The surfaces take the same arguments:
   ended (never `supply`). A reused `spawn` whose child was cancelled when the
   source ended moves the cut back to that `spawn` (or its `parallel` step),
   and every step after it runs again.
-- A re-run carries only unread messages. To keep a message a step already
+- A re-run carries only unread messages, and none that is older than 24
+  hours. To keep a message a step already
   received, re-run from the step after it.
 - Answered approvals before the cut are reused only by the owner starting
   directly (`403 RERUN_APPROVAL_REUSED` for an agent session, a call with
@@ -1906,6 +1907,81 @@ guidance says so. A person's save or Start through the portal or MCP is
 refused the same way when that process turns scripts off too; when only the
 workers do, such a run fails at its first script node, with the setting named.
 
+A session with a sandbox adds one more check (`workflow/sandbox-scripts.ts`):
+each new Start of a definition with a script node asks the provider for
+`supportsScripts`, for the version that will run. `false` refuses the Start
+(`WORKFLOW_SCRIPTS_NOT_IN_SANDBOX`, HTTP 422) before anything is written. A
+repeated request is answered from its receipt. If the host has no such provider,
+or the provider does not answer, the script node reports the problem when it runs.
+A paused run needs a sure answer (`resume`, `readmit`): `false` and no answer
+(`WORKFLOW_SANDBOX_UNKNOWN`, HTTP 503) leave it paused. For a readmission that a
+person asks for, the portal refuses only `false`, and the Worker that applies it
+asks again. So a portal without the provider of the sandbox cannot resume such a
+run; the agent of the session can. The answer counts only for the run as it was
+then: if it changed, `resume` asks again, at most three times (`RUN_CHANGED`, HTTP
+409). A repeated `resume` with the same operation ID gets its first answer without
+a question.
+
+The scripts of such a run start as the orchestration `workflow-sandbox-script`,
+not as `workflow-effect`. Its activity uses the Workflow's session as its
+Duroxide session key, so one Worker runs all scripts of that Workflow, also at
+the same time, while it lives. This decides the place only; it is no lock. If
+the same Worker gets a step a second time, that delivery takes the answer of the
+first one. After the answer `{ kind: "wait" }`, the orchestration asks again after
+a durable timer (1, 2, 4, 8, 15, then 30 seconds), so a waiting script takes no
+activity slot.
+
+`workflow/sandbox-runner.ts` runs one attempt: it ends older attempts of the step
+with proof, and takes a place in the sandbox. It looks once more for calls of older
+attempts and ends them. Then the database admits the attempt (`store.enterScript`
+with `after` and `leaseEpoch`), and the script gets answers to its requests. The
+second look finds what a lost Worker wrote before this one had the channel.
+Nothing is resumed. A lost attempt answers `wait`, and the next activity starts
+the next one, at most three for a step. An old attempt starts no tool
+and stores no result (`completeNode` with `attempt`). The database writes a call only
+while the step waits and has this attempt (`workflowStep`). A tool that runs on the
+Worker has no such row: `store.readScriptAttempt` is asked directly before it starts.
+What was admitted before the claim can still have its effect a moment later.
+Each outcome carries its attempt, also a pause after a tool change
+(`pauseForToolChange`) and a failure before the first attempt. The time of the
+step limits everything, also the opening of the tools and the timer after `wait`.
+An answer without an attempt, for example a failed activity, never decides the
+step: the orchestration asks again. After 70 minutes of such waits, no attempt can
+still be right, and the step fails with the last error. An execution gives its
+slot back at the latest two minutes after the end of the time of its step, also if
+the sandbox or the database does not answer.
+
+Only the start of a step and the end of a run may take the sandbox channel of the
+Workflow, and each takes it once. The start takes it only while the step waits and has
+no newer attempt than the one that this execution saw. Its order to end the calls of
+older attempts has the same condition, and never names a newer call. A running script gives its own epoch with each
+tool call, end and read. If the channel has another epoch, also a newer one of
+the same Worker, it gets `STALE_EPOCH`.
+
+A step succeeds only with the proof that nothing of its script is left
+(`endOwn`). After a failure, a timeout or a cancellation, it keeps that result, and an
+error names what is left. The activity `collect` orders the end of all open commands of
+a decided step (`store.stepsWithOpenCommands`), and answers its result as `held` while
+one is open. The controller 1.5.0 holds it only if it leads to another step. If an
+end has a wrong output, that error waits in the same way before the catch-all step. It asks
+again after 1, 2, 4, 8, 16 and then at most 30 seconds.
+
+Who runs the command ends it. If that Worker is gone, the Cleanup Workflow does: a call
+with a result at once, one without a result a minute after the order. A deployment
+without the Cleanup Workflow (`disableManagementAgents`) then holds the run until its
+deadline, a Stop or a cancel. What is left after the run, `endRunScripts` ends, and what
+is older than 70 minutes the Cleanup Workflow ends. The end of an open call of a tool
+server can end the server that parallel scripts share. So it waits for their calls.
+Commands of the shell wait for nobody.
+
+If the sandbox refuses the agent or the child Workflow of a step for good (not
+`retryable`), the step fails at once with `unavailable`.
+
+All of them close a row by one rule (`rowAfter`): while its process runs, the row stays
+open. A write without
+a result becomes `unknown`, also when its process is gone. The model is
+`docs/formal/tools-sandbox/ToolsSandboxScript.tla`.
+
 `cron` and `cron_at` (stage 2.5, PR 235 `4b0ac3ca`): where the workers run
 scripts, `cron` says it wakes the agent only for work that
 needs its judgment, and that a check a script can do belongs in one Workflow
@@ -2096,6 +2172,12 @@ Each running script state holds one of the worker's activity slots
 (`PILOTSWARM_WORKER_CONCURRENCY`, 2 by default) for as long as its script
 runs, and agent turns use the same slots. Raise the setting, or keep scripts
 short, when workflows run beside busy agents.
+
+Scripts in a sandbox use at most two thirds of the slots of a worker, rounded
+down, and at least one (`activitySlots` of `registerWorkflow`): 8 of 12, 2 of 3,
+1 of 2. A session is bound to its worker, so its agent would otherwise wait until
+the scripts end. The next script gets the answer `wait`, as with a full sandbox,
+and holds no slot. Its wait counts for the time of its step.
 
 Size the slots for parallel states too. Each branch that runs a script holds
 a slot until the script ends. The controller's own steps (collecting results,

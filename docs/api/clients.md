@@ -28,6 +28,22 @@ your app's shape:
   `packages/sdk/api/src/protocol.js`; the reference doc is generated from
   it, and the portal server's routes are too.
 
+## ToolsSandbox parity across clients and agent tools
+
+Every surface exposes the same ToolsSandbox operations, parameter names, receipts,
+and refusal codes from `packages/sdk/api/src/protocol.js` via `TOOLS_SANDBOX_OPERATION_SPECS`:
+
+| Surface | Entry points |
+|---|---|
+| SDK & Web API | `PilotSwarmManagementClient` / `WebPilotSwarmManagementClient` (`listToolsSandboxProfiles`, `getToolsSandboxDefaults`, `setToolsSandboxDefault`, `createToolsSandbox`, `listToolsSandboxes`, `getToolsSandbox`, `detachToolsSandboxSession`, `deleteToolsSandbox`, `stopToolsSandboxCompute`, `restartToolsSandbox`, `retireToolsSandbox`, `listAdminContributions`, `invokeAdminOperation`) plus `toolsSandbox` on `createSession`, `createSessionForAgent`, and `createSessionForWorkflow`. |
+| MCP (`pilotswarm-mcp`) | Lower snake_case tools matching each agent-exposed operation (`list_tools_sandbox_profiles`, `create_tools_sandbox`, etc.), `stop_tools_sandbox_compute` and `restart_tools_sandbox` for a person, `toolsSandbox` on `create_session` and `create_session_for_workflow`, pinned `toolsSandbox` on `get_session_detail` / `list_sessions`, plus dynamic snake_case tools for startup-registered host `AdminContribution` operations when the caller holds admin authority. |
+| Built-in agent tools | An ordinary agent gets no tool that manages sandboxes. With a sandbox provider, a management agent (`agent-manager`, `generic-superagent`) whose human owner turned the flag `sessions.tools_sandbox` on receives the 8 owner-scoped snake_case tools (`list_tools_sandbox_profiles`, `get_tools_sandbox_defaults`, `set_tools_sandbox_default` for user scope, `create_tools_sandbox`, `list_tools_sandboxes`, `get_tools_sandbox`, `detach_tools_sandbox_session`, `delete_tools_sandbox`). Administrator operations (`retire_tools_sandbox`, deployment default, `list_admin_contributions`, `invoke_admin_operation`, and host `AdminContribution` tools) follow the `featureTools` precedent and reach a management agent only when an administrator owns it. Durable children inherit their parent's sandbox binding automatically. Manager `create_agent_session` accepts `toolsSandbox` for top-level sessions. |
+| Headless CLI (`pilotswarm`) | `pilotswarm sandboxes <profiles\|defaults\|create\|list\|get\|detach\|delete\|stop\|restart\|retire>`, `pilotswarm sessions <create\|list\|get\|delete>`, and `pilotswarm admin <list\|invoke\|<contribution-id> <operation>>`. |
+
+Authorization is always enforced in the service, never solely in a client.
+Without a startup-registered host `AdminContribution`, no host-specific
+administrative controls appear on any surface.
+
 ## Workers are the exception
 
 `PilotSwarmWorker` always connects directly to the datastore (`{ store }`).

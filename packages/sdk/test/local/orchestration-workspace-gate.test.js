@@ -1023,3 +1023,135 @@ describe("workspace gate: extra folders (section 4.10)", () => {
             + 'Your extra folders changed: added "logs" (root "logs", folder "svc", at /ws/logs/svc).');
     });
 });
+
+// The sandbox journal keeps the name as turn_id. So a list of calls and a Stop find the calls of all attempts of a turn.
+// TLA+: docs/formal/tools-sandbox/ToolsSandboxCallEnd.tla StartModel
+describe("the lasting name of a turn (orchestration 1.0.90)", () => {
+    beforeEach(() => { mockSession = null; mockManager = null; proxyConfigs = []; });
+    const names = (h) => h.turns.map((turn) => turn.opts.turnName);
+    const failure = { type: "error", message: "the model failed" };
+    const done = ran({ type: "completed", content: "ok" });
+
+    it("a retry after an error has a higher index and the same name; the next prompt has a new one", async () => {
+        const handler = await latestHandler();
+        const first = createHarness({ turnResults: [ran(failure)], queue: [prompt("build it")] });
+        const { input } = drive(handler(first.ctx, INPUT({ blobEnabled: true })), first);
+        const next = createHarness({ turnResults: [done, done], queue: [{ afterTurns: 1, msg: prompt("now test it") }] });
+        drive(handler(next.ctx, input), next);
+        const [name] = names(first);
+        expect(name).toMatch(/^[0-9a-f-]{36}$/);
+        expect(next.turns.map((turn) => turn.turnIndex)).toEqual([1, 2]);
+        expect(names(next)).toEqual([name, expect.not.stringMatching(name)]);
+    });
+
+    it.each([["its folder", refusal], ["the budget", budgetRefusal]])("a prompt that waits for %s keeps the name of its turn, also when a new message comes with it", async (_what, refuse) => {
+        const handler = await latestHandler();
+        const h = createHarness({ turnResults: [refuse(), done, done], queue: [prompt("first"), { afterTurns: 1, msg: prompt("second") }, { afterTurns: 2, msg: prompt("third") }] });
+        drive(handler(h.ctx, INPUT({ blobEnabled: true })), h);
+        const [name] = names(h);
+        expect(h.turns[1].opts.stashedPrompts).toEqual(["first"]);
+        expect(names(h)).toEqual([name, name, expect.not.stringMatching(name)]);
+    });
+
+    it("all prompts that wait have one name, also in the input of the next run", async () => {
+        const handler = await latestHandler();
+        const h = createHarness({ turnResults: [refusal(), budgetRefusal(), refusal()], queue: [prompt("first"), { afterTurns: 1, msg: prompt("second") }, { afterTurns: 2, msg: prompt("third") },
+            { afterTurns: 3, msg: JSON.stringify({ type: "cmd", cmd: "set_model", id: "c-1", args: { model: "fixture:other" } }) }] });
+        const { input } = drive(handler(h.ctx, INPUT({ blobEnabled: true })), h);
+        const [name] = names(h);
+        expect(input.budgetStash.map((held) => held.prompt)).toEqual(["first", "second", "third"]);
+        expect(input.heldTurnName).toBe(name);
+        expect(names(h)).toEqual([name, name, name]);
+    });
+
+    it("a refused timer turn keeps its name, although its text is thrown away: the next message goes on under it, and the one after that has a new one", async () => {
+        const handler = await latestHandler();
+        const first = createHarness({ turnResults: [ran({ type: "wait", seconds: 60, reason: "poll" }), ran(failure)], queue: [prompt("poll it")], fireTimers: 1 });
+        const { input } = drive(handler(first.ctx, INPUT({ blobEnabled: true })), first);
+        const [, timer] = names(first);
+        const next = createHarness({ turnResults: [budgetRefusal(), done, done], queue: [{ afterTurns: 1, msg: prompt("the budget is higher now, go on") }, { afterTurns: 2, msg: prompt("thank you") }] });
+        // The ids of a second harness begin again, so skip those of the first one.
+        for (let i = 0; i < 9; i += 1) next.resolve({ effect: "newGuid" });
+        drive(handler(next.ctx, input), next);
+        expect(names(next)).toEqual([timer, timer, expect.not.stringMatching(timer)]);
+    });
+
+    /** The calls of updateCmsState from now on, without the session id. */
+    const statesOf = (h) => {
+        const states = [], { resolve } = h;
+        h.resolve = (effect) => { if (effect?.effect === "manager.updateCmsState") states.push(effect.args.slice(1)); return resolve(effect); };
+        return states;
+    };
+    /** The retry of a failed timer turn that its folder refuses: the note of the turn waits, and no message does. */
+    const refusedTimerTurn = async (script) => {
+        const handler = await latestHandler();
+        const first = createHarness({ turnResults: [ran({ type: "wait", seconds: 60, reason: "poll" }), ran(failure)], queue: [prompt("poll it")], fireTimers: 1 });
+        const { input } = drive(handler(first.ctx, INPUT({ blobEnabled: true })), first);
+        const next = createHarness(script);
+        // The ids of a second harness begin again, so skip those of the first one.
+        for (let i = 0; i < 9; i += 1) next.resolve({ effect: "newGuid" });
+        const states = statesOf(next);
+        drive(handler(next.ctx, input), next);
+        return { timer: names(first)[1], next, states };
+    };
+
+    it.each([["the next try by itself", { fireTimers: 1 }], ["a new message", { queue: [{ afterTurns: 1, msg: prompt("how far are you?") }] }]])(
+        "a timer turn that waits for its folder keeps its name with its task: %s", async (_what, wake) => {
+            const { timer, next } = await refusedTimerTurn({ turnResults: [refusal(), done], ...wake });
+            expect(next.turns[1].opts.workspaceNotice).toContain("The 60 second wait is now complete.");
+            expect(names(next)).toEqual([timer, timer]);
+        });
+
+    it("the name stays with the task over two gates, and ends with its turn", async () => {
+        const { timer, next } = await refusedTimerTurn({ turnResults: [refusal(), budgetRefusal(), done, done], fireTimers: 2,
+            queue: [{ afterTurns: 3, msg: prompt("and now?") }] });
+        expect(names(next)).toEqual([timer, timer, timer, expect.not.stringMatching(timer)]);
+    });
+
+    it("a folder that is refused for good ends the turn: its write orders the end of its commands, and the next question has a new name", async () => {
+        const handler = await latestHandler();
+        const answer = { type: "completed", content: "Sandbox workspace refused.", notRun: true };
+        const { timer, next, states } = await refusedTimerTurn({ turnResults: [answer, done], queue: [{ afterTurns: 1, msg: prompt("what is the time?") }] });
+        expect(names(next)).toEqual([timer, expect.not.stringMatching(timer)]);
+        // It says which turn is over, so the same write ends nothing of a newer one when it comes late.
+        expect(states).toEqual([["idle", null, null, { closeControls: true, endedTurn: { name: timer, number: expect.stringMatching(/^0\.\d+$/) } }]]);
+
+        const ordinary = createHarness({ turnResults: [done], queue: [prompt("hello")] });
+        const none = statesOf(ordinary);
+        drive(handler(ordinary.ctx, INPUT({ blobEnabled: true })), ordinary);
+        expect(none, "a turn that ran wrote its end itself").toEqual([]);
+    });
+});
+
+// TLA+: docs/formal/session-consistency/TurnConsistency.tla Ack
+describe("a turn that did not run keeps everything that it was given (orchestration 1.0.90)", () => {
+    beforeEach(() => { mockSession = null; mockManager = null; proxyConfigs = []; });
+    const chart = prompt("Read this chart", { attachments: [{ filename: "chart.png", contentType: "image/png", sizeBytes: 10 }] });
+    const noAnswer = { type: "error", message: "the sandbox gave no answer", retryable: true };
+    const given = ({ opts }) => [opts.stashedPrompts ?? [], (opts.stashedAttachments ?? []).map((a) => a.filename), opts.workspaceNotice ?? ""];
+
+    it.each([["did not run", { notRun: true }, true], ["ran and lost its conversation", { conversationLost: true }, true], ["ran and failed", {}, false]])(
+        "after an attempt that %s, the retry gets the held prompt, its image and the folder note: %s", async (_what, more, keeps) => {
+            const handler = await latestHandler();
+            const first = createHarness({ turnResults: [budgetRefusal(), ran({ ...noAnswer, ...more })], queue: [chart, { afterTurns: 1, msg: prompt("please continue") }] });
+            const { input } = drive(handler(first.ctx, INPUT({ blobEnabled: true, workspaceNotice: "The working folder changed." })), first);
+            const [, attempt] = first.turns;
+            expect(given(attempt)).toEqual([["Read this chart"], ["chart.png"], expect.stringContaining("The working folder changed.")]);
+            const next = createHarness({ turnResults: [ran({ type: "completed", content: "ok" }), ran({ type: "completed", content: "ok" })], queue: [{ afterTurns: 1, msg: prompt("thanks") }] });
+            drive(handler(next.ctx, input), next);
+            const [retry, later] = next.turns;
+            expect(retry.prompt).toContain("please continue");
+            expect(given(retry)).toEqual(keeps ? given(attempt) : [[], [], ""]);
+            expect(given(later), "nothing is given twice").toEqual([[], [], ""]);
+        });
+
+    it("a session on the Worker without a folder of its own: a default folder is missing, then the turn runs without folders and waits: the held prompt is given once", async () => {
+        const handler = await latestHandler();
+        const h = createHarness({
+            turnResults: [refusal(), { type: "wait", seconds: 60, reason: "poll" }, { type: "completed", content: "ok" }],
+            queue: [chart, { afterTurns: 1, msg: prompt("please continue") }, { afterTurns: 2, msg: prompt("thanks") }],
+        });
+        drive(handler(h.ctx, INPUT({ config: { model: "fixture:model" } })), h);
+        expect(h.turns.map((turn) => given(turn)[0])).toEqual([[], ["Read this chart"], []]);
+    });
+});

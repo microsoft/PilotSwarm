@@ -32,6 +32,8 @@ import {
     WORKFLOW_AGENT_VERSION,
     WORKFLOW_AGENT_SESSION_END_NAME,
     WORKFLOW_AGENT_SESSION_END_VERSION,
+    WORKFLOW_SANDBOX_SCRIPT_NAME,
+    WORKFLOW_SANDBOX_SCRIPT_VERSION,
     WORKFLOW_ACTIVITIES,
 } from "../../dist/workflow/runtime.js";
 
@@ -110,9 +112,11 @@ test("workflow registers the controller at 1.0.0 and 1.1.0 and both frozen effec
         [WORKFLOW_CONTROLLER_NAME, "1.2.0"],
         [WORKFLOW_CONTROLLER_NAME, "1.3.0"],
         [WORKFLOW_CONTROLLER_NAME, "1.4.0"],
+        [WORKFLOW_CONTROLLER_NAME, "1.5.0"],
         [WORKFLOW_EFFECT_NAME, WORKFLOW_EFFECT_VERSION],
         [WORKFLOW_EFFECT_NAME, WORKFLOW_DECISION_EFFECT_VERSION],
         [WORKFLOW_EFFECT_NAME, WORKFLOW_SPAWN_EFFECT_VERSION],
+        [WORKFLOW_SANDBOX_SCRIPT_NAME, WORKFLOW_SANDBOX_SCRIPT_VERSION],
         [WORKFLOW_NOTIFY_NAME, WORKFLOW_NOTIFY_VERSION],
         [WORKFLOW_SEND_NAME, WORKFLOW_SEND_VERSION],
         [WORKFLOW_REQUEST_NAME, WORKFLOW_REQUEST_VERSION],
@@ -127,8 +131,8 @@ test("workflow registers the controller at 1.0.0 and 1.1.0 and both frozen effec
     assert.deepEqual(helperRegistrations.filter(entry => entry.name === WORKFLOW_EFFECT_NAME).map(entry => entry.fn.name),
         ["workflowEffect_1_0_0", "workflowEffect_1_1_0", "workflowEffect_1_2_0"]);
     // New runs use live code; all older handlers remain registered for their histories.
-    assert.equal(WORKFLOW_CONTROLLER_VERSION, "1.4.0");
-    assert.deepEqual(WORKFLOW_CONTROLLER_VERSIONS, ["1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0"]);
+    assert.equal(WORKFLOW_CONTROLLER_VERSION, "1.5.0");
+    assert.deepEqual(WORKFLOW_CONTROLLER_VERSIONS, ["1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0"]);
     assert.deepEqual({ ...workflowControllerFeatures("1.0.0") }, { carry: false, approval: false, succession: false });
     assert.deepEqual({ ...workflowControllerFeatures("1.1.0") }, { carry: true, approval: true, succession: false });
     assert.deepEqual(workflowControllerFeatures("1.2.0"), workflowControllerFeatures("1.1.0"));

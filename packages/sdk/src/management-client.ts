@@ -11,7 +11,9 @@
  * @module
  */
 
+import { startToolsSandboxProviders } from "./extension-storage-pg.js";
 import { isWorkflowTestBench } from "./workflow/test-bench.js";
+import { assertGuardedSessionEventAllowed, enqueueGuardedSessionEvent } from "./workflow/system-workflow-policy.js";
 import {
     DURABLE_SESSION_LATEST_VERSION,
     DURABLE_SESSION_LEGACY_ARCHIVE_BRANCH,
@@ -59,9 +61,61 @@ import type {
     PromptAttachmentRef,
     SessionWorkspace,
     SessionWorkspaceView,
+    SessionWorkspaceSandboxProjection,
     WorkflowReadOptions,
 } from "./types.js";
-import { validateWorkspaceText } from "./workspace-check.js";
+import { validateManagedWorkspaceExtraNames, validateWorkspaceText } from "./workspace-check.js";
+import type { WorkspaceProvider } from "./types.js";
+import {
+    ToolsSandboxError,
+    assertSandboxedSessionHost,
+    isToolsSandboxError,
+    type AdminContribution,
+    type ToolsSandboxHostExtensions,
+    type ToolsSandboxProvider,
+    type ToolsSandboxSelection,
+} from "./tools-sandbox.js";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { ToolsSandboxProviderRegistry } from "./null-tools-sandbox.js";
+import { askForEndOfProgram } from "./tools-sandbox-cleanup.js";
+import { NULL_TOOLS_SANDBOX_PROVIDER_ID, TOOLS_SANDBOX_SESSION_OVER_MESSAGE, OLD_SANDBOX_FOLDERS_MESSAGE, SHARED_SANDBOX_FOLDERS_MESSAGE, buildToolsSandboxCatalogRef, foldersBusyMessage } from "./tools-sandbox.js";
+import {
+    createCmsCheckoutWriterLeaseStore,
+    createCmsManagedToolCallJournalStore,
+    createCmsToolsSandboxAuthorityStore,
+} from "./tools-sandbox-journal.js";
+import { computeToolsSandboxCatalogDigest } from "./tools-sandbox-routing.js";
+import { workerPathToWindowsSandboxPath } from "./tools-sandbox-windows-path.js";
+import { describeWorkspaceForSandbox, foldersOfPod, normalizeWorkspaceSandboxOwner, onlyOptionalFoldersDiffer, refuseManagedHomeSubFolder, sandboxFoldersRevision, startedWithoutFolders, workspaceFolderRefs } from "./tools-sandbox-workspace.js";
+import type { PgSessionCatalog } from "./cms.js";
+import { AdminContributionRegistry } from "./tools-sandbox-admin.js";
+import {
+    CatalogToolsSandboxManagementStore,
+    ToolsSandboxManagementService,
+    type CreateToolsSandboxInput,
+    type DeleteToolsSandboxInput,
+    type RestartToolsSandboxInput,
+    type StopToolsSandboxComputeInput,
+    type DetachToolsSandboxSessionInput,
+    type InvokeAdminOperationInput,
+    type InvokeAdminOperationResult,
+    type ListAdminContributionsResult,
+    type RetireToolsSandboxInput,
+    type SessionToolsSandboxView,
+    type SetToolsSandboxDefaultInput,
+    type SetToolsSandboxDefaultResult,
+    type ToolsSandboxCallerPrincipal,
+    type ToolsSandboxCreateReceipt,
+    type ToolsSandboxDefaultsView,
+    type ToolsSandboxDeleteResult,
+    type ToolsSandboxComputeStopResult,
+    type ToolsSandboxRestartResult,
+    type ToolsSandboxDetailView,
+    type ToolsSandboxDetachResult,
+    type ToolsSandboxProfilesResult,
+    type ToolsSandboxRetireResult,
+    type ToolsSandboxSummaryView,
+} from "./tools-sandbox-management.js";
 import type {
     MintedSignalEndpoint,
     SignalEndpointRecord,
@@ -79,18 +133,25 @@ import { WebhookRuntime, type WebhookRoutingHost } from "./webhook-runtime.js";
 import type { WebhookIngressConfig } from "./webhook-types.js";
 import { createWebhookError, evaluateWebhookFilters, normalizeProviderEvent, computeCoalesceKey, renderWebhookPrompt, renderWebhookTitle } from "./webhook-validation.js";
 import { CANVAS_SLOT_ERROR, isCanvasSlot } from "../api/src/canvas-slots.js";
-import { readDefaultsRecord } from "./workspace.js";
+import { askSandboxDefaultFolders } from "./session-folders.js";
+import { hasSandboxFolders, namesNoDefaultFolder, readDefaultsRecord, sandboxDefaultsRecord, workspaceDefaultsTarget } from "./workspace.js";
 import {
     DEFAULT_WORKSPACE_FILE_MAX_BYTES,
     WORKSPACE_FILE_ERROR_CODES,
     WORKSPACE_FILE_OPS,
     WORKSPACE_FILES_CHANGED_EVENT,
+    WORKSPACE_FILES_CHANGING_EVENT,
     type WorkspaceFileChange,
     checkWorkspaceFilePath,
+    folderAccessOf,
+    isReadOnlyPath,
+    readOnlyMessage,
+    showWritableSubfolder,
     resolveWorkspaceFileFolder,
     runWorkspaceFileCall,
     workspaceFileError,
     workspaceFileFolders,
+    type FolderAccess,
     type WorkspaceFileCall,
     type WorkspaceFileFolder,
     type WorkspaceFilesConfig,
@@ -108,6 +169,8 @@ import {
     checkCanvasCommandParams,
     normalizeCanvasWorkspaceManifest,
     runCanvasCommandLocally,
+    SANDBOX_REPOSITORY,
+    sandboxFolderRefusal,
     splitCanvasPath,
     type CanvasCommandsConfig,
     type CanvasWorkspaceDeclaration,
@@ -119,7 +182,7 @@ import type {
     SessionCatalog, SessionRow, TopEventEmitterRow, AgentPackageSelector, AgentPrincipal,
     AgentPackageScope, AgentPackageSummary, AgentPackageDetail, AgentPackageEditorInfo, AgentWorkerStateRow, WorkerRow,
 } from "./cms.js";
-import { SYSTEM_USER_PRINCIPAL } from "./cms.js";
+import { SYSTEM_USER_PRINCIPAL, canonicalToolsSandboxOwnerId, savedFolders } from "./cms.js";
 import { recordSessionEndRequested } from "./session-end-mark.js";
 import { readCanvasKv, writeCanvasKv, CanvasKvError } from "./canvas-kv.js";
 import type { CanvasKvStore, CanvasKvPrincipal, CanvasKvReadResult, CanvasKvWriteOp, CanvasKvWriteResult, CanvasKvMe } from "./canvas-kv.js";
@@ -199,6 +262,7 @@ import { bootstrapProviders, resolveClusterDecisionCapability, resolveProviderCr
 import {
     resolvePendingQuestion, deriveStatusFromCmsAndRuntime, shouldRecordWorkflowControllerFailed, shouldSyncCompletedStatus, shouldSyncFailedStatus,
     resolveStaleRunningRowRecovery,
+    isEndedOrchestration,
 } from "./session-status.js";
 import { assertUnambiguousProvider, isWebOptions, type PilotSwarmWebOptions } from "./web/api-connection.js";
 import { WebPilotSwarmManagementClient } from "./web/web-management-client.js";
@@ -236,6 +300,7 @@ import { validateWorkflowYaml, type WorkflowValidationResult } from "./workflow/
 import { createPackageWorkflowSource, type PackageViewer, type PackageWorkflowSource } from "./workflow/session-packages.js";
 import { coordinatingInstructions, workflowEffectFactsWords, workflowModelHintWords } from "./workflow/package-card.js";
 import { resolveWorkflowTestMode } from "./workflow/test-mode-switch.js";
+import { createWorkflowSandboxScripts } from "./workflow/sandbox-scripts.js";
 import { createRegistryWorkflowAgentResolver } from "./workflow/agent-resolver.js";
 import { assertWorkflowHumanInputAllowed, workflowInputCapabilities, type WorkflowInputCapabilities } from "./workflow/input-policy.js";
 import { WorkflowStoreError, type WorkflowActor } from "./workflow/store.js";
@@ -251,6 +316,20 @@ import {
     readAgentPackageVersionEntries,
     resolveAgentPackageVersion,
 } from "./agent-package-service.js";
+import {
+    CONTROL_CANVAS_COMMAND_DEFAULT_TIMEOUT_SECONDS,
+    CONTROL_GIT_READ_TIMEOUT_SECONDS,
+    CONTROL_GIT_WRITE_TIMEOUT_SECONDS,
+    createToolsSandboxControlChannel,
+    sanitizeControlAuthor,
+    type ToolsSandboxControlChannel,
+} from "./tools-sandbox-control.js";
+import {
+    isValidToolsSandboxIdentifier,
+    type ToolsSandboxCatalog,
+    type WorkspaceSandboxFolderSpec,
+    type ToolsSandboxWorkspace,
+} from "./tools-sandbox.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -272,6 +351,8 @@ export interface CreateSessionForWorkflowOptions {
     visibility?: SessionVisibility | string | null;
     /** When proxied for an agent session, refuses if that session is inside a Workflow (403 WORKFLOW_DEFINITION_TOOLS_REFUSED) (proposed; owner to confirm). */
     originatingSessionId?: string | null;
+    /** Optional ToolsSandbox placement selection. */
+    toolsSandbox?: ToolsSandboxSelection;
     /** Direct mode only: reuse caller's started PilotSwarmClient instead of opening a temporary client. */
     client?: Pick<PilotSwarmClient, "createSession">;
     /** Direct mode only: invoked with the live PilotSwarmSession handle ONLY when options.client was supplied and attach succeeded. */
@@ -284,6 +365,7 @@ export interface CreatedWorkflowCoordinatingSession {
     reasoningEffort?: string;
     workflowRef: string;
     title: string;
+    toolsSandbox?: SessionToolsSandboxView | null;
 }
 
 const cachedBaseWorkflowSkills: { loaded: ReturnType<typeof loadSkillsSync> | null } = { loaded: null };
@@ -361,6 +443,10 @@ function clampInteger(value: number | undefined, defaultValue: number, min: numb
     return Math.max(min, Math.min(Math.trunc(value), max));
 }
 
+const missingFoldersOf = (specs: readonly WorkspaceSandboxFolderSpec[]): Pick<SessionWorkspaceSandboxProjection, "missing"> => (specs.length === 0 ? {} : {
+    missing: [...new Map(specs.map((spec) => [spec.name, spec])).values()].map((spec) => ({ name: spec.name, root: spec.root, ...(spec.folder ? { folder: spec.folder } : {}), ...(spec.home ? { home: true as const } : {}) })),
+});
+
 function assertValidDate(value: Date, label: string): void {
     if (!(value instanceof Date) || Number.isNaN(value.getTime())) {
         throw new Error(`${label} must be a valid Date`);
@@ -403,6 +489,9 @@ function stripRunningCompaction(contextUsage?: SessionContextUsage): SessionCont
     delete cloned.compaction;
     return cloned;
 }
+
+/** How long a restart of a system session waits for the end of the cancelled program. */
+const SYSTEM_PROGRAM_END_TIMEOUT_MS = 2_000;
 
 function isIgnorableCancelError(error: unknown): boolean {
     const message = String((error as any)?.message || error || "");
@@ -633,6 +722,7 @@ function sessionViewFromCmsRow(row: SessionRow): PilotSwarmSessionView {
         statusVersion: undefined,
         visibility: row.visibility ?? "private",
         rootSessionId: row.rootSessionId ?? row.sessionId,
+        ...(row.toolsSandbox ? { toolsSandbox: row.toolsSandbox } : {}),
     };
 }
 
@@ -702,6 +792,8 @@ export interface PilotSwarmSessionView {
     visibility?: SessionVisibility;
     /** Denormalized session-tree root id (self for top-level sessions). */
     rootSessionId?: string;
+    /** Pinned ToolsSandbox placement selection and membership summary. */
+    toolsSandbox?: SessionToolsSandboxView | null;
     /**
      * Session turn control, detailed view only (`getSession`): the running
      * turn's index, or null between turns. List rows do not carry it.
@@ -1081,6 +1173,22 @@ export interface PilotSwarmManagementClientOptions {
      * server pass what their own process's setting says (workflowScriptsOptionFromEnv: on unless it is 0, false, no or off).
      */
     workflowScripts?: boolean;
+    /** Optional ToolsSandbox portal control channel for managed sessions (git & declared canvas commands). */
+    toolsSandboxControl?: {
+        channel: ToolsSandboxControlChannel;
+        resolveContext: (
+            sessionId: string,
+            opts?: { preResolvedWorkspace?: ToolsSandboxWorkspace; signal?: AbortSignal },
+        ) => Promise<{ catalog: ToolsSandboxCatalog; workspace?: ToolsSandboxWorkspace }>;
+    } | null;
+    /** Trusted host extensions (ToolsSandboxProvider + AdminContribution) registered strictly at startup. */
+    hostExtensions?: ToolsSandboxHostExtensions;
+    /** Trusted ToolsSandboxProvider instances registered strictly at startup. */
+    toolsSandboxProviders?: readonly ToolsSandboxProvider[];
+    /** Trusted host AdminContribution instances registered strictly at startup. */
+    adminContributions?: readonly AdminContribution[];
+    /** Optional WorkspaceProvider for named sandbox retention / describe / release. */
+    workspaceProvider?: WorkspaceProvider | null;
 }
 
 // ─── Management Client ──────────────────────────────────────────
@@ -1089,6 +1197,13 @@ function normalizeShareSlot(slot: unknown): number {
     const n = Math.floor(Number(slot));
     if (!isCanvasSlot(n)) throw new Error(CANVAS_SLOT_ERROR);
     return n;
+}
+
+const SANDBOX_STOPPED_MESSAGE = "Compute is stopped; send a message or run a Git action to resume.";
+
+/** The portal shows a pod with old folders as stopped; the row says that it runs. */
+function podHasOldFolders(view: SessionWorkspaceView): boolean {
+    return view.sandboxProjection?.computeState === "running" || view.sandboxProjection?.computeState === "starting";
 }
 
 export class PilotSwarmManagementClient {
@@ -1108,6 +1223,92 @@ export class PilotSwarmManagementClient {
     private _activeStatusWaitControllers = new Set<AbortController>();
     private _activeStatusWaitPromises = new Set<Promise<unknown>>();
     private _started = false;
+    private readonly _toolsSandboxProviderRegistry!: ToolsSandboxProviderRegistry;
+    private readonly _adminContributionRegistry!: AdminContributionRegistry;
+    private _toolsSandboxService: ToolsSandboxManagementService | null = null;
+    private _toolsSandboxControl: NonNullable<PilotSwarmManagementClientOptions["toolsSandboxControl"]> | null = null;
+    private _toolsSandboxPortalOwnerId: string | null = null;
+    private readonly _portalAccessHintStorage = new AsyncLocalStorage<{
+        sessionId: string;
+        lifetimeId?: string | null;
+        toolsSandboxKind?: ToolsSandboxSelection["kind"] | null;
+        toolsSandboxMembershipState?: string | null;
+        canReadFiles?: boolean;
+    }>();
+    /**
+     * Bounded per-lifetime cache of immutable Worker (`{ kind: "null" }`)
+     * sessions (`sessionId -> lifetimeId`). Entries without a concrete lifetimeId are
+     * never stored, and a fresh managed hint always overrides and evicts any stale entry.
+     */
+    private readonly _knownNullSandboxSessions = new Map<string, string>();
+    /**
+     * Short-TTL (5 s) owner describe cache keyed by
+     * `sandboxId\0workspaceRef\0lifetimeId\0revisionKey` so opening the Workspace
+     * pane, reading files, running Git, and saving in one burst call the workspace
+     * provider at most once (invalidated on workspace change, detach, delete, retire,
+     * session delete, or new lifetime).
+     */
+    private static readonly SANDBOX_DESCRIBE_CACHE_TTL_MS = 5_000;
+    private readonly _sandboxDescribeCache = new Map<string, {
+        sandboxId: string;
+        sessionId: string;
+        projection: SessionWorkspaceSandboxProjection;
+        sandboxWorkspace?: ToolsSandboxWorkspace;
+        expiresAt: number;
+    }>();
+    /**
+     * Last good sandbox projection keyed by `sandboxId\0workspaceRef\0lifetimeId`
+     * for read-only pane fallback when the workspace provider is transiently unavailable.
+     */
+    private readonly _sandboxLastGoodProjection = new Map<string, {
+        sandboxId: string;
+        sessionId: string;
+        revisionKey: string;
+        projection: SessionWorkspaceSandboxProjection;
+        sandboxWorkspace?: ToolsSandboxWorkspace;
+    }>();
+
+    private _invalidateSandboxDescribeCache(filter: { sandboxId?: string | null; sessionId?: string | null; keepLastGood?: boolean }): void {
+        if (this._sandboxDescribeCache) {
+            for (const [k, v] of this._sandboxDescribeCache.entries()) {
+                if ((filter.sandboxId && v.sandboxId === filter.sandboxId)
+                    || (filter.sessionId && v.sessionId === filter.sessionId)) {
+                    this._sandboxDescribeCache.delete(k);
+                }
+            }
+        }
+        if (!filter.keepLastGood && this._sandboxLastGoodProjection) {
+            for (const [k, v] of this._sandboxLastGoodProjection.entries()) {
+                if ((filter.sandboxId && v.sandboxId === filter.sandboxId)
+                    || (filter.sessionId && v.sessionId === filter.sessionId)) {
+                    this._sandboxLastGoodProjection.delete(k);
+                }
+            }
+        }
+    }
+
+    private _noteKnownNullSandboxSession(sessionId: string, lifetimeId?: string | null): void {
+        if (!this._knownNullSandboxSessions) return;
+        if (typeof lifetimeId !== "string" || lifetimeId.length === 0) return;
+        if (this._knownNullSandboxSessions.size >= 4096) {
+            const oldest = this._knownNullSandboxSessions.keys().next().value;
+            if (oldest !== undefined) this._knownNullSandboxSessions.delete(oldest);
+        }
+        this._knownNullSandboxSessions.set(sessionId, lifetimeId);
+    }
+
+    private _seedNullSandboxCacheFromRows(rows: readonly SessionRow[]): void {
+        if (!this._knownNullSandboxSessions) return;
+        for (const row of rows) {
+            if (row && (row.toolsSandboxKind === "null" || row.toolsSandbox?.kind === "null")) {
+                if (typeof row.lifetimeId === "string" && row.lifetimeId.length > 0) {
+                    this._noteKnownNullSandboxSession(row.sessionId, row.lifetimeId);
+                }
+            } else if (row && row.toolsSandboxKind && row.toolsSandboxKind !== "null") {
+                this._knownNullSandboxSessions.delete(row.sessionId);
+            }
+        }
+    }
 
     constructor(options: PilotSwarmManagementClientOptions | PilotSwarmWebOptions) {
         assertUnambiguousProvider(options, "PilotSwarmManagementClient");
@@ -1132,6 +1333,23 @@ export class PilotSwarmManagementClient {
         this.config = options.workflowCommands === null ? options
             : { ...options, workflowCommands: { ...(options.workflowCommands ?? {}) } };
         this._artifactStore = options.artifactStore ?? null;
+
+        // Trusted host extensions are registered strictly at startup and never mutable by agents.
+        // No silent in-memory store fallback; _toolsSandboxService is created in start() over CMS.
+        this._toolsSandboxProviderRegistry = new ToolsSandboxProviderRegistry();
+        const providers = [
+            ...(options.hostExtensions?.toolsSandboxProviders ?? []),
+            ...(options.toolsSandboxProviders ?? []),
+        ];
+        for (const p of providers) {
+            this._toolsSandboxProviderRegistry.register(p);
+        }
+        this._toolsSandboxProviderRegistry.freeze();
+        const contributions = [
+            ...(options.hostExtensions?.adminContributions ?? []),
+            ...(options.adminContributions ?? []),
+        ];
+        this._adminContributionRegistry = new AdminContributionRegistry(contributions);
     }
 
     // ─── Lifecycle ───────────────────────────────────────────
@@ -1168,6 +1386,162 @@ export class PilotSwarmManagementClient {
         _trace("[mgmt] CMS initialize start...");
         await this._catalog.initialize();
         _trace("[mgmt] CMS initialize done");
+        await startToolsSandboxProviders(this._toolsSandboxProviderRegistry, this._catalog);
+        // Wire the portal ToolsSandbox control channel automatically at startup whenever a managed
+        // ToolsSandboxProvider is registered on this host (or an explicit override was supplied).
+        if (this.config.toolsSandboxControl) {
+            this._toolsSandboxControl = this.config.toolsSandboxControl;
+        } else {
+            const hasManagedSandboxProvider = this._toolsSandboxProviderRegistry.listProviders()
+                .some((p) => p.id !== NULL_TOOLS_SANDBOX_PROVIDER_ID);
+            const cmsCatalog = this._catalog as unknown as PgSessionCatalog;
+            if (hasManagedSandboxProvider
+                && typeof cmsCatalog.requireSessionSandboxBinding === "function"
+                && typeof cmsCatalog.recordManagedToolCall === "function"
+                && typeof cmsCatalog.asCheckoutWriterLeaseStore === "function") {
+                const portalOwnerId = `portal-${os.hostname()}:${process.pid}:${crypto.randomUUID().slice(0, 8)}`;
+                this._toolsSandboxPortalOwnerId = portalOwnerId;
+                const controlTools = Object.freeze([
+                    Object.freeze({ name: "canvas_command", inputSchema: Object.freeze({ type: "object" }) }),
+                    Object.freeze({ name: "workspace_git", inputSchema: Object.freeze({ type: "object" }) }),
+                ]);
+                const controlCatalogDigest = computeToolsSandboxCatalogDigest(controlTools);
+                const channel = createToolsSandboxControlChannel({
+                    providers: this._toolsSandboxProviderRegistry.asReadOnlyView(),
+                    authority: createCmsToolsSandboxAuthorityStore(cmsCatalog, askForEndOfProgram({ getStatus: (id) => this._duroxideClient.getStatus(id) })),
+                    journal: createCmsManagedToolCallJournalStore(cmsCatalog),
+                    writerLeases: createCmsCheckoutWriterLeaseStore(cmsCatalog),
+                    ownerId: portalOwnerId,
+                });
+                this._toolsSandboxControl = {
+                    channel,
+                    resolveContext: async (sessionId: string, opts?: { preResolvedWorkspace?: ToolsSandboxWorkspace; signal?: AbortSignal }) => {
+                        const binding = await cmsCatalog.requireSessionSandboxBinding(sessionId);
+                        if (binding.kind === "null" || !binding.sandboxId) {
+                            throw new ToolsSandboxError({
+                                code: "SANDBOX_BINDING_MISSING",
+                                retryable: false,
+                                message: `Session "${sessionId}" has no managed sandbox binding.`,
+                            });
+                        }
+                        const sb = await cmsCatalog.getToolsSandbox(binding.sandboxId);
+                        if (!sb) {
+                            throw new ToolsSandboxError({
+                                code: "SANDBOX_BINDING_MISSING",
+                                retryable: false,
+                                message: `ToolsSandbox "${binding.sandboxId}" for session "${sessionId}" is missing.`,
+                            });
+                        }
+                        const catalog: ToolsSandboxCatalog = {
+                            ref: buildToolsSandboxCatalogRef(sb.profileId, sb.profileRevision, "control"),
+                            digest: controlCatalogDigest,
+                            tools: controlTools,
+                        };
+                        // Reuse the already-verified workspace from the same portal/canvas call
+                        // so a save never describes twice!
+                        if (opts?.preResolvedWorkspace) {
+                            return { catalog, workspace: opts.preResolvedWorkspace };
+                        }
+                        let workspace: ToolsSandboxWorkspace | undefined;
+                        const wp = this.config.workspaceProvider ?? null;
+                        if (wp?.describeForSandbox && sb.computeState !== "deleting" && sb.computeState !== "deleted") {
+                            const [row, wsView] = await Promise.all([
+                                this._catalog!.getSession(sessionId),
+                                this._getSessionWorkspaceFromEvents(sessionId),
+                            ]);
+                            const owner = normalizeWorkspaceSandboxOwner(row?.owner);
+                            if (binding.kind === "shared" && sb.workspaceRef) {
+                                // Verify canonical session owner matches sandbox owner before describing.
+                                if (!owner || canonicalToolsSandboxOwnerId(owner) !== sb.ownerId) {
+                                    throw new ToolsSandboxError({
+                                        code: "WORKSPACE_FORBIDDEN",
+                                        retryable: false,
+                                        message: `Session "${sessionId}" owner does not match shared sandbox "${sb.sandboxId}" owner.`,
+                                    });
+                                }
+                                const described = await describeWorkspaceForSandbox(wp, {
+                                    owner,
+                                    target: {
+                                        lifetime: "shared" as const,
+                                        sandboxId: sb.sandboxId,
+                                        workspaceRef: sb.workspaceRef,
+                                        ...(binding.workingDirectory ? { workingDirectory: binding.workingDirectory } : {}),
+                                    },
+                                    providerId: sb.providerId,
+                                    profileId: sb.profileId,
+                                    profileRevision: sb.profileRevision,
+                                    signal: opts?.signal ?? new AbortController().signal,
+                                });
+                                if (!described.ok) {
+                                    throw new ToolsSandboxError({
+                                        code: described.code,
+                                        retryable: described.code === "WORKSPACE_UNAVAILABLE",
+                                        message: described.message,
+                                    });
+                                }
+                                workspace = described.workspace ?? undefined;
+                            } else if (binding.kind === "dedicated" && owner) {
+                                const rootSessionId = row?.rootSessionId ?? sessionId;
+                                const creationCfg = this._catalog!.getSessionCreationConfig
+                                    ? await this._catalog!.getSessionCreationConfig(sessionId).catch(() => null)
+                                    : null;
+                                // The folder from the creation counts only until a person changed or removed it.
+                                const effectiveWorkspace = wsView.workspace ?? ((wsView.revision === 0 ? creationCfg?.workspace ?? null : null) as SessionWorkspace | null);
+                                let effectiveDefaults = wsView.defaults ?? readDefaultsRecord(creationCfg?.workspaceDefaults) ?? null;
+                                const noDefaults = namesNoDefaultFolder(creationCfg?.workspaceDefaults as import("./types.js").WorkspaceDefaultsRecord | null | undefined) && sb.profileSnapshot?.sandboxOs !== "windows";
+                                if (!effectiveWorkspace && !effectiveDefaults && !noDefaults && typeof wp.defaultFolders === "function") {
+                                    effectiveDefaults = sandboxDefaultsRecord(await askSandboxDefaultFolders(wp, {
+                                        sessionId, rootSessionId, owner, isSystem: Boolean(row?.isSystem), target: workspaceDefaultsTarget(sb),
+                                    }));
+                                }
+                                if (hasSandboxFolders(effectiveWorkspace, effectiveDefaults)) {
+                                    const described = await describeWorkspaceForSandbox(wp, {
+                                        owner,
+                                        target: {
+                                            lifetime: "dedicated" as const,
+                                            sandboxId: sb.sandboxId,
+                                            sessionId,
+                                            rootSessionId,
+                                            workspace: effectiveWorkspace,
+                                            defaults: effectiveDefaults,
+                                        },
+                                        providerId: sb.providerId,
+                                        profileId: sb.profileId,
+                                        profileRevision: sb.profileRevision,
+                                        signal: opts?.signal ?? new AbortController().signal,
+                                    });
+                                    if (!described.ok) {
+                                        throw new ToolsSandboxError({
+                                            code: described.code,
+                                            retryable: described.code === "WORKSPACE_UNAVAILABLE",
+                                            message: described.message,
+                                        });
+                                    }
+                                    if (!described.missingHome
+                                        && (!described.workspace || described.workspace.folders.length === 0 || !described.workspace.workingDirectory)) {
+                                        throw new ToolsSandboxError({
+                                            code: "WORKSPACE_UNAVAILABLE",
+                                            retryable: false,
+                                            message: "Managed sandbox requires a resolved workspace with a working directory; refusing to start sandbox without a workspace.",
+                                        });
+                                    }
+                                    workspace = described.workspace ?? undefined;
+                                }
+                            }
+                        }
+                        return { catalog, workspace };
+                    },
+                };
+            }
+        }
+
+        this._toolsSandboxService = new ToolsSandboxManagementService({
+            store: new CatalogToolsSandboxManagementStore(this._catalog),
+            providerRegistry: this._toolsSandboxProviderRegistry,
+            workspaceProvider: this.config.workspaceProvider ?? null,
+            adminRegistry: this._adminContributionRegistry,
+            controlHost: this._toolsSandboxControl,
+        });
 
         _trace("[mgmt] facts create start...");
         this._factStore = await runtimeStorageProvider.createFactStore(storage.runtime);
@@ -1208,7 +1582,14 @@ export class PilotSwarmManagementClient {
         this._started = true;
     }
 
+    /** @internal Expose this portal replica's control-channel instance id for integration tests. */
+    private _getToolsSandboxPortalOwnerId(): string | null {
+        return this._toolsSandboxPortalOwnerId;
+    }
+
     async stop(): Promise<void> {
+        this._toolsSandboxPortalOwnerId = null;
+
         for (const controller of [...this._activeStatusWaitControllers]) {
             controller.abort(createAbortError("PilotSwarmManagementClient stopped"));
         }
@@ -1232,10 +1613,10 @@ export class PilotSwarmManagementClient {
     }
 
     /**
-     * @internal Expose initialized storage pools so a co-located PilotSwarmClient
-     * can bind via `_startOnShared(...)` without opening duplicate PG pools.
+     * @internal Expose initialized storage pools and sandbox providers so a co-located PilotSwarmClient
+     * can bind via `_startOnShared(...)` without duplicate PG pools or a second `init`.
      */
-    _sharedClientStorage(): { provider: any; catalog: SessionCatalog; factStore: FactStore } {
+    _sharedClientStorage(): { provider: any; catalog: SessionCatalog; factStore: FactStore; toolsSandboxProviders: ToolsSandboxProviderRegistry } {
         this._ensureStarted();
         if (!this._provider || !this._catalog || !this._factStore) {
             throw new Error("PilotSwarmManagementClient shared storage is not initialized.");
@@ -1244,6 +1625,7 @@ export class PilotSwarmManagementClient {
             provider: this._provider,
             catalog: this._catalog,
             factStore: this._factStore,
+            toolsSandboxProviders: this._toolsSandboxProviderRegistry,
         };
     }
 
@@ -1278,7 +1660,17 @@ export class PilotSwarmManagementClient {
     private async _forceDeleteSession(sessionId: string, reason?: string, visited: Set<string> = new Set()): Promise<void> {
         if (visited.has(sessionId)) return;
         visited.add(sessionId);
-        const session = await this._catalog!.getSession(sessionId);
+        let session: { isSystem?: boolean; sessionKind?: string } | null = null;
+        try {
+            session = await this._catalog!.getSession(sessionId);
+        } catch (err) {
+            // Allow force-deleting a broken session whose sandbox binding is missing.
+            if (isToolsSandboxError(err) && err.code === "SANDBOX_BINDING_MISSING") {
+                session = await this._catalog!.getSessionBasicForDelete(sessionId);
+            } else {
+                throw err;
+            }
+        }
         if (session?.isSystem) {
             throw systemSessionProtectedError("delete");
         }
@@ -1350,11 +1742,15 @@ export class PilotSwarmManagementClient {
         state: "completed" | "cancelled" | "failed",
         reason: string,
     ): Promise<void> {
-        await this._catalog!.archiveSystemSessionForRestart(
-            sessionId,
-            state,
-            state === "completed" ? null : reason,
-        );
+        for (let attempt = 1; ; attempt++) {
+            try {
+                await this._catalog!.archiveSystemSessionForRestart(sessionId, state, state === "completed" ? null : reason);
+                break;
+            } catch (err) {
+                // The end of the old turn can lock the same rows the other way round. The archive was rolled back, so it runs again.
+                if ((err as { code?: unknown })?.code !== "40P01" || attempt === 5) throw err;
+            }
+        }
 
         if (this._factStore) {
             try {
@@ -1371,11 +1767,22 @@ export class PilotSwarmManagementClient {
         } catch {}
     }
 
-    private async _terminateSystemOrchestrationInstance(sessionId: string, reason: string): Promise<void> {
-        try {
-            await this._duroxideClient.cancelInstance(`session-${sessionId}`, reason);
-        } catch (err) {
-            if (!isIgnorableCancelError(err)) throw err;
+    private async _terminateSystemOrchestrationInstance(sessionId: string, reason: string, purpose: "restart" | "removal"): Promise<void> {
+        const status = async (): Promise<string | undefined> => {
+            try { return (await this._duroxideClient.getStatus(`session-${sessionId}`))?.status; } catch { return undefined; }
+        };
+        // A start that no worker has begun yet has no program that a delete finds. A cancel would stay in the queue and end the
+        // next program, because it has the same id.
+        if (purpose === "removal" || await status() !== "NotFound") {
+            try {
+                await this._duroxideClient.cancelInstance(`session-${sessionId}`, reason);
+            } catch (err) {
+                if (!isIgnorableCancelError(err)) throw err;
+            }
+            // A program that has ended gets no late result of its activities, so the next one does not find it. Without a
+            // running worker nothing ends here, and the delete removes the cancel too.
+            const until = Date.now() + SYSTEM_PROGRAM_END_TIMEOUT_MS;
+            while (Date.now() < until && ["Running", "Pending"].includes(await status() ?? "")) await new Promise((resolve) => setTimeout(resolve, 25));
         }
         await this._deleteSystemOrchestrationInstance(sessionId);
     }
@@ -1394,8 +1801,9 @@ export class PilotSwarmManagementClient {
     async listSessions(placement?: { provider: string; subject: string } | null): Promise<PilotSwarmSessionView[]> {
         this._ensureStarted();
 
-        // Single CMS query — no duroxide fan-out
+        // Single CMS query — no duroxide fan-out, ToolsSandbox joined in SQL
         const cmsSessions = await this._catalog!.listSessions(placement ?? null);
+        this._seedNullSandboxCacheFromRows?.(cmsSessions);
 
         // Stage 2.2: an agent's test bench is never listed (test-bench.ts).
         return cmsSessions.filter(row => !isWorkflowTestBench(row)).map(sessionViewFromCmsRow);
@@ -1450,6 +1858,7 @@ export class PilotSwarmManagementClient {
         // Stage 2.2: an agent's test bench is never listed (test-bench.ts); left out after the page is cut, so the cursor and
         // hasMore stay the catalog's (a page may hold fewer rows).
         const visibleRows = pageRows.filter((row: any) => !isWorkflowTestBench(row));
+        this._seedNullSandboxCacheFromRows?.(visibleRows);
 
         // Canvas summaries ride the list DTO so the portal can mark rows on
         // cold load without replaying events. Optional method, non-fatal:
@@ -1458,12 +1867,13 @@ export class PilotSwarmManagementClient {
         // OF-S2-5: which of these sessions own a live Workflow Definition, in one read. Optional and non-fatal like the
         // canvases: a catalog without it, or a database without migration 0088, sends no flag.
         const definitionOwners = await this._catalog!.listWorkflowDefinitionOwnersFor?.(visibleRows.map((r: any) => r.sessionId)).catch(() => null);
+        const sessions = visibleRows.map((row: any) => ({
+            ...sessionViewFromCmsRow(row),
+            ...(canvasesById?.get(row.sessionId)?.length ? { canvases: canvasesById.get(row.sessionId) } : {}),
+            ...(definitionOwners instanceof Set ? { hasWorkflowDefinitions: definitionOwners.has(row.sessionId) } : {}),
+        }));
         return {
-            sessions: visibleRows.map((row: any) => ({
-                ...sessionViewFromCmsRow(row),
-                ...(canvasesById?.get(row.sessionId)?.length ? { canvases: canvasesById.get(row.sessionId) } : {}),
-                ...(definitionOwners instanceof Set ? { hasWorkflowDefinitions: definitionOwners.has(row.sessionId) } : {}),
-            })),
+            sessions,
             hasMore,
             ...(hasMore && last
                 ? { nextCursor: { updatedAt: last.updatedAt.getTime(), sessionId: last.sessionId } }
@@ -1478,6 +1888,7 @@ export class PilotSwarmManagementClient {
     ): Promise<PilotSwarmSessionView[]> {
         this._ensureStarted();
         const rows = await this._catalog!.listSessionsVisible(viewer, placement ?? null);
+        this._seedNullSandboxCacheFromRows?.(rows);
         return rows.filter(row => !isWorkflowTestBench(row)).map(sessionViewFromCmsRow);
     }
 
@@ -1492,7 +1903,13 @@ export class PilotSwarmManagementClient {
     /** Access snapshot for the enforcement predicate (null = missing/deleted session). */
     async getSessionAccess(sessionId: string, viewer: { provider: string; subject: string }): Promise<SessionAccessSnapshot | null> {
         this._ensureStarted();
-        return this._catalog!.getSessionAccess(sessionId, viewer);
+        const snap = await this._catalog!.getSessionAccess(sessionId, viewer);
+        if (snap?.toolsSandboxKind === "null") {
+            this._noteKnownNullSandboxSession?.(sessionId, snap.lifetimeId);
+        } else if (snap?.toolsSandboxKind) {
+            this._knownNullSandboxSessions?.delete(sessionId);
+        }
+        return snap;
     }
 
     /** Set the sharing level on the ROOT of the given session's tree. */
@@ -1502,6 +1919,11 @@ export class PilotSwarmManagementClient {
         auditActor?: SessionShareAuditActor | null,
     ): Promise<void> {
         this._ensureStarted();
+        // PgSessionCatalog enforces the shared-sandbox write refusal inside the single
+        // setSessionVisibility SQL statement (0 extra queries). Fall back to service check for mock stores.
+        if (!(this._catalog as any)?.handlesToolsSandboxShareInSql) {
+            await this._requireToolsSandboxService().assertSessionShareAllowed(sessionId, { visibility });
+        }
         try {
             await this._catalog!.setSessionVisibility(sessionId, visibility, auditActor);
         } catch (error) {
@@ -1519,6 +1941,11 @@ export class PilotSwarmManagementClient {
         auditActor?: SessionShareAuditActor | null,
     ): Promise<void> {
         this._ensureStarted();
+        // PgSessionCatalog enforces the shared-sandbox write-share refusal inside the single
+        // grantSessionShare SQL statement (0 extra queries). Fall back to service check for mock stores.
+        if (!(this._catalog as any)?.handlesToolsSandboxShareInSql) {
+            await this._requireToolsSandboxService().assertSessionShareAllowed(sessionId, { grantAccess: access });
+        }
         try {
             await this._catalog!.grantSessionShare(
                 sessionId,
@@ -1755,6 +2182,16 @@ export class PilotSwarmManagementClient {
             ? (preserveRetiredLastError ? existingLastError! : (customStatus.error ?? row.lastError ?? undefined))
             : undefined;
 
+        // Fail closed on missing or unreadable sandbox bindings (never swallow errors or render Worker).
+        const toolsSandboxView: SessionToolsSandboxView | undefined = row.toolsSandbox
+            ?? (this._toolsSandboxService ? await this._toolsSandboxService.getSessionToolsSandbox(sessionId) : undefined);
+        // Seed the per-lifetime Worker cache from the row getSession already read.
+        if (row.toolsSandboxKind === "null" || toolsSandboxView?.kind === "null") {
+            this._noteKnownNullSandboxSession?.(row.sessionId, row.lifetimeId);
+        } else if (row.toolsSandboxKind) {
+            this._knownNullSandboxSessions?.delete(row.sessionId);
+        }
+
         return {
             sessionId: row.sessionId,
             sessionKind: row.sessionKind ?? "agent",
@@ -1803,6 +2240,7 @@ export class PilotSwarmManagementClient {
             activeTurnIndex: typeof row.activeTurnIndex === "number" ? row.activeTurnIndex : null,
             turnHigh: typeof row.turnHigh === "number" ? row.turnHigh : null,
             acceptsTurnControl: acceptsTurnControl(row),
+            ...(toolsSandboxView ? { toolsSandbox: toolsSandboxView } : {}),
         };
     }
 
@@ -1853,6 +2291,7 @@ export class PilotSwarmManagementClient {
     async listGroupSessions(groupId: string, placement?: { provider: string; subject: string } | null): Promise<PilotSwarmSessionView[]> {
         this._ensureStarted();
         const rows = await this._catalog!.listGroupSessions(groupId, placement ?? null);
+        this._seedNullSandboxCacheFromRows?.(rows);
         return rows.map(sessionViewFromCmsRow);
     }
 
@@ -2040,24 +2479,41 @@ export class PilotSwarmManagementClient {
      */
     async deleteSession(sessionId: string, reason?: string): Promise<void> {
         this._ensureStarted();
-        const session = await this.getSession(sessionId);
-        if (!session) return;
-        if (session.isSystem) {
+        this._knownNullSandboxSessions?.delete(sessionId);
+        this._invalidateSandboxDescribeCache({ sessionId });
+        let session: PilotSwarmSessionView | null = null;
+        let fallbackBasic: { sessionId: string; state: string; isSystem: boolean; deletedAt: Date | null; orchestrationId: string | null } | null = null;
+        try {
+            session = await this.getSession(sessionId);
+        } catch (err) {
+            // Allow deleting a broken session whose sandbox binding is missing.
+            if (isToolsSandboxError(err) && err.code === "SANDBOX_BINDING_MISSING" && this._catalog) {
+                fallbackBasic = await this._catalog.getSessionBasicForDelete(sessionId);
+                if (!fallbackBasic) return;
+            } else {
+                throw err;
+            }
+        }
+        if (!session && !fallbackBasic) return;
+        const isSystem = session ? session.isSystem : Boolean(fallbackBasic?.isSystem);
+        if (isSystem) {
             throw systemSessionProtectedError("delete");
         }
         const deleteReason = reason ?? "Deleted by management client";
         const orchVersion = await this._readOrchestrationVersion(`session-${sessionId}`);
         const isRetiredOrchestration = isRetiredSessionOrchestrationVersion(orchVersion);
+        const sessionStatus = session ? session.status : (fallbackBasic?.state ?? "pending");
+        const orchStatus = session ? session.orchestrationStatus : null;
 
         if (
             isRetiredOrchestration
-            || session.status === "pending"
-            || session.orchestrationStatus === "Unknown"
-            || session.orchestrationStatus == null
-            || session.status === "completed"
-            || session.status === "failed"
-            || session.status === "cancelled"
-            || isTerminalOrchestrationStatus(session.orchestrationStatus)
+            || sessionStatus === "pending"
+            || orchStatus === "Unknown"
+            || orchStatus == null
+            || sessionStatus === "completed"
+            || sessionStatus === "failed"
+            || sessionStatus === "cancelled"
+            || isTerminalOrchestrationStatus(orchStatus)
         ) {
             // Terminal fast path: there is no live orchestration to run the
             // descendant cascade (the delete command handler), so cascade
@@ -2218,14 +2674,25 @@ export class PilotSwarmManagementClient {
         | { status: "pending"; commandId: string }
     > {
         this._ensureStarted();
+        const sessionSandboxKind = await this._assertSessionNotDetached(sessionId);
+        this._invalidateSandboxDescribeCache({ sessionId });
         if (!Number.isInteger(input?.expectedRevision) || input.expectedRevision < 0) {
             throw Object.assign(new Error("expectedRevision must be a non-negative integer"), { code: "WORKSPACE_PATH_INVALID", status: 400 });
         }
         await assertWorkflowHumanInputAllowed(this._workflowStoreOrNull(), sessionId, "workspace");
+        if (sessionSandboxKind === "shared") {
+            throw Object.assign(new Error(`WORKSPACE_FORBIDDEN: ${SHARED_SANDBOX_FOLDERS_MESSAGE}`), { code: "WORKSPACE_FORBIDDEN", status: 403 });
+        }
         let workspace: SessionWorkspace | null = null;
         if (input.workspace !== null && input.workspace !== undefined) {
             const checked = validateWorkspaceText(input.workspace);
             if (!checked.ok) throw Object.assign(new Error(`${checked.code}: ${checked.message}`), { code: checked.code, status: 400 });
+            if (sessionSandboxKind === "dedicated") {
+                const managedExtra = validateManagedWorkspaceExtraNames(checked.workspace);
+                if (!managedExtra.ok) {
+                    throw Object.assign(new Error(`${managedExtra.code}: ${managedExtra.message}`), { code: managedExtra.code, status: 400 });
+                }
+            }
             workspace = checked.workspace;
         }
         // Extra folders (section 4.10): a record that names `extra` (even as
@@ -2234,6 +2701,13 @@ export class PilotSwarmManagementClient {
         // check drops an empty map.
         const extraMode = input.workspace && typeof input.workspace === "object"
             && Object.prototype.hasOwnProperty.call(input.workspace, "extra") ? "replace" : "keep";
+        if (sessionSandboxKind === "dedicated") {
+            const running = foldersBusyMessage(await this._catalog?.listToolsSandboxBackgroundCommands?.(sessionId) ?? []);
+            if (running && !(await this._sandboxHasFolders(sessionId, workspace, extraMode))) {
+                throw Object.assign(new Error(`WORKSPACE_BUSY: ${running}. Wait until they end, or ask the agent to stop them. `
+                    + "If one ended just now, try again in 30 seconds."), { code: "WORKSPACE_BUSY", status: 409 });
+            }
+        }
         const id = buildLifecycleCommandId("set-workspace");
         await this._sendWorkspaceCommand(sessionId, {
             cmd: "set_workspace",
@@ -2247,7 +2721,7 @@ export class PilotSwarmManagementClient {
             const code = typeof result.code === "string" ? result.code : String(resp.error).split(":")[0];
             throw Object.assign(new Error(resp.error), {
                 code,
-                status: code === "WORKSPACE_REVISION_CONFLICT" ? 409 : code === "WORKSPACE_PATH_INVALID" ? 400 : 422,
+                status: code === "WORKSPACE_REVISION_CONFLICT" ? 409 : code === "WORKSPACE_PATH_INVALID" ? 400 : code === "WORKSPACE_FORBIDDEN" ? 403 : 422,
                 revision: result.revision,
             });
         }
@@ -2416,17 +2890,19 @@ export class PilotSwarmManagementClient {
      * its reason (batch 7, n-3).
      */
     async updateWorkflow(sessionId: string, command: Record<string, unknown>,
-        options: { principal?: { provider?: string | null; subject?: string | null } | null; originatingSessionId?: string | null } = {})
+        options: { principal?: { provider?: string | null; subject?: string | null } | null; originatingSessionId?: string | null } = {},
+        hostAttestation?: { portalAdmin?: boolean })
         : Promise<Record<string, unknown>> {
         try {
-            return await this._updateWorkflow(sessionId, command, options);
+            return await this._updateWorkflow(sessionId, command, options, hostAttestation);
         } catch (error) {
             throw workflowAdapterFailure(error);
         }
     }
 
     private async _updateWorkflow(sessionId: string, command: Record<string, unknown>,
-        options: { principal?: { provider?: string | null; subject?: string | null } | null; originatingSessionId?: string | null })
+        options: { principal?: { provider?: string | null; subject?: string | null } | null; originatingSessionId?: string | null },
+        hostAttestation?: { portalAdmin?: boolean })
         : Promise<Record<string, unknown>> {
         this._ensureStarted();
         const failure = (code: string, status: number, message: string, details?: unknown): Error =>
@@ -2438,17 +2914,31 @@ export class PilotSwarmManagementClient {
         }
         const session = await this._catalog!.getSession(sessionId);
         if (!session || session.deletedAt) throw failure("NOT_FOUND", 404, "Session not found.");
+        await this._assertSessionNotDetached(sessionId);
         const store = this._catalog!.workflowStore?.();
         if (session.sessionKind !== "workflow" || !store) throw failure("WORKFLOW_NOT_FOUND", 404, "This session is not a durable Workflow.");
-        const provider = typeof options.principal?.provider === "string" ? options.principal.provider.trim() : "";
-        const subject = typeof options.principal?.subject === "string" ? options.principal.subject.trim() : "";
-        const actor: WorkflowActor = provider && subject ? { kind: "user", provider, subject } : { kind: "system", name: "management-client" };
+        const provider = typeof options?.principal?.provider === "string" ? options.principal.provider.trim() : "";
+        const subject = typeof options?.principal?.subject === "string" ? options.principal.subject.trim() : "";
+        const operation = command !== null && typeof command === "object" && !Array.isArray(command)
+            ? command.operation
+            : undefined;
+        const portalAdminControl = operation === "pause" || operation === "resume" || operation === "stop" || operation === "cancel";
+        // Portal admin origin is accepted ONLY from the trailing host-side attestation argument, never from options.principal or command JSON,
+        // and stamped on actor only for admin-eligible run control operations so non-control actor/revision/approval hashes stay unchanged.
+        const portalAdmin = portalAdminControl
+            && hostAttestation !== null
+            && typeof hostAttestation === "object"
+            && hostAttestation.portalAdmin === true;
+        const actor: WorkflowActor = provider && subject
+            ? { kind: "user", provider, subject, ...(portalAdmin ? { admin: true } : {}) }
+            : { kind: "system", name: "management-client", ...(portalAdmin ? { admin: true } : {}) };
         // A publication pins its named agents as the workers' publications do (agent-resolver.ts); this client knows the agent
         // registry, not a worker's deployment agents, so it pins package agents only.
         const host: WorkflowHost = {
             catalog: this._catalog!, store, duroxideClient: this._duroxideClient,
             // Stage 2.0: script nodes refused at save and Start only when this client knows the workers run none.
             ...(typeof this.config.workflowScripts === "boolean" ? { scripts: this.config.workflowScripts } : {}),
+            sandboxScripts: createWorkflowSandboxScripts({ catalog: this._catalog!, provider: id => this._toolsSandboxProviderRegistry.get(id) }),
             testMode: resolveWorkflowTestMode(enabled.testMode),
             resolveAgent: createRegistryWorkflowAgentResolver(this._catalog!),
             // OF7-R2: a person's real-agent test, start or publish_and_start with agent models is checked against the owning
@@ -2506,6 +2996,7 @@ export class PilotSwarmManagementClient {
         }
         const session = await this._catalog!.getSession(sessionId);
         if (!session || session.deletedAt) throw failure("NOT_FOUND", 404, "Session not found.");
+        await this._assertSessionNotDetached(sessionId);
         const store = this._catalog!.workflowStore?.();
         if (session.sessionKind !== "workflow" || !store) throw failure("WORKFLOW_NOT_FOUND", 404, "This session is not a durable Workflow.");
         const provider = typeof options.principal?.provider === "string" ? options.principal.provider.trim() : "";
@@ -2561,6 +3052,7 @@ export class PilotSwarmManagementClient {
         return {
             catalog: this._catalog!, store, duroxideClient: this._duroxideClient,
             ...(typeof this.config.workflowScripts === "boolean" ? { scripts: this.config.workflowScripts } : {}),
+            sandboxScripts: createWorkflowSandboxScripts({ catalog: this._catalog!, provider: id => this._toolsSandboxProviderRegistry.get(id) }),
             ...(enabled ? { testMode: resolveWorkflowTestMode(enabled.testMode), resolveAgent: createRegistryWorkflowAgentResolver(this._catalog!) } : {}),
             // Stage 2.3: packages' Workflow Definitions (attach, Make a copy, a newer version).
             ...(packages ? { packageWorkflows: packages } : {}),
@@ -2814,6 +3306,7 @@ export class PilotSwarmManagementClient {
         options: { principal?: { provider?: string | null; subject?: string | null } | null; originatingSessionId?: string | null } = {}): Promise<Record<string, unknown>> {
         try {
             this._requirePersonCommands();
+            await this._assertSessionNotDetached(ownerSessionId);
             const rerunFrom = personRerunFrom(request);
             const host = await this._sessionForDefinitions(ownerSessionId);
             await refuseSessionDefinitionFromInsideWorkflow(host.store, options.originatingSessionId);
@@ -2827,7 +3320,7 @@ export class PilotSwarmManagementClient {
                     return { workspace: "none", workspaceDefaults: null, workspaceInherited: false };
                 }
                 const [workspaceView, creationConfig, latestDefaultsEvents, latestWorkspaceEvents] = await Promise.all([
-                    this.getSessionWorkspace(ownerSessionId),
+                    this._getSessionWorkspaceFromEvents(ownerSessionId),
                     this._catalog!.getSessionCreationConfig?.(ownerSessionId) ?? Promise.resolve(null),
                     this._catalog!.getSessionEventsBefore(ownerSessionId, Number.MAX_SAFE_INTEGER, 1, ["session.workspace_defaults"]),
                     this._catalog!.getSessionEventsBefore(ownerSessionId, Number.MAX_SAFE_INTEGER, 1, ["session.workspace_changed"]),
@@ -2855,6 +3348,8 @@ export class PilotSwarmManagementClient {
                     : hasCreationDefaults ? readDefaultsRecord(creation.workspaceDefaults) : null;
                 const capturedWorkingDirectory = inheritedWorkspace && workspaceRevision === 0 && capturedWorkspace === null
                     && typeof creation?.workingDirectory === "string" && creation.workingDirectory
+                    // A session with a sandbox has folders, never a path to hand on.
+                    && ["dedicated", "shared"].includes(String((await this._catalog!.getSession(ownerSessionId))?.toolsSandboxKind)) === false
                     ? creation.workingDirectory : undefined;
                 return {
                     workspace: inheritedWorkspace ? capturedWorkspace : (request.workspace ?? null),
@@ -2985,6 +3480,9 @@ export class PilotSwarmManagementClient {
             if (options.client) {
                 sessionClient = options.client;
             } else {
+                const nonNullProviders = this._toolsSandboxProviderRegistry
+                    .listProviders()
+                    .filter((p) => p.id !== "null");
                 tempClient = new PilotSwarmClient({
                     store: this.config.store!,
                     ...(this.config.storageConfig ? { storageConfig: this.config.storageConfig } : {}),
@@ -2999,11 +3497,14 @@ export class PilotSwarmManagementClient {
                     ...(this.config.enhancedFactsSchema ? { enhancedFactsSchema: this.config.enhancedFactsSchema } : {}),
                     ...(this.config.modelProvidersPath ? { modelProvidersPath: this.config.modelProvidersPath } : {}),
                     ...(this.config.traceWriter ? { traceWriter: this.config.traceWriter } : {}),
+                    ...(nonNullProviders.length > 0 ? { toolsSandboxProviders: nonNullProviders } : {}),
+                    ...(this.config.workspaceProvider ? { workspaceProvider: this.config.workspaceProvider } : {}),
                 } as any);
                 await tempClient.start();
                 sessionClient = tempClient;
             }
             try {
+                // Forward toolsSandbox selection (and enforce shared + shared_write refusal) atomically in createSession.
                 const session = await sessionClient.createSession({
                     ...(options.model ? { model: options.model } : {}),
                     ...(options.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}),
@@ -3012,7 +3513,23 @@ export class PilotSwarmManagementClient {
                     ...(options.owner ? { owner: options.owner } : {}),
                     ...(options.groupId ? { groupId: options.groupId } : {}),
                     ...(options.visibility ? { visibility: options.visibility } : {}),
+                    ...(options.toolsSandbox !== undefined ? { toolsSandbox: options.toolsSandbox } : {}),
                 } as any);
+                // Verify the binding exists BEFORE attaching/kicking off the session.
+                let boundSandbox: SessionToolsSandboxView | null = (session as any)?.toolsSandbox ?? null;
+                if (!boundSandbox && options.toolsSandbox !== undefined) {
+                    boundSandbox = this._toolsSandboxService
+                        ? await this._toolsSandboxService.getSessionToolsSandbox(session.sessionId).catch(() => null)
+                        : null;
+                    if (!boundSandbox) {
+                        await this.deleteSession(session.sessionId).catch(() => {});
+                        throw new ToolsSandboxError({
+                            code: "SANDBOX_BINDING_MISSING",
+                            retryable: false,
+                            message: "Workflow session creation failed to persist a pinned toolsSandbox binding.",
+                        });
+                    }
+                }
                 try {
                     await this.attachSessionWorkflowPackage(
                         session.sessionId,
@@ -3037,13 +3554,20 @@ export class PilotSwarmManagementClient {
                     bootstrap: true,
                     sender: { kind: "system", display: `${prepared.ref} kickoff`, origin: "api" },
                 });
-                const created = await this.getSession(session.sessionId).catch(() => null);
+                // Restore main's `.catch(() => null)` on post-kickoff read-back for Worker sessions
+                // so a transient read-back error never fails a create that has already succeeded.
+                const isWorkerWorkflow = (boundSandbox === null || boundSandbox.kind === "null")
+                    && (options.toolsSandbox === undefined || options.toolsSandbox.kind === "null");
+                const created = isWorkerWorkflow
+                    ? await this.getSession(session.sessionId).catch(() => null)
+                    : await this.getSession(session.sessionId);
                 return {
                     sessionId: session.sessionId,
                     model: created?.model || null,
                     reasoningEffort: created?.reasoningEffort || (options.reasoningEffort as string | undefined) || undefined,
                     workflowRef: prepared.ref,
                     title: prepared.title,
+                    toolsSandbox: created?.toolsSandbox ?? boundSandbox ?? null,
                 };
             } finally {
                 if (tempClient) {
@@ -3244,23 +3768,881 @@ export class PilotSwarmManagementClient {
     }
 
     /**
-     * Session workspaces: the session's workspace, read from its latest
-     * workspace events (no CMS migration in v1): the record, revision and
-     * path of the last change, whether prompts are held and why, and the
-     * repo content adopted at the last resume. `turnRevision` is the
-     * revision the last turn ran under: the adopted content and the default
-     * folders are as of that revision.
+     * Session workspaces: the session's workspace view.
+     * - `view.workspace`, `view.defaults`, `view.path`, `view.extraPaths` ALWAYS stay
+     *   the session's own durable record from workspace events so Set dialogs,
+     *   MCP `set_session_workspace`, and Workflow starts never write back `readOnly`
+     *   or sandbox checkout paths.
+     * - Worker (`null`) sessions read strictly in 2 SQL statements (same as main)
+     *   via the single-statement `getSessionWorkspaceEventsWithSandboxHint` CTE.
+     * - Managed (`dedicated` | `shared`) sessions attach a view-only `sandboxProjection`
+     *   for callers with owner file access (`canReadFiles !== false`), TTL-cached per
+     *   `(sandboxId, workspaceRef, lifetimeId)` with read-only fallback on provider errors.
      */
     async getSessionWorkspace(sessionId: string): Promise<SessionWorkspaceView> {
         this._ensureStarted();
+        const { view } = await this._getSessionWorkspaceWithSandbox(sessionId);
+        return view;
+    }
+
+    private _makeUnavailableSandboxProjection(
+        code: string,
+        message: string,
+        opts?: { stale?: boolean },
+    ): SessionWorkspaceSandboxProjection {
+        return {
+            workspace: null,
+            path: null,
+            extraPaths: undefined,
+            defaults: null,
+            status: "unavailable",
+            lastError: { code, message },
+            commandsUnavailable: true,
+            ...(opts?.stale ? { stale: true } : {}),
+        };
+    }
+
+    private async _getSessionWorkspaceWithSandbox(
+        sessionId: string,
+    ): Promise<{ view: SessionWorkspaceView; sandboxWorkspace?: ToolsSandboxWorkspace; computeState?: import("./tools-sandbox.js").ToolsSandboxComputeState }> {
+        const types = ["session.workspace_changed", "session.workspace_unavailable", "session.workspace_available", "session.workspace_adopted", "session.workspace_defaults", "session.workspace_opened"];
+        const WINDOW = 200;
+        const catalog = this._catalog as unknown as PgSessionCatalog | null;
+        const activeHint = this._portalAccessHintStorage?.getStore?.();
+
+        let fetched: any[];
+        let turnStarted: any[];
+        let sandboxHint: {
+            sessionExists: boolean;
+            lifetimeId: string | null;
+            kind: ToolsSandboxSelection["kind"] | null;
+            sandboxId: string | null;
+            membershipState: string | null;
+            workingDirectory: { folder: string; relativePath: string } | null;
+            ownerProvider: string | null;
+            ownerSubject: string | null;
+        } | null = null;
+
+        const knownNullFromHint = Boolean(
+            activeHint
+            && activeHint.sessionId === sessionId
+            && activeHint.toolsSandboxKind === "null",
+        );
+        if (!knownNullFromHint && catalog && typeof catalog.getSessionWorkspaceEventsWithSandboxHint === "function") {
+            // Single-statement CTE reads workspace events AND current sandbox binding
+            // metadata together — strictly 2 SQL statements total on every Worker path
+            // (direct SDK, NodeSdkTransport, MCP, and PortalRuntime, cold or warm).
+            // When PortalRuntime already confirmed Worker (`null`) via getSessionAccess,
+            // run plain getSessionEventsBefore so Worker portal calls touch zero sandbox tables.
+            const [evWithHint, ts] = await Promise.all([
+                catalog.getSessionWorkspaceEventsWithSandboxHint(sessionId, Number.MAX_SAFE_INTEGER, WINDOW, types),
+                catalog.getSessionEventsBefore(sessionId, Number.MAX_SAFE_INTEGER, 1, ["session.turn_started"]),
+            ]);
+            fetched = evWithHint.events;
+            turnStarted = ts;
+            sandboxHint = evWithHint.sandboxHint;
+        } else {
+            [fetched, turnStarted] = await Promise.all([
+                this._catalog!.getSessionEventsBefore(sessionId, Number.MAX_SAFE_INTEGER, WINDOW, types),
+                this._catalog!.getSessionEventsBefore(sessionId, Number.MAX_SAFE_INTEGER, 1, ["session.turn_started"]),
+            ]);
+            if (knownNullFromHint) {
+                this._noteKnownNullSandboxSession?.(sessionId, activeHint?.lifetimeId);
+            }
+        }
+
+        const eventView = await this._buildSessionWorkspaceViewFromEvents(sessionId, fetched, turnStarted, WINDOW);
+
+        // Non-CMS mock catalog (unit tests without sandbox tables): return record view as-is.
+        if (!sandboxHint) {
+            return { view: eventView };
+        }
+        // Unknown session row: preserve main behavior.
+        if (!sandboxHint.sessionExists) {
+            return { view: eventView };
+        }
+        // Worker session: zero extra queries, zero provider calls, no sandboxProjection!
+        if (sandboxHint.kind === "null") {
+            this._noteKnownNullSandboxSession?.(sessionId, sandboxHint.lifetimeId);
+            return { view: eventView };
+        }
+        // Fresh managed binding overrides & evicts any stale cached Worker entry.
+        this._knownNullSandboxSessions?.delete(sessionId);
+
+        // Missing durable binding row on an existing session fails closed (unavailable),
+        // never returning the owner's home view with status "ready".
+        if (!sandboxHint.kind || !sandboxHint.sandboxId || typeof catalog?.getToolsSandbox !== "function") {
+            return {
+                view: {
+                    ...eventView,
+                    sandboxProjection: this._makeUnavailableSandboxProjection(
+                        "SANDBOX_BINDING_MISSING",
+                        `Session "${sessionId}" is missing its durable ToolsSandbox binding.`,
+                    ),
+                },
+            };
+        }
+
+        // Callers without owner file access (e.g. shared_read/shared_write chat viewers
+        // hitting session:read getSessionWorkspace) receive the record view and NEVER trigger
+        // workspace provider calls under the owner's identity.
+        if (activeHint && activeHint.sessionId === sessionId && activeHint.canReadFiles === false) {
+            return { view: eventView };
+        }
+
+        // Detached, revoked, or detaching members get unavailable with empty pane folders.
+        if (sandboxHint.membershipState !== "active") {
+            this._invalidateSandboxDescribeCache({ sandboxId: sandboxHint.sandboxId, sessionId });
+            return {
+                view: {
+                    ...eventView,
+                    sandboxProjection: this._makeUnavailableSandboxProjection(
+                        "SANDBOX_DETACHED",
+                        `Session "${sessionId}" membership is ${sandboxHint.membershipState ?? "inactive"}.`,
+                    ),
+                },
+            };
+        }
+
+        const sb = await catalog.getToolsSandbox(sandboxHint.sandboxId);
+        if (!sb) {
+            return {
+                view: {
+                    ...eventView,
+                    sandboxProjection: this._makeUnavailableSandboxProjection(
+                        "SANDBOX_BINDING_MISSING",
+                        `ToolsSandbox "${sandboxHint.sandboxId}" for session "${sessionId}" is missing.`,
+                    ),
+                },
+            };
+        }
+
+        // Sandboxes that are deleting or deleted get unavailable in the pane.
+        if (sb.computeState === "deleting" || sb.computeState === "deleted") {
+            this._invalidateSandboxDescribeCache({ sandboxId: sb.sandboxId, sessionId });
+            return {
+                view: {
+                    ...eventView,
+                    sandboxProjection: this._makeUnavailableSandboxProjection(
+                        "SANDBOX_DELETED",
+                        `Sandbox "${sb.sandboxId}" is ${sb.computeState}.`,
+                    ),
+                },
+            };
+        }
+
+        const wp = this.config.workspaceProvider ?? null;
+        // Managed session without describeForSandbox fails closed (unavailable).
+        if (!wp?.describeForSandbox) {
+            return {
+                view: {
+                    ...eventView,
+                    sandboxProjection: this._makeUnavailableSandboxProjection(
+                        "WORKSPACE_UNSUPPORTED",
+                        "Workspace provider does not support ToolsSandbox describeForSandbox.",
+                    ),
+                },
+            };
+        }
+
+        const lifetimeKey = sandboxHint.lifetimeId ?? "";
+        const lastGoodKey = `${sb.sandboxId}\0${sb.workspaceRef ?? ""}\0${lifetimeKey}`;
+
+        // Prepare Dedicated effective workspace record (including pre-turn-1 creation_config.workspace).
+        let dedEffWorkspace: SessionWorkspace | null = eventView.workspace ?? null;
+        if (sandboxHint.kind === "dedicated" && !dedEffWorkspace && eventView.revision === 0
+            && typeof catalog.getSessionCreationConfig === "function") {
+            const cc = await catalog.getSessionCreationConfig(sessionId).catch(() => null);
+            if (cc?.workspace && typeof cc.workspace === "object") {
+                dedEffWorkspace = cc.workspace as SessionWorkspace;
+            }
+        }
+        // A Windows session has its folder from its creation: before any workspace event, the saved
+        // choice is shown (the provider verifies it below). A later change or clear is never undone.
+        // TLA+: docs/formal/tools-sandbox/ToolsSandboxLifecycle.tla ListStartFolder
+        let dedEffDefaults = eventView.defaults ?? null;
+        const windows = sb.profileSnapshot?.sandboxOs === "windows" ? { sandboxOs: "windows" as const } : {};
+        if (sandboxHint.kind === "dedicated" && "sandboxOs" in windows && !dedEffDefaults && eventView.revision === 0
+            && !eventView.workspace && typeof catalog.getSessionCreationConfig === "function") {
+            dedEffDefaults = readDefaultsRecord((await catalog.getSessionCreationConfig(sessionId))?.workspaceDefaults);
+        }
+        const revisionKey = sandboxHint.kind === "dedicated"
+            ? `${eventView.revision}:${dedEffWorkspace ? `${dedEffWorkspace.root}/${dedEffWorkspace.folder ?? ""}:${Object.entries(dedEffWorkspace.extra ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}=${v.root}/${v.folder ?? ""}`).join(",")}` : "none"}:${dedEffDefaults?.workingFolder ? `${dedEffDefaults.workingFolder.root}/${dedEffDefaults.workingFolder.folder ?? ""}` : ""}:${(dedEffDefaults?.extra ?? []).map((e) => `${e.name}=${e.root}/${e.folder ?? ""}`).sort().join(",")}`
+            : `${eventView.revision}:${sb.workspaceRevision ?? ""}`;
+        const cacheKey = `${lastGoodKey}\0${revisionKey}\0${sb.allocationId ?? ""}`;
+
+        // The home sub-folder rule: a projection served without a fresh
+        // describe (cache, last-good, worker events) is checked first. A
+        // failed or refused check serves no folder.
+        let policyOwner: SessionOwnerInfo | null | undefined;
+        const homePolicyRefusal = async (projection: { workspace?: unknown; defaults?: unknown } | null | undefined) => {
+            const folders = workspaceFolderRefs(projection?.workspace as any ?? null, projection?.defaults as any ?? null);
+            if (folders.length === 0) return null;
+            if (policyOwner === undefined) policyOwner = (await catalog.getSession(sessionId).catch(() => null))?.owner ?? null;
+            return refuseManagedHomeSubFolder(wp, { sessionId, owner: policyOwner }, folders);
+        };
+        const serveNoFolder = (code: string, message: string): { view: SessionWorkspaceView } => {
+            this._sandboxLastGoodProjection?.delete(lastGoodKey);
+            this._sandboxDescribeCache?.delete(cacheKey);
+            return {
+                view: {
+                    ...eventView,
+                    sandboxProjection: this._makeUnavailableSandboxProjection(code, message, { stale: true }),
+                },
+            };
+        };
+
+        // A pod with earlier folders does not run for the new ones: the portal does not use it, and it never stops it.
+        const computeStateFor = (workspace: ToolsSandboxWorkspace | undefined) => (
+            sb.lifetime === "dedicated" && (sb.computeState === "running" || sb.computeState === "starting")
+            && workspace && sb.workspaceRevision !== null && sb.workspaceRevision !== workspace.revision
+            && !onlyOptionalFoldersDiffer(sb.workspaceRevision, workspace.revision) ? "stopped" as const : sb.computeState);
+
+        // Check short-TTL (5 s) owner describe cache BEFORE calling listRoots / describeForSandbox.
+        const cached = this._sandboxDescribeCache?.get(cacheKey);
+        if (cached && Date.now() < cached.expiresAt) {
+            const blocked = await homePolicyRefusal(cached.projection);
+            if (blocked) return serveNoFolder(blocked.code, blocked.message);
+            const projection: SessionWorkspaceSandboxProjection = {
+                ...cached.projection,
+                computeState: sb.computeState,
+            };
+            return {
+                view: { ...eventView, sandboxProjection: projection },
+                sandboxWorkspace: cached.sandboxWorkspace,
+                computeState: computeStateFor(cached.sandboxWorkspace),
+            };
+        }
+
+        // Helper to resolve mount paths from workspaceFiles roots (+ provider listRoots if needed).
+        const rootPathMap = new Map<string, string>();
+        for (const r of this.config.workspaceFiles?.roots ?? []) {
+            rootPathMap.set(r.name, r.path.replace(/\/+$/, ""));
+        }
+        if (typeof wp.listRoots === "function") {
+            const listed = await wp.listRoots().catch(() => []);
+            for (const r of Array.isArray(listed) ? listed : []) {
+                if (r?.name && r?.path && !rootPathMap.has(r.name)) {
+                    rootPathMap.set(r.name, String(r.path).replace(/\/+$/, ""));
+                }
+            }
+        }
+        const resolveMountPath = (rootName: string, folder?: string | null): string | null => {
+            const rootPath = rootPathMap.get(rootName);
+            if (!rootPath) return null;
+            const rel = typeof folder === "string" ? folder.replace(/^\/+|\/+$/g, "") : "";
+            return rel ? `${rootPath}/${rel}` : rootPath;
+        };
+
+        // One failure handler for both Shared and Dedicated.
+        const handleDescribeFailure = async (code: string, message: string, policyUnverified = false): Promise<{ view: SessionWorkspaceView }> => {
+            // WORKSPACE_FORBIDDEN clears all folders for BOTH Dedicated and Shared (never leak unvalidated extras/home).
+            // An unchecked home sub-folder rule serves no folder either.
+            if (code === "WORKSPACE_FORBIDDEN" || policyUnverified) {
+                return serveNoFolder(code, message);
+            }
+            // Fall back to last-good projection for READS only when its revisionKey matches
+            // the current workspace revision; drop stale entries from an earlier revision.
+            const lastGood = this._sandboxLastGoodProjection?.get(lastGoodKey);
+            if (lastGood && lastGood.revisionKey === revisionKey) {
+                const blocked = await homePolicyRefusal(lastGood.projection);
+                if (blocked) return serveNoFolder(blocked.code, blocked.message);
+                return {
+                    view: {
+                        ...eventView,
+                        sandboxProjection: {
+                            ...lastGood.projection,
+                            stale: true,
+                            commandsUnavailable: true,
+                            computeState: sb.computeState,
+                            lastError: { code, message },
+                        },
+                    },
+                };
+            }
+            if (lastGood && lastGood.revisionKey !== revisionKey) {
+                this._sandboxLastGoodProjection?.delete(lastGoodKey);
+            }
+            // No matching last-good projection: a Dedicated session opens ONLY folders that
+            // a worker reported for this session in its events (eventView.path, eventView.extraPaths,
+            // eventView.defaults). NEVER compute a path from creation_config or resolveMountPath.
+            // With no worker-reported folder (and always for Shared), return unavailable.
+            if (sandboxHint!.kind === "dedicated") {
+                const hasWorkerWorkPath = Boolean(
+                    eventView.workspace
+                    && typeof eventView.path === "string"
+                    && eventView.path.length > 0,
+                );
+                const workerExtra: NonNullable<SessionWorkspace["extra"]> = {};
+                const workerExtraPaths: Record<string, string> = {};
+                if (eventView.workspace?.extra && eventView.extraPaths) {
+                    for (const [name, ex] of Object.entries(eventView.workspace.extra)) {
+                        const reported = eventView.extraPaths[name];
+                        if (typeof reported === "string" && reported.length > 0) {
+                            workerExtra[name] = ex;
+                            workerExtraPaths[name] = reported;
+                        }
+                    }
+                }
+                const hasWorkerExtras = Object.keys(workerExtraPaths).length > 0;
+                const hasWorkerDefaults = Boolean(
+                    eventView.defaults
+                    && (eventView.defaults.workingFolder || (eventView.defaults.extra?.length ?? 0) > 0),
+                );
+                if (hasWorkerWorkPath || hasWorkerExtras || hasWorkerDefaults) {
+                    const projWorkspace = (hasWorkerWorkPath || hasWorkerExtras) && eventView.workspace
+                        ? {
+                            schema: 1 as const,
+                            root: eventView.workspace.root,
+                            ...(eventView.workspace.folder ? { folder: eventView.workspace.folder } : {}),
+                            ...(hasWorkerExtras ? { extra: workerExtra } : {}),
+                        }
+                        : null;
+                    const blocked = await homePolicyRefusal({ workspace: projWorkspace, defaults: hasWorkerDefaults ? eventView.defaults : null });
+                    if (blocked) return serveNoFolder(blocked.code, blocked.message);
+                    return {
+                        view: {
+                            ...eventView,
+                            sandboxProjection: {
+                                workspace: projWorkspace,
+                                path: hasWorkerWorkPath ? eventView.path : null,
+                                ...(hasWorkerExtras ? { extraPaths: workerExtraPaths } : { extraPaths: undefined }),
+                                defaults: hasWorkerDefaults ? (eventView.defaults ?? null) : null,
+                                status: "ready",
+                                lastError: { code, message },
+                                stale: true,
+                                commandsUnavailable: true,
+                                computeState: sb.computeState,
+                                ...windows,
+                            },
+                        },
+                    };
+                }
+            }
+            return {
+                view: {
+                    ...eventView,
+                    sandboxProjection: this._makeUnavailableSandboxProjection(code, message, { stale: true }),
+                },
+            };
+        };
+
+        const storeProjectionCache = (
+            projection: SessionWorkspaceSandboxProjection,
+            sandboxWorkspace?: ToolsSandboxWorkspace,
+        ) => {
+            // The live state never comes from the 5 s describe cache or the last-good projection: every cache hit
+            // takes it from the sandbox row.
+            const { commandsUnavailable: _cu, computeState: _cs, ...baseProjection } = projection;
+            if (this._sandboxDescribeCache) {
+                if (this._sandboxDescribeCache.size >= 1024) {
+                    const oldest = this._sandboxDescribeCache.keys().next().value;
+                    if (oldest !== undefined) this._sandboxDescribeCache.delete(oldest);
+                }
+                this._sandboxDescribeCache.set(cacheKey, {
+                    sandboxId: sb.sandboxId,
+                    sessionId,
+                    projection: baseProjection,
+                    sandboxWorkspace,
+                    expiresAt: Date.now() + PilotSwarmManagementClient.SANDBOX_DESCRIBE_CACHE_TTL_MS,
+                });
+            }
+            if (projection.status !== "unavailable" && this._sandboxLastGoodProjection) {
+                if (this._sandboxLastGoodProjection.size >= 1024) {
+                    const oldest = this._sandboxLastGoodProjection.keys().next().value;
+                    if (oldest !== undefined) this._sandboxLastGoodProjection.delete(oldest);
+                }
+                this._sandboxLastGoodProjection.set(lastGoodKey, {
+                    sandboxId: sb.sandboxId,
+                    sessionId,
+                    revisionKey,
+                    projection: baseProjection,
+                    sandboxWorkspace,
+                });
+            }
+        };
+
+        if (sandboxHint.kind === "shared") {
+            // Shared sandbox without a retained workspaceRef fails closed (unavailable).
+            if (!sb.workspaceRef) {
+                return {
+                    view: {
+                        ...eventView,
+                        sandboxProjection: this._makeUnavailableSandboxProjection(
+                            "SANDBOX_BINDING_MISSING",
+                            `Shared sandbox "${sb.sandboxId}" is missing its retained workspace reference.`,
+                        ),
+                    },
+                };
+            }
+            // Verify canonical session owner matches sandbox owner BEFORE describing.
+            const sessionOwner = sandboxHint.ownerProvider && sandboxHint.ownerSubject
+                ? { provider: sandboxHint.ownerProvider, subject: sandboxHint.ownerSubject }
+                : null;
+            if (!sessionOwner || canonicalToolsSandboxOwnerId(sessionOwner) !== sb.ownerId) {
+                return {
+                    view: {
+                        ...eventView,
+                        sandboxProjection: this._makeUnavailableSandboxProjection(
+                            "WORKSPACE_FORBIDDEN",
+                            `Session "${sessionId}" owner does not match shared sandbox "${sb.sandboxId}" owner.`,
+                        ),
+                    },
+                };
+            }
+            // Preserve owner.email from session row when describing Shared sandbox folders.
+            const fullSessionRow = await catalog.getSession(sessionId).catch(() => null);
+            const describeOwner = normalizeWorkspaceSandboxOwner(fullSessionRow?.owner)
+                ?? normalizeWorkspaceSandboxOwner(sessionOwner)!;
+
+            let described: Awaited<ReturnType<typeof describeWorkspaceForSandbox>>;
+            try {
+                described = await describeWorkspaceForSandbox(wp, {
+                    owner: describeOwner,
+                    target: {
+                        lifetime: "shared",
+                        sandboxId: sb.sandboxId,
+                        workspaceRef: sb.workspaceRef,
+                        ...(sandboxHint.workingDirectory ? { workingDirectory: sandboxHint.workingDirectory } : {}),
+                    },
+                    providerId: sb.providerId,
+                    profileId: sb.profileId,
+                    profileRevision: sb.profileRevision,
+                    signal: new AbortController().signal,
+                });
+            } catch (err: any) {
+                return handleDescribeFailure(
+                    typeof err?.code === "string" && err.code ? err.code : "WORKSPACE_UNAVAILABLE",
+                    String(err?.message ?? err),
+                );
+            }
+            if (!described.ok) {
+                return handleDescribeFailure(described.code, described.message, described.policyUnverified === true);
+            }
+            const notInPod = startedWithoutFolders(sb) ? described.folderSpecs : undefined;
+            if (!described.workspace || notInPod) {
+                const projection: SessionWorkspaceSandboxProjection = {
+                    workspace: null,
+                    path: null,
+                    extraPaths: undefined,
+                    defaults: null,
+                    status: "none",
+                    lastError: null,
+                    ...missingFoldersOf([...(notInPod ?? []), ...(described.missing ?? [])]),
+                };
+                storeProjectionCache(projection);
+                return { view: { ...eventView, sandboxProjection: projection } };
+            }
+
+            // A Shared provider that omits folderSpecs means unavailable — NEVER guess from unretained sb.workspaceSpec!
+            if (!Array.isArray(described.folderSpecs) || described.folderSpecs.length === 0) {
+                return {
+                    view: {
+                        ...eventView,
+                        sandboxProjection: this._makeUnavailableSandboxProjection(
+                            "WORKSPACE_UNSUPPORTED",
+                            "Workspace provider did not return retained folderSpecs for this shared sandbox.",
+                        ),
+                    },
+                };
+            }
+
+            // A folder is shown when it is here now, and the pod has it.
+            const inPod = new Set(foldersOfPod(described.workspace, sb.podWorkspace).folders.map((f) => f.name));
+            const sbFoldersByName = new Map(described.workspace.folders.filter((f) => inPod.has(f.name)).map((f) => [f.name, f]));
+            const workFolderName = described.workspace.workingDirectory?.folder ?? null;
+            const workingRelativePath = described.workspace.workingDirectory?.relativePath ?? "";
+
+            let projWorkspace: SessionWorkspaceSandboxProjection["workspace"] = null;
+            let workingPath: string | null = null;
+            let projDefaults: SessionWorkspaceSandboxProjection["defaults"] = null;
+            const extraRecord: Record<string, { root: string; folder?: string; required?: boolean } & FolderAccess> = {};
+            const extraPaths: Record<string, string> = {};
+            const defaultExtras: Array<{ name: string; root: string; folder?: string; home?: true; required?: boolean } & FolderAccess> = [];
+
+            for (const spec of described.folderSpecs) {
+                const sbFolder = sbFoldersByName.get(spec.name)
+                    ?? (spec.isWorking && workFolderName ? sbFoldersByName.get(workFolderName) : undefined);
+                if (!sbFolder) continue;
+                const folderRel = typeof spec.folder === "string" && spec.folder.length > 0 ? spec.folder : undefined;
+                const mountPath = resolveMountPath(spec.root, folderRel);
+                const readOnlyFlag = folderAccessOf(sbFolder);
+
+                if (spec.isWorking && !projWorkspace && !projDefaults?.workingFolder) {
+                    if (spec.home === true) {
+                        projDefaults = {
+                            workingFolder: {
+                                name: spec.name,
+                                root: spec.root,
+                                ...(folderRel ? { folder: folderRel } : {}),
+                                required: spec.required,
+                                ...readOnlyFlag,
+                            },
+                            extra: defaultExtras,
+                        };
+                    } else {
+                        projWorkspace = {
+                            schema: 1,
+                            root: spec.root,
+                            ...(folderRel ? { folder: folderRel } : {}),
+                            ...readOnlyFlag,
+                        };
+                        workingPath = mountPath ?? (folderRel || spec.root);
+                    }
+                } else {
+                    if (spec.home === true) {
+                        defaultExtras.push({
+                            name: spec.name,
+                            root: spec.root,
+                            ...(folderRel ? { folder: folderRel } : {}),
+                            home: true,
+                            required: spec.required,
+                            ...readOnlyFlag,
+                        });
+                    } else {
+                        extraRecord[spec.name] = {
+                            root: spec.root,
+                            ...(folderRel ? { folder: folderRel } : {}),
+                            required: spec.required,
+                            ...readOnlyFlag,
+                        };
+                        if (mountPath) extraPaths[spec.name] = mountPath;
+                    }
+                }
+            }
+
+            if (projWorkspace && Object.keys(extraRecord).length > 0) {
+                projWorkspace = { ...projWorkspace, extra: extraRecord };
+            } else if (!projWorkspace && Object.keys(extraRecord).length > 0) {
+                for (const [name, ex] of Object.entries(extraRecord)) {
+                    defaultExtras.push({
+                        name,
+                        root: ex.root,
+                        ...(ex.folder ? { folder: ex.folder } : {}),
+                        required: ex.required,
+                        ...folderAccessOf(ex),
+                    });
+                }
+            }
+            if (!projDefaults && defaultExtras.length > 0) {
+                projDefaults = { workingFolder: null, extra: defaultExtras };
+            }
+
+            const projection: SessionWorkspaceSandboxProjection = {
+                workspace: projWorkspace,
+                path: projWorkspace ? workingPath : null,
+                ...(Object.keys(extraPaths).length > 0 ? { extraPaths } : { extraPaths: undefined }),
+                defaults: projDefaults,
+                status: projWorkspace || projDefaults?.workingFolder || (projDefaults?.extra && projDefaults.extra.length > 0) ? "ready" : "none",
+                lastError: null,
+                ...missingFoldersOf(described.folderSpecs.filter((spec) => !spec.isWorking && !spec.required && !sbFoldersByName.has(spec.name))),
+                computeState: sb.computeState,
+                ...windows,
+                ...(workingRelativePath ? { workingRelativePath } : {}),
+            };
+            storeProjectionCache(projection, described.workspace);
+            return {
+                view: { ...eventView, sandboxProjection: projection },
+                sandboxWorkspace: described.workspace,
+                computeState: sb.computeState,
+            };
+        }
+
+        // Dedicated sandbox: describe strictly the folders pinned for this Dedicated sandbox.
+        if (!hasSandboxFolders(dedEffWorkspace, dedEffDefaults)) {
+            const projection: SessionWorkspaceSandboxProjection = {
+                workspace: null,
+                path: null,
+                extraPaths: undefined,
+                defaults: null,
+                status: "none",
+                lastError: null,
+                computeState: sb.computeState,
+            };
+            return { view: { ...eventView, sandboxProjection: projection }, computeState: sb.computeState };
+        }
+        const row = await catalog.getSession(sessionId);
+        const owner = normalizeWorkspaceSandboxOwner(row?.owner);
+        if (!row || !owner) {
+            return {
+                view: {
+                    ...eventView,
+                    sandboxProjection: this._makeUnavailableSandboxProjection(
+                        "WORKSPACE_FORBIDDEN",
+                        `Session "${sessionId}" owner is unavailable.`,
+                    ),
+                },
+            };
+        }
+        let described: Awaited<ReturnType<typeof describeWorkspaceForSandbox>>;
+        try {
+            described = await describeWorkspaceForSandbox(wp, {
+                owner,
+                target: {
+                    lifetime: "dedicated",
+                    sandboxId: sb.sandboxId,
+                    sessionId,
+                    rootSessionId: row.rootSessionId ?? sessionId,
+                    workspace: dedEffWorkspace,
+                    defaults: dedEffDefaults,
+                },
+                providerId: sb.providerId,
+                profileId: sb.profileId,
+                profileRevision: sb.profileRevision,
+                signal: new AbortController().signal,
+            });
+        } catch (err: any) {
+            return handleDescribeFailure(
+                typeof err?.code === "string" && err.code ? err.code : "WORKSPACE_UNAVAILABLE",
+                String(err?.message ?? err),
+            );
+        }
+        if (!described.ok) {
+            return handleDescribeFailure(described.code, described.message, described.policyUnverified === true);
+        }
+        // Without a folder that the person chose, the next start is the first that can have the home.
+        const notInPod = startedWithoutFolders(sb) && !dedEffWorkspace ? described.folderSpecs : undefined;
+        if (!described.workspace || notInPod) {
+            const projection: SessionWorkspaceSandboxProjection = {
+                workspace: null,
+                path: null,
+                extraPaths: undefined,
+                defaults: null,
+                status: "none",
+                lastError: null,
+                ...missingFoldersOf([...(notInPod ?? []), ...(described.missing ?? [])]),
+            };
+            storeProjectionCache(projection);
+            return { view: { ...eventView, sandboxProjection: projection } };
+        }
+
+        const inPod = new Set(foldersOfPod(described.workspace, sb.podWorkspace).folders.map((f) => f.name));
+        const sbFoldersByName = new Map(described.workspace.folders.filter((f) => inPod.has(f.name)).map((f) => [f.name, f]));
+        const workFolderName = described.workspace.workingDirectory?.folder ?? "work";
+        const workingRelativePath = described.workspace.workingDirectory?.relativePath ?? "";
+        let nextWorkspace: SessionWorkspaceSandboxProjection["workspace"] = null;
+        let nextPath: string | null = null;
+        const nextExtraPaths: Record<string, string> = {};
+        let nextDefaults: SessionWorkspaceSandboxProjection["defaults"] = null;
+
+        // ONE rule for the whole projection (success & failure): every opened folder
+        // comes ONLY from the provider's verified `folderSpecs` or from worker-reported events
+        // (`eventView.path` / `eventView.extraPaths` / `eventView.defaults`). NEVER compute an
+        // extra path from an unchecked record value and NEVER match record extras by name.
+        if (Array.isArray(described.folderSpecs)) {
+            const extraRecord: Record<string, { root: string; folder?: string; required?: boolean } & FolderAccess> = {};
+            const defaultExtras: Array<{ name: string; root: string; folder?: string; home?: true; required?: boolean } & FolderAccess> = [];
+            for (const spec of described.folderSpecs) {
+                const sbFolder = sbFoldersByName.get(spec.name)
+                    ?? (spec.isWorking && workFolderName ? sbFoldersByName.get(workFolderName) : undefined);
+                if (!sbFolder) continue;
+                const folderRel = typeof spec.folder === "string" && spec.folder.length > 0 ? spec.folder : undefined;
+                const mountPath = resolveMountPath(spec.root, folderRel);
+                const readOnlyFlag = folderAccessOf(sbFolder);
+
+                if (spec.isWorking && !nextWorkspace && !nextDefaults?.workingFolder) {
+                    if (spec.home === true) {
+                        nextDefaults = {
+                            workingFolder: {
+                                name: spec.name,
+                                root: spec.root,
+                                ...(folderRel ? { folder: folderRel } : {}),
+                                required: spec.required,
+                                ...readOnlyFlag,
+                            },
+                            extra: defaultExtras,
+                        };
+                    } else {
+                        nextWorkspace = {
+                            schema: 1,
+                            root: spec.root,
+                            ...(folderRel ? { folder: folderRel } : {}),
+                            ...readOnlyFlag,
+                        };
+                        nextPath = mountPath ?? (folderRel || spec.root);
+                    }
+                } else {
+                    if (spec.home === true) {
+                        defaultExtras.push({
+                            name: spec.name,
+                            root: spec.root,
+                            ...(folderRel ? { folder: folderRel } : {}),
+                            home: true,
+                            required: spec.required,
+                            ...readOnlyFlag,
+                        });
+                    } else {
+                        extraRecord[spec.name] = {
+                            root: spec.root,
+                            ...(folderRel ? { folder: folderRel } : {}),
+                            required: spec.required,
+                            ...readOnlyFlag,
+                        };
+                        if (mountPath) nextExtraPaths[spec.name] = mountPath;
+                    }
+                }
+            }
+            if (Object.keys(extraRecord).length > 0) {
+                if (nextWorkspace) {
+                    nextWorkspace.extra = extraRecord;
+                } else {
+                    for (const [name, ex] of Object.entries(extraRecord)) {
+                        defaultExtras.push({ name, ...ex });
+                    }
+                }
+            }
+            if (!nextDefaults && defaultExtras.length > 0) {
+                nextDefaults = { workingFolder: null, extra: defaultExtras };
+            }
+        } else {
+            // Strict rule: provider omitted folderSpecs for Dedicated -> open ONLY
+            // worker-reported folders (`eventView.path`, `eventView.extraPaths`, `eventView.defaults`).
+            // Never call resolveMountPath on record/creation_config values and never name-match extras.
+            // Without any worker-reported folder (e.g. before turn 1), return unavailable!
+            const hasWorkerWorkPath = Boolean(
+                eventView.workspace
+                && typeof eventView.path === "string"
+                && eventView.path.length > 0,
+            );
+            const workerExtra: Record<string, { root: string; folder?: string; required?: boolean } & FolderAccess> = {};
+            if (eventView.workspace?.extra && eventView.extraPaths) {
+                for (const [name, ex] of Object.entries(eventView.workspace.extra)) {
+                    const reported = eventView.extraPaths[name];
+                    if (typeof reported === "string" && reported.length > 0) {
+                        const exSb = sbFoldersByName.get(name);
+                        workerExtra[name] = {
+                            ...ex,
+                            ...folderAccessOf(exSb),
+                        };
+                        nextExtraPaths[name] = reported;
+                    }
+                }
+            }
+            const hasWorkerExtras = Object.keys(workerExtra).length > 0;
+            if ((hasWorkerWorkPath || hasWorkerExtras) && eventView.workspace) {
+                const workSb = sbFoldersByName.get(workFolderName) ?? sbFoldersByName.get("work");
+                nextWorkspace = {
+                    schema: 1,
+                    root: eventView.workspace.root,
+                    ...(eventView.workspace.folder ? { folder: eventView.workspace.folder } : {}),
+                    ...folderAccessOf(workSb),
+                    ...(hasWorkerExtras ? { extra: workerExtra } : {}),
+                };
+                nextPath = hasWorkerWorkPath ? eventView.path : null;
+            }
+            const reportedDefaults = eventView.defaults ?? null;
+            if (reportedDefaults) {
+                let nextWorkDefault = null as NonNullable<SessionWorkspaceSandboxProjection["defaults"]>["workingFolder"];
+                if (!nextWorkspace && reportedDefaults.workingFolder) {
+                    const defWorkName = reportedDefaults.workingFolder.name ?? "home";
+                    const defWorkSb = sbFoldersByName.get(defWorkName) ?? sbFoldersByName.get(workFolderName);
+                    if (defWorkSb) {
+                        nextWorkDefault = {
+                            ...reportedDefaults.workingFolder,
+                            ...folderAccessOf(defWorkSb),
+                        };
+                    }
+                }
+                const nextDefExtras: Array<{ name: string; root: string; folder?: string; home?: true; required?: boolean } & FolderAccess> = [];
+                for (const ex of reportedDefaults.extra ?? []) {
+                    const exSb = sbFoldersByName.get(ex.name);
+                    nextDefExtras.push({
+                        ...ex,
+                        ...folderAccessOf(exSb),
+                    });
+                }
+                if (nextWorkDefault || nextDefExtras.length > 0) {
+                    nextDefaults = {
+                        workingFolder: nextWorkDefault,
+                        extra: nextDefExtras,
+                        ...(reportedDefaults.skipped ? { skipped: reportedDefaults.skipped } : {}),
+                    };
+                }
+            }
+            if (!nextWorkspace && !nextDefaults?.workingFolder && !(nextDefaults?.extra && nextDefaults.extra.length > 0)) {
+                return {
+                    view: {
+                        ...eventView,
+                        sandboxProjection: this._makeUnavailableSandboxProjection(
+                            "WORKSPACE_UNSUPPORTED",
+                            "Workspace provider did not return folderSpecs and no worker-reported folders are open yet.",
+                        ),
+                    },
+                    sandboxWorkspace: described.workspace,
+                };
+            }
+        }
+
+        const projection: SessionWorkspaceSandboxProjection = {
+            workspace: nextWorkspace,
+            path: nextWorkspace ? nextPath : null,
+            ...(Object.keys(nextExtraPaths).length > 0 ? { extraPaths: nextExtraPaths } : { extraPaths: undefined }),
+            defaults: nextDefaults,
+            status: nextWorkspace || nextDefaults?.workingFolder || (nextDefaults?.extra && nextDefaults.extra.length > 0) ? "ready" : "none",
+            lastError: null,
+            ...missingFoldersOf([...(described.missing ?? []), ...(described.folderSpecs ?? []).filter((spec) => !spec.isWorking && !sbFoldersByName.has(spec.name))]),
+            computeState: sb.computeState,
+            ...windows,
+            ...(workingRelativePath ? { workingRelativePath } : {}),
+        };
+        storeProjectionCache(projection, described.workspace);
+        return {
+            view: { ...eventView, sandboxProjection: projection },
+            sandboxWorkspace: described.workspace,
+            computeState: computeStateFor(described.workspace),
+        };
+    }
+
+    /** Whether the running pod of a Dedicated session has these folders already, so that a change to them restarts nothing. */
+    private async _sandboxHasFolders(sessionId: string, next: SessionWorkspace | null, extraMode: "keep" | "replace"): Promise<boolean> {
+        const provider = this.config.workspaceProvider;
+        if (!provider?.describeForSandbox) return false;
+        try {
+            const catalog = this._catalog as unknown as PgSessionCatalog;
+            const [view, row, binding] = await Promise.all([
+                this._getSessionWorkspaceFromEvents(sessionId), catalog.getSession(sessionId), catalog.requireSessionSandboxBinding(sessionId),
+            ]);
+            const sandbox = binding.sandboxId ? await catalog.getToolsSandbox(binding.sandboxId) : null;
+            const owner = normalizeWorkspaceSandboxOwner(row?.owner);
+            if (!sandbox || !owner) return false;
+            const extra = extraMode === "keep" ? view.workspace?.extra : undefined;
+            const described = await describeWorkspaceForSandbox(provider, {
+                owner,
+                target: {
+                    lifetime: "dedicated", sandboxId: sandbox.sandboxId, sessionId, rootSessionId: row?.rootSessionId ?? sessionId,
+                    workspace: next && extra ? { ...next, extra } : next, defaults: view.defaults ?? null,
+                },
+                providerId: sandbox.providerId, profileId: sandbox.profileId, profileRevision: sandbox.profileRevision, signal: AbortSignal.timeout(15_000),
+            });
+            if (!described.ok) return false;
+            const revision = sandboxFoldersRevision(described.workspace);
+            return revision === sandbox.workspaceRevision || onlyOptionalFoldersDiffer(sandbox.workspaceRevision, revision) !== null;
+        } catch {
+            return false;
+        }
+    }
+
+    private async _getSessionWorkspaceFromEvents(sessionId: string): Promise<SessionWorkspaceView> {
         const types = ["session.workspace_changed", "session.workspace_unavailable", "session.workspace_available", "session.workspace_adopted", "session.workspace_defaults", "session.workspace_opened"];
         const WINDOW = 200;
         const [fetched, turnStarted] = await Promise.all([
             this._catalog!.getSessionEventsBefore(sessionId, Number.MAX_SAFE_INTEGER, WINDOW, types),
             this._catalog!.getSessionEventsBefore(sessionId, Number.MAX_SAFE_INTEGER, 1, ["session.turn_started"]),
         ]);
-        const events = fetched
-            .slice()
+        return this._buildSessionWorkspaceViewFromEvents(sessionId, fetched, turnStarted, WINDOW);
+    }
+
+    private async _buildSessionWorkspaceViewFromEvents(
+        sessionId: string,
+        fetched: any[],
+        turnStarted: any[],
+        WINDOW: number,
+    ): Promise<SessionWorkspaceView> {
+        // More than a window of later events (a folder that stays away writes one for each try) must not hide what the session has.
+        const hidden = fetched.length < WINDOW ? [] : ["session.workspace_changed", "session.workspace_defaults", "session.workspace_opened"]
+            .filter((type) => !fetched.some((event) => event.eventType === type));
+        const older = await Promise.all(hidden.map((type) => this._catalog!.getSessionEventsBefore(sessionId, Number.MAX_SAFE_INTEGER, 1, [type])));
+        const events = [...older.flat(), ...fetched]
             .sort((a: any, b: any) => Number(a.seq) - Number(b.seq));
         const latest = (type: string) => [...events].reverse().find((e: any) => e.eventType === type) as any;
         const changed = latest("session.workspace_changed");
@@ -3276,8 +4658,8 @@ export class PilotSwarmManagementClient {
             let before = [...events].reverse().find((e: any) => e.eventType === "session.workspace_changed" && Number(e.seq) < turnSeq) as any;
             if (!before && fetched.length >= WINDOW) {
                 // The window may not reach back to that turn: ask for the one event.
-                const [older] = await this._catalog!.getSessionEventsBefore(sessionId, turnSeq, 1, ["session.workspace_changed"]);
-                before = older?.eventType === "session.workspace_changed" ? older : undefined;
+                const [earlier] = await this._catalog!.getSessionEventsBefore(sessionId, turnSeq, 1, ["session.workspace_changed"]);
+                before = earlier?.eventType === "session.workspace_changed" ? earlier : undefined;
             }
             turnRevision = Number(before?.data?.revision ?? 0) || 0;
         }
@@ -3379,18 +4761,206 @@ export class PilotSwarmManagementClient {
      * names of the roots this process serves (the Set dialog lists them).
      * `enabled` is false when no `workspaceFiles` config was given.
      */
-    async listSessionWorkspaceFolders(sessionId: string): Promise<{ enabled: boolean; maxBytes: number; git: boolean; folders: WorkspaceFileFolder[]; roots: string[] }> {
+    async listSessionWorkspaceFolders(sessionId: string): Promise<{ enabled: boolean; maxBytes: number; git: boolean; folders: WorkspaceFileFolder[]; roots: string[]; computeState?: string }> {
         this._ensureStarted();
         const config = this.config.workspaceFiles ?? null;
         // Git info in the Workspace tab runs on the canvas commands' runner.
-        const git = Boolean(this.config.canvasCommands?.allow?.includes("git"));
+        const gitConfigured = Boolean(this.config.canvasCommands?.allow?.includes("git"));
         if (!config) return { enabled: false, maxBytes: DEFAULT_WORKSPACE_FILE_MAX_BYTES, git: false, folders: [], roots: [] };
         const view = await this.getSessionWorkspace(sessionId);
+        const windows = view.sandboxProjection?.sandboxOs === "windows";
+        const git = gitConfigured && !windows && view.sandboxProjection?.commandsUnavailable !== true;
         const folders = workspaceFileFolders(view, config).map((folder) => {
             if (!folder.available) return folder;
-            return { ...folder, base: resolveWorkspaceFileFolder([folder], folder.id, config).base };
+            const { base } = resolveWorkspaceFileFolder([folder], folder.id, config);
+            return { ...folder, base, ...(windows ? { displayPath: workerPathToWindowsSandboxPath(base) } : {}) };
         });
-        return { enabled: true, maxBytes: config.maxBytes ?? DEFAULT_WORKSPACE_FILE_MAX_BYTES, git, folders, roots: config.roots.map((root) => root.name) };
+        const computeState = view.sandboxProjection?.computeState;
+        return {
+            enabled: true,
+            maxBytes: config.maxBytes ?? DEFAULT_WORKSPACE_FILE_MAX_BYTES,
+            git,
+            folders,
+            roots: config.roots.map((root) => root.name),
+            ...(computeState ? { computeState } : {}),
+        };
+    }
+
+    /**
+     * @internal Carry the already-fetched `SessionAccessSnapshot` (which JOINs
+     * `session_sandbox_bindings` in the same SQL round-trip) across portal file,
+     * Git, and canvas calls so Worker sessions execute ZERO extra DB queries
+     * and non-owner readers skip workspace provider calls.
+     */
+    private _runWithPortalAccessHint<T>(
+        sessionId: string,
+        snapshot: {
+            lifetimeId?: string | null;
+            toolsSandboxKind?: ToolsSandboxSelection["kind"] | null;
+            toolsSandboxMembershipState?: string | null;
+            canReadFiles?: boolean;
+        } | null | undefined,
+        fn: () => Promise<T>,
+    ): Promise<T> {
+        if (!snapshot || (snapshot.toolsSandboxKind === undefined && snapshot.canReadFiles === undefined)) {
+            return fn();
+        }
+        return this._portalAccessHintStorage.run({
+            sessionId,
+            lifetimeId: snapshot.lifetimeId ?? null,
+            toolsSandboxKind: snapshot.toolsSandboxKind ?? null,
+            toolsSandboxMembershipState: snapshot.toolsSandboxMembershipState ?? null,
+            ...(snapshot.canReadFiles !== undefined ? { canReadFiles: snapshot.canReadFiles } : {}),
+        }, fn);
+    }
+
+    /**
+     * Resolve whether a session is Worker (`"null"`) or managed (`"dedicated" | "shared"`),
+     * enforcing detached-membership refusal AND fail-closed `SANDBOX_BINDING_MISSING`
+     * with ZERO extra DB queries on Worker sessions routed through PortalRuntime.
+     */
+    private async _resolvePortalSessionSandbox(
+        sessionId: string,
+        opts?: {
+            requireWritable?: boolean;
+            workspaceViewHint?: unknown;
+        },
+    ): Promise<"null" | "dedicated" | "shared"> {
+        const requireWritable = opts?.requireWritable === true;
+        const activeHint = this._portalAccessHintStorage?.getStore();
+        let kind: "null" | "dedicated" | "shared" | null | undefined;
+        let membershipState: string | null | undefined;
+
+        if (activeHint && activeHint.sessionId === sessionId) {
+            kind = activeHint.toolsSandboxKind;
+            membershipState = activeHint.toolsSandboxMembershipState;
+        } else {
+            const hasRealSandboxCatalog = typeof (this._catalog as any)?.requireSessionSandboxBinding === "function";
+            if (!hasRealSandboxCatalog) {
+                // Non-sandbox unit mock catalog: honor explicit test hint if supplied, else control channel, else null.
+                const h = opts?.workspaceViewHint;
+                if (h === "null" || h === "dedicated" || h === "shared") return h;
+                const controlHost = this._toolsSandboxControl ?? this.config.toolsSandboxControl ?? null;
+                if (!controlHost) return "null";
+                return (await controlHost.channel.isManagedSession(sessionId)) ? "shared" : "null";
+            }
+            // Real CMS catalog (direct SDK call outside PortalRuntime): read authoritative
+            // joined SessionRow via getSession() — never trust workspaceView.toolsSandboxKind.
+            const row = await this._catalog!.getSession(sessionId);
+            if (!row) {
+                throw new ToolsSandboxError({
+                    code: "SANDBOX_BINDING_MISSING",
+                    retryable: false,
+                    message: `Session "${sessionId}" was not found or has no durable sandbox binding.`,
+                });
+            }
+            kind = row.toolsSandboxKind ?? row.toolsSandbox?.kind ?? null;
+            membershipState = row.toolsSandbox?.membershipState ?? null;
+            // If getSession row lacked a binding join (missing row in session_sandbox_bindings), fail closed!
+            if (kind === null || kind === undefined) {
+                throw new ToolsSandboxError({
+                    code: "SANDBOX_BINDING_MISSING",
+                    retryable: false,
+                    message: `Session "${sessionId}" is missing its durable ToolsSandbox binding.`,
+                });
+            }
+        }
+
+        if (kind !== "null" && kind !== "dedicated" && kind !== "shared") {
+            throw new ToolsSandboxError({
+                code: "SANDBOX_BINDING_MISSING",
+                retryable: false,
+                message: `Session "${sessionId}" is missing its durable ToolsSandbox binding.`,
+            });
+        }
+        if (requireWritable && (membershipState === "detached" || membershipState === "detaching" || membershipState === "revoked")) {
+            throw new ToolsSandboxError({
+                code: "SANDBOX_DETACHED",
+                retryable: false,
+                message: "This session was detached from its sandbox and cannot run commands or return to Worker.",
+            });
+        }
+        if (kind !== "null") {
+            // Fail closed immediately if managed session has no wired control host.
+            this._requireManagedControlHost(sessionId);
+        }
+        return kind;
+    }
+
+    /**
+     * Fail closed for a managed session when `toolsSandboxControl` is not wired.
+     * Never silently fall back to local execution or unguarded disk writes.
+     */
+    private _requireManagedControlHost(sessionId: string): NonNullable<PilotSwarmManagementClientOptions["toolsSandboxControl"]> {
+        const controlHost = this._toolsSandboxControl ?? this.config.toolsSandboxControl ?? null;
+        if (!controlHost) {
+            throw new ToolsSandboxError({
+                code: "SANDBOX_BINDING_MISSING",
+                retryable: false,
+                message: `Session "${sessionId}" has a managed ToolsSandbox binding, but toolsSandboxControl is not wired on this portal host.`,
+            });
+        }
+        return controlHost;
+    }
+
+    /** Map a portal WorkspaceFileFolder to its canonical folder name in ToolsSandboxWorkspace. */
+    private _matchManagedWorkspaceFolderName(
+        folder: WorkspaceFileFolder,
+        workspace: ToolsSandboxWorkspace | undefined,
+    ): string {
+        if (!workspace) return folder.name;
+        if (folder.role === "working") {
+            if (workspace.workingDirectory?.folder
+                && workspace.folders.some((f) => f.name === workspace.workingDirectory!.folder)) {
+                return workspace.workingDirectory.folder;
+            }
+            if (!folder.home && workspace.folders.some((f) => f.name === "work")) {
+                return "work";
+            }
+        }
+        if (workspace.folders.some((f) => f.name === folder.name)) return folder.name;
+        return folder.name;
+    }
+
+    /**
+     * For a managed sandbox whose working folder is a sub-folder inside
+     * the mounted checkout (e.g. `workingDirectory.relativePath = "packages/web"`),
+     * return that normalized relative offset so Git and declared canvas commands
+     * resolve paths inside the same sub-folder the Workspace pane and canvas
+     * manifest examined.
+     */
+    private _resolveManagedWorkingRelativePath(
+        folder: WorkspaceFileFolder,
+        view: SessionWorkspaceView,
+        sandboxWorkspace: ToolsSandboxWorkspace | undefined,
+    ): string {
+        // In a folder with a writable subfolder, the offset is only where the sandbox starts: the pane shows the top.
+        if (folder.role !== "working" || folder.home || folder.writableSubfolder) return "";
+        const raw = sandboxWorkspace?.workingDirectory?.relativePath
+            ?? view.sandboxProjection?.workingRelativePath
+            ?? "";
+        return typeof raw === "string" ? raw.replace(/^\/+|\/+$/g, "") : "";
+    }
+
+    private _joinSandboxRelativePath(prefix: string, rel: string): string {
+        const a = prefix.replace(/^\/+|\/+$/g, "");
+        const b = rel.replace(/^\/+|\/+$/g, "");
+        if (!a) return b;
+        if (!b) return a;
+        return `${a}/${b}`;
+    }
+
+    /** Strip a verified trailing `subpath` from `base`, staying strictly inside `rootPath`. */
+    private _stripCheckoutSubpath(base: string, subpath: string, rootPath: string): string | null {
+        const normBase = base.replace(/\/+$/, "");
+        const normRoot = rootPath.replace(/\/+$/, "");
+        const normSub = subpath.replace(/^\/+|\/+$/g, "");
+        if (!normSub) return normBase;
+        const suffix = `/${normSub}`;
+        if (!normBase.endsWith(suffix)) return null;
+        const parent = normBase.slice(0, normBase.length - suffix.length);
+        if (parent !== normRoot && !parent.startsWith(`${normRoot}/`)) return null;
+        return parent;
     }
 
     /**
@@ -3404,19 +4974,77 @@ export class PilotSwarmManagementClient {
      * This is the trusted, direct-mode call: the Web API allows it only to
      * the session's owner.
      */
-    async sessionWorkspaceFiles(sessionId: string, call: WorkspaceFileCall): Promise<Record<string, any>> {
+    private async _readWorkspaceForPortalOp(
+        sessionId: string,
+        opts: { checkSandbox: boolean; requireWritable: boolean },
+    ): Promise<{
+        sandboxKind: "null" | "dedicated" | "shared";
+        workspaceView: SessionWorkspaceView;
+        sandboxWorkspace?: ToolsSandboxWorkspace;
+        computeState?: import("./tools-sandbox.js").ToolsSandboxComputeState;
+    }> {
+        const hasCustomGetter = this.getSessionWorkspace !== PilotSwarmManagementClient.prototype.getSessionWorkspace;
+        const hasRealSandboxCatalog = typeof (this._catalog as any)?.requireSessionSandboxBinding === "function";
+        if (hasCustomGetter || !hasRealSandboxCatalog) {
+            const workspaceView = await this.getSessionWorkspace(sessionId);
+            const sandboxKind = opts.checkSandbox
+                ? await this._resolvePortalSessionSandbox(sessionId, {
+                    requireWritable: opts.requireWritable,
+                    workspaceViewHint: (workspaceView as any)?.toolsSandboxKind,
+                })
+                : "null";
+            if (sandboxKind !== "null") assertSandboxedSessionHost();
+            return { sandboxKind, workspaceView };
+        }
+        // On real CMS catalogs, verify sandbox kind & membership BEFORE describing
+        // so detached/revoked writes fail SANDBOX_DETACHED with 0 workspace provider calls.
+        const sandboxKind = opts.checkSandbox
+            ? await this._resolvePortalSessionSandbox(sessionId, { requireWritable: opts.requireWritable })
+            : "null";
+        if (sandboxKind !== "null") assertSandboxedSessionHost();
+        const { view: workspaceView, sandboxWorkspace, computeState } = await this._getSessionWorkspaceWithSandbox(sessionId);
+        return { sandboxKind, workspaceView, sandboxWorkspace, computeState };
+    }
+
+    async sessionWorkspaceFiles(
+        sessionId: string,
+        call: WorkspaceFileCall,
+        options?: { signal?: AbortSignal },
+    ): Promise<Record<string, any>> {
         this._ensureStarted();
         const config = this.config.workspaceFiles ?? null;
         const codes = WORKSPACE_FILE_ERROR_CODES;
         if (!config) throw workspaceFileError(codes.DISABLED, "workspace files are not set up here (PORTAL_WORKSPACE_ROOTS)");
         const op = (call as any)?.op;
-        if (op === "git") return this._sessionWorkspaceGit(sessionId, call as any, config);
+        if (op === "git") return this._sessionWorkspaceGit(sessionId, call as any, config, options?.signal);
         if (!(WORKSPACE_FILE_OPS as readonly string[]).includes(op)) {
             throw workspaceFileError(codes.PATH_INVALID, `unknown workspace file call "${String(op)}"`);
         }
-        const folders = workspaceFileFolders(await this.getSessionWorkspace(sessionId), config);
+        const isMutating = op === "write" || op === "mkdir" || op === "move" || op === "delete";
+        const { sandboxKind, workspaceView, sandboxWorkspace, computeState } = await this._readWorkspaceForPortalOp(sessionId, {
+            checkSandbox: true,
+            requireWritable: isMutating,
+        });
+        // Refuse managed writes while the projection is stale or unavailable.
+        if (isMutating && sandboxKind !== "null"
+            && (workspaceView.sandboxProjection?.stale === true || workspaceView.sandboxProjection?.commandsUnavailable === true)) {
+            throw new ToolsSandboxError({
+                code: "WORKSPACE_UNAVAILABLE",
+                retryable: true,
+                message: workspaceView.sandboxProjection.lastError?.message
+                    || "Workspace provider is unavailable; writes are disabled until sandbox workspace verification succeeds.",
+            });
+        }
+        const folders = workspaceFileFolders(workspaceView, config);
         const from = resolveWorkspaceFileFolder(folders, (call as any).folder, config);
-        const request: Record<string, unknown> = { op, base: from.base, rootPath: from.rootPath, path: checkWorkspaceFilePath((call as any).path) };
+        const request: Record<string, unknown> = {
+            op,
+            base: from.base,
+            rootPath: from.rootPath,
+            path: checkWorkspaceFilePath((call as any).path),
+            ...(isReadOnlyPath(from.folder, checkWorkspaceFilePath((call as any).path), isMutating ? "entry" : "inside", "person") ? { readOnly: true } : {}),
+        };
+        let toResolved: { folder: WorkspaceFileFolder; base: string; rootPath: string } | null = null;
         if (op === "write") {
             const c = call as Extract<WorkspaceFileCall, { op: "write" }>;
             if (typeof c.contentBase64 !== "string") throw workspaceFileError(codes.PATH_INVALID, "contentBase64 must be a string");
@@ -3435,26 +5063,70 @@ export class PilotSwarmManagementClient {
             request.recursive = (call as Extract<WorkspaceFileCall, { op: "delete" }>).recursive === true;
         } else if (op === "move") {
             const c = call as Extract<WorkspaceFileCall, { op: "move" }>;
-            const to = resolveWorkspaceFileFolder(folders, c.toFolder ?? c.folder, config);
-            request.toBase = to.base;
-            request.toRootPath = to.rootPath;
+            toResolved = resolveWorkspaceFileFolder(folders, c.toFolder ?? c.folder, config);
+            request.toBase = toResolved.base;
+            request.toRootPath = toResolved.rootPath;
             request.toPath = checkWorkspaceFilePath(c.toPath);
-            request.toName = to.folder.name;
+            request.toName = toResolved.folder.name;
+            if (isReadOnlyPath(toResolved.folder, String(request.toPath), "entry", "person")) request.toReadOnly = true;
         }
-        const result = await runWorkspaceFileCall(request, config);
-        // A change the owner made: the agent is told at its next turn
-        // (session-proxy reads these). Best effort: the change happened.
-        if (op === "write" || op === "mkdir" || op === "move" || op === "delete") {
-            const change: WorkspaceFileChange = {
+        if (isMutating && (request.readOnly === true || request.toReadOnly === true)) {
+            throw workspaceFileError(codes.READ_ONLY, readOnlyMessage(request.readOnly === true ? from.folder : toResolved!.folder, "person"));
+        }
+        const recordChange = this._recordsFileChange(sessionId, op, from.folder.name, request);
+        let result: Record<string, any>;
+        if (sandboxKind === "null") {
+            result = await runWorkspaceFileCall(request, config);
+            if (isMutating) await recordChange(null, result).catch(() => {});
+        } else if (op === "write" || op === "mkdir" || op === "move" || op === "delete") {
+            const controlHost = this._requireManagedControlHost(sessionId);
+            // Reuse the already-verified sandboxWorkspace so a save never describes twice!
+            const ctx = await controlHost.resolveContext(sessionId, { preResolvedWorkspace: sandboxWorkspace });
+            const folderName = this._matchManagedWorkspaceFolderName(from.folder, ctx.workspace);
+            const toFolderName = toResolved
+                ? this._matchManagedWorkspaceFolderName(toResolved.folder, ctx.workspace)
+                : undefined;
+            result = await controlHost.channel.runPortalFileCall({
+                sessionId,
+                surface: "portal",
+                workspace: ctx.workspace,
+                filesConfig: config,
                 op,
-                folder: from.folder.name,
+                folderName,
+                toFolderName,
+                request,
+                operationId: typeof (call as any).operationId === "string" ? (call as any).operationId : undefined,
+                signal: options?.signal,
+                recordChange,
+            });
+        } else {
+            // Pure reads on managed sessions take NO writer lease and refuse symlinks.
+            result = await runWorkspaceFileCall({ ...request, noLinks: true }, config);
+        }
+        if (op === "list") {
+            showWritableSubfolder(result, from.folder, String(request.path), "person");
+        }
+        return result;
+    }
+
+    /**
+     * A change that the owner made: the agent is told at its next turn (session-proxy reads these). A sandboxed session has a record
+     * from before the change too, so it hears of a save whose end nobody reported.
+     */
+    private _recordsFileChange(sessionId: string, op: string, folder: string, request: Record<string, unknown>, extra: Record<string, unknown> = {}) {
+        return async (changeId: string | null, end?: Record<string, any> | "unchanged"): Promise<void> => {
+            const result = end === "unchanged" ? undefined : end;
+            const change: WorkspaceFileChange = {
+                op: op as WorkspaceFileChange["op"],
+                folder,
                 path: String(request.path),
                 ...(op === "write" ? { created: result?.created === true } : {}),
                 ...(op === "move" ? { toFolder: String(request.toName), toPath: String(request.toPath) } : {}),
+                ...(changeId ? { changeId } : {}),
+                ...(end === "unchanged" ? { unchanged: true as const } : {}),
             };
-            await this._catalog!.recordEvents(sessionId, [{ eventType: WORKSPACE_FILES_CHANGED_EVENT, data: change }]).catch(() => {});
-        }
-        return result;
+            await this._catalog!.recordEvents(sessionId, [{ eventType: result ? WORKSPACE_FILES_CHANGED_EVENT : WORKSPACE_FILES_CHANGING_EVENT, data: { ...change, ...extra } }]);
+        };
     }
 
     /**
@@ -3469,20 +5141,79 @@ export class PilotSwarmManagementClient {
      * runner and never looks above the session folder, so a deployment
      * without that runner answers `{ repo: false, enabled: false }`.
      */
-    private async _sessionWorkspaceGit(sessionId: string, call: Record<string, unknown>, config: WorkspaceFilesConfig): Promise<Record<string, any>> {
+    private async _sessionWorkspaceGit(
+        sessionId: string,
+        call: Record<string, unknown>,
+        config: WorkspaceFilesConfig,
+        signal?: AbortSignal,
+    ): Promise<Record<string, any>> {
         const commands = this.config.canvasCommands ?? null;
         if (!commands || !commands.allow.includes("git")) return { repo: false, enabled: false };
-        const folders = workspaceFileFolders(await this.getSessionWorkspace(sessionId), config);
+        const { sandboxKind, workspaceView, sandboxWorkspace, computeState } = await this._readWorkspaceForPortalOp(sessionId, {
+            checkSandbox: true,
+            requireWritable: true,
+        });
+        // A Windows sandbox has no Git here: nothing is searched and no compute starts.
+        if (workspaceView.sandboxProjection?.sandboxOs === "windows") return { repo: false, enabled: false };
+        const isManaged = sandboxKind !== "null";
+        const writes = call.what === "checkout" || call.what === "restore";
+        let effectiveComputeState = computeState ?? workspaceView.sandboxProjection?.computeState;
+        if (isManaged && effectiveComputeState === undefined && typeof (this._catalog as any)?.getSessionSandboxBinding === "function") {
+            const bind = await (this._catalog as any).getSessionSandboxBinding(sessionId).catch(() => null);
+            const sb = bind?.sandboxId ? await (this._catalog as any).getToolsSandbox?.(bind.sandboxId).catch(() => null) : null;
+            effectiveComputeState = sb?.computeState;
+        }
+        // While provider is unavailable / projection stale, Git commands are unavailable.
+        if (isManaged && (workspaceView.sandboxProjection?.stale === true || workspaceView.sandboxProjection?.commandsUnavailable === true)) {
+            if (writes) {
+                throw new ToolsSandboxError({
+                    code: "WORKSPACE_UNAVAILABLE",
+                    retryable: true,
+                    message: workspaceView.sandboxProjection.lastError?.message
+                        || "Workspace provider is unavailable; Git mutations are disabled.",
+                });
+            }
+            if (call.what === "repos") {
+                return { top: false, repos: [], truncated: false, unavailable: true };
+            }
+            return { repo: false, enabled: false };
+        }
+        const folders = workspaceFileFolders(workspaceView, config);
         const from = resolveWorkspaceFileFolder(folders, call.folder, config);
-        const at = { base: from.base, rootPath: from.rootPath };
+        const workingRelPrefix = isManaged
+            ? this._resolveManagedWorkingRelativePath(from.folder, workspaceView, sandboxWorkspace)
+            : "";
+        const checkoutRootBase = workingRelPrefix
+            ? this._stripCheckoutSubpath(from.base, workingRelPrefix, from.rootPath)
+            : null;
+        const at = { base: from.base, rootPath: from.rootPath, ...(isManaged ? { noLinks: true } : {}) };
         const isRepo = async (dir: string) => {
             try {
                 await runWorkspaceFileCall({ op: "stat", ...at, path: dir ? `${dir}/.git` : ".git" }, config);
                 return true;
             } catch (error: any) {
-                if (error?.code === WORKSPACE_FILE_ERROR_CODES.NOT_FOUND || error?.code === WORKSPACE_FILE_ERROR_CODES.NOT_A_FOLDER) return false;
-                throw error;
+                if (error?.code !== WORKSPACE_FILE_ERROR_CODES.NOT_FOUND && error?.code !== WORKSPACE_FILE_ERROR_CODES.NOT_A_FOLDER) {
+                    throw error;
+                }
             }
+            // For a sub-folder checkout (Shared or Dedicated), `.git` lives at
+            // the retained checkout root above the pane's working sub-folder.
+            if (!dir && checkoutRootBase) {
+                try {
+                    await runWorkspaceFileCall({
+                        op: "stat",
+                        base: checkoutRootBase,
+                        rootPath: from.rootPath,
+                        noLinks: true,
+                        path: ".git",
+                    }, config);
+                    return true;
+                } catch (error: any) {
+                    if (error?.code === WORKSPACE_FILE_ERROR_CODES.NOT_FOUND || error?.code === WORKSPACE_FILE_ERROR_CODES.NOT_A_FOLDER) return false;
+                    throw error;
+                }
+            }
+            return false;
         };
         if (call.what === "repos") {
             const top = await isRepo("");
@@ -3501,22 +5232,107 @@ export class PilotSwarmManagementClient {
             const place = await runWorkspaceFileCall({ op: "stat", ...at, path: repo, noLinks: true }, config);
             if (place.kind !== "dir") return { repo: false };
         }
-        const cwd = repo ? `${from.base.replace(/\/+$/, "")}/${repo}` : from.base;
-        // The two calls that change the repository: never under a running
-        // turn (the agent works in the same folder), and a stash is the
-        // owner's, so git needs their name.
-        const writes = call.what === "checkout" || call.what === "restore";
-        let author: { name: string; email: string } | null = null;
-        if (writes) {
-            const row: any = await this._catalog!.getSession(sessionId).catch(() => null);
-            if (row?.state === "running") throw workspaceFileError(WORKSPACE_FILE_ERROR_CODES.BUSY, "the agent is in a turn in this folder; try again when it is idle");
-            const owner = row?.owner ?? null;
-            author = owner?.email ? { name: String(owner.displayName || owner.email), email: String(owner.email) } : { name: "PilotSwarm Workspace tab", email: "workspace@pilotswarm.invalid" };
+        if (writes && isReadOnlyPath(from.folder, repo, "inside")) {
+            throw workspaceFileError(WORKSPACE_FILE_ERROR_CODES.READ_ONLY, readOnlyMessage(from.folder));
         }
-        const result = await workspaceGit(
-            (args, maxOutputBytes) => runCanvasCommandLocally({ program: "git", args }, cwd, { top: from.base, timeoutSeconds: writes ? 60 : 15, maxOutputBytes, author }),
-            call,
-        );
+        // Managed Git reads (status/log/show/compare/file) MUST NEVER wake stopped or
+        // stopping compute. Read the sandbox row first (already fetched on real CMS catalogs)
+        // and answer { repo: true, computeStopped: true } without acquiring. Explicit person
+        // Git writes (checkout / restore) may still restart stopped compute.
+        if (isManaged && !writes) {
+            if (effectiveComputeState === "stopped" || effectiveComputeState === "stopping") {
+                return {
+                    repo: true,
+                    computeStopped: true,
+                    available: false,
+                    reason: effectiveComputeState === "stopping"
+                        ? "Compute is stopping; Git status will resume once compute runs again."
+                        : await this._whyStopped(sessionId, workspaceView),
+                };
+            }
+        }
+        let runGit: (args: string[], maxOutputBytes?: number) => Promise<any>;
+        if (isManaged) {
+            const controlHost = this._requireManagedControlHost(sessionId);
+            const operationId = typeof call.operationId === "string" ? call.operationId.trim() : "";
+            if (!operationId) {
+                throw new ToolsSandboxError({
+                    code: "INVALID_INPUT",
+                    retryable: false,
+                    message: "Managed portal workspace Git commands require a client-supplied operationId.",
+                });
+            }
+            let author: { name: string; email: string } | undefined;
+            if (writes) {
+                const row: any = await this._catalog!.getSession(sessionId).catch(() => null);
+                author = sanitizeControlAuthor(row?.owner ?? null);
+            }
+            const ctx = await controlHost.resolveContext(sessionId, { preResolvedWorkspace: sandboxWorkspace });
+            const targetFolderName = this._matchManagedWorkspaceFolderName(from.folder, ctx.workspace);
+            const gitRelativePath = this._joinSandboxRelativePath(workingRelPrefix, repo);
+            const transientEntryPatterns = ctx.workspace?.transientEntryPatterns;
+            const gitTimeoutSeconds = writes ? CONTROL_GIT_WRITE_TIMEOUT_SECONDS : CONTROL_GIT_READ_TIMEOUT_SECONDS;
+            let subCommandOrdinal = 0;
+            runGit = async (args: string[], maxOutputBytes?: number) => {
+                const ordinal = subCommandOrdinal++;
+                return controlHost.channel.runCommand({
+                    sessionId,
+                    operationId,
+                    subCommandOrdinal: ordinal,
+                    toolName: "workspace_git",
+                    gitWhat: typeof call.what === "string" ? call.what : undefined,
+                    executionClass: writes ? "write" : "read",
+                    arguments: {
+                        program: "git",
+                        args,
+                        directory: { folder: targetFolderName, relativePath: gitRelativePath },
+                        timeoutSeconds: gitTimeoutSeconds,
+                        ...(maxOutputBytes !== undefined ? { maxOutputBytes } : {}),
+                        ...(author ? { author } : {}),
+                    },
+                    targetFolder: targetFolderName,
+                    catalog: ctx.catalog,
+                    workspace: ctx.workspace,
+                    signal,
+                });
+            };
+            const result = await workspaceGit(runGit, call, transientEntryPatterns ? { transientEntryPatterns } : undefined);
+            if (writes && result?.done) {
+                const change: WorkspaceFileChange = {
+                    op: "git",
+                    folder: from.folder.name,
+                    path: repo,
+                    git: call.what === "checkout"
+                        ? { action: "checkout", to: result.to, from: result.from, detached: Boolean(result.detached), stashed: Boolean(result.stashed) }
+                        : { action: "restore" },
+                };
+                await this._catalog!.recordEvents(sessionId, [{ eventType: WORKSPACE_FILES_CHANGED_EVENT, data: change }]).catch(() => {});
+            }
+            return result;
+        } else {
+            const cwd = repo ? `${from.base.replace(/\/+$/, "")}/${repo}` : from.base;
+            const refused = await sandboxFolderRefusal(cwd);
+            if (refused) return { repo: true, available: false, reason: refused };
+            // The two calls that change the repository: never under a running
+            // turn (the agent works in the same folder), and a stash is the
+            // owner's, so git needs their name.
+            let author: { name: string; email: string } | null = null;
+            if (writes) {
+                const row: any = await this._catalog!.getSession(sessionId).catch(() => null);
+                if (row?.state === "running") throw workspaceFileError(WORKSPACE_FILE_ERROR_CODES.BUSY, "the agent is in a turn in this folder; try again when it is idle");
+                const owner = row?.owner ?? null;
+                author = owner?.email ? { name: String(owner.displayName || owner.email), email: String(owner.email) } : { name: "PilotSwarm Workspace tab", email: "workspace@pilotswarm.invalid" };
+            }
+            runGit = (args: string[], maxOutputBytes?: number) => runCanvasCommandLocally({ program: "git", args }, cwd, { top: from.base, timeoutSeconds: writes ? 60 : 15, maxOutputBytes, author });
+        }
+        let result: any;
+        try {
+            result = await workspaceGit(runGit, call);
+        } catch (error: any) {
+            // The folder is not below ".sandbox", but its git folder or its files are.
+            if (error?.message === SANDBOX_REPOSITORY) return { repo: true, available: false, reason: SANDBOX_REPOSITORY };
+            throw error;
+        }
         // The agent is told at its next turn, as for files the owner changed.
         if (writes && result?.done) {
             const change: WorkspaceFileChange = {
@@ -3542,7 +5358,12 @@ export class PilotSwarmManagementClient {
      * Calls: info, list, stat, read, write, mkdir, move, delete, zip, run,
      * watch. The Web API allows them only to the session's owner.
      */
-    async canvasWorkspace(sessionId: string, slot: number, call: Record<string, any>): Promise<Record<string, any>> {
+    async canvasWorkspace(
+        sessionId: string,
+        slot: number,
+        call: Record<string, any>,
+        options?: { signal?: AbortSignal },
+    ): Promise<Record<string, any>> {
         this._ensureStarted();
         const config = this.config.workspaceFiles ?? null;
         const W = WORKSPACE_FILE_ERROR_CODES;
@@ -3550,6 +5371,7 @@ export class PilotSwarmManagementClient {
         if (!config) throw workspaceFileError(W.DISABLED, "workspace files are not set up here (PORTAL_WORKSPACE_ROOTS)");
         const canvasSlot = normalizeShareSlot(slot);
         const op = String(call?.op ?? "");
+        const isCanvasMutating = op === "run" || op === "write" || op === "mkdir" || op === "move" || op === "delete";
         if (!["info", "list", "stat", "read", "write", "mkdir", "move", "delete", "zip", "run", "watch"].includes(op)) {
             throw canvasWsError(X.PARAM_INVALID, `unknown canvas workspace call "${op}"`);
         }
@@ -3559,27 +5381,57 @@ export class PilotSwarmManagementClient {
                 ? `this canvas app's manifest is broken, so it has no workspace access: ${manifestError}`
                 : "this canvas app declared no workspace access (a \"workspace\" block in its CANVAS-APP-MANIFEST)");
         }
-        const folders = workspaceFileFolders(await this.getSessionWorkspace(sessionId), config);
+        const { sandboxKind, workspaceView, sandboxWorkspace, computeState } = await this._readWorkspaceForPortalOp(sessionId, {
+            checkSandbox: op !== "info" && op !== "watch",
+            requireWritable: isCanvasMutating,
+        });
+        const folders = workspaceFileFolders(workspaceView, config);
         const byName = new Map(folders.map((folder) => [canvasFolderName(folder), folder]));
         const commands = this.config.canvasCommands ?? null;
 
         if (op === "info") {
             const commandFolders = new Set(Object.values(declaration.commands).map((command) => command.in.split("/")[0]));
+            const infoComputeState = computeState ?? workspaceView.sandboxProjection?.computeState;
+            const infoComputeStopped = infoComputeState === "stopped" || infoComputeState === "stopping";
             return {
                 folders: [...byName.entries()]
                     .filter(([name]) => commandFolders.has(name) || canvasDirListable(declaration, name))
-                    .map(([name, folder]) => ({ name, role: folder.role, home: folder.home, available: folder.available })),
+                    .map(([name, folder]) => ({
+                        name,
+                        role: folder.role,
+                        home: folder.home,
+                        available: folder.available,
+                        ...folderAccessOf(folder),
+                    })),
                 read: declaration.read,
                 write: declaration.write,
                 watch: declaration.watch,
                 commands: Object.fromEntries(Object.entries(declaration.commands).map(([name, command]) => [name, { in: command.in, params: command.params ?? {} }])),
-                commandsEnabled: Boolean(commands),
+                commandsEnabled: Boolean(commands) && workspaceView.sandboxProjection?.commandsUnavailable !== true,
                 maxBytes: config.maxBytes ?? DEFAULT_WORKSPACE_FILE_MAX_BYTES,
+                ...(infoComputeState ? { computeState: infoComputeState } : {}),
+                ...(infoComputeStopped ? { computeStopped: true } : {}),
             };
         }
         if (op === "watch") {
             if (!declaration.watch) throw canvasWsError(X.DENIED, "this canvas app did not declare \"watch\": true");
             return { watching: true };
+        }
+        const isManaged = sandboxKind !== "null";
+        let effectiveComputeState = computeState ?? workspaceView.sandboxProjection?.computeState;
+        if (isManaged && effectiveComputeState === undefined && typeof (this._catalog as any)?.getSessionSandboxBinding === "function") {
+            const bind = await (this._catalog as any).getSessionSandboxBinding(sessionId).catch(() => null);
+            const sb = bind?.sandboxId ? await (this._catalog as any).getToolsSandbox?.(bind.sandboxId).catch(() => null) : null;
+            effectiveComputeState = sb?.computeState;
+        }
+        if (isCanvasMutating && isManaged
+            && (workspaceView.sandboxProjection?.stale === true || workspaceView.sandboxProjection?.commandsUnavailable === true)) {
+            throw new ToolsSandboxError({
+                code: "WORKSPACE_UNAVAILABLE",
+                retryable: true,
+                message: workspaceView.sandboxProjection.lastError?.message
+                    || "Workspace provider is unavailable; canvas writes and commands are disabled.",
+            });
         }
         const locate = (value: unknown) => {
             const where = splitCanvasPath(value);
@@ -3633,14 +5485,65 @@ export class PilotSwarmManagementClient {
                 values[param] = rel === "" ? "." : rel.startsWith("-") ? `./${rel}` : rel;
             }
             const owner = await this._catalog!.getSession(sessionId).then((row: any) => row?.owner ?? null).catch(() => null);
-            const author = owner?.email ? { name: String(owner.displayName || owner.email), email: String(owner.email) } : null;
-            const cwd = home.path ? `${home.base.replace(/\/+$/, "")}/${home.path}` : home.base;
-            const ran = await runCanvasCommandLocally(canvasCommandArgv(command, values), cwd, {
-                top: home.base,
-                timeoutSeconds: command.timeoutSeconds,
-                maxOutputBytes: command.maxOutputBytes,
-                author,
-            });
+            const argv = canvasCommandArgv(command, values);
+            let ran: any;
+            if (isManaged) {
+                // Declared canvas commands can be invoked on a timer by canvas page JS
+                // without a human click. Never wake stopped or stopping compute from canvas-ws;
+                // answer { computeStopped: true } without acquiring so compute starts only on
+                // the session's next tool call or an explicit person Git write. (Lost is handled
+                // above before commandsUnavailable.)
+                if (effectiveComputeState === "stopped" || effectiveComputeState === "stopping") {
+                    return {
+                        computeStopped: true,
+                        available: false,
+                        reason: effectiveComputeState === "stopping"
+                            ? "Compute is stopping; declared canvas commands will resume once compute runs again."
+                            : await this._whyStopped(sessionId, workspaceView),
+                    };
+                }
+                const controlHost = this._requireManagedControlHost(sessionId);
+                const operationId = typeof call.operationId === "string" ? call.operationId.trim() : "";
+                if (!operationId) {
+                    throw new ToolsSandboxError({
+                        code: "INVALID_INPUT",
+                        retryable: false,
+                        message: "Managed canvas workspace commands require a client-supplied operationId.",
+                    });
+                }
+                const safeAuthor = owner ? sanitizeControlAuthor(owner) : undefined;
+                const ctx = await controlHost.resolveContext(sessionId, { preResolvedWorkspace: sandboxWorkspace });
+                const targetFolderName = this._matchManagedWorkspaceFolderName(home.folder, ctx.workspace);
+                const workingRelPrefix = this._resolveManagedWorkingRelativePath(home.folder, workspaceView, ctx.workspace);
+                const cmdRelativePath = this._joinSandboxRelativePath(workingRelPrefix, home.path);
+                ran = await controlHost.channel.runCommand({
+                    sessionId,
+                    operationId,
+                    subCommandOrdinal: 0,
+                    toolName: "canvas_command",
+                    arguments: {
+                        program: argv.program,
+                        args: argv.args,
+                        directory: { folder: targetFolderName, relativePath: cmdRelativePath },
+                        timeoutSeconds: command.timeoutSeconds ?? CONTROL_CANVAS_COMMAND_DEFAULT_TIMEOUT_SECONDS,
+                        ...(command.maxOutputBytes !== undefined ? { maxOutputBytes: command.maxOutputBytes } : {}),
+                        ...(safeAuthor ? { author: safeAuthor } : {}),
+                    },
+                    targetFolder: targetFolderName,
+                    catalog: ctx.catalog,
+                    workspace: ctx.workspace,
+                    signal: options?.signal,
+                });
+            } else {
+                const author = owner?.email ? { name: String(owner.displayName || owner.email), email: String(owner.email) } : null;
+                const cwd = home.path ? `${home.base.replace(/\/+$/, "")}/${home.path}` : home.base;
+                ran = await runCanvasCommandLocally(argv, cwd, {
+                    top: home.base,
+                    timeoutSeconds: command.timeoutSeconds,
+                    maxOutputBytes: command.maxOutputBytes,
+                    author,
+                });
+            }
             // A command may change files (git restore, commit): the agent's
             // next turn is told it ran. Once a minute per command and folder,
             // so a page that polls git status does not flood the session.
@@ -3656,11 +5559,19 @@ export class PilotSwarmManagementClient {
         }
 
         const target = locate(call.path);
-        const request: Record<string, unknown> = { op, base: target.base, rootPath: target.rootPath, path: checkWorkspaceFilePath(target.path) };
+        let toTarget: ReturnType<typeof locate> | null = null;
+        const request: Record<string, unknown> = {
+            op,
+            base: target.base,
+            rootPath: target.rootPath,
+            path: checkWorkspaceFilePath(target.path),
+            ...(isReadOnlyPath(target.folder, checkWorkspaceFilePath(target.path), op === "list" ? "inside" : "entry") ? { readOnly: true } : {}),
+        };
         switch (op) {
             case "list": {
                 if (!canvasDirListable(declaration, target.canvasPath)) throw deny(target.canvasPath, "list");
                 const listed = await fileCall(request);
+                showWritableSubfolder(listed, target.folder, String(request.path));
                 const entries = (listed.entries ?? []).filter((entry: any) => {
                     if (entry.kind === "link") return false;
                     const child = `${target.canvasPath}/${entry.name}`;
@@ -3669,7 +5580,7 @@ export class PilotSwarmManagementClient {
                 }).map((entry: any) => {
                     const child = `${target.canvasPath}/${entry.name}`;
                     const isDir = entry.kind === "dir" || (entry.kind === "link" && entry.target === "dir");
-                    const writable = isDir ? canvasDirWritable(declaration, child) : canvasPathAllowed(declaration, child, "write");
+                    const writable = !isReadOnlyPath(target.folder, path.posix.join(target.path, entry.name), isDir ? "inside" : "entry") && (isDir ? canvasDirWritable(declaration, child) : canvasPathAllowed(declaration, child, "write"));
                     return { ...entry, path: child, ...(writable ? {} : { readOnly: true }) };
                 });
                 return { path: target.canvasPath, entries, truncated: listed.truncated === true };
@@ -3692,13 +5603,14 @@ export class PilotSwarmManagementClient {
             case "read": {
                 if (!canvasPathAllowed(declaration, target.canvasPath, "read")) throw deny(target.canvasPath, "read");
                 const read = await fileCall(request);
-                return { path: target.canvasPath, ...read, readOnly: read.readOnly === true || !canvasPathAllowed(declaration, target.canvasPath, "write") };
+                return { path: target.canvasPath, ...read, readOnly: request.readOnly === true || read.readOnly === true || !canvasPathAllowed(declaration, target.canvasPath, "write") };
             }
             case "zip":
                 if (!canvasTreeReadable(declaration, target.canvasPath)) throw deny(target.canvasPath, "download everything in");
                 return { path: target.canvasPath, ...(await fileCall(request)) };
             case "write":
                 if (!canvasPathAllowed(declaration, target.canvasPath, "write")) throw deny(target.canvasPath, "write");
+                if (request.readOnly === true) throw workspaceFileError(W.READ_ONLY, readOnlyMessage(target.folder));
                 if (typeof call.contentBase64 !== "string") throw canvasWsError(X.PARAM_INVALID, "contentBase64 must be a string");
                 request.contentBase64 = call.contentBase64;
                 if (call.ifMatch === null || typeof call.ifMatch === "string") request.ifMatch = call.ifMatch;
@@ -3706,8 +5618,10 @@ export class PilotSwarmManagementClient {
                 break;
             case "mkdir":
                 if (!canvasDirWritable(declaration, target.canvasPath)) throw deny(target.canvasPath, "make the folder");
+                if (request.readOnly === true) throw workspaceFileError(W.READ_ONLY, readOnlyMessage(target.folder));
                 break;
             case "delete": {
+                if (request.readOnly === true) throw workspaceFileError(W.READ_ONLY, readOnlyMessage(target.folder));
                 request.recursive = call.recursive === true;
                 const deleting = await fileCall({ ...request, op: "stat" });
                 const allowed = deleting.kind !== "dir"
@@ -3719,30 +5633,50 @@ export class PilotSwarmManagementClient {
                 break;
             }
             case "move": {
-                const to = locate(call.toPath);
+                toTarget = locate(call.toPath);
                 if (!canvasPathAllowed(declaration, target.canvasPath, "write")) throw deny(target.canvasPath, "move");
-                if (!canvasPathAllowed(declaration, to.canvasPath, "write")) throw deny(to.canvasPath, "write");
+                if (!canvasPathAllowed(declaration, toTarget.canvasPath, "write")) throw deny(toTarget.canvasPath, "write");
+                if (request.readOnly === true || isReadOnlyPath(toTarget.folder, checkWorkspaceFilePath(toTarget.path))) {
+                    throw workspaceFileError(W.READ_ONLY, readOnlyMessage(request.readOnly === true ? target.folder : toTarget.folder));
+                }
                 // A folder carries its contents: both places must be writable all the way down.
                 const moving = await fileCall({ ...request, op: "stat" });
-                if (moving.kind === "dir" && !(canvasTreeWritable(declaration, target.canvasPath) && canvasTreeWritable(declaration, to.canvasPath))) {
+                if (moving.kind === "dir" && !(canvasTreeWritable(declaration, target.canvasPath) && canvasTreeWritable(declaration, toTarget.canvasPath))) {
                     throw deny(target.canvasPath, "move the folder");
                 }
-                request.toBase = to.base;
-                request.toRootPath = to.rootPath;
-                request.toPath = checkWorkspaceFilePath(to.path);
-                request.toName = to.folder.name;
+                request.toBase = toTarget.base;
+                request.toRootPath = toTarget.rootPath;
+                request.toPath = checkWorkspaceFilePath(toTarget.path);
+                request.toName = toTarget.folder.name;
                 break;
             }
         }
-        const result = await fileCall(request);
-        const change: WorkspaceFileChange = {
-            op: op as WorkspaceFileChange["op"],
-            folder: target.folder.name,
-            path: String(request.path),
-            ...(op === "write" ? { created: result?.created === true } : {}),
-            ...(op === "move" ? { toFolder: String(request.toName), toPath: String(request.toPath) } : {}),
-        };
-        await this._catalog!.recordEvents(sessionId, [{ eventType: WORKSPACE_FILES_CHANGED_EVENT, data: { ...change, via: "canvas" } }]).catch(() => {});
+        const recordChange = this._recordsFileChange(sessionId, op, target.folder.name, request, { via: "canvas" });
+        let result: Record<string, any>;
+        if (isManaged) {
+            const controlHost = this._requireManagedControlHost(sessionId);
+            const ctx = await controlHost.resolveContext(sessionId, { preResolvedWorkspace: sandboxWorkspace });
+            const folderName = this._matchManagedWorkspaceFolderName(target.folder, ctx.workspace);
+            const toFolderName = toTarget
+                ? this._matchManagedWorkspaceFolderName(toTarget.folder, ctx.workspace)
+                : undefined;
+            result = await controlHost.channel.runPortalFileCall({
+                sessionId,
+                surface: "canvas",
+                workspace: ctx.workspace,
+                filesConfig: config,
+                op,
+                folderName,
+                toFolderName,
+                request,
+                operationId: typeof call.operationId === "string" ? call.operationId : undefined,
+                signal: options?.signal,
+                recordChange,
+            });
+        } else {
+            result = await fileCall(request);
+            await recordChange(null, result).catch(() => {});
+        }
         return { path: target.canvasPath, ...result };
     }
 
@@ -3784,6 +5718,8 @@ export class PilotSwarmManagementClient {
      */
     async retrySessionWorkspace(sessionId: string, opts?: { timeoutMs?: number }): Promise<{ retried: boolean } | { status: "pending"; commandId: string }> {
         this._ensureStarted();
+        await this._assertSessionNotDetached(sessionId);
+        this._invalidateSandboxDescribeCache({ sessionId });
         await assertWorkflowHumanInputAllowed(this._workflowStoreOrNull(), sessionId, "workspace");
         const id = buildLifecycleCommandId("retry-workspace");
         await this._sendWorkspaceCommand(sessionId, { cmd: "retry_workspace", id });
@@ -3833,6 +5769,7 @@ export class PilotSwarmManagementClient {
         opts?: { handoff?: string; instructions?: string; distillMode?: "llm" | "deterministic"; distillerModel?: string; distillerReasoningEffort?: string; distillerContextTier?: string; model?: string; source?: string; force?: boolean },
     ): Promise<{ attemptId: string }> {
         this._ensureStarted();
+        await this._assertSessionNotDetached(sessionId);
         const session = await this.getSession(sessionId).catch(() => null);
         if (!session) throw new Error(`Session ${sessionId.slice(0, 8)} was not found`);
         if ((session as any).isSystem) {
@@ -3979,6 +5916,7 @@ export class PilotSwarmManagementClient {
      */
     async steerSessionTurn(sessionId: string, opts: SteerTurnOptions): Promise<SteerTurnResult> {
         this._ensureStarted();
+        await this._assertSessionNotDetached(sessionId);
         const text = opts?.text;
         if (typeof text !== "string" || !text.trim()) {
             throw invalidTurnControlRequest("steerSessionTurn requires non-empty text");
@@ -4036,6 +5974,7 @@ export class PilotSwarmManagementClient {
      */
     async stopSessionTurn(sessionId: string, opts?: StopTurnOptions): Promise<StopTurnResult> {
         this._ensureStarted();
+        // Stopping an in-flight turn is a safety action and stays allowed on detached sessions.
         const reason = opts?.reason ?? "Stopped by user";
         if (typeof reason !== "string") {
             throw invalidTurnControlRequest("stopSessionTurn reason must be a string");
@@ -4080,16 +6019,19 @@ export class PilotSwarmManagementClient {
         if (!waitId || signalState?.interrupted) return null;
         const orchId = `session-${sessionId}`;
         const cmdId = `stop-signal-${requestId}`;
-        await this._duroxideClient.enqueueEvent(
-            orchId,
-            "messages",
-            JSON.stringify({
+        await enqueueGuardedSessionEvent({
+            duroxideClient: this._duroxideClient,
+            markerReader: this._workflowStoreOrNull(),
+            instanceId: orchId,
+            queueName: "messages",
+            payload: JSON.stringify({
                 type: "cmd",
                 cmd: "cancel_signal_wait",
                 id: cmdId,
                 args: { waitId, reason, winner: "stop" },
             }),
-        );
+            sessionId,
+        });
         const deadline = Date.now() + Math.max(1_000, Math.min(timeoutMs, 15_000));
         const respKey = commandResponseKey(cmdId);
         while (Date.now() < deadline) {
@@ -4183,6 +6125,8 @@ export class PilotSwarmManagementClient {
         }
         await assertWorkflowHumanInputAllowed(this._workflowStoreOrNull(), sessionId, "event");
 
+        await this._assertSessionNotDetached(sessionId);
+
         const orchId = `session-${sessionId}`;
         await this._assertOrchestrationVersionSupported(orchId, sessionId, "raiseSignal");
 
@@ -4214,6 +6158,7 @@ export class PilotSwarmManagementClient {
             const input: Record<string, unknown> = {
                 sessionId,
                 config: {
+                    ...(session.toolsSandboxKind === "dedicated" ? savedFolders(await this._catalog!.getSessionCreationConfig?.(sessionId)) : {}),
                     ...(session.model ? { model: session.model } : {}),
                     ...(session.reasoningEffort ? { reasoningEffort: session.reasoningEffort } : {}),
                     ...(session.contextTier ? { contextTier: session.contextTier } : {}),
@@ -4240,11 +6185,14 @@ export class PilotSwarmManagementClient {
             }).catch(() => {});
         }
 
-        await this._duroxideClient.enqueueEvent(
-            orchId,
-            "messages",
-            JSON.stringify({ signal: envelope }),
-        );
+        await enqueueGuardedSessionEvent({
+            duroxideClient: this._duroxideClient,
+            markerReader: this._workflowStoreOrNull(),
+            instanceId: orchId,
+            queueName: "messages",
+            payload: JSON.stringify({ signal: envelope }),
+            sessionId,
+        });
 
         return {
             sessionId,
@@ -4355,17 +6303,20 @@ export class PilotSwarmManagementClient {
         }
 
         const orchId = `session-${sessionId}`;
-        await this._assertOrchestrationLive(orchId, sessionId, "stopSessionTurn");
         const id = buildLifecycleCommandId("stop-turn");
-        await this._duroxideClient.enqueueEvent(
-            orchId,
-            stopTurnQueueName(turnIndex),
-            JSON.stringify({
+        await enqueueGuardedSessionEvent({
+            duroxideClient: this._duroxideClient,
+            markerReader: this._workflowStoreOrNull(),
+            instanceId: orchId,
+            queueName: stopTurnQueueName(turnIndex),
+            payload: JSON.stringify({
                 id,
                 reason: opts?.reason ?? "Stopped by user",
                 requestedAt: Date.now(),
             }),
-        );
+            sessionId,
+            beforeSend: () => this._assertOrchestrationLive(orchId, sessionId, "stopSessionTurn"),
+        });
 
         const timeoutMs = opts?.timeoutMs ?? 30_000;
         const deadline = Date.now() + timeoutMs;
@@ -4583,7 +6534,7 @@ export class PilotSwarmManagementClient {
             await this._deleteSystemOrchestrationInstance(sessionId);
             await this._archiveSystemSessionForRestart(sessionId, "completed", reason);
         } else if (disposition === "terminate") {
-            await this._terminateSystemOrchestrationInstance(sessionId, reason);
+            await this._terminateSystemOrchestrationInstance(sessionId, reason, purpose);
             await this._archiveSystemSessionForRestart(sessionId, "cancelled", `Terminated for ${purpose}: ${reason}`);
         } else {
             await this._deleteSystemOrchestrationInstance(sessionId);
@@ -5671,6 +7622,12 @@ export class PilotSwarmManagementClient {
         options?: { clientMessageIds?: string[]; sender?: MessageSender; attachments?: PromptAttachmentRef[] },
     ): Promise<void> {
         this._ensureStarted();
+        await assertGuardedSessionEventAllowed({
+            markerReader: this._workflowStoreOrNull(),
+            instanceId: `session-${sessionId}`,
+            sessionId,
+        });
+        await this._assertSessionNotDetached(sessionId);
         const session = await this.getSession(sessionId);
         if (!session) {
             throw new Error(`Session ${sessionId.slice(0, 8)} was not found.`);
@@ -5726,11 +7683,20 @@ export class PilotSwarmManagementClient {
         if (sender) payload.sender = sender;
         const attachments = sanitizePromptAttachmentRefs(options?.attachments);
         if (attachments.length > 0) payload.attachments = attachments;
-        await this._duroxideClient.enqueueEvent(
-            orchId,
-            "messages",
-            JSON.stringify(payload),
-        );
+        await enqueueGuardedSessionEvent({
+            duroxideClient: this._duroxideClient,
+            markerReader: this._workflowStoreOrNull(),
+            instanceId: orchId,
+            queueName: "messages",
+            payload: JSON.stringify(payload),
+            sessionId,
+        });
+    }
+
+    private async _whyStopped(sessionId: string, view: SessionWorkspaceView): Promise<string> {
+        if (podHasOldFolders(view)) return OLD_SANDBOX_FOLDERS_MESSAGE;
+        const sandboxId = (await this._catalog!.getSessionSandboxBinding(sessionId))?.sandboxId;
+        return sandboxId && (await this._catalog!.getToolsSandbox(sandboxId))?.overAt ? TOOLS_SANDBOX_SESSION_OVER_MESSAGE : SANDBOX_STOPPED_MESSAGE;
     }
 
     /**
@@ -5796,6 +7762,10 @@ export class PilotSwarmManagementClient {
             ), { orchestrationNotStarted: true });
         }
         await this._assertOrchestrationVersionSupported(orchId, sessionId, operation);
+        // Its row can still say otherwise, for example for a completed root session. Duroxide would drop the message.
+        if ((operation === "sendMessage" || operation === "sendAnswer") && isEndedOrchestration(status)) {
+            throw new Error(`Session ${sessionId.slice(0, 8)} is a terminal orchestration and cannot accept new messages.`);
+        }
     }
 
     /**
@@ -5803,6 +7773,12 @@ export class PilotSwarmManagementClient {
      */
     async sendAnswer(sessionId: string, answer: string, options?: { sender?: MessageSender; expectedQuestion?: { question: string; iteration?: number } | null }): Promise<void> {
         this._ensureStarted();
+        await assertGuardedSessionEventAllowed({
+            markerReader: this._workflowStoreOrNull(),
+            instanceId: `session-${sessionId}`,
+            sessionId,
+        });
+        await this._assertSessionNotDetached(sessionId);
         if ((await this.getSession(sessionId))?.sessionKind === "workflow") {
             throw workflowNotConversationalError(sessionId);
         }
@@ -5814,11 +7790,14 @@ export class PilotSwarmManagementClient {
         const payload: Record<string, unknown> = { answer, wasFreeform: true, expectedQuestion };
         const sender = normalizeMessageSender(options?.sender);
         if (sender) payload.sender = sender;
-        await this._duroxideClient.enqueueEvent(
-            orchId,
-            "messages",
-            JSON.stringify(payload),
-        );
+        await enqueueGuardedSessionEvent({
+            duroxideClient: this._duroxideClient,
+            markerReader: this._workflowStoreOrNull(),
+            instanceId: orchId,
+            queueName: "messages",
+            payload: JSON.stringify(payload),
+            sessionId,
+        });
     }
 
     /**
@@ -5834,12 +7813,15 @@ export class PilotSwarmManagementClient {
         const ids = (clientMessageIds || []).filter((id): id is string => typeof id === "string" && Boolean(id));
         if (ids.length === 0) return;
         const orchId = `session-${sessionId}`;
-        await this._assertOrchestrationLive(orchId, sessionId, "cancelPendingMessage");
-        await this._duroxideClient.enqueueEvent(
-            orchId,
-            "messages",
-            JSON.stringify({ cancelPending: ids }),
-        );
+        await enqueueGuardedSessionEvent({
+            duroxideClient: this._duroxideClient,
+            markerReader: this._workflowStoreOrNull(),
+            instanceId: orchId,
+            queueName: "messages",
+            payload: JSON.stringify({ cancelPending: ids }),
+            sessionId,
+            beforeSend: () => this._assertOrchestrationLive(orchId, sessionId, "cancelPendingMessage"),
+        });
     }
 
     /**
@@ -5859,6 +7841,11 @@ export class PilotSwarmManagementClient {
             // A workflow with no active run has nothing for the store to apply: the command goes as before.
             if (applied.action === "applied" && applied.receipt?.applied !== "none") return;
         }
+        await assertGuardedSessionEventAllowed({
+            markerReader: store,
+            instanceId: `session-${sessionId}`,
+            sessionId,
+        });
         // G1 residual (TLA+ limit.cc-g1-end-during-turn): a done or cancel is marked on the session before it is queued,
         // once its orchestration is known to be live (a command that cannot be sent leaves no mark). The callers checked
         // the session first (a system session, a session with an active Workflow are refused before this).
@@ -5875,12 +7862,21 @@ export class PilotSwarmManagementClient {
     async sendCommand(sessionId: string, command: { cmd: string; id: string; args?: Record<string, unknown> }): Promise<void> {
         this._ensureStarted();
         const orchId = `session-${sessionId}`;
-        await this._assertOrchestrationLive(orchId, sessionId, "sendCommand");
-        await this._duroxideClient.enqueueEvent(
-            orchId,
-            "messages",
-            JSON.stringify({ type: "cmd", ...command }),
-        );
+        await enqueueGuardedSessionEvent({
+            duroxideClient: this._duroxideClient,
+            markerReader: this._workflowStoreOrNull(),
+            instanceId: orchId,
+            queueName: "messages",
+            payload: JSON.stringify({ type: "cmd", ...command }),
+            sessionId,
+            beforeSend: async () => {
+                // Detached sessions refuse execution commands while still permitting cancel/delete cleanup.
+                if (command?.cmd !== "cancel" && command?.cmd !== "delete" && command?.cmd !== "done") {
+                    await this._assertSessionNotDetached(sessionId);
+                }
+                await this._assertOrchestrationLive(orchId, sessionId, "sendCommand");
+            },
+        });
     }
 
     // ─── Provider budgets ────────────────────────────────────
@@ -7403,6 +9399,185 @@ export class PilotSwarmManagementClient {
                     ? Boolean(resolved.githubToken)
                     : Boolean(resolved.sdkProvider?.apiKey),
         };
+    }
+
+    // ─── ToolsSandbox Management & Declarative Host Admin ────
+
+    private _requireToolsSandboxService(): ToolsSandboxManagementService {
+        this._ensureStarted();
+        if (!this._toolsSandboxService) {
+            throw new ToolsSandboxError({
+                code: "SANDBOX_BINDING_MISSING",
+                retryable: false,
+                message: "ToolsSandbox management service is not initialized on this client.",
+            });
+        }
+        return this._toolsSandboxService;
+    }
+
+    private async _assertSessionNotDetached(sessionId: string): Promise<"null" | "dedicated" | "shared" | null> {
+        // Fail closed if service is missing (never silently return); keep the
+        // portal access hint and Worker cache so Worker paths do 0 extra DB queries.
+        const service = this._requireToolsSandboxService();
+        const hint = this._portalAccessHintStorage?.getStore();
+        if (hint && hint.sessionId === sessionId) {
+            if (hint.toolsSandboxKind === "null") {
+                this._noteKnownNullSandboxSession(sessionId, hint.lifetimeId);
+                return "null";
+            }
+            if (hint.toolsSandboxKind) {
+                this._knownNullSandboxSessions?.delete(sessionId);
+            }
+            if ((hint.toolsSandboxKind === "dedicated" || hint.toolsSandboxKind === "shared")
+                && (hint.toolsSandboxMembershipState === "detached" || hint.toolsSandboxMembershipState === "revoked")) {
+                // If revoked due to soft-delete, let deleted-session path handle it.
+                if (hint.toolsSandboxMembershipState === "revoked") {
+                    const resolvedRev = await service.assertSessionNotDetached(sessionId);
+                    return resolvedRev?.kind ?? null;
+                }
+                throw new ToolsSandboxError({
+                    code: "SANDBOX_DETACHED",
+                    retryable: false,
+                    message: "This session was detached from its sandbox and cannot run commands or return to Worker.",
+                });
+            }
+            if ((hint.toolsSandboxKind === "dedicated" || hint.toolsSandboxKind === "shared")
+                && hint.toolsSandboxMembershipState === "active") {
+                return hint.toolsSandboxKind;
+            }
+        }
+        if (this._knownNullSandboxSessions?.has(sessionId)) return "null";
+        const resolved = await service.assertSessionNotDetached(sessionId);
+        if (resolved && resolved.kind === "null" && resolved.lifetimeId) {
+            this._noteKnownNullSandboxSession(sessionId, resolved.lifetimeId);
+        }
+        return resolved?.kind ?? null;
+    }
+
+    /**
+     * Read-only view of startup-registered AdminContributions for trusted host
+     * servers (e.g. createApiRouter mounting `/api/v1/admin/extensions/<id><path>`).
+     * Never exposes runtime registration or mutation.
+     */
+    getAdminContributionRegistry(): AdminContributionRegistry {
+        return this._adminContributionRegistry;
+    }
+
+    async listToolsSandboxProfiles(
+        caller: ToolsSandboxCallerPrincipal,
+        opts?: { agentId?: string | null },
+    ): Promise<ToolsSandboxProfilesResult> {
+        return this._requireToolsSandboxService().listToolsSandboxProfiles(caller, opts);
+    }
+
+    async getToolsSandboxDefaults(
+        caller: ToolsSandboxCallerPrincipal,
+    ): Promise<ToolsSandboxDefaultsView & { enabled: boolean | null }> {
+        return this._requireToolsSandboxService().getToolsSandboxDefaults(caller);
+    }
+
+    async setToolsSandboxDefault(
+        caller: ToolsSandboxCallerPrincipal,
+        input: SetToolsSandboxDefaultInput,
+    ): Promise<SetToolsSandboxDefaultResult> {
+        return this._requireToolsSandboxService().setToolsSandboxDefault(caller, input);
+    }
+
+    async createToolsSandbox(
+        caller: ToolsSandboxCallerPrincipal,
+        input: CreateToolsSandboxInput,
+        signal?: AbortSignal,
+    ): Promise<ToolsSandboxCreateReceipt> {
+        return this._requireToolsSandboxService().createToolsSandbox(caller, input, signal);
+    }
+
+    async listToolsSandboxes(
+        caller: ToolsSandboxCallerPrincipal,
+        opts?: { includeDeleted?: boolean },
+    ): Promise<{ sandboxes: ToolsSandboxSummaryView[] }> {
+        return this._requireToolsSandboxService().listToolsSandboxes(caller, opts);
+    }
+
+    async getToolsSandbox(
+        caller: ToolsSandboxCallerPrincipal,
+        sandboxIdOrReq: string | { sandboxId: string },
+    ): Promise<ToolsSandboxDetailView> {
+        return this._requireToolsSandboxService().getToolsSandbox(caller, sandboxIdOrReq);
+    }
+
+    async detachToolsSandboxSession(
+        caller: ToolsSandboxCallerPrincipal,
+        input: DetachToolsSandboxSessionInput,
+    ): Promise<ToolsSandboxDetachResult> {
+        const res = await this._requireToolsSandboxService().detachToolsSandboxSession(caller, input);
+        this._invalidateSandboxDescribeCache({ sandboxId: input.sandboxId, sessionId: input.sessionId });
+        return res;
+    }
+
+    async deleteToolsSandbox(
+        caller: ToolsSandboxCallerPrincipal,
+        input: DeleteToolsSandboxInput,
+    ): Promise<ToolsSandboxDeleteResult> {
+        const res = await this._requireToolsSandboxService().deleteToolsSandbox(caller, input);
+        this._invalidateSandboxDescribeCache({ sandboxId: input.sandboxId });
+        return res;
+    }
+
+    async stopToolsSandboxCompute(
+        caller: ToolsSandboxCallerPrincipal,
+        input: StopToolsSandboxComputeInput,
+    ): Promise<ToolsSandboxComputeStopResult> {
+        const res = await this._requireToolsSandboxService().stopToolsSandboxCompute(caller, input);
+        this._invalidateSandboxDescribeCache({ sandboxId: input.sandboxId });
+        return res;
+    }
+
+    async restartToolsSandbox(
+        caller: ToolsSandboxCallerPrincipal,
+        input: RestartToolsSandboxInput,
+    ): Promise<ToolsSandboxRestartResult> {
+        try {
+            return await this._requireToolsSandboxService().restartToolsSandbox(caller, input);
+        } finally {
+            this._invalidateSandboxDescribeCache({ sessionId: input.sessionId });
+        }
+    }
+
+    async retireToolsSandbox(
+        caller: ToolsSandboxCallerPrincipal,
+        input: RetireToolsSandboxInput,
+    ): Promise<ToolsSandboxRetireResult> {
+        const res = await this._requireToolsSandboxService().retireToolsSandbox(caller, input);
+        if (input.dryRun !== true) {
+            this._invalidateSandboxDescribeCache({ sandboxId: input.sandboxId });
+        }
+        return res;
+    }
+
+    async listAdminContributions(
+        caller: ToolsSandboxCallerPrincipal,
+    ): Promise<ListAdminContributionsResult> {
+        return this._requireToolsSandboxService().listAdminContributions(caller);
+    }
+
+    async invokeAdminOperation(
+        caller: ToolsSandboxCallerPrincipal,
+        inputOrName: InvokeAdminOperationInput | string,
+        paramsOrSignal?: Record<string, unknown> | AbortSignal,
+        maybeSignal?: AbortSignal,
+    ): Promise<InvokeAdminOperationResult> {
+        if (typeof inputOrName === "string") {
+            const input = paramsOrSignal && !(paramsOrSignal instanceof AbortSignal)
+                ? paramsOrSignal
+                : {};
+            const signal = paramsOrSignal instanceof AbortSignal ? paramsOrSignal : maybeSignal;
+            return this._requireToolsSandboxService().invokeAdminOperation(caller, { operation: inputOrName, input }, signal);
+        }
+        return this._requireToolsSandboxService().invokeAdminOperation(
+            caller,
+            inputOrName,
+            paramsOrSignal instanceof AbortSignal ? paramsOrSignal : maybeSignal,
+        );
     }
 
     // ─── Session Dump ────────────────────────────────────────

@@ -38,9 +38,272 @@ import type { SessionCatalog } from "./cms.js";
 import { isOwnerOnlyArtifact } from "../api/src/session-authz.js";
 import { isReservedCanvasArtifact } from "../api/src/canvas-slots.js";
 import { artifactUri } from "../api/src/artifact-uri.js";
+import {
+    SANDBOXED_SESSION_HOST_MESSAGE,
+    canonicalizeJsonRfc8785,
+    computeToolsSandboxInputHash,
+    type ToolsSandboxWorkspace,
+} from "./tools-sandbox.js";
+import { assertOwnLock, keepLockYoung, resolveCheckoutWriterPlan } from "./tools-sandbox-workspace.js";
+import {
+    O_CLOEXEC,
+    O_DIRECTORY,
+    O_NOFOLLOW,
+    O_NONBLOCK,
+    O_PATH,
+    PROC_SELF_FD_DIR,
+    closeQuiet,
+    fdRealPath,
+    isInsideRoot,
+    managedFileVersion,
+    openManagedRootNoFollow,
+    writeManagedFile,
+    type ManagedRootMatch,
+} from "./managed-file-write.js";
+import { WORKSPACE_FILE_ERROR_CODES } from "./workspace-files.js";
+import {
+    translateWindowsSandboxPathForWorker,
+    verifyWindowsSandboxDirFdCase,
+    verifyWindowsSandboxWorkerPathCase,
+} from "./tools-sandbox-windows-path.js";
+
+export { writeManagedFileAtomicNoFollow } from "./managed-file-write.js";
 
 const INLINE_READ_DEFAULT_BYTES = 65_536;
 const INLINE_READ_MAX_BYTES = 262_144;
+
+/**
+ * Explicit trusted-control tool names for artifact transfer.
+ * On managed sessions, these run on the worker as trusted control operations
+ * (never loading untrusted user code) with open-time per-component O_NOFOLLOW
+ * confinement and checkout writer reservations on file writes.
+ */
+export const ARTIFACT_TRUSTED_CONTROL_TOOL_NAMES = Object.freeze([
+    "write_artifact",
+    "read_artifact",
+    "list_artifacts",
+] as const);
+
+interface NormalizedAuthorizedRoot {
+    readonly rootPath: string;
+    readonly folderName: string | null;
+    readonly mountRoot: string | null;
+}
+
+function lookupMountRoot(sandboxArtifacts: any, rawPath: string, absPath: string, folderName: string | null): string | null {
+    const folderMountRoots = sandboxArtifacts?.folderMountRoots;
+    if (folderName) {
+        const fromMap = folderMountRoots instanceof Map
+            ? folderMountRoots.get(folderName)
+            : (folderMountRoots && typeof folderMountRoots === "object" ? folderMountRoots[folderName] : undefined);
+        if (typeof fromMap === "string" && fromMap.length > 0) return path.resolve(fromMap);
+    }
+    const mountRoots = sandboxArtifacts?.mountRoots;
+    if (mountRoots instanceof Map) {
+        const v = mountRoots.get(rawPath) ?? mountRoots.get(absPath);
+        if (typeof v === "string" && v.length > 0) return path.resolve(v);
+    } else if (mountRoots && typeof mountRoots === "object") {
+        const v = mountRoots[rawPath] ?? mountRoots[absPath];
+        if (typeof v === "string" && v.length > 0) return path.resolve(v);
+    }
+    return null;
+}
+
+function normalizeAuthorizedRoots(
+    sandboxArtifacts: any,
+): NormalizedAuthorizedRoot[] {
+    const out: NormalizedAuthorizedRoot[] = [];
+    const seen = new Set<string>();
+    const pushRoot = (rawPath: string, folderName: string | null) => {
+        // Keep the root lexical — never resolve symlinks here with realpathSync,
+        // or a user-controlled symlink at a sub-folder root would authorize its target.
+        const abs = path.resolve(rawPath);
+        const key = `${abs}\0${folderName ?? ""}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        out.push({
+            rootPath: abs,
+            folderName,
+            mountRoot: lookupMountRoot(sandboxArtifacts, rawPath, abs, folderName),
+        });
+    };
+    const folderRoots = sandboxArtifacts?.folderRoots;
+    if (folderRoots instanceof Map) {
+        for (const [name, p] of folderRoots.entries()) {
+            if (typeof p === "string" && p.length > 0) pushRoot(p, String(name));
+        }
+    } else if (folderRoots && typeof folderRoots === "object") {
+        for (const [name, p] of Object.entries(folderRoots)) {
+            if (typeof p === "string" && p.length > 0) pushRoot(p, name);
+        }
+    }
+    if (Array.isArray(sandboxArtifacts?.authorizedRoots)) {
+        for (const p of sandboxArtifacts.authorizedRoots) {
+            if (typeof p === "string" && p.length > 0) {
+                const abs = path.resolve(p);
+                if (!out.some((entry) => entry.rootPath === abs)) {
+                    pushRoot(p, null);
+                }
+            }
+        }
+    }
+    // Longest prefix first so nested roots match the most specific folder.
+    out.sort((a, b) => b.rootPath.length - a.rootPath.length);
+    return out;
+}
+
+const NO_FOLDER_FOR_FILES = "This session has no folder, so this tool cannot read or write a file by its path. The files of its commands are only in "
+    + "the sandbox. Use write_artifact with content, or read_artifact without toFile.";
+
+function matchManagedCandidatePath(
+    candidate: string,
+    roots: readonly NormalizedAuthorizedRoot[],
+): { match?: ManagedRootMatch; error?: string } {
+    if (typeof candidate !== "string" || candidate.length === 0 || candidate.includes("\0")) {
+        return { error: `Invalid file path: ${String(candidate)}` };
+    }
+    if (roots.length === 0) {
+        return { error: NO_FOLDER_FOR_FILES };
+    }
+    const resolved = path.resolve(candidate);
+    let matched: NormalizedAuthorizedRoot | null = null;
+    for (const root of roots) {
+        if (resolved === root.rootPath || resolved.startsWith(root.rootPath + path.sep)) {
+            matched = root;
+            break;
+        }
+    }
+    if (!matched) {
+        return { error: `Path is outside the allowed roots (${roots.map((r) => r.rootPath).join(", ")}): ${candidate}` };
+    }
+    const rel = path.relative(matched.rootPath, resolved);
+    if (!rel || rel === ".") {
+        return { error: `Path must name a file inside an authorized root, not the root directory itself: ${candidate}` };
+    }
+    const parts = rel.split(path.sep);
+    if (parts.some((seg) => seg === "" || seg === "." || seg === "..")) {
+        return { error: `Path contains invalid traversal segment: ${candidate}` };
+    }
+    return {
+        match: {
+            rootPath: matched.rootPath,
+            mountRoot: matched.mountRoot,
+            folderName: matched.folderName,
+            logicalPath: resolved,
+            parts,
+        },
+    };
+}
+
+/**
+ * Open a regular file inside an authorized root for reading by walking from
+ * the root's fixed mount root and then EVERY path component through
+ * `/proc/self/fd/<dirFd>/<component>` with `O_NOFOLLOW`.
+ * Eliminates check-then-open TOCTOU symlink races on sandbox-writable folders.
+ */
+function openManagedFileReadOnlyNoFollow(
+    match: ManagedRootMatch,
+    opts?: { readonly windowsCaseCheck?: boolean },
+): { fd?: number; error?: string; code?: string } {
+    const openedRoot = openManagedRootNoFollow(match.rootPath, match.mountRoot);
+    if (openedRoot.error || openedRoot.fd === undefined || !openedRoot.realRoot) {
+        return { code: openedRoot.code || "PATH_OUTSIDE_WORKDIR", error: openedRoot.error || "Authorized root is not accessible." };
+    }
+    let dirFd = openedRoot.fd;
+    const realRoot = openedRoot.realRoot;
+    const checkCase = opts?.windowsCaseCheck === true;
+    let currentDirLabel = match.rootPath;
+    try {
+        for (let i = 0; i < match.parts.length - 1; i++) {
+            const seg = match.parts[i];
+            if (checkCase) {
+                const caseRes = verifyWindowsSandboxDirFdCase(dirFd, seg, currentDirLabel);
+                if (!caseRes.ok) {
+                    return { code: "PATH_OUTSIDE_WORKDIR", error: caseRes.error };
+                }
+            }
+            let nextFd: number;
+            try {
+                nextFd = fs.openSync(
+                    `${PROC_SELF_FD_DIR}/${dirFd}/${seg}`,
+                    O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC,
+                );
+            } catch (err: any) {
+                if (err?.code === "ELOOP" || err?.code === "ENOTDIR") {
+                    return { code: "PATH_OUTSIDE_WORKDIR", error: `Path traverses a symlink or non-directory component "${seg}": ${match.logicalPath}` };
+                }
+                if (err?.code === "ENOENT") {
+                    return { code: "PATH_OUTSIDE_WORKDIR", error: `File not found: ${match.logicalPath}` };
+                }
+                return { code: "PATH_OUTSIDE_WORKDIR", error: `Failed to traverse component "${seg}": ${err?.message ?? err}` };
+            }
+            const nextReal = fdRealPath(nextFd);
+            if (!nextReal || !isInsideRoot(nextReal, realRoot)) {
+                closeQuiet(nextFd);
+                return { code: "PATH_OUTSIDE_WORKDIR", error: `Path resolves outside authorized root: ${match.logicalPath}` };
+            }
+            closeQuiet(dirFd);
+            dirFd = nextFd;
+            currentDirLabel = path.join(currentDirLabel, seg);
+        }
+        const finalSeg = match.parts[match.parts.length - 1];
+        if (checkCase) {
+            const caseRes = verifyWindowsSandboxDirFdCase(dirFd, finalSeg, currentDirLabel);
+            if (!caseRes.ok) {
+                return { code: "PATH_OUTSIDE_WORKDIR", error: caseRes.error };
+            }
+        }
+        let fileFd: number;
+        try {
+            fileFd = fs.openSync(
+                `${PROC_SELF_FD_DIR}/${dirFd}/${finalSeg}`,
+                fs.constants.O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC,
+            );
+        } catch (err: any) {
+            if (err?.code === "ELOOP") {
+                return { code: "PATH_OUTSIDE_WORKDIR", error: `Refusing to follow symlink at "${finalSeg}": ${match.logicalPath}` };
+            }
+            if (err?.code === "ENOENT") {
+                return { code: "PATH_OUTSIDE_WORKDIR", error: `File not found: ${match.logicalPath}` };
+            }
+            return { code: "PATH_OUTSIDE_WORKDIR", error: `Failed to open "${finalSeg}": ${err?.message ?? err}` };
+        }
+        try {
+            if (checkCase) {
+                const postCase = verifyWindowsSandboxDirFdCase(dirFd, finalSeg, currentDirLabel);
+                if (!postCase.ok) {
+                    closeQuiet(fileFd);
+                    return { code: "PATH_OUTSIDE_WORKDIR", error: postCase.error };
+                }
+            }
+            const fileReal = fdRealPath(fileFd);
+            if (!fileReal || !isInsideRoot(fileReal, realRoot)) {
+                closeQuiet(fileFd);
+                return { code: "PATH_OUTSIDE_WORKDIR", error: `File resolves outside authorized root: ${match.logicalPath}` };
+            }
+            const st = fs.fstatSync(fileFd);
+            if (!st.isFile()) {
+                closeQuiet(fileFd);
+                return { code: "PATH_OUTSIDE_WORKDIR", error: `Not a regular file: ${match.logicalPath}` };
+            }
+        } catch (err: any) {
+            closeQuiet(fileFd);
+            return { code: "PATH_OUTSIDE_WORKDIR", error: `Cannot stat file: ${err?.message ?? err}` };
+        }
+        return { fd: fileFd };
+    } finally {
+        closeQuiet(dirFd);
+    }
+}
+
+function deriveManagedArtifactCallId(sessionId: string, rawCallId: string): string {
+    const digest = crypto
+        .createHash("sha256")
+        .update(canonicalizeJsonRfc8785(["artifact", sessionId, rawCallId]), "utf8")
+        .digest("hex")
+        .slice(0, 40);
+    return `art:${digest}`;
+}
 
 function toolError(code: string, message: string, hint?: string): string {
     return JSON.stringify({ error: code, message, ...(hint ? { hint } : {}) });
@@ -97,8 +360,10 @@ function allowedFileRoots(sessionRoots: readonly unknown[] = []): string[] {
     return [...new Set(resolvedRoots)];
 }
 
-/** The calling session's own folders, as the session runtime puts them on the tool invocation. */
+/** The calling session's own folders, as the session runtime puts them on the tool invocation (non-sandbox sessions only). */
 function sessionFileRoots(context: any): unknown[] {
+    if (context?.isManagedToolsSandbox === true) return [];
+    if (context?.toolsSandboxArtifacts && context.toolsSandboxArtifacts.bindingKind !== "null") return [];
     const roots = Array.isArray(context?.workspaceFileRoots) ? [...context.workspaceFileRoots] : [];
     if (context?.workingDirectory) roots.push(context.workingDirectory);
     return roots;
@@ -426,6 +691,83 @@ export function createArtifactTools(opts: {
 
             try {
                 if (params.fromFile) {
+                    const sandboxArtifacts = context?.toolsSandboxArtifacts;
+                    if (sandboxArtifacts && sandboxArtifacts.bindingKind !== "null") {
+                        if (process.platform !== "linux") return toolError("WORKSPACE_UNSUPPORTED", SANDBOXED_SESSION_HOST_MESSAGE);
+                        // Managed session: open-time per-component O_NOFOLLOW confinement
+                        // (or control-channel readFile when files live only in the sandbox).
+                        if (typeof sandboxArtifacts.readFile === "function") {
+                            const filename = artifactDestinationName(params.filename, String(params.fromFile));
+                            if (isOwnerOnlyArtifact(filename)) return ownerOnlyRefusal(filename);
+                            const body: Buffer = await sandboxArtifacts.readFile(params.fromFile);
+                            const metadata = await blobStore.uploadArtifact(
+                                sessionId, filename, body, contentType,
+                                { pinned, source: "file", sourceDetail: filename },
+                            );
+                            await announceArtifactChange(catalog, sessionId, metadata.filename, metadata.sha256);
+                            return JSON.stringify({
+                                success: true,
+                                sessionId,
+                                ...metadata,
+                                artifactLink: artifactUri(sessionId, metadata.filename),
+                            });
+                        }
+                        const roots = normalizeAuthorizedRoots(sandboxArtifacts);
+                        if (roots.length === 0) return toolError("PATH_OUTSIDE_WORKDIR", NO_FOLDER_FOR_FILES);
+                        let candidateFromFile = params.fromFile;
+                        if (sandboxArtifacts.sandboxOs === "windows") {
+                            const translated = translateWindowsSandboxPathForWorker(
+                                candidateFromFile,
+                                roots.map((r) => r.rootPath),
+                            );
+                            if (!translated.ok) {
+                                return toolError("PATH_OUTSIDE_WORKDIR", translated.error);
+                            }
+                            candidateFromFile = translated.workerPath;
+                        }
+                        const matched = matchManagedCandidatePath(candidateFromFile, roots);
+                        if (matched.error || !matched.match) {
+                            return toolError("PATH_OUTSIDE_WORKDIR", matched.error || `Path is outside authorized roots: ${params.fromFile}`);
+                        }
+                        const opened = openManagedFileReadOnlyNoFollow(matched.match, {
+                            windowsCaseCheck: sandboxArtifacts.sandboxOs === "windows",
+                        });
+                        if (opened.error || opened.fd === undefined) {
+                            return toolError(opened.code || "PATH_OUTSIDE_WORKDIR", opened.error || `Cannot open file: ${params.fromFile}`);
+                        }
+                        let metadata;
+                        try {
+                            const filename = artifactDestinationName(params.filename, matched.match.logicalPath);
+                            if (isOwnerOnlyArtifact(filename)) return ownerOnlyRefusal(filename);
+                            const fdPath = `${PROC_SELF_FD_DIR}/${opened.fd}`;
+                            metadata = typeof blobStore.uploadArtifactFromFile === "function"
+                                ? await blobStore.uploadArtifactFromFile(
+                                    sessionId, filename, fdPath, contentType,
+                                    { pinned, sourceDetail: filename },
+                                )
+                                : await blobStore.uploadArtifact(
+                                    sessionId, filename, fs.readFileSync(opened.fd), contentType,
+                                    { pinned, source: "file", sourceDetail: filename },
+                                );
+                        } finally {
+                            fs.closeSync(opened.fd);
+                        }
+                        await announceArtifactChange(catalog, sessionId, metadata.filename, metadata.sha256);
+                        return JSON.stringify({
+                            success: true,
+                            sessionId,
+                            ...metadata,
+                            artifactLink: artifactUri(sessionId, metadata.filename),
+                        });
+                    }
+
+                    if (context?.isManagedToolsSandbox === true) {
+                        return toolError(
+                            "WORKSPACE_UNAVAILABLE",
+                            "Managed ToolsSandbox session is missing its ToolsSandbox artifact confinement context; refusing unguarded file read.",
+                        );
+                    }
+
                     const jailed = resolveJailedPath(params.fromFile, true, sessionFileRoots(context));
                     if (jailed.error) return toolError("PATH_OUTSIDE_WORKDIR", jailed.error);
                     // Review DSS-001, DS2-001: the name the store writes, after the path is resolved (a link's target names it,
@@ -618,6 +960,223 @@ export function createArtifactTools(opts: {
                 }
 
                 if (params.toFile) {
+                    const sandboxArtifacts = context?.toolsSandboxArtifacts;
+                    if (sandboxArtifacts && sandboxArtifacts.bindingKind !== "null") {
+                        if (process.platform !== "linux") return toolError("WORKSPACE_UNSUPPORTED", SANDBOXED_SESSION_HOST_MESSAGE);
+                        // EVERY managed-session file write (including non-checkout
+                        // folders like home/shared where checkoutRefs is empty) MUST check
+                        // active membership and matching lifetime first.
+                        const durableSessionIdForGate = context?.durableSessionId || sandboxArtifacts.holder?.sessionId || params.sessionId;
+                        if (typeof sandboxArtifacts.authority?.requireSessionSandboxBinding === "function" && durableSessionIdForGate) {
+                            const liveBinding = await sandboxArtifacts.authority.requireSessionSandboxBinding(durableSessionIdForGate);
+                            if (liveBinding.membershipState !== "active"
+                                || (sandboxArtifacts.holder?.lifetimeId && liveBinding.lifetimeId !== sandboxArtifacts.holder.lifetimeId)) {
+                                return toolError(
+                                    "SANDBOX_DETACHED",
+                                    `Session "${durableSessionIdForGate}" sandbox membership is not active; refusing artifact write.`,
+                                );
+                            }
+                        }
+
+                        // Managed session:
+                        // 1. Validate path against authorized roots (open-time per-component O_NOFOLLOW).
+                        // 2. Plan checkout writer reservations through resolveCheckoutWriterPlan
+                        //    (refusing missing workspace, read-only folders, and unknown folders).
+                        // 3. Download the artifact, then reserve the checkout leases.
+                        // 4. Write atomically through /proc/self/fd O_NOFOLLOW (or control-channel writeFile).
+                        // 5. Release leases on confirmed completion WITHOUT swallowing release errors;
+                        //    a write that may still run keeps its lease until it is older than a write can take.
+                        const roots = normalizeAuthorizedRoots(sandboxArtifacts);
+                        if (roots.length === 0) return toolError("PATH_OUTSIDE_WORKDIR", NO_FOLDER_FOR_FILES);
+                        let candidateToFile = params.toFile;
+                        if (sandboxArtifacts.sandboxOs === "windows") {
+                            const translated = translateWindowsSandboxPathForWorker(
+                                candidateToFile,
+                                roots.map((r) => r.rootPath),
+                            );
+                            if (!translated.ok) {
+                                return toolError("PATH_OUTSIDE_WORKDIR", translated.error);
+                            }
+                            candidateToFile = translated.workerPath;
+                        }
+                        const matched = matchManagedCandidatePath(candidateToFile, roots);
+                        if (matched.error || !matched.match) {
+                            return toolError("PATH_OUTSIDE_WORKDIR", matched.error || `Path is outside authorized roots: ${params.toFile}`);
+                        }
+                        const match = matched.match;
+                        if (sandboxArtifacts.sandboxOs === "windows" && typeof sandboxArtifacts.writeFile === "function") {
+                            const caseCheck = verifyWindowsSandboxWorkerPathCase(match.rootPath, match.parts);
+                            if (!caseCheck.ok) {
+                                return toolError("PATH_OUTSIDE_WORKDIR", caseCheck.error);
+                            }
+                        }
+
+                        let checkoutRefs: string[] = [];
+                        const workspace = sandboxArtifacts.workspace as ToolsSandboxWorkspace | undefined;
+                        if (workspace) {
+                            const folderName = match.folderName
+                                ?? workspace.workingDirectory?.folder
+                                ?? "";
+                            const plan = resolveCheckoutWriterPlan(workspace, {
+                                kind: "portal_file_write",
+                                folder: folderName,
+                                path: match.parts.join("/"),
+                            });
+                            if (!plan.ok) {
+                                return toolError(plan.code, plan.message);
+                            }
+                            checkoutRefs = plan.checkoutRefs;
+                        } else if (typeof sandboxArtifacts.resolveCheckoutForPath === "function") {
+                            const single = sandboxArtifacts.resolveCheckoutForPath(match.logicalPath);
+                            if (typeof single === "string" && single.length > 0) checkoutRefs = [single];
+                        } else {
+                            return toolError(
+                                "WORKSPACE_UNAVAILABLE",
+                                "Managed session has no workspace descriptor; refusing unguarded artifact file write.",
+                            );
+                        }
+
+                        const needsLease = checkoutRefs.length > 0;
+                        if (needsLease && !sandboxArtifacts.writerLeases) {
+                            return toolError(
+                                "WORKSPACE_UNAVAILABLE",
+                                "Managed checkout write requires a writerLeases store; refusing unguarded artifact write.",
+                            );
+                        }
+
+                        // The download can take long, and nobody waits for it: a file that a person saves meanwhile is newer than this request.
+                        const expected = typeof sandboxArtifacts.writeFile === "function" ? null : await managedFileVersion(match);
+
+                        // Download the artifact BEFORE reserving any writer lease so a
+                        // missing artifact (plain Error / BlobNotFound) or blob-read error NEVER
+                        // reserves a lease, and changes no lease.
+                        const downloadResult = await blobStore.downloadArtifact(params.sessionId, params.filename);
+
+                        // Worker-local atomic O_NOFOLLOW file writes are NOT remote
+                        // sandbox `invoke` calls, so we guard them directly with a checkout writer
+                        // lease (no fabricated `startId: "artifact-control"` row in `managed_tool_calls`).
+                        let leaseHolder: any = null;
+                        const durableSessionId = context?.durableSessionId || params.sessionId;
+                        if (needsLease) {
+                            const rawCallId = sandboxArtifacts.callId ?? context?.toolCallId;
+                            const callId = typeof rawCallId === "string" && rawCallId.trim().length > 0
+                                ? deriveManagedArtifactCallId(durableSessionId, rawCallId.trim())
+                                : deriveManagedArtifactCallId(
+                                    durableSessionId,
+                                    `legacy:${params.sessionId}:${params.filename}:${match.logicalPath}`,
+                                );
+                            const ownerPrefix = typeof sandboxArtifacts.holder?.ownerId === "string" && sandboxArtifacts.holder.ownerId.trim().length > 0
+                                ? `${sandboxArtifacts.holder.ownerId.trim()}|`
+                                : "";
+                            const holderId = `${ownerPrefix}${callId}:1:${crypto.randomUUID().slice(0, 12)}`;
+                            // Control-side worker file writes ALWAYS reserve as
+                            // role='control' so they never share a checkout row with journaled agent calls.
+                            leaseHolder = {
+                                ...sandboxArtifacts.holder,
+                                role: "control",
+                                holderId,
+                                callId,
+                            };
+                            const leaseRes = await sandboxArtifacts.writerLeases.reserve({ checkoutRefs, holder: leaseHolder });
+                            if (!leaseRes.ok) {
+                                return toolError(
+                                    "WORKSPACE_BUSY",
+                                    leaseRes.message || `Checkout ${checkoutRefs.join(", ")} is currently reserved by another writer.`,
+                                );
+                            }
+                        }
+
+                        // TLA+: docs/formal/tools-sandbox/ToolsSandboxSaveLock.tla LookAtLock
+                        const renewArtifactLease = () => sandboxArtifacts.writerLeases.transition({ checkoutRefs, holder: leaseHolder, state: "active" });
+                        const assertArtifactLeaseStillHeld = async (): Promise<void> => {
+                            if (needsLease) await assertOwnLock(renewArtifactLease, checkoutRefs);
+                        };
+
+                        // TLA+: docs/formal/tools-sandbox/ToolsSandboxSaveLock.tla EndSave
+                        // Releases the lease of a write that has ended, however it ended. After three tries it ends by its time.
+                        const releaseArtifactLease = async (committed = false): Promise<void> => {
+                            if (!needsLease || !leaseHolder || checkoutRefs.length === 0) return;
+                            const attempt = async (): Promise<boolean> => {
+                                await sandboxArtifacts.writerLeases.release({ checkoutRefs, holder: leaseHolder, proof: "call_exited" });
+                                return true;
+                            };
+                            let lastErr: unknown = null;
+                            for (const delay of [0, 100, 250]) {
+                                if (delay > 0) await new Promise((r) => setTimeout(r, delay));
+                                try {
+                                    if (await attempt()) return;
+                                } catch (err) {
+                                    lastErr = err;
+                                }
+                            }
+                            // The file is there, but the caller must not read a success while the folder stays locked.
+                            if (committed) throw lastErr;
+                        };
+
+                        let running: Promise<void> | undefined;
+                        const stopRenewal = needsLease ? keepLockYoung(renewArtifactLease) : () => {};
+                        try {
+                            if (typeof sandboxArtifacts.writeFile === "function") {
+                                await assertArtifactLeaseStillHeld();
+                                await sandboxArtifacts.writeFile(params.toFile, downloadResult.body);
+                            } else {
+                                const written = await writeManagedFile(match, downloadResult.body, {
+                                    beforeCommit: needsLease ? assertArtifactLeaseStillHeld : undefined,
+                                    windowsCaseCheck: sandboxArtifacts.sandboxOs === "windows",
+                                    expected,
+                                });
+                                if (written.error) {
+                                    if (written.commitFenceRejected || written.code === WORKSPACE_FILE_ERROR_CODES.CONFLICT) {
+                                        await releaseArtifactLease();
+                                        return toolError(written.commitFenceRejected ? "WORKSPACE_BUSY" : WORKSPACE_FILE_ERROR_CODES.CONFLICT, written.error);
+                                    }
+                                    if (written.code === "PATH_OUTSIDE_WORKDIR") {
+                                        await releaseArtifactLease(written.writeCommitted === true);
+                                        return toolError("PATH_OUTSIDE_WORKDIR", written.error);
+                                    }
+                                    const writeErr: any = new Error(written.error);
+                                    writeErr.code = written.code || "PATH_OUTSIDE_WORKDIR";
+                                    throw writeErr;
+                                }
+                            }
+                        } catch (writeErr: any) {
+                            if (writeErr?.commitFenceRejected === true) {
+                                await releaseArtifactLease();
+                                return toolError("WORKSPACE_BUSY", writeErr.message || "Writer lease lost before commit.");
+                            }
+                            // A process that does not end when it is killed can still write. It keeps its lock until its end.
+                            if (writeErr?.waitForChildExit) {
+                                running = writeErr.waitForChildExit;
+                                void running!.finally(stopRenewal).then(() => releaseArtifactLease()).catch(() => {});
+                            } else if (writeErr?.writerEndedConfirmed !== false) await releaseArtifactLease();
+                            if (writeErr?.code === WORKSPACE_FILE_ERROR_CODES.TIMEOUT) writeErr.message += ". The file may still be written. Look at it before you try again";
+                            throw writeErr;
+                        } finally {
+                            if (!running) stopRenewal();
+                        }
+
+                        // TLA+: docs/formal/tools-sandbox/ToolsSandboxSaveLock.tla EndSave
+                        await releaseArtifactLease(true);
+
+                        const { body: _body, ...metadata } = downloadResult;
+                        return JSON.stringify({
+                            success: true,
+                            sessionId: params.sessionId,
+                            path: match.logicalPath,
+                            ...metadata,
+                            sha256: metadata.sha256 || crypto.createHash("sha256").update(downloadResult.body).digest("hex"),
+                            artifactLink: artifactUri(params.sessionId, metadata.filename),
+                        });
+                    }
+
+                    if (context?.isManagedToolsSandbox === true) {
+                        return toolError(
+                            "WORKSPACE_UNAVAILABLE",
+                            "Managed ToolsSandbox session is missing its ToolsSandbox artifact confinement context; refusing unguarded file write.",
+                        );
+                    }
+
+                    // Worker ({ kind: "null" }) path: non-sandbox sessions only.
                     // Checked before the download (fail fast) and again when the bytes are written (writeJailedFile).
                     const jailed = resolveJailedPath(params.toFile, false, sessionFileRoots(context));
                     if (jailed.error) return toolError("PATH_OUTSIDE_WORKDIR", jailed.error);
@@ -714,6 +1273,13 @@ export function createArtifactTools(opts: {
             }
         },
     });
+
+    // Mark all three artifact tools as explicit trusted-control operations so
+    // managed sessions admit them on the worker (subject to grants) rather than
+    // refusing them as unclassified registered tools.
+    Object.assign(writeTool, { sandboxTrustedControl: true });
+    Object.assign(readTool, { sandboxTrustedControl: true });
+    Object.assign(listTool, { sandboxTrustedControl: true });
 
     return [writeTool, readTool, listTool];
 }

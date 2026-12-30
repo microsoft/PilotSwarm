@@ -2,6 +2,7 @@
 import type { SessionCatalog } from "./cms.js";
 import { PROVIDER_BUDGET_WAKE_PROMPT } from "./provider-budgets.js";
 import { systemSender } from "./message-sender.js";
+import { enqueueGuardedSessionEvent } from "./workflow/system-workflow-policy.js";
 
 export interface ProviderWakeClient {
     enqueueEvent(instanceId: string, queue: string, payload: string): Promise<unknown>;
@@ -24,10 +25,15 @@ export async function wakeProviderPausedSessions(
         for (const sessionId of new Set(sessionIds)) {
             try {
                 // FU-9: the runtime's wake, never merged with a person's words.
-                await client.enqueueEvent(`session-${sessionId}`, "messages", JSON.stringify({
-                    prompt: PROVIDER_BUDGET_WAKE_PROMPT,
-                    sender: systemSender("provider budget"),
-                }));
+                await enqueueGuardedSessionEvent({
+                    markerReader: catalog.workflowStore?.() ?? null,
+                    instanceId: `session-${sessionId}`,
+                    sessionId,
+                    send: () => client.enqueueEvent(`session-${sessionId}`, "messages", JSON.stringify({
+                        prompt: PROVIDER_BUDGET_WAKE_PROMPT,
+                        sender: systemSender("provider budget"),
+                    })),
+                });
             } catch {
                 // One unreachable session must not prevent other sessions waking.
                 // Its durable timer remains the fallback.

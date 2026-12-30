@@ -5,6 +5,7 @@ fault.drop-stash	fault.drop-stash.cfg	TurnLoop
 fault.drop-can	fault.drop-can.cfg	TurnLoop
 timer.handoff	timer.handoff.cfg	TimerHandoff
 fault.no-timer-restore	fault.no-timer-restore.cfg	TimerHandoff
+fault.failed-turn-ends-schedule	fault.failed-turn-ends-schedule.cfg	TimerHandoff
 timer.wait-near-deadline	timer.wait-near-deadline.cfg	TimerInterrupt
 comparison.wait-release-rule	comparison.wait-release-rule.cfg	TimerInterrupt
 comparison.wait-at-least-one	comparison.wait-at-least-one.cfg	TimerInterrupt

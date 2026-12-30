@@ -281,6 +281,7 @@ test("sendEvent refuses forged signal envelopes while preserving legacy custom e
         sessionId: "legacy-1",
         client: {
             _workflowStoreOrNull: () => null,
+            _assertSessionNotDetached: async () => {},
             _getDuroxideClient: () => ({
                 enqueueEvent: async (_id, _q, payload) => enqueued.push(JSON.parse(payload)),
             }),

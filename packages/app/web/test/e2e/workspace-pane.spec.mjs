@@ -1362,3 +1362,43 @@ test("a first click selects a folder; a second click within 8 s opens it, the ne
     await docs.locator(".ps-ws-twisty").click();
     await expect(docs).toHaveAttribute("aria-expanded", "false");
 });
+
+test("a Windows folder shows and copies its Windows path, without Git; a Linux folder is unchanged", async ({ browser }) => {
+    const windowsPath = "C:\\ws\\wintrial\\alice\\trial1";
+    const windows = [{ id: "working", name: "home", role: "working", home: true, root: "wintrial", folder: "alice/trial1", available: true, base: "/ws/wintrial/alice/trial1", displayPath: windowsPath }];
+    for (const [phone, viewport] of [[false, { width: 1440, height: 900 }], [true, { width: 390, height: 844 }]]) {
+        const context = await browser.newContext({ viewport, permissions: ["clipboard-read", "clipboard-write"], ...(phone ? { isMobile: true, hasTouch: true } : {}) });
+        const page = await context.newPage();
+        const open = async (folders, git) => {
+            const folder = new Folder({ "hello.ps1": "Get-Location\n", "tool/.git/HEAD": "ref: refs/heads/main\n" });
+            await routeWorkspace(page, folder);
+            await page.route(`**/management/sessions/${sessionId}/workspace/folders`, (route) => route.fulfill({
+                json: { ok: true, result: { enabled: true, maxBytes: 20 * 1024 * 1024, git, folders, computeState: "stopped" } },
+            }));
+            await page.goto(`http://127.0.0.1:${stub.port}/?session=${sessionId}`);
+            await page.getByRole("button", { name: "Show canvas" }).click();
+            await page.getByRole("tab", { name: phone ? "The session's folders and files" : "Workspace" }).click();
+            await expect(page.locator(".ps-ws-folder-path")).toBeVisible();
+            return folder;
+        };
+        try {
+            const folder = await open(windows, false);
+            const path = page.locator(".ps-ws-folder-path");
+            await expect(path).toHaveText(windowsPath);
+            await expect(path).toHaveAttribute("title", windowsPath);
+            expect(await path.evaluate((node) => node.scrollWidth <= node.clientWidth), "the whole path is in view").toBe(true);
+            await page.getByRole("button", { name: "Copy path" }).click();
+            await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(windowsPath);
+            await expect(page.getByRole("combobox", { name: "Repository" })).toHaveCount(0);
+            expect(folder.calls.filter((call) => call.op === "git")).toEqual([]);
+            const bar = await page.locator(".ps-ws-toolbar").boundingBox();
+            expect(bar.x + bar.width).toBeLessThanOrEqual(viewport.width + 1);
+
+            await open(FOLDERS, false);
+            await expect(path).toHaveText("a/sessions/s1/app");
+            await expect(page.getByRole("button", { name: "Copy path" })).toHaveCount(0);
+        } finally {
+            await context.close();
+        }
+    }
+});

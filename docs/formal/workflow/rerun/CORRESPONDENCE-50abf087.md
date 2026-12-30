@@ -244,3 +244,5 @@ Bound at `50abf087` (`rr9`: 231 of 231 cases as expected; TLC 2.19, JDK 21, `CHE
 re-run; a test or document change needs only a re-pin with `packages/sdk/src` unchanged. This file, its `README.md`
 link and its `SHA256SUMS` line are added by a later docs-only commit; the binding holds there while
 `git diff 50abf087 <that commit> -- packages/ '*.tla'` is empty.
+
+For the later `SrcPruned` and `unlimited` delta added to `WorkflowRerun.tla` (`ClaimRerun` pre-claim pruned-source refusal, `BeginExec` unlimited ceiling, and the 6 directed cases `rr.unlimited`, `rr.pruned`, `rr-df-pruned`, `rr-df-unlimited`, `wit.rr-pruned`, `wit.rr-unlimited`), see [../unlimited/CORRESPONDENCE-8431ca80.md](../unlimited/CORRESPONDENCE-8431ca80.md) §1.3; this file remains pinned to the `50abf087` `rr9` baseline.

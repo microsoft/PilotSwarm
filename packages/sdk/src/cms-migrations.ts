@@ -43,6 +43,16 @@ import { sessionEventsAfterSeqZeroMigration } from "./migrations/session-events-
 import { providerDeleteMovesSessionsMigration } from "./migrations/provider-delete-moves-sessions-0111.js";
 import { webhooksMigration } from "./migrations/webhooks-0112.js";
 import { workflowToolReadmissionMigration } from "./migrations/workflow-tool-readmission-0113.js";
+import { toolsSandboxLifetimeMigration } from "./migrations/tools-sandbox-lifetime-0115.js";
+import { migration_0117_tools_sandbox_compute_stop } from "./migrations/tools-sandbox-compute-stop-0117.js";
+import { workflowUnlimitedRunsMigration } from "./migrations/workflow-unlimited-runs-0118.js";
+import { toolsSandboxCleanupWorkflowMigration } from "./migrations/tools-sandbox-cleanup-workflow-0119.js";
+import { workflowAdmissionSeqMigration } from "./migrations/workflow-admission-seq-0120.js";
+import { toolsSandboxCleanupGuardTextMigration } from "./migrations/tools-sandbox-cleanup-guard-text-0121.js";
+import { toolsSandboxCleanupRunGenerationMigration } from "./migrations/tools-sandbox-cleanup-run-generation-0122.js";
+import { toolsSandboxFlagMigration } from "./migrations/tools-sandbox-flag-0123.js";
+import { toolsSandboxOverMigration } from "./migrations/tools-sandbox-over-0124.js";
+import { extensionStorageMigration } from "./migrations/extension-storage-0125.js";
 
 /**
  * Return the ordered list of CMS migrations for a given schema.
@@ -466,6 +476,16 @@ export function CMS_MIGRATIONS(schema: string): MigrationEntry[] {
         { version: "0111", name: "provider_delete_moves_sessions", sql: providerDeleteMovesSessionsMigration(schema) },
         { version: "0112", name: "webhooks", sql: webhooksMigration(schema) },
         { version: "0113", name: "workflow_tool_readmission", sql: workflowToolReadmissionMigration(schema) },
+        { version: "0115", name: "tools_sandbox_lifetime", minCompatibleVersion: "0115", steps: toolsSandboxLifetimeMigration(schema) },
+        { version: "0117", name: "tools_sandbox_compute_stop", sql: migration_0117_tools_sandbox_compute_stop(schema) },
+        { version: "0118", name: "workflow_unlimited_runs", steps: workflowUnlimitedRunsMigration(schema) },
+        { version: "0119", name: "tools_sandbox_cleanup_workflow", steps: toolsSandboxCleanupWorkflowMigration(schema) },
+        { version: "0120", name: "workflow_admission_seq", steps: workflowAdmissionSeqMigration(schema) },
+        { version: "0121", name: "tools_sandbox_cleanup_guard_text", sql: toolsSandboxCleanupGuardTextMigration(schema) },
+        { version: "0122", name: "tools_sandbox_cleanup_run_generation", steps: toolsSandboxCleanupRunGenerationMigration(schema) },
+        { version: "0123", name: "tools_sandbox_flag", sql: toolsSandboxFlagMigration(schema) },
+        { version: "0124", name: "tools_sandbox_over", sql: toolsSandboxOverMigration(schema) },
+        { version: "0125", name: "extension_storage", sql: extensionStorageMigration(schema) },
     ];
 }
 

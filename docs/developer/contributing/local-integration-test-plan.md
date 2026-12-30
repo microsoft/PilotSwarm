@@ -1,6 +1,7 @@
 # Local Integration Test Plan
 
 See also [local-test-spec.md](./local-test-spec.md) for the current file-by-file local test inventory, concrete assertions, and hardening ideas.
+For sessions whose tools run in a sandbox, see [Tests for sandboxes](../../sandboxes/tests.md).
 
 This plan is for a comprehensive local test matrix that exercises the PilotSwarm runtime without the portal.
 
@@ -378,6 +379,24 @@ Cases:
 - session deletion during or immediately after completion
 
 These tests are easiest if the harness can launch workers in child processes rather than only in-process objects.
+
+### Level 10: Sandboxed sessions
+
+Purpose:
+
+- prove that a session keeps its promises when its tools run in a sandbox and not on the worker
+
+Cases:
+
+- a command runs in the sandbox of its session, and never on the worker
+- the worker stops or dies during a command: the command runs once, and the turn goes on
+- the sandbox is lost, or its provider is away: the agent reads the reason, and the next message works
+- two sessions share one sandbox: one of them ends, and the other one notices nothing
+- a session is deleted: its sandbox and its folders are released
+
+These cases exist. They use `helpers/tools-sandbox-scenario-harness.mjs`, which also
+starts the portal runtime. Isolation needs a real cluster and is not part of this plan.
+[Tests of the tools sandbox](../../sandboxes/tests.md) describes the layers and the ways to make a fault.
 
 ## Priority Order
 
