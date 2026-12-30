@@ -1,6 +1,7 @@
 /**
- * Whether an agent may run as you (an owner-bound session bound to it). An agent is eligible only if every tool and MCP
- * server it declares is supported as you; the blockers name each one that is not, with the reason. Generic (no agent)
+ * Whether a logical identity can use an agent. An agent that depends on a tool which does not work with an identity cannot
+ * be used by it: every tool and MCP server the agent declares must work with it; the blockers name each one that does not,
+ * with the reason. For a registered identity a tool is judged by its row, the one that decides its calls. Generic (no agent)
  * is always eligible, and an agent with no tool list declares no tools: like Generic, its offered tools are filtered
  * per call at run time.
  *
@@ -16,7 +17,7 @@
 import { IDENTITY_DENIED_TOOLS, identityToolRoute, type IdentityToolFlags, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
 import { createHash } from "node:crypto";
 import { mcpAllowlistAdmits, type McpAllowlistAgent } from "./mcp-loader.js";
-import { identityRegistry } from "./identity-registry.js";
+import { identityRegistry, mcpDeclaredToolNames, mcpServerServes, mcpToolIdentityDeclaration, toolIdentityDeclaration } from "./identity-registry.js";
 
 export interface RunAsMeAgentDef extends McpAllowlistAgent {
     /** The agent's declared tools; absent or null means none declared. */
@@ -100,11 +101,46 @@ export function ownerBoundIdentityIds(): string[] {
     } catch { return []; }
 }
 
-/** Today's answer: the identity tool route and the deployment MCP catalog. */
+const NOT_WITH_IDENTITY = "not available with this identity";
+
+/** Whether `ids` are registered identities that are not owner-bound: their sessions differ only in the rows of the tools. */
+function regularIdentities(ids: readonly string[]): boolean {
+    try { return ids.length > 0 && ids.every((id) => identityRegistry().get(id)?.ownerBound === false); } catch { return false; }
+}
+
+/** Whether the row of a declared tool admits this registered identity; null without a row (or for an unregistered one). */
+function rowAdmits(name: string, agent: RunAsMeAgentDef, id: string): boolean | null {
+    const bare = name.replace(/^custom:/, "");
+    try {
+        if (!identityRegistry().get(id)) return null;
+        const row = (agent.packageId ? toolIdentityDeclaration(`package:${agent.packageId}/${bare}`) : null)
+            ?? (bare === name ? toolIdentityDeclaration(`builtin:${bare}`) : null) ?? toolIdentityDeclaration(`tool:${bare}`);
+        return row ? row.visibleTo.includes(id) : null;
+    } catch { return null; }
+}
+
+/** Whether at least one method of a deployment server is for this registered identity (a server without rows: unknown). */
+function serverAdmits(server: string, id: string): boolean {
+    const methods = mcpDeclaredToolNames(server);
+    return mcpServerServes(server, id) && (methods.length === 0 || methods.some((tool) => mcpToolIdentityDeclaration(server, tool)?.visibleTo.includes(id)));
+}
+
+/** Today's answer: the identity tool route, the rows of the tools and the deployment MCP catalog. */
 export function staticRunAsMeSupport(opts: Omit<RunAsMeEligibilityOptions, "source">): RunAsMeSupportSource {
     return {
         toolSupported(name, ctx) {
-            const route = identityToolRoute(name, ctx.context, opts.flags, opts.callerIdentityId);
+            const judged = opts.identityIds ?? ownerBoundIdentityIds();
+            const admitted = judged.map((id) => rowAdmits(name, ctx.agent, id));
+            if (regularIdentities(judged)) return admitted.includes(false) ? { ok: false, reason: NOT_WITH_IDENTITY } : OK;
+            // With a row for every judged identity the rows decide, as they do for a call; else the class of the tool does.
+            const byRow = judged.length > 0 && !admitted.includes(null);
+            const routes = byRow && opts.callerIdentityId === undefined
+                ? judged.map((id) => identityToolRoute(name, ctx.context, opts.flags, id))
+                : [identityToolRoute(name, ctx.context, opts.flags, opts.callerIdentityId)];
+            const refused = admitted.includes(false);
+            // A row that leaves the identity out is explained by the tool's class where that refuses too.
+            const route = routes.find((r) => r !== "run" && r !== "delegated") ?? (refused ? identityToolRoute(name, ctx.context, opts.flags) : routes[0]);
+            if (refused && (route === "run" || route === "delegated")) return { ok: false, reason: NOT_WITH_IDENTITY };
             switch (route) {
                 case "run": return OK;
                 case "delegated": return opts.flags.delegatedApp ? OK : { ok: false, reason: "uses your sign-in, but user tokens are off on this deployment" };
@@ -122,6 +158,7 @@ export function staticRunAsMeSupport(opts: Omit<RunAsMeEligibilityOptions, "sour
             const cfg = opts.catalog[server];
             const judged = opts.identityIds ?? ownerBoundIdentityIds();
             const members = cfg?.identityContexts ?? [];
+            if (regularIdentities(judged)) return judged.every((id) => serverAdmits(server, id)) ? OK : { ok: false, reason: "does not serve this identity" };
             if (judged.length === 0 || !judged.every((id) => members.includes(id))) return { ok: false, reason: "does not serve this identity" };
             if (cfg!.allowedAgents && !mcpAllowlistAdmits(cfg!.allowedAgents, agent)) return { ok: false, reason: "restricted to other agents" };
             if (cfg!.credentialTarget && !opts.flags.relay) return { ok: false, reason: "needs user tokens, which are off on this deployment" };
@@ -144,12 +181,15 @@ export function runAsMeEligibility(agent: RunAsMeAgentDef | null, opts: RunAsMeE
     }
     const named = (list: readonly string[] | null | undefined) => (list ?? []).filter((s): s is string => typeof s === "string" && s.length > 0);
     const resolved = new Set(named(agent.resolvedMcpServers));
-    const servers = new Set<string>([...named(agent.mcpServers), ...resolved]);
-    if (agent.inheritDefaultMcpServers === true) {
+    // An identity that is not owner-bound may open every server; one it cannot use matters only when the agent names it.
+    const regular = regularIdentities(opts.identityIds ?? []);
+    const servers = new Set<string>([...named(agent.mcpServers), ...(regular ? [] : resolved)]);
+    if (agent.inheritDefaultMcpServers === true && !regular) {
         for (const [name, cfg] of Object.entries(opts.catalog)) if (cfg?.default === true) servers.add(name);
     }
     for (const server of servers) {
         if (!Object.hasOwn(opts.catalog, server)) {
+            if (resolved.has(server) && regular) continue;
             if (resolved.has(server)) blockers.push({ kind: "mcp", name: server, reason: "a package server, which never runs with this identity" });
             else warnings.push(`MCP server ${server} is not in the deployment catalog`);
             continue;
@@ -192,7 +232,10 @@ export interface RunAsMeEligibilitySnapshot {
     computedAt: string;
     /** By copy key (runAsMeCopyKey): eligible under every owner-bound identity. For readers that do not name one. */
     agents: Record<string, RunAsMeAgentEligibility>;
-    /** By owner-bound identity id, then copy key: that exact identity's own answer. Absent from an older worker. */
+    /**
+     * By identity id, then copy key: that exact identity's own answer. An identity that is not owner-bound has only the
+     * copies it cannot use. Absent from an older worker.
+     */
     identities?: Record<string, Record<string, RunAsMeAgentEligibility>>;
 }
 
@@ -237,7 +280,10 @@ export function buildRunAsMeEligibilitySnapshot(
     perIdentity: Readonly<Record<string, RunAsMeEligibilityOptions>> = {},
 ): RunAsMeEligibilitySnapshot {
     const out = eligibilityByCopy(agents, opts);
-    const identities = Object.fromEntries(Object.entries(perIdentity).map(([id, own]) => [id, eligibilityByCopy(agents, own)]));
+    const identities = Object.fromEntries(Object.entries(perIdentity).map(([id, own]) => {
+        const answers = Object.entries(eligibilityByCopy(agents, own));
+        return [id, Object.fromEntries(regularIdentities([id]) ? answers.filter(([, answer]) => !answer.eligible) : answers)];
+    }));
     const inputs = canonical({
         agents: agents.map(a => ({ name: a.name, namespace: a.namespace ?? null, packageId: a.packageId ?? null, packageScope: a.packageScope ?? null,
             tools: [...(a.tools ?? [])].sort(), mcpServers: [...(a.mcpServers ?? [])].sort(),
@@ -282,6 +328,17 @@ export function runAsMeEligibilityFromSnapshot(snapshot: unknown, copyKey: strin
     }
     if (entry.eligible) return { eligible: true, unsupported: [], reason: null };
     return { eligible: false, unsupported: entry.unsupported, reason: entry.unsupported.length > 0 ? runAsMeBlockerSummary(entry.unsupported) : "Not available with this identity" };
+}
+
+/**
+ * Why an identity that is not owner-bound cannot use this copy, or null when the snapshot names no limit. It does not fail
+ * closed: the worker checks the agent again when it binds it.
+ */
+export function identityAgentLimit(snapshot: unknown, copyKey: string | null, identityId: string): (RunAsMeAgentEligibility & { reason: string }) | null {
+    const answers = (snapshot as Partial<RunAsMeEligibilitySnapshot> | null | undefined)?.identities?.[identityId];
+    if (!copyKey || !answers || !Object.hasOwn(answers, copyKey) || answers[copyKey]?.eligible !== false) return null;
+    const unsupported = Array.isArray(answers[copyKey].unsupported) ? answers[copyKey].unsupported : [];
+    return { eligible: false, unsupported, reason: unsupported.length > 0 ? runAsMeBlockerSummary(unsupported) : "Not available with this identity" };
 }
 
 export interface RunAsMeWorkerFence {

@@ -18,7 +18,10 @@ import path from "node:path";
 import { PilotSwarmWorker } from "../../dist/worker.js";
 import { SessionManager, packageAgentKey } from "../../dist/session-manager.js";
 import { IdentitySessionError, IDENTITY_SESSION_DENIED } from "../../dist/identity-sessions.js";
-import { identityRegistryFor } from "../helpers/identity-registry.mjs";
+import { declareToolIdentity, LEGACY_RESTRICTED_SESSION_POLICY, validateToolIdentityDeclarations } from "../../dist/identity-registry.js";
+import { PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../dist/builtin-tool-names.js";
+import { identityAgentLimit } from "../../dist/identity-eligibility.js";
+import { declareTestMcpMethods, declareTestTools, identityRegistryFor } from "../helpers/identity-registry.mjs";
 
 const tmp = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 
@@ -197,4 +200,70 @@ test("a package cannot take an inline deployment server's name, and a reload kee
     install();
     assert.deepEqual([...worker._mcpIdentityContexts.get("shared")], ["user"], "a reload does not lose the inline identity contexts");
     assert.equal(worker._agentPackageMcpServersByPackage.get("pkg-y")?.shared, undefined);
+});
+
+/** Agents that depend on tools of one identity only: rows for a deployment tool each, a server for the user only. */
+function workerWithRows(t) {
+    // The user identity declares its session policy, so the rows of the tools decide, not the frozen list of older releases.
+    identityRegistryFor(t, true, { userSession: { ...LEGACY_RESTRICTED_SESSION_POLICY } });
+    declareTestTools("both_tool");
+    declareToolIdentity("tool:cluster_tool", { visibleTo: ["default"], runAs: "default" });
+    declareToolIdentity("tool:personal_tool", { visibleTo: ["user"], runAs: "inherit" });
+    declareToolIdentity("tool:off_tool", { visibleTo: [], runAs: "inherit" });
+    declareTestMcpMethods({ mail: { ask: { visibleTo: ["user"], runAs: "inherit" } }, wiki: { ask: { visibleTo: ["default", "user"], runAs: "inherit" } } });
+    const server = (url, ids) => ({ type: "http", url, tools: ["ask"], identityContexts: ids, identityContextsVersion: 2 });
+    const agent = (name, rest) => [`${name}.agent.md`, `schemaVersion: 2\nversion: 1.0.0\nname: ${name}\n${rest}`];
+    const worker = new PilotSwarmWorker({ sessionStateDir: path.join(tmp("ps-raw-state-"), "session-state"), workerNodeId: "test-rows", pluginDirs: [plugin("app", {
+        mcp: { mail: server("https://mail.example.com/mcp", ["user"]), wiki: server("https://wiki.example.com/mcp", ["default", "user"]) },
+        agents: [agent("shared", "tools: [both_tool]\nmcpServers: [wiki]"), agent("operator", "tools: [both_tool, cluster_tool]"),
+            agent("personal", "tools: [personal_tool]"), agent("mailer", "mcpServers: [mail]"), agent("broken", "tools: [off_tool]"), agent("unknown", "tools: [no_such_tool]")],
+    })] });
+    validateToolIdentityDeclarations({ builtins: PILOTSWARM_BUILTIN_TOOL_NAMES, tools: ["both_tool", "cluster_tool", "personal_tool", "off_tool"] });
+    return worker;
+}
+
+test("an agent that depends on a tool which does not work with an identity cannot be used by it, whichever identity it is", (t) => {
+    const worker = workerWithRows(t);
+    const answer = (name, identityId) => worker.runAsMeAgentEligibility({ name, identityId }).blockers.map((b) => `${b.kind} ${b.name}`);
+    assert.deepEqual(Object.fromEntries(["shared", "operator", "personal", "mailer", "broken", "unknown"].map((name) => [name, [answer(name, "default"), answer(name, "user")]])), {
+        shared: [[], []],
+        operator: [[], ["tool cluster_tool"]],
+        personal: [["tool personal_tool"], []],
+        mailer: [["mcp mail"], []],
+        broken: [["tool off_tool"], ["tool off_tool"]],
+        // No row: the default identity runs the agent as before, an owner-bound one never did.
+        unknown: [[], ["tool no_such_tool"]],
+    });
+    const snap = worker.runAsMeEligibilitySnapshot();
+    assert.deepEqual(Object.keys(snap.identities.default).sort(), ["deployment:broken", "deployment:mailer", "deployment:personal"], "only what the default identity cannot use");
+    assert.equal(snap.agents["deployment:personal"].eligible, true, "the combined answer of the owner-bound identities");
+    assert.equal(identityAgentLimit(snap, "deployment:mailer", "default").reason, "Off for this identity: mail (does not serve this identity)");
+    for (const [s, key] of [[snap, "deployment:shared"], [snap, null], [null, "deployment:mailer"], [{ ...snap, identities: undefined }, "deployment:mailer"]]) assert.equal(identityAgentLimit(s, key, "default"), null);
+});
+
+test("a root, a child and a step of the default identity are refused with the reason; the agents it can use start", async (t) => {
+    const worker = workerWithRows(t);
+    const home = tmp("ps-raw-home-"), configs = [];
+    const manager = managerFor(worker, home, configs, []);
+    const catalog = manager.sessionCatalog;
+    catalog.getSessionIdentity = async (id) => ({ mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" });
+    t.after(async () => { for (const id of [...manager.sessions.keys()]) await manager.dropWarmSession(id); fs.rmSync(home, { recursive: true, force: true }); });
+    const refused = (name, why) => (err) => {
+        assert.equal(err.code, IDENTITY_SESSION_DENIED, err.message);
+        assert.equal(err.message, `This identity is not available for ${name}. Off for this identity: ${why}`);
+        return true;
+    };
+    await assert.rejects(manager.getOrCreate("root", { toolNames: [], boundAgentName: "mailer" }, { turnIndex: 0 }), refused("mailer", "mail (does not serve this identity)"));
+    await assert.rejects(manager.assertRunAsMeChildAgent("root", { name: "personal" }), refused("personal", "personal_tool (not available with this identity)"));
+    assert.equal(configs.length, 0, "no model session was created");
+    await manager.assertRunAsMeChildAgent("root", { name: "shared" });
+    await manager.assertRunAsMeChildAgent("root", { name: "not-on-this-worker" });
+    await manager.getOrCreate("root", { toolNames: [], boundAgentName: "shared" }, { turnIndex: 0 });
+    assert.equal(configs.length, 1);
+});
+
+test("with one identity registered no agent is checked, and its identity is not read", async (t) => {
+    identityRegistryFor(t, false);
+    const manager = new SessionManager(undefined, null, { runAsMeAgentEligibility: () => assert.fail("not asked") }, tmp("ps-raw-home-"));
+    assert.equal(await manager._agentIdentityRefusal("s", { agents: "any" }, "mailer", null), null);
 });

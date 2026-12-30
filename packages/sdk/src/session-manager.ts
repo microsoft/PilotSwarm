@@ -5583,9 +5583,9 @@ export class SessionManager {
         }
         // Re-check at bind: the catalog or the tool classes may have changed since the portal or the spawn checked it,
         // and workers of mixed versions may serve one tree. Root, child or Workflow agent: one check, one refusal.
-        if (identitySession.agents === "eligible" && effectiveSerializableConfig.boundAgentName) {
-            const refusal = this._runAsMeAgentRefusal(effectiveSerializableConfig.boundAgentName,
-                boundAgentCopy?.packageId ?? effectiveSerializableConfig.boundAgentPackageId ?? null, await this._boundOwnerIdentityId(sessionId));
+        if (effectiveSerializableConfig.boundAgentName) {
+            const refusal = await this._agentIdentityRefusal(sessionId, identitySession, effectiveSerializableConfig.boundAgentName,
+                boundAgentCopy?.packageId ?? effectiveSerializableConfig.boundAgentPackageId ?? null);
             if (refusal) {
                 await this.dropWarmSession(sessionId);
                 this.sessionAgentCopies.delete(sessionId);
@@ -9854,26 +9854,41 @@ export class SessionManager {
     }
 
     /**
-     * The registered owner-bound identity this session is bound to, for a check of that exact identity. Null when it cannot
+     * The refusal for an agent in a session of any identity: an agent that depends on a tool which does not work with the
+     * session's identity cannot be used by it. An identity whose policy says agents: "eligible" must be found eligible; for
+     * any other one only a tool or server that leaves it out refuses. With one identity registered there is nothing to check.
+     */
+    private async _agentIdentityRefusal(sessionId: string, policy: IdentitySessionPolicy, name: string, packageId: string | null): Promise<IdentitySessionError | null> {
+        const strict = policy.agents === "eligible";
+        if (!strict) {
+            try { if (identityRegistry().ids().length < 2) return null; } catch { return null; }
+        }
+        const identityId = await this._boundIdentityId(sessionId);
+        if (strict) return this._runAsMeAgentRefusal(name, packageId, identityId);
+        if (!identityId || this.workerDefaults.runAsMeAgentEligibility?.({ name, packageId, identityId })?.eligible !== false) return null;
+        return this._runAsMeAgentRefusal(name, packageId, identityId);
+    }
+
+    /**
+     * The registered identity this session is bound to, for a check of that exact identity. Null when it cannot
      * be read or does not resolve: the check then uses the combined answer of all owner-bound identities, which is never wider.
      */
-    private async _boundOwnerIdentityId(sessionId: string): Promise<string | null> {
+    private async _boundIdentityId(sessionId: string): Promise<string | null> {
         try {
             const stored = await this.sessionCatalog?.getSessionIdentity?.(sessionId);
             const id = stored ? resolveSessionIdentityId(stored.identity ?? null, stored.mode, storedIdentityBinding(stored)) : null;
-            return id && identityRegistry().get(id)?.ownerBound === true ? id : null;
+            return id && identityRegistry().get(id) ? id : null;
         } catch {
             return null;
         }
     }
 
-    /** Refuse a named child in an owner-bound tree that may not run as you, before the child exists. Unnamed children pass. */
+    /** Refuse a named child whose agent the tree's identity cannot use, before the child exists. Unnamed children pass. */
     async assertRunAsMeChildAgent(parentSessionId: string, agent: { name?: string | null; packageId?: string | null } | null): Promise<void> {
         if (!agent?.name) return;
         const restricted = await this._identityRestrictedSession(parentSessionId);
-        // 3a-2: the tree identity's frozen policy.session decides (agents: "eligible"); never the provider kind.
-        if ((await this._sessionIdentityPolicy(parentSessionId, restricted)).agents !== "eligible") return;
-        const refusal = this._runAsMeAgentRefusal(agent.name, agent.packageId ?? null, await this._boundOwnerIdentityId(parentSessionId));
+        const policy = await this._sessionIdentityPolicy(parentSessionId, restricted);
+        const refusal = await this._agentIdentityRefusal(parentSessionId, policy, agent.name, agent.packageId ?? null);
         if (refusal) throw refusal;
     }
 
@@ -9907,8 +9922,8 @@ export class SessionManager {
         // none: its tools are the identity allowlist (cut by the ceiling).
         const parentRestricted = await this._identityRestrictedSession(parentSessionId);
         const parentSession = await this._sessionIdentityPolicy(parentSessionId, parentRestricted);
-        if (parentSession.agents === "eligible" && agent?.name) {
-            const refusal = this._runAsMeAgentRefusal(agent.name, agent.packageId ?? null, await this._boundOwnerIdentityId(parentSessionId));
+        if (agent?.name) {
+            const refusal = await this._agentIdentityRefusal(parentSessionId, parentSession, agent.name, agent.packageId ?? null);
             if (refusal) throw refusal;
         }
         if (!parentSession.workflowBinding) {

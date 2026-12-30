@@ -661,6 +661,25 @@ test("P25: an agent create as you follows the published eligibility of the copy 
     assert.equal(called("createSessionForWorkflow").length, 1);
 });
 
+test("an agent that needs a tool the default identity cannot use is refused for it, and its row says why for that identity", async () => {
+    const { runtime, agentCalls } = eligibilityFixture();
+    runtime.transport.listCreatableAgents = async () => [{ name: "reader", source: "builtin" }, { name: "alpha", source: "builtin" }];
+    const limited = { eligible: false, unsupported: [{ kind: "mcp", name: "mail", reason: "does not serve this identity" }] };
+    runtime.transport.readRunAsMeEligibility = async () => ({ ...SNAPSHOT, identities: { default: { "deployment:reader": limited }, user: SNAPSHOT.agents } });
+    const why = "Off for this identity: mail (does not serve this identity)";
+    for (const identity of [{}, { identity: "default" }]) {
+        await assert.rejects(runtime.call(identity.identity ? "createSessionForAgentWithIdentity" : "createSessionForAgent", { agentName: "reader", ...identity }, alice),
+            (err) => denied(/^This identity is not available for reader\./)(err) && err.message.endsWith(why) && err.blockers[0].name === "mail");
+    }
+    assert.equal(agentCalls.length, 0);
+    await runtime.call("createSessionForAgentWithIdentity", { agentName: "reader", identity: "user" }, alice);
+    await runtime.call("createSessionForAgent", { agentName: "alpha" }, alice);
+    assert.equal(agentCalls.length, 2, "the other identity, and an agent without a limit");
+    const [reader, alpha] = await runtime.call("listCreatableAgents", {}, alice);
+    assert.deepEqual(reader.runAsMe.identities, { user: { eligible: true, reason: null }, default: { eligible: false, reason: why } });
+    assert.equal("identities" in alpha.runAsMe, false, "one answer is right for the other identity");
+});
+
 test("P25w: a Workflow create as you binds the signed-in owner on the writer's own path; a denied one reaches no transport", async (t) => {
     const { runtime, called } = eligibilityFixture();
     const workflowCalls = () => called("createSessionForWorkflow");

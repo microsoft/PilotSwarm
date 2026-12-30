@@ -10,7 +10,7 @@ import { createWorkflowSandboxScripts } from "./workflow/sandbox-scripts.js";
 import { deploymentStepKindPolicy, workflowStepKindPolicyFromEnv, type WorkflowStepKindPolicy } from "./workflow/step-kind-policy.js";
 import { assertNoUserSessionSettings } from "./user-session-settings.js";
 import { ownerBoundIdentitiesFeatures, registeredIdentityFeatures } from "./identity-features.js";
-import { buildRunAsMeEligibilitySnapshot, ownerBoundIdentityIds, publishIdentityEligibility, runAsMeEligibility, RUN_AS_ME_WORKER_CHECK, type RunAsMeAgentDef, type RunAsMeCatalogEntry, type RunAsMeEligibility, type RunAsMeEligibilityOptions, type RunAsMeEligibilitySnapshot } from "./identity-eligibility.js";
+import { buildRunAsMeEligibilitySnapshot, publishIdentityEligibility, runAsMeEligibility, RUN_AS_ME_WORKER_CHECK, type RunAsMeAgentDef, type RunAsMeCatalogEntry, type RunAsMeEligibility, type RunAsMeEligibilityOptions, type RunAsMeEligibilitySnapshot } from "./identity-eligibility.js";
 import { skillsIndexLine, skillsIndexSection, WORKFLOW_SKILLS_DIR, WORKFLOW_TEST_MODE_SKILLS_DIR } from "./workflow/guidance.js";
 import { workflowTestModeFromEnv } from "./workflow/test-mode-switch.js";
 import { AGENT_HANDOFF_CAPABILITY, SIGNALS_CAPABILITY, TURN_CONTROL_CAPABILITY, WORKSPACE_CAPABILITY } from "./activity-routing.js";
@@ -3025,7 +3025,7 @@ export class PilotSwarmWorker {
         const sdkVersion = String((this._buildRegistrarInfo() as any).sdkVersion ?? "unknown");
         return buildRunAsMeEligibilitySnapshot(this._runAsMeAgentDefs(), this._runAsMeEligibilityOptions(),
             { workerVersion: sdkVersion, computedAt: new Date().toISOString() },
-            Object.fromEntries(ownerBoundIdentityIds().map((id) => [id, this._runAsMeEligibilityOptions(id)])));
+            Object.fromEntries([...identityRegistry().ids()].map((id) => [id, this._runAsMeEligibilityOptions(id)])));
     }
 
     /** Publish this worker's eligibility snapshot (only with an owner-bound identity registered). Never throws. */

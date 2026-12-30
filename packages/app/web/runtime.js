@@ -1,6 +1,6 @@
 import { NodeSdkTransport } from "pilotswarm/host";
 import { identityToolCallView } from "pilotswarm-sdk";
-import { sessionToolsSandboxForViewer, systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, IDENTITY_TOOL_NOT_SUPPORTED, identitySessionsEnabled, assertNoUserSessionSettings, RESTRICTIVE_IDENTITY_FEATURES, registeredIdentityFeatures, ownerBoundIdentitiesFeatures, ownerBoundIdentityIds, canvasScriptIdentityIds, runAsMeEligibilityFromSnapshot, runAsMeCopyKey, WORKFLOWS_NOT_AS_YOU } from "pilotswarm-sdk";
+import { sessionToolsSandboxForViewer, systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, IDENTITY_TOOL_NOT_SUPPORTED, identitySessionsEnabled, assertNoUserSessionSettings, RESTRICTIVE_IDENTITY_FEATURES, registeredIdentityFeatures, ownerBoundIdentitiesFeatures, ownerBoundIdentityIds, canvasScriptIdentityIds, runAsMeEligibilityFromSnapshot, identityAgentLimit, runAsMeCopyKey, WORKFLOWS_NOT_AS_YOU } from "pilotswarm-sdk";
 import { isRestrictedClient, personSignedIn } from "./auth/client-restriction.js";
 import { discoveryContext, identityRegistry, sealIdentityRegistry, legacyIdentityPins, DEFAULT_IDENTITY_MODE, identitySharingFor, sharingRefusalFor, SharingDisabledError, identityBindError, identityCreateRefusal, IDENTITY_BIND_CHECK_UNAVAILABLE } from "pilotswarm-sdk";
 import { readCreateInput } from "./identity-create-input.js";
@@ -47,16 +47,18 @@ function packageSelectorParams(params, opts = {}) {
 /**
  * An identity-by-identity answer for a creatable row, or nothing when one answer is right for every non-default identity
  * (only one is registered and it is owner-bound) or no viewer is known. It names only the identities this viewer may
- * discover, by the rule of listBindableIdentities; `discovery` is that rule's { principal, ctx }.
+ * discover, by the rule of listBindableIdentities; `discovery` is that rule's { principal, ctx }. `limit` answers for an
+ * identity that is not owner-bound: why it cannot use the row, or null. Such an identity is named only then.
  */
-function perIdentityAnswers(discovery, answer) {
+function perIdentityAnswers(discovery, answer, limit = () => null) {
     const registry = identityRegistry();
     const owners = ownerBoundIdentityIds();
     if (!discovery || registry.ids().length < 2) return {};
-    if (registry.ids().length === 2 && owners.length === 1 && registry.defaultIdentity().id !== owners[0]) return {};
+    const limited = registry.ids().filter((id) => !owners.includes(id)).map((id) => [id, limit(id)]).filter(([, answered]) => answered);
+    if (limited.length === 0 && registry.ids().length === 2 && owners.length === 1 && registry.defaultIdentity().id !== owners[0]) return {};
     let visible;
     try { visible = new Set(registry.listBindable(discovery.principal, discovery.ctx).identities.map((row) => row.id)); } catch { return {}; }
-    return { identities: Object.fromEntries(owners.filter((id) => visible.has(id)).map((id) => [id, answer(id)])) };
+    return { identities: Object.fromEntries([...owners.map((id) => [id, answer(id)]), ...limited].filter(([id]) => visible.has(id))) };
 }
 
 /** Rows while owner-bound sessions are off: where there are other identities to choose from, only the owner-bound ones are off. */
@@ -1605,7 +1607,8 @@ export class PortalRuntime {
             const key = typeof row.packageId === "string" && row.packageId
                 ? runAsMeCopyKey({ name: row.name, packageId: row.packageId }) : runAsMeCopyKey({ name: row.name });
             const answer = (id) => { const { eligible, reason } = runAsMeEligibilityFromSnapshot(snapshot, key, fence.exact ? id : null); return { eligible, reason }; };
-            return { ...row, runAsMe: { ...answer(), ...perIdentityAnswers(discovery, answer) } };
+            const limit = (id) => { const found = identityAgentLimit(snapshot, key, id); return found && { eligible: false, reason: found.reason }; };
+            return { ...row, runAsMe: { ...answer(), ...perIdentityAnswers(discovery, answer, limit) } };
         });
     }
 
@@ -2436,6 +2439,14 @@ export class PortalRuntime {
                     if (!eligibility.eligible) {
                         throw Object.assign(new Error(`This identity is not available for ${safeParams.agentName}. ${eligibility.reason}`),
                             { code: "IDENTITY_SESSION_DENIED", status: 400, blockers: eligibility.unsupported });
+                    }
+                } else if (identityRegistry().ids().length > 1 && identitySessionsEnabled(process.env)) {
+                    // Another identity is refused only for a tool that leaves it out; the worker checks again when it binds the agent.
+                    const limit = identityAgentLimit(await this._readRunAsMeEligibility().catch(() => null),
+                        await this._runAsMeCopyKey(safeParams.agentName, owner, resourceAdmin), prepared.id);
+                    if (limit) {
+                        throw Object.assign(new Error(`This identity is not available for ${safeParams.agentName}. ${limit.reason}`),
+                            { code: "IDENTITY_SESSION_DENIED", status: 400, blockers: limit.unsupported });
                     }
                 }
                 await this._assertPlacementGroupOwned(safeParams.groupId, authContext, { isAdmin });

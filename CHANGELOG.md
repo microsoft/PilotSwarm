@@ -100,6 +100,16 @@ or non-ambient identity (a deployment without identity configuration has `defaul
 visibility, groups, queues and timestamps are unchanged; nothing is rebound later. A database that recorded an interim
 PR 457 build's identity migrations is refused (`IDENTITY_SCHEMA_HISTORY_MIXED`) and must be reset.
 
+### An agent that needs a tool its identity cannot use is refused
+
+An agent that depends on a tool which does not work with a logical identity cannot be used by that identity. This holds
+for every registered identity, not only owner-bound ones: when `visibleTo` of a tool the agent names, or every method of
+an MCP server it names, leaves the identity out, the create answers `400 IDENTITY_SESSION_DENIED` with the tool and the
+reason, and the worker refuses the agent again when it binds a root, a child or a Workflow step. The New session window
+shows the reason before Create. A tool is judged by its row, the same one that decides its calls. For an identity that is
+not owner-bound, a name without a row and the servers it only inherits do not count, and a deployment with one identity
+checks nothing, so existing deployments start their agents as before.
+
 ### Messages that are in flight at the upgrade
 
 Session orchestration 1.0.91 checks a session message again before its text is used. A message that an earlier release
