@@ -61,6 +61,7 @@ import {
     type ManagedRootMatch,
 } from "./managed-file-write.js";
 import { readArtifactInSandbox, type SandboxSessionFiles } from "./tools-sandbox-session-files.js";
+import { MAX_FILE_INTO_SANDBOX_BYTES, writeFileToSandbox } from "./tools-sandbox-skill-files.js";
 import { WORKSPACE_FILE_ERROR_CODES } from "./workspace-files.js";
 import {
     translateWindowsSandboxPathForWorker,
@@ -987,16 +988,16 @@ export function createArtifactTools(opts: {
                         // folders like home/shared where checkoutRefs is empty) MUST check
                         // active membership and matching lifetime first.
                         const durableSessionIdForGate = context?.durableSessionId || sandboxArtifacts.holder?.sessionId || params.sessionId;
-                        if (typeof sandboxArtifacts.authority?.requireSessionSandboxBinding === "function" && durableSessionIdForGate) {
+                        const refuseDetached = async () => {
+                            if (typeof sandboxArtifacts.authority?.requireSessionSandboxBinding !== "function" || !durableSessionIdForGate) return null;
                             const liveBinding = await sandboxArtifacts.authority.requireSessionSandboxBinding(durableSessionIdForGate);
-                            if (liveBinding.membershipState !== "active"
-                                || (sandboxArtifacts.holder?.lifetimeId && liveBinding.lifetimeId !== sandboxArtifacts.holder.lifetimeId)) {
-                                return toolError(
-                                    "SANDBOX_DETACHED",
-                                    `Session "${durableSessionIdForGate}" sandbox membership is not active; refusing artifact write.`,
-                                );
-                            }
-                        }
+                            return liveBinding.membershipState !== "active"
+                                || (sandboxArtifacts.holder?.lifetimeId && liveBinding.lifetimeId !== sandboxArtifacts.holder.lifetimeId)
+                                ? toolError("SANDBOX_DETACHED", `Session "${durableSessionIdForGate}" sandbox membership is not active; refusing artifact write.`)
+                                : null;
+                        };
+                        const detached = await refuseDetached();
+                        if (detached) return detached;
 
                         // Managed session:
                         // 1. Validate path against authorized roots (open-time per-component O_NOFOLLOW).
@@ -1006,10 +1007,41 @@ export function createArtifactTools(opts: {
                         // 4. Write atomically through /proc/self/fd O_NOFOLLOW (or control-channel writeFile).
                         // 5. Release leases on confirmed completion WITHOUT swallowing release errors;
                         //    a write that may still run keeps its lease until it is older than a write can take.
-                        if (await sandboxArtifacts.sandboxFiles?.place(params.toFile)) {
-                            return toolError(WORKSPACE_FILE_ERROR_CODES.READ_ONLY,
-                                "This folder is only in the sandbox, and this tool cannot write there. Nothing was written. Use a folder that is not only in the sandbox, or read a "
-                                + "text without toFile and write it with your shell tool.");
+                        const inSandbox = await (sandboxArtifacts.sandboxFiles as SandboxSessionFiles | undefined)?.place(params.toFile);
+                        if (inSandbox) {
+                            // The agent's own shell writes it, with the rights and the locks of each other command. It wakes the sandbox.
+                            const isLinux = sandboxArtifacts.sandboxOs === "linux";
+                            const run = isLinux && inSandbox.path ? sandboxArtifacts.shellForFile?.(context) : null;
+                            if (!run) {
+                                return toolError(WORKSPACE_FILE_ERROR_CODES.READ_ONLY, "This folder is only in the sandbox, and "
+                                    + (!isLinux ? "this tool cannot write there" : inSandbox.path ? "you have no shell tool here that writes there" : "the path must name a file in it")
+                                    + ". Nothing was written. Use a folder that is not only in the sandbox.");
+                            }
+                            const refuseLarge = (bytes: number) => (bytes > MAX_FILE_INTO_SANDBOX_BYTES
+                                ? toolError(WORKSPACE_FILE_ERROR_CODES.TOO_LARGE, `This folder is only in the sandbox, and there toFile writes at most ${MAX_FILE_INTO_SANDBOX_BYTES / (1024 * 1024)} MB. `
+                                    + `The artifact has ${bytes} bytes. Nothing was written. Use a folder that is not only in the sandbox.`)
+                                : null);
+                            const tooLarge = refuseLarge((await blobStore.statArtifact(params.sessionId, params.filename))?.sizeBytes ?? 0);
+                            if (tooLarge) return tooLarge;
+                            const { body, ...metadata } = await blobStore.downloadArtifact(params.sessionId, params.filename);
+                            // The download can take long.
+                            context?.turnSignal?.throwIfAborted();
+                            const refused = refuseLarge(body.length) ?? await refuseDetached();
+                            if (refused) return refused;
+                            try {
+                                await writeFileToSandbox({
+                                    path: inSandbox.file, content: body, os: "linux", run,
+                                    callKey: JSON.stringify([durableSessionIdForGate, context?.turnIndex ?? null, context?.toolCallId ?? null, "artifact"]),
+                                });
+                            } catch (error: any) {
+                                if (context?.turnSignal?.aborted) throw error;
+                                return toolError(WORKSPACE_FILE_ERROR_CODES.IO, `toFile into the sandbox: ${String(error?.message ?? error).replace(/\.$/, "")}.`);
+                            }
+                            return JSON.stringify({
+                                success: true, sessionId: params.sessionId, path: inSandbox.file, ...metadata,
+                                sha256: metadata.sha256 || crypto.createHash("sha256").update(body).digest("hex"),
+                                artifactLink: artifactUri(params.sessionId, metadata.filename),
+                            });
                         }
                         const roots = normalizeAuthorizedRoots(sandboxArtifacts);
                         if (roots.length === 0) return toolError("PATH_OUTSIDE_WORKDIR", NO_FOLDER_FOR_FILES);

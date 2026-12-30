@@ -4,6 +4,7 @@
  * folder with the same path on this host is another one.
  */
 import "../helpers/tools-sandbox-on.js";
+import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -38,6 +39,16 @@ async function withStack(body, { inSandbox = true, toolsSandbox = DEDICATED, too
             const answer = !info ? { problem: "not_found" } : info.isSymbolicLink() ? { problem: "link" } : act(at(place), info, place);
             await state.act?.();
             return answer;
+        };
+        // The shell of the sandbox works on `disk` too, and answers with text, as a real one does.
+        const acquire = provider.acquire.bind(provider);
+        provider.acquire = async (request) => {
+            const handle = await acquire(request);
+            return { ...handle, sandbox: Object.assign(Object.create(handle.sandbox), { invoke: async (call, signal) => {
+                if (call.name !== "bash" || !inSandbox) return handle.sandbox.invoke(call, signal);
+                const ran = spawnSync("bash", ["-c", call.arguments.command.replaceAll(usual, disk)], { cwd: disk, encoding: "utf8" });
+                return { callId: call.ref.callId, ref: call.ref, result: `${ran.stdout}${ran.stderr}`, exitCode: ran.status ?? 1, jobTreeState: "exited" };
+            } }) };
         };
         const listProfiles = provider.listProfiles.bind(provider);
         provider.listProfiles = async () => (await listProfiles()).map((one) => ({ ...one, ownFolders: [{ name: "work", path: own }] }));
@@ -124,19 +135,35 @@ describe("artifacts from files that are only in the sandbox", () => {
         expect(await stack.worker.artifactStore.listArtifacts(sessionId)).toEqual([]);
     }));
 
-    it("read_artifact never writes such a file on this host", TIMEOUT, () => withStack(async ({ run, usual, own, sessionId }) => {
-        const to = (toFile) => ({ name: "read_artifact", args: { sessionId, filename: "a.txt", toFile } });
-        const answers = await run({ name: "write_artifact", args: { filename: "a.txt", content: "text" } }, to(`${usual}/report.txt`), to(`${usual}/fresh.txt`), to(`${own}/fresh.txt`));
-        for (const answer of answers.slice(1)) expect(answer).toMatchObject({ error: "WORKSPACE_FILES_READ_ONLY", message: expect.stringMatching(/only in the sandbox.*Nothing was written/) });
-        expect(fs.readFileSync(path.join(usual, "report.txt"), "utf8")).toBe("old, of this host\n");
-        expect([fs.existsSync(path.join(usual, "fresh.txt")), fs.existsSync(path.join(own, "fresh.txt"))]).toEqual([false, false]);
+    it("read_artifact writes such a file with the shell of the agent, and says so when it cannot", TIMEOUT, () => withStack(async ({ run, sleep, box, usual, disk, own, stack, sessionId, s }) => {
+        const store = stack.worker.artifactStore, large = crypto.randomBytes(100_000);
+        const to = (filename, toFile) => ({ name: "read_artifact", args: { sessionId, filename, toFile } });
+        await store.uploadArtifact(sessionId, "a.bin", large, "application/octet-stream");
+        await store.uploadArtifact(sessionId, "big.bin", Buffer.alloc(2 * 1024 * 1024 + 1), "application/octet-stream");
+        await run(bash("echo ran"));
+        await sleep();
+        expect(await run(to("a.bin", `${usual}/docs/fresh.bin`), to("a.bin", `${own}/fresh.bin`))).toEqual([`${usual}/docs/fresh.bin`, `${own}/fresh.bin`].map((file) => expect.objectContaining({ success: true, path: file, sizeBytes: 100_000 })));
+        for (const root of [`${disk}/docs`, own]) expect(fs.readFileSync(path.join(root, "fresh.bin")).equals(large)).toBe(true);
+        expect(fs.existsSync(path.join(usual, "docs")), "nothing on this host").toBe(false);
+        expect((await box()).compute_state, "the first command woke the sandbox").toBe("running");
+        const steps = (await stack.sqlPool.query(`SELECT source_call_id FROM ${s}.managed_tool_calls WHERE session_id = $1 AND source_call_id LIKE '%:skill-files:%'`, [sessionId])).rows;
+        expect(steps.length, "two files of 100,000 bytes in pieces of 36 KB").toBe(6);
+        expect(JSON.stringify(await stack.portal.transport.mgmt.getSessionEvents(sessionId, 0, 500)), "the person sees no step").not.toContain("skill-files");
+        fs.symlinkSync(path.join(usual, "report.txt"), path.join(own, "link.txt"));
+        const [link, big] = await run(to("a.bin", `${own}/link.txt`), to("big.bin", `${own}/big.bin`));
+        expect(link).toMatchObject({ error: "WORKSPACE_FILES_IO", message: expect.stringMatching(/into the sandbox:.*link/) });
+        expect(big).toMatchObject({ error: "WORKSPACE_FILES_TOO_LARGE", message: expect.stringMatching(/at most 2 MB.*Nothing was written/) });
+        expect([fs.readFileSync(path.join(usual, "report.txt"), "utf8"), fs.readdirSync(own).sort()]).toEqual(["old, of this host\n", ["fresh.bin", "link.txt"]]);
     }));
 
-    it("without a shell tool the sandbox wakes too: no command runs for it", TIMEOUT, () => withStack(async ({ save, text, usual, disk, stack, sessionId, s }) => {
+    it("without a shell tool the sandbox wakes too: no command runs for it", TIMEOUT, () => withStack(async ({ run, save, text, usual, disk, stack, sessionId, s }) => {
         fs.writeFileSync(path.join(disk, "report.txt"), "of the agent\n");
         expect(await save(`${usual}/report.txt`)).toMatchObject({ success: true });
         expect(await text("report.txt")).toBe("of the agent\n");
         expect((await stack.sqlPool.query(`SELECT call_id FROM ${s}.managed_tool_calls WHERE session_id = $1`, [sessionId])).rows).toEqual([]);
+        const to = { name: "read_artifact", args: { sessionId, filename: "report.txt", toFile: `${usual}/report.txt` } };
+        expect((await run(to))[0]).toMatchObject({ error: "WORKSPACE_FILES_READ_ONLY", message: expect.stringMatching(/no shell tool.*Nothing was written/) });
+        expect(fs.readFileSync(path.join(usual, "report.txt"), "utf8")).toBe("old, of this host\n");
     }, { toolCeiling: ["write_artifact", "read_artifact"] }));
 
     it("a folder that the session gets while it is warm can be used in the next turn, and one that it lost cannot", TIMEOUT, () => withStack(async ({ run, save, text, usual, folder }) => {

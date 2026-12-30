@@ -6541,6 +6541,31 @@ export class SessionManager {
                     });
                 }
             }
+            /**
+             * Runs the steps of another tool with the shell tool of the session or of one of its native tasks. Null when the caller
+             * does not have it after all its limits.
+             */
+            const stepsWithShell = (invocation: any, description: string): ((command: string) => Promise<string>) | null => {
+                const shellName = managedRoutingTable!.sandboxOs === "windows" ? "powershell" : "bash";
+                const hasShell = invocation.nativeTaskName === undefined
+                    ? expectedManagedToolNames!.has(shellName)
+                    : managedFilteredAgents?.admittedToolsByAgent.get(invocation.nativeTaskName)?.has(shellName) === true;
+                const shell = hasShell ? managedBuiltInOverrideTools.find((tool: any) => tool.name === shellName) : undefined;
+                if (!shell) return null;
+                const properties = (shell.parameters as any)?.properties ?? {};
+                let calls = 0;
+                // A name that is too long or unusual becomes a checksum: here, so that the mark of a step comes after it.
+                const longest = `${invocation.toolCallId}${SKILL_FILES_CALL}999`;
+                const callName = encodeToolsSandboxSourceCallId(longest) === longest ? invocation.toolCallId : encodeToolsSandboxSourceCallId(longest);
+                return async (command) => {
+                    const result = await shell.handler({
+                        command,
+                        ...(properties.description ? { description } : {}),
+                        ...(properties.initial_wait ? { initial_wait: 60 } : {}),
+                    }, { ...invocation, toolCallId: `${callName}${SKILL_FILES_CALL}${calls++}`, checksumOnlyArguments: true });
+                    return typeof result === "string" ? result : String(result?.textResultForLlm ?? "");
+                };
+            };
             config.toolsSandboxManaged = {
                 sessionId,
                 bindingKind: managedBindingView.kind as "dedicated" | "shared",
@@ -6553,31 +6578,13 @@ export class SessionManager {
                 workspace,
                 copySkillFiles: async (skill, invocation) => {
                     const os = managedRoutingTable!.sandboxOs;
-                    const shellName = os === "windows" ? "powershell" : "bash";
-                    // Only a caller that has the shell tool after all its limits can use the files.
-                    const hasShell = invocation.nativeTaskName === undefined
-                        ? expectedManagedToolNames!.has(shellName)
-                        : managedFilteredAgents?.admittedToolsByAgent.get(invocation.nativeTaskName)?.has(shellName) === true;
-                    const shell = hasShell ? managedBuiltInOverrideTools.find((tool: any) => tool.name === shellName) : undefined;
-                    const properties = (shell?.parameters as any)?.properties ?? {};
-                    let calls = 0;
-                    // A name that is too long or unusual becomes a checksum: here, so that the mark of a copy comes after it.
-                    const longest = `${invocation.toolCallId}${SKILL_FILES_CALL}999`;
-                    const callName = encodeToolsSandboxSourceCallId(longest) === longest ? invocation.toolCallId : encodeToolsSandboxSourceCallId(longest);
                     try {
                         const copied = await copySkillFilesToSandbox({
                             skillName: skill.name,
                             dir: skill.dir,
                             os,
                             callKey: JSON.stringify([sessionId, invocation.turnIndex ?? null, invocation.toolCallId ?? null]),
-                            run: shell ? async (command) => {
-                                const result = await shell.handler({
-                                    command,
-                                    ...(properties.description ? { description: "Copy the files of a skill into the sandbox" } : {}),
-                                    ...(properties.initial_wait ? { initial_wait: 60 } : {}),
-                                }, { ...invocation, toolCallId: `${callName}${SKILL_FILES_CALL}${calls++}`, checksumOnlyArguments: true });
-                                return typeof result === "string" ? result : String(result?.textResultForLlm ?? "");
-                            } : null,
+                            run: stepsWithShell(invocation, "Copy the files of a skill into the sandbox"),
                         });
                         return copied === null ? null : formatSandboxSkillNote(copied);
                     } catch (error) {
@@ -6654,7 +6661,7 @@ export class SessionManager {
                         }
                         return null;
                     },
-                    ...(sandboxFiles ? { sandboxFiles } : {}),
+                    ...(sandboxFiles ? { sandboxFiles, shellForFile: (invocation: { toolCallId?: string; nativeTaskName?: string }) => stepsWithShell(invocation, "Write the file of an artifact") } : {}),
                     writerLeases: this.toolsSandboxRuntime.writerLeases,
                     journal: this.toolsSandboxRuntime.journal,
                     authority: this.toolsSandboxRuntime.authority,

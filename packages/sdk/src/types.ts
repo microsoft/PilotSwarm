@@ -1315,6 +1315,8 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
             resolveCheckoutForPath: (resolvedPath: string) => string | null;
             /** The files that only the sandbox has. Absent: this host has them all. */
             sandboxFiles?: import("./tools-sandbox-session-files.js").SandboxSessionFiles;
+            /** Runs the commands that write such a file, with the shell tool of this caller. Null when the caller has none. */
+            shellForFile?: (invocation: { toolCallId?: string; nativeTaskName?: string }) => ((command: string) => Promise<string>) | null;
             writerLeases: import("./tools-sandbox-journal.js").ToolsSandboxWriterLeaseStore;
             journal?: import("./tools-sandbox-journal.js").ManagedToolCallJournalStore;
             authority?: import("./tools-sandbox-journal.js").ToolsSandboxAuthorityStore;

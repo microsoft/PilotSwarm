@@ -70,7 +70,9 @@ do not show the older files of the portal host.
 
 `write_artifact` with `fromFile` now reads a file that is only in the sandbox from
 there, and wakes the sandbox if it sleeps. Before, it took the file of the same name
-on the Worker, or found none. `read_artifact` with `toFile` refuses such a folder.
+on the Worker, or found none. `read_artifact` with `toFile` writes there with the
+shell tool of the agent, up to 2 MB. Before, it wrote on the Worker, where the agent
+never saw the file.
 
 ## 0.8.29 — 2026-12-30
 
