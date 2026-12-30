@@ -14,7 +14,7 @@
  * fetch (the broker, with the verified owner); a custom identity through its own registered provider. Anything else
  * has no route and is refused: there is no other identity, ambient retry or anonymous downgrade.
  */
-import { identityRegistry, mcpDeclaredToolNames, mcpPublishedBinding, mcpTransportBindingFingerprint, type McpTransportBinding, type PublishedMcpBinding } from "./identity-registry.js";
+import { identityRegistry, mcpDeclaredToolNames, mcpPackageInService, mcpPublishedBinding, mcpTransportBindingFingerprint, type McpTransportBinding, type PublishedMcpBinding } from "./identity-registry.js";
 import { getIdentityTokenResource, resolveIdentityTokenResources } from "./identity-token-resources.js";
 import { mcpToolIdentityDecision, TOOL_RUN_AS_DENIED, type ToolIdentityCheckResult } from "./tool-identity-check.js";
 
@@ -133,10 +133,12 @@ export function mcpTargetHostAllowed(url: string | undefined, target: string, en
 
 /**
  * The binding a session's server is served with: the published one of its id. A package server that is not published uses the
- * definition it was attached with; a pinned revision's (`exact`) always does, as the published one is the active revision's.
+ * definition it was attached with; a pinned revision's (`exact`) always does, as the published one is the active revision's,
+ * and only while its package is in service.
  */
 export function mcpServingBinding(request: { canonicalId: string; attached?: McpTransportBinding; exact?: boolean }): PublishedMcpBinding | null {
     const attached = request.canonicalId.startsWith("pkg:") ? request.attached : undefined;
+    if (attached && request.exact && !mcpPackageInService(request.canonicalId)) return null;
     const published = attached && request.exact ? null : mcpPublishedBinding(request.canonicalId);
     return published ?? (attached ? { binding: attached, fingerprint: mcpTransportBindingFingerprint(attached) } : null);
 }

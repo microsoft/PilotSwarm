@@ -555,6 +555,14 @@ test("a pinned package revision is served its own definition; any other session 
     assert.match(text(await rpc(active.url, callTool("read", 2))), /v=2/);
     publish({ catalog: catalog(3) });
     assert.match(text(await rpc(pinned.url, callTool("read", 3))), /v=1/, "a republish does not move it");
+    publish({ catalog: catalogFor(f.up.url), packages: ["kit"] });
+    assert.match(text(await rpc(pinned.url, callTool("read", 4))), /v=1/, "nor does an active revision without that server");
+    const sent = f.up.seen.length;
+    publish({ catalog: catalogFor(f.up.url), packages: [] });
+    assert.equal(f.gate.describe(pinned.url), null, "the endpoint ends with its package");
+    await rpc(pinned.url, callTool("read", 5)).catch(() => null);
+    assert.equal(f.up.seen.length, sent, "nothing is sent");
+    await assert.rejects(() => open(true), /no published HTTP binding/);
     // A deployment server never takes an attached definition.
     const plain = await f.gate.open({ sessionId: "s1", server: "wiki", canonicalId: "wiki", attached: at(1), exact: true });
     assert.equal(f.gate.describe(plain.url).binding.url, f.up.url);

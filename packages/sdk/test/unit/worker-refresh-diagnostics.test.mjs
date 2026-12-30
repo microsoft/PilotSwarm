@@ -55,6 +55,7 @@ const mcpWorker = ({ names = ["srv"], url = URL_B, targets = new Map() } = {}) =
     _loadedMcpServers: Object.fromEntries(names.map((name) => [name, { type: "http", url }])),
     _mcpCatalogServers: PilotSwarmWorker.prototype._mcpCatalogServers,
     _agentPackageMcpServersByPackage: new Map(),
+    _packageDirOwners: new Map(),
     _mcpCredentialTargets: targets,
     _deploymentMcpNames: new Set(names),
     _mcpIdentityContexts: new Map(),

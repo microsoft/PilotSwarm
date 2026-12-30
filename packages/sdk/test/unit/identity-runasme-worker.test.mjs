@@ -19,7 +19,7 @@ import "../support/identity-token-fixture.mjs";
 import { PilotSwarmWorker } from "../../dist/worker.js";
 import { SessionManager, packageAgentKey } from "../../dist/session-manager.js";
 import { IdentitySessionError, IDENTITY_SESSION_DENIED } from "../../dist/identity-sessions.js";
-import { declareMcpToolIdentities, declareToolIdentity, mcpPublishedBinding, LEGACY_RESTRICTED_SESSION_POLICY, validateToolIdentityDeclarations } from "../../dist/identity-registry.js";
+import { declareMcpToolIdentities, declareToolIdentity, mcpPublishedBinding, publishMcpToolPolicy, LEGACY_RESTRICTED_SESSION_POLICY, validateToolIdentityDeclarations } from "../../dist/identity-registry.js";
 import { PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../dist/builtin-tool-names.js";
 import { identityAgentLimit } from "../../dist/identity-eligibility.js";
 import { declareTestMcpMethods, declareTestTools, identityRegistryFor } from "../helpers/identity-registry.mjs";
@@ -383,5 +383,31 @@ test("two packages export one server name: each agent's server keeps its own def
         await manager.getOrCreate("s-pinned", { toolNames: [], boundAgentName: "reviewer", boundAgentPackageId: "one@1" }, { turnIndex: 0 });
         const lookup = configs.at(-1).mcpServers?.lookup;
         assert.equal(lookup && manager._mcpGate().describe(lookup.url).binding.url, allowed === "one" ? "https://one-v1.example.com/mcp" : undefined);
+    }
+});
+
+test("a server attached from a captured package revision keeps that revision's definition after a republish", async (t) => {
+    identityRegistryFor(t, true, { userSession: { ...LEGACY_RESTRICTED_SESSION_POLICY } });
+    declareMcpToolIdentities({ "pkg:kit/lookup": { tools: { read: { visibleTo: ["default"], runAs: "default" } } } });
+    const alice = { provider: "test", subject: "alice" };
+    const kit = (revision) => ({ id: "kit", packageId: "kit", name: "kit", source: "published", revision, scope: "shared", owner: alice,
+        artifacts: [{ kind: "mcp", name: "lookup" }], tools: new Map(), mcpServers: { lookup: { type: "http", url: `https://${revision}.example.com/mcp`, tools: ["read"] } } });
+    publishMcpToolPolicy({ catalog: { "pkg:kit/lookup": { transport: "http", url: "https://v2.example.com/mcp" } }, packages: ["kit"] });
+    for (const captured of ["v1", "v2"]) {
+        const home = tmp("ps-raw-home-"), configs = [];
+        const manager = new SessionManager(undefined, null, { deploymentMcpNames: new Set(), getCapabilitySources: () => [kit("v2")] }, home);
+        manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }), storeFact: async () => ({ stored: true }), deleteFact: async () => ({ deleted: true }) });
+        manager.ensureClient = async () => ({ createSession: async (c) => { configs.push(c); return {}; }, resumeSession: async (_id, c) => { configs.push(c); return {}; }, deleteSession: async () => {} });
+        manager.setSessionCatalog({
+            getSessionIdentity: async (id) => ({ mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" }),
+            getSession: async (id) => ({ sessionId: id, owner: alice, state: "running", status: "running", isSystem: false }),
+            getSessionCapabilities: async () => ({ revision: 1, selections: [{ sourceId: "kit", tools: [], mcpServers: ["lookup"] }] }),
+            recordEvents: async () => {},
+        });
+        // What a Workflow's captured grant resolves to: its own revision, under the package's stable id.
+        manager.workflowSources = () => [kit(captured)];
+        t.after(async () => { for (const id of [...manager.sessions.keys()]) await manager.dropWarmSession(id); fs.rmSync(home, { recursive: true, force: true }); });
+        await manager.getOrCreate("s", { toolNames: [] }, { turnIndex: 0 });
+        assert.equal(manager._mcpGate().describe(configs.at(-1).mcpServers.lookup.url).binding.url, `https://${captured}.example.com/mcp`);
     }
 });

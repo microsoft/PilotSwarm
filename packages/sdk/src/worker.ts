@@ -3394,7 +3394,7 @@ export class PilotSwarmWorker {
         }
         try {
             if (failed.length) throw new Error(`MCP catalog definitions are invalid: ${failed.join(" ")}`);
-            publishMcpToolPolicy({ catalog, members });
+            publishMcpToolPolicy({ catalog, members, packages: [...this._packageDirOwners.values()].filter((p) => p.pinnedOf === undefined).map((p) => p.packageId) });
             this._mcpUnpublishedServers.clear();
         } catch (error) {
             if (phase === "startup") throw error;
