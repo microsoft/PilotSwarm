@@ -14775,7 +14775,7 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   margin-right: calc(max(0px, (100% - min(100%, var(--ps-reading-width, 720px))) / 2) + var(--ps-reading-edge));
 }
 :root[data-ps-theme="graphite"] :is(.ps-activity-run, .ps-chat-call) {
-  background: #1b1b1b;
+  background: #171717;
   border: 1px solid #2c2c2c;
   border-radius: 10px;
 }
