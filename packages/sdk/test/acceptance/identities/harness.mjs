@@ -97,6 +97,8 @@ export async function setUp() {
     write("models.json", { providers: [{ id: "scripted-type", type: "openai", baseUrl: model.baseUrl, models: [{ name: "scripted", description: "Scripted." }, { name: "other", description: "Another." }] }] });
     write("plugin/plugin.json", { name: "house", version: "1.0.0" });
     write("plugin/agents/default.agent.md", "---\nname: default\nschemaVersion: 2\nversion: 1.0.0\ndescription: Base.\ninheritDefaultMcpServers: true\ntools: [as_caller, as_house, switched_off]\n---\nYou answer questions.\n");
+    // butler depends on a tool that House cannot see.
+    write("plugin/agents/butler.agent.md", "---\nname: butler\nschemaVersion: 2\nversion: 1.0.0\ndescription: Needs as_house.\ntools: [as_house]\n---\nYou keep the house.\n");
     execFileSync(process.execPath, [path.join(SDK, "dist/store-cli.js"), "init"], { env: { PATH: process.env.PATH, DATABASE_URL }, stdio: ["ignore", "ignore", "inherit"] });
     const sdk = await import("pilotswarm-sdk"), catalog = await sdk.PgSessionCatalog.create(DATABASE_URL, sdk.resolveStorageConfig({ env: { DATABASE_URL } }).runtime.cmsSchema);
     await catalog.providers.createProvider({ name: "scripted", typeId: "scripted-type", class: "shared", secretRef: { apiKey: "synthetic" } }, null, true);

@@ -64,6 +64,17 @@ test("11a, 11b: every call knows its caller; runAs is the caller's identity or a
     assert.match(await use("alice", await create("alice", "robot"), "as_house"), /caller=robot runAs=house/);
 });
 
+test("11e: an agent that depends on a tool which does not work with an identity cannot be used by it", async () => {
+    const start = { agentName: "butler" };
+    for (const identity of ["amber", "robot"]) await ok("alice", "POST", "/sessions/for-agent/with-identity", { ...start, identity });
+    for (const [route, body] of [["/sessions/for-agent/with-identity", { ...start, identity: "house" }], ["/sessions/for-agent", start]]) {
+        assert.match((await refused("alice", "POST", route, body)).text, /not available for butler.*as_house/);
+    }
+    const child = async (identity) => use("alice", await create("alice", identity), "spawn_agent", { agent_name: "butler", task: "Say hello." });
+    assert.match(await child("house"), /not available for butler.*as_house/);
+    assert.match(await child("robot"), /session-[0-9a-f-]{36}/);
+});
+
 test("11b: visibleTo hides a tool and refuses a direct call; omitted is everyone, [] is nobody", async () => {
     const seen = {}; for (const identity of ["house", "robot", "amber"]) seen[identity] = [await create("alice", identity)];
     for (const [identity, row] of Object.entries(seen)) row.push(await offered("alice", row[0]));
