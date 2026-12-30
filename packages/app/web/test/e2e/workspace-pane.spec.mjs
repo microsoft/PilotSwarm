@@ -1564,3 +1564,184 @@ test("a Windows folder shows and copies its Windows path, without Git; a Linux f
         }
     }
 });
+
+test.describe("the folder on the disk of the sandbox", () => {
+    const NOTE = "in the sandbox, read-only";
+    const ASLEEP = "The sandbox sleeps. Its files are all there.";
+    /** A session whose sandbox has a folder of its own. `box.state`: running, stopped or starting. */
+    async function openWork(page, { phone = false, state = "running", note = NOTE } = {}) {
+        const work = new Folder({ "site/login.txt": "fixed\n", "site/logo.png": "", "notes.md": "# Notes\n" });
+        work.nodes.set("site/logo.png", { kind: "file", bytes: DOT_PNG });
+        const list = work.handle.bind(work);
+        const box = { state, work, wakes: [], asked: () => work.calls.length, stats: () => work.calls.filter((call) => call.op === "stat").length };
+        work.handle = (call) => {
+            if (box.state !== "running") { work.calls.push(call); return { status: 409, body: { ok: false, error: { code: "WORKSPACE_FILES_ASLEEP", message: ASLEEP } } }; }
+            if (call.op === "git") {
+                work.calls.push(call);
+                const commits = [{ sha: "b".repeat(40), short: "bbbbbbb", author: "Ana", email: "ana@example.com", time: 1_790_000_000, parents: [], refs: [], subject: "Fix the login" }, { sha: "a".repeat(40), short: "aaaaaaa", author: "Ana", email: "ana@example.com", time: 1_780_000_000, parents: [], refs: [], subject: "Start" }];
+                const result = call.what === "repos" ? { top: false, repos: ["site", "docs"].filter((name) => work.nodes.has(name)), truncated: false } : call.what === "log" ? { repo: true, available: true, commits, more: false }
+                    : call.what === "show" ? { repo: true, available: true, commit: { ...commits.find((one) => one.sha === call.sha), body: "" }, base: null, files: [], truncated: false }
+                    : { repo: true, available: true, head: "b".repeat(40), branch: null, previousBranch: "main", upstream: null, ahead: 0, behind: 0, stash: { message: "x" }, since: null, state: null, files: [], truncated: false };
+                return { status: 200, body: { ok: true, result } };
+            }
+            const answer = list(call);
+            if (call.op === "list" && answer.body.ok) { answer.body.result.readOnly = true; for (const entry of answer.body.result.entries) entry.readOnly = true; }
+            if (call.op === "read" && answer.body.ok) answer.body.result.readOnly = true;
+            return answer;
+        };
+        await routeWorkspace(page, new Folder({ "mine.txt": "mine\n" }), { others: { "sandbox:work": work } });
+        const folder = () => ({ id: "sandbox:work", name: "work", role: "extra", home: false, root: "", folder: "", readOnly: true, inSandbox: true, git: true, base: "/work", note,
+            ...(box.state === "running" ? { opened: true, available: true } : { opened: false, available: false, ...(box.state === "stopped" ? { asleep: true, unavailable: ASLEEP } : { unavailable: "The sandbox is starting." }) }) });
+        await page.route(`**/management/sessions/${sessionId}/workspace/folders`, (route) => route.fulfill({ json: { ok: true, result: { enabled: true, git: true, computeState: box.state, maxBytes: 20 * 1024 * 1024, folders: [FOLDERS[0], folder()] } } }));
+        await page.route(/\/api\/v1\/(?:management\/)?sessions(?:\/[^/?]+)?(?:\?|$)/, async (route) => {
+            if (route.request().method() !== "GET") return route.fallback();
+            const response = await route.fetch(), body = await response.json();
+            for (const one of [body.result, ...(body.result?.sessions ?? [])]) if (one?.sessionId === sessionId) one.toolsSandbox = { kind: "dedicated", profileId: "linux", computeState: box.state };
+            return route.fulfill({ response, json: body });
+        });
+        await page.route("**/tools-sandbox/restart", async (route) => {
+            box.wakes.push(route.request().postDataJSON());
+            await box.wake?.(route);
+        });
+        await page.goto(`http://127.0.0.1:${stub.port}/?session=${sessionId}`);
+        await page.getByRole("button", { name: "Show canvas" }).click();
+        await page.getByRole("tab", { name: phone ? "The session's folders and files" : "Workspace" }).click();
+        box.chip = page.getByRole("tab", { name: /^work/ });
+        await expect(box.chip).toContainText(note);
+        return box;
+    }
+    const files = (page) => page.getByRole("tree", { name: "Files in work" });
+    const fileRow = (page, name) => files(page).getByRole("treeitem").filter({ hasText: name });
+
+    for (const phone of [false, true]) test(`awake${phone ? ", on a phone" : ""}: files, Git and one download, and nothing that this folder cannot do`, async ({ browser }, testInfo) => {
+        const context = await browser.newContext(phone ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } : { viewport: { width: 1366, height: 800 } });
+        const page = await context.newPage();
+        try {
+            const box = await openWork(page, { phone });
+            await expect(page.getByRole("tab", { name: /^app/ }), "it is not the folder that opens").toHaveAttribute("aria-selected", "true");
+            expect(box.asked(), "nobody looks into the sandbox before a person opens the folder").toBe(0);
+            await box.chip.click();
+            await expect(page.locator(".ps-ws-folder-path")).toHaveText("/work");
+            await fileRow(page, "notes.md").click();
+            await expect(page.locator(".ps-ws-viewer")).toContainText("Notes");
+            await page.screenshot({ path: testInfo.outputPath("awake.png") });
+            for (const name of ["Upload files", "New file", "New folder", "Select several", "Download the folder as .zip", "Save"]) await expect(page.getByRole("button", { name, exact: true }), name).toHaveCount(0);
+            await expect(page.getByRole("combobox", { name: /^Find files/ })).toHaveCount(0);
+            await expect(page.getByRole("button", { name: "Download site" }), "a folder").toHaveCount(0);
+            const download = page.waitForEvent("download");
+            await page.getByRole("button", { name: "Download this file" }).click();
+            expect((await download).suggestedFilename()).toBe("notes.md");
+            await fileRow(page, "site").click();
+            await page.getByRole("tab", { name: /^Changes/ }).click();
+            await page.getByRole("tab", { name: /^History/ }).click();
+            await page.getByText("Start", { exact: true }).click();
+            await expect(page.getByRole("button", { name: "Show in Changes" })).toBeVisible();
+            for (const name of ["Check out this commit", "Put them back", /^Return to/]) await expect(page.getByRole("button", { name }), String(name)).toHaveCount(0);
+            expect(box.work.calls.filter(({ op }) => !["list", "stat", "read", "git"].includes(op))).toEqual([]);
+        } finally {
+            await context.close();
+        }
+    });
+
+    test("the agent clones a second repository during its turn: Git offers it", async ({ page }) => {
+        await page.clock.install();
+        const box = await openWork(page);
+        await box.chip.click();
+        await expect(fileRow(page, "site")).toBeVisible();
+        await expect(page.getByRole("tab", { name: /^History/ })).toBeEnabled();
+        await expect(page.getByRole("combobox", { name: "Repository" })).toHaveCount(0);
+        box.work.nodes.set("docs", { kind: "dir" });
+        await page.clock.fastForward(16_000);
+        await expect(fileRow(page, "docs")).toBeVisible();
+        await expect(page.getByRole("combobox", { name: "Repository" }).getByRole("option")).toHaveText(["site", "docs"]);
+    });
+
+    test("it asks the sandbox at most every 15 s, and only while its folder is the open one", async ({ page }) => {
+        await page.clock.install();
+        const box = await openWork(page);
+        await box.chip.click();
+        await fileRow(page, "notes.md").click();
+        await expect(page.locator(".ps-ws-viewer")).toContainText("Notes");
+        const lists = () => box.work.calls.filter(({ op }) => op === "list").length;
+        await page.clock.fastForward(16_000);
+        await expect.poll(lists).toBeGreaterThan(1);
+        const before = lists();
+        for (let i = 0; i < 6; i++) { await page.clock.runFor(10_000); await page.waitForTimeout(80); }
+        expect(lists() - before, "a minute").toBeLessThanOrEqual(4);
+        expect(lists() - before).toBeGreaterThanOrEqual(2);
+        await page.getByRole("tab", { name: /^app/ }).click();
+        await page.waitForTimeout(200);
+        const after = box.asked();
+        for (let i = 0; i < 3; i++) { await page.clock.runFor(10_000); await page.waitForTimeout(80); }
+        expect(box.asked(), "another folder is open").toBe(after);
+    });
+
+    for (const phone of [false, true]) test(`asleep${phone ? ", on a phone" : ""}: it says so, asks nothing, and the button wakes it once`, async ({ browser }, testInfo) => {
+        const context = await browser.newContext(phone ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } : { viewport: { width: 1366, height: 800 } });
+        const page = await context.newPage();
+        try {
+            const box = await openWork(page, { phone, state: "stopped" });
+            await box.chip.click();
+            await expect(files(page)).toContainText(ASLEEP);
+            await expect(page.locator(".ps-ws-pane .is-error, .ps-ws-pane [role=alert]")).toHaveCount(0);
+            const wake = page.getByRole("button", { name: "Wake the sandbox" });
+            await expect(wake).toBeVisible();
+            await page.screenshot({ path: testInfo.outputPath("asleep.png") });
+            await page.waitForTimeout(500);
+            expect([box.asked(), box.wakes.length], "a look asks nothing and wakes nothing").toEqual([0, 0]);
+            let done;
+            box.wake = async (route) => { await new Promise((resolve) => { done = resolve; }); await route.fulfill({ json: { ok: true, result: { state: "running" } } }); };
+            await wake.click();
+            await expect(page.getByRole("button", { name: "Starting…" })).toBeDisabled();
+            await page.screenshot({ path: testInfo.outputPath("starting.png") });
+            box.state = "running";
+            done();
+            await expect(fileRow(page, "notes.md")).toBeVisible({ timeout: 6_000 });
+            expect(box.wakes).toHaveLength(1);
+            expect(box.wakes[0]).toMatchObject({ onlyIfStopped: true });
+        } finally {
+            await context.close();
+        }
+    });
+
+    test("a start that fails says why, and the button comes back", async ({ page }) => {
+        const box = await openWork(page, { state: "stopped" });
+        await box.chip.click();
+        box.wake = (route) => route.fulfill({ status: 503, json: { ok: false, error: { code: "PROVIDER_UNAVAILABLE", message: "All CPUs are in use now. Try again.", retryable: true } } });
+        await page.getByRole("button", { name: "Wake the sandbox" }).click();
+        await expect(page.locator(".ps-ws-notice.is-error")).toContainText("All CPUs are in use now");
+        await expect(page.getByRole("button", { name: "Wake the sandbox" })).toBeEnabled();
+    });
+
+    test("it falls asleep: the open file stays, and the list says it", async ({ page }) => {
+        await page.clock.install();
+        const box = await openWork(page);
+        await box.chip.click();
+        await fileRow(page, "notes.md").click();
+        await expect(page.locator(".ps-ws-viewer")).toContainText("Notes");
+        box.state = "stopped";
+        await page.clock.fastForward(16_000);
+        await expect(files(page)).toContainText(ASLEEP);
+        await expect(page.getByRole("button", { name: "Wake the sandbox" })).toBeVisible();
+        await expect(page.locator(".ps-ws-viewer"), "the open file").toContainText("Notes");
+        const asked = box.asked();
+        for (let i = 0; i < 3; i++) { await page.clock.runFor(10_000); await page.waitForTimeout(80); }
+        expect(box.asked(), "asleep, it asks nothing more").toBe(asked);
+        await expect(page.locator(".ps-ws-viewer")).toContainText("Notes");
+    });
+
+    test("it falls asleep just before a click: the list shows it at once", async ({ page }) => {
+        const box = await openWork(page);
+        await box.chip.click();
+        await expect(fileRow(page, "notes.md")).toBeVisible();
+        box.state = "stopped";
+        await fileRow(page, "notes.md").click();
+        await expect(page.getByRole("button", { name: "Wake the sandbox" })).toBeVisible({ timeout: 3_000 });
+    });
+
+    test("a Shared sandbox says who else uses the folder", async ({ page }) => {
+        const box = await openWork(page, { note: `${NOTE}, shared by your sessions there` });
+        await box.chip.click();
+        await expect(fileRow(page, "notes.md")).toBeVisible();
+    });
+});

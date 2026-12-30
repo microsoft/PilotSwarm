@@ -11696,6 +11696,7 @@ textarea.ps-link-input {
   color: var(--ps-muted);
   line-height: 1.5;
 }
+.ps-ws-wake { margin-top: 12px; }
 .ps-ws-message.is-error { color: var(--ps-code-invalid, var(--ps-foreground)); }
 .ps-ws-chips {
   display: flex;
