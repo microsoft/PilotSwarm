@@ -66,7 +66,7 @@ test("the registry keeps 1.0.82, 1.0.83, 1.0.84 and 1.0.85 frozen and registers 
     assert.match(registry, /import \{ durableSessionOrchestration_1_0_85 \} from "\.\/orchestration_1_0_85\/index\.js";/);
     assert.match(registry, /import \{ durableSessionOrchestration_1_0_91 \} from "\.\/orchestration\/index\.js";/);
     assert.match(registry, /\{ version: DURABLE_SESSION_LATEST_VERSION, handler: durableSessionOrchestration_1_0_91 \}/);
-    assert.match(read("orchestration-version.ts"), /export const DURABLE_SESSION_LATEST_VERSION = "1\.0\.90";/);
+    assert.match(read("orchestration-version.ts"), /export const DURABLE_SESSION_LATEST_VERSION = "1\.0\.91";/);
 });
 
 test("the latest version is at or above every registered version", () => {

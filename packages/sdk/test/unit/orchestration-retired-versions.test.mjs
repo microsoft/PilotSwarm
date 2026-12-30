@@ -31,7 +31,7 @@ test("isRetiredSessionOrchestrationVersion classifies retired, active, future, a
     for (const version of ["1.0.0", "1.0.26", "1.0.46", "1.0.47", "1.0.56", "1.0.64", "1.0.71", "1.0.81"]) {
         assert.equal(isRetiredSessionOrchestrationVersion(version), true, `expected ${version} to be retired`);
     }
-    for (const version of ["1.0.82", "1.0.83", "1.0.84", "1.0.85", "1.0.86", "1.0.87", "1.0.88", "1.0.89", "1.0.91"]) {
+    for (const version of ["1.0.82", "1.0.83", "1.0.84", "1.0.85", "1.0.86", "1.0.87", "1.0.88", "1.0.89", "1.0.90", "1.0.91"]) {
         assert.equal(isRetiredSessionOrchestrationVersion(version), false, `expected ${version} not to be retired`);
     }
     for (const version of [null, undefined, "", "2.0.0", "1.0.-1", "1.0.081", "1.0.81-beta", "invalid"]) {
@@ -86,7 +86,7 @@ test("retiredSessionOrchestrationError carries exact structured metadata and act
     assert.match(err.message, /Cannot send:/);
     assert.match(err.message, /Session abcdef12 uses retired orchestration version 1\.0\.64/);
     assert.match(err.message, /1\.0\.26\.\.1\.0\.81/);
-    assert.match(err.message, /1\.0\.82\.\.1\.0\.90/);
+    assert.match(err.message, /1\.0\.82\.\.1\.0\.91/);
     assert.match(err.message, /waldemort\/archive-tui-and-legacy-orchestrations/);
     assert.match(err.message, /https:\/\/github\.com\/microsoft\/PilotSwarm\/tree\/waldemort\/archive-tui-and-legacy-orchestrations/);
     assert.match(err.message, /docs\/developer\/legacy-orchestration-build\.md/);
@@ -99,7 +99,7 @@ test("active registry and retired sentinels partition 1.0.26..1.0.91 cleanly", (
     assert.equal(DURABLE_SESSION_RETIRED_MAX_VERSION, "1.0.81");
 
     const active = DURABLE_SESSION_ORCHESTRATION_REGISTRY.map((entry) => entry.version);
-    assert.deepEqual(active, ["1.0.82", "1.0.83", "1.0.84", "1.0.85", "1.0.86", "1.0.87", "1.0.88", "1.0.89", "1.0.91"]);
+    assert.deepEqual(active, ["1.0.82", "1.0.83", "1.0.84", "1.0.85", "1.0.86", "1.0.87", "1.0.88", "1.0.89", "1.0.90", "1.0.91"]);
 
     const sentinels = DURABLE_SESSION_RETIRED_ORCHESTRATION_SENTINELS.map((entry) => entry.version);
     assert.equal(sentinels.length, 56);
@@ -138,7 +138,7 @@ test("PilotSwarmClient._startSessionsAt throws ORCHESTRATION_VERSION_RETIRED for
         );
     }
 
-    for (const version of ["1.0.82", "1.0.83", "1.0.84", "1.0.85", "1.0.86", "1.0.87", "1.0.88", "1.0.89", "1.0.91"]) {
+    for (const version of ["1.0.82", "1.0.83", "1.0.84", "1.0.85", "1.0.86", "1.0.87", "1.0.88", "1.0.89", "1.0.90", "1.0.91"]) {
         client._startSessionsAt(version);
     }
 

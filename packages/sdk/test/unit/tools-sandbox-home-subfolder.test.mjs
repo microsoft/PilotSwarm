@@ -12,6 +12,7 @@ import { PilotSwarmClient } from "../../dist/client.js";
 import { prepareWorkspace, prepareWorkspaceExtras } from "../../dist/workspace.js";
 import * as tsw from "../../dist/tools-sandbox-workspace.js";
 import { createSharedToolsSandboxWithRetention } from "../../dist/tools-sandbox-cleanup.js";
+import { DEFAULT_IDENTITY } from "../helpers/no-sandbox-catalog.mjs";
 
 const { describeWorkspaceForSandbox, retainWorkspaceForSandbox, workspacePersonFolderName } = tsw;
 const OWNER = { provider: "aad", subject: "alice-subject", email: "alice@example.com" };
@@ -429,6 +430,7 @@ test("external setSessionWorkspace: a WORKSPACE_FORBIDDEN answer carries status 
     mgmt._assertSessionNotDetached = async () => "dedicated";
     mgmt._invalidateSandboxDescribeCache = () => {};
     mgmt._workflowStoreOrNull = () => null;
+    mgmt._catalog = DEFAULT_IDENTITY;
     mgmt._sendWorkspaceCommand = async () => {};
     mgmt._awaitCommandResponse = async () => ({ error: `WORKSPACE_FORBIDDEN: ${TEXT}`, result: { code: "WORKSPACE_FORBIDDEN", revision: 1 } });
     await assert.rejects(mgmt.setSessionWorkspace("sess-1", { expectedRevision: 1, workspace: { root: "home", folder: SUB } }),

@@ -13,6 +13,7 @@ import { PilotSwarmClient, PilotSwarmSession } from "../../dist/client.js";
 import {
     registerIdentity, declareNoInteractionPolicy, sealIdentityRegistry, resetIdentityRegistryForTests, ambientProvider,
 } from "../../dist/identity-registry.js";
+import { NO_SANDBOX } from "../helpers/no-sandbox-catalog.mjs";
 
 function deployment(t) {
     resetIdentityRegistryForTests();
@@ -31,6 +32,7 @@ function catalog({ bound, readable = true }) {
         writes, updates,
         identitySchemaAvailable: () => true,
         identityTokenStore() { throw new Error("no token store read"); },
+        ...NO_SANDBOX,
         async createSession(id, opts) { writes.push({ id, opts }); },
         async getSession() { return null; },
         async getSessionCreationConfig() { return null; },

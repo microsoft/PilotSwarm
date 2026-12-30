@@ -1,5 +1,5 @@
 {
-  "source": "CMS_MIGRATIONS(\"main_fixture\") from main f46e801aaf69ff25c645025d343e56998a118d86, built with npm ci and the SDK build; sha256 of each migration's sql (or JSON of its steps)",
+  "source": "CMS_MIGRATIONS(\"main_fixture\") from main 87d742636, built with the SDK build; sha256 of each migration's sql (or JSON of its steps)",
   "schema": "main_fixture",
   "migrations": [
     {
@@ -558,9 +558,59 @@
       "sha256": "a35b530d676490ba017979ee64de65abd474cc5f46b7e7bf885254b2a1f16612"
     },
     {
-      "version": "0125",
+      "version": "0113",
       "name": "workflow_tool_readmission",
       "sha256": "eeda10f0f9fb63e81d978aa6dac89dcd21be5b161dce5c658baeec8bc1915cbb"
+    },
+    {
+      "version": "0115",
+      "name": "tools_sandbox_lifetime",
+      "sha256": "c30b674a9e162d828b9e87c5e9d282c6324d2b46287aef145ba94a0a5c52cc37"
+    },
+    {
+      "version": "0117",
+      "name": "tools_sandbox_compute_stop",
+      "sha256": "13efc4f0c4061d6f26eb93095cd39cedc597cf9b60f30b74afa515ac83c4fd3a"
+    },
+    {
+      "version": "0118",
+      "name": "workflow_unlimited_runs",
+      "sha256": "7a23c79fed8a837e1bef3c1ff955d65f1184e0ac55cf7103b0dc6da7031e56d9"
+    },
+    {
+      "version": "0119",
+      "name": "tools_sandbox_cleanup_workflow",
+      "sha256": "f3e06af6978227bab5b81a516e0bf0f04fb23738eaba6a43896b19df661d4612"
+    },
+    {
+      "version": "0120",
+      "name": "workflow_admission_seq",
+      "sha256": "998a0de99ae3518b90572315f92a925ac1108d5ebd5e042b66d5324299ce1c61"
+    },
+    {
+      "version": "0121",
+      "name": "tools_sandbox_cleanup_guard_text",
+      "sha256": "94501b90d2c90a3dc079fef8b0d1c0b2f992b34bb7a19b3797558b5925f7b712"
+    },
+    {
+      "version": "0122",
+      "name": "tools_sandbox_cleanup_run_generation",
+      "sha256": "a7a9c567f08fce143e1adbef8d534ac07b022dc46f395b62801668373bb79cfc"
+    },
+    {
+      "version": "0123",
+      "name": "tools_sandbox_flag",
+      "sha256": "df652ebfdd010fd75f1c295bdf882ef7d555964e9b3bf9aaf04cfb9ce5e39fac"
+    },
+    {
+      "version": "0124",
+      "name": "tools_sandbox_over",
+      "sha256": "3e57cc50ba050f0e6e12e84ada0e5d919753d6309bf2e887c18b33bf1f2ceca1"
+    },
+    {
+      "version": "0125",
+      "name": "extension_storage",
+      "sha256": "a51341118ad3a59e1bc6ecfd68defaa198f48d0b08a9a5cdb03d6ed7fa54d8ff"
     }
   ]
 }

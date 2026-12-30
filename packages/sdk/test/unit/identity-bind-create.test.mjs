@@ -12,6 +12,7 @@ import {
     ambientProvider, ownerTokenBrokerProvider, identityRegistry,
 } from "../../dist/identity-registry.js";
 import { identityRegistryFor } from "../helpers/identity-registry.mjs";
+import { NO_SANDBOX } from "../helpers/no-sandbox-catalog.mjs";
 
 const ANDREW = Object.freeze({ provider: "entra:tenant-a", subject: "andrew" });
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
@@ -45,6 +46,7 @@ function recordingCatalog(rows = {}) {
         records,
         identitySchemaAvailable: () => true,
         identityTokenStore() { throw new Error("binding must not read the token store"); },
+        ...NO_SANDBOX,
         async createSession(id, opts) {
             writes.push({ id, opts });
             records.set(id, { sessionId: id, ...opts, identity: opts.identityId ?? null, mode: opts.identityMode ?? "default" });

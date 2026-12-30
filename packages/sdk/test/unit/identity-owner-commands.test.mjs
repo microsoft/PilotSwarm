@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { PilotSwarmManagementClient } from "../../dist/management-client.js";
 import { ModelProviderRegistry } from "../../dist/model-providers.js";
 import { identityRegistryFor, useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
+import { NO_SANDBOX } from "../helpers/no-sandbox-catalog.mjs";
 
 useRunAsMeRegistry(false, { interaction: "isolated", userFeatures: { canvasKv: false, canvasApps: false, facts: "off" } });
 
@@ -27,7 +28,9 @@ function fixture() {
     Object.assign(client, {
         _started: true,
         _modelProviders: new ModelProviderRegistry({ providers: [{ id: "kind", type: "openai", baseUrl: "http://127.0.0.1:9/v1", apiKey: "synthetic", models: ["one", "two"] }] }),
+        _assertSessionNotDetached: async () => "null",
         _catalog: {
+            ...NO_SANDBOX,
             getSessionIdentity: async (id) => IDENTITIES[id] ?? null,
             getSession: async (id) => row(id),
             updateSession: async () => {},

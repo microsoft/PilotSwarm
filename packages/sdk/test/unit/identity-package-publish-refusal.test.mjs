@@ -199,7 +199,7 @@ function policyListNames() {
     const lists = {
         IDENTITY_DENIED_TOOLS: literals(block("export const IDENTITY_DENIED_TOOLS", "});"), /^\s*([a-z][a-z0-9_]*)\s*:/gm),
         TREE_LOCAL_TOOLS: literals(block("const TREE_LOCAL_TOOLS", "\n]);"), /"([^"]+)"/g),
-        STAMP_TOOLS: literals(block("const STAMP_TOOLS", "\n]);"), /"([^"]+)"/g),
+        STAMP_TOOLS: literals(block("const stampTools =", "\n]);"), /"([^"]+)"/g),
         CANVAS_TOOLS: literals(block("const CANVAS_TOOLS =", ";"), /"([^"]+)"/g),
         FACT_TOOLS: literals(block("const FACT_TOOLS =", ";"), /"([^"]+)"/g),
         WORKFLOW_TOOLS: literals(block("const WORKFLOW_TOOLS =", ";"), /"([^"]+)"/g),

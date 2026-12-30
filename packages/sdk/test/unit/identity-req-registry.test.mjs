@@ -17,6 +17,7 @@ import * as registryModule from "../../dist/identity-registry.js";
 import * as sessions from "../../dist/identity-sessions.js";
 import { PilotSwarmClient } from "../../dist/client.js";
 import { SessionManager } from "../../dist/session-manager.js";
+import { NO_SANDBOX } from "../helpers/no-sandbox-catalog.mjs";
 
 const {
     registerIdentity, declareNoInteractionPolicy, sealIdentityRegistry, resetIdentityRegistryForTests,
@@ -77,6 +78,7 @@ function recordingCatalog() {
     const rows = new Map();
     const catalog = {
         identitySchemaAvailable: () => true,
+        ...NO_SANDBOX,
         async createSession(id, opts) {
             rows.set(id, opts);
         },

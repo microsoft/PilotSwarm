@@ -1,7 +1,7 @@
 /**
  * ASME-DELEAK commit 4, static checks (no database):
  *
- * 1. Main's migrations: CMS_MIGRATIONS through 0125 are main's, version, name and SQL, as main f46e801aa builds them
+ * 1. Main's migrations: CMS_MIGRATIONS through 0125 are main's, version, name and SQL, as main 87d742636 builds them
  *    (fixture main-0125-migrations.json, generated from main's own build; see its "source").
  * 2. The identity migrations are exactly 0127 logical_identities, 0128 identity_token_store, 0129 identity_eligibility, and
  *    a recorded identity version with another name is mixed history.
@@ -36,10 +36,10 @@ test("CMS_MIGRATIONS through 0125 are main's: same versions, names and SQL as ma
     assert.equal(FIXTURE.migrations.at(-1).version, "0125");
 });
 
-test("after main's last migration: the reader floor 0126, then the identity migrations 0127-0129 with their final names", () => {
+test("after main's last migration: the reader floor 0126, then the identity migrations 0127-0131 with their final names", () => {
     const all = CMS_MIGRATIONS("x");
     const after = all.filter((m) => m.version > MAIN_LAST_MIGRATION).map((m) => [m.version, m.name]);
-    assert.deepEqual(after, [["0126", "reader_floor"], ["0127", "logical_identities"], ["0128", "identity_token_store"], ["0129", "identity_eligibility"], ["0130", "identity_sharing_levels"]]);
+    assert.deepEqual(after, [["0126", "reader_floor"], ["0127", "logical_identities"], ["0128", "identity_token_store"], ["0129", "identity_eligibility"], ["0130", "identity_sharing_levels"], ["0131", "identity_sandbox_guard"]]);
     assert.deepEqual(IDENTITY_MIGRATIONS.map((e) => [...e]), after);
     for (const m of all.filter((x) => x.version > MAIN_LAST_MIGRATION)) assert.equal(typeof m.sql, "string", `${m.version} is one transaction`);
 });
@@ -50,7 +50,7 @@ test("a recorded identity version with another name is mixed history; main's his
     assert.deepEqual(mixedIdentityHistory([...main, { version: "0126", name: "reader_floor" }]), []);
     assert.deepEqual(mixedIdentityHistory([...main, { version: "0126", name: "reader_floor" }, { version: "0127", name: "logical_identities" }, { version: "0128", name: "identity_token_store" }]), []);
     assert.deepEqual(mixedIdentityHistory([...main, { version: "0126", name: "identity_sessions" }]), ["0126:identity_sessions"]);
-    assert.deepEqual(mixedIdentityHistory([...main, { version: "0121", name: "identity_binding" }]), ["0121:identity_binding"]);
+    assert.deepEqual(mixedIdentityHistory([...main, { version: "0131", name: "identity_binding" }]), ["0131:identity_binding"]);
     assert.deepEqual(mixedIdentityHistory([...main, { version: "0129", name: "logical_identities" }]), ["0129:logical_identities"]);
 });
 

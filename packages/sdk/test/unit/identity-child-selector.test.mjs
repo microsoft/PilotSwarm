@@ -15,6 +15,7 @@ import { PilotSwarmClient } from "../../dist/client.js";
 import {
     registerIdentity, declareNoInteractionPolicy, sealIdentityRegistry, resetIdentityRegistryForTests, ambientProvider, ownerTokenBrokerProvider,
 } from "../../dist/identity-registry.js";
+import { NO_SANDBOX } from "../helpers/no-sandbox-catalog.mjs";
 
 const CHILD = { code: "IDENTITY_SELECTOR_INVALID", error: "Child sessions inherit their parent’s identity.", fix: "Omit the identity parameter." };
 const SELECTORS = [
@@ -101,6 +102,7 @@ function recordingCatalog() {
         writes, reads,
         identitySchemaAvailable: () => true,
         identityTokenStore() { throw new Error("no token store read"); },
+        ...NO_SANDBOX,
         async createSession(id, opts) { writes.push({ id, opts }); },
         async getSession(id) { reads.push(id); return id === "root" ? { ...root } : null; },
         async getSessionCreationConfig() { return null; },

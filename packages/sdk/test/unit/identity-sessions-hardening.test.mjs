@@ -24,6 +24,7 @@ import { declaresNoIdentityLookup } from "../helpers/identity-mode.mjs";
 import { declareRunAsMeToolAccess, identityRegistryFor, useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
 import { declareToolIdentity, validateToolIdentityDeclarations } from "../../dist/identity-registry.js";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../dist/builtin-tool-names.js";
+import { NO_SANDBOX } from "../helpers/no-sandbox-catalog.mjs";
 
 // These cases cover an isolating rule and an identity that declares canvas KV, canvas apps and facts off; the defaults are
 // open and on.
@@ -164,7 +165,9 @@ function managementFixture() {
     const client = Object.create(PilotSwarmManagementClient.prototype);
     const enqueued = [];
     client._started = true;
+    client._assertSessionNotDetached = async () => "null";
     client._catalog = {
+        ...NO_SANDBOX,
         getSessionIdentity: async (id) => identityOf(id),
         getSession: async (id) => rowOf(id),
         updateSession: async () => {},
@@ -236,6 +239,7 @@ test("(04b): the SDK client refuses spawn-under an identity session from a forei
     const created = [];
     const client = Object.create(PilotSwarmClient.prototype);
     client._catalog = {
+        ...NO_SANDBOX,
         getSessionIdentity: async (id) => identityOf(id),
         getSession: async (id) => rowOf(id),
         createSession: async (...args) => { created.push(args); },

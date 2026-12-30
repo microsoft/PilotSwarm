@@ -15,6 +15,7 @@ import {
     ownerTokenBrokerProvider,
 } from "../../dist/identity-registry.js";
 import { IdentitySessionError } from "../../dist/identity-sessions.js";
+import { NO_SANDBOX } from "../helpers/no-sandbox-catalog.mjs";
 
 function deployment(t) {
     resetIdentityRegistryForTests();
@@ -33,6 +34,7 @@ function catalog() {
         writes,
         identitySchemaAvailable: () => true,
         identityTokenStore() { throw new Error("no token store read"); },
+        ...NO_SANDBOX,
         async createSession(id, opts) { writes.push({ id, opts }); },
         async getSession() { return null; },
         async getSessionCreationConfig() { return null; },
