@@ -124,7 +124,7 @@ describe("E1: ToolsSandbox catalog.ref and catalog.digest identifier validation"
                 "reference provider must reject invalid catalog.digest",
             );
         } finally {
-            await provider.disposeAll?.();
+            await provider.shutdownAll();
         }
     });
 });

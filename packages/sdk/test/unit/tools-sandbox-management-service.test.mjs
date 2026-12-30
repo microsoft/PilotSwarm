@@ -726,10 +726,6 @@ test("detached session cannot return to Worker and named members refuse addition
         () => service.assertSessionNotDetached("sess-member"),
         (err) => err instanceof ToolsSandboxError && err.code === "SANDBOX_DETACHED",
     );
-    await assert.rejects(
-        () => service.rebindSessionToWorkerForTest?.("sess-member") ?? service.assertSessionNotDetached("sess-member"),
-        (err) => err instanceof ToolsSandboxError && err.code === "SANDBOX_DETACHED",
-    );
 });
 
 // ─── 8. AdminContribution startup validation, conflicts, authz & schemas ─────

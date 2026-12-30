@@ -129,7 +129,7 @@ async function openSession({ background = false, sdkVersion = "v2", call = async
         await manager.shutdown();
         await policy.cache.stop();
         await server.close();
-        await base.releaseAllForTest?.();
+        await base.shutdownAll();
         rmSync(home, { recursive: true, force: true });
     });
     const options = {

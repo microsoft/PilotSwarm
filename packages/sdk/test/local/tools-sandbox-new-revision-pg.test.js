@@ -134,8 +134,7 @@ async function withSession(sdkVersion, run, kind = "dedicated") {
 
     const management = new ToolsSandboxManagementService({ store: new CatalogToolsSandboxManagementStore(catalog), providerRegistry: providers.asReadOnlyView() });
     const cleanup = new ToolsSandboxCleanupProcessor({ catalog, getProvider: () => provider, listLocalProviderIds: () => [providerId] });
-    const resolvedToolsSandboxProfile = await management.resolveProfileForCreate?.({ profileId: "p", providerId }).catch(() => null)
-        ?? { providerId, profileId: "p", profileRevision: "r1" };
+    const resolvedToolsSandboxProfile = { providerId, profileId: "p", profileRevision: "r1" };
     const newSession = async (toolsSandbox) => {
         const sessionId = randomUUID();
         await catalog.createSession(sessionId, { owner: OWNER, toolsSandbox, ...(toolsSandbox.kind === "dedicated" ? { resolvedToolsSandboxProfile } : {}) });

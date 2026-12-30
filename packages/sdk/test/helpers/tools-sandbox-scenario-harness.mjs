@@ -767,10 +767,11 @@ export function createScenarioSandboxProvider({
         },
         release: (req) => base.release(req),
         async disposeAll() {
-            for (const allocId of [...bgJobsByAlloc.keys()]) {
+            const running = [...inFlightByRefKey.values()].map((entry) => entry.allocationId);
+            for (const allocId of new Set([...bgJobsByAlloc.keys(), ...running])) {
                 await killAllJobsForAlloc(allocId);
             }
-            await base.disposeAll?.();
+            await base.shutdownAll();
         },
     };
 }
@@ -899,7 +900,13 @@ export async function startScenarioStack(env, {
     if (secondProvider) providers.push(createScenarioSandboxProvider({ serviceUrl, hostToken: HOST_TOKEN, rootPathsByName, scratchRoot, second: secondProvider }));
 
     const model = await startScriptedModel({ respond });
-    const modelProvidersPath = await registerScriptedProvider(env, model.baseUrl, { extraModels });
+    const closeServices = async () => {
+        await model.close().catch(() => {});
+        await service.close().catch(() => {});
+        await fixture.cleanup().catch(() => {});
+    };
+    const modelProvidersPath = await registerScriptedProvider(env, model.baseUrl, { extraModels })
+        .catch(async (error) => { await closeServices(); throw error; });
 
     const savedEnv = {
         PORTAL_WORKSPACE_ROOTS: process.env.PORTAL_WORKSPACE_ROOTS,
@@ -942,9 +949,12 @@ export async function startScenarioStack(env, {
     }
 
     let worker = buildWorkerInstance();
-    await worker.start();
-    workerCatalogRef = worker._catalog;
-    let cleanupDriver = provider ? startCleanupDriver(worker, { everyMs: 100 }) : null;
+    const authObj = makeAuth(principal);
+    const bobAuthObj = makeAuth(BOB_PRINCIPAL);
+    let cleanupDriver = null;
+    let portal = null;
+    let httpServer = null;
+    let sqlPool = null;
 
     async function restartWorker({ whileDown } = {}) {
         await cleanupDriver?.stop().catch(() => {});
@@ -959,37 +969,47 @@ export async function startScenarioStack(env, {
         return worker;
     }
 
-    const portal = new PortalRuntime({
-        mode: "remote",
-        store: env.store,
-        duroxideSchema: env.duroxideSchema,
-        cmsSchema: env.cmsSchema,
-        factsSchema: env.factsSchema,
-        modelProvidersPath,
-        artifactStore,
-        workspaceProvider,
-        ...(provider ? { hostExtensions: { toolsSandboxProviders: providers } } : {}),
-    });
-    portal.authz = { ...portal.authz, enforce: true };
-    await portal.start();
-
-    // Real HTTP Web API router over PortalRuntime
-    const app = express();
-    app.use(express.json({ limit: "4mb" }));
-    const authObj = makeAuth(principal);
-    const bobAuthObj = makeAuth(BOB_PRINCIPAL);
-    const requireAuth = (req, _res, next) => {
-        const who = String(req.headers["x-test-principal"] ?? "").toLowerCase();
-        req.auth = who === "bob" ? bobAuthObj : authObj;
-        next();
-    };
-    app.use("/api/v1", createApiRouter({ runtime: portal, requireAuth }));
-    const httpServer = http.createServer(app);
-    await new Promise((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
+    // A start that fails gives the test no stack to stop: it stops here what it started.
+    try {
+        await worker.start();
+        workerCatalogRef = worker._catalog;
+        cleanupDriver = provider ? startCleanupDriver(worker, { everyMs: 100 }) : null;
+        await startPortal();
+    } catch (error) {
+        await stop();
+        throw error;
+    }
     const { port } = httpServer.address();
     const apiBaseUrl = `http://127.0.0.1:${port}/api/v1`;
 
-    const sqlPool = new pg.Pool({ connectionString: env.store });
+    async function startPortal() {
+        portal = new PortalRuntime({
+            mode: "remote",
+            store: env.store,
+            duroxideSchema: env.duroxideSchema,
+            cmsSchema: env.cmsSchema,
+            factsSchema: env.factsSchema,
+            modelProvidersPath,
+            artifactStore,
+            workspaceProvider,
+            ...(provider ? { hostExtensions: { toolsSandboxProviders: providers } } : {}),
+        });
+        portal.authz = { ...portal.authz, enforce: true };
+        await portal.start();
+
+        // Real HTTP Web API router over PortalRuntime
+        const app = express();
+        app.use(express.json({ limit: "4mb" }));
+        const requireAuth = (req, _res, next) => {
+            const who = String(req.headers["x-test-principal"] ?? "").toLowerCase();
+            req.auth = who === "bob" ? bobAuthObj : authObj;
+            next();
+        };
+        app.use("/api/v1", createApiRouter({ runtime: portal, requireAuth }));
+        httpServer = http.createServer(app);
+        await new Promise((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
+        sqlPool = new pg.Pool({ connectionString: env.store });
+    }
 
     async function waitForTurn(sessionId, afterSeq = 0, timeoutMs = 45_000) {
         const mgmt = portal.transport.mgmt;
@@ -1025,16 +1045,15 @@ export async function startScenarioStack(env, {
     }
 
     async function stop() {
-        await new Promise((r) => httpServer.close(() => r())).catch(() => {});
-        await sqlPool.end().catch(() => {});
-        await portal.stop().catch(() => {});
         await cleanupDriver?.stop().catch(() => {});
         cleanupDriver = null;
+        if (httpServer) await new Promise((r) => httpServer.close(() => r()));
+        await sqlPool?.end().catch(() => {});
+        // A portal whose start failed does not stop what it had opened by then.
+        await (portal?.started ? portal.stop() : portal?.transport.stop())?.catch(() => {});
         await worker.stop().catch(() => {});
         for (const one of providers) await one.disposeAll().catch(() => {});
-        await model.close().catch(() => {});
-        await service.close().catch(() => {});
-        await fixture.cleanup().catch(() => {});
+        await closeServices();
         for (const [k, v] of Object.entries(savedEnv)) {
             if (v === undefined) delete process.env[k];
             else process.env[k] = v;

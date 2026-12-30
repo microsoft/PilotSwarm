@@ -297,7 +297,7 @@ describe("Job 9f: Widened turn-start refusal containment + 3 PROFILE_UNAVAILABLE
             expect(modelCalls.count).toBe(0);
         } finally {
             await harness.close();
-            await baseProvider.releaseAllForTest?.().catch(() => {});
+            await baseProvider.shutdownAll().catch(() => {});
             fs.rmSync(workDir, { recursive: true, force: true });
             await catalog.close();
         }
@@ -431,7 +431,7 @@ describe("Job 9f: Widened turn-start refusal containment + 3 PROFILE_UNAVAILABLE
             });
         } finally {
             await harness.close();
-            await baseProvider.releaseAllForTest?.().catch(() => {});
+            await baseProvider.shutdownAll().catch(() => {});
             fs.rmSync(workDir, { recursive: true, force: true });
             await catalog.close();
         }
@@ -644,7 +644,7 @@ describe("Job 9f: Widened turn-start refusal containment + 3 PROFILE_UNAVAILABLE
             expect(read2.exitCode).toBe(0);
             expect(String(read2.result?.content ?? read2.result ?? "")).toContain("v2");
         } finally {
-            await baseProvider.releaseAllForTest?.().catch(() => {});
+            await baseProvider.shutdownAll().catch(() => {});
             fs.rmSync(workDir, { recursive: true, force: true });
             await catalog.close();
         }

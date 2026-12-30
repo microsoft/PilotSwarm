@@ -1330,7 +1330,7 @@ describe("ToolsSandbox Unit 2 — Plan Race Table (all 7 races)", () => {
                 signal: new AbortController().signal,
             })).rejects.toSatisfy((e) => isToolsSandboxProviderError(e) && e.code === "ALLOCATION_LOST");
         } finally {
-            await procProvider.closeAll?.().catch(() => {});
+            await procProvider.shutdownAll().catch(() => {});
             await catalog.close();
         }
     });
