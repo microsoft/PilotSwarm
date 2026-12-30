@@ -53,9 +53,9 @@ async function withStore(body) {
         const workspace = { workspaceRef: "ws", revision: "w1", workingDirectory: { folder: "work", relativePath: "" }, folders: [{ name: "work", sourceRef: "src", checkoutRef, readOnly: false, required: true }] };
         const one = { id, sandboxId, lifetimeId, checkoutRef,
             /** A command of a turn, or one of the portal. `callId` as the Worker makes it. */
-            run: async ({ role = "agent", turn = 1, turnName = `0.${turn}`, callId = role === "agent" ? `t:0.${turn}:${randomUUID()}` : `portal:${randomUUID()}`, executionClass = "write", command = "true", signal } = {}) => {
+            run: async ({ role = "agent", turn = 1, turnName = `0.${turn}`, callId = role === "agent" ? `t:0.${turn}:${randomUUID()}` : `portal:${randomUUID()}`, executionClass = "write", command = "true", signal, turnId = role === "agent" ? turnName : null } = {}) => {
                 if (role === "agent") await catalog.turnStart(id, turn, [], undefined, undefined, true);
-                return await dispatcher.invoke({ sessionId: id, role, callId, turnId: role === "agent" ? turnName : null, sourceCallId: callId, name: "bash", arguments: { command }, executionClass, catalog: CATALOG, workspace, ...(signal ? { signal } : {}) });
+                return await dispatcher.invoke({ sessionId: id, role, callId, turnId, sourceCallId: callId, name: "bash", arguments: { command }, executionClass, catalog: CATALOG, workspace, ...(signal ? { signal } : {}) });
             },
             /** The calls that still have their content. */
             full: async () => (await one.rows()).filter((row) => row.content_removed_at === null).map((row) => row.call_id),
@@ -273,7 +273,7 @@ it("a read of the portal gives the same answer for one day, then says that it is
         await one.set("content_removed_at = now() - interval '7 days'");
         expect([await empty(), await rows()]).toEqual([1, ["portal:put-back", "t:0.1:command"]]);
         expect([await empty(), x.sent.filter((id) => id === "portal:status").length]).toEqual([0, 1]);
-        // The row is gone, so the same ID is a new look now. A look changes nothing. The change of the person still runs only once.
+        // The row is gone, so the same ID goes to the sandbox once more. A look changes nothing. The change of the person still runs only once.
         expect([(await read()).result, x.sent.filter((id) => id === "portal:status").length]).toEqual(["output of portal:status", 2]);
         await expect(one.run({ role: "control", callId: "portal:put-back" })).rejects.toMatchObject({ code: "OUTPUT_EXPIRED" });
         expect(x.sent.filter((id) => id === "portal:put-back").length).toBe(1);
@@ -325,7 +325,7 @@ it("a call without a turn whose machine was away for longer than a week: its day
         for (const cancelled of [false, true]) {
             const one = await session(), read = () => one.run({ role: "control", callId: "portal:look", executionClass: "read" });
             await read();
-            await one.run({ role: "control", callId: "step:script" });
+            await one.run({ callId: "step:script", turnId: null });
             await one.set(`status = 'pending', job_tree_state = 'running', outcome = NULL, updated_at = now() - interval '9 days', cancel_requested_at = ${cancelled ? "now() - interval '9 days'" : "NULL"}`);
             const { version, ownerId } = await catalog.getToolsSandbox(one.sandboxId);
             await catalog.requestToolsSandboxComputeStop({ sandboxId: one.sandboxId, expectedVersion: version, ownerId });
@@ -360,9 +360,14 @@ it("the update marks the rows of sessions that are deleted already, and can run 
         // Made again with the same ID before the update. The commands of its first life belong to a deleted session.
         const again = await session({ id: old.id });
         await again.run({ callId: "t:0.1:again" });
+        // A step of a Workflow that the release of its machine ended today. The older version did not write down when.
+        await here.run({ callId: "step:script", turnId: null });
+        await here.set("updated_at = now() - interval '9 days'", "step:script");
         await query("UPDATE $S.managed_tool_calls SET told_at = NULL");
         for (let time = 0; time < 2; time += 1) for (const step of toolsSandboxEmptyCallsMigration(getEnv().cmsSchema)) await catalog.pool.query(step);
-        expect([await empty(), await gone.rows(), await purged.rows(), (await here.full()).length, await again.full(), (await again.rows()).length]).toEqual([6, [], [], 1, ["t:0.1:again"], 1]);
+        expect([await empty(), await gone.rows(), await purged.rows(), (await here.full()).length - 1, await again.full(), (await again.rows()).length]).toEqual([6, [], [], 1, ["t:0.1:again"], 1]);
+        await here.set("told_at = told_at - interval '25 hours'", "step:script");
+        expect([await empty(), (await here.full()).length]).toEqual([1, 1]);
     });
 });
 
@@ -384,6 +389,34 @@ it("one step takes at most 500 rows, and waits for no row that somebody holds", 
         } finally {
             await holder.query("ROLLBACK");
             holder.release();
+        }
+    });
+});
+
+it("a stopped change of a person whose end nobody can prove yet: its day begins with the proof, not with the Stop", TIMEOUT, async () => {
+    await withStore(async ({ session, catalog, empty }) => {
+        const one = await session(), key = { ...one, role: "control", callId: "portal:commit" };
+        await one.run({ role: "control", callId: "portal:commit" });
+        await one.set("status = 'pending', job_tree_state = 'running', outcome = NULL, updated_at = now() - interval '3 days', cancel_requested_at = now() - interval '3 days'");
+        // The Cleanup pass closes it for the portal without a proof (rowWithoutEnd).
+        await catalog.completeManagedToolCall({ ...key, executionClass: "write", status: "cancelled", jobTreeState: "unknown", outcome: { end: "noResult", error: CALL_WAS_CUT }, noActivity: true });
+        expect((await one.rows())[0]).toMatchObject({ status: "cancelled", told_at: null });
+        await one.set("updated_at = now() - interval '3 days'");
+        expect(await empty()).toBe(0);
+        await catalog.updateManagedToolCallJobTreeState(key, "exited");
+        expect([await empty(), (await one.full()).length]).toEqual([0, 1]);
+        await one.set("updated_at = now() - interval '25 hours'");
+        expect([await empty(), (await one.full()).length]).toEqual([1, 0]);
+    });
+    // The same close with a proof: the day begins now, although the last activity is old. The past of a deleted session stays.
+    await withStore(async ({ session, catalog, empty }) => {
+        for (const [told, left] of [[null, 1], ["-infinity", 0]]) {
+            const one = await session();
+            await one.run({ role: "control", callId: "portal:commit" });
+            await one.set(`status = 'pending', job_tree_state = 'running', outcome = NULL, updated_at = now() - interval '3 days', told_at = ${told ? `'${told}'` : "NULL"}`);
+            await catalog.completeManagedToolCall({ ...one, role: "control", callId: "portal:commit", executionClass: "write", status: "cancelled", jobTreeState: "exited", outcome: { end: "noResult", error: CALL_WAS_CUT }, noActivity: true });
+            await empty();
+            expect((await one.full()).length).toBe(left);
         }
     });
 });

@@ -1195,7 +1195,7 @@ const EMPTY_LIMIT_MS = 5_000;
 const PORTAL_READ_KEPT_DAYS = 7;
 /**
  * `told_at` of a row that closes without a new `updated_at`, because its end is no activity of the sandbox. A call without a turn counts
- * from its end, so it needs the time of today. The row of a deleted session keeps the past, and a call of a turn waits for a saved conversation.
+ * from its proven end, so it needs the time of today. The row of a deleted session keeps the past, and a call of a turn waits for a saved conversation.
  */
 const toldAtItsEnd = (row: string): string => `CASE WHEN ${row}.turn_id IS NULL AND ${row}.told_at IS DISTINCT FROM '-infinity' THEN now() ELSE ${row}.told_at END`;
 
@@ -10356,7 +10356,7 @@ export class PgSessionCatalog implements SessionCatalog, ToolsSandboxCleanupStor
                             exit_code = COALESCE($8, exit_code),
                             output_handle = COALESCE($9, output_handle),
                             updated_at = CASE WHEN $11::boolean THEN updated_at ELSE now() END,
-                            told_at = CASE WHEN $11::boolean THEN ${toldAtItsEnd("managed_tool_calls")} WHEN turn_id IS NULL AND told_at > '-infinity' THEN NULL ELSE told_at END
+                            told_at = CASE WHEN $11::boolean AND $6 = 'exited' THEN ${toldAtItsEnd("managed_tool_calls")} ELSE told_at END
                       WHERE sandbox_id = $1 AND lifetime_id = $2 AND role = $3 AND call_id = $4
                         AND (status = 'pending' OR ($5 = 'completed' AND ${closedWithoutProof("managed_tool_calls")})) AND NOT ($10::boolean AND cancel_requested_at IS NOT NULL)
                      RETURNING *
@@ -10474,7 +10474,7 @@ export class PgSessionCatalog implements SessionCatalog, ToolsSandboxCleanupStor
      * Two kinds of emptied rows are deleted:
      * - Those of a deleted session. Nobody can use their keys again: a session that is restored has a new lifetime.
      * - Reads of the portal, such as Git status, 7 days after their content went. The Workspace tab makes thousands of them each day. Each look has a random ID
-     *   of its own, a client repeats it within seconds, and each request has a time limit. So no key comes back, and nobody holds a late answer.
+     *   of its own, a client repeats it within seconds, and each request has a time limit. Once the row is gone, nothing is promised for its ID.
      *   This is true only for reads of the portal. A change that a person made there, and a command of an agent, stay until their session is deleted.
      */
     // TLA+: docs/formal/tools-sandbox/ToolsSandboxCallEnd.tla Empties

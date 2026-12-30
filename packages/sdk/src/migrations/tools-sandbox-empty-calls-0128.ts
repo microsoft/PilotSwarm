@@ -45,6 +45,11 @@ COMMIT;
 UPDATE ${s}.managed_tool_calls c SET told_at = '-infinity'
  WHERE c.told_at IS NULL AND NOT EXISTS (SELECT 1 FROM ${s}.sessions t WHERE t.session_id = c.session_id AND t.lifetime_id = c.lifetime_id AND t.deleted_at IS NULL);
 `,
+        // Before this version, the release of a machine ended a call without a time. So such an end can be of today, and each finished call without a turn gets one more day.
+        `
+UPDATE ${s}.managed_tool_calls SET told_at = now()
+ WHERE told_at IS NULL AND turn_id IS NULL AND status <> 'pending' AND job_tree_state = 'exited';
+`,
         `
 BEGIN;
 SET LOCAL lock_timeout = '5s';
