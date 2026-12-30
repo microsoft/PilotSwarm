@@ -3902,11 +3902,14 @@ export class PilotSwarmManagementClient {
         if (!view.sandboxProjection || !lifetimeId || !this._toolsSandboxProviderRegistry?.listProviders().some((provider) => provider.files)) return view;
         const allowed = this._allowedLifetime(sessionId);
         // The session or its sandbox is another one now. The folder of this host must not take the place of the one in the sandbox, not even for this one answer.
-        const changed = (roots: readonly string[]): SessionWorkspaceView => (roots.length === 0 ? view : { ...view, sandboxProjection: {
-            ...view.sandboxProjection!, filesInSandbox: { roots, note: "the agent works here, read-only", instance: "", unavailable: "The sandbox of this session changes now. Refresh in a moment." },
-        } });
-        const rootsOfAll = () => this._toolsSandboxProviderRegistry.listProviders().flatMap((provider) => provider.files?.workspaceRoots ?? []);
-        if (allowed && allowed !== lifetimeId) return changed(rootsOfAll());
+        // The view can be about a sandbox of any provider, so the roots of all count.
+        const changed = (): SessionWorkspaceView => {
+            const roots = this._toolsSandboxProviderRegistry.listProviders().flatMap((provider) => provider.files?.workspaceRoots ?? []);
+            return roots.length === 0 ? view : { ...view, sandboxProjection: {
+                ...view.sandboxProjection!, filesInSandbox: { roots, note: "the agent works here, read-only", instance: "", unavailable: "The sandbox of this session changes now. Refresh in a moment." },
+            } };
+        };
+        if (allowed && allowed !== lifetimeId) return changed();
         const before = await this._sandboxToLookInto(sessionId, lifetimeId);
         if (!before) {
             // Nobody can look into a sandbox that is over, so its clone shows as it is here. Else the session left it after the projection was made.
@@ -3914,14 +3917,15 @@ export class PilotSwarmManagementClient {
             const binding = await catalog.getSessionSandboxBinding?.(sessionId);
             const last = binding?.sandboxId ? await catalog.getToolsSandbox(binding.sandboxId) : null;
             if (last?.overAt && binding!.lifetimeId === lifetimeId) return view;
-            return changed(last ? this._toolsSandboxProviderRegistry.get(last.providerId)?.files?.workspaceRoots ?? [] : rootsOfAll());
+            return changed();
         }
         const folders = await this._ownFoldersOf(before);
         // This needs no answer of the provider. A question that fails would show the folder of this host, where nobody works.
         const roots = this._toolsSandboxProviderRegistry.get(before.providerId)?.files?.workspaceRoots ?? [];
+        if (folders.length + roots.length === 0) return view;
         // The provider can need a moment for its profiles, and the session can leave the sandbox meanwhile.
-        const sandbox = folders.length + roots.length > 0 ? await this._sandboxToLookInto(sessionId, lifetimeId) : null;
-        if (!sandbox || sandbox.sandboxId !== before.sandboxId) return changed(roots);
+        const sandbox = await this._sandboxToLookInto(sessionId, lifetimeId);
+        if (!sandbox || sandbox.sandboxId !== before.sandboxId) return changed();
         const note = `in the sandbox, read-only${sandbox.lifetime === "shared" ? ", shared by your sessions there" : ""}`;
         const instance = createHash("sha256").update(JSON.stringify([sessionId, lifetimeId, sandbox.sandboxId])).digest("hex").slice(0, 16);
         const state = sandbox.computeState === "running" ? {}
@@ -5696,8 +5700,12 @@ export class PilotSwarmManagementClient {
         // Every file call for a canvas refuses a path through a link: the
         // app's paths are checked as written, so the path must be the place.
         const fileCall = (request: Record<string, unknown>) => runWorkspaceFileCall({ ...request, noLinks: true }, config);
-        const lookAt = (where: ReturnType<typeof locate>, request: Record<string, unknown>) => (where.inSandbox
-            ? this._lookIntoSandbox(sessionId, { op: request.op, path: request.path, folder: canvasFolderName(where.folder) }, config, options?.signal, where.inSandbox) : fileCall(request));
+        const lookAt = async (where: ReturnType<typeof locate>, request: Record<string, unknown>) => {
+            if (!where.inSandbox) return await fileCall(request);
+            const seen = await this._lookIntoSandbox(sessionId, { op: request.op, path: request.path, folder: canvasFolderName(where.folder) }, config, options?.signal, where.inSandbox);
+            if (seen.kind === "link") throw workspaceFileError(W.OUTSIDE, "the path goes through a link; canvas apps do not follow links");
+            return seen;
+        };
 
         if (op === "run") {
             const name = String(call.command ?? "");
@@ -5737,7 +5745,8 @@ export class PilotSwarmManagementClient {
                 } catch (error: any) {
                     if (error?.code !== W.NOT_FOUND) throw error;
                 }
-                if (kind === "dir" ? !treeReadable : !fileReadable) throw deny(where.canvasPath, "read");
+                // In a sandbox, "other" can be anything that the provider has no name for.
+                if (kind === "dir" ? !treeReadable : !fileReadable || (where.inSandbox && kind === "other")) throw deny(where.canvasPath, "read");
                 // Relative to the command's folder.
                 const rel = home.path === "" ? where.path : where.path.slice(home.path.length).replace(/^\//, "");
                 values[param] = rel === "" ? "." : rel.startsWith("-") ? `./${rel}` : rel;

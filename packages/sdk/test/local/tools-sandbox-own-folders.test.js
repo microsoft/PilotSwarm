@@ -350,6 +350,21 @@ describe("The folders that are only in a sandbox", () => {
             }
         }));
 
+        it("the session is in a sandbox of another provider before the answer: the folder of this host does not show either", TIMEOUT, () => withClone(async ({ sessionId, tab, ask, again, mgmt }) => {
+            const { _sandboxToLookInto: look, _catalog: catalog } = mgmt, getSandbox = catalog.getToolsSandbox;
+            for (const call of [() => tab(sessionId), () => ask({ op: "read", path: "README.md" })]) {
+                let isOver = false;
+                mgmt._sandboxToLookInto = async function (...args) {
+                    if (!isOver) { isOver = true; await again(sessionId); catalog.getToolsSandbox = async function (...of) { const row = await getSandbox.apply(this, of); return row && { ...row, providerId: "without-roots" }; }; }
+                    return await look.apply(this, args);
+                };
+                const answer = await call().catch((error) => error).finally(() => { catalog.getToolsSandbox = getSandbox; });
+                expect(isOver).toBe(true);
+                if (answer.folders) expect(answer.folders.find(({ id }) => id === "working")).toMatchObject({ available: false, inSandbox: true, unavailable: expect.stringMatching(/changes now/) });
+                else expect(answer.code).toMatch(/FOLDER_UNKNOWN|NOT_OPENED|BUSY/);
+            }
+        }));
+
         it("a session that stands in a folder of the clone has its files, changes and history too", TIMEOUT, () => withClone(async ({ ask, usual, working, places }) => {
             expect(await working()).toMatchObject({ inSandbox: true, base: `${usual}/docs` });
             expect((await ask({ op: "list" })).entries.map(({ name }) => name)).toEqual(["guide.txt"]);
@@ -447,6 +462,20 @@ describe("The folders that are only in a sandbox", () => {
                 fs.writeFileSync(path.join(disk, "docs"), "a file now\n");
                 await expect(app(run(null, "part"))).rejects.toMatchObject({ code: "CANVAS_WS_PARAM_INVALID" });
                 expect(ran).toEqual([]);
+            }));
+
+            it("a link, or something without a name, is no file: no command gets it, and the sentence is that of every canvas app", TIMEOUT, () => withApp(async ({ app, disk, ran, stack }) => {
+                fs.symlinkSync("/etc/hostname", path.join(disk, "docs/out.txt"));
+                fs.symlinkSync("/etc", path.join(disk, "docs/out"));
+                for (const call of [run("work/docs/out.txt"), run("work/docs/out"), { op: "stat", path: "work/docs/out.txt" }]) {
+                    await expect(app(call), JSON.stringify(call)).rejects.toMatchObject({ code: "WORKSPACE_FILES_OUTSIDE", message: "the path goes through a link; canvas apps do not follow links" });
+                }
+                const { files } = stack.provider, real = files.stat;
+                files.stat = async (place) => ({ ...await real(place), ...(place.path === "notes.txt" ? { kind: "other" } : {}) });
+                await expect(app(run("work/notes.txt"))).rejects.toMatchObject({ code: "CANVAS_WS_DENIED" });
+                files.stat = real;
+                expect((await app(run("work/notes.txt"))).exitCode).toBe(0);
+                expect(ran.length).toBe(1);
             }));
 
             it("asleep: files say so, a command gets the same answer as ever, and nothing wakes", TIMEOUT, () => withApp(async ({ app, sleep, sessionId, asked, stack, ran, box, s }) => {
