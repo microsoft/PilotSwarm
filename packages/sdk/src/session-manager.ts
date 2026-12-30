@@ -868,6 +868,11 @@ export function identityMcpToolAllowlist(servers: readonly string[], workflowAll
     }));
 }
 
+/** The name a session of this exact copy is bound to: a deployment copy keeps its namespace. */
+function exactAgentName(agent: { name?: string | null; namespace?: string | null; packageId?: string | null }): string {
+    return !agent.packageId && agent.namespace ? `${agent.namespace}:${agent.name}` : String(agent.name);
+}
+
 /**
  * The tools offered to a session bound to an agent with a tool ceiling: its platform tools (those the session would be offered
  * otherwise, or every name the ceiling lists when nothing else limits them) cut to the ceiling, plus the MCP tools of the
@@ -9889,11 +9894,11 @@ export class SessionManager {
     }
 
     /** Refuse a named child whose agent the tree's identity cannot use, before the child exists. Unnamed children pass. */
-    async assertRunAsMeChildAgent(parentSessionId: string, agent: { name?: string | null; packageId?: string | null } | null): Promise<void> {
+    async assertRunAsMeChildAgent(parentSessionId: string, agent: { name?: string | null; namespace?: string | null; packageId?: string | null } | null): Promise<void> {
         if (!agent?.name) return;
         const restricted = await this._identityRestrictedSession(parentSessionId);
         const policy = await this._sessionIdentityPolicy(parentSessionId, restricted);
-        const refusal = await this._agentIdentityRefusal(parentSessionId, policy, agent.name, agent.packageId ?? null);
+        const refusal = await this._agentIdentityRefusal(parentSessionId, policy, exactAgentName(agent), agent.packageId ?? null);
         if (refusal) throw refusal;
     }
 
@@ -9928,7 +9933,7 @@ export class SessionManager {
         const parentRestricted = await this._identityRestrictedSession(parentSessionId);
         const parentSession = await this._sessionIdentityPolicy(parentSessionId, parentRestricted);
         if (agent?.name) {
-            const refusal = await this._agentIdentityRefusal(parentSessionId, parentSession, agent.name, agent.packageId ?? null);
+            const refusal = await this._agentIdentityRefusal(parentSessionId, parentSession, exactAgentName(agent), agent.packageId ?? null);
             if (refusal) throw refusal;
         }
         if (!parentSession.workflowBinding) {

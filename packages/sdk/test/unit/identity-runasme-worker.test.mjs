@@ -18,7 +18,7 @@ import path from "node:path";
 import { PilotSwarmWorker } from "../../dist/worker.js";
 import { SessionManager, packageAgentKey } from "../../dist/session-manager.js";
 import { IdentitySessionError, IDENTITY_SESSION_DENIED } from "../../dist/identity-sessions.js";
-import { declareToolIdentity, LEGACY_RESTRICTED_SESSION_POLICY, validateToolIdentityDeclarations } from "../../dist/identity-registry.js";
+import { declareMcpToolIdentities, declareToolIdentity, LEGACY_RESTRICTED_SESSION_POLICY, validateToolIdentityDeclarations } from "../../dist/identity-registry.js";
 import { PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../dist/builtin-tool-names.js";
 import { identityAgentLimit } from "../../dist/identity-eligibility.js";
 import { declareTestMcpMethods, declareTestTools, identityRegistryFor } from "../helpers/identity-registry.mjs";
@@ -288,10 +288,44 @@ test("a session pinned to an earlier package revision is judged by that revision
     assert.equal(Object.keys(worker.runAsMeEligibilitySnapshot().agents).some((key) => key.includes("pkg@1")), false, "nobody starts it from a list");
 });
 
-test("two deployment agents of one name: the default identity is off in the list only when it can use neither", (t) => {
+test("a pinned revision's own tools and servers follow its package's rows", (t) => {
     const worker = workerWithRows(t);
+    declareToolIdentity("package:pkg/own_tool", { visibleTo: ["user"], runAs: "inherit" });
+    declareMcpToolIdentities({ "pkg:pkg/own": { tools: { ask: { visibleTo: ["user"], runAs: "inherit" }, admin: { visibleTo: ["default"], runAs: "inherit" } } } });
+    validateToolIdentityDeclarations({ builtins: PILOTSWARM_BUILTIN_TOOL_NAMES, tools: ["both_tool", "cluster_tool", "personal_tool", "off_tool"], packageTools: { pkg: ["own_tool"] } });
+    worker._rawLoadedAgents.push({ name: "owned", packageId: "pkg@1", pinnedOf: "pkg", pinnedRevision: "1", tools: ["own_tool"], mcpServers: ["own"], promptLayerKind: "app-agent" });
+    const blockers = (tools) => {
+        worker._agentMcpServers[packageAgentKey("pkg@1", "owned")] = { own: { type: "http", url: "https://own.example.com/mcp", tools } };
+        return worker.runAsMeAgentEligibility({ name: "owned", packageId: "pkg@1", identityId: "default" }).blockers.map((b) => b.name);
+    };
+    assert.deepEqual([blockers(["ask"]), blockers(["*"])], [["own_tool", "own"], ["own_tool"]], "only a configured method counts");
+});
+
+test("an owner-bound identity needs a method of a server the agent names, as any other does", (t) => {
+    const worker = workerWithRows(t);
+    const blockers = (identityId) => worker.runAsMeAgentEligibility({ name: "half", identityId }).blockers.map((b) => b.name);
+    assert.deepEqual([blockers("user"), blockers("default")], [[], ["half"]]);
+    worker._loadedMcpServers.half.tools = ["admin"];
+    assert.deepEqual([blockers("user"), blockers("default")], [["half"], []]);
+});
+
+test("a built-in named only in the ceiling, with the custom: prefix, is judged by its own row", (t) => {
+    const worker = workerWithRows(t);
+    validateToolIdentityDeclarations({ builtins: PILOTSWARM_BUILTIN_TOOL_NAMES, tools: ["both_tool", "cluster_tool", "personal_tool", "off_tool"], toolScopeOverrides: { decide: ["user"] } });
+    worker._rawLoadedAgents.push({ name: "decider", toolCeiling: ["custom:decide"], promptLayerKind: "app-agent" });
+    assert.deepEqual(worker.runAsMeAgentEligibility({ name: "decider", identityId: "default" }).blockers.map((b) => b.name), ["decide"]);
+});
+
+test("two deployment agents of one name: the list shows the one a bare name starts; a spawn is judged by the exact one", async (t) => {
+    const worker = workerWithRows(t);
+    const manager = managerFor(worker, tmp("ps-raw-home-"), [], []);
+    manager.sessionCatalog.getSessionIdentity = async (id) => ({ mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" });
     const copy = (namespace, tools) => ({ name: "twin", namespace, tools, promptLayerKind: "app-agent" });
-    worker._rawLoadedAgents.push(copy("a", ["both_tool"]), copy("b", ["personal_tool"]));
-    assert.equal(identityAgentLimit(worker.runAsMeEligibilitySnapshot(), "deployment:twin", "default"), null);
-    assert.equal(worker.runAsMeAgentEligibility({ name: "b:twin", identityId: "default" }).eligible, false, "the worker decides for the exact copy");
+    const agents = [...worker._rawLoadedAgents];
+    for (const [first, second, limited] of [[["both_tool"], ["personal_tool"], false], [["personal_tool"], ["both_tool"], true]]) {
+        worker._rawLoadedAgents = [...agents, copy("a", first), copy("b", second)];
+        assert.equal(identityAgentLimit(worker.runAsMeEligibilitySnapshot(), "deployment:twin", "default") !== null, limited);
+        const spawn = (namespace) => manager.assertRunAsMeChildAgent("root", { name: "twin", namespace }).then(() => true, (err) => err.code !== IDENTITY_SESSION_DENIED);
+        assert.deepEqual([await spawn("a"), await spawn("b")], [!limited, limited]);
+    }
 });

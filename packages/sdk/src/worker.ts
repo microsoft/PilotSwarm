@@ -2974,11 +2974,13 @@ export class PilotSwarmWorker {
                     packageScope: agent.packageScope,
                     // A tool ceiling is the most the agent's sessions are offered, so it is what is judged.
                     tools: Array.isArray(agent.toolCeiling)
-                        ? (agent.tools ? agent.tools.filter((name: string) => agent.toolCeiling.some((allowed: string) => bare(allowed) === bare(name))) : [...agent.toolCeiling])
+                        ? (agent.tools ? agent.tools.filter((name: string) => agent.toolCeiling.some((allowed: string) => bare(allowed) === bare(name))) : [...new Set(agent.toolCeiling.map(bare))])
                         : agent.tools ?? null,
                     mcpServers: agent.mcpServers ?? null,
                     inheritDefaultMcpServers: agent.inheritDefaultMcpServers === true,
                     resolvedMcpServers: Object.keys(resolved ?? {}),
+                    resolvedMcpTools: Object.fromEntries(Object.entries(resolved ?? {}).flatMap(([server, cfg]: [string, any]) => (Array.isArray(cfg?.tools) ? [[server, [...cfg.tools]]] : []))),
+                    pinnedOf: agent.pinnedOf ?? null,
                 };
             });
     }

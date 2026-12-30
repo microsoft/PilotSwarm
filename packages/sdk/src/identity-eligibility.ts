@@ -29,6 +29,10 @@ export interface RunAsMeAgentDef extends McpAllowlistAgent {
      * own package ships). A resolved server the deployment catalog does not hold never runs as you, so it blocks.
      */
     resolvedMcpServers?: readonly string[] | null;
+    /** The methods configured for each resolved server that lists them. */
+    resolvedMcpTools?: Readonly<Record<string, readonly string[]>>;
+    /** The package a pinned revision belongs to: its rows govern the copy. */
+    pinnedOf?: string | null;
 }
 
 export interface RunAsMeCatalogEntry {
@@ -110,21 +114,28 @@ function regularIdentities(ids: readonly string[]): boolean {
     try { return ids.length > 0 && ids.every((id) => identityRegistry().get(id)?.ownerBound === false); } catch { return false; }
 }
 
+/** The package whose rows govern this copy: a pinned revision's are its package's. */
+const policyPackageId = (agent: RunAsMeAgentDef) => agent.pinnedOf ?? agent.packageId;
+
 /** Whether the row of a declared tool admits this registered identity; null without a row (or for an unregistered one). */
 function rowAdmits(name: string, agent: RunAsMeAgentDef, id: string): boolean | null {
     const bare = name.replace(/^custom:/, "");
     try {
         if (!identityRegistry().get(id)) return null;
-        const row = (agent.packageId ? toolIdentityDeclaration(`package:${agent.packageId}/${bare}`) : null)
+        const origin = policyPackageId(agent);
+        const row = (origin ? toolIdentityDeclaration(`package:${origin}/${bare}`) : null)
             ?? (bare === name ? toolIdentityDeclaration(`builtin:${bare}`) : null) ?? toolIdentityDeclaration(`tool:${bare}`);
         return row ? row.visibleTo.includes(id) : null;
     } catch { return null; }
 }
 
-/** Whether at least one method of a deployment server is for this registered identity (a server without rows: unknown). */
+/**
+ * Whether a server serves this registered identity with at least one of the methods it offers (its declared methods, within
+ * the configured ones). A server that offers none is off for every identity alike, so it says nothing about this one.
+ */
 function serverAdmits(server: string, id: string, configured?: readonly string[]): boolean {
-    const declared = mcpDeclaredToolNames(server);
-    const methods = configured && !configured.includes("*") && declared.length > 0 ? configured : declared;
+    const any = !configured || configured.includes("*");
+    const methods = mcpDeclaredToolNames(server).filter((tool) => any || configured.includes(tool));
     return mcpServerServes(server, id) && (methods.length === 0 || methods.some((tool) => mcpToolIdentityDeclaration(server, tool)?.visibleTo.includes(id)));
 }
 
@@ -163,6 +174,8 @@ export function staticRunAsMeSupport(opts: Omit<RunAsMeEligibilityOptions, "sour
             const members = cfg?.identityContexts ?? [];
             if (regularIdentities(judged)) return judged.every((id) => serverAdmits(server, id, cfg?.tools)) ? OK : { ok: false, reason: "does not serve this identity" };
             if (judged.length === 0 || !judged.every((id) => members.includes(id))) return { ok: false, reason: "does not serve this identity" };
+            // A server the agent only inherits is judged by its members alone; one it names must have a method for the identity.
+            if (agent.mcpServers?.includes(server) && !judged.every((id) => serverAdmits(server, id, cfg!.tools))) return { ok: false, reason: "does not serve this identity" };
             if (cfg!.allowedAgents && !mcpAllowlistAdmits(cfg!.allowedAgents, agent)) return { ok: false, reason: "restricted to other agents" };
             if (cfg!.credentialTarget && !opts.flags.relay) return { ok: false, reason: "needs user tokens, which are off on this deployment" };
             return OK;
@@ -194,8 +207,8 @@ export function runAsMeEligibility(agent: RunAsMeAgentDef | null, opts: RunAsMeE
         if (!Object.hasOwn(opts.catalog, server)) {
             if (resolved.has(server) && regular) {
                 // A server of the agent's own package: its rows carry the package's id.
-                const own = mcpCanonicalServerId(server, agent.packageId);
-                if (!opts.identityIds!.every((id) => serverAdmits(own, id))) blockers.push({ kind: "mcp", name: server, reason: "does not serve this identity" });
+                const own = mcpCanonicalServerId(server, policyPackageId(agent));
+                if (!opts.identityIds!.every((id) => serverAdmits(own, id, agent.resolvedMcpTools?.[server]))) blockers.push({ kind: "mcp", name: server, reason: "does not serve this identity" });
                 continue;
             }
             if (resolved.has(server)) blockers.push({ kind: "mcp", name: server, reason: "a package server, which never runs with this identity" });
@@ -261,21 +274,21 @@ function canonical(value: unknown): unknown {
 }
 
 /**
- * One entry per copy of `agents`. Two deployment copies of one name (two namespaces) share a key and
- * are eligible only if both are (`any`: if one is); package copies never share a key with anything else.
+ * One entry per copy of `agents`. Of two deployment copies of one name (two namespaces) the first is the one a bare name
+ * starts, so the entry is that copy's; package copies never share a key with anything else.
  */
-function eligibilityByCopy(agents: readonly RunAsMeAgentDef[], opts: RunAsMeEligibilityOptions, any = false): Record<string, RunAsMeAgentEligibility> {
+function eligibilityByCopy(agents: readonly RunAsMeAgentDef[], opts: RunAsMeEligibilityOptions): Record<string, RunAsMeAgentEligibility> {
     const out: Record<string, RunAsMeAgentEligibility> = {};
     for (const agent of agents) {
         if (!agent?.name) continue;
         const key = runAsMeCopyKey(agent);
+        if (Object.hasOwn(out, key)) continue;
         const result = runAsMeEligibility(agent, opts);
-        const prev = Object.hasOwn(out, key) ? out[key] : undefined;
-        const unsupported = [...(prev?.unsupported ?? [])];
+        const unsupported: RunAsMeBlocker[] = [];
         for (const b of result.blockers) {
             if (!unsupported.some(u => u.kind === b.kind && u.name === b.name)) unsupported.push(b);
         }
-        out[key] = { eligible: !prev ? result.eligible : any ? prev.eligible || result.eligible : prev.eligible && result.eligible, unsupported };
+        out[key] = { eligible: result.eligible, unsupported };
     }
     return out;
 }
@@ -290,7 +303,7 @@ export function buildRunAsMeEligibilitySnapshot(
     const out = eligibilityByCopy(agents, opts);
     const identities = Object.fromEntries(Object.entries(perIdentity).map(([id, own]) => {
         const regular = regularIdentities([id]);
-        const answers = Object.entries(eligibilityByCopy(agents, own, regular));
+        const answers = Object.entries(eligibilityByCopy(agents, own));
         return [id, Object.fromEntries(regular ? answers.filter(([, answer]) => !answer.eligible) : answers)];
     }));
     const inputs = canonical({

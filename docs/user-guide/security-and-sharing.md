@@ -281,7 +281,8 @@ session and the status, never the token, the address or the content.
 An owner-bound tree never mixes identities. Every outbound authenticated call uses
 your token, through the token broker. A deployment tool that would use the
 deployment's own credential is refused with `IDENTITY_USER_AUTH_UNAVAILABLE`,
-unless the deployment lists your identity for it. Tree-local tools (canvas, tree facts,
+unless the identity is on the declared contract and the deployment lists it for
+that tool. Tree-local tools (canvas, tree facts,
 Workflows, spawn, messaging inside the tree) make no authenticated outbound call,
 so they run as in any other session. Inside an identity tree, the worker's own
 credential sources (`DefaultAzureCredential`, workload-identity token reads)
