@@ -11748,9 +11748,12 @@ textarea.ps-link-input {
   overflow: hidden;
   text-overflow: ellipsis;
   min-width: 0;
+  flex-shrink: 1000; /* In a narrow toolbar, the path gives way first, then the labels. The buttons never do. */
 }
-/* On a phone the toolbar's buttons leave no room for a Windows path: it gets its own line. */
+/* On a phone the toolbar's buttons leave no room for a Windows path: it gets its own line.
+   Beside a branch or "Compute stopped", one letter of another path would be left. The button above has the folder's name. */
 @media (max-width: 600px) {
+  .ps-ws-toolbar:has(> .ps-ws-branch, > .ps-ws-compute-stopped) > .ps-ws-folder-path:not(.is-windows) { display: none; }
   .ps-ws-toolbar:has(> .ps-ws-folder-path.is-windows) { flex-wrap: wrap; }
   .ps-ws-folder-path.is-windows { flex: 1 0 calc(100% - 48px); max-width: calc(100% - 48px); }
 }
@@ -11759,7 +11762,10 @@ textarea.ps-link-input {
 .ps-ws-spacer { flex: 1; }
 .ps-ws-busy { color: var(--ps-muted); font-size: 11.5px; margin-right: 4px; }
 .ps-ws-pill {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding: 1px 7px;
   border: 1px solid var(--ps-border);
   border-radius: 10px;
@@ -11767,8 +11773,10 @@ textarea.ps-link-input {
   font-size: 11px;
   white-space: nowrap;
 }
+.ps-ws-pill.ps-ws-no-git { flex: none; }
 .ps-ws-icon-btn {
   display: grid;
+  flex: none;
   place-items: center;
   width: 26px;
   height: 26px;
@@ -12182,7 +12190,7 @@ textarea.ps-link-input {
    one commit. Letter colours are the theme's code colours, which are
    readable on the pane (4.5:1); on a selected row they take its colour. */
 .ps-ws-branch {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
   min-width: 0;
   max-width: 50%;
   display: inline-flex;
@@ -12202,7 +12210,7 @@ textarea.ps-link-input {
 .ps-ws-branch:hover { border-color: var(--ps-accent); }
 .ps-ws-branch.is-loading { color: var(--ps-muted); cursor: default; }
 /* On a commit (detached): the way back to the branch. */
-.ps-ws-btn.ps-ws-git-return { flex: none; height: 22px; margin-left: 6px; padding: 0 8px; font-size: 11.5px; }
+.ps-ws-btn.ps-ws-git-return { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; height: 22px; margin-left: 6px; padding: 0 8px; font-size: 11.5px; }
 .ps-ws-git-note.is-info > .ps-ws-btn { align-self: flex-start; margin-top: 4px; }
 /* A repository inside the folder: its name before the branch, or a picker when there are several. */
 .ps-ws-git-repo-name { flex: 0 1 auto; min-width: 0; margin-left: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--ps-mono); font-size: 11.5px; font-weight: 700; }
