@@ -16,14 +16,14 @@ node --test packages/app/ui/core/test/theme-*.test.mjs \
 (cd packages/app && npx playwright test --config=web/playwright.config.mjs \
   --workers=3 code-font.spec.mjs horizon-dawn-theme.spec.mjs loading-splash.spec.mjs \
   feature-flags.spec.mjs turn-control.spec.mjs \
-  --grep 'code-font.spec|horizon-dawn-theme.spec|loading-splash.spec|feature-flags.spec|MoA .default.')
+  --grep 'code-font.spec|horizon-dawn-theme.spec|loading-splash.spec|feature-flags.spec|MoA .default.|hides the idle label')
 ```
 
 | Case | Expected result |
 |---|---|
-| Delay portal configuration | The first visible loading screen uses Graphite and Geist Mono. |
-| Load a valid Workspace Dark profile | Workspace Dark replaces Graphite. The portal does not save a temporary default. |
-| Load an obsolete theme and change the font | Graphite survives the save and reload with the selected font. |
+| Load a new profile | The portal uses Workspace Dark and the system font. |
+| Load an obsolete theme and change the font | Workspace Dark survives the save and reload with the selected font. |
+| Select a queued message in either new theme | The idle label stays hidden. The read-only input shows Queued until you leave the selection. |
 | Open the picker | Others contains Graphite and Clay. Workspace Dark remains available. |
 | Open Graphite and Clay | The browser loads both local font subsets for `AŁ`. |
 | Select Geist Mono on desktop or phone | The profile saves `geist`. An explicit choice overrides the theme. |

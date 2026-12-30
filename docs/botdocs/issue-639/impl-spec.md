@@ -5,10 +5,10 @@ Use the shared registry for theme selection. Apply the same palette and font bef
 ## Changes
 
 1. Port Graphite and Clay from `543b001a4` and `681b1f66a`. Keep the two palettes and their CSS together.
-2. Register both under Others. Set `DEFAULT_THEME_ID` to `graphiteTheme.id` and remove the SpongeBob module, registration and styles.
+2. Register both under Others. Keep Workspace Dark as the default and remove the SpongeBob module, registration and styles.
 3. Resolve saved theme IDs in `profileSettings/apply`. If a partial update omits the theme, keep the current choice.
 4. Add `geist` to the font choices and the shared desktop and phone labels. Resolve explicit choices before theme defaults.
-5. Apply `applyDocumentTheme` before rendering the portal. Map `data-ps-mono="geist"` to the local font family.
+5. Map `data-ps-mono="geist"` to the local font family. Hide only `.ps-prompt-label.is-default` in Graphite and Clay.
 6. Package the four font files and license. Include the license in the browser bundle notices.
 
 ## Font source

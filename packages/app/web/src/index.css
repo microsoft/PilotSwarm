@@ -71,9 +71,8 @@
 }
 
 :root {
-  /* Match Graphite while the application module loads. */
-  --ps-page-background: #181818;
-  --ps-page-foreground: #ececec;
+  --ps-page-background: #0d1117;
+  --ps-page-foreground: #f0f6fc;
   --ps-surface: #0d1117;
   --ps-background: #0d1117;
   --ps-foreground: #f0f6fc;
@@ -14787,7 +14786,7 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
 
 /* Composer: a rounded grey field; Send is a white circle. */
 /* The label keeps its grid column (label | input | actions) but takes no room. */
-:root[data-ps-theme="graphite"] .ps-prompt-label {
+:root[data-ps-theme="graphite"] .ps-prompt-label.is-default {
   width: 0;
   padding: 0;
   overflow: hidden;
@@ -15005,7 +15004,7 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
 
 /* Composer: a white card with a soft shadow; Send is terracotta. */
 /* The label keeps its grid column (label | input | actions) but takes no room. */
-:root[data-ps-theme="clay"] .ps-prompt-label {
+:root[data-ps-theme="clay"] .ps-prompt-label.is-default {
   width: 0;
   padding: 0;
   overflow: hidden;

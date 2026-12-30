@@ -8,7 +8,6 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { test, expect, chromium, webkit } from "@playwright/test";
 import { startStubServer } from "./stub-server.mjs";
-import { DEFAULT_THEME_ID } from "../../../ui/core/src/themes/index.js";
 
 const SID = "11111110-2222-3333-4444-555555555550";
 const SID2 = "11111111-2222-3333-4444-555555555551";
@@ -731,6 +730,24 @@ async function openPhoneView(page, view, { viewport, ...options } = {}) {
     return { portal, wire: portal.wire(SID, { composerScope: page.locator(view === "zen" ? ".ps-mobile-zen-composer" : ".ps-chat-composer") }) };
 }
 
+for (const themeId of ["graphite", "clay"]) {
+    test(`${themeId} hides the idle label but shows the selected message's mode`, async ({ page }) => {
+        const wire = await open(page, { profile: { themeId } });
+        await expect(page.locator("html")).toHaveAttribute("data-ps-theme", themeId);
+        const label = wire.composer.locator(".ps-prompt-label");
+        await expect(label).toHaveText("you");
+        await expect(label).toBeHidden();
+        await queueMessage(wire);
+        await queuedRows(wire).item.click();
+        await expect(wire.input).toHaveAttribute("readonly", "");
+        await expect(label).toHaveText("queued");
+        await expect(label).toBeVisible();
+        await wire.input.press("Escape");
+        await expect(label).toHaveText("you");
+        await expect(label).toBeHidden();
+    });
+}
+
 for (const theme of THEMES) {
     test(`desktop (${theme.name}): typed text steers; the empty box steers both queued messages (↪ 2), each leaves the strip once read`, async ({ page }) => {
         await page.setViewportSize({ width: 1600, height: 950 });
@@ -861,7 +878,7 @@ for (const theme of THEMES) {
 
     test(`MoA (${theme.name}): the focused panel's queue and ↪ belong to its session`, async ({ page }) => {
         await page.setViewportSize({ width: 1600, height: 950 });
-        const portal = await fakePortal(page, { sessions: TWO_SESSIONS, profile: moaProfile(theme.profile?.themeId || DEFAULT_THEME_ID) });
+        const portal = await fakePortal(page, { sessions: TWO_SESSIONS, profile: moaProfile(theme.profile?.themeId || "workspace-dark") });
         await openMoa(page, portal);
         const a = moaWire(page, portal, SID, "pa"), b = moaWire(page, portal, SID2, "pb");
         await expect.poll(() => portal.liveSubscriptions(SID2)).toBeGreaterThan(0);

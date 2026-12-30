@@ -12,17 +12,16 @@ import { createInitialState } from "../src/state.js";
 import { DEFAULT_THEME_ID, getTheme, listThemes } from "../src/themes/index.js";
 import { CODE_FONT_CHOICES, normalizeCodeFont, resolveCodeFont } from "../src/code-font.js";
 
-test("Graphite is the default for new profiles and retired theme IDs, not for valid saved choices", () => {
-    assert.equal(DEFAULT_THEME_ID, "graphite");
-    assert.equal(createInitialState().ui.themeId, "graphite");
-    assert.equal(createInitialState({ themeId: "spongebob" }).ui.themeId, "graphite");
+test("a retired theme falls back to Workspace Dark without losing a font choice", () => {
+    assert.equal(createInitialState({ themeId: "spongebob" }).ui.themeId, DEFAULT_THEME_ID);
     let state = createInitialState({ mode: "remote" });
-    state = appReducer(state, { type: "profileSettings/apply", settings: { themeId: "workspace-dark" } });
     assert.equal(state.ui.themeId, "workspace-dark");
-    state = appReducer(state, { type: "profileSettings/apply", settings: { codeFont: "system" } });
-    assert.equal(state.ui.themeId, "workspace-dark");
-    state = appReducer(state, { type: "profileSettings/apply", settings: { themeId: "spongebob" } });
+    state = appReducer(state, { type: "profileSettings/apply", settings: { themeId: "graphite" } });
     assert.equal(state.ui.themeId, "graphite");
+    state = appReducer(state, { type: "profileSettings/apply", settings: { codeFont: "system" } });
+    assert.equal(state.ui.themeId, "graphite");
+    state = appReducer(state, { type: "profileSettings/apply", settings: { themeId: "spongebob" } });
+    assert.equal(state.ui.themeId, "workspace-dark");
     assert.equal(state.ui.codeFont, "system");
 });
 

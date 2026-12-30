@@ -1246,7 +1246,7 @@ function applyTouchScale(enabled) {
     else delete document.documentElement.dataset.psTouch;
 }
 
-export function applyDocumentTheme(themeId, codeFont) {
+function applyDocumentTheme(themeId, codeFont) {
     const theme = getTheme(themeId);
     if (!theme || typeof document === "undefined") return;
     const root = document.documentElement;

@@ -27,31 +27,17 @@ async function withProfile(page, initial) {
 
 const monoOf = (page) => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--ps-mono").trim());
 
-test("Graphite paints before profile loading, then a saved Workspace Dark wins", async ({ page }) => {
-    const saves = await withProfile(page, { themeId: "workspace-dark" });
-    const config = Promise.withResolvers();
-    await page.route("**/api/portal-config", async (route) => {
-        await config.promise;
-        await route.continue();
-    });
-    await page.goto(base, { waitUntil: "domcontentloaded" });
-    const html = page.locator("html");
-    try {
-        await expect(page.locator(".portal-gate")).toBeVisible();
-        await expect(html).toHaveAttribute("data-ps-theme", "graphite");
-        await expect(html).toHaveAttribute("data-ps-mono", "geist");
-        await expect(html).toHaveCSS("background-color", "rgb(24, 24, 24)");
-    } finally {
-        config.resolve();
-    }
-    await expect(html).toHaveAttribute("data-ps-theme", "workspace-dark");
-    await expect(html).toHaveAttribute("data-ps-mono", "system");
-    expect(saves.some((settings) => settings.themeId === "graphite")).toBe(false);
+test("a new profile keeps Workspace Dark and the system font", async ({ page }) => {
+    await withProfile(page, {});
+    await page.goto(base);
+    await expect(page.locator(".portal-header")).toBeVisible();
+    await expect(page.locator("html")).toHaveAttribute("data-ps-theme", "workspace-dark");
+    await expect(page.locator("html")).toHaveAttribute("data-ps-mono", "system");
 });
 
-for (const [profile, theme] of [[{}, "graphite"], [{ themeId: "clay" }, "clay"]]) {
+for (const theme of ["graphite", "clay"]) {
     test(`${theme} uses bundled Geist Mono by default`, async ({ page }) => {
-        await withProfile(page, profile);
+        await withProfile(page, { themeId: theme });
         await page.goto(base);
         await expect(page.locator(".portal-header")).toBeVisible();
         await expect(page.locator("html")).toHaveAttribute("data-ps-theme", theme);
@@ -65,7 +51,7 @@ for (const [profile, theme] of [[{}, "graphite"], [{ themeId: "clay" }, "clay"]]
     });
 }
 
-test("a retired theme falls back to Graphite and the next save keeps a valid theme", async ({ page }) => {
+test("a retired theme falls back to Workspace Dark and the next save keeps a valid theme", async ({ page }) => {
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
     const saves = await withProfile(page, { themeId: "spongebob" });
@@ -73,12 +59,12 @@ test("a retired theme falls back to Graphite and the next save keeps a valid the
     await page.locator('button[aria-label="Admin console"]').click();
     await page.getByRole("button", { name: "Appearance", exact: true }).click();
     const group = page.getByRole("group", { name: "Code font" });
-    await expect(page.locator("html")).toHaveAttribute("data-ps-theme", "graphite");
-    await group.getByRole("button", { name: "System" }).click();
-    await expect.poll(() => saves.at(-1)).toMatchObject({ themeId: "graphite", codeFont: "system" });
+    await expect(page.locator("html")).toHaveAttribute("data-ps-theme", "workspace-dark");
+    await group.getByRole("button", { name: "Geist Mono" }).click();
+    await expect.poll(() => saves.at(-1)).toMatchObject({ themeId: "workspace-dark", codeFont: "geist" });
     await page.reload();
-    await expect(page.locator("html")).toHaveAttribute("data-ps-mono", "system");
-    await expect(page.locator("html")).toHaveAttribute("data-ps-theme", "graphite");
+    await expect(page.locator("html")).toHaveAttribute("data-ps-mono", "geist");
+    await expect(page.locator("html")).toHaveAttribute("data-ps-theme", "workspace-dark");
     expect(errors).toEqual([]);
 });
 
