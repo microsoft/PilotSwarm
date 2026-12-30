@@ -1028,6 +1028,7 @@ for (const [device, use] of [
                 await expect(create).toBeDisabled();
                 await page.keyboard.press("Enter");
                 await expect(windows).toBeVisible();
+                expect((await page.locator(".ps-sandbox-tab__row.is-selected .ps-sandbox-tab__name").boundingBox()).width, "two badges leave room for the name").toBeGreaterThan(100);
                 await captureShot(page, `tab-no-windows-folder-${device}`);
 
                 await worker.click();
@@ -1351,6 +1352,7 @@ for (const [device, use] of [
                 await expect(page.locator(".ps-modal")).toBeVisible();
                 await page.keyboard.press("Enter");
                 await expect(page.locator(".ps-sandbox-line")).toContainText("Please choose. Your default sandbox no longer exists.");
+                expect(await page.locator(".ps-sandbox-line").evaluate((line) => [...line.children].filter((one) => one.getBoundingClientRect().right > line.getBoundingClientRect().right).map((one) => one.textContent)), "nothing runs out of the box").toEqual([]);
                 await captureShot(page, `default-gone-1-agent-${device}`);
                 const create = page.getByRole("button", { name: "Create Session" });
                 await create.click();

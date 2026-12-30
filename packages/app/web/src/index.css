@@ -15790,6 +15790,8 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
   .ps-sandbox-line { display: grid; grid-template-columns: minmax(0, auto) minmax(max-content, 1fr); min-height: 44px; gap: 4px 10px; }
   .ps-sandbox-line__action { grid-area: 1 / 2; }
   .ps-sandbox-line strong { grid-area: 2 / 1; }
+  /* The warning takes the whole second row. A column of max-content would grow with it, and push the action out of the box. */
+  .ps-sandbox-line.is-warn { grid-template-columns: auto minmax(0, 1fr); }
   .ps-sandbox-line.is-warn strong { grid-column: 1 / -1; }
   .ps-sandbox-line .ps-sandbox-badge { grid-area: 2 / 2; justify-self: start; }
   .ps-sandbox-tab { display: flex; flex-direction: column; gap: 0; overflow-y: auto; }
@@ -15797,7 +15799,9 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
   .ps-sandbox-tab__list { display: contents; }
   .ps-sandbox-tab .is-after { order: 2; }
   .ps-sandbox-tab .ps-sandbox-tab__hint { order: 3; }
-  .ps-sandbox-tab__row { min-height: 44px; }
+  /* The name keeps more than half of the row. Badges that do not fit beside it go below it. */
+  .ps-sandbox-tab__row { min-height: 44px; flex-wrap: wrap; }
+  .ps-sandbox-tab__name { flex-basis: 55%; }
   .ps-sandbox-tab__details { order: 1; margin: 6px 0 4px; overflow: visible; }
   .ps-sandbox-tab__details.is-missing { order: -1; }
   .ps-sandbox-defaults {
