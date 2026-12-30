@@ -965,7 +965,20 @@ test("a folder that only the tab shows: its note, why it is not there yet, and t
     await expect(chip).toContainText("saved by the agent");
     await chip.click();
     await expect(page.locator(".ps-ws-tree")).toHaveText(why);
+    // No button for a new file: not while the folder cannot be opened, and not while its files load.
+    const adds = async () => { for (const name of ["Upload files", "New file", "New folder"]) await expect(page.getByRole("button", { name, exact: true })).toHaveCount(0); };
+    await adds();
+    let load, asked;
+    const listed = new Promise((resolve) => { load = resolve; }), asks = new Promise((resolve) => { asked = resolve; });
+    await page.route(`**/management/sessions/${sessionId}/workspace/files`, async (route) => {
+        const { call } = route.request().postDataJSON();
+        if (call.folder === "shown:site" && call.op === "list") { asked(); await listed; }
+        return route.fallback();
+    });
     ready = true;
+    await asks;
+    await adds();
+    load();
     const file = page.getByRole("tree", { name: "Files in site" }).getByRole("treeitem").filter({ hasText: "login.txt" });
     await expect(file).toBeVisible({ timeout: 15_000 });
     await expect(page.locator(".ps-ws-toolbar .ps-ws-pill")).toHaveText("Read-only");

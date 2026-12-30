@@ -2073,7 +2073,8 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
     }
 
     const rootState = folder ? dirs[dirKey(folder.id, "")] : null;
-    const rootReadOnly = Boolean(rootState?.readOnly);
+    // A listing that is not there yet says nothing. A shown folder never takes a file.
+    const rootReadOnly = folder?.shown === true || Boolean(rootState?.readOnly);
 
     const renderInlineInput = (depth) => h("div", { className: "ps-ws-row is-inline", style: { paddingLeft: 8 + depth * 14 } },
         h("span", { className: "ps-ws-twisty" }),

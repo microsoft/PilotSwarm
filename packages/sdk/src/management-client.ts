@@ -444,8 +444,9 @@ function clampInteger(value: number | undefined, defaultValue: number, min: numb
     return Math.max(min, Math.min(Math.trunc(value), max));
 }
 
-/** How long an answer of WorkspaceProvider.foldersToShow is used, and how long the tab waits for one. */
+/** How long an answer of WorkspaceProvider.foldersToShow is used, how long the last one stays when the provider fails, and how long the tab waits for one. */
 const FOLDERS_TO_SHOW_CACHE_MS = 5_000;
+const FOLDERS_TO_SHOW_KEPT_MS = 60_000;
 const FOLDERS_TO_SHOW_TIMEOUT_MS = 3_000;
 
 const missingFoldersOf = (specs: readonly WorkspaceSandboxFolderSpec[]): Pick<SessionWorkspaceSandboxProjection, "missing"> => (specs.length === 0 ? {} : {
@@ -1254,7 +1255,7 @@ export class PilotSwarmManagementClient {
      * session delete, or new lifetime).
      */
     private static readonly SANDBOX_DESCRIBE_CACHE_TTL_MS = 5_000;
-    private readonly _foldersToShow = new Map<string, { askedAt: number; folders: Promise<WorkspaceFolderToShow[]> }>();
+    private readonly _foldersToShow = new Map<string, { askedAt: number; answer: Promise<{ at: number; folders: WorkspaceFolderToShow[] }> }>();
     private readonly _sandboxDescribeCache = new Map<string, {
         sandboxId: string;
         sessionId: string;
@@ -3794,33 +3795,39 @@ export class PilotSwarmManagementClient {
     /**
      * Adds the folders that only the tab shows (WorkspaceProvider.foldersToShow). A Worker session and a caller without
      * access to the files have no projection, and get none. They do not depend on the sandbox: they are there also when it
-     * is over, when the session left it, or when its folders cannot be checked. The answer is kept for some seconds; when
-     * the provider fails, the last one stays, so that an open folder does not go away.
+     * is over, when the session left it, or when its folders cannot be checked. The answer is kept for some seconds, for this
+     * lifetime of the session and this sandbox. When the provider fails, the last one stays for a minute, so that an open folder
+     * does not go away at once.
      */
     private async _withFoldersToShow(sessionId: string, view: SessionWorkspaceView): Promise<SessionWorkspaceView> {
         const provider = this.config.workspaceProvider;
         const projection = view.sandboxProjection;
         if (!provider?.foldersToShow || !projection) return view;
+        const binding = await (this._catalog as unknown as PgSessionCatalog).getSessionSandboxBinding(sessionId);
+        if (!binding?.sandboxId) return view;
+        const key = JSON.stringify([sessionId, binding.lifetimeId, binding.sandboxId]);
         const now = Date.now();
-        let known = this._foldersToShow.get(sessionId);
+        let known = this._foldersToShow.get(key);
         if (!known || now - known.askedAt >= FOLDERS_TO_SHOW_CACHE_MS) {
-            const before = known?.folders;
+            const before = known?.answer;
             known = {
                 askedAt: now,
-                folders: this._askFoldersToShow(provider, sessionId).catch(() => before ?? []),
+                answer: this._askFoldersToShow(provider, sessionId, binding.sandboxId).then((folders) => ({ at: now, folders }), async () => {
+                    const last = await before;
+                    return last && now - last.at < FOLDERS_TO_SHOW_KEPT_MS ? last : { at: 0, folders: [] };
+                }),
             };
-            this._foldersToShow.delete(sessionId);
-            this._foldersToShow.set(sessionId, known);
+            this._foldersToShow.delete(key);
+            this._foldersToShow.set(key, known);
             if (this._foldersToShow.size > 1024) this._foldersToShow.delete(this._foldersToShow.keys().next().value!);
         }
-        const shown = await known.folders;
+        const { folders: shown } = await known.answer;
         return shown.length > 0 ? { ...view, sandboxProjection: { ...projection, shown } } : view;
     }
 
-    private async _askFoldersToShow(provider: WorkspaceProvider, sessionId: string): Promise<WorkspaceFolderToShow[]> {
+    private async _askFoldersToShow(provider: WorkspaceProvider, sessionId: string, sandboxId: string): Promise<WorkspaceFolderToShow[]> {
         const row = await this._catalog!.getSession(sessionId);
-        const binding = await (this._catalog as unknown as PgSessionCatalog).getSessionSandboxBinding(sessionId);
-        const sandbox = binding?.sandboxId ? await (this._catalog as unknown as PgSessionCatalog).getToolsSandbox(binding.sandboxId) : null;
+        const sandbox = await (this._catalog as unknown as PgSessionCatalog).getToolsSandbox(sandboxId);
         if (!row || !sandbox) return [];
         const answer = await raceWithTimeoutAndSignal((signal) => provider.foldersToShow!({
             sessionId, rootSessionId: row.rootSessionId ?? sessionId, owner: row.owner ?? null, providerId: sandbox.providerId, signal,
@@ -3918,6 +3925,13 @@ export class PilotSwarmManagementClient {
         // Fresh managed binding overrides & evicts any stale cached Worker entry.
         this._knownNullSandboxSessions?.delete(sessionId);
 
+        // Callers without owner file access (e.g. shared_read/shared_write chat viewers
+        // hitting session:read getSessionWorkspace) receive the record view and NEVER trigger
+        // workspace provider calls under the owner's identity. First of all: every projection below is only for the others.
+        if (activeHint && activeHint.sessionId === sessionId && activeHint.canReadFiles === false) {
+            return { view: eventView };
+        }
+
         // Missing durable binding row on an existing session fails closed (unavailable),
         // never returning the owner's home view with status "ready".
         if (!sandboxHint.kind || !sandboxHint.sandboxId || typeof catalog?.getToolsSandbox !== "function") {
@@ -3930,13 +3944,6 @@ export class PilotSwarmManagementClient {
                     ),
                 },
             };
-        }
-
-        // Callers without owner file access (e.g. shared_read/shared_write chat viewers
-        // hitting session:read getSessionWorkspace) receive the record view and NEVER trigger
-        // workspace provider calls under the owner's identity.
-        if (activeHint && activeHint.sessionId === sessionId && activeHint.canReadFiles === false) {
-            return { view: eventView };
         }
 
         // Detached, revoked, or detaching members get unavailable with empty pane folders.
@@ -5376,7 +5383,7 @@ export class PilotSwarmManagementClient {
                 const owner = row?.owner ?? null;
                 author = owner?.email ? { name: String(owner.displayName || owner.email), email: String(owner.email) } : { name: "PilotSwarm Workspace tab", email: "workspace@pilotswarm.invalid" };
             }
-            runGit = (args: string[], maxOutputBytes?: number) => runCanvasCommandLocally({ program: "git", args }, cwd, { top: from.base, timeoutSeconds: writes ? 60 : 15, maxOutputBytes, author });
+            runGit = (args: string[], maxOutputBytes?: number) => runCanvasCommandLocally({ program: "git", args }, cwd, { top: from.base, isStrict: from.folder.shown === true, timeoutSeconds: writes ? 60 : 15, maxOutputBytes, author });
         }
         let result: any;
         try {

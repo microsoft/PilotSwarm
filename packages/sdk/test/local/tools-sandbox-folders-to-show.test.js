@@ -50,8 +50,10 @@ async function withStack(body) {
         },
         tab: (sessionId) => stack.call("listSessionWorkspaceFolders", { sessionId }),
         file: (sessionId, call, auth) => stack.call("sessionWorkspaceFiles", { sessionId, call: { folder: "shown:app", operationId: crypto.randomUUID(), ...call } }, auth),
-        /** The next call asks the provider again. */
-        later: () => { for (const one of mgmt._foldersToShow.values()) one.askedAt = 0; },
+        /** So many seconds pass for the kept answers. With 5 or more, the next call asks the provider again. */
+        later: async (seconds = 6) => {
+            for (const one of mgmt._foldersToShow.values()) { one.askedAt -= seconds * 1_000; const answer = await (one.answer ?? {}); if (answer.at) answer.at -= seconds * 1_000; }
+        },
     };
     try { await body(x); } finally { await stack.stop(); }
 }
@@ -93,12 +95,16 @@ describe("Folders that only the Workspace tab shows", () => {
         const names = async () => (await x.tab(sessionId)).folders.map((one) => one.id);
         const before = await names();
         expect(before).toContain("shown:app");
-        x.later(); x.answer.now = () => { throw new Error("the service is away"); };
+        await x.later(); x.answer.now = () => { throw new Error("the service is away"); };
         expect(await names()).toEqual(before);
-        x.later(); x.answer.now = () => [{ name: "app", root: "git", folder: "saved/app", unavailable: "The files are being prepared." }];
+        // A service that stays away: the last answer counts for a minute, and each new failure does not make it younger.
+        for (let time = 0; time < 5; time += 1) { await x.later(10); expect(await names()).toEqual(before); }
+        await x.later(10);
+        expect(await names()).toEqual(before.filter((id) => id !== "shown:app"));
+        await x.later(); x.answer.now = () => [{ name: "app", root: "git", folder: "saved/app", unavailable: "The files are being prepared." }];
         expect((await x.tab(sessionId)).folders.find((one) => one.id === "shown:app")).toMatchObject({ available: false, unavailable: "The files are being prepared." });
         await expect(x.file(sessionId, { op: "list" })).rejects.toMatchObject({ code: "WORKSPACE_FILES_NOT_OPENED" });
-        x.later(); x.answer.now = () => [{ name: "up", root: "git", folder: "../home" }, { name: "root", root: "git", folder: "" }, { name: "a/b", root: "git", folder: "saved/app" }, null];
+        await x.later(); x.answer.now = () => [{ name: "up", root: "git", folder: "../home" }, { name: "root", root: "git", folder: "" }, { name: "a/b", root: "git", folder: "saved/app" }, null];
         expect(await names()).toEqual(before.filter((id) => id !== "shown:app"));
     }));
 
@@ -117,6 +123,61 @@ describe("Folders that only the Workspace tab shows", () => {
         expect(x.asked.map((one) => one.rootSessionId)).toEqual([sessionId]);
     }));
 
+    it("a person who may read only the chat gets no name and no path, also when the binding of the sandbox is missing and the owner looked a moment ago", TIMEOUT, () => withStack(async (x) => {
+        const sessionId = await x.open(), look = async (auth) => JSON.stringify(await x.stack.call("getSessionWorkspace", { sessionId }, auth));
+        await x.mgmt.grantSessionShare(sessionId, x.stack.bobAuth.principal, "read");
+        expect(await look()).toContain("saved/app");
+        const catalog = x.mgmt._catalog, read = catalog.getSessionWorkspaceEventsWithSandboxHint;
+        // The view finds no binding, and says so in a projection.
+        catalog.getSessionWorkspaceEventsWithSandboxHint = async (...args) => { const got = await read.apply(catalog, args); return { ...got, sandboxHint: { ...got.sandboxHint, sandboxId: null } }; };
+        try {
+            expect(await look(), "the owner still has them").toContain("SANDBOX_BINDING_MISSING");
+            expect(await look(x.stack.bobAuth)).not.toMatch(/saved\/app|"shown"|sandboxProjection/);
+        } finally { catalog.getSessionWorkspaceEventsWithSandboxHint = read; }
+    }));
+
+    it("Git runs only when all of the repository is proven to be in the folder. The files are there also without Git", TIMEOUT, () => withStack(async (x) => {
+        const sessionId = await x.open(), saved = path.join(x.stack.gitRoot, "saved"), outside = path.join(saved, "outside");
+        savedBranch(outside);
+        const broken = { name: "app", root: "git" };
+        const cases = {
+            "a .git file that names a repository outside": (dir) => fs.writeFileSync(path.join(dir, ".git"), `gitdir: ${outside}/.git\n`),
+            "common data outside": (dir) => {
+                fs.cpSync(path.join(outside, ".git"), path.join(dir, ".git"), { recursive: true });
+                fs.writeFileSync(path.join(dir, ".git", "commondir"), `${outside}/.git\n`);
+            },
+            "common data that is not there": (dir) => {
+                fs.cpSync(path.join(outside, ".git"), path.join(dir, ".git"), { recursive: true });
+                fs.writeFileSync(path.join(dir, ".git", "commondir"), "/nowhere\n");
+            },
+            "a .git file that names nothing": (dir) => fs.writeFileSync(path.join(dir, ".git"), "gitdir: /nowhere\n"),
+        };
+        for (const [n, [what, make]] of Object.entries(cases).entries()) {
+            const dir = path.join(saved, `case-${n}`);
+            fs.mkdirSync(dir);
+            fs.writeFileSync(path.join(dir, "login.txt"), "fixed\n");
+            make(dir);
+            await x.later(); x.answer.now = () => [{ ...broken, folder: `saved/case-${n}` }];
+            expect((await x.file(sessionId, { op: "list" })).entries.map((one) => one.name), what).toContain("login.txt");
+            for (const call of [{ what: "status", since: "main" }, { what: "log" }]) {
+                const answer = await x.file(sessionId, { op: "git", ...call }).catch((error) => ({ available: false, reason: error.message }));
+                expect(answer, `${what}: ${call.what}`).toMatchObject({ available: false, reason: expect.stringMatching(/outside the session folder|could not/) });
+            }
+        }
+    }));
+
+    it("an answer counts only for its lifetime of the session and its sandbox", TIMEOUT, () => withStack(async (x) => {
+        const sessionId = await x.open(), look = async () => JSON.stringify(await x.stack.call("getSessionWorkspace", { sessionId }));
+        expect(await look()).toContain("saved/app");
+        x.answer.now = () => { throw new Error("the service is away"); };
+        const catalog = x.mgmt._catalog, read = catalog.getSessionSandboxBinding;
+        for (const other of [{ lifetimeId: crypto.randomUUID() }, { sandboxId: `sbx-${crypto.randomUUID()}` }]) {
+            catalog.getSessionSandboxBinding = async (...args) => ({ ...await read.apply(catalog, args), ...other });
+            try { expect(await look(), JSON.stringify(other)).not.toContain("saved/app"); } finally { catalog.getSessionSandboxBinding = read; }
+        }
+        expect(await look()).toContain("saved/app");
+    }));
+
     it("stays when the sandbox of the session is over", TIMEOUT, () => withStack(async (x) => {
         const made = await x.stack.call("createToolsSandbox", { name: "team", profileId: DEDICATED.profileId, idempotencyKey: crypto.randomUUID() });
         const sandboxId = made.sandboxId ?? made.sandbox.sandboxId;
@@ -125,7 +186,7 @@ describe("Folders that only the Workspace tab shows", () => {
         const { rows: [{ version }] } = await x.stack.sqlPool.query(`SELECT version FROM "${getEnv().cmsSchema}".tools_sandboxes WHERE sandbox_id = $1`, [sandboxId]);
         await x.mgmt.retireToolsSandbox({ provider: "test", subject: "admin", isAdmin: true, adminScope: "unrestricted", roles: ["admin"] }, { sandboxId, version: Number(version), reason: "over" });
         await expect.poll(async () => (await x.stack.call("getSessionWorkspace", { sessionId })).sandboxProjection.status, { timeout: 20_000 }).toBe("unavailable");
-        x.later();
+        await x.later();
         expect((await x.tab(sessionId)).folders.map((one) => [one.id, one.available, one.git])).toEqual([["shown:app", true, true]]);
         expect(Buffer.from((await x.file(sessionId, { op: "read", path: "login.txt" })).contentBase64, "base64").toString()).toBe("fixed\n");
         expect(await x.file(sessionId, { op: "git", what: "status", since: "main" })).toMatchObject({ available: true, branch: "topic" });
