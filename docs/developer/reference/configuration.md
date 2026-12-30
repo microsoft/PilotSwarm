@@ -351,6 +351,10 @@ Duroxide runtime concurrency, and process-wide worker limits.
   How long the arguments and the result of a finished sandbox command stay in the
   database after the result is in a saved conversation. Then the Cleanup run
   removes them. A small row stays until the session is deleted.
+  Old content is removed only while the Cleanup Workflow
+  (`pilotswarm/tools-sandbox-cleanup`) runs. If an administrator pauses or stops
+  it, or if there is no Sandbox Manager session, nothing is removed. The rows wait
+  for the next pass of the Workflow.
   Default: `24`. Only a whole number of hours from 2 is accepted, because one
   attempt of a Workflow step can live for 70 minutes; anything else logs a
   warning and uses the default. The

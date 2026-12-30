@@ -249,7 +249,7 @@ So there is no clean-up in only three cases:
 2. **The Sandbox Manager has ended.** Restart it in the same way.
 3. **The Sandbox Manager never started.** Either no model is set up for system agents, or your Workers start with `disableManagementAgents`. The Worker log names the reason.
 
-After the first setup, look for the Sandbox Manager in the list of system sessions. While there is no clean-up, idle sandboxes continue to run, and the cost grows.
+After the first setup, look for the Sandbox Manager in the list of system sessions. While there is no clean-up, idle sandboxes continue to run, and the cost grows. The arguments and results of old sandbox commands also stay in the database until the next clean-up.
 
 ### Where to look
 
