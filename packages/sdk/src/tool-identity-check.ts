@@ -98,6 +98,8 @@ export function toolIdentityBinding(tool: { name?: unknown } | null | undefined,
     if (!name) return null;
     try {
         if (isBuiltinToolDefinition(tool)) return toolIdentityDeclaration(`builtin:${name}`);
+        const mcp = mcpToolOrigin(tool);
+        if (mcp) return sandboxMcpBinding(mcp);
         // A package's tool is bound by its own origin: it never takes a deployment row by its name.
         const pkg = packageToolOrigin(tool);
         if (pkg) return toolIdentityDeclaration(`package:${pkg}/${name}`);
@@ -113,6 +115,38 @@ export function toolIdentityBinding(tool: { name?: unknown } | null | undefined,
     } catch {
         return null;
     }
+}
+
+/** The MCP method behind a tool PilotSwarm registers for it (a sandbox serves the method): server is the canonical id. */
+export interface McpToolOrigin { readonly server: string; readonly tool: string }
+const MCP_TOOL_ORIGIN = Symbol("pilotswarm.mcpToolOrigin");
+const mcpToolOrigins = new WeakMap<object, McpToolOrigin>();
+
+/** @internal A copy of a registered tool that takes the row of its MCP method, never a "tool:" row of its name. */
+export function markMcpToolOrigin<T extends object>(tool: T, origin: McpToolOrigin): T {
+    const token = Object.freeze({});
+    mcpToolOrigins.set(token, Object.freeze({ server: origin.server, tool: origin.tool }));
+    const copy = { ...tool } as T;
+    Object.defineProperty(copy, MCP_TOOL_ORIGIN, { value: token, enumerable: true, configurable: false, writable: false });
+    return copy;
+}
+
+function mcpToolOrigin(tool: unknown): McpToolOrigin | null {
+    const token = tool && typeof tool === "object" ? (tool as Record<symbol, unknown>)[MCP_TOOL_ORIGIN] : undefined;
+    return token && typeof token === "object" ? mcpToolOrigins.get(token) ?? null : null;
+}
+
+/**
+ * The row of an MCP method that a sandbox serves. The server's identityContexts restrict it, as on the worker, and a
+ * method that runs as an owner-bound identity is for nobody: a sandbox holds no owner's token.
+ */
+function sandboxMcpBinding({ server, tool }: McpToolOrigin): EffectiveToolIdentityDeclaration | null {
+    const row = mcpToolIdentityDeclaration(server, tool);
+    if (!row) return null;
+    const registry = identityRegistry();
+    const visibleTo = row.visibleTo.filter((caller) => mcpServerServes(server, caller)
+        && registry.get(row.runAs.kind === "inherit" ? caller : row.runAs.id)?.ownerBound === false);
+    return Object.freeze({ ...row, visibleTo: Object.freeze(visibleTo) });
 }
 
 /** SESSION-TOOL-BIND (Security finding 1): the session origin of a session's own tool, carried through wrapping. */

@@ -1,6 +1,7 @@
 /** The orchestration of a script state in a sandbox session, and the one execution of a step on a Worker. */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { DEFAULT_IDENTITY } from "../helpers/no-sandbox-catalog.mjs";
 import { registerWorkflow, WORKFLOW_ACTIVITIES, workflowSandboxScript } from "../../dist/workflow/runtime.js";
 
 const BASE = { runId: "run", nodeExecutionId: "nx", controllerInstanceId: "controller" };
@@ -108,7 +109,7 @@ test("a script that two deliveries wait for stops only when both are cancelled",
     const node = { id: "slow", type: "script", outcomes: ["next"], timeoutSeconds: 60, source: "await new Promise(resolve => setTimeout(resolve, 60_000));" };
     let entered;
     const started = new Promise(resolve => { entered = resolve; });
-    registerWorkflow({ registerActivity: (name, fn) => activities.set(name, fn), registerOrchestrationVersioned() {} }, { catalog: {}, enabled: () => true, resolveToolBinding: async () => null,
+    registerWorkflow({ registerActivity: (name, fn) => activities.set(name, fn), registerOrchestrationVersioned() {} }, { catalog: DEFAULT_IDENTITY, enabled: () => true, resolveToolBinding: async () => null,
         store: {
             readNodeExecution: async () => ({ nodeExecutionId: "nx", runId: "run", nodeId: "slow", ordinal: 1, nodeType: "script", state: "pending", scopeId: "root", kvRevision: null, input: {},
                 enteredAt: new Date() }),

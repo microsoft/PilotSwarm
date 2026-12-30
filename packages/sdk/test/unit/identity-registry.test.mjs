@@ -139,11 +139,11 @@ test("the fingerprint changes with the configuration, including the callables, a
 
 // ── Discovery ─────────────────────────────────────────────────────
 
-test("discovery: rows are exactly {id,label,default}, default first then id ascending", () => {
+test("discovery: rows are exactly {id,label,default}, and sandbox: false when owner-bound; default first then id ascending", () => {
     fresh(); registerTwo(); const reg = sealIdentityRegistry({ env: {} });
     assert.deepEqual(reg.listBindable(ANDREW, LIST), { identities: [
         { id: "cluster", label: "As Cluster", default: true },
-        { id: "user", label: "As Me", default: false },
+        { id: "user", label: "As Me", default: false, sandbox: false },
     ] });
 });
 
@@ -177,7 +177,7 @@ test("discovery filters before prerequisites; denied ids leave no trace", () => 
 
 test("discovery: a hidden default is not replaced; a deny-all is 200-shaped empty", () => {
     fresh(); registerTwo({ clusterCanBind: () => false }); let reg = sealIdentityRegistry({ env: {} });
-    assert.deepEqual(reg.listBindable(ANDREW, LIST), { identities: [{ id: "user", label: "As Me", default: false }] });
+    assert.deepEqual(reg.listBindable(ANDREW, LIST), { identities: [{ id: "user", label: "As Me", default: false, sandbox: false }] });
     fresh(); registerTwo({ clusterCanBind: () => false, userCanBind: () => false }); reg = sealIdentityRegistry({ env: {} });
     assert.deepEqual(reg.listBindable(ANDREW, LIST), { identities: [] });
 });
@@ -195,7 +195,7 @@ test("bind prerequisite: only BIND_SETUP_REQUIRED with the fixed fix; provider t
     registerTwo({ prerequisite: () => ({ ok: false, code: BIND_SETUP_REQUIRED }) });
     let reg = sealIdentityRegistry({ env: {} });
     assert.deepEqual(reg.listBindable(ANDREW, LIST).identities[1], {
-        id: "user", label: "As Me", default: false, available: false, unavailableReason: BIND_SETUP_REQUIRED, fix: BIND_SETUP_FIX,
+        id: "user", label: "As Me", default: false, sandbox: false, available: false, unavailableReason: BIND_SETUP_REQUIRED, fix: BIND_SETUP_FIX,
     });
     assert.deepEqual(code(() => reg.resolveCreate({ identityId: "user" }, ANDREW, REST)),
         { code: "IDENTITY_UNAVAILABLE", status: 409, message: "Identity setup is incomplete.", fix: BIND_SETUP_FIX });
@@ -614,7 +614,7 @@ test("description: optional display text, trimmed 1-200 characters without contr
     assert.deepEqual(reg.listBindable(ANDREW, LIST).identities, [
         { id: "cluster", label: "As Cluster", default: true, description: "Tools use the deployment's own credentials." },
         { id: "edge", label: "Edge", default: false, description: "y".repeat(200) },
-        { id: "user", label: "As Me", default: false },
+        { id: "user", label: "As Me", default: false, sandbox: false },
     ]);
 });
 
@@ -626,7 +626,7 @@ test("description: an unavailable row carries its description next to the fixed 
     declareNoInteractionPolicy();
     const reg = sealIdentityRegistry({ env: {} });
     assert.deepEqual(reg.listBindable(ANDREW, LIST).identities[1], {
-        id: "user", label: "As Me", default: false, description: "Tools act as you.", available: false, unavailableReason: BIND_SETUP_REQUIRED, fix: BIND_SETUP_FIX,
+        id: "user", label: "As Me", default: false, description: "Tools act as you.", sandbox: false, available: false, unavailableReason: BIND_SETUP_REQUIRED, fix: BIND_SETUP_FIX,
     });
 });
 

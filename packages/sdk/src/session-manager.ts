@@ -3,7 +3,7 @@ import { CapabilityCatalog, capabilityHash, ownedAndStaticCapabilityInventory, w
 import { declareBuiltinToolIdentities, identityRegistry, isBuiltinToolDefinition, packageToolOrigin, mcpCanonicalServerId as mcpCanonicalServerIdFor, mcpDeclaredToolNames, mcpPublishedBinding, mcpStdioRunAsConflict, mcpTransportBindingOf } from "./identity-registry.js";
 import { boundSessionIdentity, resolveSessionIdentityId, storedIdentityBinding } from "./identity-sessions.js";
 import { listLogicalIdentities, LogicalIdentityCatalogError, LOGICAL_IDENTITY_BINDING_UNRESOLVED, LOGICAL_IDENTITY_OWNER_UNKNOWN, type LogicalIdentityCatalog, type LogicalIdentityPickerContext } from "./logical-identity-catalog.js";
-import { cliBuiltinIdentityBinding, defaultOnlyCallerIdentity, evaluateToolIdentity, mcpPreCallDecision, mcpToolIdentityDecision, TOOL_CALLER_DENIED, toolIdentityBinding, toolIdentityHookDecision, markSessionToolOrigin, type McpSessionServers, type SessionToolBindingView } from "./tool-identity-check.js";
+import { cliBuiltinIdentityBinding, defaultOnlyCallerIdentity, evaluateToolIdentity, mcpPreCallDecision, mcpToolIdentityDecision, TOOL_CALLER_DENIED, toolIdentityBinding, toolIdentityHookDecision, markMcpToolOrigin, markSessionToolOrigin, type McpSessionServers, type SessionToolBindingView } from "./tool-identity-check.js";
 import { cliToolsOfPermissionKind, COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
 import { systemSender } from "./message-sender.js";
 import { bindCapabilities, nextCapabilityState, validatePackageRequest } from "./capability-runtime.js";
@@ -140,6 +140,7 @@ import {
     formatManagedToolResultForModel,
     listNamesTool,
     mcpToolNames,
+    sandboxMcpToolName,
     prepareManagedToolsForSdkVersion,
     READ_ONLY_NATIVE_TASK,
     readManagedOutputPage,
@@ -7019,16 +7020,23 @@ export class SessionManager {
                 })))
             : [];
 
+        // A sandbox names a method "<server>-<method>". Exactly one declared method must have that name; otherwise it has no row.
+        const sandboxMcpOrigin = (serverName: string, name: string) => {
+            const server = canonicalMcpServerId(serverName) ?? "";
+            const [, asked] = mcpToolNames(serverName, name);
+            const methods = mcpDeclaredToolNames(server).filter((method) => mcpToolNames(serverName, sandboxMcpToolName(serverName, method))[1] === asked);
+            return { server, tool: methods.length === 1 ? methods[0]! : "" };
+        };
         const managedProxiedMcpTools = managedRoutingTable
             ? managedRoutingTable.admittedManagedMcpTools
                 .filter((desc) => !routedUserAndAttached.some((t: any) => t.name === desc.name)
                     && !managedBuiltInOverrideTools.some((t: any) => t.name === desc.name))
-                .map((desc) => wrapManagedTool({
+                .map((desc) => markMcpToolOrigin(wrapManagedTool({
                     name: desc.name,
                     description: desc.description ?? `Managed sandbox MCP tool ${desc.name}`,
                     parameters: desc.inputSchema ?? desc.parameters ?? EMPTY_MANAGED_TOOL_SCHEMA,
                     handler: async () => "",
-                }))
+                }), sandboxMcpOrigin(desc.serverName, desc.name)))
             : [];
 
         // Managed-session-only trusted control tools for paging bounded output

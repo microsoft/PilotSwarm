@@ -168,9 +168,9 @@ function sandboxChoices(profiles, sandboxes) {
 
 /**
  * What the tab knows once the list is there, or null when there is nothing to choose. `selection`: what was selected before.
- * `mustChoose`: the server just refused the default. A default that is gone or not available selects nothing, never the Worker.
+ * `isChosen`: the person chose it; false for a default. `mustChoose`: the server just refused the default. A default that is gone or not available selects nothing, never the Worker.
  */
-export function readySandboxTab({ profiles, sandboxes, defaults, selection = null, mustChoose = false }) {
+export function readySandboxTab({ profiles, sandboxes, defaults, selection = null, mustChoose = false, isChosen = Boolean(selection) }) {
     const choices = sandboxChoices(profiles, sandboxes);
     const wanted = selection ?? defaults.effective;
     const found = choices.find((choice) => toolsSandboxSelectionsEqual(choice.selection, wanted));
@@ -179,7 +179,7 @@ export function readySandboxTab({ profiles, sandboxes, defaults, selection = nul
     if (choices.length === 1 && selected) return null;
     const name = !isDefault ? "The sandbox that you chose" : defaults.user ? "Your default sandbox" : "The default sandbox";
     return {
-        status: "ready", choices, defaults, selectedId: selected?.id ?? null, detail: null,
+        status: "ready", choices, defaults, selectedId: selected?.id ?? null, isChosen, detail: null,
         missing: selected ? null : `${name} ${found ? "is not available" : "no longer exists"}.`,
     };
 }
@@ -190,6 +190,21 @@ export function sandboxTabWhenOff(selection) {
     return {
         status: "ready", choices: [WORKER_CHOICE], defaults: { deployment: WORKER_CHOICE.selection, user: null, effective: WORKER_CHOICE.selection },
         selectedId: isWorker ? WORKER_CHOICE.id : null, detail: null, missing: isWorker ? null : "Sandboxes are off for you now.",
+    };
+}
+
+/**
+ * The tab as the chosen identity sees it. An identity that takes no sandbox (`sandbox: false` in the list of identities) runs
+ * on the Worker: a default does not apply to it, and a sandbox that the person chose blocks Create until they change it.
+ */
+export function dialogSandbox(modal) {
+    const { sandbox, identity } = modal ?? {};
+    if (sandbox?.status !== "ready" || identity?.options?.find((row) => row.id === identity.selectedId)?.sandbox !== false) return sandbox;
+    return {
+        ...sandbox, missing: null, defaults: { ...sandbox.defaults, effective: WORKER_CHOICE.selection, user: null },
+        selectedId: sandbox.isChosen ? sandbox.selectedId : WORKER_CHOICE.id,
+        choices: sandbox.choices.map((choice) => (choice.kind === "null" ? choice
+            : { ...choice, unavailable: "The chosen identity cannot use a sandbox. Choose the Worker." })),
     };
 }
 

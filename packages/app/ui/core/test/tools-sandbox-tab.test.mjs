@@ -313,3 +313,29 @@ test("the sandbox's home says which one folder it can write", () => {
     ] });
     assert.deepEqual(folders.map((folder) => folder.accessLabel), ["read-only, except .sandbox/aks", "read-only", "read-write"]);
 });
+
+test("an identity that takes no sandbox gets the Worker: the default does not apply, and a chosen sandbox blocks Create", async () => {
+    const identities = [{ id: "cluster", label: "As Cluster", default: true }, { id: "me", label: "As Me", default: false, sandbox: false }];
+    const start = async () => {
+        const ui = setup({ user: LINUX, listBindableIdentities: async () => ({ identities }) });
+        await open(ui);
+        const identity = (selectedId) => ui.store.dispatch({ type: "ui/modal", modal: { ...ui.modal(), identity: { ...ui.modal().identity, selectedId } } });
+        return { ...ui, identity };
+    };
+    const untouched = await start();
+    assert.equal(untouched.tab().line.name, "Linux sandbox");
+    untouched.identity("me");
+    assert.deepEqual([untouched.tab().line.name, untouched.tab().line.mark, untouched.tab().block], ["Worker", "default", null]);
+    await untouched.controller.confirmModal();
+    assert.deepEqual(untouched.created, [["generic", WORKER]]);
+
+    const chosen = await start();
+    await chosen.controller.selectSandboxTabChoice("dedicated:linux");
+    chosen.identity("me");
+    assert.match(chosen.tab().block, /cannot use a sandbox/);
+    await chosen.controller.confirmModal();
+    assert.deepEqual(chosen.created, []);
+    chosen.identity("cluster");
+    await chosen.controller.confirmModal();
+    assert.deepEqual(chosen.created, [["generic", LINUX]]);
+});

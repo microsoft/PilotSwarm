@@ -402,7 +402,8 @@ declareMcpToolIdentities({
 
 `GET /api/v1/identities/bindable` (portal RPC `listBindableIdentities`, MCP `list_bindable_identities`) lists the
 identities the caller may bind, default first: `{ identities: [{ id, label, default, description? }] }`. `description`
-is present only when the registration gave one. A row whose bind prerequisite fails adds `available: false`,
+is present only when the registration gave one. `sandbox: false` marks an identity whose sessions cannot use a tool sandbox
+(an owner-bound identity). A row whose bind prerequisite fails adds `available: false`,
 `unavailableReason: "BIND_SETUP_REQUIRED"` and the fixed `fix` text. A create names its identity with one
 `identity` logical name on the named create operations (below); an unknown or unauthorized name is the same
 `403 IDENTITY_NOT_BINDABLE`. Session views carry `identityId`, `identityLabel`

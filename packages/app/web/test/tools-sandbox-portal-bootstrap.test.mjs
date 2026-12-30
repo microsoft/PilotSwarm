@@ -217,6 +217,7 @@ test("M9: real PortalRuntime redacts shared sandboxName for non-owners", async (
 
     const sessionRecord = {
         sessionId: "sess-ana-1",
+        identityMode: "default",
         title: "Fix totals",
         status: "idle",
         visibility: "shared_read",
@@ -231,11 +232,13 @@ test("M9: real PortalRuntime redacts shared sandboxName for non-owners", async (
     runtime.started = true;
     runtime.authz = { ...runtime.authz, enforce: true };
     runtime.transport.mgmt.getSession = async (id) => (id === "sess-ana-1" ? { ...sessionRecord } : null);
+    runtime.transport.getSessionIdentities = async (ids) => new Map(ids.map((id) => [id, { mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" }]));
     runtime.transport.mgmt.listSessionsVisible = async () => [{ ...sessionRecord }];
     runtime.transport.mgmt.listSessionsPage = async () => ({ sessions: [{ ...sessionRecord }], hasMore: false, nextCursor: null });
     runtime.transport.getSessionAccess = async (id, viewer) => (id === "sess-ana-1" ? {
         sessionId: "sess-ana-1",
         rootSessionId: "sess-ana-1",
+        identityMode: "default",
         isSystem: false,
         visibility: "shared_read",
         owner: sessionRecord.owner,

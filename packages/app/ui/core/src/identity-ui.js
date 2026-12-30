@@ -63,6 +63,7 @@ export function normalizeBindableIdentities(response) {
             description: textOrNull(row.description),
             notice: Array.isArray(row.notice) ? row.notice.map(textOrNull).filter(Boolean) : [],
             default: row.default === true,
+            sandbox: row.sandbox !== false,
             available: row.available !== false,
             unavailableReason: textOrNull(row.unavailableReason),
             fix: textOrNull(row.fix),

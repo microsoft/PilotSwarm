@@ -1885,16 +1885,16 @@ export class PortalRuntime {
     }
 
     async call(method, params = {}, authContext = null, callOptions = null) {
-        if (!IDENTITY_TOKEN_ROUTE_METHODS.has(method)) return this._callImpl(method, params, authContext);
+        if (!IDENTITY_TOKEN_ROUTE_METHODS.has(method)) return this._callImpl(method, params, authContext, callOptions);
         // Start-up, parameter checks and authorization on a token route are inside the fixed boundary.
         try {
-            return await this._callImpl(method, params, authContext);
+            return await this._callImpl(method, params, authContext, callOptions);
         } catch (error) {
             throw identityTokenRouteError(error);
         }
     }
 
-    async _callImpl(method, params = {}, authContext = null) {
+    async _callImpl(method, params = {}, authContext = null, callOptions = null) {
         await this.start();
         const safeParams = normalizeParams(params);
         const owner = normalizeSessionOwner(authContext);
@@ -1909,7 +1909,7 @@ export class PortalRuntime {
         // From the verified token only (auth/client-restriction.js); forwarded to every identity decision and create.
         const restrictedClient = isRestrictedClient(authContext);
         // REQ16 (team/owner/req/asme-visibility-rule): an owner-bound identity shows only where a person signed in, from the verified
-        // credential only. Discovery uses it; every create stamps it for the root's stored record (migration 0120).
+        // credential only. Discovery uses it; every create stamps it for the root's stored record (migration 0127).
         const person = personSignedIn(authContext);
         // R-Q1: a caller who is no signed-in person (an app-only service token) cannot create an owner-bound root either.
         const restriction = restrictedClient || !person ? { restrictedClient: true } : {};

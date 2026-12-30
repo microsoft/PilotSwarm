@@ -234,7 +234,7 @@ function createSharedHarness({ withContribution = false, windowsFolderOf = null 
                     workspace: opts.workspace,
                     toolsSandbox: opts.toolsSandbox,
                 });
-                const view = { sessionId, model: opts.model ?? "mock:model", status: "idle", toolsSandbox: bound };
+                const view = { sessionId, model: opts.model ?? "mock:model", status: "idle", identityMode: "default", toolsSandbox: bound };
                 sessions.set(sessionId, view);
                 return { sessionId, toolsSandbox: bound };
             },
@@ -245,7 +245,7 @@ function createSharedHarness({ withContribution = false, windowsFolderOf = null 
                     workspace: opts.workspace,
                     toolsSandbox: opts.toolsSandbox,
                 });
-                const view = { sessionId, agentId: agentName, model: opts.model ?? "mock:model", status: "idle", toolsSandbox: bound };
+                const view = { sessionId, agentId: agentName, model: opts.model ?? "mock:model", status: "idle", identityMode: "default", toolsSandbox: bound };
                 sessions.set(sessionId, view);
                 return { sessionId, toolsSandbox: bound };
             },

@@ -60,6 +60,7 @@ import {
 import {
     buildSharedSandboxPreJoinSummary,
     formatToolsSandboxWorkspace,
+    dialogSandbox,
     sandboxTabView,
 } from "./tools-sandbox.js";
 
@@ -10918,6 +10919,6 @@ export function selectAdminSandboxes(state) {
 export function selectSandboxTab(state) {
     const modal = state?.ui?.modal;
     if (modal?.type !== "sessionAgentPicker" || !modal.sandbox) return null;
-    return { isShown: modal.tab === "sandbox", ...sandboxTabView(modal.sandbox, buildSessionTitlesById(state)) };
+    return { isShown: modal.tab === "sandbox", ...sandboxTabView(dialogSandbox(modal), buildSessionTitlesById(state)) };
 }
 

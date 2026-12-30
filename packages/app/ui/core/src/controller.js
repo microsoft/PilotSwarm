@@ -41,6 +41,7 @@ import {
     formatToolsSandboxWorkspace,
     isToolsSandboxRefusalCode,
     readySandboxTab,
+    dialogSandbox,
     sandboxTabBlock,
     sandboxTabWhenOff,
     selectedSandboxChoice,
@@ -11317,7 +11318,7 @@ export class PilotSwarmUiController {
             const profiles = Array.isArray(profilesRes.profiles) ? profilesRes.profiles : [];
             const defaults = profilesRes.defaults || { deployment: { kind: "null" }, user: null, effective: { kind: "null" } };
             this._patchAdminSandboxes({ profiles, defaults });
-            show(readySandboxTab({ profiles, sandboxes, defaults, selection: chosen(), mustChoose }));
+            show(readySandboxTab({ profiles, sandboxes, defaults, selection: chosen(), mustChoose, isChosen: sandboxNow()?.isChosen ?? Boolean(selection) }));
             await this._loadSandboxTabDetail();
         } catch (error) {
             if (!isOpen()) return;
@@ -11365,7 +11366,7 @@ export class PilotSwarmUiController {
         if (modal?.type !== "sessionAgentPicker" || !modal.sandbox?.choices?.some((choice) => choice.id === id)) return;
         // A refusal of the choice before says nothing about this one.
         const error = isToolsSandboxRefusalCode(modal.error?.code) ? null : modal.error;
-        this.dispatch({ type: "ui/modal", modal: { ...modal, error, sandbox: { ...modal.sandbox, selectedId: id, detail: null } } });
+        this.dispatch({ type: "ui/modal", modal: { ...modal, error, sandbox: { ...modal.sandbox, selectedId: id, isChosen: true, detail: null } } });
         await this._loadSandboxTabDetail();
     }
 
@@ -13563,8 +13564,8 @@ export class PilotSwarmUiController {
             return;
         }
         if (modal.type === "sessionAgentPicker" && modal.sandbox && modal.tab === "sandbox") {
-            const choices = modal.sandbox.choices ?? [];
-            const current = choices.findIndex((choice) => choice.id === modal.sandbox.selectedId);
+            const { choices = [], selectedId } = dialogSandbox(modal);
+            const current = choices.findIndex((choice) => choice.id === selectedId);
             const next = current < 0 ? (delta > 0 ? 0 : choices.length - 1) : (current + delta + choices.length) % choices.length;
             void this.selectSandboxTabChoice(choices[next]?.id);
             return;
@@ -13814,7 +13815,7 @@ export class PilotSwarmUiController {
                 });
                 return;
             }
-            const block = sandboxTabBlock(modal.sandbox);
+            const block = sandboxTabBlock(dialogSandbox(modal));
             if (block) {
                 this.showSessionDialogTab("sandbox");
                 this.dispatch({ type: "ui/status", text: block });
@@ -13833,7 +13834,7 @@ export class PilotSwarmUiController {
             }
             const previousFocus = modal.previousFocus;
             const modalSnapshot = { ...modal, error: null };
-            const selection = selectedSandboxChoice(modal.sandbox)?.selection;
+            const selection = selectedSandboxChoice(dialogSandbox(modal))?.selection;
             const sessionOptions = { ...(modal.sessionOptions || {}), ...(selection ? { toolsSandbox: selection } : {}) };
             // Close immediately (matching main's New session UX for Worker and
             // happy-path users); reopen with preserved choices and coded refusal if create fails.

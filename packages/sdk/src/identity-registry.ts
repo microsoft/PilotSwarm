@@ -459,8 +459,8 @@ export type CrossTreeMessagePredicate = (parties: CrossTreeMessageParties) => bo
 const MESSAGE_KINDS: ReadonlySet<string> = new Set(["send", "request", "response", "input"]);
 
 export interface ListBindableIdentitiesResult {
-    identities: Array<{ id: string; label: string; default: boolean; description?: string; notice?: readonly string[] }
-        | { id: string; label: string; default: boolean; description?: string; notice?: readonly string[]; available: false; unavailableReason: typeof BIND_SETUP_REQUIRED; fix: typeof BIND_SETUP_FIX }>;
+    identities: Array<{ id: string; label: string; default: boolean; description?: string; notice?: readonly string[]; sandbox?: false }
+        | { id: string; label: string; default: boolean; description?: string; notice?: readonly string[]; sandbox?: false; available: false; unavailableReason: typeof BIND_SETUP_REQUIRED; fix: typeof BIND_SETUP_FIX }>;
 }
 
 /** Selectors a create request may carry. Only presence counts: an omitted field is not false. */
@@ -766,7 +766,7 @@ function fnSource(fn: unknown): string | null {
 
 /** The shape of a provider binding key a session tree is pinned to (CMS 0121). Legacy keys only come from the migration. */
 export const IDENTITY_BINDING_KEY_PATTERN = /^(ambient|owner-token-broker|custom:[0-9a-f]{64})$/;
-/** A proven legacy key: written by migration 0121 for a row that predates it, from the row's stored mode. */
+/** A proven legacy key: written by migration 0127 for a row that predates it, from the row's stored mode. */
 export const IDENTITY_LEGACY_BINDING_KEY_PATTERN = /^legacy:(ambient|owner-token-broker)$/;
 
 /**
@@ -964,7 +964,9 @@ function buildSealed(state: PendingState): SealedIdentityRegistry {
                 const rows = visible.map((identity) => {
                     const shown = { id: identity.id, label: identity.label, default: identity.default,
                         ...(identity.description !== undefined ? { description: identity.description } : {}),
-                        ...(identity.notice !== undefined ? { notice: identity.notice } : {}) };
+                        ...(identity.notice !== undefined ? { notice: identity.notice } : {}),
+                        // A tool sandbox never runs as the owner (ownerBoundSandboxRefusal): a picker then offers only the Worker.
+                        ...(identity.ownerBound ? { sandbox: false as const } : {}) };
                     return prerequisite(identity, principal, ctx)
                         ? shown
                         : { ...shown, available: false as const, unavailableReason: BIND_SETUP_REQUIRED, fix: BIND_SETUP_FIX };

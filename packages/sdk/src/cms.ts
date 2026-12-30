@@ -7344,6 +7344,10 @@ export class PgSessionCatalog implements SessionCatalog, ToolsSandboxCleanupStor
                      ON CONFLICT (marker_key) DO NOTHING`,
                 );
                 return { ok: true, missingLifetimeIds: 0, missingBindings: 0 };
+            }).catch((error: any) => {
+                // A runtime login that may not write the marker: the worker names it and does not start.
+                if (error?.code === "42501") return { ok: false, missingLifetimeIds: 0, missingBindings: 0, missingMarker: true };
+                throw error;
             });
         }
 
