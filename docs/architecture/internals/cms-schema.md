@@ -38,9 +38,9 @@ seen, notes), the pin columns `session_definition_id` and `session_revision`, an
 the trigger `workflow_owner_session_ended`, in one transaction. Every statement
 is idempotent; fresh and existing databases converge to the same shape.
 
-Migrations `0115` and `0117` to `0125` add the tool sandboxes, and what their
+Migrations `0115`, `0117` to `0125` and `0128` add the tool sandboxes, and what their
 clean-up needs from the Workflow tables. See
-[Tool sandboxes](#tool-sandboxes-migrations-0115-to-0125).
+[Tool sandboxes](#tool-sandboxes-migrations-0115-to-0128).
 
 ## Table: `sessions`
 
@@ -150,7 +150,7 @@ Stop and Steer of a running turn
 in the same transaction; each worker listens on that channel with one
 connection and also looks every 5 s while a turn runs.
 
-## Tool sandboxes (migrations 0115 to 0125)
+## Tool sandboxes (migrations 0115 to 0128)
 
 How the code uses these tables, their states and their locks:
 [Tool sandboxes](../../sandboxes/internals.md).
@@ -168,6 +168,7 @@ How the code uses these tables, their states and their locks:
 | `0123` | The feature flag `sessions.tools_sandbox`, and `cms_feature_enabled` |
 | `0124` | `tools_sandboxes.over_at`, the scope `sandbox` of the clean-up, and the time of the last sweep |
 | `0125` | `extension_storage` |
+| `0128` | `managed_tool_calls.told_at` and `content_removed_at`, two indexes for the Cleanup run, and the triggers that set `told_at` when a session is deleted |
 
 `0115` has the `minCompatibleVersion` `0115`.
 
@@ -213,7 +214,7 @@ One row for each lifetime of each session, with the key `(session_id, lifetime_i
 
 ### Table: `managed_tool_calls`
 
-One row per tool call in a sandbox, with the key `(sandbox_id, lifetime_id, role, call_id)`. Rows stay for good, with arguments and results.
+One row per tool call in a sandbox, with the key `(sandbox_id, lifetime_id, role, call_id)`. The [Cleanup run](../../sandboxes/internals.md#when-a-call-loses-its-content) removes the content of a row when nobody needs it any more.
 
 | Column | Type | Notes |
 |---|---|---|
@@ -230,6 +231,8 @@ One row per tool call in a sandbox, with the key `(sandbox_id, lifetime_id, role
 | `cancel_requested_at` | TIMESTAMPTZ | somebody ordered its end |
 | `outcome` / `exit_code` / `output_handle` | JSONB / INTEGER / TEXT | the result |
 | `job_observed_at` | TIMESTAMPTZ | 0117: when the Cleanup run last asked about it |
+| `told_at` | TIMESTAMPTZ | 0128: since when the result is in a saved conversation. NULL: a next turn can still need the row. `-infinity`: the session is deleted |
+| `content_removed_at` | TIMESTAMPTZ | 0128: since when the arguments, the result, the output handle and the pinned context are removed. Key, state, times, exit code and checksums stay |
 | `created_at` / `updated_at` | TIMESTAMPTZ | |
 
 ### Table: `checkout_writer_leases`
@@ -277,6 +280,7 @@ The queue of releases that a provider must confirm. It has no foreign key, so a 
 | `cms_create_session`, `cms_create_workflow_session` | The first one gives a restored row a new `lifetime_id`. The second one stays insert-only, and sets `system_ref` |
 | `trg_tools_sandbox_require_binding` | At commit, gives a new or restored session without a binding the Worker. It refuses this for a session that had a sandbox, and for a child of a session with one |
 | `trg_tools_sandbox_session_soft_delete`, `trg_tools_sandbox_session_purge` | Call `cms_tools_sandbox_enqueue_session_cleanup`: the member leaves, and a Dedicated sandbox is deleted |
+| `trg_tools_sandbox_z_end_calls`, `trg_tools_sandbox_z_end_calls_purge` | The delete of a session sets `told_at` of its calls to the past. The `z` lets them run after the two triggers above, which take the locks of the sandbox first |
 | `trg_tools_sandbox_over`, `trg_tools_sandbox_pod_gone` | Write the one row with the scope `sandbox` when a sandbox is released or deleted, after its last pod is gone |
 | `cms_feature_enabled(key, provider, subject)` | The stored feature flag for one person |
 | `cms_extension_storage_commit(…)` | Checks and writes entries of one extension in one step |

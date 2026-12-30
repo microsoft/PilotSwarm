@@ -87,6 +87,46 @@ describe("the turn activity says whether the model got the prompt", () => {
         } finally { fs.rmSync(root, { recursive: true, force: true }); }
     });
 
+    /** Runs one turn. Says in which order the conversation was saved and the rows were marked, and with which words. */
+    async function toldAfter(result, { saves = true, sandboxed = true, store = true, row = { lifetimeId: "life-1" } } = {}) {
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), "ps-told-"));
+        try {
+            const sessionStateDir = path.join(root, "state"), order = [];
+            fs.mkdirSync(path.join(sessionStateDir, "s"), { recursive: true });
+            const sessionStore = new FilesystemSessionStore(path.join(root, "store"), sessionStateDir);
+            const commit = sessionStore.commitSnapshot.bind(sessionStore);
+            sessionStore.commitSnapshot = async (...args) => { if (order.at(-1) !== "save") order.push("save"); if (!saves) throw new Error("the disk is full"); return await commit(...args); };
+            await makeRunTurnHarness({
+                ...(store ? { sessionStore, sessionStateDir } : {}), sessionExtras: { hasToolsSandbox: () => sandboxed },
+                catalogExtras: { getSession: vi.fn(async () => ({ sessionId: "s", ...row })), markToolsSandboxCallsTold: vi.fn(async (...args) => { order.push(args.join(" ")); return 1; }) },
+                turn: async () => {
+                    fs.writeFileSync(path.join(sessionStateDir, "s", "workspace.yaml"), "id: s\n");
+                    fs.writeFileSync(path.join(sessionStateDir, "s", "events.jsonl"), "{}\n");
+                    return result;
+                },
+            }).runTurn("s", { turnIndex: 3, transcriptEpoch: 1, turnName: "1.3-b", snapshot: { turnKey: "turn-1" } }).catch(() => {});
+            return order;
+        } finally { fs.rmSync(root, { recursive: true, force: true }); }
+    }
+    const WELL = { type: "completed", content: "ok", events: [] }, TOLD = "s life-1 1.3-b 1.3";
+
+    it.each([
+        ["ended well", WELL, true], ["waits for a timer", { type: "wait", seconds: 60, reason: "later", events: [] }, true],
+        ["failed", { type: "error", message: "boom" }, false], ["never sent its prompt", { type: "error", message: "before", notRun: true }, false],
+        ["was stopped", { type: "stopped", reason: "enough" }, false], ["lost its conversation", { type: "error", message: "Connection is closed.", transportLoss: true }, false],
+    ])("the rows of the sandbox commands are not needed any more only when the turn %s", async (_what, result, told) => {
+        // TLA+: docs/formal/tools-sandbox/ToolsSandboxCallEnd.tla ModelEnds
+        expect((await toldAfter(result)).filter((step) => step !== "save")).toEqual(told ? [TOLD] : []);
+    });
+
+    it("they are still needed when nothing proves that the conversation is saved, when nobody knows the lifetime of the session, or on the Worker", async () => {
+        expect(await toldAfter(WELL)).toEqual(["save", TOLD]);
+        expect(await toldAfter(WELL, { saves: false })).toEqual(["save"]);
+        expect(await toldAfter(WELL, { store: false })).toEqual([]);
+        expect(await toldAfter(WELL, { row: {} })).toEqual(["save"]);
+        expect(await toldAfter(WELL, { sandboxed: false })).toEqual(["save"]);
+    });
+
     it("a Stop says whether it came before the model got the prompt", async () => {
         const extras = { managerExtras: { sandboxRestartNoteSaved: vi.fn(async () => {}) }, sessionExtras: { closeWorkflowTools: vi.fn(), endSandboxCommandsOfTurn: vi.fn(async () => {}) } };
         const store = (stopped, activeTurnIndex) => ({ getSession: vi.fn(async () => ({ sessionId: "s", activeTurnIndex })), turnStart: vi.fn(async () => ({ controls: [], stopped })),

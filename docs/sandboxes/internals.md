@@ -2,7 +2,7 @@
 
 This page is for you if you change the code of tool sandboxes for the first time. Each part explains a problem, how the code solves it, and the **promise** that your change must not break.
 
-Read [Brain and hands](./brain-and-hands.md) first for the idea, and [Tool sandboxes](./architecture.md) for the overview. The exact columns are in the [CMS schema](../architecture/internals/cms-schema.md#tool-sandboxes-migrations-0115-to-0125). The contract of a provider is in the [provider reference](./provider-reference.md).
+Read [Brain and hands](./brain-and-hands.md) first for the idea, and [Tool sandboxes](./architecture.md) for the overview. The exact columns are in the [CMS schema](../architecture/internals/cms-schema.md#tool-sandboxes-migrations-0115-to-0128). The contract of a provider is in the [provider reference](./provider-reference.md).
 
 ## The main idea
 
@@ -298,6 +298,30 @@ unknown     Nobody can say. For example, the tool program in the pod
 ```
 
 The second column decides two things. While something runs, the pod is not idle, so PilotSwarm does not stop it. While something can still change files, the call keeps its clone lock.
+
+#### When a call loses its content
+
+One day after nobody needs it any more, the Cleanup run removes the arguments, the result and the pinned context of a call (`emptyToolsSandboxCalls`). They can hold source code and secrets, and they are most of the size. The row stays, with its key, its state, its times and its checksums. It has about 0.8 KB with its indexes.
+
+The row must stay, because the same request can come again, for example after a lost answer. It then finds the row and starts nothing. It gets the old state and "Its result is no longer kept", with the code `OUTPUT_EXPIRED`. So does each other place that tells how a call ended (`wordsWithoutContent`). Nobody ever gets an empty result as a success. A call that never had a result keeps its words, because `outcome.end` stays.
+
+A row is emptied when all four answers are yes:
+
+| Question | Who needs the content before |
+|---|---|
+| Is the call over, with all its processes? | A late result |
+| Is its result in a saved conversation for one day? | A turn that starts again, or a message that waits for its folder. The next model gets the list of what already ran |
+| Does no clone lock name it? | The end of the lock reads the folders from the context |
+| Is there no long output that the agent can still read? | The agent reads the rest from the pod |
+
+The column `told_at` answers the second question. The Worker sets it after it saved the conversation of a turn that ended well. A turn that failed or was stopped does not set it. It names the lifetime of the session too, because a session that was deleted and restored has the same ID and starts its turns again. If nothing proves that the conversation is saved, for example with a session store that has no versions, nobody sets it, and the content stays with the session. A call of a Workflow step or of the portal has no turn and counts from its end.
+
+Only two kinds of rows are **deleted**, after they are emptied:
+
+- **The calls of a deleted session.** Its day is over at once, and each row goes as soon as its command has ended. Nobody can use the keys again, because a session that is restored has a new lifetime.
+- **Reads of the portal, such as Git status, 7 days after their end.** An open Workspace tab makes about 3,000 of them in a day. This is safe only for them. Each look has a random ID of its own. A client repeats it within seconds, and each request has a time limit. So after 7 days no key comes back, and nobody holds a late answer. A change that a person makes in the portal, such as "Put them back", and a command of an agent stay until their session is deleted.
+
+An older Worker or portal does not know the mark. During an update it can meet an emptied row only when a request comes again after more than a day. It starts nothing either. Its answer is then `PROVIDER_UNAVAILABLE` with an empty message.
 
 Three rules hold for every change of these two columns:
 

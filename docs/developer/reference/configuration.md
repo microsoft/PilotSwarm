@@ -47,6 +47,7 @@ AZURE_STORAGE_CONTAINER=copilot-sessions
 # PILOTSWARM_WORKER_CONCURRENCY=2
 # PILOTSWARM_TURN_TIMEOUT_MS=1200000
 # PILOTSWARM_COPILOT_CLIENT_IDLE_STOP_MS=30000
+# PILOTSWARM_TOOLS_SANDBOX_CALL_RETENTION_HOURS=24
 # PILOTSWARM_COPILOT_RUNTIME_OOM_SCORE_ADJ=1000
 ```
 
@@ -346,6 +347,15 @@ Duroxide runtime concurrency, and process-wide worker limits.
   `PilotSwarmWorker({ copilotClientIdleStopMs })` option takes precedence. It
   is parsed the same way, except that a number is rounded down, and an
   invalid option falls back to the default, not to the env var.
+- `PILOTSWARM_TOOLS_SANDBOX_CALL_RETENTION_HOURS`
+  How long the arguments and the result of a finished sandbox command stay in the
+  database after the result is in a saved conversation. Then the Cleanup run
+  removes them. A small row stays until the session is deleted.
+  Default: `24`. Only a whole number of hours from 2 is accepted, because one
+  attempt of a Workflow step can live for 70 minutes; anything else logs a
+  warning and uses the default. The
+  `PilotSwarmWorker({ toolsSandboxCallRetentionHours })` option takes precedence.
+  See [What stays stored](../../sandboxes/operator-guide.md#what-stays-stored).
 - `PILOTSWARM_COPILOT_RUNTIME_OOM_SCORE_ADJ`
   Linux only. Gives each Copilot runtime the worker starts this
   `oom_score_adj`, a whole number from -999 to 1000. Unset by default: nothing

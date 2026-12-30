@@ -76,9 +76,17 @@ export function wordsWithoutResult(call: { readonly executionClass: ToolsSandbox
     return call.cancelRequested ? "Cancelled before it gave a result." : CALL_GAVE_NO_RESULT;
 }
 
+/** What a call says whose arguments and result are removed: how it ended. A call that never had a result says the same words as before. */
+export function wordsWithoutContent({ status, executionClass, outcome }: Pick<ManagedToolCallRecord, "status" | "executionClass" | "outcome">): string {
+    const end = (outcome as { readonly end?: string } | null)?.end;
+    if (end === "neverStarted") return CALL_DID_NOT_START;
+    if (end === "noResult") return wordsWithoutResult({ executionClass }, "exited");
+    return `This command ${status === "completed" ? "was completed" : status === "cancelled" ? "was cancelled" : "failed"} before. Its result is no longer kept.`;
+}
+
 export function entryOf(row: ManagedToolCallRecord): ReconciledCallEntry {
-    const { callId, turnId, sourceCallId, toolName, executionClass, status } = row;
-    const { error, end } = (status === "completed" ? {} : row.outcome ?? {}) as { readonly error?: string; readonly end?: "neverStarted" | "noResult" };
+    const { callId, turnId, sourceCallId, toolName, executionClass, status, contentRemoved } = row;
+    const { error, end } = { ...(status === "completed" ? {} : row.outcome ?? {}), ...(contentRemoved ? { error: wordsWithoutContent(row) } : {}) } as { readonly error?: string; readonly end?: "neverStarted" | "noResult" };
     return { callId, turnId, sourceCallId, toolName, executionClass, status,
         ...(status === "completed" ? { outcome: row.outcome as ToolsSandboxManagedResult } : {}),
         ...(error !== undefined ? { error } : {}), ...(end === "neverStarted" ? { didNotStart: true } : {}), ...(end === "noResult" && executionClass === "write" ? { wasCut: true } : {}) };

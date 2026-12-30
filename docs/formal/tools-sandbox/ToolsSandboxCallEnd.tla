@@ -28,6 +28,7 @@ CONSTANTS
     World,       (* what can go wrong. "kept": another session of a Shared sandbox keeps the pod in use, so no idle stop comes *)
     MaxCalls, MaxTurns, MaxPods, Attempts, Faults
 AllRules == {
+    "empty-told",      (* a row loses its content only after a turn that ended well, at least as new as the turn of the call *)
     "ask-on",          (* no answer writes nothing, and somebody asks again *)
     "mark-first",      (* an order to end is written down before it is sent *)
     "mark-again",      (* whoever asks sends the order again *)
@@ -68,7 +69,7 @@ AllRules == {
     "words-follow-tree"(* a command that was cut is told as "it may still run" until its processes are proven gone *)
     }
 ASSUME Without \subseteq AllRules
-ASSUME World \subseteq {"outage", "crash", "restart", "pod-dies", "stuck", "background", "late-worker", "stop", "stop-sandbox", "false-loss", "kept", "report", "mark-lost", "drain", "early-end", "late-close", "old-worker", "last-worker", "late-order", "session-ends", "refused", "gate", "regenerate", "late-end"}
+ASSUME World \subseteq {"outage", "crash", "restart", "pod-dies", "stuck", "background", "late-worker", "stop", "stop-sandbox", "false-loss", "kept", "report", "mark-lost", "drain", "early-end", "late-close", "old-worker", "last-worker", "late-order", "session-ends", "refused", "gate", "regenerate", "late-end", "empty"}
 Rule(r) == r \notin Without
 VARIABLES
     call, turn, pod,
@@ -78,11 +79,11 @@ VARIABLES
     faults
 vars == <<call, turn, pod, alive, net, other, faults>>
 Calls == 1..MaxCalls
-NoCall == [turn |-> 0, named |-> TRUE, pod |-> 0, start |-> 0, end |-> "none", tree |-> "none", mark |-> FALSE, told |-> {}, owed |-> FALSE, itself |-> FALSE, waits |-> FALSE, has |-> FALSE, missed |-> FALSE, ender |-> FALSE, wanted |-> FALSE, unsent |-> FALSE, spent |-> 0, read |-> "none",
+NoCall == [turn |-> 0, empty |-> FALSE, named |-> TRUE, pod |-> 0, start |-> 0, end |-> "none", tree |-> "none", mark |-> FALSE, told |-> {}, owed |-> FALSE, itself |-> FALSE, waits |-> FALSE, has |-> FALSE, missed |-> FALSE, ender |-> FALSE, wanted |-> FALSE, unsent |-> FALSE, spent |-> 0, read |-> "none",
            msg |-> "none", rec |-> "none", proc |-> "no", stuck |-> FALSE, ran |-> 0]
 Init ==
     /\ call = [c \in Calls |-> NoCall]
-    /\ turn = [n |-> 0, state |-> "idle", attempt |-> 0, held |-> FALSE, earlier |-> {}, lost |-> {}]
+    /\ turn = [n |-> 0, state |-> "idle", attempt |-> 0, held |-> FALSE, earlier |-> {}, lost |-> {}, good |-> 0]
     /\ pod = [n |-> 1, row |-> "running", start |-> 1] /\ alive = {1}
     /\ net = TRUE /\ other = FALSE /\ faults = 0
 TypeOK ==
@@ -100,6 +101,12 @@ Open(c) == Row(c) /\ (call[c].end = "pending" \/ call[c].tree # "exited")
 (* A turn finds its calls by its name. *)
 Own(c) == Row(c) /\ call[c].named /\ (call[c].turn = turn.n \/ (~Rule("name-ends-with-turn") /\ call[c].turn \in turn.earlier))
 Earlier(c) == Row(c) /\ call[c].turn \in turn.earlier
+(* The Cleanup pass removes the arguments and the result of a finished call ("empty"). Its row stays, so nothing runs a second time.
+   `good` is the last turn that ended well and saved its conversation. *)
+Empties(c) ==
+    /\ "empty" \in World /\ Row(c) /\ ~call[c].empty /\ call[c].end # "pending" /\ call[c].tree = "exited" /\ ~call[c].owed
+    /\ call[c].turn <= turn.good \/ ~Rule("empty-told")
+    /\ call' = [call EXCEPT ![c].empty = TRUE] /\ UNCHANGED <<turn, pod, alive, net, other, faults>>
 Holds(c) == Row(c) /\ (call[c].end = "pending" \/ (Rule("tree-holds") /\ call[c].tree # "exited"))
 Locked == \E c \in Calls : Holds(c)
 Same(c) == call[c].pod = pod.n /\ call[c].start = pod.start
@@ -124,7 +131,7 @@ Heard(c, k) == IF WaitsItself(c) /\ k.end # "pending" THEN [k EXCEPT !.read = Wo
 
 --------------------------------------------------------------------------
 (* The person and the turn *)
-NextTurn == [n |-> turn.n + 1, state |-> "start", attempt |-> 1, held |-> turn.held,
+NextTurn == [n |-> turn.n + 1, good |-> turn.good, state |-> "start", attempt |-> 1, held |-> turn.held,
               lost |-> turn.lost \cup (IF turn.state = "failed" THEN {turn.n} ELSE {}),
               earlier |-> turn.earlier \cup (IF turn.held \/ (turn.state = "failed" /\ Rule("failed-turn-told")) THEN {turn.n} ELSE {})]
 Message ==
@@ -144,8 +151,9 @@ StartModel ==
     /\ turn.state = "start" /\ \A c \in Calls : ~Waits(c)
     /\ turn' = [turn EXCEPT !.state = "model"]
     /\ call' = [c \in Calls |->
-         IF \/ (Own(c) \/ (Earlier(c) /\ Rule("earlier-names-listed"))) /\ Rule("list-of-calls")
-            \/ Row(c) /\ ~Own(c) /\ call[c].end # "result" /\ Open(c) /\ Rule("note-of-open")
+         IF ~call[c].empty /\
+            (\/ (Own(c) \/ (Earlier(c) /\ Rule("earlier-names-listed"))) /\ Rule("list-of-calls")
+             \/ Row(c) /\ ~Own(c) /\ call[c].end # "result" /\ Open(c) /\ Rule("note-of-open"))
          THEN [call[c] EXCEPT !.read = Words(call[c])] ELSE call[c]]
     /\ UNCHANGED <<pod, alive, net, other, faults>>
 (* The write that ends a turn is repeated until it succeeds, so an order in it is never lost. *)
@@ -201,7 +209,7 @@ SendAgain(c) ==
 (* "early-end": a sub-agent of the turn still waits for a command when the model has finished. *)
 ModelEnds ==
     /\ turn.state = "model" /\ ("early-end" \in World \/ \A c \in Calls : ~WaitsItself(c))
-    /\ turn' = [turn EXCEPT !.state = "idle", !.held = FALSE, !.earlier = {}, !.lost = {}]
+    /\ turn' = [turn EXCEPT !.state = "idle", !.held = FALSE, !.earlier = {}, !.lost = {}, !.good = IF "empty" \in World THEN turn.n ELSE 0]
     /\ call' = [c \in Calls |-> [EndsWithTurn(call[c]) EXCEPT !.waits = FALSE]]
     /\ UNCHANGED <<pod, alive, net, other, faults>>
 NextAttempt == IF turn.attempt < Attempts THEN [turn EXCEPT !.state = "start", !.attempt = @ + 1] ELSE [turn EXCEPT !.state = "failed"]
@@ -390,7 +398,7 @@ FindsLoss ==
 OtherBegins == ~other /\ ~Locked /\ other' = TRUE /\ UNCHANGED <<call, turn, pod, alive, net, faults>>
 OtherEnds == other /\ other' = FALSE /\ UNCHANGED <<call, turn, pod, alive, net, faults>>
 
-Step(c) == \/ PassEndsLeftover(c) \/ OldWorkerOrders(c) \/ LateOrder(c) \/ ClosesUnsent(c) \/ EnderCloses(c) \/ EnderDies(c) \/ GetsResult(c) \/ ClosesItself(c) \/ AnswersWithoutEnd(c) \/ Order(c) \/ Send(c) \/ SendAgain(c) \/ SendsEnd(c) \/ Answer(c) \/ SilenceCloses(c) \/ Tell(c)
+Step(c) == \/ Empties(c) \/ PassEndsLeftover(c) \/ OldWorkerOrders(c) \/ LateOrder(c) \/ ClosesUnsent(c) \/ EnderCloses(c) \/ EnderDies(c) \/ GetsResult(c) \/ ClosesItself(c) \/ AnswersWithoutEnd(c) \/ Order(c) \/ Send(c) \/ SendAgain(c) \/ SendsEnd(c) \/ Answer(c) \/ SilenceCloses(c) \/ Tell(c)
            \/ Arrive(c) \/ LoseRequest(c) \/ Finish(c) \/ ProcessEnds(c)
 Next == \/ Message \/ Regenerates \/ RefusedForGood \/ LateEnd \/ GateRefuses \/ StartModel \/ ModelEnds \/ Stop \/ SessionEnds \/ Reports \/ Drain \/ TimeLimit \/ Crash
         \/ \E c \in Calls : Step(c)
@@ -461,6 +469,7 @@ Wit_StoppedCommandLivesOn == ~(turn.state = "model" /\ \E c \in Calls : call[c].
                                                                           /\ call[c].proc = "runs" /\ call[c].read = "open")
 Wit_NamesOutliveAStop == ~(turn.state = "model" /\ turn.n = 3 /\ turn.lost = {1} /\ \E c \in Calls : call[c].turn = 1 /\ call[c].end = "result" /\ call[c].read = "ended")
 Wit_ResultAfterOutage == ~\E c \in Calls : call[c].end = "result" /\ faults > 0 /\ turn.attempt = 2
+Wit_Empties == \A c \in Calls : ~call[c].empty
 Wit_CutThenNextPod == ~(\E c \in Calls : call[c].end = "cut" /\ pod.n = 2 /\ turn.state = "model")
 Wit_NewTurnBesideOldCommand == ~(turn.state = "model" /\ \E c \in Calls : call[c].turn < turn.n /\ call[c].proc = "runs")
 =============================================================================

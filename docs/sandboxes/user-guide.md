@@ -225,6 +225,7 @@ Without this field, PilotSwarm uses your default, then the default of the deploy
 | `WORKSPACE_BUSY` | A running command blocks this action | Wait, end the command, or restart the sandbox |
 | `ALLOCATION_LOST` | The machine of the sandbox was lost | Nothing. The next command starts a new one |
 | `SANDBOX_DETACHED` | The session has lost its sandbox for good | Start a new session |
+| `OUTPUT_EXPIRED` | The same request ran more than a day ago, and its result is no longer kept. Nothing ran a second time | Look at the files, or ask again with a new request |
 | `SANDBOX_IN_USE` | Sessions still use this Shared sandbox | Detach or delete them first |
 | `VERSION_CONFLICT` | The sandbox was changed in the meantime | Refresh, then try again |
 

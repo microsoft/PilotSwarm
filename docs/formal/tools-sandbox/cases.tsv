@@ -420,6 +420,11 @@ tsbx.end.safe-held	tsbx.end.safe-held.cfg	ToolsSandboxCallEnd
 tsbx.end.live-held	tsbx.end.live-held.cfg	ToolsSandboxCallEnd
 tsbx.end.safe-late-end	tsbx.end.safe-late-end.cfg	ToolsSandboxCallEnd
 tsbx.end.fault.late-end-spares-newer	tsbx.end.fault.late-end-spares-newer.cfg	ToolsSandboxCallEnd
+tsbx.end.safe-empty	tsbx.end.safe-empty.cfg	ToolsSandboxCallEnd
+tsbx.end.safe-empty-pods	tsbx.end.safe-empty-pods.cfg	ToolsSandboxCallEnd
+tsbx.end.fault.empty-told	tsbx.end.fault.empty-told.cfg	ToolsSandboxCallEnd
+tsbx.end.fault.empty-told-held	tsbx.end.fault.empty-told-held.cfg	ToolsSandboxCallEnd
+tsbx.end.wit.empties	tsbx.end.wit.empties.cfg	ToolsSandboxCallEnd
 tsbx.end.fault.name-ends-with-turn	tsbx.end.fault.name-ends-with-turn.cfg	ToolsSandboxCallEnd
 tsbx.end.fault.earlier-names-listed	tsbx.end.fault.earlier-names-listed.cfg	ToolsSandboxCallEnd
 tsbx.end.fault.failed-turn-told	tsbx.end.fault.failed-turn-told.cfg	ToolsSandboxCallEnd
