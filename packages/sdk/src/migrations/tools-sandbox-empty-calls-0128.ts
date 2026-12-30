@@ -9,7 +9,7 @@
  *   0115, which takes the locks of the sandbox first.
  * - An index of the rows to empty, and one of the emptied rows to delete, each by the time that counts.
  *
- * The steps run one by one, because the indexes are built without a lock on the table. Each can run again.
+ * The steps run one by one, because `CREATE INDEX CONCURRENTLY` cannot run in a transaction. Reads and writes go on beside it. Each can run again.
  */
 export function toolsSandboxEmptyCallsMigration(schema: string): string[] {
     const s = `"${schema.replace(/"/g, '""')}"`;

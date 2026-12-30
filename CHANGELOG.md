@@ -9,8 +9,8 @@ indexes and two triggers for the removal below, and it can run before or after a
 migration with a lower number.
 
 **Rollback:** keep migration 0128 in place. An older worker empties nothing. If it
-finds an emptied row, it runs nothing a second time, but it answers
-`PROVIDER_UNAVAILABLE` with an empty message.
+finds an emptied row, it runs nothing a second time, but its error has no words:
+`CALL_OUTCOME_UNKNOWN` for a command that was cut, else `PROVIDER_UNAVAILABLE`.
 
 ### Old arguments and results of sandbox commands leave the database
 

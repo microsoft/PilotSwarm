@@ -273,6 +273,10 @@ it("a read of the portal gives the same answer for one day, then says that it is
         await one.set("content_removed_at = now() - interval '7 days'");
         expect([await empty(), await rows()]).toEqual([1, ["portal:put-back", "t:0.1:command"]]);
         expect([await empty(), x.sent.filter((id) => id === "portal:status").length]).toEqual([0, 1]);
+        // The row is gone, so the same ID is a new look now. A look changes nothing. The change of the person still runs only once.
+        expect([(await read()).result, x.sent.filter((id) => id === "portal:status").length]).toEqual(["output of portal:status", 2]);
+        await expect(one.run({ role: "control", callId: "portal:put-back" })).rejects.toMatchObject({ code: "OUTPUT_EXPIRED" });
+        expect(x.sent.filter((id) => id === "portal:put-back").length).toBe(1);
     });
 });
 
@@ -381,6 +385,20 @@ it("one step takes at most 500 rows, and waits for no row that somebody holds", 
             await holder.query("ROLLBACK");
             holder.release();
         }
+    });
+});
+
+it("many old rows that somebody still needs hold no younger one back", TIMEOUT, async () => {
+    await withStore(async ({ oldCommand, empty, query }) => {
+        const one = await oldCommand(), [{ call_id: first, original_allocation_id: machine, ...row }] = await one.rows();
+        const columns = Object.keys(row).filter((name) => !["created_at", "told_at", "output_handle"].includes(name)).join(", ");
+        // 20,000 commands of last month with a long output that the agent can still read, all older than the one that can go.
+        await query("UPDATE $S.tools_sandboxes SET allocation_id = $2 WHERE sandbox_id = $1", [one.sandboxId, machine]);
+        await query(`INSERT INTO $S.managed_tool_calls (call_id, original_allocation_id, told_at, output_handle, ${columns}) SELECT 'long:' || n, $2, now() - interval '30 days', 'long', ${columns} FROM $S.managed_tool_calls, generate_series(1, 20000) n WHERE call_id = $1`, [first, machine]);
+        expect([await empty(), (await one.full()).length, (await one.full()).includes(first)]).toEqual([1, 20_000, false]);
+        // They go when the machine is gone.
+        await query("UPDATE $S.tools_sandboxes SET allocation_id = NULL WHERE sandbox_id = $1", [one.sandboxId]);
+        expect(await empty()).toBe(500);
     });
 });
 

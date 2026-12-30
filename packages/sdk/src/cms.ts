@@ -10459,8 +10459,8 @@ export class PgSessionCatalog implements SessionCatalog, ToolsSandboxCleanupStor
     }
 
     /**
-     * Removes the arguments, the result and the context of finished calls that nobody needs any more, at most 500, and returns how many
-     * rows it changed. A row is emptied when all of this is true:
+     * Removes the arguments, the result and the context of finished calls that nobody needs any more, then deletes emptied rows. Each of the
+     * two statements takes at most 500 rows. Returns how many rows changed. A row is emptied when all of this is true:
      * - its end and the end of all its processes are proven, so no result can come;
      * - its result is in a saved conversation for `keptSeconds` (told_at). A call without a turn, of a Workflow step or of the portal,
      *   counts from its end: updated_at, or told_at when the row was closed for a machine that is gone. The delete of its session sets

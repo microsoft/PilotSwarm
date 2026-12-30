@@ -321,7 +321,7 @@ Only two kinds of rows are **deleted**, after they are emptied:
 - **The calls of a deleted session.** Its day is over at once, and each row goes as soon as its command has ended. Nobody can use the keys again, because a session that is restored has a new lifetime.
 - **Reads of the portal, such as Git status, 7 days after their content went.** An open Workspace tab makes about 3,000 of them in a day. This is safe only for them. Each look has a random ID of its own. A client repeats it within seconds, and each request has a time limit. So no key comes back, and nobody holds a late answer. **A client must not use the ID of an old look again:** 8 days after its end, the same ID is a new look. A change that a person makes in the portal, such as "Put them back", and a command of an agent stay until their session is deleted.
 
-An older Worker or portal does not know the mark. During an update it can meet an emptied row only when a request comes again after more than a day. It starts nothing either. Its answer is then `PROVIDER_UNAVAILABLE` with an empty message.
+An older Worker or portal does not know the mark. During an update it can meet an emptied row only when a request comes again after more than a day. It starts nothing either. Its error then has no words: `CALL_OUTCOME_UNKNOWN` for a command that was cut, else `PROVIDER_UNAVAILABLE`.
 
 Three rules hold for every change of these two columns:
 
