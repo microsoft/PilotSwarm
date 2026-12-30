@@ -1921,6 +1921,30 @@ test.describe("the folder on the disk of the sandbox", () => {
         await expect(page.getByText("Only the session's owner can see its folders.")).toHaveCount(0);
     });
 
+    test("two answers cross after an error: the older list does not hide that the person may not see it", async ({ page }) => {
+        const box = await openWork(page), denied = page.getByText("Only the session's owner can see its folders.");
+        let asked = 0, late;
+        await page.goto("about:blank");
+        await page.route("**/workspace/folders", async (route) => {
+            asked += 1;
+            if (asked === 1) return route.fulfill({ status: 504, json: { ok: false, error: { code: "WORKSPACE_FILES_TIMEOUT", message: "slow" } } });
+            if (asked === 2) { const old = box.folders(); await new Promise((resolve) => { late = resolve; }); return route.fulfill({ json: old }); }
+            return route.fulfill({ status: 403, json: { ok: false, error: { code: "FORBIDDEN", message: "no" } } });
+        });
+        await openWorkspace(page);
+        const again = page.locator(".ps-ws-pane").getByRole("button", { name: "Retry" });
+        await again.click();
+        await expect.poll(() => typeof late).toBe("function");
+        await again.click();
+        await expect(denied).toBeVisible();
+        const answered = page.waitForResponse("**/workspace/folders");
+        late();
+        await answered;
+        await page.waitForTimeout(400);
+        await expect(denied).toBeVisible();
+        await expect(box.chip).toHaveCount(0);
+    });
+
     test("asleep and awake again is the same folder: the open file stays", async ({ page }) => {
         const box = await openWork(page), viewer = page.locator(".ps-ws-viewer");
         await box.chip.click();

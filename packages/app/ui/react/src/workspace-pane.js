@@ -1069,8 +1069,11 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
             return result;
         } catch (error) {
             if (ask < foldersAnswered.current) return null;
+            const isDenied = [403, 404].includes(Number(error?.status));
+            // An error that shows, or that ends the access, counts as an answer: an older list must not hide it.
+            if (!quiet || isDenied) foldersAnswered.current = ask;
             if (!quiet) setInfoError(error);
-            else if ([403, 404].includes(Number(error?.status)) && liveFolders.current.length > 0) {
+            else if (isDenied && liveFolders.current.length > 0) {
                 // The person may not see the sandbox any more: everything goes, and the reason shows.
                 openToken.current += 1;
                 setLoadedSession(null);
