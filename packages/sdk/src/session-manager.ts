@@ -7606,6 +7606,8 @@ export class SessionManager {
                             console.warn(`[SessionManager] MCP server "${name}" not offered to native task ${agent.name}: ${normalizeError(error).message}`);
                         }
                     }
+                    // One whose package left while the others were opened is omitted, as one that does not open is.
+                    for (const [name, cfg] of Object.entries(native)) if (!this.describeMcpLaunch(cfg)) delete native[name];
                     assertNativeMcpEntries(native, (cfg) => this.describeMcpLaunch(cfg));
                     if (Object.keys(native).length) agent.mcpServers = native;
                     else delete agent.mcpServers;

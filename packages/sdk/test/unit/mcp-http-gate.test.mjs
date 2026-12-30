@@ -574,3 +574,11 @@ test("a package server is served the definition its session was composed with, u
     assert.equal(f.gate.describe(own.url), null, "it stays ended when the package comes back");
     assert.match(text(await rpc(later.url, callTool("read", 6))), /v=1/);
 });
+
+test("a package that leaves while the gate's listener starts gets no endpoint", async (t) => {
+    const f = await fixture(t, { rows: { ...ROWS, "pkg:kit/lookup": { tools: { read: { runAs: "default" } } } } });
+    registry.setMcpPackagesInService(["kit"]);
+    const opening = f.gate.open({ sessionId: "s1", server: "lookup", canonicalId: "pkg:kit/lookup", attached: { transport: "http", url: f.up.url } });
+    registry.setMcpPackagesInService([]);
+    await assert.rejects(opening, /left service; not offered/);
+});

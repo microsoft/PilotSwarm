@@ -388,6 +388,8 @@ export function createMcpHttpGate(options: McpHttpGateOptions): McpHttpGateHost 
             }
             try { new URL(published.binding.url); } catch { throw new Error(`MCP server "${request.server}" has no valid published URL; not offered.`); }
             const port = await ensureListening();
+            // The package may have left while the listener started: an endpoint opened now would miss that notice.
+            if (period !== mcpPackageServicePeriod(request.canonicalId)) throw new Error(`MCP server "${request.server}" left service; not offered.`);
             const path = `/mcp/${randomBytes(24).toString("base64url")}`;
             const methods = Array.isArray(request.methods) ? new Set(request.methods.filter((m) => typeof m === "string" && m !== "")) : null;
             if (methods && methods.size === 0) throw new Error(`MCP server "${request.server}": an endpoint with methods needs at least one; not offered.`);
