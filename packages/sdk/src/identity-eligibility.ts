@@ -17,9 +17,9 @@
 import { IDENTITY_DENIED_TOOLS, identityToolRoute, type IdentityToolFlags, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
 import { createHash } from "node:crypto";
 import { mcpAllowlistAdmits, type McpAllowlistAgent } from "./mcp-loader.js";
-import { mcpExecutorRoute } from "./mcp-dispatch.js";
+import { mcpExecutorRoute, mcpTargetHostAllowed } from "./mcp-dispatch.js";
 import { mcpToolIdentityDecision } from "./tool-identity-check.js";
-import { identityRegistry, mcpCanonicalServerId, mcpDeclaredToolNames, mcpPublishedBinding, mcpServerServes, toolIdentityDeclaration } from "./identity-registry.js";
+import { identityRegistry, mcpCanonicalServerId, mcpDeclaredToolNames, mcpPublishedBinding, mcpServerServes, mcpTransportBindingOf, toolIdentityDeclaration, type McpTransportBinding } from "./identity-registry.js";
 
 export interface RunAsMeAgentDef extends McpAllowlistAgent {
     /** The agent's declared tools; absent or null means none declared. */
@@ -31,8 +31,8 @@ export interface RunAsMeAgentDef extends McpAllowlistAgent {
      * own package ships). A resolved server the deployment catalog does not hold never runs as you, so it blocks.
      */
     resolvedMcpServers?: readonly string[] | null;
-    /** The methods configured for each resolved server that lists them. */
-    resolvedMcpTools?: Readonly<Record<string, readonly string[]>>;
+    /** The definition of each resolved server (never published). */
+    resolvedMcpConfigs?: Readonly<Record<string, any>>;
     /** The package a pinned revision belongs to: its rows govern the copy. */
     pinnedOf?: string | null;
 }
@@ -136,13 +136,14 @@ function rowAdmits(name: string, agent: RunAsMeAgentDef, id: string): boolean | 
  * the configured ones) that it admits and can run: an HTTP server also needs a credential route for the identity the method
  * runs as, as the dispatch gate does. A server that offers none is off for every identity alike, so it says nothing about this one.
  */
-function serverAdmits(server: string, id: string, configured?: readonly string[]): boolean {
-    const binding = mcpPublishedBinding(server)?.binding;
+function serverAdmits(server: string, id: string, configured?: readonly string[], binding: McpTransportBinding | undefined = mcpPublishedBinding(server)?.binding): boolean {
     const any = !configured || configured.includes("*");
     const methods = mcpDeclaredToolNames(server).filter((tool) => any || configured.includes(tool));
     return mcpServerServes(server, id) && (methods.length === 0 || methods.some((tool) => {
         const decision = mcpToolIdentityDecision({ server, tool, callerIdentityId: id });
-        return decision.ok && (binding?.transport !== "http" || mcpExecutorRoute(binding, decision.runAsIdentityId, server).kind !== "refused");
+        if (!decision.ok || binding?.transport !== "http") return decision.ok;
+        const route = mcpExecutorRoute(binding, decision.runAsIdentityId, server);
+        return route.kind === "owner" || route.kind === "provider" ? mcpTargetHostAllowed(binding.url, route.target) : route.kind !== "refused";
     }));
 }
 
@@ -181,10 +182,10 @@ export function staticRunAsMeSupport(opts: Omit<RunAsMeEligibilityOptions, "sour
             const members = cfg?.identityContexts ?? [];
             if (regularIdentities(judged)) return judged.every((id) => serverAdmits(server, id, cfg?.tools)) ? OK : { ok: false, reason: "does not serve this identity" };
             if (judged.length === 0 || !judged.every((id) => members.includes(id))) return { ok: false, reason: "does not serve this identity" };
-            // A server the agent only inherits is judged by its members alone; one it names must have a method for the identity.
-            if (agent.mcpServers?.includes(server) && !judged.every((id) => serverAdmits(server, id, cfg!.tools))) return { ok: false, reason: "does not serve this identity" };
             if (cfg!.allowedAgents && !mcpAllowlistAdmits(cfg!.allowedAgents, agent)) return { ok: false, reason: "restricted to other agents" };
             if (cfg!.credentialTarget && !opts.flags.relay) return { ok: false, reason: "needs user tokens, which are off on this deployment" };
+            // A server the agent only inherits is judged by its members alone; one it names must have a method for the identity.
+            if (agent.mcpServers?.includes(server) && !judged.every((id) => serverAdmits(server, id, cfg!.tools))) return { ok: false, reason: "does not serve this identity" };
             return OK;
         },
     };
@@ -215,7 +216,10 @@ export function runAsMeEligibility(agent: RunAsMeAgentDef | null, opts: RunAsMeE
             if (resolved.has(server) && regular) {
                 // A server of the agent's own package: its rows carry the package's id.
                 const own = mcpCanonicalServerId(server, policyPackageId(agent));
-                if (!opts.identityIds!.every((id) => serverAdmits(own, id, agent.resolvedMcpTools?.[server]))) blockers.push({ kind: "mcp", name: server, reason: "does not serve this identity" });
+                const cfg = agent.resolvedMcpConfigs?.[server];
+                let binding: McpTransportBinding | undefined;
+                try { binding = cfg && mcpTransportBindingOf(cfg); } catch { /* judged by the published one */ }
+                if (!opts.identityIds!.every((id) => serverAdmits(own, id, Array.isArray(cfg?.tools) ? cfg.tools : undefined, binding))) blockers.push({ kind: "mcp", name: server, reason: "does not serve this identity" });
                 continue;
             }
             if (resolved.has(server)) blockers.push({ kind: "mcp", name: server, reason: "a package server, which never runs with this identity" });

@@ -40,11 +40,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import {
-    MCP_DISPATCH_STALE, identityRegistry, mcpDeclaredToolNames, mcpPublishedBinding, mcpStdioHostExecutor, mcpToolPolicyGeneration,
-    mcpTransportBindingFingerprint, onMcpToolPolicyPublished, type McpTransportBinding,
+    MCP_DISPATCH_STALE, identityRegistry, mcpDeclaredToolNames, mcpStdioHostExecutor, mcpToolPolicyGeneration,
+    onMcpToolPolicyPublished, type McpTransportBinding, type PublishedMcpBinding,
 } from "./identity-registry.js";
 import { mcpToolIdentityDecision, TOOL_CALLER_DENIED } from "./tool-identity-check.js";
-import { classifyMcpMessage, mcpProtocolAdmission, MCP_ROUTE_UNSUPPORTED } from "./mcp-dispatch.js";
+import { classifyMcpMessage, mcpProtocolAdmission, mcpServingBinding, MCP_ROUTE_UNSUPPORTED } from "./mcp-dispatch.js";
 import { endMcpCallGrant, endMcpCallGrants, issueMcpCallGrant, MCP_CALL_GRANT_META_KEY } from "./mcp-call-grants.js";
 
 export const STDIO_HOST_SOCKET_ENV = "PILOTSWARM_STDIO_HOST_SOCKET";
@@ -125,6 +125,8 @@ export interface StdioHostIssueRequest {
     canonicalId: string;
     /** An attached "pkg:" server the published catalog does not hold: its capability source's definition. */
     attached?: McpTransportBinding;
+    /** `attached` is a pinned revision's own definition: it is used whatever is published for the id. */
+    exact?: boolean;
     /** The identity relay's socket and ticket for this session's server, if it has one (the only PILOTSWARM_* keys kept). */
     relayEnv?: Record<string, string>;
 }
@@ -284,6 +286,8 @@ export function createStdioHostRegistry(options: StdioHostRegistryOptions): Stdi
     const epochs = new Map<string, number>();
     /** The tool listing of each canonical server, from its first live process: discovery never starts a process. */
     const toolListings = new Map<string, unknown[]>();
+    /** A pinned revision's listing is its own, never the active one's. */
+    const listingKey = (request: StdioHostIssueRequest) => request.exact ? `${request.canonicalId}\u0000${mcpServingBinding(request)?.fingerprint}` : request.canonicalId;
     let nextClientId = 1;
     let netServer: net.Server | null = null;
     let listening: Promise<void> | null = null;
@@ -302,10 +306,8 @@ export function createStdioHostRegistry(options: StdioHostRegistryOptions): Stdi
 
     /** The launch definition and executor the published policy gives this host now (null: no host may run). */
     const currentBound = (request: StdioHostIssueRequest, identityId: string): Bound | null => {
-        let binding = mcpPublishedBinding(request.canonicalId);
-        if (!binding && request.canonicalId.startsWith("pkg:") && request.attached) {
-            try { binding = { binding: request.attached, fingerprint: mcpTransportBindingFingerprint(request.attached) }; } catch { binding = null; }
-        }
+        let binding: PublishedMcpBinding | null;
+        try { binding = mcpServingBinding(request); } catch { binding = null; }
         if (!binding || binding.binding.transport !== "stdio" || typeof binding.binding.command !== "string") return null;
         const executor = mcpStdioHostExecutor(request.canonicalId, identityId);
         return executor ? { binding: binding.binding, fingerprint: binding.fingerprint, executor } : null;
@@ -348,7 +350,7 @@ export function createStdioHostRegistry(options: StdioHostRegistryOptions): Stdi
             endMcpCallGrant(route.grantId, "completed");
             if (route.internal === "initialize") { proc.onInitialized?.(Object.hasOwn(message, "result") ? message.result : undefined); return; }
             if (route.internal === "tools/list") {
-                if (Array.isArray(message.result?.tools)) toolListings.set(host.request.canonicalId, message.result.tools);
+                if (Array.isArray(message.result?.tools)) toolListings.set(listingKey(host.request), message.result.tools);
                 return;
             }
             if (!route.client) return;
@@ -481,7 +483,7 @@ export function createStdioHostRegistry(options: StdioHostRegistryOptions): Stdi
                     host.initializeResult ??= result;
                     proc.state = "live";
                     rawWrite(proc, { jsonrpc: "2.0", method: "notifications/initialized" });
-                    if (!toolListings.has(host.request.canonicalId)) {
+                    if (!toolListings.has(listingKey(host.request))) {
                         const listId = proc.nextId++;
                         proc.pending.set(listId, { client: null, id: listId, internal: "tools/list" });
                         rawWrite(proc, { jsonrpc: "2.0", id: listId, method: "tools/list", params: {} });
@@ -566,7 +568,7 @@ export function createStdioHostRegistry(options: StdioHostRegistryOptions): Stdi
     /** A protocol answer while no process runs: the server's first listing, or its declared names, narrowed. */
     const idleAnswer = (host: Host, method: string, admitted: ReadonlySet<string>): unknown => {
         if (method === "tools/list") {
-            const listed = toolListings.get(host.request.canonicalId);
+            const listed = toolListings.get(listingKey(host.request));
             const tools = listed
                 ? listed.filter((tool: any) => admitted.has(tool?.name))
                 : [...admitted].sort().map((name) => ({ name, description: name, inputSchema: { type: "object", properties: {}, additionalProperties: true } }));
@@ -816,8 +818,7 @@ export function createStdioHostRegistry(options: StdioHostRegistryOptions): Stdi
             const value = Buffer.from(String(ticket ?? ""));
             const found = tickets.find((t) => t.expiresAt > now() && t.value.length === value.length && timingSafeEqual(t.value, value));
             if (!found) return null;
-            let binding = mcpPublishedBinding(found.request.canonicalId)?.binding ?? null;
-            if (!binding && found.request.canonicalId.startsWith("pkg:")) binding = found.request.attached ?? null;
+            let binding = mcpServingBinding(found.request)?.binding ?? null;
             if (binding && Object.keys(found.request.relayEnv ?? {}).length) {
                 // The launch definition the host would run: the binding's env plus this session's relay socket and ticket.
                 binding = { ...binding, env: { ...(binding.env ?? {}), ...found.request.relayEnv } };

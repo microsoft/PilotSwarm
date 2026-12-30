@@ -2979,7 +2979,7 @@ export class PilotSwarmWorker {
                     mcpServers: agent.mcpServers ?? null,
                     inheritDefaultMcpServers: agent.inheritDefaultMcpServers === true,
                     resolvedMcpServers: Object.keys(resolved ?? {}),
-                    resolvedMcpTools: Object.fromEntries(Object.entries(resolved ?? {}).flatMap(([server, cfg]: [string, any]) => (Array.isArray(cfg?.tools) ? [[server, [...cfg.tools]]] : []))),
+                    resolvedMcpConfigs: resolved ?? {},
                     pinnedOf: agent.pinnedOf ?? null,
                 };
             });

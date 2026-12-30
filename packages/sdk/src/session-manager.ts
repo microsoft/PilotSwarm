@@ -1,6 +1,6 @@
 import { foldersOfPod, onlyOptionalFoldersDiffer, sandboxFoldersRevision, startedWithoutFolders } from "./tools-sandbox-workspace.js";
 import { CapabilityCatalog, capabilityHash, ownedAndStaticCapabilityInventory, withWorkflowsOn, capabilityOwnership, visibleCapabilitySource, parseCapabilityRef, resolveCapabilitySource, workspaceCapabilityHits, type CapabilitySelection, type CapabilitySource, type CapabilityState } from "./capability-catalog.js";
-import { declareBuiltinToolIdentities, identityRegistry, isBuiltinToolDefinition, packageToolOrigin, mcpCanonicalServerId as mcpCanonicalServerIdFor, mcpDeclaredToolNames, mcpPublishedBinding, mcpStdioRunAsConflict, mcpTransportBindingOf } from "./identity-registry.js";
+import { declareBuiltinToolIdentities, identityRegistry, isBuiltinToolDefinition, packageToolOrigin, mcpCanonicalServerId as mcpCanonicalServerIdFor, mcpDeclaredToolNames, mcpStdioRunAsConflict, mcpTransportBindingOf } from "./identity-registry.js";
 import { boundSessionIdentity, resolveSessionIdentityId, storedIdentityBinding } from "./identity-sessions.js";
 import { listLogicalIdentities, LogicalIdentityCatalogError, LOGICAL_IDENTITY_BINDING_UNRESOLVED, LOGICAL_IDENTITY_OWNER_UNKNOWN, type LogicalIdentityCatalog, type LogicalIdentityPickerContext } from "./logical-identity-catalog.js";
 import { cliBuiltinIdentityBinding, defaultOnlyCallerIdentity, evaluateToolIdentity, mcpPreCallDecision, mcpToolIdentityDecision, TOOL_CALLER_DENIED, toolIdentityBinding, toolIdentityCallDecision, toolIdentityHookDecision, markMcpToolOrigin, markSandboxTool, markSessionToolOrigin, type McpSessionServers, type SessionToolBindingView } from "./tool-identity-check.js";
@@ -231,6 +231,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { identityMcpRelayServers, type IdentityMcpRelayHost } from "./identity-mcp-relay.js";
+import { mcpServingBinding } from "./mcp-dispatch.js";
 import { createMcpHttpGate, type McpHttpGateHost, type McpHttpGateUserSend } from "./mcp-http-gate.js";
 import { createStdioHostRegistry, STDIO_HOST_TICKET_ENV, type StdioHostInfo, type StdioHostRegistry } from "./stdio-host.js";
 
@@ -5047,7 +5048,7 @@ export class SessionManager {
      * (fail closed).
      */
     private async _dispatchMcpServers(sessionId: string, servers: Record<string, any>,
-        canonicalOf: (server: string) => string | null): Promise<Record<string, any>> {
+        canonicalOf: (server: string) => string | null, pinned: (server: string) => boolean = () => false): Promise<Record<string, any>> {
         const pending = this.mcpHostTeardowns.get(sessionId);
         if (pending) await pending;
         const out: Record<string, any> = {};
@@ -5070,7 +5071,7 @@ export class SessionManager {
                 }
                 try {
                     const shim = this._stdioHosts().issue({ sessionId, server: name, canonicalId, relayEnv,
-                        ...(canonicalId.startsWith("pkg:") ? { attached: mcpTransportBindingOf({ ...cfg, env: definitionEnv }) } : {}) });
+                        ...(canonicalId.startsWith("pkg:") ? { attached: mcpTransportBindingOf({ ...cfg, env: definitionEnv }), exact: pinned(name) } : {}) });
                     out[name] = { ...(cfg.type ? { type: cfg.type } : {}), command: shim.command, args: shim.args, env: shim.env, ...tools, ...timeout };
                 } catch (error) {
                     console.warn(`[SessionManager] MCP server "${name}" not offered: ${normalizeError(error).message}`);
@@ -5084,7 +5085,7 @@ export class SessionManager {
             }
             try {
                 const { url } = await this._mcpGate().open({ sessionId, server: name, canonicalId,
-                    ...(canonicalId.startsWith("pkg:") ? { attached: mcpTransportBindingOf(cfg) } : {}) });
+                    ...(canonicalId.startsWith("pkg:") ? { attached: mcpTransportBindingOf(cfg), exact: pinned(name) } : {}) });
                 out[name] = { type: "http", url, ...tools, ...timeout };
             } catch (error) {
                 console.warn(`[SessionManager] MCP server "${name}" not offered: ${normalizeError(error).message}`);
@@ -6370,6 +6371,11 @@ export class SessionManager {
             mcpCanonicalIds.set(server, id);
             return id;
         };
+        // A pinned revision's server has its package's id and rows, and its own definition (never the active revision's).
+        const pinnedMcpServer = (server: string): boolean => {
+            const from = mcpServerPackages.get(server), id = canonicalMcpServerId(server);
+            return from !== undefined && id !== null && id.startsWith("pkg:") && id !== mcpCanonicalServerIdFor(server, from);
+        };
         const mcpOfferedTools = (server: string, definition: { tools?: unknown; command?: unknown } | undefined): string[] => {
             const canonical = canonicalMcpServerId(server);
             if (!canonical) return [];
@@ -7557,7 +7563,8 @@ export class SessionManager {
                 }
                 servers = await identityMcpRelayServers(admitted, sessionId, targets, meRelay);
             }
-            servers = await this._dispatchMcpServers(sessionId, servers, canonicalMcpServerId);
+            const definitions = servers;
+            servers = await this._dispatchMcpServers(sessionId, servers, canonicalMcpServerId, pinnedMcpServer);
             // A native task's MCP servers, built from the trusted side only: the server's canonical id and its published
             // worker binding, intersected with the servers that dispatched for the parent (only their presence and offered
             // methods are read, never their launch or endpoint) and the task's exact methods. Each HTTP server gets its own
@@ -7573,14 +7580,16 @@ export class SessionManager {
                     for (const [name, pick] of Object.entries(narrowed)) {
                         const parentEntry = servers[name];
                         const canonicalId = canonicalMcpServerId(name);
-                        const published = canonicalId ? mcpPublishedBinding(canonicalId) : null;
-                        if (!parentEntry || !canonicalId || !published) continue;
+                        if (!parentEntry) continue;
+                        const exact = pinnedMcpServer(name) ? { attached: mcpTransportBindingOf(definitions[name] ?? {}), exact: true } : {};
+                        const published = canonicalId ? mcpServingBinding({ canonicalId, ...exact }) : null;
+                        if (!canonicalId || !published) continue;
                         if (published.binding.transport !== "http") continue;
                         const parentMethods = Array.isArray(parentEntry.tools) ? parentEntry.tools as string[] : [];
                         const methods = pick.tools.filter((tool: string) => parentMethods.includes(tool));
                         if (methods.length === 0) continue;
                         try {
-                            const { url } = await this._mcpGate().open({ sessionId, server: name, canonicalId, methods });
+                            const { url } = await this._mcpGate().open({ sessionId, server: name, canonicalId, methods, ...exact });
                             native[name] = { type: "http", url, tools: methods, ...(typeof parentEntry.timeout === "number" ? { timeout: parentEntry.timeout } : {}) };
                         } catch (error) {
                             console.warn(`[SessionManager] MCP server "${name}" not offered to native task ${agent.name}: ${normalizeError(error).message}`);

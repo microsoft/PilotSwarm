@@ -51,11 +51,12 @@ function install() {
 }
 
 const publishMcp = (self, phase) => PilotSwarmWorker.prototype._publishMcpPolicy.call(self, phase);
-const mcpWorker = ({ ids = [["srv", "srv"]], url = URL_B, targets = new Map() } = {}) => ({
-    _loadedMcpServers: Object.fromEntries(ids.map(([name]) => [name, { type: "http", url }])),
-    _mcpCanonicalIds: new Map(ids),
+const mcpWorker = ({ names = ["srv"], url = URL_B, targets = new Map() } = {}) => ({
+    _loadedMcpServers: Object.fromEntries(names.map((name) => [name, { type: "http", url }])),
+    _mcpCatalogServers: PilotSwarmWorker.prototype._mcpCatalogServers,
+    _agentPackageMcpServersByPackage: new Map(),
     _mcpCredentialTargets: targets,
-    _deploymentMcpNames: new Set(),
+    _deploymentMcpNames: new Set(names),
     _mcpIdentityContexts: new Map(),
     _mcpUnpublishedServers: new Set(["stale"]),
 });
@@ -68,7 +69,7 @@ test("a failed MCP policy refresh logs only a fixed line, at the transport and t
         { name: "a transport that throws a string", marker: "SENTINEL-MCP-STR-2",
             self: () => mcpWorker({ targets: throwingTargets("SENTINEL-MCP-STR-2") }) },
         { name: "a publication refused for a server id", marker: "SENTINEL-MCP-PUB-3",
-            self: () => mcpWorker({ ids: [["srv", "srv"], ["other", "SENTINEL-MCP-PUB-3 bad id"]] }) },
+            self: () => mcpWorker({ names: ["srv", "SENTINEL-MCP-PUB-3 bad id"] }) },
     ];
     for (const { name, marker, self: make } of cases) {
         install();

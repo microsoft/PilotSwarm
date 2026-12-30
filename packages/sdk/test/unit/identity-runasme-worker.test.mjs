@@ -15,6 +15,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import "../support/identity-token-fixture.mjs";
 import { PilotSwarmWorker } from "../../dist/worker.js";
 import { SessionManager, packageAgentKey } from "../../dist/session-manager.js";
 import { IdentitySessionError, IDENTITY_SESSION_DENIED } from "../../dist/identity-sessions.js";
@@ -338,20 +339,32 @@ test("an identity whose calls a server cannot run is not eligible for an agent t
     worker._loadedMcpServers.wiki.headers = { Authorization: "Bearer example" };
     worker._publishMcpPolicy("startup");
     assert.deepEqual([blockers("default"), blockers("user")], [[], ["wiki"]]);
+    // With a credential target, only its own hosts get a token.
+    const saved = process.env.PILOTSWARM_IDENTITY_TOKEN_RESOURCES;
+    t.after(() => { if (saved === undefined) delete process.env.PILOTSWARM_IDENTITY_TOKEN_RESOURCES; else process.env.PILOTSWARM_IDENTITY_TOKEN_RESOURCES = saved; });
+    worker._mcpCredentialTargets.set("wiki", "docs");
+    worker._identityUserDelegation = {};
+    worker._publishMcpPolicy("startup");
+    for (const [host, expected] of [["other.example.com", ["wiki"]], ["wiki.example.com", []]]) {
+        process.env.PILOTSWARM_IDENTITY_TOKEN_RESOURCES = JSON.stringify({ docs: { provider: "entra", displayName: "Docs", resource: "api://docs", hosts: [host] } });
+        assert.deepEqual([blockers("default"), blockers("user")], [[], expected], host);
+    }
 });
 
 test("two packages export one server name: each agent's server keeps its own definition, rows and answer", async (t) => {
     const kit = (id) => plugin(id, { mcp: { lookup: { type: "http", url: `https://${id}.example.com/mcp`, tools: ["read"] } },
         agents: [["reviewer.agent.md", "schemaVersion: 2\nversion: 1.0.0\nname: reviewer\nmcpServers: [lookup]"]] });
     const dirs = { one: kit("one"), two: kit("two") };
+    const earlier = kit("one-v1");
     for (const allowed of ["one", "two"]) {
         identityRegistryFor(t, true, { userSession: { ...LEGACY_RESTRICTED_SESSION_POLICY } });
         const row = (id) => ({ tools: { read: { visibleTo: id === allowed ? ["default"] : [], runAs: "default" } } });
         declareMcpToolIdentities({ "pkg:one/lookup": row("one"), "pkg:two/lookup": row("two") });
         const worker = new PilotSwarmWorker({ sessionStateDir: path.join(tmp("ps-raw-state-"), "session-state"), workerNodeId: "test-kits" });
         worker._packageDirOwners = new Map(Object.entries(dirs).map(([id, dir]) => [path.resolve(dir), { packageId: id, scope: "shared", owner: null }]));
+        worker._packageDirOwners.set(path.resolve(earlier), { packageId: "one@1", pinnedOf: "one", revision: "1", scope: "shared", owner: null });
         worker._resetLoadedPluginState();
-        worker.config.pluginDirs = Object.values(dirs);
+        worker.config.pluginDirs = [...Object.values(dirs), earlier];
         worker._loadPlugins();
         worker._publishMcpPolicy("startup");
         const configs = [];
@@ -366,5 +379,9 @@ test("two packages export one server name: each agent's server keeps its own def
             await manager.getOrCreate(`s-${id}`, { toolNames: [], boundAgentName: "reviewer", boundAgentPackageId: id }, { turnIndex: 0 });
             assert.deepEqual(Object.keys(configs.at(-1).mcpServers ?? {}), id === allowed ? ["lookup"] : [], "the session gets what the answer says");
         }
+        // A session pinned to an earlier revision of "one": that package's rows, its own definition.
+        await manager.getOrCreate("s-pinned", { toolNames: [], boundAgentName: "reviewer", boundAgentPackageId: "one@1" }, { turnIndex: 0 });
+        const lookup = configs.at(-1).mcpServers?.lookup;
+        assert.equal(lookup && manager._mcpGate().describe(lookup.url).binding.url, allowed === "one" ? "https://one-v1.example.com/mcp" : undefined);
     }
 });

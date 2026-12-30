@@ -14,7 +14,8 @@
  * fetch (the broker, with the verified owner); a custom identity through its own registered provider. Anything else
  * has no route and is refused: there is no other identity, ambient retry or anonymous downgrade.
  */
-import { identityRegistry, mcpDeclaredToolNames, type McpTransportBinding } from "./identity-registry.js";
+import { identityRegistry, mcpDeclaredToolNames, mcpPublishedBinding, mcpTransportBindingFingerprint, type McpTransportBinding, type PublishedMcpBinding } from "./identity-registry.js";
+import { getIdentityTokenResource, resolveIdentityTokenResources } from "./identity-token-resources.js";
 import { mcpToolIdentityDecision, TOOL_RUN_AS_DENIED, type ToolIdentityCheckResult } from "./tool-identity-check.js";
 
 export const MCP_ROUTE_UNSUPPORTED = "MCP_ROUTE_UNSUPPORTED";
@@ -119,6 +120,25 @@ export function mcpExecutorRoute(binding: McpTransportBinding, executor: string,
             : refused("and the server has no credential target for its provider");
     }
     return refused("which has no credential route on this server");
+}
+
+/** Whether a binding's URL may receive a token of this credential target: https, and one of the target's hosts. */
+export function mcpTargetHostAllowed(url: string | undefined, target: string, env: Record<string, string | undefined> = process.env): boolean {
+    try {
+        const { protocol, hostname } = new URL(url ?? "");
+        const hosts = getIdentityTokenResource(resolveIdentityTokenResources(env), target).hosts ?? [];
+        return protocol === "https:" && hosts.some((host) => host.toLowerCase() === hostname.toLowerCase());
+    } catch { return false; }
+}
+
+/**
+ * The binding a session's server is served with: the published one of its id. A package server that is not published uses the
+ * definition it was attached with; a pinned revision's (`exact`) always does, as the published one is the active revision's.
+ */
+export function mcpServingBinding(request: { canonicalId: string; attached?: McpTransportBinding; exact?: boolean }): PublishedMcpBinding | null {
+    const attached = request.canonicalId.startsWith("pkg:") ? request.attached : undefined;
+    const published = attached && request.exact ? null : mcpPublishedBinding(request.canonicalId);
+    return published ?? (attached ? { binding: attached, fingerprint: mcpTransportBindingFingerprint(attached) } : null);
 }
 
 /** The refusal text of a decision, prefixed with its code. */

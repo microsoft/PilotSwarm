@@ -25,12 +25,12 @@
 import http from "node:http";
 import { randomBytes } from "node:crypto";
 import {
-    MCP_DISPATCH_STALE, identityRegistry, mcpPublishedBinding, mcpToolPolicyGeneration, mcpTransportBindingFingerprint,
+    MCP_DISPATCH_STALE, identityRegistry, mcpPublishedBinding, mcpToolPolicyGeneration,
     onMcpToolPolicyPublished, type McpTransportBinding, type PublishedMcpBinding,
 } from "./identity-registry.js";
 import { getIdentityTokenResource, resolveIdentityTokenResources } from "./identity-token-resources.js";
 import { mcpToolIdentityDecision, TOOL_CALLER_DENIED, TOOL_RUN_AS_DENIED } from "./tool-identity-check.js";
-import { classifyMcpBody, mcpExecutorRoute, mcpProtocolAdmission, MCP_ROUTE_UNSUPPORTED, type McpExecutorRoute } from "./mcp-dispatch.js";
+import { classifyMcpBody, mcpExecutorRoute, mcpProtocolAdmission, mcpServingBinding, mcpTargetHostAllowed, MCP_ROUTE_UNSUPPORTED, type McpExecutorRoute } from "./mcp-dispatch.js";
 
 const MAX_BODY_BYTES = 4 * 1_048_576;
 /** Request headers the CLI may pass through (never a credential). */
@@ -48,6 +48,8 @@ export interface McpHttpGateOpen {
      * trusted capability source. Used only while no binding is published for that id; a deployment id never uses it.
      */
     attached?: McpTransportBinding;
+    /** `attached` is a pinned revision's own definition: it is used whatever is published for the id. */
+    exact?: boolean;
     /**
      * A native task's endpoint: the task's exact methods. Only these are decided and forwarded (any other tools/call is
      * TOOL_CALLER_DENIED, nothing sent), and protocol traffic and tools/list cover only these. Absent: every method the
@@ -112,7 +114,8 @@ interface Endpoint {
     canonicalId: string;
     fingerprint: string;
     /** The attached definition this endpoint was opened with (no published binding for its id at the time). */
-    attached: PublishedMcpBinding | null;
+    attached: McpTransportBinding | undefined;
+    exact: boolean;
     /** A native task's methods (McpHttpGateOpen.methods); null: every admitted method. */
     methods: ReadonlySet<string> | null;
     /** The answers in progress: closing the session ends the ones that stream. */
@@ -132,10 +135,9 @@ function endpointAdmission(endpoint: Endpoint, caller: string | null): { tools: 
     return { tools, executors };
 }
 
-/** The binding an endpoint serves now: the published one, else its attached one while its id has none published. */
+/** The binding an endpoint serves now (mcpServingBinding). */
 function currentBinding(endpoint: Endpoint): PublishedMcpBinding | null {
-    const published = mcpPublishedBinding(endpoint.canonicalId);
-    return published ?? endpoint.attached;
+    return mcpServingBinding(endpoint);
 }
 
 class GateRefusal extends Error {
@@ -294,8 +296,7 @@ export function createMcpHttpGate(options: McpHttpGateOptions): McpHttpGateHost 
             if (route.kind === "owner" || route.kind === "provider") {
                 const url = new URL(upstreamUrl);
                 const resource = getIdentityTokenResource(resolveIdentityTokenResources(options.env ?? process.env), route.target);
-                const hosts = new Set((resource.hosts ?? []).map((h) => h.toLowerCase()));
-                if (url.protocol !== "https:" || !hosts.has(url.hostname.toLowerCase())) {
+                if (!mcpTargetHostAllowed(upstreamUrl, route.target, options.env)) {
                     throw new GateRefusal(TOOL_RUN_AS_DENIED, `MCP server "${endpoint.server}": the host is not allowed for its credential target; nothing was sent.`);
                 }
                 if (route.kind === "owner") {
@@ -378,12 +379,9 @@ export function createMcpHttpGate(options: McpHttpGateOptions): McpHttpGateHost 
             if (!request?.sessionId || !request.server || !request.canonicalId) {
                 throw new Error("The MCP gate needs a session, a server and its canonical id.");
             }
-            let attached: PublishedMcpBinding | null = null;
-            let published = mcpPublishedBinding(request.canonicalId);
-            if (!published && request.canonicalId.startsWith("pkg:") && request.attached) {
-                attached = Object.freeze({ binding: request.attached, fingerprint: mcpTransportBindingFingerprint(request.attached) });
-                published = attached;
-            }
+            const exact = request.exact === true;
+            const published = mcpServingBinding({ canonicalId: request.canonicalId, attached: request.attached, exact });
+            const attached = published && (exact || !mcpPublishedBinding(request.canonicalId)) ? published.binding : undefined;
             if (!published || published.binding.transport !== "http" || typeof published.binding.url !== "string") {
                 throw new Error(`MCP server "${request.server}" has no published HTTP binding; not offered.`);
             }
@@ -393,7 +391,7 @@ export function createMcpHttpGate(options: McpHttpGateOptions): McpHttpGateHost 
             const methods = Array.isArray(request.methods) ? new Set(request.methods.filter((m) => typeof m === "string" && m !== "")) : null;
             if (methods && methods.size === 0) throw new Error(`MCP server "${request.server}": an endpoint with methods needs at least one; not offered.`);
             endpoints.set(path, { sessionId: request.sessionId, server: request.server, canonicalId: request.canonicalId,
-                fingerprint: published.fingerprint, attached, methods, open: new Set() });
+                fingerprint: published.fingerprint, attached, exact, methods, open: new Set() });
             return { url: `http://127.0.0.1:${port}${path}` };
         },
         closeSession(sessionId) {
