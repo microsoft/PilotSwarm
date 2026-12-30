@@ -5587,6 +5587,8 @@ export class SessionManager {
             const refusal = await this._agentIdentityRefusal(sessionId, identitySession, effectiveSerializableConfig.boundAgentName,
                 boundAgentCopy?.packageId ?? effectiveSerializableConfig.boundAgentPackageId ?? null);
             if (refusal) {
+                // An agent that may not run in this place is refused for that: no other identity would help.
+                await this._checkRootOnlyPlacement(sessionId, boundAgentCopy, effectiveSerializableConfig, lineage?.row ?? null);
                 await this.dropWarmSession(sessionId);
                 this.sessionAgentCopies.delete(sessionId);
                 throw refusal;

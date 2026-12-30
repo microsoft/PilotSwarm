@@ -47,7 +47,8 @@ function managerFixture(t, { check = true } = {}) {
         identityMcpRelay: () => relay,
         agentMcpServers: { reader: { userapi: USER_API }, assistant: { userapi: USER_API }, analyst: {} },
         agentPromptLookup: { reader: agentEntry("reader"), analyst: agentEntry("analyst"), assistant: agentEntry("assistant") },
-        ...(check ? { runAsMeAgentEligibility: (agent) => { checked.push(agent.name); return ELIGIBILITY[agent.name] ?? null; } } : {}),
+        ...(check ? { runAsMeAgentEligibility: (agent) => { checked.push(`${agent.name} ${agent.identityId}`);
+            return agent.identityId === "default" ? { eligible: true, blockers: [], warnings: [] } : ELIGIBILITY[agent.name] ?? null; } } : {}),
     }, home);
     manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }), storeFact: async () => ({ stored: true }), deleteFact: async () => ({ deleted: true }) });
     const open = (config) => {
@@ -89,9 +90,9 @@ test("binding an agent in a Run-as-me tree re-checks eligibility: an ineligible 
     await assert.rejects(manager.getOrCreate("id-child", { toolNames: [], boundAgentName: "assistant" }, { turnIndex: 0 }), refused("assistant"));
     assert.equal(configs.length, 0, "nothing was opened");
     await manager.getOrCreate("m-root", { toolNames: [], boundAgentName: "assistant" }, { turnIndex: 0 });
-    assert.equal(configs.length, 1, "a managed session binds the same agent as before");
+    assert.equal(configs.length, 1, "a default session binds the same agent: its tools work there");
     await manager.getOrCreate("id-root", { toolNames: [] }, { turnIndex: 0 });
-    assert.deepEqual(checked, ["assistant", "assistant"], "Generic and managed sessions are not checked");
+    assert.deepEqual(checked, ["assistant user", "assistant user", "assistant default"], "each session is checked for its own identity; Generic is not checked");
 });
 
 test("an eligible agent as you keeps the user-token server its allowedAgents admit; one outside it gets none and opens no relay", async (t) => {
