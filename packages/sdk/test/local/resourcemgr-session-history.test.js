@@ -2,6 +2,7 @@
  * The event history of a session is its chat. No Resource Manager tool may
  * delete it, and the agent is not told to clean up on its own.
  */
+import "../helpers/prepared-stores.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";

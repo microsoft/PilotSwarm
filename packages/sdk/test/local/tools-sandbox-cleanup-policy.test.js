@@ -11,6 +11,7 @@
  * Run:
  *   npm run build && node --env-file=../../.env ../../node_modules/vitest/vitest.mjs run test/local/tools-sandbox-cleanup-policy.test.js
  */
+import "../helpers/prepared-stores.js";
 import { describe, it, afterEach, expect, vi } from "vitest";
 import pg from "pg";
 import http from "node:http";
@@ -21,7 +22,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { createTestEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
+import { createTestEnv } from "../helpers/local-env.js";
 import { PortalRuntime } from "../../../app/web/runtime.js";
 import { createApiRouter } from "../../../app/web/api/router.js";
 import { registerWorkflowTools } from "../../../app/mcp/src/tools/workflows.ts";
@@ -225,6 +226,7 @@ afterEach(async () => {
  */
 async function createPortalHarness(label = "tsbx_pol") {
     const env = createTestEnv(label);
+    await env.ready();
     const savedEnv = {};
     const setEnv = (key, value) => {
         savedEnv[key] = process.env[key];
@@ -1104,8 +1106,8 @@ describe("T24: ToolsSandbox Cleanup policy matrix, ingress, guard, cascade, and 
 
     it("refuses raw commands before queueing on a live Cleanup run and keeps the real Duroxide controller healthy (D7)", { timeout: TIMEOUT }, async () => {
         const env = createTestEnv("tsbx_live_d7");
+        await env.ready();
         const pool = new pg.Pool(pgPoolConfig(env.store));
-        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalog.create(env.store, env.cmsSchema);
         await catalog.initialize();
         const store = catalog.workflowStore();
@@ -1897,6 +1899,7 @@ function withFixtureModelProviders({ includeApiKey = false } = {}) {
     it("real PilotSwarmWorker gives sandbox-manager only tools_sandbox_cleanup_ensure and tools_sandbox_cleanup_status and no Workflow tools", { timeout: TIMEOUT }, async () => {
         const { dir } = withFixtureModelProviders();
         const env = createTestEnv("tsbx_wkr_tools");
+        await env.ready();
         const stateDir = join(dir, "worker-state");
         const worker = new PilotSwarmWorker({
             store: env.store,
@@ -2016,6 +2019,7 @@ function withFixtureModelProviders({ includeApiKey = false } = {}) {
     it("real PilotSwarmWorker reserves sandbox-manager with normalized identity against later app/package tiers", { timeout: TIMEOUT }, async () => {
         const { dir } = withFixtureModelProviders();
         const env = createTestEnv("tsbx_wkr_res");
+        await env.ready();
         cleanups.push(async () => env.cleanup().catch(() => {}));
 
         // Normalized identity checks cover hyphen, underscore, spacing, and case variants.
@@ -2104,6 +2108,7 @@ function withFixtureModelProviders({ includeApiKey = false } = {}) {
     it("tools_sandbox_cleanup_ensure refuses non-manager callers with SANDBOX_MANAGER_ONLY and returns sanitized payloads with no ids or actor names", { timeout: TIMEOUT }, async () => {
         const { dir } = withFixtureModelProviders();
         const env = createTestEnv("tsbx_ensure_wkr");
+        await env.ready();
         const secretWorkerNodeId = `t24-ensure-wkr-${randomUUID().slice(0, 8)}`;
         const worker = new PilotSwarmWorker({
             store: env.store,

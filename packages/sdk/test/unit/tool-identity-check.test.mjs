@@ -186,7 +186,8 @@ test("the static built-in inventory covers the reserved platform namespace and t
     const defined = [...reservedPlatformToolNames([]),
         ...ManagedSession.systemToolDefs({ workspaceTools: true }).map((tool) => tool.name),
         ...ManagedSession.subAgentToolDefs({ toolComposition: true, workspaceTools: true, workflowMilestone: true, workflowAgentChild: true }).map((tool) => tool.name),
-        ...ManagedSession._childManagementToolDefs().map((tool) => tool.name)];
+        ...ManagedSession._childManagementToolDefs().map((tool) => tool.name),
+        "tools_sandbox_cleanup_status", "tools_sandbox_cleanup_ensure"];
     // The reserved name of a sandboxed script's own call: no tool has it.
     const { WORKFLOW_SCRIPT_CALL_NAME } = await import("../../dist/reserved-tool-names.js");
     const missing = [...new Set(defined)].filter((name) => name !== WORKFLOW_SCRIPT_CALL_NAME && !inventory.has(name));

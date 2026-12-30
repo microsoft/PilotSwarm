@@ -266,6 +266,10 @@ async function storesFingerprint({ duroxideSchema, cmsSchema, factsSchema }) {
     }
 }
 
+/** The environments of this process, by the schema of their catalog: resolves when their stores are initialized. */
+const environments = new Map();
+export const testStoresReady = (cmsSchema) => environments.get(cmsSchema)?.();
+
 // ─── Test Environment ────────────────────────────────────────────
 
 /**
@@ -318,6 +322,7 @@ export function createTestEnv(suiteName = "test") {
         fingerprint = reusable ? await storesFingerprint(schemas) : null;
     })());
     initialize().catch(() => {});
+    environments.set(cmsSchema, () => initialized);
 
     async function reset({ final = false } = {}) {
         if (existsSync(baseDir)) {

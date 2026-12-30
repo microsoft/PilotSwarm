@@ -122,6 +122,7 @@ describe("Final-review R2 N1: managed-parent Worker downgrade backstop and lifet
 
     beforeAll(async () => {
         env = createTestEnv("tsbx-n1-backstop");
+        await env.ready();
         cmsSchema = env.cmsSchema;
         modelProvidersPath = await seedOfflineModelProvider(env, cmsSchema);
         client = new PilotSwarmClient({

@@ -26,6 +26,7 @@
  * Run:
  *   npm run build && node --env-file=../../.env ../../node_modules/vitest/vitest.mjs run test/local/tools-sandbox-cleanup-upgrade.test.js
  */
+import "../helpers/prepared-stores.js";
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import crypto from "node:crypto";
 import fs from "node:fs";

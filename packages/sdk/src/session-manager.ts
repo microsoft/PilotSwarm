@@ -3,7 +3,7 @@ import { CapabilityCatalog, capabilityHash, ownedAndStaticCapabilityInventory, w
 import { declareBuiltinToolIdentities, identityRegistry, isBuiltinToolDefinition, packageToolOrigin, mcpCanonicalServerId as mcpCanonicalServerIdFor, mcpDeclaredToolNames, mcpPublishedBinding, mcpStdioRunAsConflict, mcpTransportBindingOf } from "./identity-registry.js";
 import { boundSessionIdentity, resolveSessionIdentityId, storedIdentityBinding } from "./identity-sessions.js";
 import { listLogicalIdentities, LogicalIdentityCatalogError, LOGICAL_IDENTITY_BINDING_UNRESOLVED, LOGICAL_IDENTITY_OWNER_UNKNOWN, type LogicalIdentityCatalog, type LogicalIdentityPickerContext } from "./logical-identity-catalog.js";
-import { cliBuiltinIdentityBinding, defaultOnlyCallerIdentity, evaluateToolIdentity, mcpPreCallDecision, mcpToolIdentityDecision, TOOL_CALLER_DENIED, toolIdentityBinding, toolIdentityCallDecision, toolIdentityHookDecision, markMcpToolOrigin, markSessionToolOrigin, type McpSessionServers, type SessionToolBindingView } from "./tool-identity-check.js";
+import { cliBuiltinIdentityBinding, defaultOnlyCallerIdentity, evaluateToolIdentity, mcpPreCallDecision, mcpToolIdentityDecision, TOOL_CALLER_DENIED, toolIdentityBinding, toolIdentityCallDecision, toolIdentityHookDecision, markMcpToolOrigin, markSandboxTool, markSessionToolOrigin, type McpSessionServers, type SessionToolBindingView } from "./tool-identity-check.js";
 import { cliToolsOfPermissionKind, COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
 import { systemSender } from "./message-sender.js";
 import { bindCapabilities, nextCapabilityState, validatePackageRequest } from "./capability-runtime.js";
@@ -7003,7 +7003,7 @@ export class SessionManager {
                 .map((t: any) => managedControlBlockedNames.has(String(t.name)) ? t : withSandboxDefinition(t))
                 .concat([...admittedManagedRegistered!.values()]
                     .filter((t) => t.source === "sandbox")
-                    .map((t) => withSandboxDefinition({ name: t.name, handler: createManagedBuiltInOverrideHandler(t.name) })))
+                    .map((t) => markSandboxTool(withSandboxDefinition({ name: t.name, handler: createManagedBuiltInOverrideHandler(t.name) }))))
                 .map(wrapManagedTool)
             : [
                 ...userTools.filter((t: any) => !SYSTEM_TOOL_NAMES.has(t.name)),

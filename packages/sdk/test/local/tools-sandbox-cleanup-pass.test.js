@@ -1,7 +1,8 @@
+import "../helpers/prepared-stores.js";
 import { describe, it, expect, vi } from "vitest";
 import pg from "pg";
 import { randomUUID } from "node:crypto";
-import { useSuiteEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
+import { useSuiteEnv } from "../helpers/local-env.js";
 import { PgSessionCatalog } from "../../src/cms.ts";
 import { ToolsSandboxCleanupProcessor } from "../../src/tools-sandbox-cleanup.ts";
 import { ToolsSandboxProviderError } from "../../src/tools-sandbox.ts";
@@ -50,7 +51,6 @@ function deferred() {
 
 async function createIsolatedCatalog(prefix) {
     const schema = `${prefix}_${randomUUID().replaceAll("-", "").slice(0, 10)}`;
-    await ensureTestCatalogSchema(schema, { store: getEnv().store });
     const catalog = await PgSessionCatalog.create(getEnv().store, schema);
     await catalog.initialize();
     const pool = new pg.Pool(pgPoolConfig(getEnv().store));

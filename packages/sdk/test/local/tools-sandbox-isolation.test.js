@@ -35,6 +35,10 @@ import { createNativeCopilotProvider } from "../helpers/native-copilot-provider.
 import { createFeaturePolicy } from "../helpers/feature-policy.mjs";
 import { selectFixtureBuiltIns } from "../helpers/tools-sandbox-builtin-fixtures.mjs";
 import { SupervisedProcessToolsSandboxProvider } from "../helpers/supervised-process-tools-sandbox.mjs";
+import { declareMcpRows } from "../helpers/tool-rows-src.js";
+
+// Every MCP method has an identity row, also one that a sandbox serves.
+declareMcpRows({ canary_admitted: ["echo"] });
 
 const MODEL = "gpt-5.6-terra";
 const TIMEOUT = 90_000;

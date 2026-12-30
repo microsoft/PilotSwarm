@@ -21,6 +21,7 @@
  * Run:
  *   npm run build && node --env-file=../../.env ../../node_modules/vitest/vitest.mjs run test/local/tools-sandbox-cleanup-pause-fleet.test.js
  */
+import "../helpers/prepared-stores.js";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import fs from "node:fs";
 import os from "node:os";

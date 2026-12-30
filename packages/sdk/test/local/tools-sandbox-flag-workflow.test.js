@@ -16,6 +16,10 @@ import { withScriptedModel } from "../helpers/scripted-workers.js";
 import { SupervisedProcessToolsSandboxProvider } from "../helpers/supervised-process-tools-sandbox.mjs";
 import { computeToolsSandboxInputHash } from "../../src/tools-sandbox.ts";
 import { createWorkflow } from "../../src/workflow/service.ts";
+import { declareToolRows } from "../helpers/tool-rows-src.js";
+
+// Every deployment tool has an identity row.
+declareToolRows("note", "change");
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 240_000;

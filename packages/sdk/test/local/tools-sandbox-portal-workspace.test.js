@@ -194,6 +194,7 @@ describe("S5 & D4: Managed sandbox effective workspace across Portal, Workspace 
 
     beforeAll(async () => {
         env = createTestEnv("tsbx-s5-portal-ws");
+        await env.ready();
         cmsSchema = env.cmsSchema;
         modelProvidersPath = await seedOfflineModelProvider(env, cmsSchema);
 

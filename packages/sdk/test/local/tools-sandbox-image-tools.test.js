@@ -12,6 +12,11 @@ import { ToolsSandboxProviderRegistry, buildToolsSandboxProfileSnapshot } from "
 import { createInMemoryToolsSandboxStores } from "../../src/testing/index.ts";
 import { createFeaturePolicy } from "../helpers/feature-policy.mjs";
 import { createNativeCopilotProvider } from "../helpers/native-copilot-provider.mjs";
+import { declareMcpRows, declareToolRows } from "../helpers/tool-rows-src.js";
+
+// Every deployment tool has an identity row.
+declareToolRows("ticket_lookup", "deploy_app", "not_listed");
+declareMcpRows({ tickets: ["lookup", "close"] });
 
 const NOTE = "This session runs its tools in a sandbox that does not have everything";
 const schema = field => ({ type: "object", properties: { [field]: { type: "string" } }, required: [field] });

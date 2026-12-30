@@ -100,6 +100,7 @@ export function toolIdentityBinding(tool: { name?: unknown } | null | undefined,
         if (isBuiltinToolDefinition(tool)) return toolIdentityDeclaration(`builtin:${name}`);
         const mcp = mcpToolOrigin(tool);
         if (mcp) return sandboxMcpBinding(mcp);
+        if (isSandboxTool(tool)) return toolIdentityDeclaration(`tool:${name}`) ?? sandboxToolBinding(name);
         // A package's tool is bound by its own origin: it never takes a deployment row by its name.
         const pkg = packageToolOrigin(tool);
         if (pkg) return toolIdentityDeclaration(`package:${pkg}/${name}`);
@@ -147,6 +148,35 @@ function sandboxMcpBinding({ server, tool }: McpToolOrigin): EffectiveToolIdenti
     const visibleTo = row.visibleTo.filter((caller) => mcpServerServes(server, caller)
         && registry.get(row.runAs.kind === "inherit" ? caller : row.runAs.id)?.ownerBound === false);
     return Object.freeze({ ...row, visibleTo: Object.freeze(visibleTo) });
+}
+
+const SANDBOX_TOOL = Symbol("pilotswarm.sandboxTool");
+const sandboxTools = new WeakSet<object>();
+
+/** @internal A copy of a tool that only the image of a sandbox has: nothing on the worker runs for it. */
+export function markSandboxTool<T extends object>(tool: T): T {
+    const token = Object.freeze({});
+    sandboxTools.add(token);
+    const copy = { ...tool } as T;
+    Object.defineProperty(copy, SANDBOX_TOOL, { value: token, enumerable: true, configurable: false, writable: false });
+    return copy;
+}
+
+function isSandboxTool(tool: unknown): boolean {
+    const token = tool && typeof tool === "object" ? (tool as Record<symbol, unknown>)[SANDBOX_TOOL] : undefined;
+    return Boolean(token && typeof token === "object" && sandboxTools.has(token));
+}
+
+/**
+ * A tool of the image has no deployment row, and needs none: it can do what the shell of the same sandbox can. It is for
+ * every identity that can have a sandbox. A "tool:<name>" row of the deployment replaces this.
+ */
+function sandboxToolBinding(name: string): EffectiveToolIdentityDeclaration {
+    const registry = identityRegistry();
+    return Object.freeze({
+        binding: `tool:${name}`, origin: "tool", name, runAs: Object.freeze({ kind: "inherit" }), source: "builtin",
+        visibleTo: Object.freeze([...registry.ids()].filter((id) => registry.get(id)?.ownerBound === false)),
+    }) as EffectiveToolIdentityDeclaration;
 }
 
 /** SESSION-TOOL-BIND (Security finding 1): the session origin of a session's own tool, carried through wrapping. */

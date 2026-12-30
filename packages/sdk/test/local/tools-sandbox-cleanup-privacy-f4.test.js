@@ -11,6 +11,7 @@
  * Run:
  *   npm run build && node --env-file=../../.env ../../node_modules/vitest/vitest.mjs run test/local/tools-sandbox-cleanup-privacy-f4.test.js
  */
+import { installDefaultIdentity } from "../helpers/prepared-stores.js";
 import { describe, it, expect } from "vitest";
 import pg from "pg";
 import { randomUUID } from "node:crypto";
@@ -68,6 +69,7 @@ async function setupEnv(prefix = "tsbx_f4") {
     const s = qId(schema);
     await pool.query(`CREATE SCHEMA ${s}`);
     await runMigrations(pool, schema, CMS_MIGRATIONS(schema), CMS_LOCK_SEED);
+    await installDefaultIdentity(pool, schema);
     const catalog = await PgSessionCatalog.create(connStr, schema);
     const store = new WorkflowStore(pool, schema);
 

@@ -33,6 +33,10 @@ import { createWorkspaceProvider } from "../../examples/repo-workspaces/index.mj
 import { createRepoTools } from "../../examples/repo-workspaces/tools.mjs";
 import { NodeSdkTransport } from "../../../app/host/src/node-sdk-transport.js";
 import { PortalRuntime } from "../../../app/web/runtime.js";
+import { declareTestTools } from "../helpers/identity-registry.mjs";
+
+// Every deployment tool has an identity row.
+declareTestTools("create_session_clone", "deploy_app");
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 180_000;

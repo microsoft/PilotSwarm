@@ -201,6 +201,7 @@ describe("M1: Worker-path zero extra SQL queries against main (real PG16)", () =
 
     beforeAll(async () => {
         env = createTestEnv("tsbx-m1-parity");
+        await env.ready();
         cmsSchema = env.cmsSchema;
         modelProvidersPath = await seedOfflineModelProvider(env, cmsSchema);
 

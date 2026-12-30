@@ -73,7 +73,8 @@ export const PILOTSWARM_BUILTIN_TOOL_NAMES: readonly string[] = Object.freeze([
     "set_session_model", "set_session_workspace", "set_system_model_default", "set_tools_sandbox_default",
     "set_user_feature_flag", "show_artifact", "show_canvas", "spawn_agent", "spawn_workflow",
     "stage_agent_package_edit", "stop_agent_turn", "stop_tools_sandbox_compute", "store_fact",
-    "tools_sandbox_cancel_call", "tools_sandbox_read_output", "unset_my_feature_flag", "unset_user_feature_flag",
-    "update_canvas", "update_workflow", "use_package", "wait", "wait_for_agents", "wait_for_any", "wait_for_signal",
-    "wait_on_worker", "workflow_definition", "write_artifact",
+    "tools_sandbox_cancel_call", "tools_sandbox_cleanup_ensure", "tools_sandbox_cleanup_status",
+    "tools_sandbox_read_output", "unset_my_feature_flag", "unset_user_feature_flag", "update_canvas",
+    "update_workflow", "use_package", "wait", "wait_for_agents", "wait_for_any", "wait_for_signal", "wait_on_worker",
+    "workflow_definition", "write_artifact",
 ]);

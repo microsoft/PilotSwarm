@@ -145,6 +145,7 @@ describe("JOB C (JX-1): Background job-exit observer (real PG16 + SupervisedProc
 
     beforeAll(async () => {
         env = createTestEnv("tsbx-jx1-obs");
+        await env.ready();
         catalog = await createCatalog(env);
         home = mkdtempSync(join(tmpdir(), "ps-tsbx-jx1-"));
     }, TIMEOUT);
