@@ -3,7 +3,8 @@
  * for tracking compute, storage, database, and runtime footprint.
  *
  * Provides read-only stats (infra, storage, DB) plus controlled cleanup
- * operations (orphan purge, event purge, DB compaction, scaling, termination).
+ * operations (orphan purge, DB compaction, scaling, termination). No tool here
+ * deletes the event history of a session.
  *
  * These are registered as worker-level tools and referenced by the Resource
  * Manager Agent session via toolNames.
@@ -540,46 +541,6 @@ export function createResourceManagerTools(opts: {
         },
     });
 
-    // ── purge_old_events ─────────────────────────────────────
-
-    const purgeEventsTool = defineTool("purge_old_events", {
-        description:
-            "Delete CMS session_events rows older than N minutes. Events are write-once " +
-            "diagnostic logs — safe to prune after consumption. The events table is the " +
-            "fastest-growing table. Minimum age: 60 minutes (enforced).",
-        parameters: {
-            type: "object" as const,
-            properties: {
-                olderThanMinutes: {
-                    type: "number",
-                    description: "Delete events older than this many minutes. Default: 1440 (24h). Minimum: 60.",
-                },
-            },
-        },
-        handler: async (args: { olderThanMinutes?: number }) => {
-            try {
-                const pool = (catalog as any).pool;
-                if (!pool) return { error: "Database pool not available." };
-
-                const minutes = Math.max(args.olderThanMinutes ?? 1440, 60);
-                const cutoff = new Date(Date.now() - minutes * 60 * 1000);
-
-                const result = await pool.query(
-                    `DELETE FROM ${cmsSchema}.session_events WHERE created_at < $1`,
-                    [cutoff],
-                );
-
-                return {
-                    eventsDeleted: result.rowCount ?? 0,
-                    cutoff: cutoff.toISOString(),
-                    olderThanMinutes: minutes,
-                };
-            } catch (err: any) {
-                return { error: err.message };
-            }
-        },
-    });
-
     // ── compact_database ─────────────────────────────────────
 
     const compactDbTool = defineTool("compact_database", {
@@ -761,7 +722,6 @@ export function createResourceManagerTools(opts: {
         storageStatsTool,
         dbStatsTool,
         purgeOrphansTool,
-        purgeEventsTool,
         compactDbTool,
         scaleWorkersTool,
         forceTerminateTool,
