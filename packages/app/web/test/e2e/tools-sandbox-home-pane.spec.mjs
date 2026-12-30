@@ -44,16 +44,16 @@ function homeOfAna() {
     } };
 }
 
-async function openHome({ page, isMobile, git = null }) {
+async function openHome({ page, isMobile, git = null, more = [] }) {
     const home = homeOfAna();
     await page.route("**/api/portal-config", (route) => route.fulfill({ json: { ok: true, portal: { branding: { title: "PilotSwarm", pageTitle: "PilotSwarm" }, workspaceFiles: true } } }));
     await page.route(`**/management/sessions/${sessionId}/workspace/folders`, (route) => route.fulfill({ json: { ok: true, result: { enabled: true, git: Boolean(git), maxBytes: 1_000_000, folders: [
-        { id: "working", name: "home", role: "working", home: true, root: "home", folder: "users/ana", available: true, readOnly: true, writableSubfolder: ".sandbox/aks" },
+        { id: "working", name: "home", role: "working", home: true, root: "home", folder: "users/ana", available: true, readOnly: true, writableSubfolder: ".sandbox/aks" }, ...more,
     ] } } }));
-    await page.route(`**/management/sessions/${sessionId}/workspace/files`, (route) => {
+    await page.route(`**/management/sessions/${sessionId}/workspace/files`, async (route) => {
         const { call } = route.request().postDataJSON();
         if (call.op !== "git") return route.fulfill(home.answer(call));
-        const result = git?.(call) ?? {};
+        const result = await git?.(call) ?? {};
         return route.fulfill(result.refused ? { status: 400, json: { ok: false, error: { code: "INVALID_INPUT", message: result.refused } } } : { json: { ok: true, result } });
     });
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${sessionId}`);
@@ -219,7 +219,67 @@ async function askGitSparingly({ page, isMobile }) {
     expect(asked).toBe(atFirst + 3);
 }
 
-const TESTS = [["the timer asks Git of a sandbox once a minute, and the end of a turn shows at once", askGitSparingly], ["Git of a repository in the sandbox's folder shows its branch", showGitOfTheSandbox], ["a move that the server refuses says why, and the rows stay", sayWhatStays], ["Git off says why", sayWhyGitIsOff], ["the person changes everything in home, and sees where the agent writes", changeHome], ["the folder that the sandbox has mounted keeps its name and place", keepMounted]];
+/** Git of a sandbox can take a while. When the person picks another folder or comparison meanwhile, that one is asked and shown. */
+async function followTheFolder({ page, isMobile }) {
+    const repo = ".sandbox/aks/cart", session = { toolsSandbox: { kind: "dedicated", profileId: "linux", computeState: "running" } };
+    const asked = [], waiting = [];
+    const changed = (path) => [{ path, letter: "M", staged: false, unstaged: true, added: 1, removed: 0, staged_counts: null, unstaged_counts: { added: 1, removed: 0 } }];
+    let isSlow = () => false, files = [];
+    await page.route(/\/api\/v1\/(management\/)?sessions(\/[^/]+)?(\?.*)?$/, async (route) => {
+        const response = await route.fetch(), body = await response.json();
+        for (const one of [body.result, ...(body.result?.sessions ?? [])]) if (one?.sessionId === sessionId) Object.assign(one, session);
+        return route.fulfill({ response, json: body });
+    });
+    const { row, open } = await openHome({ page, isMobile, more: [{ id: "site", name: "site", role: "extra", root: "git", folder: "site", available: true, readOnly: false }], git: async (call) => {
+        if (call.what === "repos") return call.folder === "site" ? { top: true, repos: [], truncated: false } : { top: false, repos: [repo], truncated: false };
+        if (call.what === "status") asked.push(call.folder);
+        const now = call.folder === "site" ? files : [];
+        if (isSlow(call)) await new Promise((resolve) => waiting.push(resolve));
+        if (call.since) return { repo: true, branch: "new-menu", head: "a".repeat(40), upstream: null, ahead: 0, behind: 0, since: { sha: "b".repeat(40), label: "main" }, files: changed("since-main.js"), state: null, stash: null };
+        return { repo: true, branch: call.folder === "site" ? "new-menu" : "fix-totals", head: "a".repeat(40), upstream: null, ahead: 0, behind: 0, since: null, files: now, state: null, stash: null };
+    } });
+    const comeBack = () => page.evaluate(() => document.dispatchEvent(new Event("visibilitychange"))), branch = page.locator(".ps-ws-branch");
+    await open(".sandbox", ".sandbox/aks");
+    await row(repo).click();
+    await expect(branch).toContainText("fix-totals");
+
+    isSlow = (call) => call.folder === "working";
+    await comeBack();
+    await expect.poll(() => waiting.length, "a check of the first folder runs").toBe(1);
+    await page.locator(".ps-ws-pane").getByRole("tab", { name: /site/ }).click();
+    await expect(branch).toContainText("new-menu");
+    files = changed("menu.js");
+    await comeBack();
+    asked.length = 0;
+    waiting.forEach((resolve) => resolve());
+    await expect.poll(() => asked, "the check that waited asks the folder that is shown").toEqual(["site"]);
+    await expect(branch).toContainText("new-menu");
+    await page.getByRole("tablist", { name: "What the list shows" }).getByRole("tab", { name: /^Changes/ }).click();
+    const listed = (name) => page.locator(".ps-ws-git-list > .ps-ws-git-row").filter({ hasText: name });
+    await expect(listed("menu.js")).toBeVisible();
+    expect(asked.filter((folder) => folder === "working")).toEqual([]);
+
+    // The person picks the main branch, and then the last commit again. The first answer about the last commit comes after all others.
+    // Before that, the check of the click above must end: with a second check in the queue, the list would correct itself.
+    await page.waitForTimeout(500);
+    waiting.length = 0;
+    isSlow = (call) => call.what === "status" && !call.since;
+    await comeBack();
+    await expect.poll(() => waiting.length, "a check against the last commit runs").toBe(1);
+    isSlow = () => false;
+    const since = page.getByRole("combobox", { name: "Show changes since" });
+    await since.selectOption("main");
+    await expect(listed("since-main.js")).toBeVisible();
+    files = changed("footer.js");
+    await since.selectOption("");
+    await expect(listed("footer.js")).toBeVisible();
+    waiting.forEach((resolve) => resolve());
+    await page.waitForTimeout(500);
+    await expect(listed("footer.js")).toBeVisible();
+    await expect(listed("menu.js")).toHaveCount(0);
+}
+
+const TESTS = [["a late answer of Git never replaces what the person picked meanwhile", followTheFolder], ["the timer asks Git of a sandbox once a minute, and the end of a turn shows at once", askGitSparingly], ["Git of a repository in the sandbox's folder shows its branch", showGitOfTheSandbox], ["a move that the server refuses says why, and the rows stay", sayWhatStays], ["Git off says why", sayWhyGitIsOff], ["the person changes everything in home, and sees where the agent writes", changeHome], ["the folder that the sandbox has mounted keeps its name and place", keepMounted]];
 for (const [title, run] of TESTS) test(title, run);
 test.describe("phone", () => {
     test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });

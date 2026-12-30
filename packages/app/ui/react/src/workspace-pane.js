@@ -703,6 +703,8 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
     const editorHandle = React.useRef(null);
     const [infoError, setInfoError] = React.useState(null);
     const [folderId, setFolderId] = React.useState(null);
+    const folderRef = React.useRef(folderId);
+    folderRef.current = folderId;
     const [dirs, setDirs] = React.useState({});
     const [expanded, setExpanded] = React.useState(() => new Set());
     const [file, setFile] = React.useState(null);
@@ -837,6 +839,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
     const gitComputeStoppedRef = React.useRef(false);
     const lastStoppedGitCheckRef = React.useRef(0);
     const gitAskedAtRef = React.useRef(0);
+    const gitAsk = React.useRef(0);
     // The repositories in each folder: the folder itself ("") and folders
     // inside it that hold .git (a clone in the person's own folder):
     // { [folderId]: { top, repos } }. And the one git shows, per folder.
@@ -853,8 +856,12 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
     }, [call]);
     const loadGitStatus = React.useCallback(async (fid, since, repo = "") => {
         gitAskedAtRef.current = Date.now();
+        const ask = gitAsk.current += 1;
+        // The person can pick another folder, repository or comparison before the answer comes. Only the answer to the newest question counts.
+        const isShown = () => ask === gitAsk.current && folderRef.current === fid && gitRepoRef.current === repo;
         try {
             const result = await call({ op: "git", folder: fid, what: "status", ...(repo ? { repo } : {}), ...(since ? { since } : {}) });
+            if (!isShown()) return;
             setGitStatus({ folderId: fid, repo, since: since ?? null, result });
             // The open diff's file left its group (it was committed, staged,
             // unstaged or reverted): close it rather than show a wrong diff.
@@ -869,6 +876,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
                 }
             }
         } catch (error) {
+            if (!isShown()) return;
             setGitStatus((previous) => (previous?.folderId === fid && previous.repo === repo ? { ...previous, error } : { folderId: fid, repo, since: since ?? null, result: null, error }));
         }
     }, [call]);
@@ -1346,7 +1354,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
 
     const refresh = React.useCallback(async ({ forceGit = false, skipGit = false } = {}) => {
         await loadFolders({ quiet: true });
-        if (!folderId) return;
+        if (!folderId || folderRef.current !== folderId) return;
         const keys = [dirKey(folderId, ""), ...[...expanded].filter((key) => key.startsWith(`${folderId}\u0000`))];
         const now = Date.now();
         const stoppedRecheckDue = gitComputeStoppedRef.current
@@ -1711,6 +1719,9 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
     const checking = React.useRef(false);
     // In a sandbox, the next check can be a minute away: what happens during a check is asked right after it.
     const askAgain = React.useRef(false);
+    // The check that waits is for the folder shown then, not for the one shown when the first check began.
+    const latestCheck = React.useRef(checkOnce);
+    latestCheck.current = checkOnce;
     const checkNow = React.useCallback(async ({ timed = false } = {}) => {
         if (checking.current) {
             if (isSandboxed && !timed) askAgain.current = true;
@@ -1721,7 +1732,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
             await checkOnce({ timed });
             while (askAgain.current) {
                 askAgain.current = false;
-                await checkOnce({ timed: false });
+                await latestCheck.current({ timed: false });
             }
         } finally {
             checking.current = false;
