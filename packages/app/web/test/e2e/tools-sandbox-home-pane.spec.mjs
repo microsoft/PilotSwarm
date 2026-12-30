@@ -279,7 +279,81 @@ async function followTheFolder({ page, isMobile }) {
     await expect(listed("menu.js")).toHaveCount(0);
 }
 
-const TESTS = [["a late answer of Git never replaces what the person picked meanwhile", followTheFolder], ["the timer asks Git of a sandbox once a minute, and the end of a turn shows at once", askGitSparingly], ["Git of a repository in the sandbox's folder shows its branch", showGitOfTheSandbox], ["a move that the server refuses says why, and the rows stay", sayWhatStays], ["Git off says why", sayWhyGitIsOff], ["the person changes everything in home, and sees where the agent writes", changeHome], ["the folder that the sandbox has mounted keeps its name and place", keepMounted]];
+/** Two checkouts left two stashes. Each Git answer takes 3 seconds. A click puts back the newest one, and no second click takes the older one. */
+async function putBackOnce({ page, isMobile }) {
+    const repo = ".sandbox/aks/cart", stashes = ["newest.js", "older.js"], tree = [];
+    let isSlow = false, restores = 0;
+    // The buttons are for an idle session.
+    await page.route(/\/api\/v1\/(management\/)?sessions(\/[^/]+)?(\?.*)?$/, async (route) => {
+        const response = await route.fetch(), body = await response.json();
+        for (const one of [body.result, ...(body.result?.sessions ?? [])]) if (one?.sessionId === sessionId) Object.assign(one, { status: "idle", updatedAt: Date.now(), toolsSandbox: { kind: "dedicated", profileId: "linux", computeState: "running" } });
+        return route.fulfill({ response, json: body });
+    });
+    const { row, open } = await openHome({ page, isMobile, git: async (call) => {
+        if (call.what === "repos") return { top: false, repos: [repo], truncated: false };
+        const now = { files: tree.map((path) => ({ path, letter: "M", staged: false, unstaged: true, added: 1, removed: 0, staged_counts: null, unstaged_counts: { added: 1, removed: 0 } })), stash: stashes.length ? { ref: "stash@{0}", message: stashes[0] } : null };
+        if (isSlow) await new Promise((resolve) => setTimeout(resolve, 3_000));
+        if (call.what === "restore") { restores += 1; tree.push(stashes.shift()); return { repo: true, available: true, done: true, message: "" }; }
+        return { repo: true, branch: "fix-totals", head: "a".repeat(40), upstream: null, ahead: 0, behind: 0, since: null, state: null, ...now };
+    } });
+    await open(".sandbox", ".sandbox/aks");
+    await row(repo).click();
+    await page.getByRole("tablist", { name: "What the list shows" }).getByRole("tab", { name: /^Changes/ }).click();
+    const back = page.getByRole("button", { name: "Put them back" }), listed = (name) => page.locator(".ps-ws-git-list > .ps-ws-git-row").filter({ hasText: name });
+    await expect(back).toBeEnabled({ timeout: 15_000 });
+    isSlow = true;
+    await back.click();
+    await expect(back, "off while git works").toBeDisabled();
+    await expect(page.getByText("Your stashed changes are back").first()).toBeVisible();
+    await expect(back, "off until the list is new").toBeDisabled();
+    await expect(listed("newest.js")).toBeVisible();
+    expect(restores).toBe(1);
+    // The older stash is offered now, and the person can choose it.
+    await expect(back).toBeEnabled();
+    await expect(listed("older.js")).toHaveCount(0);
+}
+
+/** "Put them back" in one repository, and in another one before the first is done. The first keeps its button off until its own list is new. */
+async function putBackInTwo({ page, isMobile }) {
+    const [one, two] = [".sandbox/aks/cart", ".sandbox/aks/shop"], has = { [one]: ["first.js"], [two]: ["second.js"] }, restores = [];
+    let finishFirst, isStatusHeld = false, giveStatus;
+    const first = new Promise((resolve) => { finishFirst = resolve; }), status = new Promise((resolve) => { giveStatus = resolve; });
+    await page.route(/\/api\/v1\/(management\/)?sessions(\/[^/]+)?(\?.*)?$/, async (route) => {
+        const response = await route.fetch(), body = await response.json();
+        for (const it of [body.result, ...(body.result?.sessions ?? [])]) if (it?.sessionId === sessionId) Object.assign(it, { status: "idle", updatedAt: Date.now(), toolsSandbox: { kind: "dedicated", profileId: "linux", computeState: "running" } });
+        return route.fulfill({ response, json: body });
+    });
+    const { row, open } = await openHome({ page, isMobile, git: async (call) => {
+        if (call.what === "repos") return { top: false, repos: [one, two], truncated: false };
+        if (call.what === "restore") { restores.push(call.repo); if (call.repo === one) await first; return { repo: true, available: true, done: true, message: "" }; }
+        if (isStatusHeld && call.repo === one) await status;
+        return { repo: true, branch: call.repo === two ? "new-menu" : "fix-totals", head: "a".repeat(40), upstream: null, ahead: 0, behind: 0, since: null, state: null, files: [], stash: { ref: "stash@{0}", message: has[call.repo]?.[0] } };
+    } });
+    await open(".sandbox", ".sandbox/aks");
+    await row(one).click();
+    await page.getByRole("tablist", { name: "What the list shows" }).getByRole("tab", { name: /^Changes/ }).click();
+    const back = page.getByRole("button", { name: "Put them back" }), picker = page.getByRole("combobox", { name: "Repository" });
+    await expect(back).toBeEnabled({ timeout: 15_000 });
+    await back.click();
+    await expect(back).toBeDisabled();
+    await picker.selectOption(two);
+    await expect(back, "the other repository has its own button").toBeEnabled();
+    await back.click();
+    await expect.poll(() => restores).toEqual([one, two]);
+    await expect(back, "on again when its list is new").toBeEnabled();
+    await picker.selectOption(one);
+    await expect(page.locator(".ps-ws-toolbar .ps-ws-branch")).toContainText("fix-totals");
+    await expect(back, "Git still works in the first").toBeDisabled();
+    isStatusHeld = true;
+    finishFirst();
+    await expect(page.getByText("Your stashed changes are back").last()).toBeVisible();
+    await expect(back, "off until its own list is new").toBeDisabled();
+    giveStatus();
+    await expect(back).toBeEnabled();
+    expect(restores).toEqual([one, two]);
+}
+
+const TESTS = [["\"Put them back\" in two repositories: each keeps its button off until its own list is new", putBackInTwo], ["\"Put them back\" is off until the list shows what came back", putBackOnce], ["a late answer of Git never replaces what the person picked meanwhile", followTheFolder], ["the timer asks Git of a sandbox once a minute, and the end of a turn shows at once", askGitSparingly], ["Git of a repository in the sandbox's folder shows its branch", showGitOfTheSandbox], ["a move that the server refuses says why, and the rows stay", sayWhatStays], ["Git off says why", sayWhyGitIsOff], ["the person changes everything in home, and sees where the agent writes", changeHome], ["the folder that the sandbox has mounted keeps its name and place", keepMounted]];
 for (const [title, run] of TESTS) test(title, run);
 test.describe("phone", () => {
     test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });

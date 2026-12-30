@@ -456,6 +456,8 @@ The last two ask `_evaluateToolsSandboxStopGuards`. It holds the stop back for:
 
 A save from outside comes from a person in the portal, or from a Worker that loads an artifact into a file.
 
+**A turn holds back only the idle stop.** `sweepStoppableToolsSandboxes` leaves a sandbox alone while one of its active sessions has an `active_turn_index`. So a model that thinks for longer than the idle time finds its pod and its programs again. A turn whose Worker died for good keeps this mark, so it counts for one hour after the last activity. This is the same time from which the idle time counts: the later of `last_activity_at` and the end of the last call. A read, for example, writes its end only into its own row. New folders come inside a turn and do not ask for it.
+
 Three things do **not** hold the stop back, because the pod could otherwise run forever:
 
 - a call whose end was ordered;

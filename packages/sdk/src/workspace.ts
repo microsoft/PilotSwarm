@@ -25,6 +25,8 @@ import {
     type WorkspaceProvider,
     type WorkspaceReleaseReason,
     type WorkflowWorkspace,
+    type WorkspaceFolderToShow,
+    type WorkspaceFoldersToShowRequest,
     type WorkspaceReleaseRequest,
     type WorkspaceRoot,
 } from "./types.js";
@@ -649,6 +651,7 @@ export function combineWorkspaceProviders(providers: WorkspaceProvider[], limits
         return described;
     };
 
+    const showing = list.filter((provider) => typeof provider.foldersToShow === "function");
     const hasRetain = list.some((provider) => typeof provider.retainForSandbox === "function");
     const hasReleaseSandbox = list.some((provider) => typeof provider.releaseSandbox === "function");
 
@@ -922,6 +925,11 @@ export function combineWorkspaceProviders(providers: WorkspaceProvider[], limits
                     ? primaryRetain.folderSpecs.filter((spec) => spec.isWorking || keptNames.has(spec.name))
                     : finalSpecs;
                 return { ok: true, workspaceRef: primaryRetain.workspaceRef, workspace, folderSpecs: projectedFolderSpecs, root: primaryRetain.root ?? primary.root };
+            },
+        } : {}),
+        ...(showing.length > 0 ? {
+            async foldersToShow(req: WorkspaceFoldersToShowRequest): Promise<WorkspaceFolderToShow[]> {
+                return (await Promise.all(showing.map((provider) => provider.foldersToShow!(req)))).flat();
             },
         } : {}),
         ...(hasDescribe ? {

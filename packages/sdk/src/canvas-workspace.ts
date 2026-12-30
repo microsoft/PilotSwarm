@@ -517,9 +517,9 @@ function gitOutput(args: string[], cwd: string, env: Record<string, string>): Pr
  * Why git must not run here; null when it may. Fails closed: settings git
  * cannot list, a repository whose own settings start a program or name an
  * ext:: transport, or a repository (a .git file) that lives outside the
- * session folder.
+ * session folder. `isStrict`: also when git cannot say where the repository is, and when its common data lives outside.
  */
-async function gitSettingsRefusal(cwd: string, top: string, env: Record<string, string>): Promise<string | null> {
+async function gitSettingsRefusal(cwd: string, top: string, env: Record<string, string>, isStrict: boolean): Promise<string | null> {
     // Its files cannot be there: core.worktree is refused below. Asked for alone: a bare repository has a git folder and no work tree.
     const gitFolder = (await gitOutput(["rev-parse", "--absolute-git-dir"], cwd, env))?.trim();
     if (gitFolder && await sandboxFolderRefusal(gitFolder)) return SANDBOX_REPOSITORY;
@@ -541,8 +541,8 @@ async function gitSettingsRefusal(cwd: string, top: string, env: Record<string, 
     }
     // Where the repository really is: its git folder and its files must both
     // be inside the session folder (a .git FILE can point anywhere).
-    const where = await gitOutput(["rev-parse", "--absolute-git-dir", "--show-toplevel"], cwd, env);
-    if (where === null) return null; // not a repository: the command itself says so
+    const where = await gitOutput(["rev-parse", "--absolute-git-dir", "--show-toplevel", ...(isStrict ? ["--path-format=absolute", "--git-common-dir"] : [])], cwd, env);
+    if (where === null) return isStrict ? "git could not say where this repository is, so it does not run here" : null; // not a repository: the command itself says so
     const realTop = fs.realpathSync(top);
     const topIdentity = fs.statSync(realTop, { bigint: true });
     const within = (p: string) => {
@@ -559,8 +559,8 @@ async function gitSettingsRefusal(cwd: string, top: string, env: Record<string, 
             if (parent === current) return false;
         }
     };
-    const [gitDir, workTree] = where.split("\n").map((line) => line.trim()).filter(Boolean);
-    if (!gitDir || !within(gitDir) || (workTree && !within(workTree))) {
+    const [gitDir, workTree, commonDir] = where.split("\n").map((line) => line.trim()).filter(Boolean);
+    if (!gitDir || !within(gitDir) || (workTree && !within(workTree)) || (isStrict && !(commonDir && within(commonDir)))) {
         return "the repository lives outside the session folder; canvas commands do not run git here";
     }
     return null;
@@ -600,6 +600,8 @@ export async function runCanvasCommandLocally(
         author?: { name: string; email: string } | null;
         /** Git looks for a repository up to here, never above: the session folder. Default: `cwd`. */
         top?: string;
+        /** Git runs only when its work tree and all its data are proven to be below `top`. */
+        isStrict?: boolean;
     } = {},
 ): Promise<CanvasCommandResult> {
     const timeoutSeconds = options.timeoutSeconds ?? 20;
@@ -645,7 +647,7 @@ export async function runCanvasCommandLocally(
     const started = Date.now();
     try {
         if (argv.program === "git") {
-            const refusal = await gitSettingsRefusal(cwd, options.top ?? cwd, env);
+            const refusal = await gitSettingsRefusal(cwd, options.top ?? cwd, env, options.isStrict === true);
             if (refusal) throw canvasWsError(E.DENIED, refusal);
         }
         return await new Promise<CanvasCommandResult>((resolve, reject) => {

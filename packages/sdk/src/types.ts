@@ -764,6 +764,36 @@ export interface WorkspaceProvider {
     describeForSandbox?(req: WorkspaceSandboxDescribeRequest): Promise<WorkspaceSandboxDescribeResult>;
     /** Release an independent named-sandbox workspace hold after compute removal. */
     releaseSandbox?(req: WorkspaceSandboxReleaseRequest): Promise<WorkspaceSandboxReleaseResult>;
+    /**
+     * More folders for the Workspace tab of a session with a sandbox, for people to look at. For example a
+     * sandbox keeps its repositories on its own disk, and the provider has a copy of the saved branch.
+     * The sandbox does not get these folders, and nobody can change them in the tab. Git in them runs on the
+     * portal host, also while the sandbox is stopped. Must be quick: it is asked while the tab is open.
+     */
+    foldersToShow?(req: WorkspaceFoldersToShowRequest): Promise<WorkspaceFolderToShow[]>;
+}
+
+/** For whom WorkspaceProvider.foldersToShow is asked. */
+export interface WorkspaceFoldersToShowRequest {
+    sessionId: string;
+    rootSessionId: string;
+    owner: { provider: string; subject: string; displayName?: string | null; email?: string | null } | null;
+    /** The provider of the session's sandbox. */
+    providerId: string;
+    signal: AbortSignal;
+}
+
+/** A folder that the Workspace tab shows read-only, beside the folders of the sandbox. */
+export interface WorkspaceFolderToShow {
+    /** Unique in the session: letters, digits, ".", "_" and "-", at most 64 characters. */
+    name: string;
+    root: string;
+    /** Relative to the root, and never the root itself. */
+    folder: string;
+    /** A few words for the person, for example "saved by the agent". */
+    note?: string;
+    /** Why the folder cannot be opened now. The tab shows it in place of the files. */
+    unavailable?: string;
 }
 
 /**
@@ -832,6 +862,8 @@ export interface SessionWorkspaceSandboxProjection {
         extra: Array<{ name: string; root: string; folder?: string; home?: true; required?: boolean; readOnly?: boolean; writableSubfolder?: string }>;
         skipped?: Array<{ name: string; reason: string }>;
     } | null;
+    /** Folders that only the tab shows (WorkspaceProvider.foldersToShow). The sandbox does not have them. */
+    shown?: WorkspaceFolderToShow[];
     /** Optional folders of the session that the sandbox runs without, because they are away, refused, or came back after its start. */
     missing?: Array<{ name: string; root: string; folder?: string; home?: true }>;
     status: "none" | "ready" | "unavailable";

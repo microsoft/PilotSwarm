@@ -512,6 +512,7 @@ PilotSwarm believes these calls. When `stop` returns, it frees the clone locks a
 **`stop({ binding })`** ends the compute of one allocation for good. Keep what belongs to the sandbox.
 
 - Return only when the compute and all its processes are gone.
+- **If your platform puts a machine to sleep, close first.** Take no new command, end all processes, and close your channel. Only then order the sleep. On one platform we sent a command and the order to sleep at the same moment, 40 times. 15 commands were answered with success, but after the wake they were gone.
 - The allocation stays closed, so a late `acquire` throws `ALLOCATION_LOST`. Record this also for an `allocationId` that you have never seen. The `stop` can overtake the `acquire`, and a pod that nobody knows would otherwise start.
 - `stop` also comes after a start that you refused, and after a start whose Worker died.
 - A repeated `stop` succeeds.
@@ -541,6 +542,8 @@ A provider can keep something for a sandbox between its starts, for example a di
 - **Never mount a new empty disk without a word.** If the disk is missing or is another one, throw `PROFILE_UNAVAILABLE` and say why. Do the same if a disk with this name but another mark exists at the first start.
 - **`release` comes after the last confirmed `stop`.** It has `sandboxId`, `ownerId`, `providerId`, `profileId`, `profileRevision` and `lifetime`, but no `allocationId`. A late `acquire` can still arrive. Its allocation is closed, so refuse it.
 - **`release` can come more than once,** and also for a sandbox that never started. Succeed if nothing is left to delete. If you throw, it comes again. After 5 minutes, operators see it as late.
+
+**Tell the agent what stays.** After a restart, PilotSwarm tells the agent that other files are gone, if `agentInstructions` say nothing about it. PilotSwarm does not know your disk, so name there what stays, for example: "All files in /work stay when the sandbox stops. Programs end."
 
 If your platform supports fast snapshots, you can snapshot at `stop`, resume only the files at `acquire`, and delete the snapshot at `release`. Never bring old processes back.
 
@@ -582,6 +585,15 @@ The folders of a session come from a **`WorkspaceProvider`**, which is a second 
 - Keep a checkout with unsaved work, and return `{ ok: true, preserved: true, preservation }`.
 - With `req.root`, ask only the service of this root. Without it, ask every service that you have.
 - If this Worker cannot reach the service, return `WORKSPACE_UNAVAILABLE` with `retryable: true`. Never return `ok`, because nobody would ask again.
+
+**`foldersToShow(req)`** is optional. It names more folders that the portal's Workspace tab shows to the person, beside the folders of the sandbox. Use it when a sandbox keeps its repositories on its own disk. The saved work must then have a copy on a root of the portal.
+
+- Return `[{ name, root, folder, note?, unavailable? }]`. `note` is a few words for the person, such as "saved by the agent". `unavailable` says why the folder cannot be opened now.
+- The sandbox does not get these folders, and nobody can change them in the tab. The agent and canvas apps do not see them.
+- Git runs on the portal host, also while the sandbox is stopped. "Since main" uses `origin/HEAD` of the repository.
+- Git needs the whole repository inside the folder, with all of its `.git` data. If a part is outside, the tab shows only the files. The repository may borrow objects from another one (`objects/info/alternates`). The agent must not be able to write into this `.git` folder, or into a repository from which it borrows objects. Git on the portal host follows what is written there.
+- Return only folders of `req.rootSessionId`. PilotSwarm has checked that the caller can read the files of `req.sessionId`.
+- Answer within 3 seconds. The tab asks again after some seconds. If you fail, it keeps the folders of your last answer for about a minute.
 
 **`release(req)`** also comes when a member leaves a Shared sandbox, or when its session is deleted. No Worker holds the folder then, so accept `workerNodeId: ""`, `turnIndex: -1` and `revision: 1`.
 

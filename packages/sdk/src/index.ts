@@ -366,6 +366,8 @@ export type {
     WorkspaceAttachRequest,
     WorkspaceAttachResult,
     WorkspaceProvider,
+    WorkspaceFolderToShow,
+    WorkspaceFoldersToShowRequest,
     WorkspaceDefaults,
     WorkspaceDefaultFolder,
     WorkspaceDefaultsContext,

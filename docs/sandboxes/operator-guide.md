@@ -166,7 +166,7 @@ PilotSwarm shows the texts and passes them on, but it does not enforce them. If 
 
 **MCP servers of the Worker are not available in a sandbox.** They run on the Worker and have its rights. If people need an MCP server in a sandbox, your provider must [offer it](./provider-guide.md#tools-of-its-own), and your network rules must let the sandbox reach it.
 
-**Always set an idle time.** Without one, a sandbox runs until somebody stops it or its session ends, and an unused Shared sandbox runs on. A sandbox is idle when no command runs in it, not even one in the background. A long build therefore keeps it awake, also when the tool call returned early. The idle time starts when PilotSwarm sees that the build has ended, usually some seconds later. A program that a command leaves running counts too, as long as the provider still reports it as running.
+**Always set an idle time.** Without one, a sandbox runs until somebody stops it or its session ends, and an unused Shared sandbox runs on. A sandbox is idle when no command runs in it, not even one in the background. A long build therefore keeps it awake, also when the tool call returned early. The idle time starts when PilotSwarm sees that the build has ended, usually some seconds later. A program that a command leaves running counts too, as long as the provider still reports it as running. A turn of the agent also keeps the sandbox awake, even while the model thinks and no command runs, but for at most one hour after the last command.
 
 ### Change a profile
 

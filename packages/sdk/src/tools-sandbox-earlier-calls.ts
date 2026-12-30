@@ -3,7 +3,7 @@
  * attempt already ran in the sandbox. The conversation of that attempt is lost, and only the journal knows them.
  */
 import type { ManagedToolCallRecord, ManagedToolCallsOfTurn } from "./tools-sandbox-journal.js";
-import { SKILL_FILES_CALL, formatManagedToolResultForModel } from "./tools-sandbox-call-end.js";
+import { OTHER_FILES_AFTER_RESTART, SKILL_FILES_CALL, formatManagedToolResultForModel } from "./tools-sandbox-call-end.js";
 import { isChecksumOnlyArguments } from "./tools-sandbox-journal.js";
 import { shellIdOf, type ToolsSandboxManagedResult } from "./tools-sandbox.js";
 
@@ -86,7 +86,7 @@ export function describeEarlierCalls({ calls, total, restarted }: ManagedToolCal
         "Long texts are cut. A call that failed or was cancelled, or that has an exit code above 128, may have been stopped"
             + " by the interruption: check what it left behind before you run it again.",
         // An earlier attempt can have read it, but its conversation is lost.
-        ...(restarted ? ["The sandbox was restarted: the processes from before and the files outside its mounted folders are gone. Its mounted folders are kept."] : []),
+        ...(restarted ? ["The sandbox was restarted: the processes from before are gone. Its mounted folders are kept. " + OTHER_FILES_AFTER_RESTART] : []),
         ...(hidden > 0 ? [`${hidden} older call${hidden === 1 ? " is" : "s are"} not listed.`] : []),
         ...lines,
         "[/RECOVERED_MANAGED_TOOL_OUTCOMES]",

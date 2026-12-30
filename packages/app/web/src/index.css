@@ -11706,16 +11706,20 @@ textarea.ps-link-input {
 }
 .ps-ws-chip {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 10px;
+  gap: 0 6px;
+  min-height: 26px;
+  max-width: 100%;
+  padding: 3px 10px;
   border: 1px solid var(--ps-border);
   border-radius: 13px;
   background: transparent;
   color: var(--ps-foreground);
   font: inherit;
   font-size: 12px;
+  text-align: left;
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
 .ps-ws-chip:hover:not(:disabled) { border-color: var(--ps-accent); }
@@ -15396,6 +15400,9 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
   flex-wrap: wrap;
   align-items: baseline;
   gap: 6px;
+}
+.ps-sandbox-refusal > .ps-mini-button {
+  flex: none;
 }
 .ps-sandbox-refusal__code {
   font-family: var(--ps-mono);
