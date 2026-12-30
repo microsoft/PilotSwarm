@@ -840,6 +840,9 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
     const lastStoppedGitCheckRef = React.useRef(0);
     const gitAskedAtRef = React.useRef(0);
     const gitAsk = React.useRef(0);
+    // A checkout, a return or "Put them back": { key, after }. Its buttons stay off until the answer to a question after number `after`.
+    // Before that, the status is the one from before the action, and a second click would take the next older stash.
+    const [gitMove, setGitMove] = React.useState(null);
     // The repositories in each folder: the folder itself ("") and folders
     // inside it that hold .git (a clone in the person's own folder):
     // { [folderId]: { top, repos } }. And the one git shows, per folder.
@@ -862,7 +865,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
         try {
             const result = await call({ op: "git", folder: fid, what: "status", ...(repo ? { repo } : {}), ...(since ? { since } : {}) });
             if (!isShown()) return;
-            setGitStatus({ folderId: fid, repo, since: since ?? null, result });
+            setGitStatus({ folderId: fid, repo, since: since ?? null, result, ask });
             // The open diff's file left its group (it was committed, staged,
             // unstaged or reverted): close it rather than show a wrong diff.
             const open = diffRef.current;
@@ -1850,6 +1853,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
     const gitReady = gitOn && gitRepo !== null && (gitLoading || (gitResult?.repo === true && gitResult.available !== false));
     const gitTab = gitReady ? sideTab : "files";
     const gitKey = folderId && gitRepo !== null ? `${folderId}\u0000${gitRepo}` : null;
+    const isMoving = gitMove !== null && gitMove.key === gitKey && !(gitHere?.ask > gitMove.after);
     const gitLog = gitKey ? gitLogs[gitKey] ?? null : null;
     const gitCommit = gitKey ? gitCommits[gitKey] ?? null : null;
     const compareMode = typeof gitSince !== "string" ? null
@@ -2460,14 +2464,26 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
                 result?.truncated ? h("div", { className: "ps-ws-row is-muted" }, "More files are not shown.") : null));
     };
     // ── Git: put the folder on a commit, go back, put stashed changes back ──
+    const beginMove = () => setGitMove({ key: gitKey, after: Infinity });
+    // Also after an error: the answer can be lost although git did it.
+    const endMove = () => {
+        const after = gitAsk.current;
+        setGitMove((move) => (move?.key === gitKey ? { key: gitKey, after } : move));
+        if (folderRef.current === folderId && gitRepoRef.current === gitRepo) loadGitStatus(folderId, gitSinceRef.current, gitRepo);
+        // Git was asked just now. In a sandbox, this check reads only the files.
+        checkNow({ timed: true });
+    };
     const runCheckout = async (target, { stash = false } = {}) => {
+        beginMove();
         try {
             const result = await track(call({ op: "git", folder: folderId, what: "checkout", ...(gitRepo ? { repo: gitRepo } : {}), ...target, stash }));
             if (result.needsStash) {
+                setGitMove(null);
                 setDialog({ kind: "checkout", target, changes: result.changes, stash: true });
                 return;
             }
             setDialog(null);
+            endMove();
             if (!result.done) {
                 say(result.error || "git did not move the folder", "error");
                 return;
@@ -2476,9 +2492,9 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
             say(result.detached
                 ? `The folder is at commit ${result.to} now${result.stashed ? "; your changes are stashed" : ""}`
                 : `Back on ${result.to}${result.stashed ? "; your changes are stashed" : ""}`);
-            checkNow();
         } catch (error) {
             setDialog(null);
+            endMove();
             fail(error);
         }
     };
@@ -2492,15 +2508,17 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
         setDialog({ kind: "checkout", target, changes: known ?? 0, stash: Boolean(known) });
     };
     const runRestore = async () => {
+        beginMove();
         try {
             const result = await track(call({ op: "git", folder: folderId, what: "restore", ...(gitRepo ? { repo: gitRepo } : {}) }));
+            endMove();
             if (!result.done) {
                 say(result.error || "git did not put the changes back", "error");
                 return;
             }
             say("Your stashed changes are back");
-            checkNow();
         } catch (error) {
+            endMove();
             fail(error);
         }
     };
@@ -2535,10 +2553,10 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
                 ...gitCounts(added, removed)),
             gitResult && gitResult.branch === null && gitResult.head ? h("div", { className: "ps-ws-git-note is-info", role: "status" },
                 h("span", null, `The folder is at commit ${gitResult.head.slice(0, 7)} (a detached HEAD).${gitResult.stash ? " Your stashed changes come back after you return." : ""}`),
-                gitResult.previousBranch ? h("button", { type: "button", className: "ps-ws-btn", disabled: turnRunning, title: turnRunning ? busyTitle : undefined, onClick: () => askCheckout({ branch: gitResult.previousBranch }) }, `Return to ${gitResult.previousBranch}`) : null) : null,
+                gitResult.previousBranch ? h("button", { type: "button", className: "ps-ws-btn", disabled: turnRunning || isMoving, title: turnRunning ? busyTitle : undefined, onClick: () => askCheckout({ branch: gitResult.previousBranch }) }, `Return to ${gitResult.previousBranch}`) : null) : null,
             gitResult?.stash && gitResult.branch ? h("div", { className: "ps-ws-git-note is-info", role: "status" },
                 h("span", null, "Your changes from before a checkout are stashed."),
-                h("button", { type: "button", className: "ps-ws-btn", disabled: turnRunning, title: turnRunning ? busyTitle : gitResult.stash.message, onClick: runRestore }, "Put them back")) : null,
+                h("button", { type: "button", className: "ps-ws-btn", disabled: turnRunning || isMoving, title: turnRunning ? busyTitle : gitResult.stash.message, onClick: runRestore }, "Put them back")) : null,
             stopped ? h("div", { className: "ps-ws-git-note", role: "status" },
                 `${stopped === "merge" ? "A merge" : "A rebase"} stopped: ${conflicts.length === 1 ? "1 file has a conflict" : `${conflicts.length} files have conflicts`}.`) : null,
             gitResult?.sinceError ? h("div", { className: "ps-ws-row is-error" }, gitResult.sinceError) : null,
@@ -2654,7 +2672,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
                         : h("button", {
                             type: "button",
                             className: "ps-ws-btn",
-                            disabled: turnRunning,
+                            disabled: turnRunning || isMoving,
                             title: turnRunning ? busyTitle : "Put the folder on this commit, to see and run it as it was",
                             onClick: () => askCheckout({ sha: c.sha }),
                         }, "Check out this commit"),
@@ -2884,7 +2902,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
                 dialog.stash ? h("p", null, `You have ${dialog.changes === 1 ? "1 uncommitted change" : `${dialog.changes} uncommitted changes`}, untracked files included. They will be stashed. After you return, "Put them back" restores them.`) : null,
                 h("div", { className: "ps-ws-dialog-actions" },
                     h("button", { type: "button", className: "ps-ws-btn is-primary", onClick: () => setDialog(null) }, "Cancel"),
-                    h("button", { type: "button", className: "ps-ws-btn", onClick: () => runCheckout(target, { stash: Boolean(dialog.stash) }) }, dialog.stash ? "Stash and check out" : "Check out")));
+                    h("button", { type: "button", className: "ps-ws-btn", disabled: isMoving, onClick: () => runCheckout(target, { stash: Boolean(dialog.stash) }) }, dialog.stash ? "Stash and check out" : "Check out")));
         }
         if (dialog.kind === "deleted") {
             return h("div", { className: "ps-ws-dialog", role: "dialog", "aria-modal": "true", "aria-label": "The file was deleted", ref: focusDialog },
@@ -2991,7 +3009,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
             gitReady && gitResult && gitResult.branch === null && gitResult.previousBranch ? h("button", {
                 type: "button",
                 className: "ps-ws-btn ps-ws-git-return",
-                disabled: turnRunning,
+                disabled: turnRunning || isMoving,
                 title: turnRunning ? busyTitle : `The folder is at commit ${(gitResult.head || "").slice(0, 7)}. Go back to ${gitResult.previousBranch}.`,
                 onClick: () => askCheckout({ branch: gitResult.previousBranch }),
             }, `Return to ${gitResult.previousBranch}`)
