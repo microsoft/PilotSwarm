@@ -1674,6 +1674,9 @@ function createInspectToolsUnscoped(opts: CreateInspectToolsOptions): Tool<any>[
                 required: ["status"],
             },
             handler: async (args: { status: string; limit?: number }) => {
+                // It names sessions of every owner.
+                const denied = await requireAdmin("list_orchestrations_by_status");   // RULE 3
+                if (denied) return denied;
                 const cap = Math.min(Math.max(1, Number(args.limit) || 100), 500);
                 try {
                     const instances = await duroxideClient.listInstancesByStatus(args.status);

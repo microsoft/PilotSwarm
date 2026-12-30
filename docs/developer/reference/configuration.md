@@ -1466,8 +1466,8 @@ sessions, canvas scripts included, and its fingerprint is unchanged.
 To keep an owner-bound identity isolated, register an interaction rule that refuses other trees and declare
 `features: { canvasKv: false, canvasApps: false, facts: "off" }`. A Workflow script step never runs these tools, whatever
 the features. The agent-package tools (`publish_agent_package`, `import_agent_package` and the rest) are never available to
-an identity on the legacy session contract (below); no feature changes that. A declared identity gets them only when
-`toolScopeOverrides` lists it by exact name.
+an identity on the legacy session contract (below); no feature changes that. A declared identity has them unless
+`toolScopeOverrides` leaves it out.
 
 ### Identity session policy
 
@@ -1506,10 +1506,16 @@ sets: what it ran before still runs; a stamp-class or denied tool stays refused 
 `IDENTITY_TOOL_NOT_SUPPORTED`) even when `toolScopeOverrides` lists the identity, deployment tools included; a name the
 validation did not see is refused. Every other identity gets the regular session and keeps every built-in it saw before.
 
-**Declared contract.** For an identity with the block, no credential class decides a call: its rows do. A built-in that
-the legacy route refused (stamp class or deny list) is listed by default for the default identity and the legacy
-identities only; a declared identity gets it only when `toolScopeOverrides` lists it. When you opt an identity in,
-correct its `toolScopeOverrides` so that it lists only what the identity may run.
+**Declared contract.** For an identity with the block, no credential class decides a call: its rows do. Every
+built-in is visible to every configured identity by default. An entry in `toolScopeOverrides` replaces the whole list of
+that built-in, by exact name, and `[]` turns it off for everyone. Tools keep their own checks: fleet diagnostics need an
+administrator, and messages between trees follow the interaction rule. When you opt an identity in, set
+`toolScopeOverrides` for each built-in that it must not have.
+
+**Agents.** An agent that names a tool or an MCP server which does not work with an identity cannot be used by that
+identity. The create answers `400 IDENTITY_SESSION_DENIED` with the tool and the reason, and the worker checks again when
+it binds the agent. An owner-bound identity with `agents: "eligible"` also needs every named tool to have a row. System
+agents are not checked: they belong to the deployment. With one identity registered nothing is checked.
 
 The user-token settings are checked as one profile wherever a token is used:
 the live switch, the key provider, the tenant and client, the key pins and

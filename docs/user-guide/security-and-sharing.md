@@ -279,8 +279,9 @@ session and the status, never the token, the address or the content.
 ## Delegated tools and credentials
 
 An owner-bound tree never mixes identities. Every outbound authenticated call uses
-your token, through the token broker. A tool with no user-token path is refused
-with `IDENTITY_USER_AUTH_UNAVAILABLE`. Tree-local tools (canvas, tree facts,
+your token, through the token broker. A deployment tool that would use the
+deployment's own credential is refused with `IDENTITY_USER_AUTH_UNAVAILABLE`,
+unless the deployment lists your identity for it. Tree-local tools (canvas, tree facts,
 Workflows, spawn, messaging inside the tree) make no authenticated outbound call,
 so they run as in any other session. Inside an identity tree, the worker's own
 credential sources (`DefaultAzureCredential`, workload-identity token reads)
@@ -294,8 +295,8 @@ the regeneration distiller call the provider through its own inference boundary:
 only the provider's resolution and send run there, with the provider's own
 credential; admission, budget and the usage ledger stay in your tree, and a
 failure never falls back to another model or provider. Who may call `decide`
-is still the deployment's choice (`toolScopeOverrides`); without an entry, only
-the default identity may call it.
+is still the deployment's choice (`toolScopeOverrides`); without an entry, every
+identity may call it.
 
 Whether a transcript may go to a model at all during regeneration is the
 deployment's choice, the same for every identity:

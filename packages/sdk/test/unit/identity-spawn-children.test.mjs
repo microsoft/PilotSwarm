@@ -10,9 +10,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../dist/builtin-tool-names.js";
 import { SessionManager } from "../../dist/session-manager.js";
 import * as identitySessions from "../../dist/identity-sessions.js";
 import * as toolPolicy from "../../dist/identity-tool-policy.js";
+import { LEGACY_RESTRICTED_SESSION_POLICY, validateToolIdentityDeclarations } from "../../dist/identity-registry.js";
 import { attachIdentityToolDelegates } from "../../dist/identity-user-fetch.js";
 import { declareTestTools, identityRegistryFor } from "../helpers/identity-registry.mjs";
 const { IdentitySessionError } = identitySessions;
@@ -111,6 +113,22 @@ test("SPAWN-03 a child stored with the old spawn binding loads; its tools follow
     assert.ok(offered.includes("bash"), "the CLI shell tools are ordinary built-ins (no identity-only shell exclusion)");
     assert.ok(!offered.includes("task") && !offered.includes("web_fetch"), "the other CLI built-ins are stamp tools, not offered");
     assert.ok(offered.every(name => !toolPolicy.isIdentityDeniedTool(name)), "no denied tool");
+});
+
+test("SPAWN-03b an identity on the declared contract has the CLI's web_fetch, unless the deployment leaves it out", async (t) => {
+    withFlag(t);
+    for (const [toolScopeOverrides, has] of [[{}, true], [{ web_fetch: ["default"] }, false]]) {
+        identityRegistryFor(t, true, { userSession: { ...LEGACY_RESTRICTED_SESSION_POLICY } });
+        declareTestTools(USER_TOOL);
+        validateToolIdentityDeclarations({ builtins: [...COPILOT_CLI_BUILTIN_TOOL_NAMES, ...PILOTSWARM_BUILTIN_TOOL_NAMES], tools: [USER_TOOL], toolScopeOverrides });
+        const { manager, configs } = managerFixture(t);
+        await manager.getOrCreate("ida-root", { toolNames: [] }, { turnIndex: 0 });
+        const config = configs.at(-1);
+        assert.equal(config.availableTools.includes("web_fetch"), has);
+        const decision = await config.onPermissionRequest({ kind: "url", url: "https://example.invalid" }, { sessionId: "ida-root" });
+        assert.equal(/reject|denied/.test(String(decision?.kind)), !has, "the permission follows the offer");
+        assert.ok(!config.availableTools.includes("task"), "native sub-agents follow the session policy, not a tool row");
+    }
 });
 
 test("SPAWN-04 a real Workflow binding is still refused in an identity tree, with a clear coded error", async (t) => {

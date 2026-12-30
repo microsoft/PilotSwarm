@@ -7395,12 +7395,14 @@ export class SessionManager {
         // FU-17: an agent state that limits its tools offers this session only those (the state's own session also keeps
         // complete_workflow_node, how it finishes the state).
         // An owner-bound session is offered what a regular session in the same context is offered, minus the identity deny
-        // list (identityToolPolicy): its PilotSwarm tools, and the CLI shell and file tools its identity sees (no
-        // identity-only shell exclusion). The other CLI built-ins are stamp tools and are not offered.
+        // list (identityToolPolicy): its PilotSwarm tools, and the CLI shell, file, web_fetch and sql tools its identity sees
+        // (no identity-only shell exclusion). The rest of the CLI built-ins follow the identity's session policy (native
+        // sub-agents, skills by name) and are not offered here.
         const pilotswarmDeclaredNames = new Set(allTools.map((tool: any) => tool?.name)
             .filter((name: any) => typeof name === "string" && !identityHiddenTools.includes(name)));
         const identityShellTools = identityRestricted
-            ? COPILOT_CLI_BUILTIN_TOOL_NAMES.filter(name => isShellTool(name)
+            ? COPILOT_CLI_BUILTIN_TOOL_NAMES.filter(name => (isShellTool(name)
+                || ((name === "web_fetch" || name === "sql") && identityToolRoute(name, identityContext, identityFlags, mcpCallerIdentityId) === "run"))
                 && (!workflowToolAllowlist || workflowToolAllowlist.includes(name))
                 && evaluateToolIdentity({ binding: cliBuiltinIdentityBinding(name), callerIdentityId: mcpCallerIdentityId, tool: name }).ok)
             : [];
@@ -8207,6 +8209,7 @@ export class SessionManager {
                 if ((request?.kind === "shell" || request?.kind === "read" || request?.kind === "write") && identityShellTools.length > 0) {
                     return identityInner(request, invocation);
                 }
+                if (request?.kind === "url" && identityShellTools.includes("web_fetch")) return identityInner(request, invocation);
                 if (request?.kind === "mcp" && identityMcpToolPermitted(effectiveMcpServers, request.serverName, request.toolName,
                     workflowToolAllowlist)) {
                     return identityInner(request, invocation);

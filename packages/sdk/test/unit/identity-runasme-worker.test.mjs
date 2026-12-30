@@ -210,13 +210,16 @@ function workerWithRows(t) {
     declareToolIdentity("tool:cluster_tool", { visibleTo: ["default"], runAs: "default" });
     declareToolIdentity("tool:personal_tool", { visibleTo: ["user"], runAs: "inherit" });
     declareToolIdentity("tool:off_tool", { visibleTo: [], runAs: "inherit" });
-    declareTestMcpMethods({ mail: { ask: { visibleTo: ["user"], runAs: "inherit" } }, wiki: { ask: { visibleTo: ["default", "user"], runAs: "inherit" } } });
+    declareTestMcpMethods({ mail: { ask: { visibleTo: ["user"], runAs: "inherit" } }, wiki: { ask: { visibleTo: ["default", "user"], runAs: "inherit" } },
+        // The deployment offers only "ask" of this server, which the default identity cannot call.
+        half: { ask: { visibleTo: ["user"], runAs: "inherit" }, admin: { visibleTo: ["default"], runAs: "inherit" } } });
     const server = (url, ids) => ({ type: "http", url, tools: ["ask"], identityContexts: ids, identityContextsVersion: 2 });
     const agent = (name, rest) => [`${name}.agent.md`, `schemaVersion: 2\nversion: 1.0.0\nname: ${name}\n${rest}`];
     const worker = new PilotSwarmWorker({ sessionStateDir: path.join(tmp("ps-raw-state-"), "session-state"), workerNodeId: "test-rows", pluginDirs: [plugin("app", {
-        mcp: { mail: server("https://mail.example.com/mcp", ["user"]), wiki: server("https://wiki.example.com/mcp", ["default", "user"]) },
+        mcp: { mail: server("https://mail.example.com/mcp", ["user"]), wiki: server("https://wiki.example.com/mcp", ["default", "user"]), half: server("https://half.example.com/mcp", ["default", "user"]) },
         agents: [agent("shared", "tools: [both_tool]\nmcpServers: [wiki]"), agent("operator", "tools: [both_tool, cluster_tool]"),
-            agent("personal", "tools: [personal_tool]"), agent("mailer", "mcpServers: [mail]"), agent("broken", "tools: [off_tool]"), agent("unknown", "tools: [no_such_tool]")],
+            agent("personal", "tools: [personal_tool]"), agent("mailer", "mcpServers: [mail]"), agent("broken", "tools: [off_tool]"), agent("unknown", "tools: [no_such_tool]"),
+            agent("half", "mcpServers: [half]")],
     })] });
     validateToolIdentityDeclarations({ builtins: PILOTSWARM_BUILTIN_TOOL_NAMES, tools: ["both_tool", "cluster_tool", "personal_tool", "off_tool"] });
     return worker;
@@ -225,7 +228,7 @@ function workerWithRows(t) {
 test("an agent that depends on a tool which does not work with an identity cannot be used by it, whichever identity it is", (t) => {
     const worker = workerWithRows(t);
     const answer = (name, identityId) => worker.runAsMeAgentEligibility({ name, identityId }).blockers.map((b) => `${b.kind} ${b.name}`);
-    assert.deepEqual(Object.fromEntries(["shared", "operator", "personal", "mailer", "broken", "unknown"].map((name) => [name, [answer(name, "default"), answer(name, "user")]])), {
+    assert.deepEqual(Object.fromEntries(["shared", "operator", "personal", "mailer", "broken", "unknown", "half"].map((name) => [name, [answer(name, "default"), answer(name, "user")]])), {
         shared: [[], []],
         operator: [[], ["tool cluster_tool"]],
         personal: [["tool personal_tool"], []],
@@ -233,9 +236,10 @@ test("an agent that depends on a tool which does not work with an identity canno
         broken: [["tool off_tool"], ["tool off_tool"]],
         // No row: the default identity runs the agent as before, an owner-bound one never did.
         unknown: [[], ["tool no_such_tool"]],
+        half: [["mcp half"], []],
     });
     const snap = worker.runAsMeEligibilitySnapshot();
-    assert.deepEqual(Object.keys(snap.identities.default).sort(), ["deployment:broken", "deployment:mailer", "deployment:personal"], "only what the default identity cannot use");
+    assert.deepEqual(Object.keys(snap.identities.default).sort(), ["deployment:broken", "deployment:half", "deployment:mailer", "deployment:personal"], "only what the default identity cannot use");
     assert.equal(snap.agents["deployment:personal"].eligible, true, "the combined answer of the owner-bound identities");
     assert.equal(identityAgentLimit(snap, "deployment:mailer", "default").reason, "Off for this identity: mail (does not serve this identity)");
     for (const [s, key] of [[snap, "deployment:shared"], [snap, null], [null, "deployment:mailer"], [{ ...snap, identities: undefined }, "deployment:mailer"]]) assert.equal(identityAgentLimit(s, key, "default"), null);
@@ -266,4 +270,28 @@ test("with one identity registered no agent is checked, and its identity is not 
     identityRegistryFor(t, false);
     const manager = new SessionManager(undefined, null, { runAsMeAgentEligibility: () => assert.fail("not asked") }, tmp("ps-raw-home-"));
     assert.equal(await manager._agentIdentityRefusal("s", { agents: "any" }, "mailer", null), null);
+});
+
+test("the tool limit of an agent and its tools are compared without the custom: prefix", (t) => {
+    const worker = workerWithRows(t);
+    worker._rawLoadedAgents.push({ name: "limited", tools: ["personal_tool", "both_tool"], toolCeiling: ["custom:personal_tool"], promptLayerKind: "app-agent" });
+    const blockers = (identityId) => worker.runAsMeAgentEligibility({ name: "limited", identityId }).blockers.map((b) => b.name);
+    assert.deepEqual([blockers("default"), blockers("user")], [["personal_tool"], []]);
+});
+
+test("a session pinned to an earlier package revision is judged by that revision", (t) => {
+    const worker = workerWithRows(t);
+    const copy = (packageId, tools, extra = {}) => ({ name: "tool-agent", packageId, tools, promptLayerKind: "app-agent", ...extra });
+    worker._rawLoadedAgents.push(copy("pkg", ["both_tool"]), copy("pkg@1", ["personal_tool"], { pinnedRevision: "1" }));
+    const answer = (packageId) => worker.runAsMeAgentEligibility({ name: "tool-agent", packageId, identityId: "default" }).eligible;
+    assert.deepEqual([answer("pkg"), answer("pkg@1")], [true, false]);
+    assert.equal(Object.keys(worker.runAsMeEligibilitySnapshot().agents).some((key) => key.includes("pkg@1")), false, "nobody starts it from a list");
+});
+
+test("two deployment agents of one name: the default identity is off in the list only when it can use neither", (t) => {
+    const worker = workerWithRows(t);
+    const copy = (namespace, tools) => ({ name: "twin", namespace, tools, promptLayerKind: "app-agent" });
+    worker._rawLoadedAgents.push(copy("a", ["both_tool"]), copy("b", ["personal_tool"]));
+    assert.equal(identityAgentLimit(worker.runAsMeEligibilitySnapshot(), "deployment:twin", "default"), null);
+    assert.equal(worker.runAsMeAgentEligibility({ name: "b:twin", identityId: "default" }).eligible, false, "the worker decides for the exact copy");
 });

@@ -60,14 +60,23 @@ function perIdentityAnswers(discovery, answer, limit = () => null) {
     return { identities: Object.fromEntries([...owners.map((id) => [id, answer(id)]), ...limited].filter(([id]) => visible.has(id))) };
 }
 
-/** Rows while owner-bound sessions are off: where there are other identities to choose from, only the owner-bound ones are off. */
-function rowsWithOwnerBoundOff(rows, discovery) {
+/**
+ * Rows while owner-bound sessions are off: where there are other identities to choose from, the owner-bound ones are off,
+ * and another one only for a row it cannot use (`limitOf`: perIdentityAnswers' limit for that row).
+ */
+function rowsWithOwnerBoundOff(rows, discovery, limitOf = () => undefined) {
     const off = { eligible: false, reason: "This identity is unavailable on this deployment" };
-    const answers = perIdentityAnswers(discovery, () => off);
-    if (!answers.identities) return rows;
     const combined = ownerBoundIdentityIds().length ? off : { eligible: true, reason: null };
-    return rows.map((row) => (row && typeof row === "object" ? { ...row, runAsMe: { ...combined, ...answers } } : row));
+    return rows.map((row) => {
+        const answers = row && typeof row === "object" ? perIdentityAnswers(discovery, () => off, limitOf(row)) : {};
+        return answers.identities ? { ...row, runAsMe: { ...combined, ...answers } } : row;
+    });
 }
+
+/** The eligibility key of the copy a creatable row starts. */
+const rowCopyKey = (row) => runAsMeCopyKey({ name: row.name, ...(typeof row.packageId === "string" && row.packageId ? { packageId: row.packageId } : {}) });
+/** perIdentityAnswers' limit for a row, from the published snapshot. */
+const rowLimit = (snapshot, row) => (id) => { const found = identityAgentLimit(snapshot, rowCopyKey(row), id); return found && { eligible: false, reason: found.reason }; };
 
 const IDENTITY_CANVAS_KV_METHODS = new Set(["readCanvasKv", "writeCanvasKv"]);
 const IDENTITY_CANVAS_PORTAL_UNSUPPORTED = new Set([...IDENTITY_CANVAS_KV_METHODS, "canvasWorkspace"]);
@@ -1564,7 +1573,10 @@ export class PortalRuntime {
      */
     async _withRunAsMeRows(rows, discovery = null) {
         if (!Array.isArray(rows)) return rows;
-        if (!identitySessionsEnabled(process.env)) return rowsWithOwnerBoundOff(rows, discovery);
+        if (!identitySessionsEnabled(process.env)) {
+            const published = identityRegistry().ids().length > 1 ? await this._readRunAsMeEligibility() : null;
+            return rowsWithOwnerBoundOff(rows, discovery, (row) => rowLimit(published, row));
+        }
         const fence = await this._runAsMeWorkerFence();
         const snapshot = fence.ok ? await this._readRunAsMeEligibility() : null;
         return rows.map((row) => {
@@ -1573,11 +1585,9 @@ export class PortalRuntime {
                 const off = { eligible: false, reason: fence.reason };
                 return { ...row, runAsMe: { ...off, ...perIdentityAnswers(discovery, () => off) } };
             }
-            const key = typeof row.packageId === "string" && row.packageId
-                ? runAsMeCopyKey({ name: row.name, packageId: row.packageId }) : runAsMeCopyKey({ name: row.name });
+            const key = rowCopyKey(row);
             const answer = (id) => { const { eligible, reason } = runAsMeEligibilityFromSnapshot(snapshot, key, fence.exact ? id : null); return { eligible, reason }; };
-            const limit = (id) => { const found = identityAgentLimit(snapshot, key, id); return found && { eligible: false, reason: found.reason }; };
-            return { ...row, runAsMe: { ...answer(), ...perIdentityAnswers(discovery, answer, limit) } };
+            return { ...row, runAsMe: { ...answer(), ...perIdentityAnswers(discovery, answer, rowLimit(snapshot, row)) } };
         });
     }
 
@@ -2409,7 +2419,7 @@ export class PortalRuntime {
                         throw Object.assign(new Error(`This identity is not available for ${safeParams.agentName}. ${eligibility.reason}`),
                             { code: "IDENTITY_SESSION_DENIED", status: 400, blockers: eligibility.unsupported });
                     }
-                } else if (identityRegistry().ids().length > 1 && identitySessionsEnabled(process.env)) {
+                } else if (identityRegistry().ids().length > 1) {
                     // Another identity is refused only for a tool that leaves it out; the worker checks again when it binds the agent.
                     const limit = identityAgentLimit(await this._readRunAsMeEligibility().catch(() => null),
                         await this._runAsMeCopyKey(safeParams.agentName, owner, resourceAdmin), prepared.id);

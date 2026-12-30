@@ -2943,6 +2943,7 @@ export class PilotSwarmWorker {
             const target = this._mcpCredentialTargets.get(name);
             catalog[name] = {
                 identityContexts: [...(this._mcpIdentityContexts.get(name) ?? [])],
+                ...(Array.isArray(this._loadedMcpServers[name]?.tools) ? { tools: [...this._loadedMcpServers[name].tools] } : {}),
                 ...(allowed ? { allowedAgents: [...allowed] } : {}),
                 ...(target ? { credentialTarget: target } : {}),
                 ...(this._defaultMcpServerNames.includes(name) ? { default: true } : {}),
@@ -2956,9 +2957,10 @@ export class PilotSwarmWorker {
     }
 
     /** The named agents a person can start, with what they declare (system, base and pinned copies excluded). */
-    private _runAsMeAgentDefs(): RunAsMeAgentDef[] {
+    private _runAsMeAgentDefs(withPinned = false): RunAsMeAgentDef[] {
+        const bare = (name: string) => name.replace(/^custom:/, "");
         return this._rawLoadedAgents
-            .filter((agent: any) => agent.name !== "default" && !agent.system && !agent.pinnedRevision
+            .filter((agent: any) => agent.name !== "default" && !agent.system && (withPinned || !agent.pinnedRevision)
                 && (agent.promptLayerKind ?? "app-agent") === "app-agent")
             .map((agent: any) => {
                 // The servers this exact copy resolves, as sessions bound to it get them (package servers included).
@@ -2972,7 +2974,7 @@ export class PilotSwarmWorker {
                     packageScope: agent.packageScope,
                     // A tool ceiling is the most the agent's sessions are offered, so it is what is judged.
                     tools: Array.isArray(agent.toolCeiling)
-                        ? (agent.tools ? agent.tools.filter((name: string) => agent.toolCeiling.includes(name)) : [...agent.toolCeiling])
+                        ? (agent.tools ? agent.tools.filter((name: string) => agent.toolCeiling.some((allowed: string) => bare(allowed) === bare(name))) : [...agent.toolCeiling])
                         : agent.tools ?? null,
                     mcpServers: agent.mcpServers ?? null,
                     inheritDefaultMcpServers: agent.inheritDefaultMcpServers === true,
@@ -2984,10 +2986,11 @@ export class PilotSwarmWorker {
     /**
      * Whether this agent copy may run as you, computed now (the bind re-check). The copy is the package copy named by
      * packageId, else the deployment copy; null when the worker has neither. A name alone never selects a package copy:
-     * the only copy of a name may be another owner's private copy, and its blockers would name private servers.
+     * the only copy of a name may be another owner's private copy, and its blockers would name private servers. A copy of
+     * a pinned revision has its own package id, so a session pinned to it is judged by that revision.
      */
     runAsMeAgentEligibility(agent: { name: string; packageId?: string | null; identityId?: string | null }): RunAsMeEligibility | null {
-        const defs = this._runAsMeAgentDefs();
+        const defs = this._runAsMeAgentDefs(true);
         let copies = defs.filter((def) => def.name === agent.name);
         // A spawned deployment child may carry namespace:name.
         const sep = agent.name.indexOf(":");
@@ -3010,9 +3013,9 @@ export class PilotSwarmWorker {
             Object.fromEntries([...identityRegistry().ids()].map((id) => [id, this._runAsMeEligibilityOptions(id)])));
     }
 
-    /** Publish this worker's eligibility snapshot (only with an owner-bound identity registered). Never throws. */
+    /** Publish this worker's eligibility snapshot (only with more than one identity registered). Never throws. */
     private async _publishRunAsMeEligibility(): Promise<void> {
-        if (!runAsMeRegistered()) return;
+        if (identityRegistry().ids().length < 2) return;
         const store = (this._catalog as any)?.runAsMeEligibilityStore?.();
         if (!store) return;
         // A store or snapshot error can carry connection details or credentials: log fixed lines only.
