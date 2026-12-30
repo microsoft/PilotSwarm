@@ -78,6 +78,9 @@ never saw the file.
 there, and each later turn reads it again. Before, the agent got the version on the
 Worker, without its own edits. The start of a turn wakes a sandbox that sleeps for this.
 
+`set_session_workspace` finds a folder that the agent made in such a clone, also before
+a commit. Before, it knew only the folders of the shared clone.
+
 ### A move to another folder of the same clone restarts the sandbox
 
 After such a move, the shell stayed in the old folder until the next restart, although

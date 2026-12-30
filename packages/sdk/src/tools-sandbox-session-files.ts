@@ -25,6 +25,8 @@ export interface SandboxSessionFolder extends ToolsSandboxOwnFolder {
     readonly inSandbox: boolean;
     /** Its name in the workspace of the sandbox. Without it, each start of the sandbox has the folder. */
     readonly mountedAs?: string;
+    /** The clone that it is in. The sandbox has all of it, also when this folder is only a part of it. */
+    readonly clone?: { readonly root: string; readonly rootPath: string; readonly path: string };
 }
 
 /** A path that is only in the sandbox. */
@@ -77,6 +79,17 @@ export class SandboxSessionFiles {
         const found = deepest(this._session.folders)
             ?? deepest(this._ownFolders ??= await (this._asked ??= this._askOwnFolders().finally(() => { this._asked = undefined; })));
         return found?.folder.inSandbox ? found : null;
+    }
+
+    /** A folder below the top of a clone that the session has in the sandbox, for a folder on a workspace root. */
+    belowClone(root: string, folderOnRoot: string): { readonly place: SandboxPlace; readonly rootPath: string } | null {
+        for (const folder of this._session.folders) {
+            const { inSandbox, clone } = folder;
+            if (!inSandbox || clone?.root !== root) continue;
+            const file = path.resolve(clone.rootPath, folderOnRoot);
+            if (file.startsWith(`${clone.path}/`)) return { place: { folder: { ...folder, path: clone.path }, path: path.relative(clone.path, file), file }, rootPath: clone.rootPath };
+        }
+        return null;
     }
 
     /** Looks at a place, and wakes a sandbox that sleeps. */

@@ -4696,6 +4696,16 @@ export class ManagedSession {
                 }
             }
             const changedExtras = [...merged.added, ...merged.replaced];
+            if (sandbox?.readyNewFolders && next) {
+                const problem = await sandbox.readyNewFolders([
+                    ...(merged.changesWorkingFolder && next.root ? [{ root: next.root, folder: next.folder }] : []),
+                    ...changedExtras.map((name) => ({ extra: name, root: next.extra![name].root, folder: next.extra![name].folder })),
+                ], loadCaller()).catch((error: any) => {
+                    if (turnState.commands?.signal.aborted) throw error;
+                    return `WORKSPACE_UNAVAILABLE: ${error?.message ?? error}`;
+                });
+                if (problem) return refuse(`Error: ${problem}`);
+            }
             if (merged.changesWorkingFolder) {
                 let path: string | null = null;
                 let extraPaths: Record<string, string> = {};

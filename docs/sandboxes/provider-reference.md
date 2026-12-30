@@ -619,7 +619,8 @@ With `files`, the Workspace tab shows the `ownFolders` of the profile to the own
 **What still comes from the shared clone.** These parts do not look into the sandbox. They use the clone on the workspace root, without the agent's changes and without its branch:
 
 - the skills, the agents and the `AGENTS.md` of the repository
-- `set_session_workspace`, which finds only folders that are in the shared clone
+
+**A new folder as the working folder.** `set_session_workspace` asks your `stat` if a folder in the clone exists. When it does, PilotSwarm makes the same folder in the shared clone, empty, so that its checks and your workspace provider find it. Git shows no empty folder. The sandbox then restarts and starts in the new folder. So keep the files on its disk, also those without a commit.
 
 | Call | Answer |
 |---|---|

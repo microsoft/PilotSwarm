@@ -51,6 +51,7 @@ import type { ModelDescriptor, ModelProviderRegistry, ToolCatalogCapability } fr
 import { applyReasoningEffortToProviderConfig, catalogModelNames, providerTypeUsesWorkloadIdentity } from "./model-providers.js";
 import { sessionCanReadWorkerDisk, SKILL_METADATA_FILES, skillsIndexLines } from "./skills.js";
 import { SKILL_FILES_CALL } from "./tools-sandbox-call-end.js";
+import { readyNewFolders } from "./tools-sandbox-new-folder.js";
 import { SandboxSessionFiles } from "./tools-sandbox-session-files.js";
 import { copySkillFilesToSandbox, formatSandboxSkillNote } from "./tools-sandbox-skill-files.js";
 import { createFactTools } from "./facts-tools.js";
@@ -5875,8 +5876,14 @@ export class SessionManager {
             const { files } = provider, { sandboxId, profileId } = managedBindingView, dispatcher = this.toolsSandboxDispatcher, catalog = managedSandboxCatalog, definitions = managedDefinitions;
             // Of this opening: the session can have moved since the one before.
             const home = attachedHome(workspaceAttach)?.path, lifetimeId = managedLifetimeId!, workspace = managedSandboxWorkspace ?? null;
-            const folderOf = (one: { root: string; path: string }, name: string, mountedAs: string) =>
-                ({ name, mountedAs, path: path.resolve(one.path), inSandbox: one.path !== home && files.workspaceRoots?.includes(one.root) === true });
+            const folderOf = (one: { root: string; rootPath?: string; path: string }, name: string, mountedAs: string) => {
+                const at = path.resolve(one.path), start = workspace?.workingDirectory, below = start?.folder === mountedAs && start.relativePath ? `/${start.relativePath}` : "";
+                const top = below && at.endsWith(below) ? at.slice(0, -below.length) : at;
+                return {
+                    name, mountedAs, path: at, inSandbox: one.path !== home && files.workspaceRoots?.includes(one.root) === true,
+                    ...(one.rootPath ? { clone: { root: one.root, rootPath: one.rootPath, path: top } } : {}),
+                };
+            };
             return new SandboxSessionFiles({
                 sessionId, lifetimeId, sandboxId: sandboxId!, sandboxOs: managedRoutingTable.sandboxOs, profileId: profileId!, workspace,
                 provider: { listProfiles: () => provider.listProfiles(), files }, authority: this.toolsSandboxRuntime!.authority,
@@ -6610,6 +6617,7 @@ export class SessionManager {
                         ...(turnId !== undefined ? { turnId } : {}),
                     });
                 },
+                ...(sandboxFiles ? { readyNewFolders: (folders, caller) => readyNewFolders(sandboxFiles, folders, caller) } : {}),
                 ...(managedBindingView.kind === "dedicated" && this.sessionCatalog?.listToolsSandboxBackgroundCommands ? {
                     checkNewFolders: async (next) => {
                         // A command can have ended since the pod was last asked.
