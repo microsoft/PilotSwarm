@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Portal appearance:** Choose Graphite (dark) or Clay (light) under Others.
+  Both use Geist Mono by default and show the composer mode when active.
+  You can also select Geist Mono in Appearance on desktop and phone.
+  Workspace Dark remains the default and replaces the retired SpongeBob
+  theme in saved profiles. Other saved theme and font choices still apply.
+
 ## 0.8.28 — 2026-12-27
 
 **Upgrade: stop every worker, deploy, then start them. Do not roll the

@@ -1246,16 +1246,11 @@ function applyTouchScale(enabled) {
     else delete document.documentElement.dataset.psTouch;
 }
 
-function applyCodeFont(choice, themeId) {
-    if (typeof document === "undefined") return;
-    // One attribute; the stylesheet maps it to --ps-mono.
-    document.documentElement.dataset.psMono = resolveCodeFont(choice, getTheme(themeId));
-}
-
-function applyDocumentTheme(themeId) {
+function applyDocumentTheme(themeId, codeFont) {
     const theme = getTheme(themeId);
     if (!theme || typeof document === "undefined") return;
     const root = document.documentElement;
+    root.dataset.psMono = resolveCodeFont(codeFont, theme);
     root.style.setProperty("--ps-page-background", theme.page.background);
     root.style.setProperty("--ps-page-foreground", theme.page.foreground);
     root.style.setProperty("--ps-surface", theme.palette.surface);
@@ -16767,9 +16762,9 @@ function ThemeSoundControl({ setting, theme, onChange }) {
             : React.createElement("p", { className: "ps-admin-console__hint" }, "This theme has no sound."));
 }
 
-const CODE_FONT_LABELS = { theme: "Theme default", jetbrains: "JetBrains Mono", system: "System" };
+const CODE_FONT_LABELS = { theme: "Theme default", jetbrains: "JetBrains Mono", geist: "Geist Mono", system: "System" };
 
-/** The code font: the theme's choice, JetBrains Mono, or the system monospace. */
+/** The desktop buttons and phone picker use the same code font choices. */
 function CodeFontControl({ value, onChange }) {
     const current = normalizeCodeFont(value) || "theme";
     return React.createElement("div", { className: "ps-reading-control is-stacked ps-code-font-control" },
@@ -18904,9 +18899,8 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
     }, [controller, state.moa, state.activeSessionId, state.activityPaneAdjust, state.agentPickerUsage, state.canvasOpen, state.canvasPaneAdjust, state.canvasPrefs, state.canvasZen, state.sidePaneTab, state.collapsedSessionIds, state.openTerminatedSessionIds, state.diagnosticsOpen, state.diagnosticsPaneAdjust, state.diagnosticsSplitAdjust, state.ownerFilter, state.paneAdjust, state.manualOrder, state.sessionSortMode, state.sessionUsedAt, state.pinnedIds, state.portalSessionColumnAdjust, state.rightPaneMode, state.sessionDetailCollapsed, state.sessionPaneAdjust, state.sessionViews, state.themeId, state.touchScale, state.chatReading, state.themeSound, state.themeSoundMobile, state.codeFont, state.workflowLayouts, state.workflowPanelHeights, state.workflowPanelWidths]);
 
     React.useEffect(() => {
-        applyDocumentTheme(state.themeId);
+        applyDocumentTheme(state.themeId, state.codeFont);
         applyTouchScale(state.touchScale);
-        applyCodeFont(state.codeFont, state.themeId);
     }, [state.themeId, state.touchScale, state.codeFont]);
 
     // The theme's ambient sound, if it has one and the person turned sounds on.
