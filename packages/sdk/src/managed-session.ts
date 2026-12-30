@@ -40,10 +40,18 @@ import type { ReasoningEffort, ContextTier } from "./model-providers.js";
 import { LiveTurnCoalescer } from "./live-turn.js";
 import { ShellOutputCoalescer } from "./shell-output-coalescer.js";
 import { STREAMING_EVENT_TYPES, TURN_RESULT_EXCLUDED_EVENT_TYPES } from "./turn-result-events.js";
-import { mergeWorkspaceChange, sameWorkspace, validateWorkspaceText } from "./workspace-check.js";
+import { isRequiredWorkspaceExtra, mergeWorkspaceChange, sameWorkspace, validateManagedWorkspaceExtraNames, validateWorkspaceText } from "./workspace-check.js";
 import { attachedFoldersOf, parseSkillFile, readLoadFiles, resolveLoadPath } from "./workspace-loads.js";
+import { findOverlappingWorkerRoots } from "./tools-sandbox-windows-path.js";
 import { formatLoadSkillResult, sessionCanReadWorkerDisk, SKILL_FOLDER_CAPABILITY_NOTICE } from "./skills.js";
+import { formatSandboxSkillNote } from "./tools-sandbox-skill-files.js";
 import { groupSkipped, parseRepoAgentFile } from "./workspace-repo-agents.js";
+import { SHARED_SANDBOX_FOLDERS_MESSAGE, foldersBusyMessage, isToolsSandboxError, isToolsSandboxProviderError } from "./tools-sandbox.js";
+import { boundWorkerTools } from "./tools-sandbox-routing.js";
+import type { ReconciledCallEntry } from "./tools-sandbox-journal.js";
+import { callSucceeded, describeEarlierCalls, describeMayStillRun } from "./tools-sandbox-earlier-calls.js";
+import { EndCommands, recoveredToolResult } from "./tools-sandbox-call-end.js";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { NativeTaskObserver, nativeTaskAgentMarks } from "./native-task-observer.js";
 import { SPAWN_WORKFLOW_MILESTONE_TOOL_SPEC, SPAWN_WORKFLOW_TOOL_SPEC, type SpawnWorkflowToolArgs } from "./workflow/tool-spec.js";
@@ -64,6 +72,9 @@ import { WORKFLOW_SCRIPT_CANVAS_TOOLS, WorkflowToolAuthorityError, workflowScrip
 import type { WorkflowScriptInvocation } from "./types.js";
 import type { CanvasOperations } from "./canvas-operations.js";
 import { interceptWorkflowTestTools } from "./workflow/test-agent-tools.js";
+import { TOOLS_SANDBOX_SELECTION_SCHEMA } from "./tools-sandbox-tools.js";
+import { WorkflowStoreError } from "./workflow/store-primitives.js";
+import { SYSTEM_WORKFLOW_LOCKED, isSystemWorkflowManagerSession } from "./workflow/system-workflow-policy.js";
 
 /**
  * Mutable state shared between the wait tool handler and runTurn().
@@ -77,6 +88,13 @@ interface TurnState {
      * signal as `invocation.turnSignal`, so work in flight (a `decide` provider call) stops with the turn.
      */
     stop?: AbortController;
+    /**
+     * "This turn starts no more commands in the sandbox": aborted with `stop`, at the time limit of the turn, and when a
+     * Workflow step has reported, whose turn goes on for its reply. Every sandbox call of the turn carries its signal.
+     */
+    commands?: AbortController;
+    /** For the ids of the sandbox calls. Each prompt in the conversation starts a new one: a model service can count its call ids from there. */
+    modelRun?: string;
     /** Calls per tool name in this turn (TurnOptions.toolCallCounts). A wrapped tool counts its own with `invocation.countTurnCall`. */
     toolCallCounts?: Map<string, number>;
     cycleReport?: CycleReport;
@@ -664,6 +682,9 @@ function backgroundTaskRuns(task: { type?: string; status?: string; pid?: unknow
     return true;
 }
 
+/** What an agent must know before it changes the folders of a running sandbox. */
+const SANDBOX_RESTARTS_NOTE = "The sandbox then restarts: running programs end and /tmp is empty. Files in the session's folders stay.";
+
 const TERMINAL_TURN_BOUNDARY_ACTIONS = new Set(["completed", "wait", "signal_wait", "input_required", "wait_for_agents", "list_sessions", "check_agents", "set_workspace"]);
 
 // ── Session workspaces (docs/proposals/session-workspaces.md 4.3) ──
@@ -701,6 +722,13 @@ const SET_SESSION_WORKSPACE_TOOL_SPEC = {
     },
 };
 
+/** The same tool in a sandbox: a pod gets no folder while it runs, so an extra folder waits for the next turn too. */
+export const SET_SESSION_WORKSPACE_IN_SANDBOX_DESCRIPTION = SET_SESSION_WORKSPACE_TOOL_SPEC.description
+    .replace("A working-folder change applies when this turn ends:", "Every change applies when this turn ends, and the sandbox then restarts:")
+    .replace("An extra folder is ready in the same turn, at the path the answer gives.", "An extra folder is ready in the next turn, at the path the answer gives.")
+    .replace("Refused while a background shell or task is running, unless the call only adds extra folders.",
+        "Refused while a background shell or task is running, unless it changes back to the folders that the sandbox has.");
+
 const GET_SESSION_WORKSPACE_TOOL_SPEC = {
     description:
         "Show this session's workspace: its root and folder, the working directory path, the workspace "
@@ -734,10 +762,10 @@ const SPAWN_WORKSPACE_PARAMETER = {
 const WORKSPACE_CHANGE_DENY_REASON =
     "The working directory is changing. This turn is ending. Stop; continue in the next turn.";
 
-/** The workspace changes a turn accepted: a working-folder change, or the extra-folder changes (section 4.10). */
-function acceptedWorkspaceChanges(turnState: TurnState): TurnAction[] {
+/** What a turn that fails later still did: its schedule changes, and a working-folder change or the extra-folder changes (section 4.10). */
+function acceptedChanges(turnState: TurnState): TurnAction[] {
     const cwd = turnState.pendingActions.filter((action) => action.type === "set_workspace");
-    return cwd.length > 0 ? cwd : turnState.queuedActions.filter((action) => action.type === "set_workspace_extra");
+    return [...turnState.queuedActions.filter(({ type }) => type === "cron" || type === "cron_at" || (type === "set_workspace_extra" && cwd.length === 0)), ...cwd];
 }
 
 function hasTerminalTurnBoundary(turnState: TurnState): boolean {
@@ -812,6 +840,16 @@ const RUNTIME_EXIT_GRACE_MS = 1_500;
 // the turn instead. Both are per-turn and worker-side only — no orchestration
 // change. An explicit 0 disables either guard.
 export const DEFAULT_TURN_TIMEOUT_MS = 20 * 60_000;
+/** `signal`: the one that the tools of the turn get. It names the turn also after its end. */
+export interface ActiveTurn {
+    readonly turnIndex: number;
+    readonly startedAt: number;
+    /** The lasting name of the turn, the same for all its attempts. */
+    readonly turnName?: string;
+    signal?: AbortSignal;
+    /** This worker still has the session. */
+    readonly mayAct?: () => boolean;
+}
 export const DEFAULT_TURN_INACTIVITY_TIMEOUT_MS = 5 * 60_000;
 /** Review RT-F1: the bound on settling a model run aborted after a turn-control admission failure. */
 export const CONTROL_FAILURE_QUIESCE_MS = 5_000;
@@ -963,6 +1001,12 @@ function hasInvokedTool(events: CapturedEvent[], requiredTool: string): boolean 
     });
 }
 
+/** Whether the tool that a turn must use did its work. A required schedule must be set. */
+function requiredToolDone(turnState: TurnState, events: CapturedEvent[], requiredTool: string): boolean {
+    return hasInvokedTool(events, requiredTool)
+        && ((requiredTool !== "cron" && requiredTool !== "cron_at") || turnScheduleEffect(turnState.queuedActions) === "set");
+}
+
 /**
  * START-ID, ruling R2 = A: a child never selects an identity. Any explicit selector on a child-creating tool's raw
  * arguments (the parent's own name, null and undefined included) is the existing failed tool result with the fixed
@@ -1014,6 +1058,18 @@ function isEmptyAnswerQueryError(eventData: any): boolean {
     return eventData.errorType === "query" && /^No response was returned\b/.test(String(eventData.message || ""));
 }
 
+/** A skill that `load_skill` can return. */
+export interface SkillCatalogEntry {
+    name: string;
+    description: string;
+    prompt: string;
+    /** The skill's folder on this worker's disk. */
+    dir?: string;
+    hasSupportingFiles?: boolean;
+    /** The skill's folder as the sandbox sees it: a skill from an attached folder of a session with a sandbox. */
+    workspacePath?: string;
+}
+
 /**
  * ManagedSession — wraps a CopilotSession and provides the interface
  * that the orchestration calls into (via SessionProxy).
@@ -1038,7 +1094,7 @@ export class ManagedSession {
     /** @internal An owner-bound session: its Workflow bridge reaches only Workflows of its own tree. */
     get identityRestricted(): boolean { return this.config.identityRestricted === true; }
     /** Skills the `load_skill` tool may return, by reference from the worker. */
-    private skillCatalog: Array<{ name: string; description: string; prompt: string; dir?: string; hasSupportingFiles?: boolean }> = [];
+    private skillCatalog: SkillCatalogEntry[] = [];
     // `invocation.facts` for worker-registered tools; set by SessionManager
     // right after construction (it owns the fact store). Null on a worker
     // without one — tools must check.
@@ -1052,9 +1108,30 @@ export class ManagedSession {
     }
 
     /** Section 4.12: the skills this session loaded by path, read again this turn. load_skill by name serves them first. */
-    private loadedSkillCatalog: Array<{ name: string; description: string; prompt: string; dir?: string; hasSupportingFiles?: boolean }> = [];
-    setLoadedSkillCatalog(list: Array<{ name: string; description: string; prompt: string; dir?: string; hasSupportingFiles?: boolean }>): void {
+    private loadedSkillCatalog: SkillCatalogEntry[] = [];
+    setLoadedSkillCatalog(list: SkillCatalogEntry[]): void {
         this.loadedSkillCatalog = Array.isArray(list) ? list : [];
+    }
+
+    /**
+     * Adopted repo/home skills snapshotted for managed sessions. Served by load_skill({ name })
+     * ONLY after loadedSkillCatalog (loaded by path) and skillCatalog (deployment + owner catalog)
+     * so a file in a sandbox-writable folder can NEVER shadow a trusted catalog skill (exact or CI).
+     */
+    private adoptedSkillCatalog: SkillCatalogEntry[] = [];
+    setAdoptedSkillCatalog(list: SkillCatalogEntry[]): void {
+        this.adoptedSkillCatalog = Array.isArray(list) ? list : [];
+    }
+
+    /** Resolve a skill by name in strict trust order: loaded-by-path -> catalog -> adopted repo skills. */
+    resolveSkillByName(name: string): SkillCatalogEntry | undefined {
+        const lower = name.toLowerCase();
+        const trusted = [...this.loadedSkillCatalog, ...this.skillCatalog];
+        const fromTrusted = trusted.find((s) => s.name === name)
+            ?? trusted.find((s) => s.name.toLowerCase() === lower);
+        if (fromTrusted) return fromTrusted;
+        return this.adoptedSkillCatalog.find((s) => s.name === name)
+            ?? this.adoptedSkillCatalog.find((s) => s.name.toLowerCase() === lower);
     }
 
     /**
@@ -1069,9 +1146,21 @@ export class ManagedSession {
         if (!services?.saveWorkspaceLoad) return { ok: false, error: "this session cannot save loaded agents or skills" };
         const busy = await this.busyForLoad();
         if (busy) return { ok: false, error: busy };
-        const where = resolveLoadPath(input, attachedFoldersOf(this.config.workspaceAttach));
+        const where = resolveLoadPath(
+            input,
+            attachedFoldersOf(this.config.workspaceAttach),
+            this.config.toolsSandboxManaged?.sandboxOs
+                ? { sandboxOs: this.config.toolsSandboxManaged.sandboxOs }
+                : undefined,
+        );
         if (!where.ok) return { ok: false, error: where.reason };
-        const [read] = await readLoadFiles([{ kind, absolute: where.absolute, folder: where.folder }]);
+        const isManaged = this.config.isManagedToolsSandbox === true || Boolean(this.config.toolsSandboxManaged);
+        const [read] = await readLoadFiles(
+            [{ kind, absolute: where.absolute, folder: where.folder }],
+            isManaged
+                ? { strictNoFollow: true, windowsCaseCheck: this.config.toolsSandboxManaged?.sandboxOs === "windows" }
+                : undefined,
+        );
         if (!read?.ok) return { ok: false, error: `cannot load ${where.absolute}: ${read?.reason ?? "unreadable"}` };
         let name: string;
         let description = "";
@@ -1124,7 +1213,9 @@ export class ManagedSession {
             + "Loading or unloading restarts the session's tools at the next turn, which would stop them. Wait for them or stop them first.";
     }
     /** Set for the duration of runTurn(); read by the lock-bypassing stop path. */
-    private activeTurn: { turnIndex: number; startedAt: number } | null = null;
+    private activeTurn: ActiveTurn | null = null;
+    /** The model got the prompt of the turn. */
+    private promptSent = false;
     private nativeFeatureRevoked = false;
     /**
      * Review RLR-F4: the turn-boundary fence that enable_workflows shares with native-task admission. Activation closes it
@@ -1173,7 +1264,11 @@ export class ManagedSession {
      * Issue I1: this turn's Workflow visit is decided (its result is recorded). The turn is not stopped; it finishes its reply,
      * and every tool refuses until the session's next turn: the Workflow tools here, the CLI's own tools in the pre-tool hook.
      */
-    decideWorkflowVisit(): void { this.workflowVisitDecided = true; this.closeWorkflowTools(); }
+    decideWorkflowVisit(): void {
+        this.workflowVisitDecided = true;
+        this.closeWorkflowTools();
+        this.activeTurnState?.commands?.abort(new EndCommands("The step has reported its result."));
+    }
     workflowVisitIsDecided(): boolean { return this.workflowVisitDecided; }
     assertWorkflowToolsOpen(generation = this.workflowToolsGeneration): void {
         if (this.workflowToolsClosed || generation !== this.workflowToolsGeneration) {
@@ -2023,7 +2118,9 @@ export class ManagedSession {
         this.nativeAdmissionFence = null;
         this.nativeTaskCallsInFlight.clear();
         this.runGeneration += 1;
-        this.activeTurn = { turnIndex: opts?.turnIndex ?? -1, startedAt: Date.now() };
+        this.promptSent = false;
+        this.activeTurn = { turnIndex: opts?.turnIndex ?? -1, startedAt: Date.now(), ...(opts?.turnName ? { turnName: opts.turnName } : {}),
+            mayAct: () => opts?.mayStillSend?.() !== false };
         const interrupt: RunInterrupt = { reason: null, aborted: false, wake: null };
         this.runInterrupt = interrupt;
         const binding = opts?.turnControl ?? null;
@@ -2067,7 +2164,10 @@ export class ManagedSession {
                     });
                 } catch (err) {
                     const lost = await this.transportLossOf(err);
-                    if (!lost) throw err;
+                    if (!lost) {
+                        if (this.stopRequest && this.activeTurn) await this.endSandboxCommandsOfTurn(this.activeTurn);
+                        throw err;
+                    }
                     if (!result) {
                         failed = true;
                         turnError ??= err;
@@ -2078,9 +2178,11 @@ export class ManagedSession {
             // A stop can arrive DURING cleanup. Classify only after it settles.
             // TLA+: docs/formal/session-consistency/TurnConsistency.tla RunStop
             if (this.stopRequest) {
+                if (this.activeTurn) await this.endSandboxCommandsOfTurn(this.activeTurn);
                 return {
                     type: "stopped",
                     reason: this.stopRequest.reason,
+                    ...(this.promptSent ? {} : { notRun: true as const }),
                     ...((result as any)?.events ? { events: (result as any).events } : {}),
                 };
             }
@@ -2092,7 +2194,7 @@ export class ManagedSession {
                 if (lost) return { type: "error", message: lost, transportLoss: true };
                 throw turnError;
             }
-            return result!;
+            return result!.type === "error" && !this.promptSent ? { ...result!, notRun: true } : result!;
         } finally {
             this.activeTurn = null;
             this.stopRequest = null;
@@ -2149,6 +2251,7 @@ export class ManagedSession {
         }
         steer.inFlight += 1;
         steer.sends += 1;
+        const turnSignal = this.activeTurnState?.commands?.signal;
         let messageId: string;
         try {
             messageId = await this.copilotSession.send({ prompt: text, mode: "immediate" } as any);
@@ -2156,6 +2259,8 @@ export class ManagedSession {
             steer.inFlight -= 1;
         }
         if (steer.ended) return;
+        // A send can return after a Stop, when the next turn runs: only this steer's own turn is asked.
+        if (this.steer === steer && turnSignal) this.moveSandboxCallsToBackground(turnSignal);
         // Compare SDK event order, not RPC completion time: confirmation and
         // its following idle can both precede the send result.
         const seenAt = steer.seen.get(messageId);
@@ -2431,8 +2536,38 @@ export class ManagedSession {
     }
 
     /** The in-flight turn, if any. Read by the lock-bypassing stop path. */
-    getActiveTurn(): { turnIndex: number; startedAt: number } | null {
+    getActiveTurn(): ActiveTurn | null {
         return this.activeTurn;
+    }
+
+    /** The `turn_id` of the turn's sandbox calls: its name, or its number for a turn of an older orchestration. */
+    private sandboxTurnId({ turnIndex, turnName }: Pick<ActiveTurn, "turnIndex" | "turnName">): string {
+        return turnName ?? `${this.config.toolsSandboxManaged?.transcriptEpoch ?? 0}.${turnIndex}`;
+    }
+
+    /** The name of the running turn in its sandbox commands, or null: no sandbox, or no turn. */
+    activeSandboxTurnId(): string | null {
+        return this.config.toolsSandboxManaged && this.activeTurn ? this.sandboxTurnId(this.activeTurn) : null;
+    }
+
+    hasToolsSandbox(): boolean {
+        return Boolean(this.config.toolsSandboxManaged);
+    }
+
+    /**
+     * Ends the commands that this turn started in the sandbox, those of all its attempts: after a Stop, at the time limit, and
+     * after the report of a Workflow step. So the next message, or the next attempt, does not meet them. Never throws.
+     *
+     * A turn that has no channel to the sandbox takes it, if this worker still has the session (`mayAct`).
+     */
+    async endSandboxCommandsOfTurn({ signal, mayAct = () => true, ...turn }: Omit<ActiveTurn, "startedAt">): Promise<void> {
+        try {
+            const { left = [] } = await this.config.toolsSandboxManaged?.endCommandsOfTurn?.({ turnId: this.sandboxTurnId(turn),
+                ...(signal ? { signal } : {}), mayAct }) ?? {};
+            if (left.length > 0 && mayAct()) throw new Error(`${left.length} command(s) may still run`);
+        } catch (err) {
+            console.warn(`[ManagedSession] ${this.sessionId}: could not end the sandbox commands of a turn: ${String((err as Error)?.message ?? err)}`);
+        }
     }
 
     /**
@@ -2465,7 +2600,7 @@ export class ManagedSession {
             interrupt.wake?.(interrupt.reason);
         } finally {
             // Tools in flight hear of the interruption last, after the turn's own state records it.
-            if (stop && !stop.signal.aborted) stop.abort(new DOMException(reason, "AbortError"));
+            if (stop && !stop.signal.aborted) stop.abort(aborted ? new DOMException(reason, "AbortError") : new EndCommands(reason));
         }
     }
 
@@ -2607,15 +2742,21 @@ export class ManagedSession {
     }
 
     private async _runTurnInner(prompt: string, opts?: TurnOptions): Promise<TurnResult> {
+        const stop = new AbortController();
+        const commands = new AbortController();
+        stop.signal.addEventListener("abort", () => commands.abort(stop.signal.reason), { once: true });
         const turnState: TurnState = {
             pendingActions: [],
             queuedActions: [],
             session: this.copilotSession,
             waitThreshold: this.config.waitThreshold ?? 30,
-            stop: new AbortController(),
+            stop,
+            commands,
+            modelRun: randomUUID(),
             toolCallCounts: opts?.toolCallCounts ?? new Map(),
         };
         this.activeTurnState = turnState;
+        if (this.activeTurn) this.activeTurn.signal = commands.signal;
         if (opts?.controlToolBridge?.workflowTestToolCall) this.workflowTestSession = true;
         try {
             return await this._runTurnWithState(prompt, turnState, opts);
@@ -3423,7 +3564,7 @@ export class ManagedSession {
         });
         const loadSkillTool = defineTool("load_skill", {
             ...(this.config.workspaceTools ? LOAD_SKILL_WITH_PATH_TOOL_SPEC : LOAD_SKILL_TOOL_SPEC),
-            handler: async (args: { name?: string; path?: string; unload?: string }) => {
+            handler: async (args: { name?: string; path?: string; unload?: string }, invocation: any) => {
                 // An identity session loads static and published skills by name only. A curated skill lives in
                 // the fact store (IDENTITY_FACTS_DISABLED); paths and other capability references are refused too.
                 // 3a-2: "byName" is the bound identity's frozen policy.session.skills (today's restriction on the legacy
@@ -3457,6 +3598,22 @@ export class ManagedSession {
                     excludedTools: this.config.excludedTools,
                     availableTools: this.config.workflowToolLimit ?? null,
                 });
+                // In a session with a sandbox, the agent's tools cannot read this worker's skill folders: they get a copy.
+                const sandbox = this.config.toolsSandboxManaged;
+                const sandboxSkillNote = async (skill: { name: string; dir?: string; workspacePath?: string }): Promise<string | null> => {
+                    if (!sandbox) return null;
+                    if (skill.workspacePath) return formatSandboxSkillNote({ inWorkspace: skill.workspacePath });
+                    if (!skill.dir || !sandbox.copySkillFiles) return null;
+                    return sandbox.copySkillFiles({ name: skill.name, dir: skill.dir }, {
+                        ...invocation,
+                        ...(opts?.turnIndex !== undefined ? { turnIndex: opts.turnIndex } : {}),
+                        ...(opts?.turnName ? { turnName: opts.turnName } : {}),
+                        ...(opts?.turnAttempt ? { turnAttempt: opts.turnAttempt } : {}),
+                        ...(opts?.workflowStep ? { workflowStep: opts.workflowStep } : {}),
+                        ...(turnState.modelRun ? { modelRun: turnState.modelRun } : {}),
+                        ...(turnState.commands ? { turnSignal: turnState.commands.signal } : {}),
+                    });
+                };
                 const name = String(args?.name ?? "").trim();
                 if (name.startsWith("cap1.")) {
                     if (!this.config.capabilityServices) return "Error: capability service unavailable.";
@@ -3466,7 +3623,12 @@ export class ManagedSession {
                             const copy = { ...(loaded as Record<string, unknown>) };
                             delete copy.dir;
                             if (copy.notice === SKILL_FOLDER_CAPABILITY_NOTICE) delete copy.notice;
-                            return JSON.stringify(copy);
+                            const { name: skillName, dir } = loaded as { name?: unknown; dir?: unknown };
+                            const note = typeof dir === "string"
+                                ? await sandboxSkillNote({ name: typeof skillName === "string" ? skillName : "skill", dir })
+                                : null;
+                            // First, as below: a long text is cut at its end.
+                            return JSON.stringify(note ? Object.assign({ notice: note }, copy, { notice: note }) : copy);
                         }
                         return JSON.stringify(loaded);
                     } catch (error) {
@@ -3474,15 +3636,30 @@ export class ManagedSession {
                     }
                 }
                 if (!name) return "Error: name is required.";
-                // Skills loaded by path come first (section 4.12).
-                const catalog = [...this.loadedSkillCatalog, ...this.skillCatalog];
-                const skill = catalog.find((s) => s.name === name)
-                    ?? catalog.find((s) => s.name.toLowerCase() === name.toLowerCase());
+                // Order is loaded-by-path -> catalog -> adopted repo skills (never shadowing catalog).
+                const skill = this.resolveSkillByName(name);
                 if (!skill) {
-                    const names = catalog.map((s) => s.name).sort().join(", ");
+                    // n5m3: Keep Worker sessions (empty adoptedSkillCatalog) byte-equal to main's exact name list.
+                    const names = this.adoptedSkillCatalog.length === 0
+                        ? [...this.loadedSkillCatalog, ...this.skillCatalog].map((s) => s.name).sort().join(", ")
+                        : (() => {
+                            const seen = new Set<string>();
+                            return [...this.loadedSkillCatalog, ...this.skillCatalog, ...this.adoptedSkillCatalog]
+                                .filter((s) => {
+                                    const k = s.name.toLowerCase();
+                                    if (seen.has(k)) return false;
+                                    seen.add(k);
+                                    return true;
+                                })
+                                .map((s) => s.name)
+                                .sort()
+                                .join(", ");
+                        })();
                     return `Error: no skill named ${JSON.stringify(name)}. Available: ${names || "(none)"}.`;
                 }
-                return formatLoadSkillResult(skill, { includeSkillDir });
+                const text = formatLoadSkillResult(skill, { includeSkillDir });
+                const note = await sandboxSkillNote(skill);
+                return note ? `${note}\n\n${text}` : text;
             },
         });
 
@@ -4164,16 +4341,36 @@ export class ManagedSession {
                     if (workflowTools && (!matched || matched.signal.aborted)) {
                         return failureToolResult(new Error("Workflow tool callback has no live invocation binding."));
                     }
+                    const callerLifetimeId =
+                        typeof this.config.sessionLifetimeId === "string" && this.config.sessionLifetimeId.length > 0
+                            ? this.config.sessionLifetimeId
+                            : (typeof this.config.toolsSandboxManaged?.lifetimeId === "string" && this.config.toolsSandboxManaged.lifetimeId.length > 0
+                                ? this.config.toolsSandboxManaged.lifetimeId
+                                : null);
+                    const isManagedToolsSandbox =
+                        this.config.isManagedToolsSandbox === true || Boolean(this.config.toolsSandboxManaged);
                     const augmented = {
                         ...invocation,
                         durableSessionId,
-                        // This turn's own folders, with the extra folders attached earlier in this turn:
-                        // the artifact tools accept file paths inside them.
-                        workspaceFileRoots: this.workspaceFileRoots(turnState),
-                        ...(this.config.workingDirectory ? { workingDirectory: this.config.workingDirectory } : {}),
+                        lifetimeId: callerLifetimeId,
+                        ...(isManagedToolsSandbox ? { isManagedToolsSandbox: true } : {}),
+                        ...(this.config.toolsSandboxManaged && opts?.turnIndex !== undefined ? { turnIndex: opts.turnIndex } : {}),
+                        ...(this.config.toolsSandboxManaged && opts?.turnName ? { turnName: opts.turnName } : {}),
+                        ...(this.config.toolsSandboxManaged && opts?.turnAttempt ? { turnAttempt: opts.turnAttempt } : {}),
+                        ...(this.config.toolsSandboxManaged && opts?.workflowStep ? { workflowStep: opts.workflowStep } : {}),
+                        ...(this.config.toolsSandboxManaged && turnState.modelRun ? { modelRun: turnState.modelRun } : {}),
+                        // Non-sandbox sessions only: this turn's own folders (including same-turn extra folders)
+                        // widen the Worker artifact jail. Managed ToolsSandbox sessions use toolsSandboxArtifacts
+                        // authorized roots, per-component O_NOFOLLOW confinement, and writer leases instead.
+                        ...(!isManagedToolsSandbox ? {
+                            workspaceFileRoots: this.workspaceFileRoots(turnState),
+                            ...(this.config.workingDirectory ? { workingDirectory: this.config.workingDirectory } : {}),
+                        } : {}),
                         workflowScriptInvocation: matched && !matched.signal?.aborted ? matched.provenance : undefined,
                         ...(this.factsAccessor ? { facts: this.factsAccessor } : {}),
+                        ...(this.config.toolsSandboxManaged?.artifacts ? { toolsSandboxArtifacts: this.config.toolsSandboxManaged.artifacts } : {}),
                         ...(turnState.stop ? { turnSignal: turnState.stop.signal } : {}),
+                        ...(this.config.toolsSandboxManaged && turnState.commands ? { turnSignal: turnState.commands.signal } : {}),
                         ...(matched?.signal ? { turnSignal: matched.signal } : {}),
                         ...(counts ? { countTurnCall: () => { const count = (counts.get(name) ?? 0) + 1; counts.set(name, count); return count; } } : {}),
                     };
@@ -4332,10 +4529,24 @@ export class ManagedSession {
         // is read and the flag saved, so no task is admitted meanwhile; a task call already started (its admission may be in
         // progress) refuses activation; a refusal opens the fence again, a success keeps it closed to the turn's end. A second
         // call while one runs does nothing, so the turn has one continuation.
+        const isSystemWorkflowManager = isSystemWorkflowManagerSession({
+            sessionId: this.sessionId,
+            agentIdentity: this.config.agentIdentity,
+            boundAgentName: this.config.boundAgentName,
+        });
         const enableWorkflowsTool = defineTool(ENABLE_WORKFLOWS_TOOL, {
             ...ENABLE_WORKFLOWS_TOOL_SPEC,
             handler: async () => {
                 if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary(ENABLE_WORKFLOWS_TOOL);
+                if (isSystemWorkflowManager) {
+                    return failureToolResult(new WorkflowStoreError(
+                        SYSTEM_WORKFLOW_LOCKED,
+                        `${SYSTEM_WORKFLOW_LOCKED}: Workflows cannot be turned on in this system manager session.`,
+                    ));
+                }
+                if (this.config.workflowContext === "none") {
+                    return "Error: Workflows cannot be turned on in this session.";
+                }
                 if ((this.config.workflowContext ?? "on") === "on") {
                     return "Workflows are already on in this session: use workflow_definition. Nothing changed.";
                 }
@@ -4449,6 +4660,10 @@ export class ManagedSession {
         // handler map. Only a manager agent declares it, so a session without
         // the declaration never sees the tool even though the handler is
         // present.
+        // Omit `toolsSandbox` from the parameter schema when
+        // the ToolsSandbox gate is off, while NEVER stripping an explicit caller
+        // `args.toolsSandbox` so the bridge refuses it instead of creating a Worker child.
+        const offerToolsSandboxSelection = this.config.offerToolsSandboxTools === true;
         const createAgentSessionForTurn: Tool<any>[] = (!isServiceSession && isManagerSession && controlBridge?.createAgentSession)
             ? [defineTool("create_agent_session", {
                 description: "Create a TOP-LEVEL session running an agent (see the declaration in the manager bundle).",
@@ -4465,6 +4680,7 @@ export class ManagedSession {
                         },
                         test_of: { type: "string" },
                         key: { type: "string" },
+                        ...(offerToolsSandboxSelection ? { toolsSandbox: TOOLS_SANDBOX_SELECTION_SCHEMA } : {}),
                     },
                     required: ["agent_name"],
                 },
@@ -4476,6 +4692,7 @@ export class ManagedSession {
                     reasoning_effort?: ReasoningEffort;
                     test_of?: string;
                     key?: string;
+                    toolsSandbox?: import("./tools-sandbox.js").ToolsSandboxSelection;
                 }) => {
                     if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary("create_agent_session");
                     const reasoningEffort = args.reasoning_effort ? normalizeReasoningEffort(args.reasoning_effort) : undefined;
@@ -4544,8 +4761,23 @@ export class ManagedSession {
             const merged = mergeWorkspaceChange(current, args ?? {});
             if (!merged.ok) return refuse(`Error: ${merged.code}: ${merged.message}`);
             const next = merged.next;
+            if (this.config.toolsSandboxManaged && next) {
+                const managedExtra = validateManagedWorkspaceExtraNames(next);
+                if (!managedExtra.ok) return refuse(`Error: ${managedExtra.code}: ${managedExtra.message}`);
+            }
             if (sameWorkspace(current, next)) {
                 return refuse(`No change: the workspace is already ${describeWorkspaceForModel(current)}. Continue your task.`);
+            }
+            const sandbox = this.config.toolsSandboxManaged;
+            let restartsNote = SANDBOX_RESTARTS_NOTE;
+            if (sandbox?.bindingKind === "shared") return refuse(`Error: WORKSPACE_FORBIDDEN: ${SHARED_SANDBOX_FOLDERS_MESSAGE}`);
+            if (sandbox) {
+                const change = await sandbox.checkNewFolders?.(next);
+                const running = foldersBusyMessage(change?.running ?? []);
+                if (running) {
+                    return refuse(`Error: WORKSPACE_BUSY: ${running}. Wait for them or stop them, then call set_session_workspace again.`);
+                }
+                if (change?.restarts === false) restartsNote = "The sandbox has these folders already and keeps running.";
             }
             // A running shell may be using a folder this call takes
             // away; adding extra folders takes nothing away.
@@ -4572,6 +4804,16 @@ export class ManagedSession {
                         ...Object.fromEntries(Object.entries(turnState.workspaceDraftPaths ?? {}).filter(([name]) => Boolean(next.extra?.[name]))),
                         ...Object.fromEntries(checked.extras.map((extra) => [extra.name, extra.path])),
                     };
+                    if (this.config.toolsSandboxManaged?.sandboxOs === "windows") {
+                        const overlap = findOverlappingWorkerRoots(
+                            [path, ...Object.values(extraPaths)].filter((p): p is string => typeof p === "string" && p.length > 0),
+                        );
+                        if (overlap) {
+                            return refuse(
+                                `Error: INVALID_INPUT: Windows ToolsSandbox session cannot attach nested or case-colliding workspace folders ("${overlap[0]}" and "${overlap[1]}"); configure disjoint folders.`,
+                            );
+                        }
+                    }
                 }
                 // The record already holds the extra-folder changes
                 // accepted earlier in this turn.
@@ -4585,6 +4827,7 @@ export class ManagedSession {
                 return `Workspace change accepted: ${describeWorkspaceForModel(next)}.\n`
                     + `[SYSTEM: set_session_workspace acknowledged. You are still in ${oldPath}. `
                     + `The working directory becomes ${path ?? "the default working directory"} only after this turn ends. `
+                    + (sandbox ? `${restartsNote} ` : "")
                     + "Do not edit or run anything now. Stop and end your turn.]";
             }
             // Extra folders only (section 4.10): the new ones are
@@ -4596,6 +4839,29 @@ export class ManagedSession {
                     .catch((error: unknown) => ({ ok: false as const, code: "WORKSPACE_ATTACH_FAILED", message: String((error as Error)?.message ?? error) }));
                 if (!checked.ok) return refuse(`Error: ${checked.code}: ${checked.message}`);
                 attached = checked.extras;
+                if (this.config.toolsSandboxManaged?.sandboxOs === "windows") {
+                    const effectiveExtras: Record<string, string> = {
+                        ...Object.fromEntries(
+                            (this.config.workspaceAttach?.extras ?? [])
+                                .filter((e) => !merged.removed.includes(e.name))
+                                .map((e) => [e.name, e.path]),
+                        ),
+                        ...Object.fromEntries(
+                            Object.entries(turnState.workspaceDraftPaths ?? {}).filter(([name]) => !merged.removed.includes(name)),
+                        ),
+                        ...Object.fromEntries(attached.map((extra) => [extra.name, extra.path])),
+                    };
+                    const activePaths = [
+                        this.config.workspaceAttach?.path,
+                        ...Object.values(effectiveExtras),
+                    ].filter((p): p is string => typeof p === "string" && p.length > 0);
+                    const overlap = findOverlappingWorkerRoots(activePaths);
+                    if (overlap) {
+                        return refuse(
+                            `Error: INVALID_INPUT: Windows ToolsSandbox session cannot attach nested or case-colliding workspace folders ("${overlap[0]}" and "${overlap[1]}"); configure disjoint folders.`,
+                        );
+                    }
+                }
             }
             turnState.workspaceChangeRequested = false;
             turnState.workspaceDraft = next;
@@ -4613,6 +4879,13 @@ export class ManagedSession {
                 ...attached.map((extra) => `${merged.added.includes(extra.name) ? "Added" : "Replaced"}: ${extra.name} at ${extra.path}${extra.readOnly ? " (read-only)" : ""}`),
                 ...merged.removed.map((name) => `Removed: ${name} (released after this turn)`),
             ];
+            if (sandbox) {
+                turnState.pendingActions.push({ type: "completed", content: "Changed the extra folders.",
+                    forceContinuePrompt: "The extra folders of this session changed. Continue the user's task." });
+                return `Extra folders changed.\n${lines.join("\n")}\n`
+                    + `[SYSTEM: The sandbox has the new folders only after this turn ends. ${restartsNote} `
+                    + "Do not edit or run anything now. Stop and end your turn.]";
+            }
             return `Extra folders changed.\n${lines.join("\n")}\n`
                 + "[SYSTEM: The new folders are ready now; use their full paths. The working directory is unchanged. Continue your task.]";
         };
@@ -4658,6 +4931,39 @@ export class ManagedSession {
                 ...GET_SESSION_WORKSPACE_TOOL_SPEC,
                 handler: async () => {
                     const attach = this.config.workspaceAttach;
+                    if (!this.config.workspace && attach?.managedSandboxPinned) {
+                        const pinnedExtras = (attach.extras ?? []).map((extra) => ({
+                            name: extra.name,
+                            root: extra.root,
+                            folder: extra.folder ?? null,
+                            required: extra.required,
+                            path: extra.path as string | null,
+                            status: "attached",
+                            ...(extra.readOnly ? { readOnly: true } : {}),
+                        })).concat((attach.extrasUnavailable ?? []).map((missing) => ({
+                            name: missing.name,
+                            root: missing.root,
+                            folder: missing.folder ?? null,
+                            required: false,
+                            path: null,
+                            status: "unavailable",
+                            error: `${missing.code}: ${missing.message}`,
+                        })));
+                        return JSON.stringify({
+                            workspace: {
+                                schema: 1,
+                                root: attach.root,
+                                ...(attach.workingFolder ? { folder: attach.workingFolder } : {}),
+                            },
+                            path: attach.path,
+                            ...(attach.readOnly ? { readOnly: true } : {}),
+                            revision: attach.revision ?? null,
+                            ...(pinnedExtras.length > 0 ? { extra: pinnedExtras } : {}),
+                            ...(this.config.workspaceAdoption
+                                ? { adopted: { agents: this.config.workspaceAdoption.agents, skills: this.config.workspaceAdoption.skills } }
+                                : {}),
+                        });
+                    }
                     // Extra folders (section 4.10), as attached for this turn.
                     const extras = Object.entries(this.config.workspace?.extra ?? {}).map(([name, extra]) => {
                         const attached = attach?.extras?.find((one) => one.name === name);
@@ -4666,7 +4972,7 @@ export class ManagedSession {
                             name,
                             root: extra.root,
                             folder: extra.folder ?? null,
-                            required: extra.required !== false,
+                            required: isRequiredWorkspaceExtra(extra),
                             path: attached?.path ?? null,
                             status: attached ? "attached" : missing ? "unavailable" : "not attached",
                             ...(attached?.readOnly ? { readOnly: true } : {}),
@@ -4687,6 +4993,12 @@ export class ManagedSession {
                         ...(this.config.workspace && this.config.workspaceAdoption
                             ? { adopted: { agents: this.config.workspaceAdoption.agents, skills: this.config.workspaceAdoption.skills } }
                             : {}),
+                        ...(this.config.workspaceHomeAway ? {
+                            defaults: { workingFolder: {
+                                root: this.config.resolvedWorkspaceDefaults?.workingFolder?.root ?? null, path: null, status: "unavailable",
+                                error: `${this.config.workspaceHomeAway.code}: ${this.config.workspaceHomeAway.message}`,
+                            } },
+                        } : {}),
                         // Section 4.11: the deployment's default folders, as attached for
                         // this turn. They are not part of the record above.
                         ...(attach && (attach.homeIsWorkingFolder || attach.defaultExtras?.length) ? {
@@ -4701,12 +5013,14 @@ export class ManagedSession {
                                         path: attached?.path ?? null,
                                         status: attached ? "attached" : missing ? "unavailable" : "not attached",
                                         ...(attached?.readOnly ? { readOnly: true } : {}),
+                                        ...(missing ? { error: `${missing.code}: ${missing.message}` } : {}),
                                     };
                                 }),
                                 note: "Folders the deployment gives every session. Your own folder is the working folder when none is set, else extra folder \"home\".",
                             },
                         } : {}),
                         ...(this.config.workspaceAdoption?.personal ? { adoptedFromYourFolder: this.config.workspaceAdoption.personal } : {}),
+                        ...(this.config.workspaceAdoption?.sandbox ? { adoptedFromSandboxFolder: this.config.workspaceAdoption.sandbox } : {}),
                         ...(this.config.workspaceAdoption?.loaded ? { loaded: this.config.workspaceAdoption.loaded } : {}),
                         // Agents and skills left out this turn, and why (a name clash, a
                         // file that is gone, a folder that is not attached).
@@ -4832,9 +5146,131 @@ export class ManagedSession {
         return this.copilotSession;
     }
 
+    /** Milliseconds until the time limit of the running turn. */
+    private turnTimeLeft(): number {
+        const limit = this.config.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS;
+        return limit > 0 ? (this.activeTurn?.startedAt ?? Date.now()) + limit - Date.now() : Infinity;
+    }
+
+    /** The turn runs again soon, and must not meet its commands. */
+    private async endAtTimeLimit(): Promise<Extract<TurnResult, { type: "error" }>> {
+        if (this.activeTurn) await this.endSandboxCommandsOfTurn(this.activeTurn);
+        return { type: "error", message: "Copilot was taking too long to process and was killed." };
+    }
+
     private async _runTurnWithState(prompt: string, turnState: TurnState, opts?: TurnOptions): Promise<TurnResult> {
         if (this.config.workflowAgentChild && (opts?.turnIndex ?? 0) === 0 && this.config.workflowStartupRequiredTool) {
             opts = { ...opts, requiredTool: this.config.workflowStartupRequiredTool };
+        }
+        // TLA+: docs/formal/tools-sandbox/ToolsSandboxCallEnd.tla StartModel
+        // For managed sessions ONLY (`null` sessions never enter this branch): reconcile
+        // any outstanding interrupted calls and running job trees BEFORE starting model inference.
+        const recoveredNotes: string[] = [];
+        if (this.config.toolsSandboxManaged) {
+            let reconciliation: Awaited<ReturnType<NonNullable<typeof this.config.toolsSandboxManaged>["reconcileBeforeTurn"]>>;
+            // A Stop is held until the prompt is sent, so a wait for a command that still runs has to ask for it.
+            const stopReason = (): string | null => this.stopRequest?.reason ?? opts?.turnControl?.heldStop() ?? null;
+            const cut = (): boolean => opts?.mayStillSend?.() === false;
+            const timeIsOver = (): boolean => this.turnTimeLeft() <= 0;
+            const stopped = (): TurnResult | null => {
+                const reason = stopReason();
+                if (reason === null) return null;
+                this.closeSteerGate();
+                this.stopRequest ??= { reason, requestedAt: Date.now() };
+                return { type: "stopped", reason };
+            };
+            try {
+                reconciliation = await this.config.toolsSandboxManaged.reconcileBeforeTurn(turnState.commands?.signal, () => cut() || stopReason() !== null || timeIsOver(),
+                    this.sandboxTurnId({ turnIndex: opts?.turnIndex ?? -1, ...(opts?.turnName ? { turnName: opts.turnName } : {}) }));
+            } catch (reconErr: any) {
+                const stop = cut() ? null : stopped();
+                if (stop) return stop;
+                // Any ToolsSandbox refusal from reconcileBeforeTurn
+                // (e.g. SANDBOX_DETACHED, PROFILE_UNAVAILABLE, SANDBOX_BINDING_MISSING) returns a
+                // structured blocked TurnResult rather than escaping as a raw activity failure.
+                // Database errors are not ToolsSandboxError/ToolsSandboxProviderError and still throw.
+                if (isToolsSandboxProviderError(reconErr) || isToolsSandboxError(reconErr)) {
+                    return {
+                        type: "error",
+                        message: reconErr.message || String(reconErr),
+                        retryable: reconErr.retryable === true,
+                        events: [],
+                    } as any;
+                }
+                throw reconErr;
+            }
+            // The next worker waits for the command. A Stop does not.
+            if (cut()) return { type: "cancelled" };
+            const stop = stopped();
+            if (stop) return stop;
+            if (timeIsOver()) return await this.endAtTimeLimit();
+            if (reconciliation.blocked) {
+                return { type: "error", message: "STALE_EPOCH: Sandbox channel lease is held by another worker.", retryable: true, events: [] } as any;
+            }
+            // TLA+: docs/formal/tools-sandbox/ToolsSandboxCallEnd.tla StartModel
+            // A turn whose name already has calls starts again. Its earlier attempt is not in the conversation, so the model gets
+            // the list of what that attempt already ran, and goes on from there. Nobody has to write a message.
+            // The same for a turn that failed for good, and for one that worked on a held prompt of this turn.
+            const listedTurns = opts?.turnName ? [opts.turnName, ...opts.earlierTurnNames ?? []] : [];
+            const earlierCalls = listedTurns.length > 0 ? await this.config.toolsSandboxManaged.callsOfTurns?.(listedTurns) : undefined;
+            const listed = earlierCalls && describeEarlierCalls(earlierCalls);
+            if (listed) recoveredNotes.push(listed);
+            // The tool that this turn must use already did its work, also if the list is too short to show it: nobody asks for it once more.
+            if (listed && opts?.turnName && opts.requiredTool
+                && (await this.config.toolsSandboxManaged.callsOfTurns!([opts.turnName], opts.requiredTool)).calls.some(callSucceeded)) {
+                opts = { ...opts, requiredTool: undefined };
+            }
+            // A call of another turn: the prompt is new, and it gets the result of the call.
+            const ofOtherTurns = reconciliation.resolved.filter((e) => !listed || !listedTurns.includes(e.turnId ?? ""));
+            const neverRan = ofOtherTurns.filter((e) => e.didNotStart);
+            if (neverRan.length > 0) {
+                recoveredNotes.push([
+                    `[RECOVERED_MANAGED_TOOL_OUTCOMES] An earlier turn was interrupted before it could run ${neverRan.map((e) => `${e.toolName}(${e.callId})`).join(", ")}. Nothing of it ran, and nothing of it will.`,
+                    "[/RECOVERED_MANAGED_TOOL_OUTCOMES]",
+                ].join("\n"));
+            }
+            const block = (text: string): string => `[RECOVERED_MANAGED_TOOL_OUTCOMES] ${text}\n[/RECOVERED_MANAGED_TOOL_OUTCOMES]`;
+            const mayStillRun = reconciliation.runningCalls ?? [];
+            for (const e of ofOtherTurns) if (e.wasCut && !mayStillRun.some((call) => call.callId === e.callId)) recoveredNotes.push(block(`${e.toolName}(${e.callId}) of an earlier turn: ${e.error}`));
+            for (const call of mayStillRun) recoveredNotes.push(block(describeMayStillRun(call)));
+            const fromEarlierTurns = ofOtherTurns.filter((e) => !e.didNotStart && !e.wasCut);
+            if (fromEarlierTurns.length > 0) {
+                // The tool's text alone can read like good output, so a failure is always named here.
+                const toolFailed = (e: ReconciledCallEntry): boolean =>
+                    e.status === "completed" && recoveredToolResult(e).resultType !== "success";
+                const statusOf = (e: ReconciledCallEntry): string => [
+                    e.status,
+                    ...(toolFailed(e) ? ["tool failed"] : []),
+                    ...(e.outcome?.exitCode !== undefined ? [`exit code ${e.outcome.exitCode}`] : []),
+                ].join(", ");
+                const textOf = (e: ReconciledCallEntry): string => recoveredToolResult(e).textResultForLlm;
+
+                if (fromEarlierTurns.some((e) => e.executionClass === "write")) {
+                    const recoveredSummary = fromEarlierTurns.map((e) => `${e.toolName}(${e.callId}): ${statusOf(e)}: ${textOf(e)}`).join("\n");
+                    recoveredNotes.push([
+                        `[RECOVERED_MANAGED_TOOL_OUTCOMES] A tool call from an earlier interrupted turn finished while you were away. It already ran; do not run it again. Use its result: ${recoveredSummary}`,
+                        "[/RECOVERED_MANAGED_TOOL_OUTCOMES]",
+                    ].join("\n"));
+                } else {
+                    // Distinguish completed, failed, cancelled, and still-running statuses accurately.
+                    const describe = (e: ReconciledCallEntry): string => {
+                        if (toolFailed(e)) return "completed, tool failed. Its answer:";
+                        if (e.status === "completed") {
+                            return recoveredToolResult(e).binaryResultsForLlm?.length
+                                ? "completed; its image is not included here, so call the tool again to see it."
+                                : "completed — use the recovered result directly.";
+                        }
+                        if (e.status === "failed") return "failed before or during execution.";
+                        return `${e.status}.`;
+                    };
+                    recoveredNotes.push([
+                        "[RECOVERED_MANAGED_TOOL_OUTCOMES]",
+                        "Recovered managed sandbox read call status from the interrupted turn:",
+                        ...fromEarlierTurns.map((e) => `${e.toolName}(${e.callId}): ${describe(e)}\n${textOf(e)}`),
+                        "[/RECOVERED_MANAGED_TOOL_OUTCOMES]",
+                    ].join("\n"));
+                }
+            }
         }
         const durableSessionId = this.sessionId;
         const allTools = this.buildToolHandlers(turnState, opts);
@@ -4868,12 +5304,16 @@ export class ManagedSession {
         // registerTools from the public types (it was always @internal) but
         // ships it unchanged in dist/session.js — cast until a public
         // handler-refresh API exists.
+        // A session with a sandbox gets only the worker tools its routing admits; the identity checks then apply to those.
+        const boundTools = this.config.toolsSandboxManaged
+            ? boundWorkerTools(allTools, this.config.toolsSandboxManaged.catalog)
+            : allTools;
         // An identity session dispatches only allowlisted tools, whatever was declared.
         // Owner hard rule: any other tool's handler refuses at execution time, so no stamp-credential tool runs.
         // 3a-2: the guard routes each name for the session's exact caller identity (unresolved: every tool refused).
         const identityTurnCaller = this.config.identityRestricted === true ? await this.resolveToolCaller() : null;
-        const identityTurnTools = this.config.identityRestricted === true ? guardIdentitySessionToolHandlers(allTools, { durableSessionId: this.sessionId, callerIdentityId: identityTurnCaller, treeCanvasEnabled: this.config.identityTreeCanvas === true, treeWorkflowsEnabled: this.config.identityTreeWorkflows === true,
-            treeFactsEnabled: this.config.identityTreeFacts, treeCanvasKvEnabled: this.config.identityTreeCanvasKv, treeCanvasAppsEnabled: this.config.identityTreeCanvasApps }, this.config.workflowAgentChild === true ? "workflow-agent-step" : "root") : allTools;
+        const identityTurnTools = this.config.identityRestricted === true ? guardIdentitySessionToolHandlers(boundTools, { durableSessionId: this.sessionId, callerIdentityId: identityTurnCaller, treeCanvasEnabled: this.config.identityTreeCanvas === true, treeWorkflowsEnabled: this.config.identityTreeWorkflows === true,
+            treeFactsEnabled: this.config.identityTreeFacts, treeCanvasKvEnabled: this.config.identityTreeCanvasKv, treeCanvasAppsEnabled: this.config.identityTreeCanvasApps }, this.config.workflowAgentChild === true ? "workflow-agent-step" : "root") : boundTools;
         // An agent's tool ceiling holds at dispatch too: a handler outside it refuses, whatever was registered before.
         const turnTools = guardAgentCeilingToolHandlers(identityTurnTools, this.config.agentToolCeilingAllowlist);
         const dispatchTools = this.config.nativeSubagents === "sync"
@@ -5161,6 +5601,7 @@ export class ManagedSession {
                     if (eventType === "session.idle" && this.steer && !isNativeChildEvent(event)) {
                         this.steer.gate = "closed";
                     }
+                    if (eventType === "user.message" && !isNativeChildEvent(event)) turnState.modelRun = randomUUID();
                     // Session turn control: a user.message confirms a steer by its messageId.
                     if (eventType === "user.message" && this.steer && !isNativeChildEvent(event)) {
                         const messageId = (rawEventData as any)?.messageId;
@@ -5313,7 +5754,7 @@ export class ManagedSession {
                         // unsupported answer in the live Copilot conversation
                         // so the correction has context, but do not expose it
                         // through onEvent or the durable CMS transcript.
-                        if (opts?.requiredTool && !hasInvokedTool(collectedEvents, opts.requiredTool)) {
+                        if (opts?.requiredTool && !requiredToolDone(turnState, collectedEvents, opts.requiredTool)) {
                             return;
                         }
                         finalContent = content ?? finalContent;
@@ -5354,7 +5795,7 @@ export class ManagedSession {
                         // assistant.message: do not expose them to live event
                         // consumers. Once the tool starts, the grounded answer
                         // streams normally.
-                        if (opts?.requiredTool && !hasInvokedTool(collectedEvents, opts.requiredTool)) {
+                        if (opts?.requiredTool && !requiredToolDone(turnState, collectedEvents, opts.requiredTool)) {
                             return;
                         }
                         streamingDeltaCount += 1;
@@ -5447,7 +5888,7 @@ export class ManagedSession {
                 unsubscribers.push(
                     (this.copilotSession as any).on("assistant.message_delta", (event: any) => {
                         if (isNativeChildEvent(event)) return;
-                        if (opts.requiredTool && !hasInvokedTool(collectedEvents, opts.requiredTool)) return;
+                        if (opts.requiredTool && !requiredToolDone(turnState, collectedEvents, opts.requiredTool)) return;
                         if (event.data?.deltaContent) {
                             opts.onDelta!(event.data.deltaContent);
                         }
@@ -5519,15 +5960,16 @@ export class ManagedSession {
 
         // Wall-clock turn cap — the blunt backstop. On by default (see
         // DEFAULT_TURN_TIMEOUT_MS); an explicit turnTimeoutMs of 0 disables it.
-        const TURN_TIMEOUT = this.config.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS;
+        // It counts from the start of the turn, so the wait for a command of an earlier attempt is part of it.
+        const timeLeft = this.turnTimeLeft();
         let turnTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
-        const timeoutPromise = TURN_TIMEOUT > 0
+        const timeoutPromise = timeLeft < Infinity
             ? new Promise<void>((_, reject) => {
                 turnTimeoutTimer = setTimeout(() => {
                     // The guard aborts the run next: no steer may be sent from here on (spike cell C5b).
                     this.closeSteerGate();
                     reject(new Error("Turn timed out"));
-                }, TURN_TIMEOUT);
+                }, Math.max(0, timeLeft));
                 (turnTimeoutTimer as any).unref?.();
             })
             : null;
@@ -5540,8 +5982,10 @@ export class ManagedSession {
         // shell emits no SDK events while the CLI stays healthy, so at the
         // threshold the watchdog probes the CLI before declaring the turn
         // lost: a responsive RPC naming at least one live task re-arms it; a
-        // hung RPC, an exited runtime or no live task fires as before. The
-        // wall-clock cap above stays the outer bound on the whole turn.
+        // hung RPC, an exited runtime or no live task fires as before. A
+        // sandbox call of this turn that still runs is live work too: it runs
+        // outside the CLI, which lists no task for it and sends no events.
+        // The wall-clock cap above stays the outer bound on the whole turn.
         const INACTIVITY_TIMEOUT = this.config.turnInactivityTimeoutMs ?? DEFAULT_TURN_INACTIVITY_TIMEOUT_MS;
         let inactivityTimer: ReturnType<typeof setTimeout> | null = null;
         // Set in the finally block: a probe that settles after the turn must not re-arm a timer.
@@ -5620,7 +6064,7 @@ export class ManagedSession {
             if (v2AgentStopChecked) return null;
             if (turnState.pendingActions.length > 0) return null;
             if (textEmittedToolCallRef.current) return null;
-            if (opts?.requiredTool && !hasInvokedTool(collectedEvents, opts.requiredTool)) return null;
+            if (opts?.requiredTool && !requiredToolDone(turnState, collectedEvents, opts.requiredTool)) return null;
             const scheduleEffect = turnScheduleEffect(turnState.queuedActions);
             if (scheduleEffect === "set") return null;
             if (deferredSessionError !== null || quietedEmptyAnswer !== null || lastStepFailedEmpty) return null;
@@ -5722,7 +6166,7 @@ export class ManagedSession {
             };
             collectedEvents.push(diagnostic);
             if (opts?.onEvent) { try { opts.onEvent(diagnostic); } catch {} }
-            const accepted = acceptedWorkspaceChanges(turnState);
+            const accepted = acceptedChanges(turnState);
             return {
                 type: "error",
                 message: MODEL_STEP_ERROR_MESSAGE,
@@ -5740,7 +6184,8 @@ export class ManagedSession {
                 text,
             ].join("\n")
             : text);
-        const effectivePrompt = withRequiredTool(prompt);
+        const withRecoveredNotes = (text: string): string => [...recoveredNotes, text].join("\n\n");
+        const effectivePrompt = withRequiredTool(withRecoveredNotes(prompt));
 
         try {
             normalizeCopilotSessionMessageHistory(this.copilotSession as any);
@@ -5783,7 +6228,7 @@ export class ManagedSession {
                 // RT-D3 (C5): an admission that failed while the intake was decided fails the turn before the send.
                 throwHeldFailure();
                 if (admitted.kind === "omit") {
-                    initialPrompt = withRequiredTool(intake.promptWithoutIntake);
+                    initialPrompt = withRequiredTool(withRecoveredNotes(intake.promptWithoutIntake));
                     initialDisplay = initialPrompt !== intake.promptWithoutIntake ? intake.promptWithoutIntake : null;
                 } else {
                     intake.included();
@@ -5796,6 +6241,8 @@ export class ManagedSession {
                 this.closeSteerGate();
                 return { type: "cancelled" };
             }
+            // The guard of the time limit is asked only after the send.
+            if (this.turnTimeLeft() <= 0) throw new Error("Turn timed out");
 
             // Fire the prompt — non-blocking. Image attachments arrive as
             // ready-to-send base64 blobs (fetched + vision-gated by the runTurn
@@ -5841,6 +6288,7 @@ export class ManagedSession {
                     }
                     : {}),
             });
+            this.promptSent = true;
 
             // Turn control: the prompt is sent, so steers may follow. Controls
             // held until now are applied in order.
@@ -5915,7 +6363,7 @@ export class ManagedSession {
                     collectedEvents.push(diagnostic);
                     if (opts?.onEvent) { try { opts.onEvent(diagnostic); } catch {} }
                     const message = buildTextEmittedToolCallCorrection(textEmittedToolCallRef.current.toolName);
-                    const accepted = acceptedWorkspaceChanges(turnState);
+                    const accepted = acceptedChanges(turnState);
                     return {
                         type: "error",
                         message,
@@ -5932,7 +6380,7 @@ export class ManagedSession {
             while (
                 opts?.requiredTool &&
                 !hasTerminalTurnBoundary(turnState) &&
-                !hasInvokedTool(collectedEvents, opts.requiredTool) &&
+                !requiredToolDone(turnState, collectedEvents, opts.requiredTool) &&
                 requiredToolCorrections < MAX_REQUIRED_TOOL_CORRECTIONS
             ) {
                 requiredToolCorrections++;
@@ -5951,18 +6399,20 @@ export class ManagedSession {
                 if (!(await runCorrection({ prompt: buildRequiredToolCorrection(opts.requiredTool), requiredTool: opts.requiredTool }))) break;
             }
 
-            if (opts?.requiredTool && !hasInvokedTool(collectedEvents, opts.requiredTool)) {
-                const accepted = acceptedWorkspaceChanges(turnState);
+            if (opts?.requiredTool && !requiredToolDone(turnState, collectedEvents, opts.requiredTool)) {
+                const accepted = acceptedChanges(turnState);
                 const diagnostic: CapturedEvent = {
                     eventType: "runtime.required_tool_not_invoked",
                     data: { toolName: opts.requiredTool, final: true, sessionId: this.sessionId },
                 };
                 collectedEvents.push(diagnostic);
                 if (opts.onEvent) { try { opts.onEvent(diagnostic); } catch {} }
+                // A model that failed could not use the tool: its own error is the cause, and another attempt can help.
+                const modelError = collectedEvents.find((event) => event.eventType === "session.error")?.data as { message?: string } | undefined;
                 return {
                     type: "error",
-                    message: `Required tool "${opts.requiredTool}" was not invoked after ${requiredToolCorrections + 1} attempts.`,
-                    retryable: false,
+                    ...(modelError ? { message: `Execution failed: ${modelError.message ?? "Unknown session error"}` }
+                        : { message: `Required tool "${opts.requiredTool}" was not invoked after ${requiredToolCorrections + 1} attempts.`, retryable: false }),
                     events: collectedEvents,
                     ...(accepted.length > 0 ? { queuedActions: accepted } : {}),
                 } as any;
@@ -6027,11 +6477,10 @@ export class ManagedSession {
             // close the send gate before any abort (spike cell C5b).
             this.closeSteerGate();
             const errMsg = err.message ?? String(err);
-            // Session workspaces: set_session_workspace told the model the
-            // change was accepted. A turn that then fails still carries the
-            // change, and the orchestration applies it (review F8). That
-            // includes extra-folder changes, which never end the turn.
-            const accepted = acceptedWorkspaceChanges(turnState);
+            // The tool told the model that its change was accepted: a folder
+            // (review F8) or a schedule. A turn that then fails still carries
+            // it, and the orchestration applies it before the next attempt.
+            const accepted = acceptedChanges(turnState);
             const acceptedChange = accepted.length > 0 ? { queuedActions: accepted } : {};
             // Issue 329: the runtime process exited. Nothing can be aborted or
             // awaited on its closed connection; the turn settles at once as a
@@ -6079,6 +6528,8 @@ export class ManagedSession {
             }
             // Timeout — kill it
             if (errMsg.includes("timed out")) {
+                // First, as a Stop does: a call that still waits for its sandbox is not sent any more.
+                turnState.commands?.abort(new EndCommands("The time of the turn is over."));
                 try { await this.copilotSession.abort(); } catch {}
                 // A shell the turn started keeps writing after the abort.
                 // Cancel it before the turn returns, so a retry does not race
@@ -6086,11 +6537,7 @@ export class ManagedSession {
                 // workspace sessions — a leaked shell outlives the runtime
                 // either way.
                 await this.endTurnShellsAfterLoss();
-                return {
-                    type: "error",
-                    message: "Copilot was taking too long to process and was killed.",
-                    ...acceptedChange,
-                };
+                return { ...await this.endAtTimeLimit(), ...acceptedChange };
             }
             // Issue 329 (review S1/S3): a send rejected because the runtime's
             // connection is gone (stdio closed, the exit following within the
@@ -6257,9 +6704,7 @@ export class ManagedSession {
         if (sessionError && (!finalContent || opts?.sessionErrorEndsTurn === true)) {
             const errData: any = sessionError.data ?? {};
             const errMsg = errData.message ?? errData.stack ?? "Unknown session error";
-            // An extra-folder change accepted before the error still counts
-            // (review F8, section 4.10).
-            const accepted = acceptedWorkspaceChanges(turnState);
+            const accepted = acceptedChanges(turnState);
             return {
                 type: "error",
                 message: `Execution failed: ${errMsg}`,
@@ -6330,6 +6775,7 @@ export class ManagedSession {
         const turn = this.activeTurnState;
         if (!turn) return "none";
         if (turn.pendingActions.some((action) => action.type === "set_workspace")) return "accepted";
+        if (this.config.toolsSandboxManaged && turn.queuedActions.some((action) => action.type === "set_workspace_extra")) return "accepted";
         return turn.workspaceChangeRequested === true ? "requested" : "none";
     }
 
@@ -6355,7 +6801,8 @@ export class ManagedSession {
      * Issue 478: whether the CLI is responsive and owns at least one live background task, read when the inactivity
      * watchdog reaches its threshold. A responsive rpc.tasks.list() proves the JSON-RPC channel is not wedged, and
      * backgroundTaskRuns() proves the task is real (shell pids are checked against the process table). Bounded by
-     * WATCHDOG_PROBE_TIMEOUT_MS so a genuinely hung RPC still fails the turn fast. Never throws.
+     * WATCHDOG_PROBE_TIMEOUT_MS so a genuinely hung RPC still fails the turn fast. A sandbox call of this turn that
+     * still runs counts as such a task; the CLI must answer all the same. Never throws.
      */
     private async probeLiveBackgroundWork(): Promise<boolean> {
         if (this.runtimeWatch?.exit()) return false;
@@ -6364,14 +6811,31 @@ export class ManagedSession {
             timer = setTimeout(() => resolve(null), WATCHDOG_PROBE_TIMEOUT_MS);
             (timer as any).unref?.();
         });
+        // Asked before and after the CLI: a call that ends in between is no longer counted, and the event of its result may
+        // still be on its way.
+        const sandboxCallRan = this.sandboxCallRuns();
         try {
             const tasks = await Promise.race([this.activeBackgroundTasks(), timedOut]);
-            return tasks !== null && tasks.length > 0 && !this.runtimeWatch?.exit();
+            if (tasks === null || this.runtimeWatch?.exit()) return false;
+            return tasks.length > 0 || sandboxCallRan || this.sandboxCallRuns();
         } catch {
             return false;
         } finally {
             if (timer) clearTimeout(timer);
         }
+    }
+
+    /** The CLI does this itself for a command on the Worker. Nothing waits for it, and an error is only logged. */
+    private moveSandboxCallsToBackground(turnSignal: AbortSignal): void {
+        if (turnSignal.aborted) return;
+        this.config.toolsSandboxManaged?.moveWaitingCallsToBackground?.(turnSignal).catch((err: unknown) => {
+            console.error(`[ManagedSession] moving sandbox commands to the background failed for ${this.sessionId}: ${String((err as Error)?.message ?? err)}`);
+        });
+    }
+
+    private sandboxCallRuns(): boolean {
+        const signal = this.activeTurnState?.commands?.signal;
+        return signal !== undefined && this.config.toolsSandboxManaged?.hasRunningCall?.(signal) === true;
     }
 
     /**
@@ -6740,6 +7204,7 @@ export class ManagedSession {
         if (config.systemMessage !== undefined) this.config.systemMessage = config.systemMessage;
         if (config.turnSystemPrompt !== undefined) this.config.turnSystemPrompt = config.turnSystemPrompt;
         if (config.waitThreshold !== undefined) this.config.waitThreshold = config.waitThreshold;
+        if (Object.prototype.hasOwnProperty.call(config, "sessionLifetimeId")) this.config.sessionLifetimeId = config.sessionLifetimeId;
         if (config.canReadWorkerDisk !== undefined) this.config.canReadWorkerDisk = config.canReadWorkerDisk;
     }
 

@@ -1,17 +1,9 @@
 /**
- * Freezing 1.0.89 and opening 1.0.90 (merge of main 770919024 into PR 457).
+ * Freezing 1.0.89 and opening 1.0.90 (a turn has one lasting name for all its attempts, and what a turn that did not
+ * run was given stays for the next attempt).
  *
- * Main 770919024 opened 1.0.89: durable typed signals, O(1) KV signal buffering and deduplication, `wait_for_signal`,
- * `wait_for_any` and explicit races (proxy contract "signals-v1"). PR 457 had numbered its own changes 1.0.89 and 1.0.90
- * (the queued session-message recheck; item 17, the regeneration activities carry the request's mode). Main's numbers
- * stay, so main's 1.0.89 is frozen here exactly as main left its live tree, and PR 457's changes are in the live 1.0.90
- * together with main's 1.0.89 changes. Duroxide compares the name and input of every durable call on replay, so
- * in-flight main 1.0.89 sessions keep replaying on this copy; new executions start on 1.0.90.
- *
- * The frozen copy is packages/sdk/src/orchestration/ at release 0.8.28 (25f8b38983fecffb5fb4462294766bd06ff5fbe5) with its version as a
- * literal ("1.0.89") and that import dropped (the same transform as 1.0.88). Each hash below is that file's content;
- * every file but runtime.ts is the 0.8.28 blob (main finished 1.0.89 in place before that release). PR 457's own 1.0.89 (deployed at 9ea21a35b) is not retained: its
- * recorded executions would replay on this copy, so an environment that ran PR 457 builds drains before the upgrade.
+ * The frozen copy is the live tree before that change with one literal changed: its version ("1.0.89"). Its proxy
+ * routing contract is its own copy, ./proxy-contract.ts ("signals-v1").
  *
  * Run: node --test test/unit/orchestration-freeze-1-0-89.test.mjs (after npm run build).
  */
@@ -36,21 +28,24 @@ function allSourceFiles(dir = "") {
     }
     return out;
 }
-const importsOf = text => ts.preProcessFile(text, true, true).importedFiles.map(file => file.fileName);
 
-test("the registry keeps 1.0.89 frozen and registers 1.0.90 from the live tree", () => {
-    assert.equal(DURABLE_SESSION_LATEST_VERSION, "1.0.90");
+function importsOf(text) {
+    return ts.preProcessFile(text, true, true).importedFiles.map(file => file.fileName);
+}
+
+test("the registry keeps 1.0.89 frozen and registers 1.0.91 from the live tree", () => {
+    assert.equal(DURABLE_SESSION_LATEST_VERSION, "1.0.91");
     const frozen = DURABLE_SESSION_ORCHESTRATION_REGISTRY.filter(entry => entry.version === "1.0.89");
     assert.equal(frozen.length, 1);
     assert.equal(frozen[0].handler.name, "durableSessionOrchestration_1_0_89");
     const latest = DURABLE_SESSION_ORCHESTRATION_REGISTRY.at(-1);
-    assert.deepEqual([latest.version, latest.handler.name], ["1.0.90", "durableSessionOrchestration_1_0_90"]);
+    assert.deepEqual([latest.version, latest.handler.name], ["1.0.91", "durableSessionOrchestration_1_0_91"]);
     assert.notEqual(latest.handler, frozen[0].handler);
     const registry = read("orchestration-registry.ts");
     assert.match(registry, /import \{ durableSessionOrchestration_1_0_89 \} from "\.\/orchestration_1_0_89\/index\.js";/);
-    assert.match(registry, /import \{ durableSessionOrchestration_1_0_90 \} from "\.\/orchestration\/index\.js";/);
+    assert.match(registry, /import \{ durableSessionOrchestration_1_0_91 \} from "\.\/orchestration\/index\.js";/);
     assert.match(registry, /\{ version: "1\.0\.89", handler: durableSessionOrchestration_1_0_89 \}/);
-    assert.match(registry, /\{ version: DURABLE_SESSION_LATEST_VERSION, handler: durableSessionOrchestration_1_0_90 \}/);
+    assert.match(registry, /\{ version: DURABLE_SESSION_LATEST_VERSION, handler: durableSessionOrchestration_1_0_91 \}/);
 });
 
 test("frozen 1.0.89 names its version as a literal and continues as new to the live latest", () => {
@@ -58,14 +53,6 @@ test("frozen 1.0.89 names its version as a literal and continues as new to the l
     const index = read(`${FROZEN}/index.ts`);
     assert.match(index, /latestVersion: DURABLE_SESSION_LATEST_VERSION/);
     assert.match(index, /export function\* durableSessionOrchestration_1_0_89\(/);
-});
-
-test("frozen 1.0.89 schedules the regeneration activities without a mode, as main left it; the live 1.0.90 sets one", () => {
-    const frozen = read(`${FROZEN}/lifecycle.ts`);
-    assert.doesNotMatch(frozen, /requestedMode/);
-    const live = read("orchestration/lifecycle.ts");
-    assert.match(live, /requestedMode: regen\.distillMode === "llm" \? "llm" : "deterministic"/);
-    assert.match(live, /requestedMode: "llm"/);
 });
 
 test("freeze obligation: frozen 1.0.89 routes every proxy with its own literal contract, never the live one", () => {
@@ -94,7 +81,6 @@ test("freeze obligation: frozen 1.0.89 routes every proxy with its own literal c
     assert.equal(proxies, 8, "seven session proxies and one manager proxy");
 });
 
-// packages/sdk/src/orchestration/<file> at release 0.8.28 (runtime.ts with its version literal).
 const frozenHashes = {
     "agents.ts": "61fc49b358f703b5eef80184bb1b3c3df3c1dafb9b1037f01f84932b30e3b117",
     "index.ts": "623de4115fee67c79d2f08de192b99fe4b86f1cc2918b72bedd1958483949a39",
@@ -117,16 +103,16 @@ test("frozen 1.0.89 has exactly its files", () => {
 });
 
 for (const [name, hash] of Object.entries(frozenHashes)) {
-    test(`frozen 1.0.89 ${name} remains the released 0.8.28 content`, () => {
+    test(`frozen 1.0.89 ${name} remains unchanged`, () => {
         assert.equal(createHash("sha256").update(read(`${FROZEN}/${name}`)).digest("hex"), hash);
     });
 }
 
 const frozenImports = [
     "../activity-routing.js", "../child-notifications.js", "../cron-at.js", "../message-sender.js", "../orchestration-version.js",
-    "../prompt-system-context.js", "../provider-budgets.js", "../session-list-timestamps.js", "../session-proxy.js",
-    "../session-signals.js", "../turn-control-contract.js", "../types.js", "../wait-affinity.js", "../workflow/agent-ids.js",
-    "../workflow/intake.js", "../workspace-check.js", "../workspace.js",
+    "../prompt-system-context.js", "../provider-budgets.js", "../session-list-timestamps.js", "../session-proxy.js", "../session-signals.js",
+    "../turn-control-contract.js", "../types.js", "../wait-affinity.js", "../workflow/agent-ids.js", "../workflow/intake.js",
+    "../workspace-check.js", "../workspace.js",
     "./agents.js", "./intake-machine.js", "./intake-state.js", "./intake-wiring.js", "./lifecycle.js", "./proxy-contract.js",
     "./queue.js", "./runtime.js", "./signals.js", "./state.js", "./turn.js", "./utils.js", "./workflow-turn-failure.js",
     "node:crypto",

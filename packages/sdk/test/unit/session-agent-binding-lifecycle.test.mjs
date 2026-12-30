@@ -537,6 +537,10 @@ for (const source of ["published", "static"]) {
             getSessionIdentity: async id => ({ mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" }),
             getSessionCreationConfig: async id => records.get(id)?.creationConfig ?? null,
             updateSession: async () => {},
+            hasSessionRow: async id => records.has(id),
+            getSessionSandboxBinding: async id => (records.has(id) ? { sessionId: id, lifetimeId: `lt-${id}`, kind: "null", sandboxId: null, membershipState: "active" } : null),
+            requireSessionSandboxBinding: async id => ({ sessionId: id, lifetimeId: `lt-${id}`, kind: "null", sandboxId: null, membershipState: "active" }),
+            resolveEffectiveToolsSandboxSelection: async ({ explicit } = {}) => explicit ?? { kind: "null" },
         };
         const creator = new PilotSwarmClient({});
         creator._catalog = catalog;

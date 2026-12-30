@@ -101,6 +101,10 @@ function createFakeCatalog({ row = null, add = () => ({ seq: 41, turn: 3 }), out
 function createMgmt(fake, { response, orchestrationVersion = "1.0.82" } = {}) {
     const mgmt = new PilotSwarmManagementClient({});
     mgmt._started = true;
+    mgmt._toolsSandboxService = {
+        assertSessionNotDetached: async () => {},
+        getSessionToolsSandbox: async () => ({ selection: { kind: "null" }, kind: "null", sandboxId: null, sandboxName: null, profileId: null, profileRevision: null, computeState: null, membershipState: "active" }),
+    };
     mgmt._catalog = fake.catalog;
     mgmt._duroxideClient = {
         enqueueEvent: async (orchestrationId, queue, payload) => {

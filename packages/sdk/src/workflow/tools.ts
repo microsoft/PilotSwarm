@@ -1398,6 +1398,7 @@ async function readOverview(store: WorkflowStore, workflowSessionId: string, opt
             runId: selected.runId, mode: selected.mode, status: selected.status, outcome: selected.terminalOutcome, ...runTimesView(selected),
             ...(selected.toolPause ? { pauseReason: selected.toolPause.reason, toolPause: selected.toolPause } : {}),
             ...(selected.toolAudit ? { toolAudit: selected.toolAudit } : {}),
+            ...(selected.prunedExecutions > 0 ? { prunedExecutions: selected.prunedExecutions } : {}),
             ...rerunOfView(selected, gone),
             ...(selected.pausedFrom !== null ? { pausedFrom: selected.pausedFrom, pauseSettled } : {}),
             // A graceful stop (only such a run has one): when it was accepted, its deadline, and while the run is

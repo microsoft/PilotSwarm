@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
-import { requireWorkflowScripts } from "./scripts-gate.js";
+import { requireWorkflowSandboxScripts, type WorkflowSandboxScripts } from "./sandbox-scripts.js";
+import { requireWorkflowScripts, workflowScriptNodes } from "./scripts-gate.js";
 import { requireWorkflowStepKinds } from "./step-kind-policy.js";
+import type { SystemWorkflowStartOption } from "./system-workflows.js";
+import { sanitizeToolsSandboxCleanupError } from "../tools-sandbox-cleanup-sanitize.js";
 import { WORKFLOW_TEST_BENCH_KIND } from "./test-bench.js";
 import { PARENT_DELETED, resolveEffectiveSpawnOwner, SPAWN_IDENTITY_MISMATCH, type SessionCatalog, type WorkflowSpawnBinding } from "../cms.js";
 import { boundSessionIdentity } from "../identity-sessions.js";
@@ -48,6 +51,11 @@ import { agentModelsDigestPart, mergeWorkflowAgentModels, parseWorkflowAgentMode
 import { requireBenchLiveLocked } from "./session-definition-store.js";
 import { WORKFLOW_COMMAND_QUEUE } from "./commands.js";
 import {
+    assertSystemWorkflowPolicy,
+    policyActorFromWorkflowActor,
+    type SystemWorkflowPolicyActor,
+} from "./system-workflow-policy.js";
+import {
     ACTIVE_RUN_STATUSES,
     commandEndOf,
     diagnosticsJson,
@@ -62,6 +70,8 @@ import {
     WorkflowStoreError,
     type RerunAdmissionSpec,
     type RunAdmission,
+    type SystemRunLifetimeFence,
+    type SystemWorkflowStartAttestation,
     type StoredOperation,
     type WorkflowActor,
     type WorkflowDefinitionReceipt,
@@ -114,6 +124,8 @@ export interface WorkflowHost {
      * started, before anything is written (WORKFLOW_SCRIPTS_DISABLED, naming the setting). Absent: not known, no refusal.
      */
     scripts?: boolean;
+    /** Whether the sandbox of a session can run scripts (sandbox-scripts.ts). Absent: not known, no refusal at Start. */
+    sandboxScripts?: WorkflowSandboxScripts;
     /**
      * The deployment's step-kind policy (PILOTSWARM_WORKFLOW_STEP_KINDS, step-kind-policy.ts). A definition with a step
      * kind its session's mode may not run is refused when it is saved, tested or started (WORKFLOW_STEP_KIND_NOT_ALLOWED).
@@ -340,6 +352,8 @@ export interface RerunClaimPin {
 export interface CreateWorkflowRequest {
     workflowSessionId: string;
     parentSessionId: string | null;
+    /** Where the parent runs its tools, when the caller read it already. It saves a read and is not part of the request. */
+    parentToolsSandboxKind?: "null" | "dedicated" | "shared";
     owner?: SessionOwnerInfo | null;
     yaml: string;
     actor: WorkflowActor;
@@ -398,6 +412,8 @@ export interface CreateWorkflowRequest {
      * G4: `expect`, the end its test must reach (a terminal state or an outcome), kept with them for its report.
      */
     testBench?: { definitionId: string; revision: number; expect?: { state: string } | { outcome: string } | null } | null;
+    /** Trusted internal start context for a locked system Workflow; never accepted from user/tool/portal/MCP input. */
+    systemStart?: SystemWorkflowStartOption | null;
 }
 
 /** Operation ids are stored as TEXT and compared exactly; refuse text PostgreSQL would reject or rewrite. */
@@ -452,7 +468,8 @@ export function workflowRunPayloadTexts(inputs: JsonValue, vars: { [key: string]
 function liveAdmission(workflowSessionId: string, inputs: JsonValue, vars: { [key: string]: JsonValue } | null,
     agentModels: WorkflowAgentModels | null = null,
     decisionProviderBindings: WorkflowDecisionProviderBindings | null = null,
-    runId: string = randomUUID()): RunAdmission {
+    runId: string = randomUUID(),
+    systemStart: SystemWorkflowStartAttestation | null = null): RunAdmission {
     const agentModelsText = workflowAgentModelsText(agentModels);
     const decisionProviderBindingsText = workflowDecisionProviderBindingsText(decisionProviderBindings);
     return {
@@ -461,6 +478,7 @@ function liveAdmission(workflowSessionId: string, inputs: JsonValue, vars: { [ke
         controllerVersion: WORKFLOW_CONTROLLER_VERSION,
         ...(agentModelsText ? { agentModelsText } : {}),
         ...(decisionProviderBindingsText ? { decisionProviderBindingsText } : {}),
+        ...(systemStart ? { systemStart } : {}),
     };
 }
 
@@ -599,13 +617,68 @@ function modelRequestDigestPart(models: WorkflowAgentModels | null | undefined, 
  * a run that was cancelled or deleted meanwhile finds it inactive at begin,
  * under the session and run locks, and admits nothing.
  */
-export async function dispatchWorkflowRun(host: WorkflowHost, receipt: WorkflowDefinitionReceipt): Promise<void> {
+async function readSystemMarkerOfRun(store: WorkflowStore, run: WorkflowRunRow): Promise<string | null> {
+    if (run.systemRef) return run.systemRef;
+    if (run.sessionSystemRef !== undefined) return run.sessionSystemRef;
+    if (store && typeof store === "object" && "readSessionSystemRef" in store && typeof store.readSessionSystemRef === "function") {
+        return store.readSessionSystemRef(run.workflowSessionId);
+    }
+    return null;
+}
+
+export async function dispatchWorkflowRun(
+    host: WorkflowHost,
+    receipt: WorkflowDefinitionReceipt,
+    options?: {
+        policyActor?: SystemWorkflowPolicyActor | null;
+        managerLifetimeId?: string | null;
+        requireNotBegun?: boolean;
+        onSkipped?: (run: WorkflowRunRow | null) => void;
+    },
+): Promise<void> {
     const admitted = receipt.run;
     if (!admitted) return;
-    const run = await host.store.readRun(admitted.runId);
-    if (!run || !ACTIVE_RUN_STATUSES.includes(run.status)) return;
+    let run = await host.store.readRun(admitted.runId);
+    if (!run || !ACTIVE_RUN_STATUSES.includes(run.status)) {
+        options?.onSkipped?.(run);
+        return;
+    }
     if (run.workflowSessionId !== receipt.workflowSessionId || run.controllerInstanceId !== admitted.controllerInstanceId) {
         throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", "The stored run no longer matches its admission receipt.");
+    }
+    const marker = await readSystemMarkerOfRun(host.store, run);
+    if (marker) {
+        assertSystemWorkflowPolicy({
+            marker,
+            operation: "dispatch",
+            actor: options?.policyActor ?? { kind: "system", name: "dispatch" },
+        });
+        if (options?.managerLifetimeId !== undefined) {
+            const expectedLifetimeId =
+                typeof options.managerLifetimeId === "string" && options.managerLifetimeId.trim().length > 0
+                    ? options.managerLifetimeId.trim()
+                    : null;
+            // TLA+: docs/formal/tools-sandbox/ToolsSandboxCleanupDriver.tla RedriveRun
+            if (!expectedLifetimeId) {
+                throw new WorkflowStoreError("STALE_MANAGER_LIFETIME", "System workflow dispatch requires a manager lifetime.");
+            }
+            const verified = await host.store.verifySystemRunForDispatch({
+                runId: admitted.runId,
+                workflowSessionId: receipt.workflowSessionId,
+                controllerInstanceId: admitted.controllerInstanceId,
+                fence: {
+                    marker,
+                    managerSessionId: options.policyActor?.kind === "manager_ensure" ? (options.policyActor.sessionId ?? null) : null,
+                    managerLifetimeId: expectedLifetimeId,
+                },
+                requireNotBegun: options.requireNotBegun === true,
+            });
+            if (!verified.allowed || !verified.run) {
+                options.onSkipped?.(verified.run);
+                return;
+            }
+            run = verified.run;
+        }
     }
     const input: ControllerInput = { v: 1, workflowSessionId: receipt.workflowSessionId, runId: admitted.runId };
     // At the version the run was admitted for (a replayed admission may reach a host that does not run it: refused).
@@ -629,11 +702,12 @@ export interface WorkflowControllerView {
 
 export async function inspectWorkflowController(host: Pick<WorkflowHost, "duroxideClient">, run: WorkflowRunRow): Promise<WorkflowControllerView> {
     const controller = await host.duroxideClient.getStatus(run.controllerInstanceId);
-    const ended = controller.status === "NotFound" || ENDED_ORCHESTRATION_STATUSES.includes(controller.status);
+    const status = typeof controller?.status === "string" ? controller.status : "";
+    const ended = status === "NotFound" || ENDED_ORCHESTRATION_STATUSES.includes(status);
     return {
-        status: controller.status,
+        status,
         // SF-6 verification: a controller's error is shown in reads and stored in recover receipts with its secrets hidden.
-        error: controller.error === undefined ? null : jsonbSafeText(redactWorkflowSecrets(controller.error), 2_000),
+        error: controller?.error === undefined ? null : jsonbSafeText(redactWorkflowSecrets(controller.error), 2_000),
         needsRecovery: ACTIVE_RUN_STATUSES.includes(run.status) && ended,
     };
 }
@@ -780,16 +854,60 @@ async function notifyCancelledBeforeBegin(host: { store: WorkflowStore; duroxide
  * notification are at least once, not exactly once.
  */
 export async function recoverWorkflowRun(host: Pick<WorkflowHost, "store" | "duroxideClient">, runId: string,
-    request: { requestedBy: string | null; operationId: string }): Promise<StoredOperation<WorkflowRecoverReceipt>> {
+    request: { requestedBy: string | null; operationId: string; policyActor?: SystemWorkflowPolicyActor | null; preservePaused?: boolean; managerLifetimeId?: string | null }): Promise<StoredOperation<WorkflowRecoverReceipt>> {
     requireOperationId(request.operationId);
     const run = await host.store.readRun(runId);
     if (!run) throw new WorkflowStoreError("RUN_NOT_FOUND", `Workflow run ${runId} does not exist.`);
     const workflowSessionId = run.workflowSessionId;
+    const marker = await readSystemMarkerOfRun(host.store, run);
+    let systemLifetimeFence: SystemRunLifetimeFence | null = null;
+    if (marker) {
+        const actor: SystemWorkflowPolicyActor = request.policyActor
+            ?? (request.requestedBy ? { kind: "agent", sessionId: request.requestedBy } : { kind: "system", name: "recover" });
+        // TLA+: docs/formal/tools-sandbox/ToolsSandboxCleanupDriver.tla RunFails
+        assertSystemWorkflowPolicy({ marker, operation: "recover", actor });
+        if (request.managerLifetimeId !== undefined) {
+            const expectedLifetimeId =
+                typeof request.managerLifetimeId === "string" && request.managerLifetimeId.trim().length > 0
+                    ? request.managerLifetimeId.trim()
+                    : null;
+            // TLA+: docs/formal/tools-sandbox/ToolsSandboxCleanupDriver.tla RepairRun
+            if (!expectedLifetimeId || !run.systemManagerLifetimeId || run.systemManagerLifetimeId !== expectedLifetimeId) {
+                throw new WorkflowStoreError(
+                    "STALE_MANAGER_LIFETIME",
+                    "The marked run's manager lifetime attestation does not match the caller's lifetime.",
+                );
+            }
+            systemLifetimeFence = {
+                marker,
+                managerSessionId:
+                    request.policyActor?.kind === "manager_ensure"
+                        ? (request.policyActor.sessionId ?? request.requestedBy)
+                        : request.requestedBy,
+                managerLifetimeId: expectedLifetimeId,
+            };
+        }
+    }
+    const preservePaused = request.preservePaused === true || Boolean(marker);
     const requestSha256 = jsonSha256({ kind: "recover", runId });
     const replay = async (stored: JsonValue): Promise<StoredOperation<WorkflowRecoverReceipt>> => {
         const receipt = parseRecoverReceipt(stored);
         const current = await host.store.readRun(runId);
-        if (current) {
+        if (systemLifetimeFence) {
+            const verified = await host.store.verifySystemRunForDispatch({
+                runId,
+                workflowSessionId,
+                controllerInstanceId: current?.controllerInstanceId ?? run.controllerInstanceId,
+                fence: systemLifetimeFence,
+                requireNotBegun: receipt.action === "dispatched",
+            });
+            if (receipt.action === "dispatched" && verified.allowed && verified.run) {
+                await dispatchRecoveredRun(host, verified.run);
+            }
+            if (verified.run) {
+                await finishRecoveredRun(host, verified.run, request.operationId);
+            }
+        } else if (current) {
             if (receipt.action === "dispatched") await dispatchRecoveredRun(host, current);
             await finishRecoveredRun(host, current, request.operationId);
         }
@@ -805,8 +923,20 @@ export async function recoverWorkflowRun(host: Pick<WorkflowHost, "store" | "dur
     const prior = await host.store.readOperationReceipt(workflowSessionId, request.operationId, "recover", requestSha256);
     if (prior !== null) return replay(prior);
 
-    const controller = await inspectWorkflowController(host, run);
+    const rawController = await inspectWorkflowController(host, run);
+    const controller: WorkflowControllerView = marker
+        ? {
+            ...rawController,
+            error: rawController.error === null ? null : sanitizeToolsSandboxCleanupError(rawController.error).text,
+        }
+        : rawController;
     let receipt: WorkflowRecoverReceipt = { runId, action: "none", status: run.status, controller };
+    if (preservePaused && !controller.needsRecovery) {
+        // Marked/preservePaused recover: do not store a permanent "none" receipt under a fixed
+        // operation id (e.g. ensure:<runId>:<lifetime>) when the second probe answered a non-ended
+        // or unreadable status, so later ensure calls in the same lifetime can still repair.
+        return { receipt, replayed: false };
+    }
     if (controller.needsRecovery && controller.status === "NotFound" && runNotBegun(run)) {
         // Only a host that runs the run's controller version starts it; nothing is recorded otherwise.
         requireRunsController(run);
@@ -818,10 +948,11 @@ export async function recoverWorkflowRun(host: Pick<WorkflowHost, "store" | "dur
                 receipt: { operationId: request.operationId, kind: "recover", requestSha256, value: recoverReceiptJson(dispatching) },
                 projection: {
                     sessionId: workflowSessionId,
-                    events: [{ eventType: "workflow.recovered", data: {
-                        runId, action: "dispatched", requestedBy: request.requestedBy, operationId: request.operationId,
-                    } }],
+                    events: [{ eventType: "workflow.recovered", data: marker
+                        ? { action: "dispatched", code: sanitizeToolsSandboxCleanupError("CONTROLLER_LOST").code }
+                        : { runId, action: "dispatched", requestedBy: request.requestedBy, operationId: request.operationId } }],
                 },
+                ...(systemLifetimeFence ? { systemLifetimeFence } : {}),
             });
         } catch (error) {
             return recordedMeanwhile(error);
@@ -833,25 +964,54 @@ export async function recoverWorkflowRun(host: Pick<WorkflowHost, "store" | "dur
         // Something began or ended the run meanwhile; this request changes nothing.
         receipt = { runId, action: "none", status: intent.run.status, controller };
     } else if (controller.needsRecovery) {
+        if (preservePaused && run.status === "paused") {
+            // Do not record a permanent receipt: once an admin resumes the run in the same lifetime,
+            // the same ensure:<runId>:<lifetime> operation id must still be able to recover it.
+            return { receipt: { runId, action: "none", status: "paused", controller }, replayed: false };
+        }
         const message = controller.status === "NotFound"
             ? "The workflow controller no longer exists; the run cannot continue."
             : `The workflow controller ended (${controller.status}) without ending the run.`;
+        const markedRecovery = marker ? sanitizeToolsSandboxCleanupError("CONTROLLER_LOST") : null;
+        const markedControllerErrorCode = marker && rawController.error !== null
+            ? sanitizeToolsSandboxCleanupError(rawController.error).code
+            : null;
+        const errorText = markedRecovery
+            ? canonicalJson({
+                code: markedRecovery.code,
+                message: markedRecovery.text,
+                details: {
+                    controllerStatus: controller.status,
+                    controllerErrorCode: markedControllerErrorCode,
+                },
+            })
+            : canonicalJson({ code: "controller_ended", message,
+                details: { controllerStatus: controller.status, controllerError: controller.error, requestedBy: request.requestedBy } });
+        const failureEventData: { [key: string]: JsonValue } = markedRecovery
+            ? {
+                code: markedRecovery.code,
+                controllerStatus: controller.status,
+                controllerErrorCode: markedControllerErrorCode,
+                error: markedRecovery.text,
+            }
+            : {
+                runId, code: "controller_ended", controllerStatus: controller.status, error: message, requestedBy: request.requestedBy,
+            };
         const ending: WorkflowRecoverReceipt = { runId, action: "ended", status: "failed", controller };
         let ended: { ended: boolean; run: WorkflowRunRow };
         try {
             ended = await host.store.finishRun({
                 runId, status: "failed", terminalNodeId: null, terminalOutcome: null, outputText: null,
-                errorText: canonicalJson({ code: "controller_ended", message,
-                    details: { controllerStatus: controller.status, controllerError: controller.error, requestedBy: request.requestedBy } }),
+                errorText,
                 endPending: { winner: "controller", message: "The workflow run ended before this state finished." },
                 receipt: { operationId: request.operationId, kind: "recover", requestSha256, value: recoverReceiptJson(ending) },
                 projection: {
                     sessionId: workflowSessionId,
-                    events: [{ eventType: "workflow.failed", data: {
-                        runId, code: "controller_ended", controllerStatus: controller.status, error: message, requestedBy: request.requestedBy,
-                    } }],
-                    update: { state: "failed", lastError: message, touch: true },
+                    events: [{ eventType: "workflow.failed", data: failureEventData }],
+                    update: { state: "failed", lastError: markedRecovery ? markedRecovery.text : message, touch: true },
                 },
+                ...(preservePaused ? { skipIfPaused: true } : {}),
+                ...(systemLifetimeFence ? { systemLifetimeFence } : {}),
             });
         } catch (error) {
             return recordedMeanwhile(error);
@@ -859,6 +1019,11 @@ export async function recoverWorkflowRun(host: Pick<WorkflowHost, "store" | "dur
         if (ended.ended) {
             await finishRecoveredRun(host, ended.run, request.operationId);
             return { receipt: ending, replayed: false };
+        }
+        if (preservePaused && ended.run.status === "paused") {
+            // An admin paused the run during the controller probe. Preserve the pause
+            // without recording a permanent receipt so recovery succeeds if the admin later resumes.
+            return { receipt: { runId, action: "none", status: "paused", controller }, replayed: false };
         }
         receipt = { runId, action: "none", status: ended.run.status, controller };
     }
@@ -1009,7 +1174,14 @@ export async function createWorkflow(host: WorkflowHost, request: CreateWorkflow
     const rootIdentity = request.parentSessionId ? null : workflowRootIdentity(request.owner ?? null);
     const structuralCompiled = compileWorkflow(request.yaml);
     // Keep fresh refusals ahead of receipt lookup and model parsing.
-    requireWorkflowScripts(host, structuralCompiled.ir, request.start ? "start" : "save");
+    requireWorkflowScripts(
+        host,
+        structuralCompiled.ir,
+        request.start ? "start" : "save",
+        request.systemStart
+            ? { systemStart: request.systemStart, yamlSha256: structuralCompiled.yamlSha256, version: structuralCompiled.version }
+            : undefined,
+    );
     await requireWorkflowStepKinds(host, structuralCompiled.ir, request.parentSessionId ?? null, request.start ? "start" : "save");
     const requestedPublish = request.publish === true || Boolean(request.start);
     requirePublishable(structuralCompiled, requestedPublish);
@@ -1043,11 +1215,20 @@ export async function createWorkflow(host: WorkflowHost, request: CreateWorkflow
                     `Workflow ${request.workflowSessionId} was created by a different request; use another key for another workflow.`);
             }
             const receipt = parseDefinitionReceipt(prior);
-            await dispatchWorkflowRun(host, receipt);
+            await dispatchWorkflowRun(host, receipt, request.systemStart
+                ? {
+                    policyActor: { kind: "manager_ensure", marker: request.systemStart.ref, sessionId: request.parentSessionId ?? undefined },
+                    managerLifetimeId: request.systemStart.managerLifetimeId,
+                }
+                : undefined);
             return { receipt, replayed: true };
         }
     }
     if (deleted) throw new WorkflowStoreError("WORKFLOW_DELETED", "This workflow id was deleted and cannot be reused.");
+    // A Workflow that exists already is a repeat, answered from what it made. The SDK's own Workflows start no script process.
+    if (request.start && !tombstone && !request.systemStart) {
+        await requireWorkflowSandboxScripts(host, structuralCompiled.ir, { id: request.parentSessionId, workflow: "child", kind: request.parentToolsSandboxKind });
+    }
 
     const compiled = !request.start && tombstone === null
         ? await workflowSaveCompilation(structuralCompiled, host.decisionCapability)
@@ -1067,7 +1248,7 @@ export async function createWorkflow(host: WorkflowHost, request: CreateWorkflow
     // Built before anything is written: inputs or vars over their limits refuse the request without a claim.
     const admission = request.start
         ? liveAdmission(request.workflowSessionId, request.start.inputs, request.start.vars ?? null,
-            agentModels, decisionProviderBindings, request.start.runId) : null;
+            agentModels, decisionProviderBindings, request.start.runId, request.systemStart ?? null) : null;
     // A definition published at creation pins its named agents first: one that cannot be resolved refuses the request
     // before anything is written.
     const definitionOwnerId = request.sessionPin?.ownerSessionId ?? request.parentSessionId ?? request.workflowSessionId;
@@ -1099,6 +1280,49 @@ export async function createWorkflow(host: WorkflowHost, request: CreateWorkflow
         ? { parentSessionId: parentId, workflowSessionId: request.workflowSessionId, name: compiled.name, semver: compiled.version,
             yamlSha256: compiled.yamlSha256, irSha256: compiled.irSha256, nothingSaved: "Nothing was saved." }
         : null;
+    const creationConfig: Record<string, unknown> = {
+        // The name, version and hashes are what a concurrent creation's version check reads until the definition is stored.
+        workflow: { apiVersion: WORKFLOW_API_VERSION, fingerprint: WORKFLOW_CREATE_FINGERPRINT, requestSha256, operationId: request.operationId,
+            ...(compiled.name ? { name: compiled.name } : {}), ...(compiled.version ? { version: compiled.version } : {}),
+            yamlSha256: compiled.yamlSha256, ...(compiled.irSha256 ? { irSha256: compiled.irSha256 } : {}),
+            // S2RT-F5: a session Start's pin is part of its creation's identity: a replay continues only with this pin.
+            ...(request.sessionPin ? { sessionPin: { ownerSessionId: request.sessionPin.ownerSessionId,
+                definitionId: request.sessionPin.definitionId, revision: request.sessionPin.revision } } : {}),
+            ...(request.rerunPin ? { rerunPin: request.rerunPin } : {}) },
+        ...(request.binding ? { workflowToolBinding: request.binding } : {}),
+        ...(request.workspace ? { workflowWorkspace: request.workspace } : {}),
+        ...(request.testBench ? { agentTest: { definitionId: request.testBench.definitionId, revision: request.testBench.revision,
+            ...(request.testBench.expect ? { expect: request.testBench.expect } : {}) } } : {}),
+    };
+    const dispatchOptions = request.systemStart
+        ? {
+            policyActor: { kind: "manager_ensure" as const, marker: request.systemStart.ref, sessionId: request.parentSessionId ?? undefined },
+            managerLifetimeId: request.systemStart.managerLifetimeId,
+        }
+        : undefined;
+    if (request.systemStart) {
+        // Control-row lock first, then manager session lock, then marked shell + run
+        // commit in one single transaction inside store.createDefinition.
+        const stored = await host.store.createDefinition({
+            workflowSessionId: request.workflowSessionId,
+            parentSessionId: request.parentSessionId,
+            notifyParent: request.notifyParent !== false,
+            yaml: request.yaml,
+            compiled,
+            actor: request.actor,
+            operationId: request.operationId,
+            requestSha256,
+            publish,
+            start: admission,
+            title: `Workflow: ${compiled.name ?? "draft"}`,
+            ...(request.start ? { delegatedTools: Object.values(delegationOffers).map(offer => offer.delegated) } : {}),
+            ...(agentPinsText !== null ? { agentPinsText } : {}),
+            ...(request.sessionPin ? { sessionPin: request.sessionPin } : {}),
+            systemStart: { attestation: request.systemStart, creationConfig },
+        });
+        await dispatchWorkflowRun(host, stored.receipt, dispatchOptions);
+        return stored;
+    }
     // The session row is claimed exclusively: an existing row of any kind,
     // or one a concurrent creator inserts first, is never modified here.
     if (!host.catalog.createWorkflowSession) throw new WorkflowStoreError("WORKFLOW_UNAVAILABLE", "This session catalog cannot create Workflows.");
@@ -1107,20 +1331,11 @@ export async function createWorkflow(host: WorkflowHost, request: CreateWorkflow
         ...(request.spawn && request.spawnBinding ? { expectedParent: request.spawnBinding } : {}),
         ...(rootIdentity ? { identity: { identityId: rootIdentity.identityId, identityPin: rootIdentity.identityPin } } : {}),
         owner: request.owner ?? null,
-        creationConfig: {
-            // The name, version and hashes are what a concurrent creation's version check reads until the definition is stored.
-            workflow: { apiVersion: WORKFLOW_API_VERSION, fingerprint: WORKFLOW_CREATE_FINGERPRINT, requestSha256, operationId: request.operationId,
-                ...(compiled.name ? { name: compiled.name } : {}), ...(compiled.version ? { version: compiled.version } : {}),
-                yamlSha256: compiled.yamlSha256, ...(compiled.irSha256 ? { irSha256: compiled.irSha256 } : {}),
-                // S2RT-F5: a session Start's pin is part of its creation's identity: a replay continues only with this pin.
-                ...(request.sessionPin ? { sessionPin: { ownerSessionId: request.sessionPin.ownerSessionId,
-                    definitionId: request.sessionPin.definitionId, revision: request.sessionPin.revision } } : {}),
-                ...(request.rerunPin ? { rerunPin: request.rerunPin } : {}) },
-            ...(request.binding ? { workflowToolBinding: request.binding } : {}),
-            ...(request.workspace ? { workflowWorkspace: request.workspace } : {}),
-            ...(request.testBench ? { agentTest: { definitionId: request.testBench.definitionId, revision: request.testBench.revision,
-                ...(request.testBench.expect ? { expect: request.testBench.expect } : {}) } } : {}),
-        },
+        ...(request.binding?.toolsSandbox?.kind === "null" ? { toolsSandbox: { kind: "null" as const } } : {}),
+        creationConfig,
+        // Parent ToolsSandbox inheritance is now enforced atomically inside
+        // PgSessionCatalog.createWorkflowSession ; no duplicate afterClaim
+        // `to_regclass` + parent-binding queries on Worker child Workflows.
         ...(versionGuard || (request.childBudget && parentId) || (request.testBench && parentId) ? { afterClaim: async (client: PoolClient) => {
             // S2RT-F6: a test bench is made only while its session is live and its definition is not deleted, under their locks.
             if (request.testBench && parentId) {
@@ -1338,6 +1553,7 @@ export async function applyWorkflowUpdate(
                     { revision: revision.revision, diagnostics: diagnosticsJson(diagnostics) });
             }
         }
+        if (startInputs) await requireWorkflowSandboxScripts(host, revisionIr, { id: workflowSessionId, workflow: "own", kind: definition?.toolsSandboxKind });
         // OF7-R3: a publish_and_start's agent models, against exactly the revision it publishes and the owning session's catalog.
         const agentModels = command.operation === "publish_and_start"
             ? await startAgentModels(host, requestedModels, revisionIr, `revision ${command.expectedRevision}`) : null;
@@ -1385,6 +1601,7 @@ export async function applyWorkflowUpdate(
             return { receipt, replayed: true };
         }
         if (deleted) throw refuseDeleted();
+        await requireWorkflowSandboxScripts(host, publishedIr, { id: workflowSessionId, workflow: "own", kind: definition?.toolsSandboxKind });
         // OF7-R3: a start's agent models, against exactly the published revision and the owning session's catalog.
         const agentModels = await startAgentModels(host, requestedModels, publishedIr,
             `revision ${definition?.publishedRevision ?? "(none published)"}`);
@@ -1435,6 +1652,8 @@ export async function readmitWorkflow(host: WorkflowHost, workflowId: string, co
     portalRequestId?: string): Promise<{ [key: string]: JsonValue }> {
     requireOperationId(command.operationId);
     const run = await commandRun(host, workflowId, command.runId);
+    const marker = await readSystemMarkerOfRun(host.store, run);
+    if (marker) assertSystemWorkflowPolicy({ marker, operation: "readmit", actor: policyActorFromWorkflowActor(actor) });
     const requestHash = jsonSha256({ actor, command, portalRequestId: portalRequestId ?? null });
     const receipt = await host.store.readOperationReceipt(workflowId, command.operationId, "readmit", requestHash);
     const definition = await host.store.readDefinition(workflowId);
@@ -1505,6 +1724,10 @@ export async function readmitWorkflow(host: WorkflowHost, workflowId: string, co
         revision = { number: target, yaml: saved.yaml, compiled };
     }
     const ir = revision?.compiled.ir ?? original;
+    // The host of a request can be a portal, which need not know. The Worker that applies it asks again.
+    if (!command.needsOwner) {
+        await requireWorkflowSandboxScripts(host, ir, { id: workflowId, workflow: "own", kind: definition.toolsSandboxKind }, { paused: request ? "asks" : "goes on" });
+    }
     let fresh: WorkflowToolBinding | undefined;
     let parentGrant: WorkflowToolBinding | undefined;
     if (!request && !command.needsOwner) {
@@ -1604,7 +1827,8 @@ async function commandRun(host: Pick<WorkflowHost, "store">, workflowSessionId: 
  * - set_vars: one atomic set/delete batch on the run's open KV at the
  *   expected revision (null is a value; deletion is explicit);
  * - pause / resume: stop or restart admitting node executions (admitted work
- *   finishes; a cancel, a deletion and KV updates still apply while paused);
+ *   finishes; a cancel, a deletion and KV updates still apply while paused).
+ *   A resume in a sandbox needs a sure answer that it runs the scripts;
  * - cancel: send the run's controller its cancel command. The receipt says
  *   the command was accepted, not that the run has ended: the first
  *   run-ending transaction decides, and read_workflow shows the result;
@@ -1618,7 +1842,7 @@ async function commandRun(host: Pick<WorkflowHost, "store">, workflowSessionId: 
  *   receipt says the stop was accepted, not that the run has ended.
  */
 export async function controlWorkflowRun(
-    host: Pick<WorkflowHost, "store" | "duroxideClient">,
+    host: Pick<WorkflowHost, "store" | "duroxideClient" | "sandboxScripts">,
     workflowSessionId: string,
     command: WorkflowRunCommand,
     /** `aboveParent`: the agent caller is a session above the Workflow's parent (I2); its default cancel reason says so. */
@@ -1626,6 +1850,14 @@ export async function controlWorkflowRun(
 ): Promise<StoredOperation<WorkflowRunCommandReceipt>> {
     requireOperationId(context.operationId);
     const run = await commandRun(host, workflowSessionId, command.runId);
+    const marker = await readSystemMarkerOfRun(host.store, run);
+    if (marker) {
+        assertSystemWorkflowPolicy({
+            marker,
+            operation: command.operation,
+            actor: policyActorFromWorkflowActor(context.actor),
+        });
+    }
     if (command.operation === "set_vars") {
         for (const key of [...Object.keys(command.set), ...command.delete]) {
             if (!isKvKey(key)) throw new WorkflowStoreError("WORKFLOW_COMMAND_INVALID", "KV keys are 1-128 characters of valid text.");
@@ -1678,10 +1910,31 @@ export async function controlWorkflowRun(
         }
         return { receipt: stored.receipt, replayed: stored.replayed };
     }
-    const stored = await host.store.setRunPaused({
-        workflowSessionId, runId: run.runId, pause: command.operation === "pause", operationId: context.operationId,
-        requestSha256, actor: context.actor, reason: command.reason,
-    });
+    /** The run as it was when its sandbox was asked. Undefined: no question, because it has no sandbox or this request was done before. */
+    const askSandbox = async (): Promise<{ status: WorkflowRunStatus; updatedAt: Date } | undefined> => {
+        const seen = await host.store.readRun(run.runId);
+        const kind = seen?.toolsSandboxKind;
+        if (!seen || (kind !== "dedicated" && kind !== "shared")) return undefined;
+        if (await host.store.readOperationReceipt(workflowSessionId, context.operationId, "resume", requestSha256)) return undefined;
+        if (seen.status === "paused") {
+            await requireWorkflowSandboxScripts(host, await host.store.readRevisionIr(workflowSessionId, seen.revision, seen.irSha256),
+                { id: workflowSessionId, workflow: "own", kind }, { paused: "goes on" });
+        }
+        return { status: seen.status, updatedAt: seen.updatedAt };
+    };
+    let stored: StoredOperation<WorkflowRunCommandReceipt>;
+    for (let tries = 1; ; tries += 1) {
+        const asked = command.operation === "resume" ? await askSandbox() : undefined;
+        try {
+            stored = await host.store.setRunPaused({
+                workflowSessionId, runId: run.runId, pause: command.operation === "pause", operationId: context.operationId,
+                requestSha256, actor: context.actor, reason: command.reason, ...(asked ? { asked } : {}),
+            });
+            break;
+        } catch (error) {
+            if (!(error instanceof WorkflowStoreError) || error.code !== "RUN_CHANGED" || tries >= 3) throw error;
+        }
+    }
     // Store first, then wake for either transition; a retry resends this hint. A pause wakes only a begun run's controller:
     // a run that has not begun has no controller instance yet (or one that reads the pause at begin), and a message queued
     // to an instance that does not exist is dropped by the provider, leaving a stray execution row. A resume wakes as before.
@@ -1779,6 +2032,9 @@ export interface WorkflowLifecycleCommandHost {
 /** "enqueue": the caller queues the command; "applied": the store applied it, and nothing is queued. */
 export type WorkflowLifecycleCommandResult = { action: "enqueue" } | { action: "applied"; receipt: WorkflowSessionCommandReceipt | null };
 
+/** Deterministic command id prefix emitted only by orchestration/agents.ts beginGracefulShutdown for cancel/delete cascades. */
+const OWNER_CASCADE_CANCEL_ID_RE = /^(?:cancel|delete)-cascade-/;
+
 /**
  * applySessionCommandToWorkflow and applyOperatorCommandToWorkflow: `caller` is the parent's orchestration instance
  * (only the workflow's parent may send it, and a requestedBy must name it), or null for an operator path (no parent check,
@@ -1822,6 +2078,12 @@ async function applyLifecycleCommandToWorkflow(
         return { action: "applied", receipt: prior === null ? null : parseSessionCommandReceipt(prior) };
     };
     if (link.deleted) return deletedChild();
+    // Only the parent's shutdown cascade (applySessionCommandToWorkflow with a cancel/delete cascade
+    // command id) may present owner_cascade, and the store still verifies under transaction that the
+    // owning parent session row is ended/archived before applying systemWorkflowPolicy.
+    const ownerCascadeIfParentEnded = request.caller !== null
+        && command.cmd === "cancel"
+        && OWNER_CASCADE_CANCEL_ID_RE.test(command.id);
     let stored: Awaited<ReturnType<WorkflowStore["recordSessionCommand"]>>;
     try {
         stored = await host.store.recordSessionCommand({
@@ -1831,6 +2093,7 @@ async function applyLifecycleCommandToWorkflow(
             // under the session lock it already takes, rather than authorizing against a value another writer could
             // have changed in between. Null for an operator's command, which has no parent check and keeps none.
             expectedParentSessionId: caller,
+            ...(ownerCascadeIfParentEnded ? { ownerCascadeIfParentEnded: true } : {}),
         });
     } catch (error) {
         if (error instanceof WorkflowStoreError && error.code === "WORKFLOW_DELETED") return deletedChild();
@@ -1844,8 +2107,9 @@ async function applyLifecycleCommandToWorkflow(
     }
     // S7-DX2: a cancel or done that ended a begun run in the store is queued for its controller too (a repeat queues it
     // again), which applies it to the ended run (its post-end work); a run still active (an older receipt the store could
-    // not apply) keeps it queued as before.
-    if (stored.wake || (receipt.applied === "queued" && run !== null && ACTIVE_RUN_STATUSES.includes(run.status))) return { action: "enqueue" };
+    // not apply) keeps it queued as before. Marked system workflows refuse raw queue ingress, so an owner-ended cascade
+    // applied in the store never falls through to raw enqueue.
+    if (!run?.systemRef && (stored.wake || (receipt.applied === "queued" && run !== null && ACTIVE_RUN_STATUSES.includes(run.status)))) return { action: "enqueue" };
     // A run this command ended before it began has no controller to tell its parent: the parent is told here, unless the
     // parent sent it (an operator's command, with the durable client; a repeat tells it again, at least once).
     if (run !== null && host.duroxideClient) await notifyCancelledBeforeBegin({ store: host.store, duroxideClient: host.duroxideClient }, run, operationId, caller);
@@ -2182,7 +2446,7 @@ export async function startWorkflowTest(host: WorkflowHost, workflowSessionId: s
     const runId = randomUUID();
     const stored = await host.store.startTest({
         workflowSessionId, expectedRevision: command.expectedRevision, definitionHash: command.definitionHash, operationId: context.operationId,
-        requestSha256, ...(context.bench ? { bench: context.bench } : {}),
+        requestSha256, ...(context.bench ? { bench: context.bench } : {}), runsScripts: workflowScriptNodes(ir).length > 0,
         start: {
             runId, mode: "test", controllerInstanceId: workflowTestControllerInstanceId(runId),
             ...workflowRunPayloadTexts(command.inputs, command.vars), testAgentMode: command.agentMode,

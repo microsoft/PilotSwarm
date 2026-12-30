@@ -81,10 +81,19 @@ In practice (effective levels in parentheses):
   - Nested endings: outer `pause` leaves running nested Workflows running; an aborted `session: continue` visit cancels active direct child Workflows of that step session; when a step session or sub-agent ends (`completed`, `cancelled`, or `failed`), the CMS trigger `workflow_on_owner_session_ended` cancels its active direct child Workflows (and soft-deletes them on owner deletion).
 - Width limits apply alongside depth: at most 100 sub-agents that have not ended
   (idle ones included) and active Workflows per session; 64 parallel branches (16 concurrent), 100 states, and
-  1,000 state visits by default (10,000 max) per Workflow.
+  1,000 state visits by default (10,000 finite max, or `unlimited` below) per Workflow.
 
 ## Continued agent sessions in parallel states
 
 - Named `branches:` allow explicit `session: continue` (omitting `session:` still defaults to `new`): one continued agent session per `(runId, stateId)` across both intra-branch loops and outer-loop re-entries of the enclosing `parallel` state.
 - `forEach` bodies allow `session: new` only (`session: continue` is refused because items run side by side).
 - Upgrade note: any revision saved invalid before `session: continue` in named `branches:` was allowed must be saved again as a new revision to start.
+
+## Unlimited runs (`limits.maxNodeExecutions: unlimited`)
+
+Only for serial graphs of `script`, `wait`, `decision`, `messaging` `send`/`receive` and `terminal`. A live run prunes old history instead of failing with `limit_exceeded`; a dry-run `test` still stops at `10,000` visits.
+
+- **Kept**: the newest `500` visits with their events, each state's latest output (`${states.<id>.output}`) and first receive deadline (`wait.totalSeconds` never resets), and pending sends.
+- **Inbox**: `operation_id` deduplication lasts `24` hours.
+- **Sends**: send only to Workflows; each `send` to an agent session keeps its rows forever.
+- **Re-run**: after pruning, `rerun_from` and `rerun_plan` are refused with `409 RERUN_HISTORY_PRUNED`; use a plain `start`.

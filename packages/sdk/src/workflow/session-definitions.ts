@@ -23,15 +23,17 @@ import { PARENT_DELETED, resolveEffectiveSpawnOwner, SPAWN_IDENTITY_MISMATCH, ty
 import { systemChildAgentUUID } from "../agent-loader.js";
 import { childBudgetWords, WORKFLOW_CHILD_BUDGET_MAX } from "../child-budget.js";
 import type { SessionOwnerInfo, SessionWorkspace, WorkflowWorkspace, WorkspaceDefaultsRecord } from "../types.js";
+import { ToolsSandboxError } from "../tools-sandbox.js";
 import { readWorkflowWorkspace, sameDefaultsRecord, workflowWorkspaceSnapshot } from "../workspace.js";
 import { sameWorkspace, validateWorkspaceText } from "../workspace-check.js";
 import { WORKFLOW_PARENT_CONTEXT_UNAVAILABLE, readWorkflowToolBinding, type WorkflowToolBinding } from "./tool-policy.js";
 import { EMPTY_CAPABILITY_STATE } from "../capability-catalog.js";
 import { canonicalJson, isJsonObject, isStorableText, sha256Hex, type JsonObject, type JsonValue } from "./json.js";
 import {
-    WorkflowStoreError, parseDefinitionReceipt, type RerunAdmissionSpec, type RerunInboxCut, type WorkflowActor, type WorkflowDefinitionReceipt,
-    type WorkflowStore,
+    WorkflowStoreError, parseDefinitionReceipt, type RerunAdmissionSpec, type RerunInboxCut, type SystemWorkflowStartAttestation,
+    type WorkflowActor, type WorkflowDefinitionReceipt, type WorkflowStore,
 } from "./store.js";
+export type { SystemWorkflowStartAttestation };
 import {
     buildRerunPlan, buildRerunResume, buildRerunWarnings, checkRerunCompatibility, mapRerunExecutions, mapRerunSuppliedExecution, partitionRerunVisits,
     pickRerunTarget, rerunCutKvRevision, suppliedDecisionOutput, validateRerunSupply, WORKFLOW_RERUN_MAX_COPY_BYTES, type WorkflowRerunMode, type WorkflowRerunProblem,
@@ -46,6 +48,7 @@ import { mergeWorkflowAgentModels, parseWorkflowAgentModels, parseWorkflowDecisi
 import { createWorkflow, dispatchWorkflowRun, readWorkflowCreateReceipt, workflowCreateRequestSha256, workflowAgentOffers,
     type CreateWorkflowRequest, type RerunClaimPin, type WorkflowHost } from "./service.js";
 import { requireWorkflowScripts, workflowScriptNodes } from "./scripts-gate.js";
+import { isTrustedSystemWorkflowStart, type SystemWorkflowStartOption } from "./system-workflows.js";
 import { requireWorkflowStepKinds } from "./step-kind-policy.js";
 import { compileWorkflow, type WorkflowCompileResult, type WorkflowDiagnostic, type WorkflowIR } from "./compiler.js";
 import { workflowGraphJson } from "./tools.js";
@@ -59,6 +62,15 @@ import {
     parseWorkflowPackageRef, readWorkflowCard, workflowCardInterface, workflowCardWords, workflowEffectFacts, type WorkflowCard, type WorkflowCardInterface,
     type WorkflowEffectFacts,
 } from "./package-card.js";
+import {
+    assertSystemWorkflowPolicy,
+    policyActorFromSessionDefinitionActor,
+    policyActorFromWorkflowActor,
+    systemWorkflowMarkerForDefinitionName,
+    systemWorkflowMarkerForOwnerAgentId,
+    type SystemWorkflowPolicyActor,
+    type SystemWorkflowPolicyOperation,
+} from "./system-workflow-policy.js";
 
 /**
  * Stage 2.4 / I9: Start keeps spawn_agent's depth and child-budget limits under one effectiveLevel rule.
@@ -75,7 +87,7 @@ export const WORKFLOW_START_MAX_RUNNING_CHILDREN = WORKFLOW_CHILD_BUDGET_MAX;
  * The budget is counted again, atomically, when the Workflow is claimed (S2RT-F3).
  */
 export async function requireWorkflowStartLimits(host: Pick<WorkflowHost, "store">, ownerSessionId: string, given: number | null = null,
-    options: { claimedWorkflowSessionId?: string } = {}): Promise<void> {
+    options: { claimedWorkflowSessionId?: string } = {}): Promise<{ toolsSandboxKind?: "null" | "dedicated" | "shared" }> {
     const lineage = await host.store.readWorkflowLineage(ownerSessionId);
     if (lineage === null || lineage.level === null) {
         throw new WorkflowStoreError(
@@ -97,13 +109,14 @@ export async function requireWorkflowStartLimits(host: Pick<WorkflowHost, "store
             { nestingLevel: callerLevel, workflowLevel, maxNestingLevel: WORKFLOW_START_MAX_NESTING_LEVEL },
         );
     }
-    const running = options.claimedWorkflowSessionId
-        ? await host.store.sessionDefinitions.runningChildren(ownerSessionId, options.claimedWorkflowSessionId)
-        : await host.store.sessionDefinitions.runningChildren(ownerSessionId);
+    const { running, toolsSandboxKind } = options.claimedWorkflowSessionId
+        ? await host.store.sessionDefinitions.startBudget(ownerSessionId, options.claimedWorkflowSessionId)
+        : await host.store.sessionDefinitions.startBudget(ownerSessionId);
     if (running >= WORKFLOW_START_MAX_RUNNING_CHILDREN) {
         throw new WorkflowStoreError("CHILD_LIMIT", `${childBudgetWords(running, WORKFLOW_START_MAX_RUNNING_CHILDREN)} Nothing was started.`,
             { running, max: WORKFLOW_START_MAX_RUNNING_CHILDREN });
     }
+    return { toolsSandboxKind };
 }
 
 /** A definition name: as metadata.name allows (1–128 characters: letters, digits, dot, dash, underscore). */
@@ -330,6 +343,31 @@ export async function refuseSessionDefinitionFromInsideWorkflow(
     }
 }
 
+async function resolveSessionDefinitionSystemMarker(
+    store: WorkflowStore,
+    ownerSessionId: string,
+    target?: { definitionId?: string | null; name?: string | null } | null,
+): Promise<string | null> {
+    const byName = systemWorkflowMarkerForDefinitionName(target?.name ?? null);
+    if (byName) return byName;
+    if (typeof target?.definitionId === "string" && target.definitionId.trim()
+        && store && typeof store === "object" && "sessionDefinitions" in store && store.sessionDefinitions
+        && typeof store.sessionDefinitions === "object" && "readDefinition" in store.sessionDefinitions
+        && typeof store.sessionDefinitions.readDefinition === "function") {
+        const existing = await store.sessionDefinitions.readDefinition(target.definitionId.trim());
+        const byExisting = systemWorkflowMarkerForDefinitionName(existing?.name ?? null);
+        if (byExisting) return byExisting;
+    }
+    if (!store || typeof store !== "object" || !("readSessionSystemInfo" in store) || typeof store.readSessionSystemInfo !== "function") {
+        return null;
+    }
+    const info = await store.readSessionSystemInfo(ownerSessionId);
+    if (!info) return null;
+    return info.systemRef
+        ?? systemWorkflowMarkerForOwnerAgentId(info.agentId)
+        ?? systemWorkflowMarkerForDefinitionName(info.workflowRef);
+}
+
 /**
  * Save revision N+1 (E2-1..E2-6). `expected`: the definition and revision the save was based on (Q1), or null for the
  * first save of `name`. The YAML's metadata.name, when it has one, must be `name`. A host whose workers run no scripts
@@ -349,24 +387,37 @@ export async function requireSessionDefinitionsWritable(
         actor?: SessionDefinitionActor | WorkflowActor | null;
         by?: "session" | "person" | "system" | null;
         spawn?: boolean;
+        target?: { definitionId?: string | null; name?: string | null } | null;
+        operation?: SystemWorkflowPolicyOperation;
+        policyActor?: SystemWorkflowPolicyActor | null;
     } = {},
 ): Promise<void> {
     // Issue #570 (Option A): allow a session inside a Workflow to manage its own definitions via its built-in tools,
     // and allow its Workflows' internal spawn states to start child Workflows from those definitions. External person
     // writes and calls from other sessions remain refused with 403 WORKFLOW_HUMAN_INPUT_DENIED.
     const lineage = await host.store.readWorkflowLineage(ownerSessionId);
-    if (!lineage?.agentRoot) return;
-    const actor = options.actor;
-    const isSelfSessionCall = options.by !== "person"
-        && actor != null
-        && (actor.kind === "agent" || actor.kind === "session")
-        && actor.sessionId === ownerSessionId;
-    const isWorkflowSpawnCall = options.spawn === true
-        && actor?.kind === "system"
-        && actor.name === "workflow-spawn";
-    if (isSelfSessionCall || isWorkflowSpawnCall) return;
-    const denied = workflowHumanInputError(ownerSessionId, "definitions", lineage);
-    throw new WorkflowStoreError(WORKFLOW_HUMAN_INPUT_DENIED, `${denied.message} Nothing was changed.`, denied.details as JsonValue);
+    if (lineage?.agentRoot) {
+        const actor = options.actor;
+        const isSelfSessionCall = options.by !== "person"
+            && actor != null
+            && (actor.kind === "agent" || actor.kind === "session")
+            && actor.sessionId === ownerSessionId;
+        const isWorkflowSpawnCall = options.spawn === true
+            && actor?.kind === "system"
+            && actor.name === "workflow-spawn";
+        if (!isSelfSessionCall && !isWorkflowSpawnCall) {
+            const denied = workflowHumanInputError(ownerSessionId, "definitions", lineage);
+            throw new WorkflowStoreError(WORKFLOW_HUMAN_INPUT_DENIED, `${denied.message} Nothing was changed.`, denied.details as JsonValue);
+        }
+    }
+    const marker = await resolveSessionDefinitionSystemMarker(host.store, ownerSessionId, options.target ?? null);
+    if (marker) {
+        assertSystemWorkflowPolicy({
+            marker,
+            operation: options.operation ?? "save_definition",
+            actor: options.policyActor ?? { kind: "user" },
+        });
+    }
 }
 
 export async function saveSessionWorkflowDefinition(host: WorkflowHost, request: {
@@ -386,7 +437,12 @@ export async function saveSessionWorkflowDefinition(host: WorkflowHost, request:
     copiedFrom?: SessionCopiedFrom | null;
 }): Promise<StoredSessionOperation<SessionSaveReceipt>> {
     requireOperationId(request.operationId);
-    await requireSessionDefinitionsWritable(host, request.ownerSessionId, { actor: request.actor, by: request.by });
+    await requireSessionDefinitionsWritable(host, request.ownerSessionId, {
+        actor: request.actor, by: request.by,
+        target: { definitionId: request.expected?.definitionId ?? null, name: request.name },
+        operation: request.copiedFrom ? "copy" : "save_definition",
+        policyActor: policyActorFromSessionDefinitionActor(request.actor),
+    });
     // DS-1 (TEST check at 406550a9): a save aimed at a package's locked definition (by its id, or by its <package>/<name>)
     // is refused as locked, in words that say Make a copy, before its name or YAML is checked. The store refuses it again
     // under its lock.
@@ -724,6 +780,8 @@ async function replaySessionStart(host: WorkflowHost, request: Parameters<typeof
     }
     const resumedClaim = !admitted;
     let resumedIr: WorkflowIR | null = null;
+    let resumedYamlSha256: string | null = saved.yamlSha256;
+    let resumedVersion: string | null = replayCompile?.version ?? null;
     if (resumedClaim) {
         const again = compileWorkflow(saved.yaml);
         if (!again.valid) {
@@ -731,7 +789,11 @@ async function replaySessionStart(host: WorkflowHost, request: Parameters<typeof
             throw new WorkflowStoreError("DEFINITION_INVALID", `Revision ${prior.revision} of ${pinned.name} does not compile in this version`
                 + `${first ? ` (${first.path}): ${first.message}` : "."} Save it again with that change. Nothing was started.`, { revision: prior.revision });
         }
-        requireWorkflowScripts(host, again.ir, "start");
+        resumedYamlSha256 = again.yamlSha256;
+        resumedVersion = again.version;
+        requireWorkflowScripts(host, again.ir, "start", request.systemStart
+            ? { systemStart: request.systemStart, yamlSha256: again.yamlSha256, version: again.version }
+            : undefined);
         await requireWorkflowStepKinds(host, again.ir, parentSessionId, "start");
         try {
             await requireWorkflowStartLimits(host, parentSessionId, request.nestingLevel ?? null, { claimedWorkflowSessionId: workflowSessionId });
@@ -819,7 +881,11 @@ async function replaySessionStart(host: WorkflowHost, request: Parameters<typeof
                 `${pinned.name} cannot inherit the source Workflow's tool grant (${refusal}). Nothing was started.`);
         }
     }
-    const captured = request.key !== undefined || inheritedGrant ? recordedBinding : await startToolBinding(request.binding, resumedIr, pinned.name);
+    const captured = request.key !== undefined || inheritedGrant
+        ? recordedBinding
+        : await startToolBinding(request.binding, resumedIr, pinned.name, request.systemStart
+            ? { option: request.systemStart, yamlSha256: resumedYamlSha256, version: resumedVersion }
+            : undefined);
     const binding = captured ? { ...captured,
         ...(recordedBinding ? { config: {
             ...captured.config,
@@ -898,6 +964,7 @@ async function replaySessionStart(host: WorkflowHost, request: Parameters<typeof
         // A replayed spawn (its child START failed, or the worker stopped, after the claim) is claimed again under the same binding.
         ...(request.spawn ? { spawn: request.spawn, spawnBinding } : {}),
         ...(resumedClaim ? { childBudget: { max: WORKFLOW_START_MAX_RUNNING_CHILDREN } } : {}),
+        ...(request.systemStart ? { systemStart: request.systemStart } : {}),
     };
     if (request.key !== undefined && admitted) {
         // The catalog hides deleted sessions. For exact Decision replay the pinned definition still proves the parent,
@@ -923,7 +990,12 @@ async function replaySessionStart(host: WorkflowHost, request: Parameters<typeof
         }
         if (recorded === null) throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", "The Workflow for this key has no stored Start receipt.");
         const receipt = parseDefinitionReceipt(recorded);
-        await dispatchWorkflowRun(host, receipt);
+        await dispatchWorkflowRun(host, receipt, request.systemStart
+            ? {
+                policyActor: { kind: "manager_ensure", marker: request.systemStart.ref, sessionId: request.ownerSessionId },
+                managerLifetimeId: request.systemStart.managerLifetimeId,
+            }
+            : undefined);
         const effectiveModels = admittedDecision && receipt.run ? await runAgainAgentModels(host, workflowSessionId) : agentModels;
         return { operation: "start", definitionId: prior.definitionId, name: pinned.name, revision: prior.revision,
             workflowId: receipt.workflowSessionId, runId: receipt.run?.runId ?? null, replayed: true,
@@ -971,13 +1043,16 @@ async function prepareRerunStart(
         throw new WorkflowStoreError("RERUN_SOURCE_GONE", `Source Workflow ${rf.workflowId} has been deleted and cannot be re-run.`);
     }
     const sourceRuns = await host.store.listRuns(rf.workflowId);
-    const sourceRun = sourceRuns.find(r => r.mode === "live") ?? null;
+    let sourceRun = sourceRuns.find(r => r.mode === "live") ?? null;
     if (!sourceRun) {
         throw new WorkflowStoreError("RERUN_NOT_A_WORKFLOW", `Workflow ${rf.workflowId} has no live run to re-run.`);
     }
     if (!sourceRun.finishedAt || sourceRun.status === "admitted" || sourceRun.status === "running" || sourceRun.status === "paused") {
         throw new WorkflowStoreError("RERUN_SOURCE_ACTIVE", `Source Workflow ${rf.workflowId} is still ${sourceRun.status}; wait for it to finish before re-running.`);
     }
+    // TLA+: docs/formal/workflow/unlimited/WorkflowUnlimitedRetention.tla RerunAttempt
+    // TLA+: docs/formal/workflow/rerun/WorkflowRerun.tla ClaimRerun
+    sourceRun = await host.store.freezeRerunSource(rf.workflowId, sourceRun.runId);
     // Decision 8: default revision is the source run's revision (NOT newestValidRevision).
     const sourceRevision = sourceDef.sessionRevision as number;
     const revision = pinned?.revision ?? (request.revision != null ? request.revision : sourceRevision);
@@ -1260,6 +1335,15 @@ export async function readWorkflowRerunPlan(host: Pick<WorkflowHost, "store" | "
     if (!sourceRun.finishedAt || sourceRun.status === "admitted" || sourceRun.status === "running" || sourceRun.status === "paused") {
         throw new WorkflowStoreError("RERUN_SOURCE_ACTIVE", `Workflow ${workflowSessionId} is still ${sourceRun.status}. Stop it first.`);
     }
+    // TLA+: docs/formal/workflow/unlimited/WorkflowUnlimitedRetention.tla RerunAttempt
+    // TLA+: docs/formal/workflow/rerun/WorkflowRerun.tla ClaimRerun
+    if (sourceRun.prunedExecutions > 0) {
+        throw new WorkflowStoreError(
+            "RERUN_HISTORY_PRUNED",
+            "Older visits of the source Workflow were pruned, so step-level re-run is unavailable. Use Run again.",
+            { sourceWorkflowId: workflowSessionId, sourceRunId: sourceRun.runId, prunedExecutions: sourceRun.prunedExecutions },
+        );
+    }
     // Decision 8: the source Workflow's revision unless the read names another.
     const sourceRevision = sourceDef.sessionRevision as number;
     const targetRevision = args.revision ?? sourceRevision;
@@ -1412,8 +1496,25 @@ function startWorkspaceSelection(binding: WorkflowToolBinding | null, request: {
         request.workspaceInherited === true && workspace === null ? request.workspaceWorkingDirectory ?? binding?.config.workingDirectory : undefined);
 }
 
-async function startToolBinding(binding: WorkflowToolBinding | null | undefined | (() => Promise<WorkflowToolBinding | null>),
-    ir: Pick<WorkflowIR, "nodes"> | null | undefined, name: string): Promise<WorkflowToolBinding | null> {
+async function startToolBinding(
+    binding: WorkflowToolBinding | null | undefined | (() => Promise<WorkflowToolBinding | null>),
+    ir: Pick<WorkflowIR, "nodes"> | null | undefined,
+    name: string,
+    systemStart?: {
+        readonly option?: SystemWorkflowStartOption | null;
+        readonly yamlSha256?: string | null;
+        readonly version?: string | null;
+    },
+): Promise<WorkflowToolBinding | null> {
+    if (
+        systemStart?.option
+        && isTrustedSystemWorkflowStart(systemStart.option, {
+            yamlSha256: systemStart.yamlSha256,
+            ...(systemStart.version !== undefined ? { version: systemStart.version } : {}),
+        })
+    ) {
+        return null;
+    }
     if (typeof binding !== "function") return binding ?? null;
     try {
         return await binding();
@@ -1515,10 +1616,19 @@ export async function startSessionWorkflowDefinition(host: WorkflowHost, request
     viaMcp?: boolean;
     /** Phase 3 I7 (M3): set when proxied through an agent session; refuses OQ1 grant inheritance and approval reuse. */
     originatingSessionId?: string | null;
+    /** Trusted internal start context for a locked system Workflow; never accepted from user/tool/portal/MCP input. */
+    systemStart?: SystemWorkflowStartOption | null;
 }): Promise<SessionStartReceipt> {
     const parentSessionId = request.parentSessionId ?? request.ownerSessionId;
     request = { ...request, operationId: workflowStartOperationId(request.operationId, request.key) };
-    await requireSessionDefinitionsWritable(host, request.ownerSessionId, { actor: request.actor, spawn: Boolean(request.spawn) });
+    await requireSessionDefinitionsWritable(host, request.ownerSessionId, {
+        actor: request.actor, spawn: Boolean(request.spawn),
+        target: request.definition,
+        operation: request.rerunFrom ? "rerun" : "start",
+        policyActor: request.systemStart
+            ? { kind: "manager_ensure", marker: request.systemStart.ref, sessionId: request.ownerSessionId }
+            : policyActorFromWorkflowActor(request.actor),
+    });
     // A keyed attempt belongs to the session, not to the surface (agent tool or person API) that submitted it.
     if (request.key !== undefined) request = { ...request, owner: (await host.catalog.getSession(request.ownerSessionId))?.owner ?? null };
     const workflowSessionId = systemChildAgentUUID(parentSessionId, `workflow:start:${request.operationId}`);
@@ -1534,7 +1644,7 @@ export async function startSessionWorkflowDefinition(host: WorkflowHost, request
         if (host.scripts === false) {
             requireWorkflowScripts(host, prepared.targetIr, "start");
         }
-        await requireWorkflowStepKinds(host, prepared.targetIr, request.parentSessionId ?? request.ownerSessionId, "start");
+        const { toolsSandboxKind: parentToolsSandboxKind } = await requireWorkflowStepKinds(host, prepared.targetIr, request.parentSessionId ?? request.ownerSessionId, "start");
         await requireWorkflowStartLimits(host, parentSessionId, request.nestingLevel ?? null);
         const resolvedGrant = await resolveRerunToolBinding(host, request, rf.workflowId, prepared.targetIr, definition.name);
         const binding = resolvedGrant.binding;
@@ -1564,6 +1674,7 @@ export async function startSessionWorkflowDefinition(host: WorkflowHost, request
             stored = await createWorkflow(host, {
                 workflowSessionId,
                 parentSessionId,
+                parentToolsSandboxKind,
                 ...(request.owner ? { owner: request.owner } : {}),
                 yaml: prepared.saved.yaml,
                 actor: request.actor,
@@ -1635,7 +1746,14 @@ export async function startSessionWorkflowDefinition(host: WorkflowHost, request
             + `${first ? ` (${first.path}): ${first.message}` : "."} Save it again with that change. Nothing was started.`, { revision });
     }
     if (host.scripts === false) {
-        requireWorkflowScripts(host, await host.store.sessionDefinitions.readRevisionIr(definition.definitionId, revision), "start");
+        requireWorkflowScripts(
+            host,
+            await host.store.sessionDefinitions.readRevisionIr(definition.definitionId, revision),
+            "start",
+            request.systemStart
+                ? { systemStart: request.systemStart, yamlSha256: again.yamlSha256, version: again.version }
+                : undefined,
+        );
     }
     if (host.stepKinds) {
         await requireWorkflowStepKinds(host, await host.store.sessionDefinitions.readRevisionIr(definition.definitionId, revision),
@@ -1643,14 +1761,25 @@ export async function startSessionWorkflowDefinition(host: WorkflowHost, request
     }
     // Stage 2.4: spawn_agent's depth limit and its shared budget of running children, after the scripts gate. A repeated
     // start (the same operation) was answered from its receipt above, so a retry is never refused by the Workflow it made.
-    await requireWorkflowStartLimits(host, parentSessionId, request.nestingLevel ?? null);
-    const captured = await startToolBinding(request.binding, again.ir, definition.name);
+    const { toolsSandboxKind: parentToolsSandboxKind } = await requireWorkflowStartLimits(host, parentSessionId, request.nestingLevel ?? null);
+    const captured = await startToolBinding(
+        request.binding,
+        again.ir,
+        definition.name,
+        request.systemStart
+            ? { option: request.systemStart, yamlSha256: again.yamlSha256, version: again.version }
+            : undefined,
+    );
     const binding = captured ? { ...captured, agentStepTools: "selections" as const } : null;
     const resolvedWorkspace = request.resolveWorkspace ? await request.resolveWorkspace() : null;
     const explicitWorkspace = startWorkspaceArg(resolvedWorkspace ? resolvedWorkspace.workspace : request.workspace);
     const workspaceDefaults = resolvedWorkspace ? resolvedWorkspace.workspaceDefaults : request.workspaceDefaults;
     const workspaceWorkingDirectory = resolvedWorkspace ? resolvedWorkspace.workspaceWorkingDirectory : request.workspaceWorkingDirectory;
     const workspaceInherited = resolvedWorkspace ? resolvedWorkspace.workspaceInherited : request.workspaceInherited;
+    if (parentToolsSandboxKind === "shared" && explicitWorkspace === "none") {
+        throw new ToolsSandboxError({ code: "WORKSPACE_MISMATCH", retryable: false, message: "This session has a Shared sandbox. All its sessions have the "
+            + "folders of the sandbox, so a Workflow in it cannot run without them. Leave out `workspace`, or start it from a session with a sandbox of its own." });
+    }
     const workspace = startWorkspaceSelection(binding, {
         ...(explicitWorkspace !== undefined ? { workspace: explicitWorkspace } : {}),
         ...(workspaceDefaults !== undefined ? { workspaceDefaults } : {}),
@@ -1669,7 +1798,7 @@ export async function startSessionWorkflowDefinition(host: WorkflowHost, request
     const spawnBinding = request.spawn ? request.spawnBinding ?? await spawnBindingOfVisit(host, parentSessionId, request.spawn.nodeExecutionId) : null;
     let stored;
     try { stored = await createWorkflow(host, {
-        workflowSessionId, parentSessionId, ...(request.owner ? { owner: request.owner } : {}), yaml: saved.yaml,
+        workflowSessionId, parentSessionId, parentToolsSandboxKind, ...(request.owner ? { owner: request.owner } : {}), yaml: saved.yaml,
         actor: request.actor, operationId: createOpId, publish: true,
         start: { inputs: request.inputs, ...(request.vars ? { vars: request.vars } : {}),
             ...(agentModels ? { agentModels, ...(modelsFromRunAgain ? { agentModelsFromRunAgain: true } : {}) } : {}),
@@ -1679,6 +1808,7 @@ export async function startSessionWorkflowDefinition(host: WorkflowHost, request
         ...(request.spawn ? { spawn: request.spawn, spawnBinding } : {}),
         // S2RT-F3: the budget again, under the session's exclusive lock, in the claim's transaction.
         childBudget: { max: WORKFLOW_START_MAX_RUNNING_CHILDREN },
+        ...(request.systemStart ? { systemStart: request.systemStart } : {}),
     }); } catch (error) {
         if ((request.key !== undefined || Boolean(request.spawn)) && error instanceof WorkflowStoreError && error.code === "WORKFLOW_EXISTS") {
             throw new WorkflowStoreError("OPERATION_CONFLICT", "This key was used for a different Workflow start. Use a new key for another attempt.");
@@ -1816,7 +1946,12 @@ export async function deleteSessionWorkflowDefinition(host: Pick<WorkflowHost, "
     ownerSessionId: string; definitionId?: string | null; name?: string | null; actor: SessionDefinitionActor; operationId: string; allowLocked?: boolean;
 }): Promise<StoredSessionOperation<SessionDeleteReceipt>> {
     requireOperationId(request.operationId);
-    await requireSessionDefinitionsWritable(host, request.ownerSessionId, { actor: request.actor });
+    await requireSessionDefinitionsWritable(host, request.ownerSessionId, {
+        actor: request.actor,
+        target: { definitionId: request.definitionId ?? null, name: request.name ?? null },
+        operation: "delete_definition",
+        policyActor: policyActorFromSessionDefinitionActor(request.actor),
+    });
     const definitionId = await resolveDeleteTarget(
         host,
         request.ownerSessionId,
@@ -1891,7 +2026,12 @@ export async function attachSessionPackageWorkflow(host: WorkflowHost, request: 
     newerOnly?: boolean;
 }): Promise<StoredSessionOperation<SessionAttachReceipt>> {
     requireOperationId(request.operationId);
-    await requireSessionDefinitionsWritable(host, request.ownerSessionId, { actor: request.actor, by: request.by });
+    await requireSessionDefinitionsWritable(host, request.ownerSessionId, {
+        actor: request.actor, by: request.by,
+        target: { name: request.ref },
+        operation: "attach_definition",
+        policyActor: policyActorFromSessionDefinitionActor(request.actor),
+    });
     const parsedRef = requirePackageRef(request.ref).ref;
     // Formal L2 (as G2 for a save): a retry of an attach that was stored is answered from its receipt, before the registry is
     // read again: its active version may have moved since (a republish), which would make the same call another request.
@@ -1943,7 +2083,11 @@ export async function copySessionPackageWorkflow(host: WorkflowHost, request: {
     personWords?: string | null;
 }): Promise<StoredSessionOperation<SessionSaveReceipt>> {
     requireOperationId(request.operationId);
-    await requireSessionDefinitionsWritable(host, request.ownerSessionId);
+    await requireSessionDefinitionsWritable(host, request.ownerSessionId, {
+        target: { definitionId: request.definitionId ?? null, name: request.name ?? null },
+        operation: "copy",
+        policyActor: policyActorFromSessionDefinitionActor(request.actor),
+    });
     const reqDefId = typeof request.definitionId === "string" && request.definitionId.trim() ? request.definitionId.trim() : null;
     const reqName = typeof request.name === "string" && request.name.trim() ? request.name.trim() : null;
     if (!reqDefId && !reqName) {

@@ -1,3 +1,4 @@
+import { isToolsSandboxError, isToolsSandboxProviderError } from "../tools-sandbox.js";
 import { resolveEffectiveSpawnOwner, SESSION_DELETED } from "../cms.js";
 import { IdentitySessionError } from "../identity-base.js";
 import { workflowAgentModelWords } from "./agent-models.js";
@@ -47,6 +48,8 @@ export const WORKFLOW_AGENT_PROMPT_SENDER = "workflow node invocation";
 
 /** The session rows the host reads: lineage, owner and model. */
 export interface WorkflowAgentHostSessionRow {
+    lifetimeId?: string | null;
+    toolsSandboxKind?: "null" | "dedicated" | "shared" | null;
     parentSessionId?: string | null;
     owner?: SessionOwnerInfo | null;
     isSystem?: boolean;
@@ -91,6 +94,7 @@ export interface WorkflowAgentDefinition {
 export interface WorkflowAgentChildSpec {
     sessionId: string;
     parentSessionId: string;
+    parentLifetimeId?: string | null;
     nestingLevel: number;
     owner: SessionOwnerInfo | null;
     model?: string;
@@ -117,6 +121,12 @@ export interface WorkflowAgentHostDeps {
     /** Stored lineage reader including soft-deleted ancestors (WorkflowStore.readWorkflowLineage). */
     readLineage?(sessionId: string): Promise<WorkflowLineage | null>;
     getSessionCreationConfig?(workflowSessionId: string): Promise<Record<string, unknown> | null>;
+    /** Seed the worker's sandbox-kind cache from the workflow session row already read. */
+    noteSessionSandboxKind?(
+        sessionId: string,
+        lifetimeId: string | null,
+        kind: "null" | "dedicated" | "shared",
+    ): void;
     /**
      * The agent definition the workflow's owner sees by this name (as
      * spawn_agent resolves it for a session of that owner), among the agents
@@ -176,14 +186,30 @@ export function createWorkflowAgentNodeHost(deps: WorkflowAgentHostDeps): Workfl
                     + "(each sub-agent or Workflow is one level below whoever started it, the first Workflow in a chain is free, and an agent step sits at its Workflow's level). "
                     + "Start this Workflow from a session nearer the top." } };
             }
+            let parentLifetimeId: string | null = null;
+            let parentToolsSandboxKind: "null" | "dedicated" | "shared" | null = null;
             // The step's owner is its Workflow lineage's: a parent that cannot be read or is not there refuses the step,
             // before anything is created (never an ownerless child).
             let owner: Awaited<ReturnType<typeof resolveEffectiveSpawnOwner>>;
             try {
-                owner = await resolveEffectiveSpawnOwner(id => deps.getSession(id), request.workflowSessionId);
+                owner = await resolveEffectiveSpawnOwner(async (id) => {
+                    const r = await deps.getSession(id);
+                    if (id === request.workflowSessionId) {
+                        if (typeof r?.lifetimeId === "string" && r.lifetimeId.length > 0) {
+                            parentLifetimeId = r.lifetimeId;
+                        }
+                        if (r?.toolsSandboxKind === "null" || r?.toolsSandboxKind === "dedicated" || r?.toolsSandboxKind === "shared") {
+                            parentToolsSandboxKind = r.toolsSandboxKind;
+                        }
+                    }
+                    return r;
+                }, request.workflowSessionId);
             } catch (error) {
                 if (!(error instanceof IdentitySessionError)) throw error;
                 return { refused: { code: "unavailable" as const, message: error.message } };
+            }
+            if (parentToolsSandboxKind && deps.noteSessionSandboxKind) {
+                deps.noteSessionSandboxKind(request.workflowSessionId, parentLifetimeId, parentToolsSandboxKind);
             }
             let controlling: WorkflowAgentHostSessionRow | null = null;
             if (request.controllingSessionId) {
@@ -206,7 +232,9 @@ export function createWorkflowAgentNodeHost(deps: WorkflowAgentHostDeps): Workfl
             // OF-S2-7: a model chosen at start for this node; else the owning session's model, reasoning effort AND context tier.
             const chosen = request.agentModel ?? null;
             const spec: WorkflowAgentChildSpec = {
-                sessionId: request.childSessionId, parentSessionId: request.workflowSessionId, nestingLevel: level,
+                sessionId: request.childSessionId, parentSessionId: request.workflowSessionId,
+                ...(parentLifetimeId ? { parentLifetimeId } : {}),
+                nestingLevel: level,
                 owner: owner ? { provider: owner.provider, subject: owner.subject, email: owner.email ?? null, displayName: owner.displayName ?? null } : null,
                 ...(chosen ? {
                     model: chosen.model,
@@ -286,6 +314,10 @@ export function createWorkflowAgentNodeHost(deps: WorkflowAgentHostDeps): Workfl
                         + `${workflowAgentModelWords(chosen)}, cannot be used now: `
                         + `${String((error as Error).message ?? error)}` } };
                 }
+                // The sandbox refuses this session for good, for example its folder: a retry gets the same answer.
+                if ((isToolsSandboxError(error) || isToolsSandboxProviderError(error)) && !error.retryable) {
+                    return { refused: { code: "unavailable" as const, message: `The agent session of this step cannot use its sandbox. ${error.code}: ${error.message}` } };
+                }
                 throw error;
             }
             // OF7-R8: what this visit's session runs on, as its session row says now that it is made (best effort: none when unread).
@@ -312,6 +344,9 @@ export interface WorkflowAgentSessionClient {
         toolNames?: string[];
         /** Review DRR-1: a deleted session with this id is refused (SESSION_DELETED), never brought back. */
         refuseDeleted?: boolean;
+        /** Inherited ToolsSandbox placement persisted atomically with the child session. */
+        toolsSandbox?: import("../tools-sandbox.js").ToolsSandboxSelection;
+        resolvedToolsSandboxProfile?: import("../cms.js").ResolvedToolsSandboxProfileRef | null;
         /** This is an agent step of `parentSessionId` (a Workflow); see identity-sessions.ts. */
         [WORKFLOW_STEP_PARENT]?: true;
     }): Promise<{ send(prompt: string, opts: {
@@ -329,8 +364,19 @@ export interface WorkflowAgentSessionClient {
 export function clientWorkflowAgentChildCreator(
     createClient: () => WorkflowAgentSessionClient,
     catalog?: { updateSession(sessionId: string, update: { title?: string; agentId?: string }): Promise<unknown> } | null,
+    resolveChildToolsSandbox?: (
+        parentSessionId: string,
+        childOwner: SessionOwnerInfo | null,
+        parentLifetimeId?: string | null,
+    ) => Promise<{
+        toolsSandbox?: import("../tools-sandbox.js").ToolsSandboxSelection;
+        resolvedToolsSandboxProfile?: import("../cms.js").ResolvedToolsSandboxProfileRef | null;
+    }>,
 ): WorkflowAgentHostDeps["createChild"] {
     return async (spec: WorkflowAgentChildSpec): Promise<void> => {
+        const inheritedSandbox = resolveChildToolsSandbox
+            ? await resolveChildToolsSandbox(spec.parentSessionId, spec.owner, spec.parentLifetimeId ?? null)
+            : undefined;
         const client = createClient();
         await client.start();
         try {
@@ -347,6 +393,10 @@ export function clientWorkflowAgentChildCreator(
                 ...(spec.boundAgentPackageId ? { boundAgentPackageId: spec.boundAgentPackageId } : {}),
                 ...(spec.agentId ? { agentId: spec.agentId } : {}),
                 ...(spec.toolNames ? { toolNames: spec.toolNames } : {}),
+                ...(inheritedSandbox?.toolsSandbox ? { toolsSandbox: inheritedSandbox.toolsSandbox } : {}),
+                ...(inheritedSandbox?.resolvedToolsSandboxProfile !== undefined
+                    ? { resolvedToolsSandboxProfile: inheritedSandbox.resolvedToolsSandboxProfile }
+                    : {}),
             });
             if (catalog) await catalog.updateSession(spec.sessionId, { title: spec.title });
             // This is a Workflow task, not an agent bootstrap: it must remain in transcript and visit tracking.

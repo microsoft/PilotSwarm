@@ -216,9 +216,9 @@ export interface IdentityTreeInfo {
     rootSessionId: string | null;
     provider: string | null;
     subject: string | null;
-    /** The stored identity name (CMS 0115); absent only from a catalog that does not report it. */
+    /** The stored identity name (CMS 0127); absent only from a catalog that does not report it. */
     identity?: string | null;
-    /** The tree's provider binding key (CMS 0115): null when none was pinned; absent from a catalog that does not report it. */
+    /** The tree's provider binding key (CMS 0127): null when none was pinned; absent from a catalog that does not report it. */
     binding?: string | null;
 }
 
@@ -721,7 +721,7 @@ export interface IdentityTokenToolsCatalog {
     identityTokenStore?(): IdentityTokenStore;
     recordEvents(sessionId: string, events: { eventType: string; data: unknown }[]): Promise<void>;
     getSessionIdentity(sessionId: string): Promise<IdentityTreeInfo | null>;
-    /** Required when PILOTSWARM_IDENTITY_TOOL_AUDIT is on (migration 0115). */
+    /** Required when PILOTSWARM_IDENTITY_TOOL_AUDIT is on (migration 0127). */
     identityToolCallStore?(): IdentityToolCallStore;
 }
 

@@ -6,17 +6,17 @@
  * built-in provider: ambient or owner-token broker; custom provider binding is disabled). Children inherit the key
  * unchanged and Workflow runs copy it. A new process whose sealed registry gives the same identity id another provider,
  * with the mode unchanged, refuses the tree with IDENTITY_LOOKUP_UNAVAILABLE before any provider call, client open,
- * event, write or enqueue. Storage never supplies a key: a root without one is refused (CMS 0115).
+ * event, write or enqueue. Storage never supplies a key: a root without one is refused (CMS 0127).
  *
  * - B1: same-mode provider swap on resume of a root: ambient -> custom P, and custom A -> custom B.
  * - B2: the same for an existing child, a Workflow agent step and a Workflow run of that tree; a new child or step under
  *   the changed binding is refused at create, before its row, its prompt or any event.
  * - B3: an unchanged binding resumes across a restart, also when only label, sharing or policy changed.
- * - B4: rows of a main 0113 database, bound once by the upgrade to the default and the ambient pin, resume in a new
+ * - B4: rows of a main 0125 database, bound once by the upgrade to the default and the ambient pin, resume in a new
  *   process; after a provider change they are refused, never rebound.
  * - B5: a stored key that the registered identity's provider does not have is refused, never defaulted; a malformed or
  *   custom key cannot be stored.
- * - M: migration 0115: the column, inheritance, the writer's request for exactly its session id (none: refused),
+ * - M: migration 0127: the column, inheritance, the writer's request for exactly its session id (none: refused),
  *   immutability and the Workflow run copy.
  *
  * Synthetic values only. Run: npx vitest run test/local/identity-req-binding.test.js
@@ -190,7 +190,7 @@ describe("Provider pins survive restart", () => {
         const refusedCreate = await caught(() => setup.catalog.createSession(sessionId, { owner: ALICE, ...custom }));
         expect(refusedCreate?.code, String(refusedCreate?.message)).toBe("IDENTITY_BINDING_REQUIRED");
         expect(await storedBinding(db, env.cmsSchema, sessionId)).toBeUndefined();
-        // A row that an earlier build stored with that custom key. CMS 0115 cannot store one (the pin check refuses it even
+        // A row that an earlier build stored with that custom key. CMS 0127 cannot store one (the pin check refuses it even
         // with the triggers bypassed); the check is lifted for this one write and restored for new rows (NOT VALID).
         await setup.catalog.createSession(sessionId, { owner: ALICE, ...rootBinding("default") });
         const S = `"${env.cmsSchema}"`;
@@ -326,16 +326,16 @@ describe("Provider pins survive restart", () => {
         expect(kept.opened).toEqual([["resume", child]]);
     });
 
-    it("B4 rows of a main 0113 database are bound once by the upgrade and resume; a later provider change refuses them, never rebinds", { timeout: TIMEOUT }, async () => {
+    it("B4 rows of a main 0125 database are bound once by the upgrade and resume; a later provider change refuses them, never rebinds", { timeout: TIMEOUT }, async () => {
         const env = getEnv();
         const dir = stateDir("b4");
         const db = getPool();
         const schema = `idb_${randomUUID().replace(/-/g, "").slice(0, 10)}`;
         schemas.push(schema);
         const S = `"${schema}"`;
-        // A main 0113 database with a root and its child, written by main's own procedure (no identity of any kind).
+        // A main 0125 database with a root and its child, written by main's own procedure (no identity of any kind).
         await db.query(`CREATE SCHEMA ${S}`);
-        await runMigrations(db, schema, CMS_MIGRATIONS(schema).filter((m) => m.version <= "0113"), SEED);
+        await runMigrations(db, schema, CMS_MIGRATIONS(schema).filter((m) => m.version <= "0125"), SEED);
         await db.query(`SELECT ${S}.cms_create_session($1, NULL, NULL, NULL, FALSE, NULL, NULL, NULL)`, ["main-root"]);
         await db.query(`SELECT ${S}.cms_create_session($1, NULL, NULL, $2, FALSE, NULL, NULL, NULL)`, ["main-child", "main-root"]);
 
@@ -454,7 +454,7 @@ describe("Provider pins survive restart", () => {
         expect(await storedBinding(db, env.cmsSchema, child)).toBe("ambient");
     });
 
-    it("M migration 0115: a root takes the key its writer requested for exactly its id, or is refused; children inherit; the key and the run copy never change", { timeout: TIMEOUT }, async () => {
+    it("M migration 0127: a root takes the key its writer requested for exactly its id, or is refused; children inherit; the key and the run copy never change", { timeout: TIMEOUT }, async () => {
         const env = getEnv();
         const db = getPool();
         const S = `"${env.cmsSchema}"`;

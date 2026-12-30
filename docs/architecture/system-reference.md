@@ -101,8 +101,8 @@ The wire client lives in `packages/sdk/api/`.
 
 Built-in tiers ship inside the SDK package: `packages/sdk/plugins/system/`
 (framework base + default agent) and `packages/sdk/plugins/mgmt/`
-(`pilotswarm`, `sweeper`, `resourcemgr`, `facts-manager`, `agent-tuner`
-system agents).
+(`pilotswarm`, `sweeper`, `resourcemgr`, `facts-manager`, `token-manager`,
+`sandbox-manager` system agents).
 
 ---
 
@@ -288,7 +288,7 @@ ManagedSession injects these tools into every `CopilotSession.send()` call. They
 | `cron` | seconds: number, reason: string, action?: "cancel" | **Aborts turn.** Returns `{ type: "cron" }` so the orchestration owns a recurring schedule. Use for monitors, forever-loops, and periodic digests. |
 | `ask_user` | question: string, choices?: string[], allowFreeform?: boolean | Always **aborts turn**, returns `{ type: "input_required" }`. Orchestration waits for user response. |
 | `list_available_models` | — | Inline response (no abort). Returns model summary. |
-| `list_logical_identities` | — | Inline response (no abort). Read only. Returns `{ selectable, current }`: the session owner's identity picker choices as `[name, description]` pairs, in the picker's order, and the session's bound identity as `[name, description]` (kept as current when the owner can no longer choose it). Resolved from persisted session state on every call: the tree owner, the binding, and the picker context the root was created in (`{ surface, personSignedIn }`, migration 0115, immutable; an owner-bound identity is listed only where a person signed in); never the viewer, a triggering user or the executor. Refusals: `LOGICAL_IDENTITY_OWNER_UNKNOWN`, `LOGICAL_IDENTITY_BINDING_UNRESOLVED`, `LOGICAL_IDENTITY_CONTEXT_UNAVAILABLE`, `IDENTITY_BIND_CHECK_UNAVAILABLE`; none falls back to the default identity. No credential, no write. |
+| `list_logical_identities` | — | Inline response (no abort). Read only. Returns `{ selectable, current }`: the session owner's identity picker choices as `[name, description]` pairs, in the picker's order, and the session's bound identity as `[name, description]` (kept as current when the owner can no longer choose it). Resolved from persisted session state on every call: the tree owner, the binding, and the picker context the root was created in (`{ surface, personSignedIn }`, migration 0127, immutable; an owner-bound identity is listed only where a person signed in); never the viewer, a triggering user or the executor. Refusals: `LOGICAL_IDENTITY_OWNER_UNKNOWN`, `LOGICAL_IDENTITY_BINDING_UNRESOLVED`, `LOGICAL_IDENTITY_CONTEXT_UNAVAILABLE`, `IDENTITY_BIND_CHECK_UNAVAILABLE`; none falls back to the default identity. No credential, no write. |
 
 ### Sub-Agent Tools
 
@@ -527,7 +527,7 @@ Plugins are directories loaded by `PilotSwarmWorker` on startup. Each directory 
 Built-in tiers ship inside the SDK package: `packages/sdk/plugins/system/`
 (framework base, `html-visuals` skill) and
 `packages/sdk/plugins/mgmt/agents/` (`pilotswarm`, `sweeper`, `resourcemgr`,
-`facts-manager`, `agent-tuner`).
+`facts-manager`, `token-manager`, `sandbox-manager`).
 
 ### Agent Definition Format (`.agent.md`)
 
@@ -558,6 +558,8 @@ You are a maintenance agent. Your job is to...
 | `sweeper` | Session cleanup | scan/cleanup/prune tools | Permanent system agent. Uses low-frequency maintenance `cron(seconds=21600, reason="scan for stale sessions and prune orchestration history")`. |
 | `resourcemgr` | Infrastructure monitor | compute/storage/database/runtime tools | Permanent system agent. No recurring monitoring cron; wakes from operator prompts or runtime stimuli. |
 | `facts-manager` | Shared operational knowledge curator | facts + artifact tools | Permanent system agent. Reacts to shared `intake/*` writes and keeps low-frequency `cron(seconds=21600, reason="facts-manager maintenance")`. |
+| `token-manager` | Provider, allowance, and system-model steward | provider/limit/usage + fact tools | Permanent system agent. Uses `cron(seconds=1800, reason="token-manager budget watch")`. |
+| `sandbox-manager` | ToolsSandbox cleanup steward | cleanup ensure/status + `cron` tools | Started when a non-Worker sandbox provider is registered, management agents are enabled, and an eligible model is configured at first startup. Checks `pilotswarm/tools-sandbox-cleanup` every 15 minutes (`cron(seconds=900, reason="check the ToolsSandbox Cleanup run")`), separate from the Workflow's own cleanup passes. |
 
 ### Skill Format (`SKILL.md`)
 

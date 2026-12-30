@@ -102,7 +102,7 @@ function harness(overrides = {}) {
             case "manager.getWorkerSessionPolicy": return { policy: null, allowedAgentNames: [] };
             case "manager.resolveAgentConfig": return null;
             case "manager.getOrchestrationStats": return { historySizeBytes: 0 };
-            // 1.0.90: the recipient's recheck of a queued session message; this harness's parties are always allowed.
+            // 1.0.91: the recipient's recheck of a queued session message; this harness's parties are always allowed.
             case "manager.recheckSessionMessage": return { allow: true };
             case "manager.releaseSessionMessages": return { decisions: (effect.args?.[0]?.items ?? []).map(() => ({ allow: true })) };
             default: return undefined;
@@ -404,7 +404,7 @@ describe("FU-9: a person's words and a non-person prompt run as two turns", () =
     const enqueuedBy = async (send) => {
         const enqueued = [];
         await send({ enqueueEvent: async (_instance, _queue, payload) => { enqueued.push(JSON.parse(payload)); }, getStatus: async () => ({ status: "Running" }),
-            getInstanceInfo: async () => ({ orchestrationVersion: "1.0.90" }) });
+            getInstanceInfo: async () => ({ orchestrationVersion: "1.0.91" }) });
         return enqueued;
     };
 
@@ -430,6 +430,7 @@ describe("FU-9: a person's words and a non-person prompt run as two turns", () =
         const [event] = await enqueuedBy(async client => {
             const session = Object.assign(Object.create(PilotSwarmSession.prototype), {
                 sessionId: "this", client: { _workflowStoreOrNull: () => null, _getDuroxideClient: () => client } });
+            session.client._assertSessionNotDetached = async () => {};
             await session.sendEvent("nudge", { prompt: "CLAIMED-SYSTEM", sender: { kind: "system", display: "workflow message" } });
         });
         expect(event.sender).toBeUndefined();
@@ -466,6 +467,7 @@ describe("FU-9: a person's words and a non-person prompt run as two turns", () =
         const [event] = await enqueuedBy(async client => {
             const session = Object.assign(Object.create(PilotSwarmSession.prototype), {
                 sessionId: "this", client: { _workflowStoreOrNull: () => null, _getDuroxideClient: () => client } });
+            session.client._assertSessionNotDetached = async () => {};
             await session.sendEvent("nudge", { prompt: QUOTED, sender: { kind: "system" } });
         });
         expect(event).toEqual({ prompt: QUOTED });

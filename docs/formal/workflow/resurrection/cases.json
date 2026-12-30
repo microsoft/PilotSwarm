@@ -7,16 +7,20 @@
   "config": "rs.design-live-grandchild.cfg",
   "invariants": [
    "Inv_NoStaleSubtree",
-   "Inv_NoCycle"
+   "Inv_NoCycle",
+   "Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+   "Inv_EveryLiveSessionHasLifetimeBinding",
+   "Inv_RestoreNeverDowngradesManagedKind",
+   "Inv_ManagedParentChildNeverDefaultsToNull"
   ],
   "properties": [],
   "expected": "PASS",
   "deadlock": true,
   "note": "X moves to P2 while its grandchild D is live under the deleted Y: the locked guard walks through Y and refuses.",
-  "batch": "rs3",
+  "batch": "rs4",
   "head": "design",
   "tlc": {
-   "comment": "rs.design-live-grandchild (rs3; expected PASS): X moves to P2 while its grandchild D is live under the deleted Y: the locked guard walks through Y and refuses.",
+   "comment": "rs.design-live-grandchild (rs4; expected PASS): X moves to P2 while its grandchild D is live under the deleted Y: the locked guard walks through Y and refuses.",
    "spec": "Spec",
    "constants": {
     "NewParent": "\"P2\"",
@@ -32,11 +36,16 @@
     "WfCreate": "FALSE",
     "WfCheck": "TRUE",
     "Adopt": "FALSE",
-    "AdoptParent": "\"X\""
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"none\""
    },
    "invariants": [
     "Inv_NoStaleSubtree",
-    "Inv_NoCycle"
+    "Inv_NoCycle",
+    "Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+    "Inv_EveryLiveSessionHasLifetimeBinding",
+    "Inv_RestoreNeverDowngradesManagedKind",
+    "Inv_ManagedParentChildNeverDefaultsToNull"
    ],
    "properties": [],
    "deadlock": true
@@ -50,16 +59,20 @@
   "config": "rs.design-live-child.cfg",
   "invariants": [
    "Inv_NoStaleSubtree",
-   "Inv_NoCycle"
+   "Inv_NoCycle",
+   "Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+   "Inv_EveryLiveSessionHasLifetimeBinding",
+   "Inv_RestoreNeverDowngradesManagedKind",
+   "Inv_ManagedParentChildNeverDefaultsToNull"
   ],
   "properties": [],
   "expected": "PASS",
   "deadlock": true,
   "note": "As above with the live child Y.",
-  "batch": "rs3",
+  "batch": "rs4",
   "head": "design",
   "tlc": {
-   "comment": "rs.design-live-child (rs3; expected PASS): As above with the live child Y.",
+   "comment": "rs.design-live-child (rs4; expected PASS): As above with the live child Y.",
    "spec": "Spec",
    "constants": {
     "NewParent": "\"P2\"",
@@ -75,11 +88,16 @@
     "WfCreate": "FALSE",
     "WfCheck": "TRUE",
     "Adopt": "FALSE",
-    "AdoptParent": "\"X\""
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"none\""
    },
    "invariants": [
     "Inv_NoStaleSubtree",
-    "Inv_NoCycle"
+    "Inv_NoCycle",
+    "Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+    "Inv_EveryLiveSessionHasLifetimeBinding",
+    "Inv_RestoreNeverDowngradesManagedKind",
+    "Inv_ManagedParentChildNeverDefaultsToNull"
    ],
    "properties": [],
    "deadlock": true
@@ -93,16 +111,20 @@
   "config": "rs.design-t2-child.cfg",
   "invariants": [
    "Inv_NoStaleSubtree",
-   "Inv_NoCycle"
+   "Inv_NoCycle",
+   "Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+   "Inv_EveryLiveSessionHasLifetimeBinding",
+   "Inv_RestoreNeverDowngradesManagedKind",
+   "Inv_ManagedParentChildNeverDefaultsToNull"
   ],
   "properties": [],
   "expected": "PASS",
   "deadlock": true,
   "note": "Y is resurrected under X at the same time: it waits for X's lock and is refused (X deleted), or comes after the move with the new root.",
-  "batch": "rs3",
+  "batch": "rs4",
   "head": "design",
   "tlc": {
-   "comment": "rs.design-t2-child (rs3; expected PASS): Y is resurrected under X at the same time: it waits for X's lock and is refused (X deleted), or comes after the move with the new root.",
+   "comment": "rs.design-t2-child (rs4; expected PASS): Y is resurrected under X at the same time: it waits for X's lock and is refused (X deleted), or comes after the move with the new root.",
    "spec": "Spec",
    "constants": {
     "NewParent": "\"P2\"",
@@ -118,11 +140,16 @@
     "WfCreate": "FALSE",
     "WfCheck": "TRUE",
     "Adopt": "FALSE",
-    "AdoptParent": "\"X\""
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"none\""
    },
    "invariants": [
     "Inv_NoStaleSubtree",
-    "Inv_NoCycle"
+    "Inv_NoCycle",
+    "Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+    "Inv_EveryLiveSessionHasLifetimeBinding",
+    "Inv_RestoreNeverDowngradesManagedKind",
+    "Inv_ManagedParentChildNeverDefaultsToNull"
    ],
    "properties": [],
    "deadlock": true
@@ -136,16 +163,20 @@
   "config": "rs.design-t2-grandchild.cfg",
   "invariants": [
    "Inv_NoStaleSubtree",
-   "Inv_NoCycle"
+   "Inv_NoCycle",
+   "Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+   "Inv_EveryLiveSessionHasLifetimeBinding",
+   "Inv_RestoreNeverDowngradesManagedKind",
+   "Inv_ManagedParentChildNeverDefaultsToNull"
   ],
   "properties": [],
   "expected": "PASS",
   "deadlock": true,
   "note": "D is resurrected under the deleted Y at the same time: refused by the parent check.",
-  "batch": "rs3",
+  "batch": "rs4",
   "head": "design",
   "tlc": {
-   "comment": "rs.design-t2-grandchild (rs3; expected PASS): D is resurrected under the deleted Y at the same time: refused by the parent check.",
+   "comment": "rs.design-t2-grandchild (rs4; expected PASS): D is resurrected under the deleted Y at the same time: refused by the parent check.",
    "spec": "Spec",
    "constants": {
     "NewParent": "\"P2\"",
@@ -161,11 +192,16 @@
     "WfCreate": "FALSE",
     "WfCheck": "TRUE",
     "Adopt": "FALSE",
-    "AdoptParent": "\"X\""
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"none\""
    },
    "invariants": [
     "Inv_NoStaleSubtree",
-    "Inv_NoCycle"
+    "Inv_NoCycle",
+    "Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+    "Inv_EveryLiveSessionHasLifetimeBinding",
+    "Inv_RestoreNeverDowngradesManagedKind",
+    "Inv_ManagedParentChildNeverDefaultsToNull"
    ],
    "properties": [],
    "deadlock": true
@@ -179,16 +215,20 @@
   "config": "rs.design-churn.cfg",
   "invariants": [
    "Inv_NoStaleSubtree",
-   "Inv_NoCycle"
+   "Inv_NoCycle",
+   "Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+   "Inv_EveryLiveSessionHasLifetimeBinding",
+   "Inv_RestoreNeverDowngradesManagedKind",
+   "Inv_ManagedParentChildNeverDefaultsToNull"
   ],
   "properties": [],
   "expected": "PASS",
   "deadlock": true,
   "note": "X is resurrected under P1, Y under X, X deleted again, all around the move: the guard, under X's lock, sees Y.",
-  "batch": "rs3",
+  "batch": "rs4",
   "head": "design",
   "tlc": {
-   "comment": "rs.design-churn (rs3; expected PASS): X is resurrected under P1, Y under X, X deleted again, all around the move: the guard, under X's lock, sees Y.",
+   "comment": "rs.design-churn (rs4; expected PASS): X is resurrected under P1, Y under X, X deleted again, all around the move: the guard, under X's lock, sees Y.",
    "spec": "Spec",
    "constants": {
     "NewParent": "\"P2\"",
@@ -204,11 +244,16 @@
     "WfCreate": "FALSE",
     "WfCheck": "TRUE",
     "Adopt": "FALSE",
-    "AdoptParent": "\"X\""
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"none\""
    },
    "invariants": [
     "Inv_NoStaleSubtree",
-    "Inv_NoCycle"
+    "Inv_NoCycle",
+    "Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+    "Inv_EveryLiveSessionHasLifetimeBinding",
+    "Inv_RestoreNeverDowngradesManagedKind",
+    "Inv_ManagedParentChildNeverDefaultsToNull"
    ],
    "properties": [],
    "deadlock": true
@@ -222,16 +267,20 @@
   "config": "rs.design-full.cfg",
   "invariants": [
    "Inv_NoStaleSubtree",
-   "Inv_NoCycle"
+   "Inv_NoCycle",
+   "Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+   "Inv_EveryLiveSessionHasLifetimeBinding",
+   "Inv_RestoreNeverDowngradesManagedKind",
+   "Inv_ManagedParentChildNeverDefaultsToNull"
   ],
   "properties": [],
   "expected": "PASS",
   "deadlock": true,
   "note": "As rs.design-churn with D live from the start.",
-  "batch": "rs3",
+  "batch": "rs4",
   "head": "design",
   "tlc": {
-   "comment": "rs.design-full (rs3; expected PASS): As rs.design-churn with D live from the start.",
+   "comment": "rs.design-full (rs4; expected PASS): As rs.design-churn with D live from the start.",
    "spec": "Spec",
    "constants": {
     "NewParent": "\"P2\"",
@@ -247,11 +296,16 @@
     "WfCreate": "FALSE",
     "WfCheck": "TRUE",
     "Adopt": "FALSE",
-    "AdoptParent": "\"X\""
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"none\""
    },
    "invariants": [
     "Inv_NoStaleSubtree",
-    "Inv_NoCycle"
+    "Inv_NoCycle",
+    "Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+    "Inv_EveryLiveSessionHasLifetimeBinding",
+    "Inv_RestoreNeverDowngradesManagedKind",
+    "Inv_ManagedParentChildNeverDefaultsToNull"
    ],
    "properties": [],
    "deadlock": true
@@ -265,16 +319,20 @@
   "config": "rs.design-same-parent.cfg",
   "invariants": [
    "Inv_NoStaleSubtree",
-   "Inv_NoCycle"
+   "Inv_NoCycle",
+   "Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+   "Inv_EveryLiveSessionHasLifetimeBinding",
+   "Inv_RestoreNeverDowngradesManagedKind",
+   "Inv_ManagedParentChildNeverDefaultsToNull"
   ],
   "properties": [],
   "expected": "PASS",
   "deadlock": true,
   "note": "A same-parent resurrection with live descendants is not refused, and keeps every root.",
-  "batch": "rs3",
+  "batch": "rs4",
   "head": "design",
   "tlc": {
-   "comment": "rs.design-same-parent (rs3; expected PASS): A same-parent resurrection with live descendants is not refused, and keeps every root.",
+   "comment": "rs.design-same-parent (rs4; expected PASS): A same-parent resurrection with live descendants is not refused, and keeps every root.",
    "spec": "Spec",
    "constants": {
     "NewParent": "\"P1\"",
@@ -290,11 +348,16 @@
     "WfCreate": "FALSE",
     "WfCheck": "TRUE",
     "Adopt": "FALSE",
-    "AdoptParent": "\"X\""
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"none\""
    },
    "invariants": [
     "Inv_NoStaleSubtree",
-    "Inv_NoCycle"
+    "Inv_NoCycle",
+    "Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+    "Inv_EveryLiveSessionHasLifetimeBinding",
+    "Inv_RestoreNeverDowngradesManagedKind",
+    "Inv_ManagedParentChildNeverDefaultsToNull"
    ],
    "properties": [],
    "deadlock": true
@@ -308,16 +371,20 @@
   "config": "rs.design-own-child.cfg",
   "invariants": [
    "Inv_NoStaleSubtree",
-   "Inv_NoCycle"
+   "Inv_NoCycle",
+   "Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+   "Inv_EveryLiveSessionHasLifetimeBinding",
+   "Inv_RestoreNeverDowngradesManagedKind",
+   "Inv_ManagedParentChildNeverDefaultsToNull"
   ],
   "properties": [],
   "expected": "PASS",
   "deadlock": true,
   "note": "X under its own live child: the guard refuses.",
-  "batch": "rs3",
+  "batch": "rs4",
   "head": "design",
   "tlc": {
-   "comment": "rs.design-own-child (rs3; expected PASS): X under its own live child: the guard refuses.",
+   "comment": "rs.design-own-child (rs4; expected PASS): X under its own live child: the guard refuses.",
    "spec": "Spec",
    "constants": {
     "NewParent": "\"Y\"",
@@ -333,11 +400,16 @@
     "WfCreate": "FALSE",
     "WfCheck": "TRUE",
     "Adopt": "FALSE",
-    "AdoptParent": "\"X\""
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"none\""
    },
    "invariants": [
     "Inv_NoStaleSubtree",
-    "Inv_NoCycle"
+    "Inv_NoCycle",
+    "Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+    "Inv_EveryLiveSessionHasLifetimeBinding",
+    "Inv_RestoreNeverDowngradesManagedKind",
+    "Inv_ManagedParentChildNeverDefaultsToNull"
    ],
    "properties": [],
    "deadlock": true
@@ -351,16 +423,20 @@
   "config": "rs.design-own-deleted-child.cfg",
   "invariants": [
    "Inv_NoStaleSubtree",
-   "Inv_NoCycle"
+   "Inv_NoCycle",
+   "Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+   "Inv_EveryLiveSessionHasLifetimeBinding",
+   "Inv_RestoreNeverDowngradesManagedKind",
+   "Inv_ManagedParentChildNeverDefaultsToNull"
   ],
   "properties": [],
   "expected": "PASS",
   "deadlock": true,
   "note": "X under its own deleted child: the parent check refuses.",
-  "batch": "rs3",
+  "batch": "rs4",
   "head": "design",
   "tlc": {
-   "comment": "rs.design-own-deleted-child (rs3; expected PASS): X under its own deleted child: the parent check refuses.",
+   "comment": "rs.design-own-deleted-child (rs4; expected PASS): X under its own deleted child: the parent check refuses.",
    "spec": "Spec",
    "constants": {
     "NewParent": "\"Y\"",
@@ -376,11 +452,16 @@
     "WfCreate": "FALSE",
     "WfCheck": "TRUE",
     "Adopt": "FALSE",
-    "AdoptParent": "\"X\""
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"none\""
    },
    "invariants": [
     "Inv_NoStaleSubtree",
-    "Inv_NoCycle"
+    "Inv_NoCycle",
+    "Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+    "Inv_EveryLiveSessionHasLifetimeBinding",
+    "Inv_RestoreNeverDowngradesManagedKind",
+    "Inv_ManagedParentChildNeverDefaultsToNull"
    ],
    "properties": [],
    "deadlock": true
@@ -399,10 +480,10 @@
   "expected": "VIOLATION:Inv_NoStaleSubtree",
   "deadlock": true,
   "note": "The code today: X moves to P2 and D, live below it, keeps P1's root.",
-  "batch": "rs3",
+  "batch": "rs4",
   "head": "design",
   "tlc": {
-   "comment": "find.rs-no-guard (rs3; expected VIOLATION:Inv_NoStaleSubtree): The code today: X moves to P2 and D, live below it, keeps P1's root.",
+   "comment": "find.rs-no-guard (rs4; expected VIOLATION:Inv_NoStaleSubtree): The code today: X moves to P2 and D, live below it, keeps P1's root.",
    "spec": "Spec",
    "constants": {
     "NewParent": "\"P2\"",
@@ -418,7 +499,8 @@
     "WfCreate": "FALSE",
     "WfCheck": "TRUE",
     "Adopt": "FALSE",
-    "AdoptParent": "\"X\""
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"none\""
    },
    "invariants": [
     "Inv_NoStaleSubtree"
@@ -440,10 +522,10 @@
   "expected": "VIOLATION:Inv_NoStaleSubtree",
   "deadlock": true,
   "note": "A guard that does not walk through deleted rows misses D below the deleted Y.",
-  "batch": "rs3",
+  "batch": "rs4",
   "head": "design",
   "tlc": {
-   "comment": "find.rs-no-walk (rs3; expected VIOLATION:Inv_NoStaleSubtree): A guard that does not walk through deleted rows misses D below the deleted Y.",
+   "comment": "find.rs-no-walk (rs4; expected VIOLATION:Inv_NoStaleSubtree): A guard that does not walk through deleted rows misses D below the deleted Y.",
    "spec": "Spec",
    "constants": {
     "NewParent": "\"P2\"",
@@ -459,7 +541,8 @@
     "WfCreate": "FALSE",
     "WfCheck": "TRUE",
     "Adopt": "FALSE",
-    "AdoptParent": "\"X\""
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"none\""
    },
    "invariants": [
     "Inv_NoStaleSubtree"
@@ -481,10 +564,10 @@
   "expected": "VIOLATION:Inv_NoStaleSubtree",
   "deadlock": true,
   "note": "A guard read before X's lock: X is resurrected, Y made live under it, X deleted again, then the move.",
-  "batch": "rs3",
+  "batch": "rs4",
   "head": "design",
   "tlc": {
-   "comment": "find.rs-preread (rs3; expected VIOLATION:Inv_NoStaleSubtree): A guard read before X's lock: X is resurrected, Y made live under it, X deleted again, then the move.",
+   "comment": "find.rs-preread (rs4; expected VIOLATION:Inv_NoStaleSubtree): A guard read before X's lock: X is resurrected, Y made live under it, X deleted again, then the move.",
    "spec": "Spec",
    "constants": {
     "NewParent": "\"P2\"",
@@ -500,7 +583,8 @@
     "WfCreate": "FALSE",
     "WfCheck": "TRUE",
     "Adopt": "FALSE",
-    "AdoptParent": "\"X\""
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"none\""
    },
    "invariants": [
     "Inv_NoStaleSubtree"
@@ -522,10 +606,10 @@
   "expected": "VIOLATION:Inv_NoStaleSubtree",
   "deadlock": true,
   "note": "A resurrection that does not require a live parent makes D live under the deleted Y, after X moved, with P1's root.",
-  "batch": "rs3",
+  "batch": "rs4",
   "head": "design",
   "tlc": {
-   "comment": "find.rs-no-parent-check (rs3; expected VIOLATION:Inv_NoStaleSubtree): A resurrection that does not require a live parent makes D live under the deleted Y, after X moved, with P1's root.",
+   "comment": "find.rs-no-parent-check (rs4; expected VIOLATION:Inv_NoStaleSubtree): A resurrection that does not require a live parent makes D live under the deleted Y, after X moved, with P1's root.",
    "spec": "Spec",
    "constants": {
     "NewParent": "\"P2\"",
@@ -541,7 +625,8 @@
     "WfCreate": "FALSE",
     "WfCheck": "TRUE",
     "Adopt": "FALSE",
-    "AdoptParent": "\"X\""
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"none\""
    },
    "invariants": [
     "Inv_NoStaleSubtree"
@@ -563,10 +648,10 @@
   "expected": "VIOLATION:Inv_NoCycle",
   "deadlock": true,
   "note": "Without the parent check, X is resurrected under its own deleted child: a cycle.",
-  "batch": "rs3",
+  "batch": "rs4",
   "head": "design",
   "tlc": {
-   "comment": "find.rs-no-parent-check-cycle (rs3; expected VIOLATION:Inv_NoCycle): Without the parent check, X is resurrected under its own deleted child: a cycle.",
+   "comment": "find.rs-no-parent-check-cycle (rs4; expected VIOLATION:Inv_NoCycle): Without the parent check, X is resurrected under its own deleted child: a cycle.",
    "spec": "Spec",
    "constants": {
     "NewParent": "\"Y\"",
@@ -582,7 +667,8 @@
     "WfCreate": "FALSE",
     "WfCheck": "TRUE",
     "Adopt": "FALSE",
-    "AdoptParent": "\"X\""
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"none\""
    },
    "invariants": [
     "Inv_NoCycle"
@@ -604,10 +690,10 @@
   "expected": "VIOLATION:W_NotMoved",
   "deadlock": true,
   "note": "A new-parent resurrection with no live descendant still moves X.",
-  "batch": "rs3",
+  "batch": "rs4",
   "head": "design",
   "tlc": {
-   "comment": "wit.rs-new-parent-moves (rs3; expected VIOLATION:W_NotMoved): A new-parent resurrection with no live descendant still moves X.",
+   "comment": "wit.rs-new-parent-moves (rs4; expected VIOLATION:W_NotMoved): A new-parent resurrection with no live descendant still moves X.",
    "spec": "Spec",
    "constants": {
     "NewParent": "\"P2\"",
@@ -623,7 +709,8 @@
     "WfCreate": "FALSE",
     "WfCheck": "TRUE",
     "Adopt": "FALSE",
-    "AdoptParent": "\"X\""
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"none\""
    },
    "invariants": [
     "W_NotMoved"
@@ -645,10 +732,10 @@
   "expected": "VIOLATION:W_NotMoved",
   "deadlock": true,
   "note": "A same-parent resurrection with a live descendant still moves X.",
-  "batch": "rs3",
+  "batch": "rs4",
   "head": "design",
   "tlc": {
-   "comment": "wit.rs-same-parent-moves (rs3; expected VIOLATION:W_NotMoved): A same-parent resurrection with a live descendant still moves X.",
+   "comment": "wit.rs-same-parent-moves (rs4; expected VIOLATION:W_NotMoved): A same-parent resurrection with a live descendant still moves X.",
    "spec": "Spec",
    "constants": {
     "NewParent": "\"P1\"",
@@ -664,7 +751,8 @@
     "WfCreate": "FALSE",
     "WfCheck": "TRUE",
     "Adopt": "FALSE",
-    "AdoptParent": "\"X\""
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"none\""
    },
    "invariants": [
     "W_NotMoved"
@@ -686,10 +774,10 @@
   "expected": "VIOLATION:W_NotRefused",
   "deadlock": true,
   "note": "The refusal is reachable.",
-  "batch": "rs3",
+  "batch": "rs4",
   "head": "design",
   "tlc": {
-   "comment": "wit.rs-refused (rs3; expected VIOLATION:W_NotRefused): The refusal is reachable.",
+   "comment": "wit.rs-refused (rs4; expected VIOLATION:W_NotRefused): The refusal is reachable.",
    "spec": "Spec",
    "constants": {
     "NewParent": "\"P2\"",
@@ -705,7 +793,8 @@
     "WfCreate": "FALSE",
     "WfCheck": "TRUE",
     "Adopt": "FALSE",
-    "AdoptParent": "\"X\""
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"none\""
    },
    "invariants": [
     "W_NotRefused"
@@ -727,10 +816,10 @@
   "expected": "VIOLATION:Inv_NoStaleSubtree",
   "deadlock": true,
   "note": "X is missing: the row lock locks nothing; X is created under P1, given a live child and deleted; the upsert then resurrects X under P2 without the guard.",
-  "batch": "rs3",
+  "batch": "rs4",
   "head": "design",
   "tlc": {
-   "comment": "find.rs2-absent-row-lock (rs3; expected VIOLATION:Inv_NoStaleSubtree): X is missing: the row lock locks nothing; X is created under P1, given a live child and deleted; the upsert then resurrects X under P2 without the guard.",
+   "comment": "find.rs2-absent-row-lock (rs4; expected VIOLATION:Inv_NoStaleSubtree): X is missing: the row lock locks nothing; X is created under P1, given a live child and deleted; the upsert then resurrects X under P2 without the guard.",
    "spec": "Spec",
    "constants": {
     "NewParent": "\"P2\"",
@@ -746,7 +835,8 @@
     "WfCreate": "FALSE",
     "WfCheck": "TRUE",
     "Adopt": "FALSE",
-    "AdoptParent": "\"X\""
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"none\""
    },
    "invariants": [
     "Inv_NoStaleSubtree"
@@ -763,16 +853,20 @@
   "config": "rs2.absent-advisory.cfg",
   "invariants": [
    "Inv_NoStaleSubtree",
-   "Inv_NoCycle"
+   "Inv_NoCycle",
+   "Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+   "Inv_EveryLiveSessionHasLifetimeBinding",
+   "Inv_RestoreNeverDowngradesManagedKind",
+   "Inv_ManagedParentChildNeverDefaultsToNull"
   ],
   "properties": [],
   "expected": "PASS",
   "deadlock": true,
   "note": "Every creator of X's id takes a transaction lock on the id first: the recreation waits, or comes first and the guard sees the child.",
-  "batch": "rs3",
+  "batch": "rs4",
   "head": "design",
   "tlc": {
-   "comment": "rs2.absent-advisory (rs3; expected PASS): Every creator of X's id takes a transaction lock on the id first: the recreation waits, or comes first and the guard sees the child.",
+   "comment": "rs2.absent-advisory (rs4; expected PASS): Every creator of X's id takes a transaction lock on the id first: the recreation waits, or comes first and the guard sees the child.",
    "spec": "Spec",
    "constants": {
     "NewParent": "\"P2\"",
@@ -788,11 +882,16 @@
     "WfCreate": "FALSE",
     "WfCheck": "TRUE",
     "Adopt": "FALSE",
-    "AdoptParent": "\"X\""
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"none\""
    },
    "invariants": [
     "Inv_NoStaleSubtree",
-    "Inv_NoCycle"
+    "Inv_NoCycle",
+    "Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+    "Inv_EveryLiveSessionHasLifetimeBinding",
+    "Inv_RestoreNeverDowngradesManagedKind",
+    "Inv_ManagedParentChildNeverDefaultsToNull"
    ],
    "properties": [],
    "deadlock": true
@@ -806,16 +905,20 @@
   "config": "rs2.absent-insert-first.cfg",
   "invariants": [
    "Inv_NoStaleSubtree",
-   "Inv_NoCycle"
+   "Inv_NoCycle",
+   "Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+   "Inv_EveryLiveSessionHasLifetimeBinding",
+   "Inv_RestoreNeverDowngradesManagedKind",
+   "Inv_ManagedParentChildNeverDefaultsToNull"
   ],
   "properties": [],
   "expected": "PASS",
   "deadlock": true,
   "note": "INSERT ... ON CONFLICT DO NOTHING first, then lock the row, which now exists: a concurrent insert of the id waits.",
-  "batch": "rs3",
+  "batch": "rs4",
   "head": "design",
   "tlc": {
-   "comment": "rs2.absent-insert-first (rs3; expected PASS): INSERT ... ON CONFLICT DO NOTHING first, then lock the row, which now exists: a concurrent insert of the id waits.",
+   "comment": "rs2.absent-insert-first (rs4; expected PASS): INSERT ... ON CONFLICT DO NOTHING first, then lock the row, which now exists: a concurrent insert of the id waits.",
    "spec": "Spec",
    "constants": {
     "NewParent": "\"P2\"",
@@ -831,11 +934,16 @@
     "WfCreate": "FALSE",
     "WfCheck": "TRUE",
     "Adopt": "FALSE",
-    "AdoptParent": "\"X\""
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"none\""
    },
    "invariants": [
     "Inv_NoStaleSubtree",
-    "Inv_NoCycle"
+    "Inv_NoCycle",
+    "Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+    "Inv_EveryLiveSessionHasLifetimeBinding",
+    "Inv_RestoreNeverDowngradesManagedKind",
+    "Inv_ManagedParentChildNeverDefaultsToNull"
    ],
    "properties": [],
    "deadlock": true
@@ -854,10 +962,10 @@
   "expected": "VIOLATION:W_NotCreated",
   "deadlock": true,
   "note": "With the id lock, a missing X is created under its parent.",
-  "batch": "rs3",
+  "batch": "rs4",
   "head": "design",
   "tlc": {
-   "comment": "wit.rs2-absent-created (rs3; expected VIOLATION:W_NotCreated): With the id lock, a missing X is created under its parent.",
+   "comment": "wit.rs2-absent-created (rs4; expected VIOLATION:W_NotCreated): With the id lock, a missing X is created under its parent.",
    "spec": "Spec",
    "constants": {
     "NewParent": "\"P2\"",
@@ -873,7 +981,8 @@
     "WfCreate": "FALSE",
     "WfCheck": "TRUE",
     "Adopt": "FALSE",
-    "AdoptParent": "\"X\""
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"none\""
    },
    "invariants": [
     "W_NotCreated"
@@ -895,10 +1004,10 @@
   "expected": "VIOLATION:W_NotRefused",
   "deadlock": true,
   "note": "With the id lock, a recreation that commits first (with its live child) makes the resurrection refuse.",
-  "batch": "rs3",
+  "batch": "rs4",
   "head": "design",
   "tlc": {
-   "comment": "wit.rs2-absent-refused (rs3; expected VIOLATION:W_NotRefused): With the id lock, a recreation that commits first (with its live child) makes the resurrection refuse.",
+   "comment": "wit.rs2-absent-refused (rs4; expected VIOLATION:W_NotRefused): With the id lock, a recreation that commits first (with its live child) makes the resurrection refuse.",
    "spec": "Spec",
    "constants": {
     "NewParent": "\"P2\"",
@@ -914,7 +1023,8 @@
     "WfCreate": "FALSE",
     "WfCheck": "TRUE",
     "Adopt": "FALSE",
-    "AdoptParent": "\"X\""
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"none\""
    },
    "invariants": [
     "W_NotRefused"
@@ -931,16 +1041,20 @@
   "config": "rs3.wf-create-checked.cfg",
   "invariants": [
    "Inv_NoStaleSubtree",
-   "Inv_NoCycle"
+   "Inv_NoCycle",
+   "Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+   "Inv_EveryLiveSessionHasLifetimeBinding",
+   "Inv_RestoreNeverDowngradesManagedKind",
+   "Inv_ManagedParentChildNeverDefaultsToNull"
   ],
   "properties": [],
   "expected": "PASS",
   "deadlock": true,
   "note": "A Workflow session is created under X while X is resurrected: it locks X FOR SHARE, so it is refused while X is deleted, or comes after the move with the new root.",
-  "batch": "rs3",
+  "batch": "rs4",
   "head": "design",
   "tlc": {
-   "comment": "rs3.wf-create-checked (rs3; expected PASS): A Workflow session is created under X while X is resurrected: it locks X FOR SHARE, so it is refused while X is deleted, or comes after the move with the new root.",
+   "comment": "rs3.wf-create-checked (rs4; expected PASS): A Workflow session is created under X while X is resurrected: it locks X FOR SHARE, so it is refused while X is deleted, or comes after the move with the new root.",
    "spec": "Spec",
    "constants": {
     "NewParent": "\"P2\"",
@@ -956,11 +1070,16 @@
     "WfCreate": "TRUE",
     "WfCheck": "TRUE",
     "Adopt": "FALSE",
-    "AdoptParent": "\"X\""
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"none\""
    },
    "invariants": [
     "Inv_NoStaleSubtree",
-    "Inv_NoCycle"
+    "Inv_NoCycle",
+    "Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+    "Inv_EveryLiveSessionHasLifetimeBinding",
+    "Inv_RestoreNeverDowngradesManagedKind",
+    "Inv_ManagedParentChildNeverDefaultsToNull"
    ],
    "properties": [],
    "deadlock": true
@@ -974,16 +1093,20 @@
   "config": "rs3.wf-create-checked-churn.cfg",
   "invariants": [
    "Inv_NoStaleSubtree",
-   "Inv_NoCycle"
+   "Inv_NoCycle",
+   "Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+   "Inv_EveryLiveSessionHasLifetimeBinding",
+   "Inv_RestoreNeverDowngradesManagedKind",
+   "Inv_ManagedParentChildNeverDefaultsToNull"
   ],
   "properties": [],
   "expected": "PASS",
   "deadlock": true,
   "note": "As above with X resurrected under P1, Y made live and X deleted again around the move.",
-  "batch": "rs3",
+  "batch": "rs4",
   "head": "design",
   "tlc": {
-   "comment": "rs3.wf-create-checked-churn (rs3; expected PASS): As above with X resurrected under P1, Y made live and X deleted again around the move.",
+   "comment": "rs3.wf-create-checked-churn (rs4; expected PASS): As above with X resurrected under P1, Y made live and X deleted again around the move.",
    "spec": "Spec",
    "constants": {
     "NewParent": "\"P2\"",
@@ -999,11 +1122,16 @@
     "WfCreate": "TRUE",
     "WfCheck": "TRUE",
     "Adopt": "FALSE",
-    "AdoptParent": "\"X\""
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"none\""
    },
    "invariants": [
     "Inv_NoStaleSubtree",
-    "Inv_NoCycle"
+    "Inv_NoCycle",
+    "Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+    "Inv_EveryLiveSessionHasLifetimeBinding",
+    "Inv_RestoreNeverDowngradesManagedKind",
+    "Inv_ManagedParentChildNeverDefaultsToNull"
    ],
    "properties": [],
    "deadlock": true
@@ -1022,10 +1150,10 @@
   "expected": "VIOLATION:Inv_NoStaleSubtree",
   "deadlock": true,
   "note": "cms_create_workflow_session today: X's root is read with no lock, X moves, then W is inserted with the old root.",
-  "batch": "rs3",
+  "batch": "rs4",
   "head": "design",
   "tlc": {
-   "comment": "find.rs3-wf-create-unchecked (rs3; expected VIOLATION:Inv_NoStaleSubtree): cms_create_workflow_session today: X's root is read with no lock, X moves, then W is inserted with the old root.",
+   "comment": "find.rs3-wf-create-unchecked (rs4; expected VIOLATION:Inv_NoStaleSubtree): cms_create_workflow_session today: X's root is read with no lock, X moves, then W is inserted with the old root.",
    "spec": "Spec",
    "constants": {
     "NewParent": "\"P2\"",
@@ -1041,7 +1169,8 @@
     "WfCreate": "TRUE",
     "WfCheck": "FALSE",
     "Adopt": "FALSE",
-    "AdoptParent": "\"X\""
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"none\""
    },
    "invariants": [
     "Inv_NoStaleSubtree"
@@ -1063,10 +1192,10 @@
   "expected": "VIOLATION:W_WfNotCreated",
   "deadlock": true,
   "note": "With the check, the Workflow session is still created (after the move).",
-  "batch": "rs3",
+  "batch": "rs4",
   "head": "design",
   "tlc": {
-   "comment": "wit.rs3-wf-created (rs3; expected VIOLATION:W_WfNotCreated): With the check, the Workflow session is still created (after the move).",
+   "comment": "wit.rs3-wf-created (rs4; expected VIOLATION:W_WfNotCreated): With the check, the Workflow session is still created (after the move).",
    "spec": "Spec",
    "constants": {
     "NewParent": "\"P2\"",
@@ -1082,7 +1211,8 @@
     "WfCreate": "TRUE",
     "WfCheck": "TRUE",
     "Adopt": "FALSE",
-    "AdoptParent": "\"X\""
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"none\""
    },
    "invariants": [
     "W_WfNotCreated"
@@ -1099,16 +1229,20 @@
   "config": "rs3.absent-parent-never-created.cfg",
   "invariants": [
    "Inv_NoStaleSubtree",
-   "Inv_NoCycle"
+   "Inv_NoCycle",
+   "Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+   "Inv_EveryLiveSessionHasLifetimeBinding",
+   "Inv_RestoreNeverDowngradesManagedKind",
+   "Inv_ManagedParentChildNeverDefaultsToNull"
   ],
   "properties": [],
   "expected": "PASS",
   "deadlock": true,
   "note": "A session created under a parent id with no row (allowed), which is never created: its root is itself, and every rule holds.",
-  "batch": "rs3",
+  "batch": "rs4",
   "head": "design",
   "tlc": {
-   "comment": "rs3.absent-parent-never-created (rs3; expected PASS): A session created under a parent id with no row (allowed), which is never created: its root is itself, and every rule holds.",
+   "comment": "rs3.absent-parent-never-created (rs4; expected PASS): A session created under a parent id with no row (allowed), which is never created: its root is itself, and every rule holds.",
    "spec": "Spec",
    "constants": {
     "NewParent": "\"P2\"",
@@ -1124,11 +1258,16 @@
     "WfCreate": "FALSE",
     "WfCheck": "TRUE",
     "Adopt": "TRUE",
-    "AdoptParent": "\"Q\""
+    "AdoptParent": "\"Q\"",
+    "SbxFault": "\"none\""
    },
    "invariants": [
     "Inv_NoStaleSubtree",
-    "Inv_NoCycle"
+    "Inv_NoCycle",
+    "Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+    "Inv_EveryLiveSessionHasLifetimeBinding",
+    "Inv_RestoreNeverDowngradesManagedKind",
+    "Inv_ManagedParentChildNeverDefaultsToNull"
    ],
    "properties": [],
    "deadlock": true
@@ -1147,10 +1286,10 @@
   "expected": "VIOLATION:Inv_NoStaleSubtree",
   "deadlock": true,
   "note": "FB-052, with the FB-046 design on: Z is created under X while X has no row (root Z); X is then created, and Z is adopted with a stale root.",
-  "batch": "rs3",
+  "batch": "rs4",
   "head": "design",
   "tlc": {
-   "comment": "find.fb052-adoption (rs3; expected VIOLATION:Inv_NoStaleSubtree): FB-052, with the FB-046 design on: Z is created under X while X has no row (root Z); X is then created, and Z is adopted with a stale root.",
+   "comment": "find.fb052-adoption (rs4; expected VIOLATION:Inv_NoStaleSubtree): FB-052, with the FB-046 design on: Z is created under X while X has no row (root Z); X is then created, and Z is adopted with a stale root.",
    "spec": "Spec",
    "constants": {
     "NewParent": "\"P2\"",
@@ -1166,10 +1305,451 @@
     "WfCreate": "FALSE",
     "WfCheck": "TRUE",
     "Adopt": "TRUE",
-    "AdoptParent": "\"X\""
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"none\""
    },
    "invariants": [
     "Inv_NoStaleSubtree"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "rs4.sbx-restore-churn",
+  "module": "SessionResurrection",
+  "group": "design",
+  "spec": "Spec",
+  "config": "rs4.sbx-restore-churn.cfg",
+  "invariants": [
+   "Inv_NoStaleSubtree",
+   "Inv_NoCycle",
+   "Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+   "Inv_EveryLiveSessionHasLifetimeBinding",
+   "Inv_RestoreNeverDowngradesManagedKind",
+   "Inv_ManagedParentChildNeverDefaultsToNull"
+  ],
+  "properties": [],
+  "expected": "PASS",
+  "deadlock": true,
+  "note": "Same-parent restoration churn on X rotates sessions.lifetime_id on restore, preserves it on live conflict, and keeps old cleanup pinned to old allocations.",
+  "batch": "rs4",
+  "head": "design",
+  "tlc": {
+   "comment": "rs4.sbx-restore-churn (rs4; expected PASS): Same-parent restoration churn on X rotates sessions.lifetime_id on restore, preserves it on live conflict, and keeps old cleanup pinned to old allocations.",
+   "spec": "Spec",
+   "constants": {
+    "NewParent": "\"P1\"",
+    "DLive": "FALSE",
+    "YLive": "FALSE",
+    "GuardMode": "\"locked\"",
+    "WalkDeleted": "TRUE",
+    "ParentCheck": "TRUE",
+    "Churn": "TRUE",
+    "T2Target": "\"none\"",
+    "XAbsent": "FALSE",
+    "AbsentLock": "\"none\"",
+    "WfCreate": "FALSE",
+    "WfCheck": "TRUE",
+    "Adopt": "FALSE",
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"none\""
+   },
+   "invariants": [
+    "Inv_NoStaleSubtree",
+    "Inv_NoCycle",
+    "Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+    "Inv_EveryLiveSessionHasLifetimeBinding",
+    "Inv_RestoreNeverDowngradesManagedKind",
+    "Inv_ManagedParentChildNeverDefaultsToNull"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "fault.rs4-reuse-lifetime",
+  "module": "SessionResurrection",
+  "group": "fault",
+  "spec": "Spec",
+  "config": "fault.rs4-reuse-lifetime.cfg",
+  "invariants": [
+   "Inv_RestoreRotatesLifetimeAndIsolatesAllocation"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+  "deadlock": true,
+  "note": "Deliberate fault (Promise B): restoring X reuses its revoked lifetime_id and old sandbox binding.",
+  "batch": "rs4",
+  "head": "design",
+  "tlc": {
+   "comment": "fault.rs4-reuse-lifetime (rs4; expected VIOLATION:Inv_RestoreRotatesLifetimeAndIsolatesAllocation): Deliberate fault (Promise B): restoring X reuses its revoked lifetime_id and old sandbox binding.",
+   "spec": "Spec",
+   "constants": {
+    "NewParent": "\"P1\"",
+    "DLive": "FALSE",
+    "YLive": "FALSE",
+    "GuardMode": "\"locked\"",
+    "WalkDeleted": "TRUE",
+    "ParentCheck": "TRUE",
+    "Churn": "FALSE",
+    "T2Target": "\"none\"",
+    "XAbsent": "FALSE",
+    "AbsentLock": "\"none\"",
+    "WfCreate": "FALSE",
+    "WfCheck": "TRUE",
+    "Adopt": "FALSE",
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"reuse-lifetime-on-restore\""
+   },
+   "invariants": [
+    "Inv_RestoreRotatesLifetimeAndIsolatesAllocation"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "fault.rs4-cleanup-by-session",
+  "module": "SessionResurrection",
+  "group": "fault",
+  "spec": "Spec",
+  "config": "fault.rs4-cleanup-by-session.cfg",
+  "invariants": [
+   "Inv_RestoreRotatesLifetimeAndIsolatesAllocation"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+  "deadlock": true,
+  "note": "Deliberate fault (Promise B): old cleanup resolves by session_id instead of pinned allocation_id and releases restored X's new allocation.",
+  "batch": "rs4",
+  "head": "design",
+  "tlc": {
+   "comment": "fault.rs4-cleanup-by-session (rs4; expected VIOLATION:Inv_RestoreRotatesLifetimeAndIsolatesAllocation): Deliberate fault (Promise B): old cleanup resolves by session_id instead of pinned allocation_id and releases restored X's new allocation.",
+   "spec": "Spec",
+   "constants": {
+    "NewParent": "\"P1\"",
+    "DLive": "FALSE",
+    "YLive": "FALSE",
+    "GuardMode": "\"locked\"",
+    "WalkDeleted": "TRUE",
+    "ParentCheck": "TRUE",
+    "Churn": "FALSE",
+    "T2Target": "\"none\"",
+    "XAbsent": "FALSE",
+    "AbsentLock": "\"none\"",
+    "WfCreate": "FALSE",
+    "WfCheck": "TRUE",
+    "Adopt": "FALSE",
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"cleanup-by-session-id\""
+   },
+   "invariants": [
+    "Inv_RestoreRotatesLifetimeAndIsolatesAllocation"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "fault.rs4-rotate-on-live-noop",
+  "module": "SessionResurrection",
+  "group": "fault",
+  "spec": "Spec",
+  "config": "fault.rs4-rotate-on-live-noop.cfg",
+  "invariants": [
+   "Inv_EveryLiveSessionHasLifetimeBinding"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Inv_EveryLiveSessionHasLifetimeBinding",
+  "deadlock": true,
+  "note": "Deliberate fault (Promise B): cms_create_session on an already-live X rotates lifetime_id, breaking its active binding.",
+  "batch": "rs4",
+  "head": "design",
+  "tlc": {
+   "comment": "fault.rs4-rotate-on-live-noop (rs4; expected VIOLATION:Inv_EveryLiveSessionHasLifetimeBinding): Deliberate fault (Promise B): cms_create_session on an already-live X rotates lifetime_id, breaking its active binding.",
+   "spec": "Spec",
+   "constants": {
+    "NewParent": "\"P1\"",
+    "DLive": "FALSE",
+    "YLive": "FALSE",
+    "GuardMode": "\"locked\"",
+    "WalkDeleted": "TRUE",
+    "ParentCheck": "TRUE",
+    "Churn": "TRUE",
+    "T2Target": "\"none\"",
+    "XAbsent": "FALSE",
+    "AbsentLock": "\"none\"",
+    "WfCreate": "FALSE",
+    "WfCheck": "TRUE",
+    "Adopt": "FALSE",
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"rotate-on-live-noop\""
+   },
+   "invariants": [
+    "Inv_EveryLiveSessionHasLifetimeBinding"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "find.rs4-b2-old-writer-unbound",
+  "module": "SessionResurrection",
+  "group": "finding",
+  "spec": "Spec",
+  "config": "find.rs4-b2-old-writer-unbound.cfg",
+  "invariants": [
+   "Inv_EveryLiveSessionHasLifetimeBinding"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Inv_EveryLiveSessionHasLifetimeBinding",
+  "deadlock": true,
+  "note": "Review B2 control: an incompatible old writer restores/creates X without inserting a session_sandbox_bindings row for the rotated lifetime_id.",
+  "batch": "rs4",
+  "head": "design",
+  "tlc": {
+   "comment": "find.rs4-b2-old-writer-unbound (rs4; expected VIOLATION:Inv_EveryLiveSessionHasLifetimeBinding): Review B2 control: an incompatible old writer restores/creates X without inserting a session_sandbox_bindings row for the rotated lifetime_id.",
+   "spec": "Spec",
+   "constants": {
+    "NewParent": "\"P1\"",
+    "DLive": "FALSE",
+    "YLive": "FALSE",
+    "GuardMode": "\"locked\"",
+    "WalkDeleted": "TRUE",
+    "ParentCheck": "TRUE",
+    "Churn": "FALSE",
+    "T2Target": "\"none\"",
+    "XAbsent": "FALSE",
+    "AbsentLock": "\"none\"",
+    "WfCreate": "FALSE",
+    "WfCheck": "TRUE",
+    "Adopt": "FALSE",
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"allow-unbound-old-writer\""
+   },
+   "invariants": [
+    "Inv_EveryLiveSessionHasLifetimeBinding"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "find.rs4-m2-restore-downgrades-null",
+  "module": "SessionResurrection",
+  "group": "finding",
+  "spec": "Spec",
+  "config": "find.rs4-m2-restore-downgrades-null.cfg",
+  "invariants": [
+   "Inv_RestoreNeverDowngradesManagedKind"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Inv_RestoreNeverDowngradesManagedKind",
+  "deadlock": true,
+  "note": "Review M2 control: restoring formerly Dedicated session X without explicit selection silently downgrades its binding to Worker ('null').",
+  "batch": "rs4",
+  "head": "design",
+  "tlc": {
+   "comment": "find.rs4-m2-restore-downgrades-null (rs4; expected VIOLATION:Inv_RestoreNeverDowngradesManagedKind): Review M2 control: restoring formerly Dedicated session X without explicit selection silently downgrades its binding to Worker ('null').",
+   "spec": "Spec",
+   "constants": {
+    "NewParent": "\"P1\"",
+    "DLive": "FALSE",
+    "YLive": "FALSE",
+    "GuardMode": "\"locked\"",
+    "WalkDeleted": "TRUE",
+    "ParentCheck": "TRUE",
+    "Churn": "FALSE",
+    "T2Target": "\"none\"",
+    "XAbsent": "FALSE",
+    "AbsentLock": "\"none\"",
+    "WfCreate": "FALSE",
+    "WfCheck": "TRUE",
+    "Adopt": "FALSE",
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"restore-downgrades-to-null\""
+   },
+   "invariants": [
+    "Inv_RestoreNeverDowngradesManagedKind"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.rs4-restored-new-alloc-old-cleanup",
+  "module": "SessionResurrection",
+  "group": "witness",
+  "spec": "Spec",
+  "config": "wit.rs4-restored-new-alloc-old-cleanup.cfg",
+  "invariants": [
+   "W_NotRestoredWithOldCleanupDone"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:W_NotRestoredWithOldCleanupDone",
+  "deadlock": true,
+  "note": "Witness (Promise B + B2/M2): old unbound writer is refused at commit, X is restored keeping Dedicated with a fresh lifetime and allocation, and old lifetime 1's pinned cleanup finishes releasing allocation 1.",
+  "batch": "rs4",
+  "head": "design",
+  "tlc": {
+   "comment": "wit.rs4-restored-new-alloc-old-cleanup (rs4; expected VIOLATION:W_NotRestoredWithOldCleanupDone): Witness (Promise B + B2/M2): old unbound writer is refused at commit, X is restored keeping Dedicated with a fresh lifetime and allocation, and old lifetime 1's pinned cleanup finishes releasing allocation 1.",
+   "spec": "Spec",
+   "constants": {
+    "NewParent": "\"P1\"",
+    "DLive": "FALSE",
+    "YLive": "FALSE",
+    "GuardMode": "\"locked\"",
+    "WalkDeleted": "TRUE",
+    "ParentCheck": "TRUE",
+    "Churn": "FALSE",
+    "T2Target": "\"none\"",
+    "XAbsent": "FALSE",
+    "AbsentLock": "\"none\"",
+    "WfCreate": "FALSE",
+    "WfCheck": "TRUE",
+    "Adopt": "FALSE",
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"none\""
+   },
+   "invariants": [
+    "W_NotRestoredWithOldCleanupDone"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "rs4.b3-managed-parent-child-guard",
+  "module": "SessionResurrection",
+  "group": "design",
+  "spec": "Spec",
+  "config": "rs4.b3-managed-parent-child-guard.cfg",
+  "invariants": [
+   "Inv_NoStaleSubtree",
+   "Inv_NoCycle",
+   "Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+   "Inv_EveryLiveSessionHasLifetimeBinding",
+   "Inv_RestoreNeverDowngradesManagedKind",
+   "Inv_ManagedParentChildNeverDefaultsToNull"
+  ],
+  "properties": [],
+  "expected": "PASS",
+  "deadlock": true,
+  "note": "Final Review B3: Workflow child W created under restored Dedicated X inherits Dedicated while an old worker omitting the child binding under X is refused at commit.",
+  "batch": "rs4",
+  "head": "design",
+  "tlc": {
+   "comment": "rs4.b3-managed-parent-child-guard (rs4; expected PASS): Final Review B3: Workflow child W created under restored Dedicated X inherits Dedicated while an old worker omitting the child binding under X is refused at commit.",
+   "spec": "Spec",
+   "constants": {
+    "NewParent": "\"P1\"",
+    "DLive": "FALSE",
+    "YLive": "FALSE",
+    "GuardMode": "\"locked\"",
+    "WalkDeleted": "TRUE",
+    "ParentCheck": "TRUE",
+    "Churn": "FALSE",
+    "T2Target": "\"none\"",
+    "XAbsent": "FALSE",
+    "AbsentLock": "\"none\"",
+    "WfCreate": "TRUE",
+    "WfCheck": "TRUE",
+    "Adopt": "FALSE",
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"none\""
+   },
+   "invariants": [
+    "Inv_NoStaleSubtree",
+    "Inv_NoCycle",
+    "Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+    "Inv_EveryLiveSessionHasLifetimeBinding",
+    "Inv_RestoreNeverDowngradesManagedKind",
+    "Inv_ManagedParentChildNeverDefaultsToNull"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "find.rs4-b3-managed-parent-child-null",
+  "module": "SessionResurrection",
+  "group": "finding",
+  "spec": "Spec",
+  "config": "find.rs4-b3-managed-parent-child-null.cfg",
+  "invariants": [
+   "Inv_ManagedParentChildNeverDefaultsToNull"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Inv_ManagedParentChildNeverDefaultsToNull",
+  "deadlock": true,
+  "note": "Final Review B3 control: an old worker creates a child under live managed parent X and the trigger defaults the child to Worker ('null') instead of refusing.",
+  "batch": "rs4",
+  "head": "design",
+  "tlc": {
+   "comment": "find.rs4-b3-managed-parent-child-null (rs4; expected VIOLATION:Inv_ManagedParentChildNeverDefaultsToNull): Final Review B3 control: an old worker creates a child under live managed parent X and the trigger defaults the child to Worker ('null') instead of refusing.",
+   "spec": "Spec",
+   "constants": {
+    "NewParent": "\"P1\"",
+    "DLive": "FALSE",
+    "YLive": "FALSE",
+    "GuardMode": "\"locked\"",
+    "WalkDeleted": "TRUE",
+    "ParentCheck": "TRUE",
+    "Churn": "FALSE",
+    "T2Target": "\"none\"",
+    "XAbsent": "FALSE",
+    "AbsentLock": "\"none\"",
+    "WfCreate": "FALSE",
+    "WfCheck": "TRUE",
+    "Adopt": "FALSE",
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"b3-child-of-managed-defaults-null\""
+   },
+   "invariants": [
+    "Inv_ManagedParentChildNeverDefaultsToNull"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.rs4-b3-managed-child-refused-and-wf-inherited",
+  "module": "SessionResurrection",
+  "group": "witness",
+  "spec": "Spec",
+  "config": "wit.rs4-b3-managed-child-refused-and-wf-inherited.cfg",
+  "invariants": [
+   "W_NotManagedChildRefusedAndWfInherited"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:W_NotManagedChildRefusedAndWfInherited",
+  "deadlock": true,
+  "note": "Witness (Final Review B3): X restores as Dedicated, old-worker child create under X is refused at commit, and updated Workflow child W inherits Dedicated.",
+  "batch": "rs4",
+  "head": "design",
+  "tlc": {
+   "comment": "wit.rs4-b3-managed-child-refused-and-wf-inherited (rs4; expected VIOLATION:W_NotManagedChildRefusedAndWfInherited): Witness (Final Review B3): X restores as Dedicated, old-worker child create under X is refused at commit, and updated Workflow child W inherits Dedicated.",
+   "spec": "Spec",
+   "constants": {
+    "NewParent": "\"P1\"",
+    "DLive": "FALSE",
+    "YLive": "FALSE",
+    "GuardMode": "\"locked\"",
+    "WalkDeleted": "TRUE",
+    "ParentCheck": "TRUE",
+    "Churn": "FALSE",
+    "T2Target": "\"none\"",
+    "XAbsent": "FALSE",
+    "AbsentLock": "\"none\"",
+    "WfCreate": "TRUE",
+    "WfCheck": "TRUE",
+    "Adopt": "FALSE",
+    "AdoptParent": "\"X\"",
+    "SbxFault": "\"none\""
+   },
+   "invariants": [
+    "W_NotManagedChildRefusedAndWfInherited"
    ],
    "properties": [],
    "deadlock": true

@@ -55,7 +55,7 @@ function usableIn(element, dialog) {
 export function dialogKey(event, dialog) {
     if (!dialog || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
     if (event.key === "Tab") {
-        const controls = [...dialog.querySelectorAll(FOCUSABLE)].filter(element => usableIn(element, dialog));
+        const controls = [...dialog.querySelectorAll(FOCUSABLE)].filter(element => element.tabIndex !== -1 && usableIn(element, dialog));
         event.preventDefault();
         if (controls.length === 0) { dialog.focus({ preventScroll: true }); return; }
         const at = controls.indexOf(event.target);

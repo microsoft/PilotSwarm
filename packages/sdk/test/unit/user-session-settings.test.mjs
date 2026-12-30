@@ -197,7 +197,7 @@ test("U06 send_session_message and replies across trees: refused in both setting
             const enqueued = [];
             const runtime = {
                 catalog: fakeCatalog(),
-                duroxideClient: { async getStatus() { return { status: "Running" }; }, async getInstanceInfo() { return { orchestrationVersion: "1.0.90" }; },
+                duroxideClient: { async getStatus() { return { status: "Running" }; }, async getInstanceInfo() { return { orchestrationVersion: "1.0.91" }; },
                     async enqueueEvent(...args) { enqueued.push(args); } },
             };
             resetSessionMessageRateLimitsForTests();

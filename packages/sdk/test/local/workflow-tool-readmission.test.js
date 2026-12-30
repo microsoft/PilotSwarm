@@ -12,6 +12,7 @@ import { registerWorkflow, sessionQueueTransport, workflowAgentChildSessionId, W
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
 import { readWorkflowFromTool, updateWorkflowFromTool } from "../../src/workflow/tools.ts";
 import { processOwnerReadmission } from "../../src/workflow/service.ts";
+import { controlWorkflowRun } from "../../src/workflow/service.ts";
 import { workflowCommandsForPerson, updateWorkflowForPerson } from "../../src/workflow/human-commands.ts";
 import { workflowToolGrant, resolveWorkflowTool, WorkflowToolChangedError } from "../../src/workflow/tool-policy.ts";
 import { runScriptNode } from "../../src/workflow/runner.ts";
@@ -163,7 +164,7 @@ it.each([false, true])("a caught refusal retries only the interrupted step with 
             expect(stored[0]).toMatchObject({ tool: "deliver", kind: "unknown", steps: ["send"], admitted: null,
                 current: current.input_schema });
             expect(final.controllerVersion).toBe("1.3.0");
-            expect((await client.getInstanceInfo(final.controllerInstanceId)).orchestrationVersion).toBe("1.4.0");
+            expect((await client.getInstanceInfo(final.controllerInstanceId)).orchestrationVersion).toBe("1.5.0");
         } else expect(stored).toEqual(data.changes);
         expect((await h.store.listNodeExecutions(j.runId)).map(n => n.nodeId).sort()).toEqual(["done", "prepare", "send", "send"]);
         expect(effects).toEqual([["record", {}], ["record", {}], ["deliver", { destination: "east" }]]);
@@ -262,6 +263,97 @@ it("portal consent is owner-only and the worker, not the client, captures the re
         expect(run.toolAudit.map(entry => entry.kind)).toEqual(["description", "readmit"]);
         expect((await offer(true)).operations).not.toContain("readmit");
     } finally { await h.stop(); }
+});
+
+it("a paused run in a sandbox goes on only when its sandbox is sure to run its scripts", { timeout }, async () => {
+    const h = await openWorkflowStore(getEnv());
+    try {
+        const j = await job(h, script());
+        const pause_id = await pauseVisit(h, j);
+        const readDefinition = j.host.store.readDefinition.bind(j.host.store);
+        const own = vi.spyOn(j.host.store, "readDefinition").mockImplementation(async id => ({ ...await readDefinition(id), toolsSandboxKind: "dedicated" }));
+        let answer;
+        j.host.sandboxScripts = async (id, workflow) => { expect([id, workflow]).toEqual([j.workflowId, "own"]); return answer; };
+        for (const [given, code, message] of [[null, "WORKFLOW_SANDBOX_UNKNOWN", /gives no answer now.*The run stays paused/], [false, "WORKFLOW_SCRIPTS_NOT_IN_SANDBOX", /\(prepare, send\)\. The run stays paused/]]) {
+            answer = given;
+            expect(await j.update({ pause_id })).toMatchObject({ ok: false, error: { code, message: expect.stringMatching(message) } });
+            expect((await j.read()).run).toMatchObject({ status: "paused", pauseReason: "tool_changed" });
+        }
+        // The portal of the owner need not know. The worker that applies the request asks again.
+        answer = null;
+        expect(await updateWorkflowForPerson({ operation: "readmit", operation_id: "accept", pause_id, reason: "Approved" },
+            { actor: { kind: "user", ...owner }, host: j.host, workflowSessionId: j.workflowId })).toMatchObject({ status: "paused", pending: true });
+        const messageId = JSON.parse(j.queued.at(-1)[2]).clientMessageIds[0];
+        await expect(processOwnerReadmission(j.host, j.parent, messageId)).rejects.toMatchObject({ code: "WORKFLOW_SANDBOX_UNKNOWN" });
+        answer = true;
+        await processOwnerReadmission(j.host, j.parent, messageId);
+        expect((await j.read()).run.status).toBe("running");
+        own.mockRestore();
+    } finally { await h.stop(); }
+});
+
+it("a person's resume in a sandbox needs the same sure answer, and a pause and a run on the worker need none", { timeout }, async () => {
+    const h = await openWorkflowStore(getEnv());
+    try {
+        const j = await job(h, script());
+        const command = (operation, id) => controlWorkflowRun(j.host, j.workflowId, { operation, runId: null, reason: null }, { actor: { kind: "user", ...owner }, operationId: id });
+        const asked = [];
+        let answer = null;
+        j.host.sandboxScripts = async (...of) => { asked.push(of); return answer; };
+        await command("pause", "pause-1");
+        expect((await command("resume", "resume-1")).receipt.status).toBe("admitted");
+        expect(asked, "its tools are on the worker").toEqual([]);
+
+        const readRun = j.host.store.readRun.bind(j.host.store);
+        const own = vi.spyOn(j.host.store, "readRun").mockImplementation(async id => ({ ...await readRun(id), toolsSandboxKind: "dedicated" }));
+        await command("pause", "pause-2");
+        await expect(command("resume", "resume-2")).rejects.toMatchObject({ code: "WORKFLOW_SANDBOX_UNKNOWN" });
+        answer = false;
+        await expect(command("resume", "resume-2")).rejects.toMatchObject({ code: "WORKFLOW_SCRIPTS_NOT_IN_SANDBOX" });
+        expect((await readRun((await j.read()).run.runId)).status).toBe("paused");
+        answer = true;
+        expect((await command("resume", "resume-2")).receipt.status).toBe("admitted");
+        expect(asked).toEqual(Array(3).fill([j.workflowId, "own"]));
+        answer = null;
+        expect(await command("resume", "resume-2"), "a repeat asks nothing").toMatchObject({ replayed: true });
+        own.mockRestore();
+    } finally { await h.stop(); }
+});
+
+it("a resume counts only for the pause that its sandbox was asked for, and a repeat gets its first answer", { timeout }, async () => {
+    const h = await openWorkflowStore(getEnv());
+    try {
+        const j = await job(h, script());
+        const command = (operation, id) => controlWorkflowRun(j.host, j.workflowId, { operation, runId: null, reason: null }, { actor: { kind: "user", ...owner }, operationId: id });
+        const status = async () => (await j.read()).run.status;
+        const { store } = j.host;
+        const readRun = store.readRun.bind(store), setRunPaused = store.setRunPaused.bind(store);
+        vi.spyOn(store, "readRun").mockImplementation(async id => ({ ...await readRun(id), toolsSandboxKind: "dedicated" }));
+        const asked = [];
+        let answer = true;
+        j.host.sandboxScripts = async () => { asked.push(answer); return answer; };
+        /** Something that another person does between the question and the write of the resume. */
+        const meanwhile = action => vi.spyOn(store, "setRunPaused").mockImplementationOnce(async input => { await action(); return await setRunPaused(input); });
+
+        // The resume saw a run that goes on. The pause comes before its write, and the sandbox gives no answer now.
+        answer = null;
+        meanwhile(() => setRunPaused({ workflowSessionId: j.workflowId, runId: j.runId, pause: true, operationId: "pause-1", requestSha256: "p1", actor: { kind: "user", ...owner }, reason: null }));
+        await expect(command("resume", "resume-1")).rejects.toMatchObject({ code: "WORKFLOW_SANDBOX_UNKNOWN" });
+        expect([await status(), asked]).toEqual(["paused", [null]]);
+
+        // The same with a sandbox that says yes: the resume asks and goes on.
+        answer = true;
+        await command("resume", "resume-2");
+        meanwhile(() => setRunPaused({ workflowSessionId: j.workflowId, runId: j.runId, pause: true, operationId: "pause-2", requestSha256: "p2", actor: { kind: "user", ...owner }, reason: null }));
+        expect((await command("resume", "resume-3")).receipt.status).toBe("admitted");
+        expect(asked).toEqual([null, true, true]);
+
+        // Its answer was lost, and somebody paused again. A repeat asks nothing and changes nothing.
+        await command("pause", "pause-3");
+        answer = null;
+        expect(await command("resume", "resume-3")).toMatchObject({ replayed: true, receipt: { status: "admitted" } });
+        expect([await status(), asked.length]).toEqual(["paused", 3]);
+    } finally { vi.restoreAllMocks(); await h.stop(); }
 });
 
 it("a portal approval cannot be changed to a different revision or consumed by a competing coordinator command", { timeout }, async () => {

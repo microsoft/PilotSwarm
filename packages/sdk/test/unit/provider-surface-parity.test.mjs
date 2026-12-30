@@ -863,10 +863,12 @@ test("no provider budget operation is missing from the capability list", () => {
         "an operation on a provider budget path is not in CAPABILITIES — add it, with its MCP and agent tools",
     );
 
-    // By name, for a sixteenth capability parked on some other path. Two
-    // operations read as budget-shaped and are not: they are the model catalog,
-    // which predates budgets and answers what a deployment can run, not who pays.
-    const notBudget = ["getModelsByProvider", "getDefaultModel"];
+    // By name, for a sixteenth capability parked on some other path. Four
+    // operations read as budget-shaped and are not: the two model catalog reads
+    // predate budgets and answer what a deployment can run, not who pays; the
+    // two ToolsSandbox default operations manage sandbox placement defaults,
+    // not provider budgets.
+    const notBudget = ["getModelsByProvider", "getDefaultModel", "getToolsSandboxDefaults", "setToolsSandboxDefault"];
     for (const name of notBudget) {
         assert.ok(
             OPERATIONS.some((op) => op.name === name),

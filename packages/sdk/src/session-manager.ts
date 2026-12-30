@@ -1,3 +1,4 @@
+import { foldersOfPod, onlyOptionalFoldersDiffer, sandboxFoldersRevision, startedWithoutFolders } from "./tools-sandbox-workspace.js";
 import { CapabilityCatalog, capabilityHash, ownedAndStaticCapabilityInventory, withWorkflowsOn, capabilityOwnership, visibleCapabilitySource, parseCapabilityRef, resolveCapabilitySource, workspaceCapabilityHits, type CapabilitySelection, type CapabilitySource, type CapabilityState } from "./capability-catalog.js";
 import { identityRegistry, isBuiltinToolDefinition, packageToolOrigin, mcpCanonicalServerId as mcpCanonicalServerIdFor, mcpDeclaredToolNames, mcpPublishedBinding, mcpStdioRunAsConflict, mcpTransportBindingOf } from "./identity-registry.js";
 import { boundSessionIdentity, resolveSessionIdentityId, storedIdentityBinding } from "./identity-sessions.js";
@@ -9,15 +10,15 @@ import { bindCapabilities, nextCapabilityState, validatePackageRequest } from ".
 import { mcpAllowlistAdmits, mcpServerServesIdentity, type McpAllowlistAgent } from "./mcp-loader.js";
 import { baseAgentInstructions, resolveBaseAgentPolicy } from "./base-agent-policy.js";
 import { NativeTaskAccess, NATIVE_SYNCHRONOUS_TOOLS, NATIVE_TASK_NAMES, type NativeTaskName, type NativeTaskTools } from "./native-task-policy.js";
-import { linkSkillFolders, resolveWorkspaceAdoption, RepoAgentAccess, type AdoptionSource } from "./workspace-repo-agents.js";
-import { attachedFoldersOf, resolveWorkspaceLoads } from "./workspace-loads.js";
+import { linkSkillFolders, materializeManagedAdoptionSnapshot, removeManagedAdoptionSnapshot, resolveWorkspaceAdoption, keepOfferedAdoption, RepoAgentAccess, type AdoptionSource, type AdoptionSourceKind } from "./workspace-repo-agents.js";
+import { attachedFoldersOf, parseSkillFile, resolveWorkspaceLoads } from "./workspace-loads.js";
 import { withWorkspaceLoad } from "./capability-catalog.js";
-import { NATIVE_BUILTIN_AGENTS, NATIVE_EXCLUDED_TOOLS, UNADOPTED_RUNTIME_TOOLS, nativeSubagentGuidance, nativeSubagentDefinitions, nativeSubagentHooks, guardNativeExternalTools, limitNativeAgents, nativeWorkflowToolLimit, assertNativeMcpSelection, assertNativeMcpEntries } from "./native-subagents.js";
+import { NATIVE_BUILTIN_AGENTS, NATIVE_EXCLUDED_TOOLS, UNADOPTED_RUNTIME_TOOLS, nativeSubagentGuidance, sandboxNativeTaskGuidance, nativeSubagentDefinitions, nativeSubagentHooks, guardNativeExternalTools, limitNativeAgents, nativeWorkflowToolLimit, assertNativeMcpSelection, assertNativeMcpEntries } from "./native-subagents.js";
 import type { FeatureFlagCache } from "./feature-flag-cache.js";
 import { createFeatureTools, FEATURE_OPERATION_SPECS } from "./feature-tools.js";
 import { createMotdTools, MOTD_OPERATION_SPECS, type MotdArtifactImage } from "./motd-tools.js";
 import { MotdError, MOTD_IMAGE_MAX_BYTES, type MotdImageInput, type MotdViewer } from "./motd-store.js";
-import { FeatureFlagError, isAlwaysOn, type FeatureOwner } from "./feature-flags.js";
+import { FeatureFlagError, TOOLS_SANDBOX_FEATURE, isAlwaysOn, type FeatureOwner } from "./feature-flags.js";
 import { createDecideTool, createDecisionCatalogReader, DECIDE_TOOL_NAME, type DecideToolHost, type DecisionCatalogSnapshot } from "./decision-tools.js";
 import type { FeatureViewer } from "./feature-store.js";
 import type { SectionOverride, SessionConfig, SystemMessageConfig, Tool } from "@github/copilot-sdk";
@@ -41,19 +42,21 @@ import {
 import { parseCopilotSdkVersionEnv, resolveCopilotSdkVersion, type CopilotSdkVersion } from "./copilot-sdk-version.js";
 import { CopilotRuntimeMonitor, COPILOT_RUNTIME_EXIT_MARKER, describeCopilotRuntimeExit, transportLossMessage, type CopilotRuntimeExit } from "./copilot-runtime-monitor.js";
 import { runtimeMetrics } from "./runtime-metrics.js";
-import { ManagedSession, TASK_CANCEL_WAIT_MS, type LostRuntimeShells } from "./managed-session.js";
+import { ManagedSession, SET_SESSION_WORKSPACE_IN_SANDBOX_DESCRIPTION, TASK_CANCEL_WAIT_MS, type LostRuntimeShells } from "./managed-session.js";
 import { killListedShells, listedShellTask, type ListedShell, type ProcessIdentity } from "./process-tree.js";
 import { isPinnedAgentPackageId, pinnedAgentPackageId } from "./agent-package-pins.js";
 import { readWorkflowPackagePins, refuseLostWorkflowTool, retryWorkflowPackageCheck, withoutWorkflowPackageCheck, workflowUnavailableToolMessages, WorkflowPackageCheckError, type WorkflowCapabilitySnapshot, type WorkflowToolLabels } from "./workflow/package-pins.js";
 import { discardLocalDir, removeLocalSessionDir, type SessionStateStore } from "./session-store.js";
-import { callChangesWorkingFolder, sameFolder, sameWorkingFolder, workingFolderOf } from "./workspace-check.js";
-import { workspaceReleaseReason, prepareWorkspace, prepareWorkspaceExtras,
-    applyWorkspaceDefaults, readWorkflowWorkspace, workflowWorkspaceDefaults, workflowWorkspaceDefaultsSnapshot,
+import { callChangesWorkingFolder, sameFolder, sameWorkingFolder, scanSandboxHomeFolder } from "./workspace-check.js";
+import { workspaceReleaseReason, readWorkflowWorkspace, workflowWorkspaceDefaultsSnapshot,
     workflowWorkspaceSnapshot } from "./workspace.js";
+import { attachSessionFolders, foldersOfSession, heldFolderOf, sandboxOfSession } from "./session-folders.js";
 import { SESSION_STATE_MISSING_PREFIX, type AbortTurnResult, type ManagedSessionConfig, type SerializableSessionConfig, type WorkspaceAdopt, type WorkspaceProvider } from "./types.js";
 import type { ModelDescriptor, ModelProviderRegistry, ToolCatalogCapability } from "./model-providers.js";
 import { applyReasoningEffortToProviderConfig, catalogModelNames, providerTypeUsesWorkloadIdentity } from "./model-providers.js";
-import { clipDescription, sessionCanReadWorkerDisk } from "./skills.js";
+import { clipDescription, sessionCanReadWorkerDisk, SKILL_METADATA_FILES, skillsIndexLines } from "./skills.js";
+import { SKILL_FILES_CALL } from "./tools-sandbox-call-end.js";
+import { copySkillFilesToSandbox, formatSandboxSkillNote } from "./tools-sandbox-skill-files.js";
 import { identityFactsDisabledError, identityOwnerTokenToolNames } from "./identity-sessions.js";
 import { createFactTools } from "./facts-tools.js";
 import { createToolFactsAccessor } from "./tool-facts-accessor.js";
@@ -67,8 +70,9 @@ import { captureWorkflowAgentStepBinding, workflowAgentGrantedToolNames, workflo
 import { CapabilityGrantError, isCapabilityToolGrant, isToolCeiling } from "./tool-grant.js";
 import type { WorkflowIRAgent } from "./workflow/compiler.js";
 import type { WorkflowAgentDefinition } from "./workflow/agent-host.js";
-import { COPILOT_NATIVE_TOOL_NAMES } from "./reserved-tool-names.js";
+import { COPILOT_NATIVE_TOOL_NAMES, WORKFLOW_SCRIPT_CALL_NAME } from "./reserved-tool-names.js";
 import { createWorkflowToolExecutor, type WorkflowToolExecutor } from "./workflow/tool-executor.js";
+import type { WorkflowScriptSandbox } from "./workflow/sandbox-runner.js";
 import type { WorkflowScriptInvocation } from "./types.js";
 import { WORKFLOW_CONTEXT_STUB, WORKFLOW_INSIDE_LIMITS_GUIDANCE, WORKFLOW_SKILLS_DIR, WORKFLOW_TEST_MODE_SKILLS_DIR, withWorkflowSkillsListed, workflowAwareSchedulingTool, workflowSessionGuidance, type WorkflowContextMode } from "./workflow/guidance.js";
 import { workflowTestModeFromEnv } from "./workflow/test-mode-switch.js";
@@ -77,8 +81,22 @@ import { workflowDefinitionMcpPermission, workflowDefinitionMcpToolFilters } fro
 import { createGraphTools } from "./graph-tools.js";
 import { createInspectTools, NO_VIEWER, type InspectViewer } from "./inspect-tools.js";
 import { holdsManagerBundle } from "./agent-manager-tools.js";
+import { WorkflowStoreError } from "./workflow/store-primitives.js";
+import { SYSTEM_WORKFLOW_LOCKED, isSystemWorkflowManagerSession } from "./workflow/system-workflow-policy.js";
 import { createProviderTools, holdsProviderTools } from "./provider-tools.js";
 import { PROVIDER_REMOVED_MODEL_SOURCE } from "./provider-budgets.js";
+import { ToolsSandboxProviderRegistry, type ToolsSandboxProviderRegistryView } from "./null-tools-sandbox.js";
+import { AdminContributionRegistry } from "./tools-sandbox-admin.js";
+import {
+    CatalogToolsSandboxManagementStore,
+    ToolsSandboxManagementService,
+    type ToolsSandboxCallerPrincipal,
+} from "./tools-sandbox-management.js";
+import {
+    createToolsSandboxTools,
+    holdsToolsSandboxAdminTools,
+    TOOLS_SANDBOX_TOOL_NAMES,
+} from "./tools-sandbox-tools.js";
 import { attachWorkloadIdentity } from "./wif-credentials.js";
 import { pinToolsNeverDefer } from "./tool-pinning.js";
 import type { SessionCatalog } from "./cms.js";
@@ -89,8 +107,101 @@ interface SpawnToolAuthority {
     owner: WorkflowToolBinding["owner"] | null;
 }
 import { evaluateRoleObservation, evaluateSessionAccess, isOwnerOnlyArtifact, systemSessionsReadable } from "../api/src/session-authz.js";
-import { ownerOnlyArtifactMessage } from "./artifact-tools.js";
+import { ARTIFACT_TRUSTED_CONTROL_TOOL_NAMES, ownerOnlyArtifactMessage } from "./artifact-tools.js";
 import { validateAdminScope, type AdminScope } from "../api/src/admin-scope.js";
+import {
+    NULL_TOOLS_SANDBOX_PROVIDER_ID,
+    ToolsSandboxError,
+    ToolsSandboxProviderError, canonicalizeJsonRfc8785, stripUndefinedSchemaFields,
+    TOOLS_SANDBOX_PROVIDER_ERROR_RETRYABLE,
+    buildToolsSandboxCatalogRef,
+    computeToolsSandboxCatalogDigest,
+    validateToolsSandboxProfile,
+    type ToolsSandboxBinding,
+    type ToolsSandboxManagedResult,
+    type ToolsSandboxCatalog,
+    type ToolsSandboxProfileSnapshot,
+    type ToolsSandboxProfile,
+    type ToolsSandboxWorkspace,
+    isToolsSandboxError,
+    sandboxHomeFolder,
+} from "./tools-sandbox.js";
+import {
+    BASH_BUILT_IN_TOOL_NAMES,
+    EMPTY_MANAGED_TOOL_SCHEMA,
+    MANAGED_SANDBOX_CANCEL_CALL_TOOL,
+    MANAGED_SANDBOX_READ_OUTPUT_TOOL,
+    POWERSHELL_BUILT_IN_TOOL_NAMES,
+    WINDOWS_EXTRA_KNOWN_BUILT_IN_TOOL_NAMES,
+    boundWorkerToolResult,
+    buildToolsSandboxRoutingTable, MANAGED_KNOWN_BUILT_IN_TOOL_NAMES,
+    deriveInjectiveAgentCallId,
+    filterManagedCustomAgents,
+    formatManagedToolResultForModel,
+    listNamesTool,
+    mcpToolNames,
+    prepareManagedToolsForSdkVersion,
+    READ_ONLY_NATIVE_TASK,
+    readManagedOutputPage,
+    resolveChildToolsSandboxInheritance,
+    selectToolsSandboxToolFamily,
+    type MissingAgentTool,
+    type RegisteredToolCandidate,
+    type ToolsSandboxExecutorCapabilities,
+    type ToolsSandboxRoutingTable,
+    type ToolsSandboxSessionBindingView,
+    type ToolsSandboxToolFamily,
+} from "./tools-sandbox-routing.js";
+import {
+    ToolsSandboxDispatcher,
+    hashEffectiveGrants,
+    type ManagedToolCallJournalStore,
+    type ToolsSandboxAuthorityBindingRow,
+    type ToolsSandboxAuthoritySandboxRow,
+    type ToolsSandboxAuthorityStore,
+    type ToolsSandboxRunningDefinitions,
+    type ToolsSandboxTurnDefinitions,
+    type ToolsSandboxWriterLeaseStore,
+    encodeToolsSandboxSourceCallId,
+    type WorkflowStepOfCall,
+} from "./tools-sandbox-journal.js";
+import { EARLIER_CALLS_LISTED } from "./tools-sandbox-earlier-calls.js";
+import { findOverlappingWorkerRoots } from "./tools-sandbox-windows-path.js";
+import { declaredBuiltInTool } from "./tools-sandbox-text-tools.js";
+
+export interface ToolsSandboxOpenListedProfiles {
+    readonly providerId: string;
+    readonly profiles: readonly ToolsSandboxProfile[];
+}
+
+export interface ToolsSandboxSessionOpenCapabilities {
+    readonly capabilities: ToolsSandboxExecutorCapabilities;
+    readonly listedProfiles?: ToolsSandboxOpenListedProfiles | null;
+    /** The profile revision that the capabilities belong to; absent: the revision of the binding. */
+    readonly profileRevision?: string | null;
+    readonly profileSnapshot?: ToolsSandboxProfileSnapshot | null;
+}
+
+export interface ToolsSandboxRuntimeWiring {
+    readonly providers: ToolsSandboxProviderRegistry | ToolsSandboxProviderRegistryView;
+    readonly authority: ToolsSandboxAuthorityStore;
+    readonly journal: ManagedToolCallJournalStore;
+    readonly writerLeases: ToolsSandboxWriterLeaseStore;
+    readonly ownerId?: string;
+    /** Carries out the stop of this sandbox at once, instead of with the next pass of the Cleanup run. Never throws. */
+    readonly releaseStoppedSandbox?: (sandboxId: string) => void;
+    readonly describeWorkspace?: (
+        sessionId: string,
+        binding: ToolsSandboxSessionBindingView,
+        sessionWorkspace?: import("./types.js").SessionWorkspace | null,
+        sessionDefaults?: import("./types.js").WorkspaceDefaultsRecord | null,
+    ) => Promise<ToolsSandboxWorkspace | null | undefined>;
+    readonly resolveSessionOpenCapabilities?: (
+        sessionId: string,
+        binding: ToolsSandboxSessionBindingView,
+        opts?: { readonly toolFamily?: ToolsSandboxToolFamily },
+    ) => Promise<ToolsSandboxSessionOpenCapabilities>;
+}
 
 /**
  * How long a resolved inspect viewer may be reused before it is looked up
@@ -718,6 +829,8 @@ export interface WorkspaceFingerprintPart {
     adopt: WorkspaceAdopt | null;
     /** Hash of the adopted repo agents and skills; absent when none are adopted. */
     repoAgentHash?: string;
+    /** Tool sandboxes can write the folder; the CLI gets other options then. */
+    sandboxWritable?: boolean;
 }
 
 /**
@@ -790,10 +903,11 @@ export function identityMcpToolPermitted(servers: Record<string, { tools?: unkno
  * session is not declared is unknown to the CLI, so a call the model guesses anyway never reaches its handler. Every tool
  * without a limit.
  */
-export function workflowLimitedSdkTools<T extends { name: string }>(tools: T[], allowlist: readonly string[] | null): T[] {
+export function workflowLimitedSdkTools<T extends { name: string }>(tools: T[], allowlist: readonly string[] | null,
+    namesOf: (name: string) => readonly string[] = (name) => [name]): T[] {
     if (!allowlist) return tools;
     const names = new Set(allowlist);
-    return tools.filter(tool => names.has(tool.name) || names.has(`custom:${tool.name}`));
+    return tools.filter(tool => listNamesTool(names, namesOf(tool.name)));
 }
 
 export function buildBindingFingerprintInput(parts: {
@@ -816,6 +930,10 @@ export function buildBindingFingerprintInput(parts: {
     sdkVersion?: CopilotSdkVersion;
     /** SHA-256 hash of per-session GitHub token on v2 shared-runtime sessions. */
     sessionTokenHash?: string;
+    /** SHA-256 hash of rendered managed instruction texts so a handle built from other text is never reused. */
+    managedInstructionHash?: string;
+    /** Fingerprint of a managed session's routing table: a tool can change its execution class and keep its declaration. */
+    toolsSandboxRouting?: string;
 }): Record<string, unknown> {
     return {
         capabilityFingerprint: parts.capabilityFingerprint,
@@ -829,6 +947,8 @@ export function buildBindingFingerprintInput(parts: {
         tools: parts.tools,
         ...(parts.sdkVersion ? { sdkVersion: parts.sdkVersion } : {}),
         ...(parts.sessionTokenHash ? { sessionTokenHash: parts.sessionTokenHash } : {}),
+        ...(parts.managedInstructionHash ? { managedInstructionHash: parts.managedInstructionHash } : {}),
+        ...(parts.toolsSandboxRouting ? { toolsSandboxRouting: parts.toolsSandboxRouting } : {}),
         ...(parts.availableTools ? { availableTools: parts.availableTools } : {}),
         // A Base V1 session's skill directories are not otherwise in its identity (V2's sdkSkillDirectories are): turning
         // Workflows on gives the CLI the Workflow skill directory, so the session needs a fresh handle.
@@ -838,6 +958,7 @@ export function buildBindingFingerprintInput(parts: {
                 path: parts.workspace.path,
                 adopt: parts.workspace.adopt,
                 ...(parts.workspace.repoAgentHash ? { repoAgentHash: parts.workspace.repoAgentHash } : {}),
+                ...(parts.workspace.sandboxWritable ? { sandboxWritable: true } : {}),
             },
         } : {}),
     };
@@ -948,22 +1069,441 @@ export function withDurableFoldersNote(message: SystemMessageConfig | undefined,
     return message;
 }
 
+/** The tool that changes files, in each family of the Copilot CLI's built-in tools. */
+const EDIT_TOOL_OF_FAMILY: Readonly<Record<ToolsSandboxToolFamily, string>> = { standard: "edit", codex: "apply_patch" };
+/** A list of a session's built-in tools without one of these is not a real one. */
+const EDIT_AND_SEARCH_TOOLS: ReadonlySet<string> = new Set(["edit", "create", "grep", "apply_patch", "rg"]);
+
+/** Said to an agent whose prompt holds a skill with files, in a session with a sandbox. */
+const PRELOADED_SKILL_FILES_IN_SANDBOX = "A skill above that names files of its own (scripts, references) has them on another machine. "
+    + "Call load_skill with the name of the skill before you use such a file: it copies them into your sandbox and answers the folder.";
+
+const MANAGED_FILE_AND_SEARCH_TOOL_NAMES = new Set<string>([
+    "view",
+    "edit",
+    "create",
+    "apply_patch",
+    "git_apply_patch",
+    "str_replace_editor",
+    "glob",
+    "grep",
+    "rg",
+    "semantic_code_search",
+    "search_code_subagent",
+]);
+
+function formatManagedWindowsSandboxHint(admittedNames: ReadonlySet<string>): string {
+    const editTool = admittedNames.has("edit")
+        ? "the edit tool"
+        : (admittedNames.has("apply_patch")
+            ? "the apply_patch tool"
+            : (admittedNames.has("str_replace_editor")
+                ? "the str_replace_editor tool"
+                : (admittedNames.has("git_apply_patch")
+                    ? "the git_apply_patch tool"
+                    : null)));
+    const crlfGuidance = editTool
+        ? `Set-Content and Out-File write CRLF; to keep a file's line endings, use ${editTool} or write with -NoNewline and explicit \\n.`
+        : "Set-Content and Out-File write CRLF; to keep a file's line endings, write with -NoNewline and explicit \\n.";
+    return `The tool sandbox runs Windows: use PowerShell 7 for shell commands, and map workspace paths with C: and backslashes (for example /ws/git/x is C:\\ws\\git\\x). To return a program's exit code, end the command with \`exit $LASTEXITCODE\`. ${crlfGuidance}`;
+}
+
+/**
+ * Stable one-line prompt note appended for managed Windows ToolsSandbox
+ * sessions (carried via `executorCapabilities.sandboxOs`, never a profile key).
+ * Base form omits any edit-tool clause; `formatManagedBuiltInToolHint` adds
+ * the admitted file-edit tool dynamically (`the edit tool` or `the apply_patch tool`)
+ * when an edit-capable tool is admitted.
+ */
+export const MANAGED_WINDOWS_SANDBOX_HINT = formatManagedWindowsSandboxHint(new Set());
+
+/**
+ * Format a concise file/search built-in tool hint naming the exact file and
+ * search built-in tools offered by a managed sandbox session so models do not
+ * try CLI-prompted file/search tool names outside this session's tool family,
+ * without forbidding other offered tools such as artifacts, bash, or sub-agents.
+ * When `opts.sandboxOs === "windows"`, includes a stable one-line Windows
+ * sandbox note naming PowerShell 7, `C:\` workspace paths, and the admitted
+ * file-edit tool (`edit` or `apply_patch`).
+ * Returns null when no file/search built-ins are admitted and the sandbox is not Windows.
+ */
+export function formatManagedBuiltInToolHint(
+    admittedBuiltInNames: Iterable<string>,
+    opts?: { readonly sandboxOs?: "linux" | "windows" },
+): string | null {
+    const admittedSet = new Set(admittedBuiltInNames);
+    const names = [...admittedSet]
+        .filter((name) => MANAGED_FILE_AND_SEARCH_TOOL_NAMES.has(name))
+        .sort();
+    const isWindows = opts?.sandboxOs === "windows";
+    const fileHint = names.length > 0
+        ? (() => {
+            const ignoredExamples = ["apply_patch", "rg"].filter((name) => !names.includes(name));
+            const exampleClause = ignoredExamples.length > 0
+                ? ` (for example ${ignoredExamples.join(" or ")})`
+                : "";
+            return `For files and search, use the tools offered here (${names.join(", ")}); ignore other built-in file or search tool names that instructions mention${exampleClause}. All other offered tools work as usual.`;
+        })()
+        : null;
+    if (isWindows) {
+        const windowsHint = formatManagedWindowsSandboxHint(admittedSet);
+        return fileHint ? `${fileHint} ${windowsHint}` : windowsHint;
+    }
+    return fileHint;
+}
+
+/**
+ * Prompt note about background commands in a managed sandbox session. The CLI on the Worker does not know a command that
+ * runs in the sandbox, so it sends no notification when one ends and does not keep the turn open for it, although its own
+ * prompt and tool descriptions promise both. `offeredNames` are the tools that the session offers. Null when the profile
+ * has no background support or the session cannot read a background command.
+ *
+ * The CLI also leaves its own guide for bash out of the prompt when the tool runs elsewhere. So the note says how to start
+ * and stop a server, and which commands the tool refuses. Not for a sub-agent: it cannot use mode "async".
+ */
+export function formatManagedBackgroundCommandHint(
+    offeredNames: Iterable<string>,
+    opts?: { readonly supportsBackground?: boolean; readonly noFolders?: boolean; readonly subAgent?: boolean },
+): string | null {
+    const offered = new Set(offeredNames);
+    // Without a folder nothing outlives the sandbox, so the agent stays with the command.
+    if (opts?.noFolders) offered.delete("wait");
+    const read = ["read_bash", "read_powershell"].find((name) => offered.has(name));
+    if (opts?.supportsBackground !== true || !read) return null;
+    // The read tools of the Copilot CLI take at most 600 seconds, and the turn has its own limit, so a long job needs the
+    // durable wait. A running job keeps the sandbox up. After its end an idle sandbox can stop, and its shells end with it.
+    const longer = offered.has("wait")
+        ? `Use the wait tool only when one ${read} call is not long enough, and only for a command that writes such a file. `
+        : `Then call ${read} again until it ends. `;
+    const servers = !opts.subAgent && offered.has("bash") && offered.has("stop_bash")
+        ? "Start a server with mode \"async\", not with &, and stop it with stop_bash: pkill, killall and kill with a variable are refused. "
+        : "";
+    return servers
+        + "Background commands in this session work differently from what other instructions and tool descriptions say: "
+        + "you get no notification when one ends, and your turn does not wait for it. "
+        + `To wait for a result, call ${read} with a long delay (up to 600 seconds); it returns as soon as the command ends. `
+        + (opts.noFolders
+            ? "The sandbox can stop soon after the command ends, and then its output and all files are lost, because this session has no folder. "
+                + "Read the output before you end your turn, and put what is needed later in your answer or save it with write_artifact and content. "
+            : "Always start a command that can take more than 10 minutes, or whose result can be needed after this turn, so that it "
+                + "writes its output and its exit code to a new file in your working folder, not in a temporary or session folder: "
+                + "the sandbox can stop soon after the command ends, and output that you have not read is then lost. ")
+        + longer
+        + `Do not end your turn while the user still expects the result: nothing wakes you later${offered.has("wait") ? " unless you use the wait tool" : ""}. `
+        + "If the user only wants the command started, "
+        + "say that it is running and that you will not report its end on your own: they can ask you for the result later.";
+}
+
+/** Prompt note for a session with its own sandbox that can change its folders: what ends, while the agent can still save it. */
+const SANDBOX_RESTART_NOTE = "If you change the folders of this session with set_session_workspace, also an extra folder, "
+    + "end your turn after it. The sandbox then restarts with the new folders: running programs end and /tmp is empty.";
+export const SANDBOX_NEW_FOLDERS_NOTE = `${SANDBOX_RESTART_NOTE} Before the change, copy what you still need from there to one of your folders.`;
+
+/** Prompt note for a session without folders: where its commands start, and that nothing there stays. */
+export const SANDBOX_NO_FOLDERS_NOTE = "This session has no folders. Its commands start in an empty, temporary folder of the sandbox. "
+    + "Run pwd to see its path, also when other instructions name another working directory. "
+    + "Everything in it is lost when the sandbox stops, which can happen soon after your last command. "
+    + "Put what is needed later in your answer, or save it with write_artifact and content.";
+
+/** The skills index of a sandboxed session for the skills in its folders. The words are those of the other indexes. */
+const FOLDER_SKILLS_INDEX_HEAD = "## Skills in your folders, available on demand\n\n"
+    + "They come from your user's folder, the folder of this sandbox in it, the repository, or a file that you loaded. Call `load_skill(name)` when a task matches one; "
+    + "the full instructions come back as the tool result. Load a skill once per session, before the work it covers.";
+
+/**
+ * Prompt note about the folders of a sandbox in which the agent can write only a part, such as the person's home folder.
+ * `paths` gives each folder's path. Null when there is no such folder.
+ */
+export function formatManagedFoldersHint(
+    folders: readonly { readonly name: string; readonly readOnly: boolean; readonly writableSubfolder?: string }[],
+    paths: Readonly<Record<string, string>>,
+    /** What the session loads from there by itself. */
+    loads: { readonly skills?: boolean; readonly agents?: boolean } = { skills: true, agents: true },
+): string | null {
+    const shown = folders.filter((folder) => folder.readOnly && paths[folder.name]);
+    const parts = shown.flatMap((folder) => folder.writableSubfolder ? [{ folder: paths[folder.name], write: path.join(paths[folder.name], folder.writableSubfolder) }] : []);
+    if (parts.length === 0) return null;
+    const others = shown.filter((folder) => !folder.writableSubfolder).map((folder) => paths[folder.name]);
+    const kinds = [...(loads.skills ? ["a skill"] : []), ...(loads.agents ? ["an agent"] : [])].join(" or ");
+    const loadedFrom = (write: string) => {
+        if (!kinds) return "";
+        const places = [
+            ...(loads.skills ? [`skills in ${path.join(write, ".github/skills/<name>/SKILL.md")} (it must start with the head --- name, description ---)`] : []),
+            ...(loads.agents ? [`agents in ${path.join(write, ".github/agents/<name>.agent.md")}`] : []),
+        ];
+        return `When your user wants ${kinds} for later sessions, write it there: ${places.join(", ")}. `
+            + "Every session of your user with this kind of sandbox loads them from its next turn on. You may also change the ones that are there. ";
+    };
+    return [
+        ...parts.map(({ folder, write }) => `You can read all of your user's own folder ${folder}. In it, you can write only in ${write}. `
+            + `Save files there, also when other instructions tell you to save them elsewhere in ${folder}. `
+            + `Files there stay after the sandbox stops, and your user's other sessions can read them. ${loadedFrom(write)}`
+            + `Only your user can change the rest of ${folder}, for example in the Workspace tab of the portal. If they ask you for such a change, `
+            + `${kinds && `or for ${kinds} in all their sessions, `}tell them to do it in that tab, and give them the path and the text.`),
+        ...(others.length > 0 ? [`You can only read ${others.join(", ")}.`] : []),
+    ].join(" ");
+}
+
+/**
+ * Prompt note that names the tools and MCP servers of the agent that this sandbox does not have. The agent's own
+ * instructions can ask for them, so without the note the agent looks for a tool that the session never offers.
+ * Null when the sandbox has everything.
+ */
+export function formatManagedMissingToolsHint(missing: {
+    readonly tools: readonly MissingAgentTool[];
+    readonly mcpServers: readonly string[];
+}): string | null {
+    const list = (names: readonly string[]) => [...new Set(names)].sort().join(", ");
+    const toolsWith = (reason: MissingAgentTool["reason"]) => missing.tools.filter((tool) => tool.reason === reason).map(({ name }) => name);
+    const wrong = toolsWith("wrong_definition");
+    const lists = ([["Missing tools", toolsWith("absent")], ["Missing MCP servers", missing.mcpServers],
+        ["Tools with a wrong definition in the sandbox", wrong]] as const)
+        .filter(([, names]) => names.length > 0)
+        .map(([label, names]) => `${label}: ${list(names)}.`);
+    if (lists.length === 0) return null;
+    // A Worker session starts the same MCP servers, and it has the tools that this worker has. Nothing is known about the rest.
+    const onWorker = list([...missing.tools.filter((tool) => tool.onWorker).map(({ name }) => name), ...missing.mcpServers]);
+    return "This session runs its tools in a sandbox that does not have everything your other instructions mention. "
+        + `${lists.join(" ")} `
+        + "Do not call them, search for them or rebuild them with shell commands. If the user's request needs one of them, "
+        + "say so at the start of your first answer, then do the part that works without it. "
+        + (wrong.length > 0 ? "Only an administrator can correct a wrong definition: say that too. " : "")
+        + (onWorker ? `A new session with its tools on the Worker has: ${onWorker}. Do not say this about any other tool.`
+            : "Do not say that a session with its tools on the Worker has them: this is not known.");
+}
+
+/**
+ * Fail-closed fallback handler for managed built-in override declarations when
+ * no active ToolsSandbox dispatcher wraps them.
+ */
+export function createManagedBuiltInOverrideHandler(toolName: string): () => Promise<never> {
+    return async () => {
+        throw new ToolsSandboxError({
+            code: "FORBIDDEN",
+            retryable: false,
+            message: `Managed built-in tool "${toolName}" requires an active ToolsSandbox dispatcher and cannot execute on the Worker.`,
+        });
+    };
+}
+
+/**
+ * Format operator-written profile notes from the pinned sandbox profile snapshot
+ * for managed sessions. Returns null when no non-empty notes exist.
+ */
+export function formatManagedSandboxProfileInstructions(
+    agentInstructions: string | null | undefined,
+): string | null {
+    if (typeof agentInstructions !== "string" || agentInstructions.includes("\u0000")) {
+        return null;
+    }
+    const trimmed = agentInstructions.trim();
+    if (trimmed.length === 0) return null;
+    return `Sandbox notes from the operator for this sandbox profile:\n${trimmed}`;
+}
+
+/**
+ * Pure read-side fallback for a managed sandbox whose row has no
+ * `profile_snapshot` yet (e.g. a brand-new Dedicated sandbox before its first
+ * allocation mint). Reads strictly from the profile list already fetched during
+ * this same session open (zero extra provider I/O, zero cache mutation) and
+ * requires an exact match on `providerId`, `profileId`, `profileRevision`, and
+ * `available !== false`, validated through `validateToolsSandboxProfile`.
+ */
+function resolveUnpinnedManagedProfile(
+    binding: Pick<ToolsSandboxSessionBindingView, "providerId" | "profileId" | "profileRevision" | "profileSnapshot"> | null | undefined,
+    listedProfiles: ToolsSandboxOpenListedProfiles | null | undefined,
+): ReturnType<typeof validateToolsSandboxProfile> | null {
+    if (!binding || binding.profileSnapshot) return null;
+    const { providerId, profileId, profileRevision } = binding;
+    if (!providerId || !profileId || !profileRevision) return null;
+    if (!listedProfiles || listedProfiles.providerId !== providerId || !Array.isArray(listedProfiles.profiles)) {
+        return null;
+    }
+    const match = listedProfiles.profiles.find((p) =>
+        Boolean(p)
+        && typeof p === "object"
+        && p.profileId === profileId
+        && p.revision === profileRevision
+        && p.available !== false);
+    if (!match) return null;
+    try {
+        return validateToolsSandboxProfile(match);
+    } catch {
+        return null;
+    }
+}
+
+/** The operator's notes of that profile (resolveUnpinnedManagedProfile). */
+export function resolveUnpinnedManagedProfileInstructions(
+    ...args: Parameters<typeof resolveUnpinnedManagedProfile>
+): string | null {
+    return resolveUnpinnedManagedProfile(...args)?.agentInstructions ?? null;
+}
+
+/**
+ * Append the managed sandbox offered file/search tool hint sentence, the notes
+ * about missing tools (`opts.missingTools`) and background commands (`opts.background`) and any operator-written
+ * profile notes from the pinned snapshot to a managed
+ * session's system message across append, replace, customize, and undefined modes.
+ * Never called for Worker ({ kind: "null" }) sessions.
+ */
+/**
+ * Compose the CLI `excludedTools` list for a managed ToolsSandbox session.
+ * Linux sessions keep the exact base `MANAGED_KNOWN_BUILT_IN_TOOL_NAMES` set
+ * (never adding Windows-only `list_powershell` / `write_powershell`), while
+ * Windows sessions also exclude `WINDOWS_EXTRA_KNOWN_BUILT_IN_TOOL_NAMES`.
+ */
+export function composeManagedCliExcludedTools(opts: {
+    readonly nativeEnabled: boolean;
+    readonly configExcludedTools?: readonly string[];
+    readonly routingTable: Pick<ToolsSandboxRoutingTable, "sandboxOs" | "excludedBuiltInTools" | "admittedManagedBuiltIns">;
+    readonly managedNativeTasksAdmitted: boolean;
+    readonly managedRuntimeBuiltInNames: Iterable<string>;
+    readonly workflowDefinitionMcpFilters?: readonly string[];
+}): string[] {
+    return [...new Set([
+        ...(opts.nativeEnabled ? NATIVE_EXCLUDED_TOOLS : ["task", ...UNADOPTED_RUNTIME_TOOLS]),
+        ...(opts.configExcludedTools ?? []),
+        // For managed sessions, exclude EVERY known/offered native built-in not admitted to the sandbox
+        // (and exclude `task` when no native task has admitted tools).
+        ...opts.routingTable.excludedBuiltInTools,
+        // Block native CLI built-ins by source prefix (`builtin:*` when native tasks are
+        // not admitted, or `builtin:<name>` for every known/offered/admitted built-in other than
+        // `task` when native tasks are admitted). Source-qualified `builtin:` exclusions leave
+        // `custom:<name>` sandbox overrides untouched while blocking native alias partners
+        // (such as `builtin:rg` when `custom:grep` is admitted) on both parent and sub-agents
+        // across Copilot SDK v1 and v2.
+        ...(!opts.managedNativeTasksAdmitted
+            ? ["builtin:*"]
+            : [...new Set([
+                ...MANAGED_KNOWN_BUILT_IN_TOOL_NAMES,
+                ...(opts.routingTable.sandboxOs === "windows" ? WINDOWS_EXTRA_KNOWN_BUILT_IN_TOOL_NAMES : []),
+                ...opts.managedRuntimeBuiltInNames,
+                ...opts.routingTable.excludedBuiltInTools,
+                ...opts.routingTable.admittedManagedBuiltIns.map((t) => t.name),
+            ])].filter((n) => n !== "task").map((n) => `builtin:${n}`)),
+        ...(!opts.managedNativeTasksAdmitted ? ["task"] : []),
+        ...(opts.workflowDefinitionMcpFilters ?? []),
+    ])];
+}
+
+interface ManagedPromptNoteOptions {
+    readonly sandboxOs?: "linux" | "windows";
+    readonly background?: string | null;
+    readonly missingTools?: string | null;
+    readonly folders?: string | null;
+    readonly newFolders?: string | null;
+    readonly skills?: string | null;
+}
+
+export function withManagedBuiltInToolHint(
+    message: SystemMessageConfig | undefined,
+    admittedBuiltInNames: Iterable<string>,
+    profileAgentInstructionsOrOpts?: string | null | ManagedPromptNoteOptions,
+    opts?: ManagedPromptNoteOptions,
+): SystemMessageConfig | undefined {
+    const profileAgentInstructions = typeof profileAgentInstructionsOrOpts === "string" || profileAgentInstructionsOrOpts == null
+        ? profileAgentInstructionsOrOpts
+        : undefined;
+    const hintOpts = profileAgentInstructionsOrOpts && typeof profileAgentInstructionsOrOpts === "object"
+        ? profileAgentInstructionsOrOpts
+        : opts;
+    const toolHint = formatManagedBuiltInToolHint(admittedBuiltInNames, hintOpts);
+    const profileNotes = formatManagedSandboxProfileInstructions(profileAgentInstructions);
+    const blocks = [toolHint, hintOpts?.missingTools, hintOpts?.folders, hintOpts?.newFolders, hintOpts?.background, hintOpts?.skills, profileNotes].filter((block): block is string => Boolean(block));
+    if (blocks.length === 0) return message;
+    const hint = blocks.join("\n\n");
+    if (!message || typeof message !== "object") {
+        return { mode: "append", content: hint } as SystemMessageConfig;
+    }
+    if ((message as any).mode === "customize") {
+        const sections = (message as any).sections ?? {};
+        const custom = sections.custom_instructions;
+        return {
+            ...(message as any),
+            sections: {
+                ...sections,
+                custom_instructions: {
+                    ...(custom ?? { action: "append" }),
+                    content: custom?.content ? `${custom.content}\n\n${hint}` : hint,
+                },
+            },
+        } as SystemMessageConfig;
+    }
+    if (typeof (message as any).content === "string") {
+        return {
+            ...(message as any),
+            content: (message as any).content ? `${(message as any).content}\n\n${hint}` : hint,
+        } as SystemMessageConfig;
+    }
+    return message;
+}
+
+/** d4m6: Single authoritative predicate deciding whether a session config belongs to a managed ToolsSandbox. */
+export function isManagedToolsSandboxSession(
+    config: Pick<ManagedSessionConfig, "isManagedToolsSandbox" | "toolsSandboxManaged"> | null | undefined,
+): boolean {
+    return config?.isManagedToolsSandbox === true || Boolean(config?.toolsSandboxManaged);
+}
+
+type AdoptedInstructionEntry = { file: string; content: string; applyTo?: string };
+
+/**
+ * Inject confined-read repository instructions into the system message for managed sessions.
+ * For `.github/instructions/*.instructions.md` files with `applyTo` frontmatter, preserves the `applyTo`
+ * glob scope in the section heading so the model applies scoped rules without the worker CLI opening files
+ * from a sandbox-writable folder (d4m7). Reports dropped instructions via `onDropped` when customize mode
+ * has no `custom_instructions` section.
+ */
+export function withManagedRepoInstructions(
+    message: SystemMessageConfig | undefined,
+    texts: AdoptedInstructionEntry[],
+    folder: string | undefined,
+    onDropped?: (dropped: AdoptedInstructionEntry[], reason: string) => void,
+): SystemMessageConfig | undefined {
+    const usable = texts.filter((text) => text.content.trim());
+    if (usable.length === 0 || !message || typeof message !== "object") return message;
+    const body = [
+        `# Repository instructions`,
+        `From ${folder ?? "the workspace"}.`,
+        ...usable.map((text) => `## ${text.file}${text.applyTo ? ` (applyTo: ${text.applyTo})` : ""}\n\n${text.content.trim()}`),
+    ].join("\n\n");
+    if ((message as any).mode === "customize") {
+        const sections = (message as any).sections ?? {};
+        const custom = sections.custom_instructions;
+        if (!custom) {
+            onDropped?.(usable, "system message customize mode has no custom_instructions section");
+            return message;
+        }
+        return {
+            ...(message as any),
+            sections: { ...sections, custom_instructions: { ...custom, content: `${custom.content ?? ""}\n\n${body}` } },
+        } as SystemMessageConfig;
+    }
+    if (typeof (message as any).content === "string") return { ...(message as any), content: `${(message as any).content}\n\n${body}` } as SystemMessageConfig;
+    return message;
+}
+
 export function withPersonalInstructions(
     message: SystemMessageConfig | undefined,
-    texts: Array<{ file: string; content: string }>,
+    texts: AdoptedInstructionEntry[],
     folder: string | undefined,
+    onDropped?: (dropped: AdoptedInstructionEntry[], reason: string) => void,
 ): SystemMessageConfig | undefined {
     const usable = texts.filter((text) => text.content.trim());
     if (usable.length === 0 || !message || typeof message !== "object") return message;
     const body = [
         `# Your own instructions`,
         `From your folder ${folder ?? ""}. Follow them unless the task or the repo's instructions say otherwise.`,
-        ...usable.map((text) => `## ${text.file}\n\n${text.content.trim()}`),
+        ...usable.map((text) => `## ${text.file}${text.applyTo ? ` (applyTo: ${text.applyTo})` : ""}\n\n${text.content.trim()}`),
     ].join("\n\n");
     if ((message as any).mode === "customize") {
         const sections = (message as any).sections ?? {};
         const custom = sections.custom_instructions;
-        if (!custom) return message;
+        if (!custom) {
+            onDropped?.(usable, "system message customize mode has no custom_instructions section");
+            return message;
+        }
         return {
             ...(message as any),
             sections: { ...sections, custom_instructions: { ...custom, content: `${custom.content ?? ""}\n\n${body}` } },
@@ -989,7 +1529,7 @@ export function withPersonalInstructions(
  */
 export function withWorkspaceChangeDeny(
     hooks: SessionConfig["hooks"],
-    change: { state: () => "none" | "requested" | "accepted"; noteRequested: () => void } | null,
+    change: { state: () => "none" | "requested" | "accepted"; noteRequested: () => void; extraFoldersToo?: boolean } | null,
 ): SessionConfig["hooks"] {
     if (!change) return hooks;
     return {
@@ -1012,8 +1552,9 @@ export function withWorkspaceChangeDeny(
             const result = await hooks?.onPreToolUse?.(input, invocation);
             // Only a change of the working folder ends the turn. A call that
             // changes extra folders only does not, so the calls after it run.
+            // In a sandbox it does too: the pod does not have them yet.
             if (input?.toolName === "set_session_workspace" && (result as any)?.permissionDecision !== "deny"
-                && callChangesWorkingFolder(input?.toolArgs)) {
+                && (change.extraFoldersToo || callChangesWorkingFolder(input?.toolArgs))) {
                 change.noteRequested();
             }
             return result;
@@ -1114,10 +1655,12 @@ const heldKey = (folder: { root: string; folder?: string }) => `${folder.root}\0
 export function attachedWorkspaceFolders(config: Pick<ManagedSessionConfig, "workspace" | "workspaceAttach">): HeldWorkspaceFolder[] {
     const attach = config.workspaceAttach;
     const workspace = config.workspace;
-    if (!attach || !workspace) return [];
+    if (!attach || (!workspace && !attach.managedSandboxPinned)) return [];
     const base = { rootSessionId: attach.rootSessionId ?? "", revision: attach.revision ?? 1, turnIndex: attach.turnIndex ?? 0 };
+    const workRoot = workspace ? workspace.root : attach.root;
+    const workFolder = workspace ? workspace.folder : attach.workingFolder;
     return [
-        { root: workspace.root, ...(workspace.folder ? { folder: workspace.folder } : {}), ...base },
+        { root: workRoot, ...(workFolder ? { folder: workFolder } : {}), ...base },
         ...(attach.extras ?? []).map((extra) => ({
             root: extra.root, ...(extra.folder ? { folder: extra.folder } : {}), attachment: extra.name, ...base,
         })),
@@ -1415,6 +1958,66 @@ export class ModelListUnavailableError extends Error {
     }
 }
 
+/** What the session of a sandbox needs from its binding and from the row of the sandbox. */
+function sandboxBindingView(binding: ToolsSandboxAuthorityBindingRow, sandbox: ToolsSandboxAuthoritySandboxRow): ToolsSandboxSessionBindingView {
+    return {
+        kind: binding.kind,
+        sandboxId: sandbox.sandboxId,
+        allocationId: sandbox.allocationId,
+        providerId: sandbox.providerId,
+        profileId: sandbox.profileId,
+        profileRevision: sandbox.profileRevision,
+        profileSnapshot: sandbox.profileSnapshot ?? null,
+        ownerId: sandbox.ownerId,
+        lifetime: sandbox.lifetime,
+        membershipState: binding.membershipState,
+        workspaceRef: sandbox.workspaceRef,
+        workspaceRevision: sandbox.workspaceRevision,
+    };
+}
+
+const LEFT_OUT_OF_POD = "the sandbox of this session runs without it, and has it after its next start if the folder can be reached then";
+
+/** Why the optional home, the only folder of a session, is not there now. */
+function homeAwayOf(error: unknown): { code: string; message: string } | null {
+    const code = isToolsSandboxError(error) ? (error.details as { missingHome?: string } | undefined)?.missingHome : undefined;
+    return code ? { code, message: (error as Error).message } : null;
+}
+
+/** The person's home among the attached folders of a session with a sandbox, with what this deployment adopts from it. */
+function attachedHome(attach: ManagedSessionConfig["workspaceAttach"]) {
+    if (attach?.homeIsWorkingFolder) return { root: attach.root, rootPath: attach.rootPath, path: attach.path, realPath: attach.realPath, adopt: attach.adopt };
+    const extra = attach?.home && attach.extras?.find((one) => one.name === attach.home!.name);
+    return extra ? { root: extra.root, rootPath: extra.rootPath, path: extra.path, realPath: extra.realPath, adopt: attach!.home!.adopt } : null;
+}
+
+/**
+ * The agents and skills that the sandboxes of this provider wrote in the person's home, as a source of their own. Only what
+ * the home itself may adopt, and never instructions. Null: the session has no such home.
+ */
+async function scanFolderOfSandboxProvider(attach: ManagedSessionConfig["workspaceAttach"], sandbox: { providerId: string; ownerId: string }): Promise<AdoptionSource | null> {
+    const home = attachedHome(attach);
+    const adopt = { agents: home?.adopt?.agents === true, skills: home?.adopt?.skills === true, instructions: false };
+    if (!home || (!adopt.agents && !adopt.skills)) return null;
+    const scan = await scanSandboxHomeFolder({
+        rootName: home.root, rootPath: home.rootPath, home: home.realPath, person: sandbox.ownerId,
+        folder: sandboxHomeFolder(sandbox.providerId), agents: adopt.agents, skills: adopt.skills,
+    });
+    return { kind: "sandbox", scan, adopt, attachPath: home.path };
+}
+
+/** An optional extra folder that this Worker attached and the pod of the session does not have is missing for the agent. */
+function leaveOutFoldersOfWorker(attach: NonNullable<ManagedSessionConfig["workspaceAttach"]>, pod: ToolsSandboxWorkspace): void {
+    const isThere = (extra: { name: string; required?: boolean }) => extra.required !== false || pod.folders.some((folder) => folder.name === extra.name);
+    const leftOut = (attach.extras ?? []).filter((extra) => !isThere(extra));
+    if (leftOut.length === 0) return;
+    attach.extras = attach.extras!.filter(isThere);
+    attach.extrasUnavailable = [...(attach.extrasUnavailable ?? []), ...leftOut.map((extra) => ({
+        name: extra.name, root: extra.root, ...(extra.folder ? { folder: extra.folder } : {}), code: "WORKSPACE_UNAVAILABLE",
+        message: LEFT_OUT_OF_POD,
+    }))];
+}
+
 /** Apply one pinned Workflow choice to a copied config and remove derived parent-folder state. */
 export function pinWorkflowWorkspaceConfig(
     source: ManagedSessionConfig,
@@ -1433,6 +2036,9 @@ export function pinWorkflowWorkspaceConfig(
     config.workspaceDefaults = pinned.defaults ? structuredClone(pinned.defaults) : null;
     return config;
 }
+
+/** Module-private non-enumerable provenance tag for tools attached via use_package. */
+const ATTACHED_TOOL_PROVENANCE = Symbol("pilotswarm.attachedToolProvenance");
 
 /**
  * Whether an owner-bound session bound to `identityId` may use `server` from `sourceId`: a static (deployment) source
@@ -1616,6 +2222,8 @@ export class SessionManager {
     private workspaceProvider: WorkspaceProvider | null = null;
     /** The worker's own ID, for releases this manager starts itself (eviction). */
     private workspaceWorkerNodeId: string | undefined;
+    private toolsSandboxProviderRegistry: ToolsSandboxProviderRegistry = new ToolsSandboxProviderRegistry();
+    private adminContributionRegistry: AdminContributionRegistry = new AdminContributionRegistry([]);
     private unsubscribeFeatureFlags: (() => void) | null = null;
 
     /** Live in-memory session count — worker-registry health reporting. */
@@ -1680,6 +2288,13 @@ export class SessionManager {
     private sessionAgentCopies = new Map<string, AgentCopyEntry | undefined>();
     /** CLI declarations and MCP grants require a new SDK handle when they change. */
     private sessionBindingFingerprints = new Map<string, string>();
+    /** d4m4: Sessions that materialized a managed adoption snapshot on this worker; Worker sessions never touch fs.rmSync. */
+    private managedAdoptionSnapshotSessions = new Set<string>();
+    /** n5m2: Unique per-worker snapshot base tag so sibling workers sharing /tmp never collide or sweep each other. */
+    private readonly managedAdoptionWorkerTag = `sm-${crypto.randomUUID().slice(0, 8)}-pid-${process.pid}`;
+    getManagedAdoptionSnapshotTag(): string {
+        return this.managedAdoptionWorkerTag;
+    }
     /** Worker-level tool registry — shared reference from PilotSwarmWorker. */
     private toolRegistry = new Map<string, Tool<any>>();
     /** Per-package tool maps, so a session prefers ITS package's handler on a name collision. */
@@ -1766,6 +2381,526 @@ export class SessionManager {
     workflowStepKinds: import("./workflow/step-kind-policy.js").WorkflowStepKindPolicy | null = null;
     /** The worker's provider-type catalog; null until the worker loads it. */
     private modelProviderTypes: import("./model-providers.js").ModelProviderRegistry | null = null;
+    /** Optional ToolsSandbox runtime wiring for managed (`dedicated`/`shared`) sessions. */
+    private toolsSandboxRuntime: ToolsSandboxRuntimeWiring | null = null;
+    private toolsSandboxDispatcher: ToolsSandboxDispatcher | null = null;
+    private readonly defaultToolsSandboxOwnerId = `worker-${os.hostname()}-${process.pid}-${randomUUID().slice(0, 8)}`;
+    /**
+     * Immutable per-lifetime sandbox kind cache so Worker (`{ kind: "null" }`)
+     * sessions perform zero extra binding queries/awaits on hot paths.
+     */
+    private readonly sessionSandboxKindCache = new Map<string, { lifetimeId: string | null; kind: "null" | "dedicated" | "shared" }>();
+    /**
+     * Resolved managed sandbox context per active session (used by openWorkflowToolExecutor,
+     * captureWorkflowToolBinding, and resolveWorkflowScriptSandbox). Absent for Worker sessions.
+     */
+    private readonly sessionManagedContexts = new Map<string, {
+        binding: ToolsSandboxSessionBindingView;
+        routingTable: ToolsSandboxRoutingTable;
+        catalog: ToolsSandboxCatalog;
+        definitions?: ToolsSandboxTurnDefinitions;
+        /** null: the session has no folders. */
+        workspace?: ToolsSandboxWorkspace | null;
+    }>();
+
+    /** Cached names-only Worker CLI built-in tool list per CopilotClient + sdkVersion + model (never stores schemas). */
+    private readonly sdkBuiltInToolNamesCache = new WeakMap<object, Map<string, readonly string[]>>();
+    /** Copilot runtime client -> the built-in tool names its sessions really get, by SDK version, model and provider. */
+    private readonly sessionBuiltInToolNamesCache = new WeakMap<object, Map<string, Promise<readonly string[]>>>();
+    /** The most time for each step of that question. */
+    private readonly toolNamesStepTimeoutMs: number = 10_000;
+
+    setToolsSandboxRuntime(runtime: ToolsSandboxRuntimeWiring | null): void {
+        this.toolsSandboxRuntime = runtime;
+        this.toolsSandboxDispatcher = runtime
+            ? new ToolsSandboxDispatcher({
+                providers: runtime.providers,
+                authority: runtime.authority,
+                journal: runtime.journal,
+                writerLeases: runtime.writerLeases,
+                ownerId: runtime.ownerId ?? this.defaultToolsSandboxOwnerId,
+                ...(runtime.releaseStoppedSandbox ? { releaseStoppedSandbox: runtime.releaseStoppedSandbox } : {}),
+            })
+            : null;
+    }
+
+    getToolsSandboxRuntime(): ToolsSandboxRuntimeWiring | null {
+        return this.toolsSandboxRuntime;
+    }
+
+    /** @internal Wait (bounded) for pending durable ToolsSandbox cancel-mark writes to settle. */
+    async awaitPendingToolsSandboxCancelMarks(timeoutMs = 5_000): Promise<{ timedOut: boolean; pendingCount: number }> {
+        const dispatcher = this.toolsSandboxDispatcher;
+        if (!dispatcher || typeof dispatcher.awaitPendingCancelMarks !== "function") {
+            return { timedOut: false, pendingCount: 0 };
+        }
+        const timedOut = await dispatcher.awaitPendingCancelMarks(timeoutMs);
+        return { timedOut, pendingCount: dispatcher.pendingCancelMarkCount };
+    }
+
+    /**
+     * Derive unoverridable ToolsSandbox placement for a durable child (`spawn_agent`,
+     * Workflow agent steps) from its parent session's binding.
+     *
+     * - Worker (`{ kind: "null" }`) parent: returns `{}` with ZERO extra DB queries
+     *   when cached in `sessionSandboxKindCache`.
+     * - Dedicated parent: returns a new Dedicated selection pinned to the parent's
+     *   exact `(providerId, profileId, profileRevision)`.
+     * - Shared parent: verifies owner / trust / workspace compatibility and joins
+     *   the exact same `sandboxId`.
+     * - Unreadable / missing parent binding: fails closed with `SANDBOX_BINDING_MISSING`
+     *   (never falls back to `{ kind: "null" }`).
+     */
+    /**
+     * Seed the bounded per-lifetime kind cache from an already-fetched
+     * SessionRow (0 extra DB queries) so spawn/Workflow resolvers know a
+     * Worker session's immutable `{ kind: "null" }` binding without re-querying.
+     */
+    noteSessionSandboxKind(
+        sessionId: string,
+        lifetimeId: string | null | undefined,
+        kind: "null" | "dedicated" | "shared" | null | undefined,
+    ): void {
+        // A cached kind is valid ONLY for a concrete lifetimeId; never store lifetime-less entries.
+        if (!kind || typeof lifetimeId !== "string" || lifetimeId.trim().length === 0) return;
+        if (this.sessionSandboxKindCache.size >= 4096) {
+            const oldest = this.sessionSandboxKindCache.keys().next().value;
+            if (oldest !== undefined) this.sessionSandboxKindCache.delete(oldest);
+        }
+        this.sessionSandboxKindCache.set(sessionId, {
+            lifetimeId,
+            kind,
+        });
+    }
+
+    /** True when this worker already holds a cached sandbox kind or live managed context for sessionId. */
+    hasCachedSessionSandbox(sessionId: string): boolean {
+        return this.sessionSandboxKindCache.has(sessionId) || this.sessionManagedContexts.has(sessionId);
+    }
+
+    /**
+     * Published package tools NEVER gain
+     * `sandboxTrustedControl`. Deployment-registered static tools keep their
+     * `sandboxTrustedControl: true` declaration both when listed directly and
+     * when attached via `use_package` from a static source — verified strictly
+     * by provenance and exact registry object identity (`===`), never by name alone.
+     * @internal
+     */
+    _resolveTrustedControlToolObjectsForManaged(
+        staticUserTools: readonly any[],
+        attachedPackageTools: readonly any[],
+    ): Set<any> {
+        const trustedObjects = new Set<any>();
+        const seenTrustedNames = new Set<string>();
+        for (const t of staticUserTools) {
+            const name = typeof t?.name === "string" ? t.name : "";
+            if (!name) continue;
+            if (this.packageToolNames.has(name)) continue;
+            if (t?.sandboxTrustedControl !== true) continue;
+            // When a static tool registry is present, verify exact object identity so an
+            // impostor user tool sharing the name of a static trusted-control tool is dropped.
+            if (this.toolRegistry.has(name) && this.toolRegistry.get(name) !== t) continue;
+            if (seenTrustedNames.has(name)) continue;
+            seenTrustedNames.add(name);
+            trustedObjects.add(t);
+        }
+        for (const t of attachedPackageTools) {
+            const name = typeof t?.name === "string" ? t.name : "";
+            if (!name || this.packageToolNames.has(name)) continue;
+            if (t?.sandboxTrustedControl !== true) continue;
+            const prov = (t as any)?.[ATTACHED_TOOL_PROVENANCE];
+            if (prov && prov.source !== "static") continue;
+            const candidate = prov ? prov.originalTool : t;
+            if (this.staticToolNames && !this.staticToolNames.has(name)) continue;
+            const registered = this.toolRegistry.get(name);
+            if (!registered || registered !== candidate) continue;
+            if (seenTrustedNames.has(name)) continue;
+            seenTrustedNames.add(name);
+            trustedObjects.add(t);
+        }
+        return trustedObjects;
+    }
+
+    _resolveTrustedControlToolNamesForManaged(
+        staticUserTools: readonly any[],
+        attachedPackageTools: readonly any[],
+    ): Set<string> {
+        const names = new Set<string>();
+        for (const t of this._resolveTrustedControlToolObjectsForManaged(staticUserTools, attachedPackageTools)) {
+            if (typeof t?.name === "string" && t.name) names.add(t.name);
+        }
+        return names;
+    }
+
+    async resolveChildToolsSandboxForSpawn(
+        parentSessionId: string,
+        opts: {
+            readonly childOwner: import("./types.js").SessionOwnerInfo | null;
+            readonly parentLifetimeId?: string | null;
+            readonly childTrustPolicy?: string | null;
+            readonly childWorkspaceRef?: string | null;
+            readonly explicitOverride?: unknown;
+        },
+    ): Promise<{
+        readonly toolsSandbox?: import("./tools-sandbox.js").ToolsSandboxSelection;
+        readonly resolvedToolsSandboxProfile?: import("./cms.js").ResolvedToolsSandboxProfileRef | null;
+    }> {
+        if (opts.explicitOverride !== undefined) {
+            resolveChildToolsSandboxInheritance({
+                parentBinding: { kind: "null" },
+                explicitOverride: opts.explicitOverride,
+                childOwnerId: null,
+            });
+        }
+        const cached = this.sessionSandboxKindCache.get(parentSessionId);
+        // Honor cached null ONLY when BOTH cached.lifetimeId AND
+        // opts.parentLifetimeId are non-empty strings and match exactly!
+        if (cached && cached.kind === "null"
+            && typeof cached.lifetimeId === "string" && cached.lifetimeId.length > 0
+            && typeof opts.parentLifetimeId === "string" && opts.parentLifetimeId.length > 0
+            && cached.lifetimeId === opts.parentLifetimeId) {
+            return { toolsSandbox: { kind: "null" } };
+        }
+
+        let parentBindingView: ToolsSandboxSessionBindingView | null = this.sessionManagedContexts.get(parentSessionId)?.binding ?? null;
+        if (!parentBindingView) {
+            const authority = this.toolsSandboxRuntime?.authority
+                ?? (typeof (this.sessionCatalog as any)?.requireSessionSandboxBinding === "function"
+                    ? (this.sessionCatalog as any)
+                    : null);
+            if (!authority) {
+                return {};
+            }
+            const stored = await authority.requireSessionSandboxBinding(parentSessionId);
+            if (!stored || typeof stored.kind !== "string") {
+                throw new ToolsSandboxError({
+                    code: "SANDBOX_BINDING_MISSING",
+                    retryable: false,
+                    message: `Parent session "${parentSessionId}" ToolsSandbox binding is missing or unreadable.`,
+                });
+            }
+            if (stored.lifetimeId) {
+                this.sessionSandboxKindCache.set(parentSessionId, {
+                    lifetimeId: stored.lifetimeId,
+                    kind: stored.kind,
+                });
+            }
+            if (stored.kind === "null") {
+                return { toolsSandbox: { kind: "null" } };
+            }
+            if (!stored.sandboxId) {
+                throw new ToolsSandboxError({
+                    code: "SANDBOX_BINDING_MISSING",
+                    retryable: false,
+                    message: `Parent managed session "${parentSessionId}" has no sandboxId in its stored binding.`,
+                });
+            }
+            const sbRow = await authority.getToolsSandbox(stored.sandboxId);
+            if (!sbRow) {
+                throw new ToolsSandboxError({
+                    code: "SANDBOX_BINDING_MISSING",
+                    retryable: false,
+                    message: `Parent ToolsSandbox "${stored.sandboxId}" referenced by session "${parentSessionId}" is missing.`,
+                });
+            }
+            parentBindingView = sandboxBindingView(stored, sbRow);
+        }
+
+        const { canonicalToolsSandboxOwnerId, resolveEffectiveSpawnOwner, SYSTEM_USER_PRINCIPAL } = await import("./cms.js");
+        let effectiveOwner = opts.childOwner;
+        if (!effectiveOwner && this.sessionCatalog) {
+            effectiveOwner = await resolveEffectiveSpawnOwner(
+                (id) => this.sessionCatalog!.getSession(id),
+                parentSessionId,
+            );
+        }
+        if (!effectiveOwner
+            || (effectiveOwner.provider === SYSTEM_USER_PRINCIPAL.provider
+                && effectiveOwner.subject === SYSTEM_USER_PRINCIPAL.subject)) {
+            throw new ToolsSandboxError({
+                code: "FORBIDDEN",
+                retryable: false,
+                message: `Cannot bind child of "${parentSessionId}" to a managed ToolsSandbox under the shared system principal or without an authenticated owner.`,
+            });
+        }
+        const childOwnerId = canonicalToolsSandboxOwnerId(effectiveOwner);
+        const inherited = resolveChildToolsSandboxInheritance({
+            parentBinding: parentBindingView,
+            explicitOverride: opts.explicitOverride,
+            childOwnerId,
+            childTrustPolicy: opts.childTrustPolicy,
+            childWorkspaceRef: opts.childWorkspaceRef,
+        });
+        if (inherited.kind === "null") {
+            return { toolsSandbox: { kind: "null" } };
+        }
+        if (inherited.kind === "dedicated") {
+            return {
+                toolsSandbox: { kind: "dedicated", profileId: inherited.profileId },
+                resolvedToolsSandboxProfile: {
+                    providerId: inherited.providerId,
+                    profileId: inherited.profileId,
+                    profileRevision: inherited.profileRevision,
+                    ...(parentBindingView.profileSnapshot ? { profileSnapshot: parentBindingView.profileSnapshot } : {}),
+                },
+            };
+        }
+        return {
+            toolsSandbox: { kind: "shared", sandboxId: inherited.sandboxId },
+            resolvedToolsSandboxProfile: null,
+        };
+    }
+
+    /**
+     * Resolve whether a Workflow session is Worker (`null`) or Managed and whether
+     * its pinned profile supports managed script states.
+     *
+     * - Worker (`null`) sessions hit `sessionSandboxKindCache` after the first
+     *   lifetime read -> ZERO extra DB queries across repeated script states.
+     * - Unreadable bindings or non-null bindings without runtime wiring fail closed
+     *   with `SANDBOX_BINDING_MISSING` (never catch-to-null).
+     * - Reflects real `routingTable.supportsManagedScripts` / `executorCapabilities.supportsScripts`.
+     */
+    async resolveWorkflowScriptSandbox(
+        sessionId: string,
+        opts?: { readonly lifetimeId?: string | null },
+    ): Promise<{ readonly kind: "null" | "dedicated" | "shared"; readonly supportsScripts: boolean }> {
+        const cached = this.sessionSandboxKindCache.get(sessionId);
+        // Only honor a cached null when BOTH cached.lifetimeId AND opts.lifetimeId are
+        // concrete non-empty strings and match (never reuse across lifetimes after a restore).
+        if (cached && cached.kind === "null"
+            && typeof cached.lifetimeId === "string" && cached.lifetimeId.length > 0
+            && typeof opts?.lifetimeId === "string" && opts.lifetimeId.length > 0
+            && cached.lifetimeId === opts.lifetimeId) {
+            return { kind: "null", supportsScripts: false };
+        }
+        const activeCtx = this.sessionManagedContexts.get(sessionId);
+        if (activeCtx && activeCtx.binding.kind !== "null") {
+            return {
+                kind: activeCtx.binding.kind,
+                supportsScripts: activeCtx.routingTable.supportsManagedScripts,
+            };
+        }
+        const authority = this.toolsSandboxRuntime?.authority
+            ?? (typeof (this.sessionCatalog as any)?.requireSessionSandboxBinding === "function"
+                ? (this.sessionCatalog as any)
+                : null);
+        if (!authority) {
+            return { kind: "null", supportsScripts: false };
+        }
+        const stored = await authority.requireSessionSandboxBinding(sessionId);
+        if (!stored || typeof stored.kind !== "string") {
+            throw new ToolsSandboxError({
+                code: "SANDBOX_BINDING_MISSING",
+                retryable: false,
+                message: `Workflow session "${sessionId}" ToolsSandbox binding is missing or unreadable.`,
+            });
+        }
+        if (typeof stored.lifetimeId === "string" && stored.lifetimeId.length > 0) {
+            this.sessionSandboxKindCache.set(sessionId, {
+                lifetimeId: stored.lifetimeId,
+                kind: stored.kind,
+            });
+        }
+        if (stored.kind === "null") {
+            return { kind: "null", supportsScripts: false };
+        }
+        if (!this.toolsSandboxRuntime) {
+            throw new ToolsSandboxError({
+                code: "SANDBOX_BINDING_MISSING",
+                retryable: false,
+                message: `Managed Workflow session "${sessionId}" (${stored.kind}) cannot run scripts because no ToolsSandbox runtime is wired on this worker.`,
+            });
+        }
+        if (!stored.sandboxId) {
+            throw new ToolsSandboxError({
+                code: "SANDBOX_BINDING_MISSING",
+                retryable: false,
+                message: `Managed Workflow session "${sessionId}" has no sandboxId in its stored binding.`,
+            });
+        }
+        const sbRow = await authority.getToolsSandbox(stored.sandboxId);
+        if (!sbRow) {
+            throw new ToolsSandboxError({
+                code: "SANDBOX_BINDING_MISSING",
+                retryable: false,
+                message: `ToolsSandbox "${stored.sandboxId}" referenced by Workflow session "${sessionId}" is missing.`,
+            });
+        }
+        const bindingView: ToolsSandboxSessionBindingView = {
+            kind: stored.kind,
+            sandboxId: sbRow.sandboxId,
+            allocationId: sbRow.allocationId,
+            providerId: sbRow.providerId,
+            profileId: sbRow.profileId,
+            profileRevision: sbRow.profileRevision,
+            profileSnapshot: sbRow.profileSnapshot ?? null,
+            ownerId: sbRow.ownerId,
+            lifetime: sbRow.lifetime,
+            membershipState: stored.membershipState,
+            workspaceRef: sbRow.workspaceRef,
+            workspaceRevision: sbRow.workspaceRevision,
+        };
+        const execCaps = this.toolsSandboxRuntime.resolveSessionOpenCapabilities
+            ? (await this.toolsSandboxRuntime.resolveSessionOpenCapabilities(sessionId, bindingView)).capabilities
+            : { tools: [], mcpServers: [], supportsScripts: false };
+        return {
+            kind: stored.kind,
+            supportsScripts: execCaps.supportsScripts === true,
+        };
+    }
+
+    /**
+     * Query the Worker Copilot CLI native built-in tool NAMES ONLY via
+     * `client.rpc.tools.list` (managed sessions only; never called for Worker
+     * `{ kind: "null" }` sessions). Used strictly for composing `builtin:<name>`
+     * deny exclusions, and for selecting the provider `toolFamily` when it already
+     * names the Codex family — NEVER imports or retains raw Worker tool
+     * definitions/schemas. Fails closed with retryable `PROVIDER_UNAVAILABLE` if unreadable.
+     */
+    private async _listWorkerCliBuiltInNames(
+        client: CopilotClient,
+        sdkVersion: CopilotSdkVersion,
+        model: string,
+    ): Promise<readonly string[]> {
+        const cacheKey = `${sdkVersion}:${model}`;
+        let perClient = this.sdkBuiltInToolNamesCache.get(client);
+        let names = perClient?.get(cacheKey);
+        if (!names) {
+            const starting = this._startClient(client);
+            if (starting) await starting;
+            const toolsRpc = (client as any)?.rpc?.tools;
+            if (typeof toolsRpc?.list !== "function") {
+                throw new ToolsSandboxProviderError({
+                    code: "PROVIDER_UNAVAILABLE",
+                    retryable: TOOLS_SANDBOX_PROVIDER_ERROR_RETRYABLE.PROVIDER_UNAVAILABLE,
+                    message: "Copilot runtime does not expose rpc.tools.list; cannot determine Worker built-in tool names for managed sandbox session.",
+                });
+            }
+            const listed = await toolsRpc.list(model ? { model } : {});
+            if (!listed || !Array.isArray(listed.tools)) {
+                throw new ToolsSandboxProviderError({
+                    code: "PROVIDER_UNAVAILABLE",
+                    retryable: TOOLS_SANDBOX_PROVIDER_ERROR_RETRYABLE.PROVIDER_UNAVAILABLE,
+                    message: "Copilot runtime returned an unreadable built-in tool list.",
+                });
+            }
+            const fetchedNames: readonly string[] = Object.freeze(
+                listed.tools
+                    .map((t: any) => (typeof t?.name === "string" ? t.name : ""))
+                    .filter((name: string) => name.length > 0),
+            );
+            names = fetchedNames;
+            if (!perClient) {
+                perClient = new Map();
+                this.sdkBuiltInToolNamesCache.set(client, perClient);
+            }
+            perClient.set(cacheKey, fetchedNames);
+        }
+        return names;
+    }
+
+    /**
+     * The built-in tool NAMES that the Worker CLI really gives a session with this
+     * model. `rpc.tools.list` answers the standard family for several GPT models
+     * whose sessions get `apply_patch` and `rg`: the CLI decides that only when a
+     * session opens. So this opens an empty session (no model call, no tools, its own
+     * empty folder), reads its tool names and deletes it. Asked once per runtime,
+     * model and provider. Null, with a warning, when the CLI does not answer in time
+     * or names no edit or search tool: the caller then uses the listed names, and the
+     * next open asks again. While the CLI still opens an earlier empty session, no
+     * open starts another one.
+     */
+    // TLA+: docs/formal/tools-sandbox/ToolsSandboxCatalogDiscovery.tla SelectWorkerToolFamily
+    private async _listSessionBuiltInNames(
+        client: CopilotClient,
+        sdkVersion: CopilotSdkVersion,
+        cacheKey: string,
+        modelConfig: Record<string, unknown>,
+    ): Promise<readonly string[] | null> {
+        let perClient = this.sessionBuiltInToolNamesCache.get(client);
+        if (!perClient) {
+            perClient = new Map();
+            this.sessionBuiltInToolNamesCache.set(client, perClient);
+        }
+        const cache = perClient;
+        let names = cache.get(cacheKey);
+        if (!names) {
+            const question = this._readSessionBuiltInNames(client, sdkVersion, modelConfig);
+            names = question.names;
+            cache.set(cacheKey, names);
+            names.catch(() => question.over.then(() => cache.delete(cacheKey)));
+        }
+        try {
+            return await names;
+        } catch (err: unknown) {
+            console.warn(`[SessionManager] Cannot read which built-in tools the Copilot runtime gives a session with model `
+                + `${JSON.stringify(modelConfig.model ?? null)}: ${normalizeError(err).message}. This open uses the listed tools; a later one asks again.`);
+            return null;
+        }
+    }
+
+    /** `over` never rejects. It ends when the empty session is gone, also one that opens long after `names` gave up. */
+    private _readSessionBuiltInNames(
+        client: CopilotClient,
+        sdkVersion: CopilotSdkVersion,
+        modelConfig: Record<string, unknown>,
+    ): { readonly names: Promise<readonly string[]>; readonly over: Promise<void> } {
+        const probeId = `pilotswarm-tool-names-${randomUUID()}`;
+        const folder = fs.mkdtempSync(path.join(os.tmpdir(), "pilotswarm-tool-names-"));
+        const inTime = async <T>(what: string, work: () => T | Promise<T>): Promise<T> => {
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const late = new Promise<never>((_resolve, reject) => {
+                timer = setTimeout(() => reject(new Error(`${what} took longer than ${this.toolNamesStepTimeoutMs} ms`)), this.toolNamesStepTimeoutMs);
+            });
+            try {
+                return await Promise.race([Promise.resolve().then(work), late]);
+            } finally {
+                clearTimeout(timer);
+            }
+        };
+        const close = async (session: any): Promise<void> => {
+            try { await inTime("closing the empty session", () => session?.disconnect?.()); } catch { /* the delete below ends it too */ }
+            try {
+                fs.rmSync(folder, { recursive: true, force: true });
+                await inTime("deleting the empty session", () => (client as any).deleteSession?.(probeId)).catch(() =>
+                    fs.rmSync(path.join(this.getSessionStateDir(), probeId), { recursive: true, force: true }));
+            } catch (err: unknown) {
+                console.warn(`[SessionManager] Cannot remove the files of the empty session ${probeId}: ${normalizeError(err).message}`);
+            }
+        };
+        const opening: Promise<any> = this._createCopilotSession(client, {
+            sessionId: probeId,
+            ...modelConfig,
+            workingDirectory: folder,
+            tools: sdkVersion === "v2" ? { definitions: [] } : [],
+            customAgents: [],
+            customAgentsLocalOnly: true,
+            excludedBuiltinAgents: NATIVE_BUILTIN_AGENTS,
+            skipCustomInstructions: true,
+            enableOnDemandInstructionDiscovery: false,
+            enableFileHooks: false,
+            enableConfigDiscovery: false,
+            enableHostGitOperations: false,
+            onPermissionRequest: async () => ({ kind: "reject" }),
+        });
+        const read = async (): Promise<readonly string[]> => {
+            const toolsRpc = (await inTime("opening an empty session", () => opening))?.rpc?.tools;
+            if (typeof toolsRpc?.initializeAndValidate === "function") await inTime("preparing its tools", () => toolsRpc.initializeAndValidate());
+            const metadata: any = await inTime("reading its tools", () => toolsRpc.getCurrentMetadata());
+            const names = (Array.isArray(metadata?.tools) ? metadata.tools : [])
+                .map((tool: any) => (typeof tool?.name === "string" ? tool.name : ""))
+                .filter((name: string) => name.length > 0);
+            if (!names.some((name: string) => EDIT_AND_SEARCH_TOOLS.has(name))) throw new Error("its tool list names no edit or search tool");
+            return Object.freeze(names);
+        };
+        let stillOpening = true;
+        opening.then(() => { stillOpening = false; }, () => { stillOpening = false; });
+        const answer = read();
+        const over = answer.then(() => undefined, () => undefined).then(() => opening).then(close, () => close(null));
+        const names = answer.finally(() => (stillOpening ? undefined : over));
+        return { names, over };
+    }
 
     /** Store full config (with tools/hooks) for a session. Called by PilotSwarmClient. */
     setConfig(sessionId: string, config: ManagedSessionConfig): void {
@@ -2391,6 +3526,63 @@ export class SessionManager {
         return this.workspaceProvider;
     }
 
+    setToolsSandboxExtensions(
+        providerRegistry: ToolsSandboxProviderRegistry,
+        adminRegistry?: AdminContributionRegistry,
+    ): void {
+        this.toolsSandboxProviderRegistry = providerRegistry;
+        if (adminRegistry) this.adminContributionRegistry = adminRegistry;
+    }
+
+    /**
+     * Read dynamically from the worker's provider registry at
+     * session-open time (after startup registration closes) so providers registered
+     * via `registerToolsSandboxProvider` before `worker.start()` are always seen.
+     */
+    private _hasManagedToolsSandboxProvider(): boolean {
+        return this.toolsSandboxProviderRegistry
+            .listProviders()
+            .some((provider) => provider.id !== NULL_TOOLS_SANDBOX_PROVIDER_ID);
+    }
+
+    /** Sandbox tools need a provider and the owner's "Tool sandboxes" flag. A sandboxed session always has them. */
+    private _offersToolsSandboxes(owner: FeatureOwner | null | undefined, kind: string | null | undefined): boolean {
+        return kind === "dedicated" || kind === "shared"
+            || (this._hasManagedToolsSandboxProvider()
+                && this.featureFlags?.resolve(TOOLS_SANDBOX_FEATURE, owner, { fallback: false }).enabled === true);
+    }
+
+    private async _resolveToolsSandboxCaller(
+        sessionId: string,
+        opts: { allowAdmin?: boolean } = {},
+    ): Promise<ToolsSandboxCallerPrincipal> {
+        const row = await this.sessionCatalog?.getSession(sessionId);
+        const owner = row?.owner ?? (this.sessionCatalog
+            ? await resolveEffectiveSpawnOwner((id) => this.sessionCatalog!.getSession(id), sessionId).catch(() => null)
+            : null);
+        const isSystemPrincipal = Boolean(
+            owner
+            && owner.provider === SYSTEM_USER_PRINCIPAL.provider
+            && owner.subject === SYSTEM_USER_PRINCIPAL.subject,
+        );
+        if (!owner?.provider || !owner.subject || row?.isSystem === true || isSystemPrincipal) {
+            throw Object.assign(new Error("ToolsSandbox operations require an authenticated human session owner."), {
+                code: "PORTAL_AUTH_REQUIRED",
+                status: 401,
+            });
+        }
+        const isAdmin = opts.allowAdmin === true ? await this._resolveOwnerIsAdmin(owner) : false;
+        return {
+            provider: owner.provider,
+            subject: owner.subject,
+            ...(owner.email ? { email: owner.email } : {}),
+            displayName: owner.displayName ?? null,
+            isAdmin,
+            adminScope: this.adminScope,
+            roles: isAdmin ? ["admin"] : ["user"],
+        };
+    }
+
     /** Session turn control: set by the worker after it starts the hub. */
     setTurnControlHub(hub: import("./turn-control.js").TurnControlHub | null): void {
         this.turnControlHub = hub;
@@ -2724,7 +3916,7 @@ export class SessionManager {
 
     private _workspaceRootForSession(sessionId: string): string | undefined {
         const cfg = this.sessionConfigs.get(sessionId) ?? this.clientSessionConfigs.get(sessionId);
-        const cfgAttach = cfg?.workspace || cfg?.workspaceAttach?.homeIsWorkingFolder ? cfg.workspaceAttach : undefined;
+        const cfgAttach = cfg?.workspace || cfg?.workspaceAttach?.homeIsWorkingFolder || cfg?.workspaceAttach?.managedSandboxPinned ? cfg.workspaceAttach : undefined;
         if (cfgAttach?.root) return cfgAttach.root;
         if (cfg?.workspace?.root) return cfg.workspace.root;
         return this.heldWorkspaceFolders(sessionId).find((folder) => !folder.attachment)?.root;
@@ -3681,6 +4873,8 @@ export class SessionManager {
         }
         // Review R3-3: bounded, so a disconnect the CLI never answers does not hold the session lock.
         void this.invalidateWarmSession(sessionId, { onlyRun: { session: managed, run }, destroyDeadlineMs: FORCED_STOP_DESTROY_DEADLINE_MS }).catch(() => {});
+        // A stopped turn ends its commands in the sandbox itself. This one does not end.
+        if (managed.getActiveTurn() === active) void managed.endSandboxCommandsOfTurn?.(active);
         return { outcome: "stop_forced", turnIndex: active.turnIndex };
     }
 
@@ -3700,6 +4894,13 @@ export class SessionManager {
             try {
                 return await this._getOrCreateUnlocked(sessionId, serializableConfig, options, leases);
             } catch (error) {
+                const homeAway = homeAwayOf(error);
+                if (homeAway && !(serializableConfig as ManagedSessionConfig).workspaceHomeAway) {
+                    // Only the sandbox cannot get the optional home. The session runs without folders, as when this Worker cannot get it.
+                    delete (serializableConfig as ManagedSessionConfig).workspaceAttach;
+                    (serializableConfig as ManagedSessionConfig).workspaceHomeAway = homeAway;
+                    return await this._getOrCreateUnlocked(sessionId, serializableConfig, options, leases);
+                }
                 if (!this.sessions.has(sessionId)) this._forgetWarmSession(sessionId);
                 throw error;
             } finally {
@@ -3956,7 +5157,7 @@ export class SessionManager {
      */
     /**
      * Requirement 16, option A: the owner's picker context of the session's tree, as its root stored it at create
-     * (migration 0115). Never a viewer's, a sender's or this call's. null (a legacy root, an unreadable row): the catalog
+     * (migration 0127). Never a viewer's, a sender's or this call's. null (a legacy root, an unreadable row): the catalog
      * refuses LOGICAL_IDENTITY_CONTEXT_UNAVAILABLE.
      */
     private async _logicalIdentityPickerContext(sessionId: string): Promise<LogicalIdentityPickerContext | null> {
@@ -4418,7 +5619,7 @@ export class SessionManager {
         // must not survive a clear.
         if (!effectiveSerializableConfig.workspace) delete config.workspace;
         for (const key of ["workspaceAttach", "workspaceToolsBlocked", "workspaceCleared", "workflowMilestoneTurn", "toolCompositionTurn", "signalsTurn", "workflowAgentChild", "workflowInsideWorkflow",
-            "workflowToolLimit", "workflowContextTrigger", "canReadWorkerDisk"] as const) {
+            "workflowToolLimit", "workflowContextTrigger", "canReadWorkerDisk", "workspaceHomeAway"] as const) {
             if (!(effectiveSerializableConfig as ManagedSessionConfig)[key]) delete config[key];
         }
         if (effectiveSerializableConfig.toolCeiling) {
@@ -4432,7 +5633,7 @@ export class SessionManager {
         delete config.workflowContextOwnsCheck;
         // Section 4.11: with no record, a turn still attaches the deployment's
         // default home folder as its working folder.
-        const workspaceAttach = config.workspace || config.workspaceAttach?.homeIsWorkingFolder ? config.workspaceAttach : undefined;
+        const workspaceAttach = config.workspace || config.workspaceAttach?.homeIsWorkingFolder || config.workspaceAttach?.managedSandboxPinned ? config.workspaceAttach : undefined;
         if (config.workspace && !workspaceAttach) {
             throw new Error(
                 `Session ${sessionId} has a workspace but reached getOrCreate without an attach result; `
@@ -4634,6 +5835,22 @@ export class SessionManager {
         const effectiveSdkModel = sdkVersion === "v2" ? (modelRouting?.model ?? sdkModelName) : sdkModelName;
         config.sdkModelName = sdkModelName || undefined;
         config.canonicalSdkModel = effectiveSdkModel || undefined;
+        /** The part of a Copilot session's config that names its model and provider. */
+        const sdkModelConfig: Record<string, unknown> = sdkVersion === "v2"
+            ? {
+                ...(effectiveSdkModel ? { model: effectiveSdkModel } : {}),
+                github: modelRouting!.github,
+                ...(modelRouting!.inference ? { inference: modelRouting!.inference } : {}),
+            }
+            : {
+                model: sdkModelName,
+                ...(resolvedProviderConfig.provider && byokModelCapabilities
+                    ? { modelCapabilities: byokModelCapabilities }
+                    : {}),
+                ...(config.reasoningEffort ? { reasoningEffort: config.reasoningEffort } : {}),
+                ...(config.contextTier ? { contextTier: config.contextTier } : {}),
+                ...(resolvedProviderConfig.provider ? { provider: resolvedProviderConfig.provider } : {}),
+            };
 
         const byokOpenAi = needsByokRequestCompatibility(resolvedProviderConfig.provider);
         const copilotIntegrationId = !byokOpenAi && resolvedProvider?.type === "github"
@@ -4698,6 +5915,12 @@ export class SessionManager {
         // whole purpose is to change agents — so the strip applies only to the
         // legacy id, and dies with it.
         const isTunerSession = effectiveSerializableConfig.agentIdentity === "agent-tuner";
+        const isSystemWorkflowManager = this._isSystemWorkflowManagerSession({
+            sessionId,
+            agentIdentity: effectiveSerializableConfig.agentIdentity,
+            boundAgentName: effectiveSerializableConfig.boundAgentName,
+            agentId: catalogRow?.agentId,
+        });
         // The session's durable capability state: package selections, loads by path and its Workflows flag. Read once, before
         // the declarations, which depend on the flag (Workflows on demand).
         const readState = async (): Promise<CapabilityState> => workflowBinding && !spawnBinding ? workflowBinding.capabilities : this.sessionCatalog?.getSessionCapabilities
@@ -4712,7 +5935,7 @@ export class SessionManager {
         const desiredCapabilities = agentBinding ? { ...ownCapabilities, selections: agentBinding.capabilities.selections } : ownCapabilities;
         const workflowFlags = {
             // An owner-bound session gets no Workflow tools, guidance, skills or scheduling hint, unless its tree runs its own Workflows.
-            restricted: isTunerSession || effectiveSerializableConfig.agentIdentity === "regen-distiller",
+            restricted: isTunerSession || effectiveSerializableConfig.agentIdentity === "regen-distiller" || isSystemWorkflowManager,
             manager: holdsManagerBundle(effectiveSerializableConfig.agentIdentity),
             workflowTools: Boolean(options?.workflowTools),
             ownsCheck: workflowContextOwnsCheck,
@@ -4735,7 +5958,7 @@ export class SessionManager {
         const workspaceTools = !isTunerSession && !config.workspaceToolsBlocked && (Boolean(config.workspace)
             || config.workspaceDefaults !== undefined
             // Section 4.11: a session that has only the deployment's default folders has folders too.
-            || Boolean(config.workspaceAttach)
+            || Boolean(config.workspaceAttach ?? config.workspaceHomeAway)
             || (effectiveSerializableConfig.toolNames ?? []).includes("set_session_workspace")
             || (boundAgentCopy?.toolNames ?? []).includes("set_session_workspace"));
         if (workspaceTools) config.workspaceTools = true;
@@ -4795,6 +6018,81 @@ export class SessionManager {
             isCrawler: effectiveSerializableConfig.isCrawler === true || effectiveSerializableConfig.isHarvester === true,
             factsDisabled: identityFactsOff,
         });
+        // Resolve this session's ToolsSandbox kind ONCE from the
+        // already-fetched `catalogRow.toolsSandboxKind` (0 extra SQL queries on real CMS) before
+        // building `inspectTools` and `toolsSandboxTools`, so both `create_agent_session`'s
+        // `toolsSandbox` parameter and the sandbox tools of a management agent obey the single gate:
+        //   offerToolsSandboxSurface = (hasManagedProvider && the owner's flag) || kind === "dedicated" || kind === "shared".
+        const rowLifetimeId: string | null = typeof catalogRow?.lifetimeId === "string" ? catalogRow.lifetimeId : null;
+        config.sessionLifetimeId = rowLifetimeId;
+        const hasRowKind = catalogRow !== null && typeof catalogRow === "object" && Object.prototype.hasOwnProperty.call(catalogRow, "toolsSandboxKind");
+        const rowKind = hasRowKind ? (catalogRow as any).toolsSandboxKind : undefined;
+        const cachedKind = this.sessionSandboxKindCache.get(sessionId);
+        const cachedMatches = cachedKind !== undefined && cachedKind.lifetimeId === rowLifetimeId;
+
+        let resolvedSessionSandboxKind: "null" | "dedicated" | "shared" | null = null;
+        let preloadedSessionSandboxBinding: import("./tools-sandbox-journal.js").ToolsSandboxAuthorityBindingRow | null = null;
+        let deferredSandboxKindError: ToolsSandboxError | null = null;
+
+        if (hasRowKind) {
+            if (rowKind === "null" || rowKind === "dedicated" || rowKind === "shared") {
+                resolvedSessionSandboxKind = rowKind;
+                this.sessionSandboxKindCache.set(sessionId, { lifetimeId: rowLifetimeId, kind: rowKind });
+                config.toolsSandboxKind = rowKind;
+            } else {
+                deferredSandboxKindError = new ToolsSandboxError({
+                    code: "SANDBOX_BINDING_MISSING",
+                    retryable: false,
+                    message: `Session "${sessionId}" has missing or invalid ToolsSandbox binding kind (${String(rowKind)}).`,
+                });
+            }
+        } else if (cachedMatches && cachedKind.kind === "null") {
+            resolvedSessionSandboxKind = "null";
+        } else if (!this.toolsSandboxRuntime && config.toolsSandboxKind === "null") {
+            resolvedSessionSandboxKind = "null";
+            this.sessionSandboxKindCache.set(sessionId, { lifetimeId: rowLifetimeId, kind: "null" });
+        } else if (!this.toolsSandboxRuntime && config.toolsSandboxKind && config.toolsSandboxKind !== "null") {
+            resolvedSessionSandboxKind = config.toolsSandboxKind;
+            deferredSandboxKindError = new ToolsSandboxError({
+                code: "SANDBOX_BINDING_MISSING",
+                retryable: false,
+                message: `Managed session "${sessionId}" (${config.toolsSandboxKind}) cannot open because no ToolsSandbox runtime is wired on this worker.`,
+            });
+        } else if (this.toolsSandboxRuntime && this.toolsSandboxDispatcher) {
+            preloadedSessionSandboxBinding = await this.toolsSandboxRuntime.authority.requireSessionSandboxBinding(sessionId);
+            resolvedSessionSandboxKind = preloadedSessionSandboxBinding.kind;
+            this.sessionSandboxKindCache.set(sessionId, { lifetimeId: rowLifetimeId ?? preloadedSessionSandboxBinding.lifetimeId, kind: preloadedSessionSandboxBinding.kind });
+            config.toolsSandboxKind = preloadedSessionSandboxBinding.kind;
+        } else if (typeof (this.sessionCatalog as any)?.requireSessionSandboxBinding === "function") {
+            const checkedBinding = catalogRow === null && typeof (this.sessionCatalog as any)?.getSessionSandboxBinding === "function"
+                ? await (this.sessionCatalog as any).getSessionSandboxBinding(sessionId)
+                : await (this.sessionCatalog as any).requireSessionSandboxBinding(sessionId);
+            if (!checkedBinding) {
+                resolvedSessionSandboxKind = "null";
+            } else if (typeof checkedBinding.kind !== "string") {
+                deferredSandboxKindError = new ToolsSandboxError({
+                    code: "SANDBOX_BINDING_MISSING",
+                    retryable: false,
+                    message: `Session "${sessionId}" ToolsSandbox binding is missing or unreadable.`,
+                });
+            } else {
+                resolvedSessionSandboxKind = checkedBinding.kind as "null" | "dedicated" | "shared";
+                this.sessionSandboxKindCache.set(sessionId, { lifetimeId: rowLifetimeId ?? checkedBinding.lifetimeId ?? null, kind: resolvedSessionSandboxKind });
+                config.toolsSandboxKind = resolvedSessionSandboxKind;
+                if (resolvedSessionSandboxKind !== "null") {
+                    deferredSandboxKindError = new ToolsSandboxError({
+                        code: "SANDBOX_BINDING_MISSING",
+                        retryable: false,
+                        message: `Managed session "${sessionId}" (${resolvedSessionSandboxKind}) cannot open because no ToolsSandbox runtime is wired on this worker.`,
+                    });
+                }
+            }
+        } else {
+            resolvedSessionSandboxKind = "null";
+        }
+        const offerToolsSandboxSurface = this._offersToolsSandboxes(catalogRow?.owner, resolvedSessionSandboxKind);
+        config.offerToolsSandboxTools = offerToolsSandboxSurface;
+
         const inspectTools = this.sessionCatalog
             ? createInspectTools({
                 catalog: this.sessionCatalog,
@@ -4819,6 +6117,8 @@ export class SessionManager {
                     ...(this.workerDefaults.deploymentMcpNames ?? []),
                     ...(this.workerDefaults.mcpAllowedAgents?.keys() ?? []),
                 ])],
+                ...(offerToolsSandboxSurface ? { includeToolsSandboxSelection: true } : {}),
+                hasManagedToolsSandboxProvider: () => this._hasManagedToolsSandboxProvider(),
             })
             : [];
         // Provider budgets. Declared by managed-session for the two Token
@@ -4853,23 +6153,58 @@ export class SessionManager {
         // sub-agent, fact, inspect, or graph tools. Mirrors the per-turn gate
         // in managed-session.ts runTurn — hard exclusion beats instructions.
         const isServiceSession = effectiveSerializableConfig.agentIdentity === "regen-distiller";
-        const featureTools = this.sessionCatalog?.features
-            && ["resourcemgr", "pilotswarm", "agent-manager", "generic-superagent"].includes(effectiveSerializableConfig.agentIdentity ?? "")
-            && (await this._resolveFeatureViewer(sessionId)).isAdmin
-            ? createFeatureTools(this.sessionCatalog.features, () => this._resolveFeatureViewer(sessionId)) : [];
+        const isManagementAgentForAdmin = holdsToolsSandboxAdminTools(effectiveSerializableConfig.agentIdentity);
+        // Preserve main's exact throw semantics for featureTools and motdTools:
+        // an unreadable/absent owner on a management agent with features enabled fails the turn.
+        const featureViewer = this.sessionCatalog?.features && isManagementAgentForAdmin
+            ? await this._resolveFeatureViewer(sessionId)
+            : null;
+        const featureTools = featureViewer?.isAdmin === true
+            ? createFeatureTools(this.sessionCatalog!.features!, () => this._resolveFeatureViewer(sessionId)) : [];
         const motdViewer = this.sessionCatalog?.motds
             && ["agent-manager", "generic-superagent"].includes(effectiveSerializableConfig.agentIdentity ?? "")
-            ? await this._resolveFeatureViewer(sessionId) : null;
+            ? (featureViewer ?? await this._resolveFeatureViewer(sessionId)) : null;
         const motdTools = this.sessionCatalog?.motds && motdViewer
             ? createMotdTools(this.sessionCatalog.motds, () => this._resolveFeatureViewer(sessionId),
                 (image, viewer) => readMotdArtifactPicture({ artifactStore: this.artifactStore, sessionCatalog: this.sessionCatalog, adminScope: this.adminScope },
                     sessionId, image, viewer), { includeAdmin: motdViewer.isAdmin }) : [];
+        const nativeOwner = catalogRow?.owner ?? null;
+        const isSystemPrincipalOwner = Boolean(
+            nativeOwner
+            && nativeOwner.provider === SYSTEM_USER_PRINCIPAL.provider
+            && nativeOwner.subject === SYSTEM_USER_PRINCIPAL.subject,
+        );
+        const hasHumanOwner = Boolean(nativeOwner?.provider && nativeOwner.subject && !isSystemPrincipalOwner);
+        // The tools that manage sandboxes are for people and for the management agents, which already act on other
+        // sessions of their owner. An ordinary agent uses its sandbox and gets none of them: whoever can write in its
+        // session would reach every sandbox and session of the owner.
+        // - A management agent of a person gets the 8 owner tools, that of an administrator the admin tools too.
+        // - Ownerless (no-auth), system and System-principal-child sessions get none.
+        const catalogHasToolsSandbox = Boolean(
+            this.sessionCatalog && typeof (this.sessionCatalog as any).getToolsSandbox === "function",
+        );
+        let toolsSandboxTools: Tool<any>[] = [];
+        if (offerToolsSandboxSurface && catalogHasToolsSandbox && isManagementAgentForAdmin && !catalogRow?.isSystem && hasHumanOwner) {
+            const sandboxAdminViewer = featureViewer ?? await this._resolveFeatureViewer(sessionId).catch(() => null);
+            const allowAdminTools = sandboxAdminViewer?.isAdmin === true;
+            const sbService = new ToolsSandboxManagementService({
+                store: new CatalogToolsSandboxManagementStore(this.sessionCatalog),
+                providerRegistry: this.toolsSandboxProviderRegistry,
+                workspaceProvider: this.workspaceProvider,
+                adminRegistry: this.adminContributionRegistry,
+            });
+            toolsSandboxTools = createToolsSandboxTools({
+                service: sbService,
+                resolveCaller: () => this._resolveToolsSandboxCaller(sessionId, { allowAdmin: allowAdminTools }),
+                hasOtherWriter: () => this.sessionCatalog!.hasOtherWriter(sessionId),
+                includeAdmin: allowAdminTools,
+            });
+        }
         // Handler refresh alone cannot change the CLI's tool declarations.
         // Role transitions must recreate the warm SDK handle at the next turn.
         config.featureToolFingerprint = createHash("sha256")
-            .update(JSON.stringify([...featureTools, ...motdTools].map(({ name, description, parameters }) => ({ name, description, parameters }))))
+            .update(JSON.stringify([...featureTools, ...motdTools, ...toolsSandboxTools].map(({ name, description, parameters }) => ({ name, description, parameters }))))
             .digest("hex");
-        const nativeOwner = catalogRow?.owner ?? null;
         // An unreadable owner must not bypass a user-level OFF by resolving
         // cluster policy. Ownerless resolution is only for standalone managers.
         // An always-on flag has no user-level OFF: it is on for every owner,
@@ -4913,8 +6248,9 @@ export class SessionManager {
             })]
             : [];
         const SYSTEM_TOOL_NAMES = new Set([
-            ...systemTools, ...subAgentTools, ...factTools, ...inspectTools, ...graphTools, ...providerTools,
+            ...systemTools, ...subAgentTools, ...factTools, ...inspectTools, ...graphTools, ...providerTools, ...toolsSandboxTools,
         ].map((t: any) => t.name).concat(FEATURE_OPERATION_SPECS.map(spec => spec.name), MOTD_OPERATION_SPECS.map(spec => spec.name),
+            ...TOOLS_SANDBOX_TOOL_NAMES,
             DECIDE_TOOL_NAME));
         const memorySource = spawnBinding ? this.inMemoryCapabilitySource(spawnBinding) : null;
         const getSources = () => [...this.workflowSources(workflowSnapshot),
@@ -5064,7 +6400,7 @@ export class SessionManager {
         keepContextMcpServers();
         const originalMcp = { ...effectiveMcpServers };
         const originalTools = [...userTools, ...systemTools, ...subAgentTools, ...factTools, ...inspectTools, ...graphTools, ...providerTools, ...featureTools, ...motdTools,
-            ...decideTools];
+            ...toolsSandboxTools, ...decideTools];
         const getOwner = async () => this.sessionCatalog ? (await this._readTurnLineage(sessionId)).owner : null;
         const capabilityOwner = options?.workflowTools && admissionRow?.owner
             ? admissionRow.owner : lineage?.owner ?? null;
@@ -5113,7 +6449,7 @@ export class SessionManager {
                 && getSources().find(src => src.id === sel.sourceId)?.tools.has(tool.name))!;
             const source = getSources().find(src => src.id === selected.sourceId)!;
             const revision = source.revision;
-            return { ...tool, handler: async (args: any, invocation: any) => {
+            const wrapped = { ...tool, handler: async (args: any, invocation: any) => {
                 if (agentBinding) {
                     const checkOpen = captureToolAdmission();
                     workflowSnapshot = await retryWorkflowPackageCheck(tool.name, async () => {
@@ -5158,6 +6494,11 @@ export class SessionManager {
                 if (typeof handler !== "function") throw new Error("Package tool handler is unavailable");
                 return handler(args, invocation);
             } };
+            Object.defineProperty(wrapped, ATTACHED_TOOL_PROVENANCE, {
+                value: { source: source.source, originalTool: tool },
+                enumerable: false,
+            });
+            return wrapped;
         });
         Object.assign(effectiveMcpServers, attached.mcpServers);
         keepContextMcpServers();
@@ -5171,7 +6512,7 @@ export class SessionManager {
                 }
             }
         }
-        const canReadWorkerDisk = sessionCanReadWorkerDisk({
+        let canReadWorkerDisk = sessionCanReadWorkerDisk({
             excludedTools: options?.workflowTools
                 ? [...(config.excludedTools ?? []), ...options.workflowTools.excludedTools]
                 : config.excludedTools,
@@ -5192,6 +6533,7 @@ export class SessionManager {
                     { origin: "loaded" as const, agents: report.loaded?.agents ?? [], skills: report.loaded?.skills ?? [] },
                     { origin: "repo" as const, agents: report.agents, skills: report.skills },
                     { origin: "personal" as const, agents: report.personal?.agents ?? [], skills: report.personal?.skills ?? [] },
+                    { origin: "sandbox" as const, agents: report.sandbox?.agents ?? [], skills: report.sandbox?.skills ?? [] },
                 ].filter((group) => group.agents.length > 0 || group.skills.length > 0) : [];
                 if (groups.length === 0) return result;
                 const descriptions = new Map((repoAdoption?.customAgents ?? []).map((agent) => [agent.name, agent.description]));
@@ -5205,7 +6547,10 @@ export class SessionManager {
                 if (hits.length === 0) return result;
                 return { ...result, capabilities: [...hits, ...result.capabilities].slice(0, limit), coverage: { ...result.coverage, workspace: "available" } };
             },
-            load: async (ref, kind) => capabilityCatalog.load(await getOwner(), sessionId, ref, kind, { includeSkillDir: canReadWorkerDisk }),
+            // A session with a sandbox gets a copy of the folder there: load_skill never shows it this path.
+            load: async (ref, kind) => capabilityCatalog.load(await getOwner(), sessionId, ref, kind, {
+                includeSkillDir: canReadWorkerDisk || config.isManagedToolsSandbox === true,
+            }),
             list: async () => {
                 const state = await readState();
                 const result = bindCapabilities(getSources(), await getOwner(), state.selections, originalTools, originalMcp, capabilityAgent);
@@ -5227,6 +6572,12 @@ export class SessionManager {
             },
             // Workflows on demand: enable_workflows saves the session's flag; the next turn declares the Workflow tools.
             enableWorkflows: async () => {
+                if (isSystemWorkflowManager) {
+                    throw new WorkflowStoreError(
+                        SYSTEM_WORKFLOW_LOCKED,
+                        `${SYSTEM_WORKFLOW_LOCKED}: Workflows cannot be turned on in this system manager session.`,
+                    );
+                }
                 if (isServiceSession || isTunerSession) throw new Error("Workflows are unavailable in this restricted session");
                 const saved = await this._saveWorkflowsOn(sessionId, readState);
                 this.workflowContextPendingOn.delete(sessionId);
@@ -5271,24 +6622,502 @@ export class SessionManager {
                 if (args.action !== "remove") bindCapabilities(sourceSnapshot, owner, next.state.selections, originalTools, originalMcp, capabilityAgent, true);
                 if (!await this.sessionCatalog.saveSessionCapabilities(sessionId, state.revision, next.state)) throw new Error("Capability revision conflict; list selections and retry");
                 return { changed: next.changed, revision: next.state.revision,
-                    ...(stillPinnedBy ? { stillPinnedBy } : {}) };
+                    ...(stillPinnedBy ? { stillPinnedBy } : {}),
+                    ...(config.isManagedToolsSandbox === true && args.action !== "remove" ? { note: "This session has a sandbox, and not every tool or "
+                        + "MCP server of a package works there. If something is missing, the instructions of your next turn name it." } : {}) };
             },
         };
+        // ── ToolsSandbox routing table ────────────────────────
+        // Resolve the stored sandbox binding BEFORE registering tools or starting
+        // local MCP servers. `{ kind: "null" }` takes the exact existing direct
+        // fast path with zero acquire indirection, zero proxy, zero journal, and
+        // zero extra binding queries on hot paths. Non-null bindings with
+        // missing wiring or missing provider always fail closed.
+        let managedRoutingTable: ToolsSandboxRoutingTable | null = null;
+        let managedTrustedControlObjects: Set<any> = new Set();
+        let managedControlBlockedNames: Set<string> = new Set();
+        let managedRuntimeBuiltInNames: readonly string[] = [];
+        let managedSandboxCatalog: ToolsSandboxCatalog | null = null;
+        let managedSandboxWorkspace: ToolsSandboxWorkspace | null | undefined;
+        /** What the agent is told: the folders that its pod has. A start of the pod takes `managedSandboxWorkspace`. */
+        let podWorkspace: ToolsSandboxWorkspace | null | undefined;
+        let managedBindingView: ToolsSandboxSessionBindingView | null = null;
+        /** Runs beside the rest of the open. */
+        let sandboxFolderSource: Promise<AdoptionSource | null> | null = null;
+        let sandboxDefaults: import("./types.js").WorkspaceDefaultsRecord | null = null;
+        let managedLifetimeId: string | null = null;
+        let managedOpenListedProfiles: ToolsSandboxOpenListedProfiles | null = null;
+        let managedDefinitions: ToolsSandboxTurnDefinitions | undefined;
+        // FU-17: an agent state that limits its tools offers this session only those (the state's own session also keeps
+        // complete_workflow_node, how it finishes the state).
+        const workflowToolAllowlist = workflowAgentToolAllowlist(config);
+        {
+            if (deferredSandboxKindError) {
+                throw deferredSandboxKindError;
+            }
+            const resolvedKind = resolvedSessionSandboxKind ?? "null";
+            const preloadedBinding = preloadedSessionSandboxBinding;
+
+            if (resolvedKind !== "null") {
+                // Creation refuses this pair (client.ts); a stored one never opens.
+                if (identityRestricted) throw ownerBoundSandboxRefusal();
+                if (!this.toolsSandboxRuntime || !this.toolsSandboxDispatcher) {
+                    throw new ToolsSandboxError({
+                        code: "SANDBOX_BINDING_MISSING",
+                        retryable: false,
+                        message: `Managed session "${sessionId}" (${resolvedKind}) cannot open because no ToolsSandbox runtime is wired on this worker.`,
+                    });
+                }
+                const storedBinding = preloadedBinding
+                    ?? await this.toolsSandboxRuntime.authority.requireSessionSandboxBinding(sessionId);
+                if (!storedBinding.sandboxId) {
+                    throw new ToolsSandboxError({
+                        code: "SANDBOX_BINDING_MISSING",
+                        retryable: false,
+                        message: `Managed session "${sessionId}" has no sandboxId in its stored binding.`,
+                    });
+                }
+                const sandboxRow = await this.toolsSandboxRuntime.authority.getToolsSandbox(storedBinding.sandboxId);
+                if (!sandboxRow) {
+                    throw new ToolsSandboxError({
+                        code: "SANDBOX_BINDING_MISSING",
+                        retryable: false,
+                        message: `ToolsSandbox "${storedBinding.sandboxId}" referenced by session "${sessionId}" is missing.`,
+                    });
+                }
+                if (!this.toolsSandboxRuntime.providers.get(sandboxRow.providerId)) {
+                    throw new ToolsSandboxProviderError({
+                        code: "PROVIDER_UNAVAILABLE",
+                        retryable: TOOLS_SANDBOX_PROVIDER_ERROR_RETRYABLE.PROVIDER_UNAVAILABLE,
+                        message: `ToolsSandbox provider "${sandboxRow.providerId}" required by session "${sessionId}" is not registered on this worker.`,
+                    });
+                }
+                managedLifetimeId = storedBinding.lifetimeId;
+                managedBindingView = sandboxBindingView(storedBinding, sandboxRow);
+                // Nobody awaits it before the rest of the open is done, so it must not reject.
+                sandboxFolderSource = scanFolderOfSandboxProvider(workspaceAttach, sandboxRow).catch((error: any) => {
+                    console.warn(`[SessionManager] The folder of sandbox provider "${sandboxRow.providerId}" was not read for ${sessionId}: ${error?.message ?? error}`);
+                    return null;
+                });
+                // Whoever opens the session has asked for its default folders (session-folders.ts). Nobody asks again here.
+                sandboxDefaults = config.resolvedWorkspaceDefaults !== undefined
+                    ? config.resolvedWorkspaceDefaults
+                    : (config.workspaceDefaults ?? config.workspaceAttach?.capturedDefaults ?? null);
+                managedSandboxWorkspace = await this._foldersOfSandbox(sessionId, managedBindingView, sandboxRow, config.workspace ?? null, sandboxDefaults, config.workspaceHomeAway);
+                podWorkspace = managedSandboxWorkspace && await this._foldersOfRunningPod(sandboxRow, managedSandboxWorkspace);
+                if (workspaceAttach && podWorkspace) leaveOutFoldersOfWorker(workspaceAttach, podWorkspace);
+                // Fail closed on any managed session open whose workspace was NOT prepared with the
+                // strict O_NOFOLLOW confined reader (e.g. untagged attach after a failed row read or cold capture).
+                // Before the CLI is asked anything: a refused open starts no CLI session.
+                if (workspaceAttach) {
+                    const strictPrepared = workspaceAttach.strictNoFollow === true
+                        && (!workspaceAttach.repo || workspaceAttach.repo.strictNoFollow === true)
+                        && (!workspaceAttach.home || (
+                            workspaceAttach.home.strictNoFollow === true
+                            && (!workspaceAttach.home.repo || workspaceAttach.home.repo.strictNoFollow === true)
+                        ));
+                    if (!strictPrepared) {
+                        throw new ToolsSandboxProviderError({
+                            code: "WORKSPACE_UNAVAILABLE",
+                            retryable: true,
+                            message: "Managed ToolsSandbox session workspace was not prepared with strict symlink-confined adoption; refusing to open session.",
+                        });
+                    }
+                }
+                managedRuntimeBuiltInNames = await this._listWorkerCliBuiltInNames(
+                    client,
+                    sdkVersion,
+                    sdkModelName || effectiveSdkModel || "",
+                );
+                let selectedToolFamily = selectToolsSandboxToolFamily(managedRuntimeBuiltInNames);
+                // Only a listed `edit` can turn into `apply_patch` in the session.
+                if (selectedToolFamily === "standard" && managedRuntimeBuiltInNames.includes("edit")) {
+                    const sessionBuiltInNames = await this._listSessionBuiltInNames(
+                        client,
+                        sdkVersion,
+                        JSON.stringify([sdkVersion, effectiveSdkModel ?? "", resolvedProviderConfig.providerId ?? ""]),
+                        sdkModelConfig,
+                    );
+                    if (sessionBuiltInNames) {
+                        selectedToolFamily = selectToolsSandboxToolFamily(sessionBuiltInNames);
+                        managedRuntimeBuiltInNames = [...new Set([...managedRuntimeBuiltInNames, ...sessionBuiltInNames])];
+                    }
+                }
+                const sandboxRuntime = this.toolsSandboxRuntime;
+                const readCapabilities = async (binding: ToolsSandboxSessionBindingView): Promise<ToolsSandboxSessionOpenCapabilities> =>
+                    await sandboxRuntime.resolveSessionOpenCapabilities?.(sessionId, binding, { toolFamily: selectedToolFamily })
+                        ?? { capabilities: { tools: [], mcpServers: [], supportsScripts: false } };
+                let openCaps = await readCapabilities(managedBindingView);
+                // A profile can permit only the edit tool of the other family. The session gets that one: it must be able to edit.
+                const otherToolFamily: ToolsSandboxToolFamily = selectedToolFamily === "codex" ? "standard" : "codex";
+                // A stopped sandbox starts with the revision that is opened here, so its old tool list is no limit any more.
+                const takesNewRevision = (caps: ToolsSandboxSessionOpenCapabilities) =>
+                    Boolean(caps.profileSnapshot && caps.profileRevision && caps.profileRevision !== managedBindingView!.profileRevision);
+                const startedWith = (takesNewRevision(openCaps) ? openCaps : managedBindingView).profileSnapshot?.tools;
+                const permits = (family: ToolsSandboxToolFamily) => !startedWith || startedWith.includes(EDIT_TOOL_OF_FAMILY[family]);
+                const offersEditTool = (caps: ToolsSandboxExecutorCapabilities, family: ToolsSandboxToolFamily) =>
+                    permits(family) && caps.builtInTools?.some((tool) => tool.name === EDIT_TOOL_OF_FAMILY[family]) === true;
+                if (!offersEditTool(openCaps.capabilities, selectedToolFamily)
+                    && permits(otherToolFamily) && openCaps.capabilities.tools.includes(EDIT_TOOL_OF_FAMILY[otherToolFamily])) {
+                    const modelToolFamily = selectedToolFamily;
+                    if (!offersEditTool(openCaps.capabilities, otherToolFamily)) {
+                        selectedToolFamily = otherToolFamily;
+                        const otherCaps = await readCapabilities(managedBindingView);
+                        if (offersEditTool(otherCaps.capabilities, otherToolFamily)) openCaps = otherCaps;
+                        else selectedToolFamily = modelToolFamily;
+                    }
+                    if (offersEditTool(openCaps.capabilities, otherToolFamily)) {
+                        console.warn(`[SessionManager] The sandbox profile "${managedBindingView.profileId}" of ${sessionId} permits `
+                            + `"${EDIT_TOOL_OF_FAMILY[otherToolFamily]}" and not "${EDIT_TOOL_OF_FAMILY[modelToolFamily]}", the edit tool of its model. `
+                            + "The session uses what the profile permits. List both in the profile.");
+                    }
+                }
+                managedOpenListedProfiles = openCaps.listedProfiles ?? null;
+                if (takesNewRevision(openCaps)) {
+                    managedBindingView = { ...managedBindingView, profileRevision: openCaps.profileRevision, profileSnapshot: openCaps.profileSnapshot };
+                }
+
+                const staticUserCandidates = userTools.filter((t: any) => !SYSTEM_TOOL_NAMES.has(t.name));
+                const rawCandidateTools = [
+                    ...staticUserCandidates,
+                    ...attachedTools,
+                ];
+                // Only exact verified static deployment tool objects (never package/attached impostors
+                // or name-colliding user tools) may hold sandboxTrustedControl.
+                const systemPlatformControlNames = new Set<string>([
+                    ...SYSTEM_TOOL_NAMES,
+                    ...ARTIFACT_TRUSTED_CONTROL_TOOL_NAMES,
+                    MANAGED_SANDBOX_READ_OUTPUT_TOOL,
+                    MANAGED_SANDBOX_CANCEL_CALL_TOOL,
+                    ...TOOLS_SANDBOX_TOOL_NAMES,
+                    ...unlessService(systemTools).map((t: any) => t.name),
+                    ...unlessService(subAgentTools).map((t: any) => t.name),
+                    ...unlessService(factTools).map((t: any) => t.name),
+                    ...unlessService(inspectTools).map((t: any) => t.name),
+                    ...unlessService(graphTools).map((t: any) => t.name),
+                    ...unlessService(providerTools).map((t: any) => t.name),
+                    ...unlessService(featureTools).map((t: any) => t.name),
+                    ...unlessService(motdTools).map((t: any) => t.name),
+                    ...unlessService(toolsSandboxTools).map((t: any) => t.name),
+                    ...unlessService(decideTools).map((t: any) => t.name),
+                ]);
+                // Keep exact platform artifact tool objects registered in toolRegistry by object identity (===)
+                // so Dedicated and Shared sessions keep real write_artifact/read_artifact/list_artifacts while any
+                // foreign/spoofed object with those names is still dropped.
+                const trustedPlatformRegistryObjects = staticUserCandidates.filter((t: any) => {
+                    const name = typeof t?.name === "string" ? t.name : "";
+                    return Boolean(
+                        name
+                        && (ARTIFACT_TRUSTED_CONTROL_TOOL_NAMES as readonly string[]).includes(name)
+                        && !this.packageToolNames.has(name)
+                        && this.toolRegistry.get(name) === t,
+                    );
+                });
+                managedTrustedControlObjects = new Set([
+                    ...trustedPlatformRegistryObjects,
+                    ...[...this._resolveTrustedControlToolObjectsForManaged(staticUserCandidates, attachedTools)]
+                        .filter((t: any) => !systemPlatformControlNames.has(String(t?.name ?? ""))),
+                ]);
+                const staticTrustedControl = new Set<string>(
+                    [...managedTrustedControlObjects].map((t: any) => String(t.name)),
+                );
+                const systemControlNames = new Set<string>([
+                    ...systemPlatformControlNames,
+                    ...staticTrustedControl,
+                ]);
+                managedControlBlockedNames = systemControlNames;
+                const workerCandidateNames = new Set<string>(rawCandidateTools.map((t: any) => String(t.name)));
+                const registeredCandidates: RegisteredToolCandidate[] = [
+                    ...rawCandidateTools.map((t: any) => ({
+                        name: String(t.name),
+                        source: this.packageToolNames.has(String(t.name)) ? "package" as const : "registered" as const,
+                        parameters: t.parameters,
+                        sandboxExecutionClass: t.sandboxExecutionClass,
+                    })),
+                    // The agent also lists tools that this worker does not have. The sandbox can have them. A package
+                    // tool that this session may not use any more must not come back under its name.
+                    ...[...new Set(config.toolNames ?? [])]
+                        .filter((name) => !workerCandidateNames.has(name) && !this.packageToolNames.has(name))
+                        .map((name) => ({ name, source: "sandbox" as const })),
+                ].filter((candidate) => !managedControlBlockedNames.has(candidate.name));
+
+                const openMcpServers = { ...effectiveMcpServers };
+                const routeWith = (binding: ToolsSandboxSessionBindingView, executorCapabilities: ToolsSandboxExecutorCapabilities) => buildToolsSandboxRoutingTable({
+                    binding,
+                    workerBuiltInNames: managedRuntimeBuiltInNames,
+                    registeredTools: registeredCandidates,
+                    systemToolNames: systemControlNames,
+                    mcpServers: openMcpServers,
+                    grants: {
+                        allowedTools: null,
+                        excludedTools: config.excludedTools ? new Set(config.excludedTools) : null,
+                        sandboxToolLimit: workflowToolAllowlist ? new Set(workflowToolAllowlist) : null,
+                    },
+                    reservedToolNames: [...ManagedSession.systemToolDefs(), ...ManagedSession.subAgentToolDefs()]
+                        .map((tool: any) => String(tool.name)).concat(DECIDE_TOOL_NAME),
+                    executorCapabilities,
+                });
+                const openTable = routeWith(managedBindingView, openCaps.capabilities);
+                managedRoutingTable = openTable;
+                const openBinding = managedBindingView;
+                const inputOf = (table: ToolsSandboxRoutingTable, name: string) =>
+                    canonicalizeJsonRfc8785(table.managedCatalogTools.find((tool) => tool.name === name)?.inputSchema ?? null);
+                const routeForRunning = async (running: ToolsSandboxBinding): Promise<ToolsSandboxRoutingTable> => {
+                    const current = await sandboxRuntime.authority.getToolsSandbox(running.sandboxId);
+                    const binding = { ...openBinding, allocationId: running.allocationId, profileId: running.profileId,
+                        profileRevision: running.profileRevision, profileSnapshot: current?.profileSnapshot ?? openBinding.profileSnapshot ?? null };
+                    return routeWith(binding, (await readCapabilities(binding)).capabilities);
+                };
+                const catalogFor = (revision: string, table: ToolsSandboxRoutingTable): ToolsSandboxCatalog => ({
+                    ref: buildToolsSandboxCatalogRef(sandboxRow.profileId, revision, sdkVersion),
+                    digest: table.catalogDigest,
+                    tools: table.managedCatalogTools,
+                });
+                let runningNow: { readonly start: string; readonly definitions: ToolsSandboxRunningDefinitions } | undefined;
+                managedDefinitions = {
+                    profileRevision: openCaps.profileRevision ?? openBinding.profileRevision ?? null,
+                    digest: (openCaps.profileSnapshot ?? openBinding.profileSnapshot)?.builtInFamiliesDigest ?? null,
+                    of: async (running) => {
+                        const start = JSON.stringify([running.allocationId, running.profileRevision]);
+                        if (runningNow?.start === start) return runningNow.definitions;
+                        const table = await routeForRunning(running);
+                        const definitions: ToolsSandboxRunningDefinitions = {
+                            catalog: catalogFor(running.profileRevision, table),
+                            effectiveGrantsHash: hashEffectiveGrants(table.fingerprint),
+                            classOf: (toolName) => {
+                                const route = table.routeFor(toolName);
+                                if ((route.route !== "managed_read" && route.route !== "managed_write") || inputOf(table, toolName) !== inputOf(openTable, toolName)) {
+                                    throw new ToolsSandboxError({
+                                        code: "CATALOG_MISMATCH",
+                                        retryable: false,
+                                        message: `The sandbox started with another image, and the tool "${toolName}" is gone or takes other input there. `
+                                            + "This call did not run. The next turn uses the definitions of the new image.",
+                                    });
+                                }
+                                return route.executionClass;
+                            },
+                        };
+                        runningNow = { start, definitions };
+                        return definitions;
+                    },
+                };
+                managedSandboxCatalog = catalogFor(sandboxRow.profileRevision, managedRoutingTable);
+
+                // For a managed session, NEVER pass any MCP server to the Copilot CLI
+                // on the worker (no stdio or remote MCP processes spawned on the worker).
+                // Admitted MCP tools are exposed exclusively as dispatcher-proxied managed tools.
+                for (const serverName of Object.keys(effectiveMcpServers)) {
+                    delete effectiveMcpServers[serverName];
+                }
+            }
+        }
+
+        const wrapManagedTool = (tool: any): any => {
+            if (!managedRoutingTable || !managedSandboxCatalog || !this.toolsSandboxDispatcher) return tool;
+            const route = managedRoutingTable.routeFor(tool.name);
+            if (route.route !== "managed_read" && route.route !== "managed_write") return tool;
+            const dispatcher = this.toolsSandboxDispatcher;
+            const catalog = managedSandboxCatalog;
+            const definitions = managedDefinitions;
+            const workspace = managedSandboxWorkspace;
+            const grantsHash = hashEffectiveGrants(managedRoutingTable.fingerprint);
+            const fallbackEpoch = Number.isInteger(transcriptEpoch) && transcriptEpoch >= 0 ? transcriptEpoch : 0;
+            const fallbackTurn = Number.isInteger(turnIndex) && (turnIndex as number) >= 0 ? (turnIndex as number) : 0;
+            return {
+                ...tool,
+                handler: async (args: unknown, invocation: any) => {
+                    // TLA+: docs/formal/session-consistency/TurnConsistency.tla ManagedToolDispatch
+                    const rawSourceCallId = typeof invocation?.toolCallId === "string" && invocation.toolCallId.length > 0
+                        ? invocation.toolCallId
+                        : "";
+                    const epoch = Number.isInteger(invocation?.transcriptEpoch) && invocation.transcriptEpoch >= 0
+                        ? invocation.transcriptEpoch
+                        : fallbackEpoch;
+                    const tIdx = Number.isInteger(invocation?.turnIndex) && invocation.turnIndex >= 0
+                        ? invocation.turnIndex
+                        : fallbackTurn;
+                    const derived = deriveInjectiveAgentCallId({
+                        transcriptEpoch: epoch,
+                        turnIndex: tIdx,
+                        sourceCallId: rawSourceCallId,
+                        taskKey: typeof invocation?.nativeTaskName === "string" ? invocation.nativeTaskName : null,
+                        ...(typeof invocation?.modelRun === "string" ? { modelRun: invocation.modelRun } : {}),
+                    });
+                    const res = await dispatcher.invoke({
+                        sessionId,
+                        role: "agent",
+                        callId: derived.callId,
+                        turnId: typeof invocation?.turnName === "string" ? invocation.turnName : derived.turnId,
+                        ...(typeof invocation?.turnAttempt === "string" ? { turnAttempt: invocation.turnAttempt } : {}),
+                        sourceCallId: derived.sourceCallId,
+                        name: String(tool.name),
+                        arguments: args,
+                        executionClass: route.executionClass,
+                        ...(definitions ? { definitions } : {}),
+                        ...(invocation?.nativeTaskName === READ_ONLY_NATIVE_TASK ? { readOnlyCaller: true } : {}),
+                        catalog,
+                        workspace: this.sessionManagedContexts.get(sessionId)?.workspace ?? workspace,
+                        effectiveGrantsHash: grantsHash,
+                        ...(invocation?.checksumOnlyArguments === true ? { checksumOnlyArguments: true } : {}),
+                        ...(typeof invocation?.workflowStep === "string" ? { workflowStep: { nodeExecutionId: invocation.workflowStep } } : {}),
+                        signal: invocation?.turnSignal,
+                    });
+                    return formatManagedToolResultForModel(res);
+                },
+            };
+        };
+
+        // Only expose user/attached tools that were actually admitted as registered
+        // or system tools — NEVER expose a refused registered/package tool that collided with
+        // an admitted built-in (otherwise the model sees the package tool's schema while the
+        // sandbox runs the built-in).
+        const admittedManagedRegistered = managedRoutingTable
+            ? new Map(managedRoutingTable.admittedManagedRegisteredTools.map((t) => [t.name, t] as const))
+            : null;
+        // The model reads the definition of the code that runs: that of the sandbox, if the sandbox has the tool itself.
+        const withSandboxDefinition = (tool: any): any => {
+            const admitted = admittedManagedRegistered!.get(String(tool.name));
+            return admitted?.description === undefined ? tool
+                : { ...tool, description: admitted.description, parameters: admitted.inputSchema };
+        };
+        const routedUserAndAttached = managedRoutingTable
+            ? [
+                ...userTools.filter((t: any) => !SYSTEM_TOOL_NAMES.has(t.name)),
+                ...attachedTools,
+            ]
+                .filter((t: any) => {
+                    const name = String(t?.name ?? "");
+                    // Never let a user or attached tool shadow ANY managed control, sandbox
+                    // helper, owner/admin/ack, or platform tool by name. Only exact verified static
+                    // trusted-control tool objects survive by identity; all other managed candidates
+                    // must be explicitly admitted as managed registered tools (wrapped for sandbox).
+                    if (managedControlBlockedNames.has(name)) {
+                        return managedTrustedControlObjects.has(t);
+                    }
+                    return admittedManagedRegistered!.has(name);
+                })
+                .map((t: any) => managedControlBlockedNames.has(String(t.name)) ? t : withSandboxDefinition(t))
+                .concat([...admittedManagedRegistered!.values()]
+                    .filter((t) => t.source === "sandbox")
+                    .map((t) => withSandboxDefinition({ name: t.name, handler: createManagedBuiltInOverrideHandler(t.name) })))
+                .map(wrapManagedTool)
+            : [
+                ...userTools.filter((t: any) => !SYSTEM_TOOL_NAMES.has(t.name)),
+                ...attachedTools,
+            ];
+
+        // They take the "builtin:<name>" row of the CLI tool they stand for, so an identity sees the same shell and file tools here.
+        const managedBuiltInOverrideTools = managedRoutingTable
+            ? declareBuiltinToolIdentities(managedRoutingTable.admittedManagedBuiltIns
+                .filter((desc) => !routedUserAndAttached.some((t: any) => t.name === desc.name))
+                .map(declaredBuiltInTool)
+                .map((desc) => wrapManagedTool({
+                    name: desc.name,
+                    description: desc.description ?? `Managed sandbox ${desc.name} tool`,
+                    parameters: desc.inputSchema ?? desc.parameters ?? EMPTY_MANAGED_TOOL_SCHEMA,
+                    handler: createManagedBuiltInOverrideHandler(desc.name),
+                })))
+            : [];
+
+        const managedProxiedMcpTools = managedRoutingTable
+            ? managedRoutingTable.admittedManagedMcpTools
+                .filter((desc) => !routedUserAndAttached.some((t: any) => t.name === desc.name)
+                    && !managedBuiltInOverrideTools.some((t: any) => t.name === desc.name))
+                .map((desc) => wrapManagedTool({
+                    name: desc.name,
+                    description: desc.description ?? `Managed sandbox MCP tool ${desc.name}`,
+                    parameters: desc.inputSchema ?? desc.parameters ?? EMPTY_MANAGED_TOOL_SCHEMA,
+                    handler: async () => "",
+                }))
+            : [];
+
+        // Managed-session-only trusted control tools for paging bounded output
+        // and cancelling active sandbox calls via dispatcher.readOutput / cancelCall.
+        // Never declared on Worker ({ kind: "null" }) sessions.
+        const managedSandboxControlTools: Tool<any>[] = (managedRoutingTable && managedSandboxCatalog && this.toolsSandboxDispatcher && !isServiceSession)
+            ? (() => {
+                const dispatcher = this.toolsSandboxDispatcher!;
+                const catalog = managedSandboxCatalog!;
+                const workspace = managedSandboxWorkspace;
+                return [
+                    {
+                        name: MANAGED_SANDBOX_READ_OUTPUT_TOOL,
+                        description: "Read one page of the full output of a prior tool call, by its outputHandle. The page is plain text; its last line starts with [sandbox] and gives nextOffset and endReached.",
+                        parameters: {
+                            type: "object",
+                            properties: {
+                                handle: { type: "string", description: "Channel-scoped outputHandle returned by the managed tool." },
+                                offset: { type: "integer", minimum: 0, description: "Byte offset to start reading from (default 0). For the next page, pass nextOffset." },
+                                limit: { type: "integer", minimum: 4, maximum: 16384, description: "Max bytes to read (default 16384)." },
+                            },
+                            required: ["handle"],
+                        },
+                        handler: async (args: { handle: string; offset?: number; limit?: number }, invocation: any) => {
+                            const offset = typeof args?.offset === "number" && Number.isInteger(args.offset) && args.offset >= 0
+                                ? args.offset
+                                : 0;
+                            const limit = typeof args?.limit === "number" && Number.isInteger(args.limit) && args.limit > 0
+                                ? Math.max(4, Math.min(args.limit, 16384))
+                                : 16384;
+                            // TLA+: docs/formal/tools-sandbox/ToolsSandboxMembers.tla Asks
+                            return await readManagedOutputPage((from, count) => dispatcher.readOutput({
+                                sessionId,
+                                role: "agent",
+                                handle: String(args.handle),
+                                offset: from,
+                                limit: count,
+                                catalog,
+                                workspace,
+                                signal: invocation?.turnSignal,
+                            }), offset, limit);
+                        },
+                    },
+                    {
+                        name: MANAGED_SANDBOX_CANCEL_CALL_TOOL,
+                        description: "Cancel a running managed sandbox tool call and confirm its job tree exited before releasing checkout writer leases.",
+                        parameters: {
+                            type: "object",
+                            properties: {
+                                callId: { type: "string", description: "The managed callId to cancel." },
+                            },
+                            required: ["callId"],
+                        },
+                        // TLA+: docs/formal/tools-sandbox/ToolsSandboxMembers.tla Cancels
+                        handler: async (args: { callId: string }, invocation: any) => {
+                            const outcome = await dispatcher.cancelCall({
+                                sessionId,
+                                role: "agent",
+                                callId: String(args.callId),
+                                catalog,
+                                workspace,
+                                signal: invocation?.turnSignal,
+                            });
+                            return JSON.stringify(outcome);
+                        },
+                    },
+                ];
+            })()
+            : [];
+
         const persistentSessionTools = [
-            ...userTools.filter((t: any) => !SYSTEM_TOOL_NAMES.has(t.name)),
-            ...attachedTools,
+            ...routedUserAndAttached,
+            ...managedBuiltInOverrideTools,
+            ...managedProxiedMcpTools,
+            ...managedSandboxControlTools,
             ...unlessService(factTools),
             ...unlessService(inspectTools),
             ...unlessService(graphTools),
             ...unlessService(providerTools),
             ...unlessService(featureTools),
             ...unlessService(motdTools),
+            ...unlessService(toolsSandboxTools),
             ...unlessService(decideTools),
         ];
         // ManagedSession.systemToolDefs declares provider stubs for sessions
         // whose handlers are registered per turn. Replace those stubs with the
         // catalog-backed tools, while retaining every other system tool group.
-        const systemDeclarations = replaceRuntimeToolDeclarations(systemTools, providerTools);
+        const systemDeclarations = replaceRuntimeToolDeclarations(systemTools, providerTools).map((tool: any) => (
+            managedRoutingTable && tool.name === "set_session_workspace" ? { ...tool, description: SET_SESSION_WORKSPACE_IN_SANDBOX_DESCRIPTION } : tool));
         // A config-level grant is honored only on SDK 2; SDK 1 admits native
         // tasks from the bound agent alone, as before the flag.
         const effectiveNativeTaskTools = boundAgentCopy?.nativeTaskTools
@@ -5302,6 +7131,7 @@ export class SessionManager {
             ...unlessService(graphTools),
             ...unlessService(featureTools),
             ...unlessService(motdTools),
+            ...unlessService(toolsSandboxTools),
             ...unlessService(decideTools),
         ].filter(tool => !options?.workflowTools || !isWorkflowControlTool(tool.name)));
         // Never add registry tools outside the parent's admitted set (docs/developer/native-task-tools.md):
@@ -5316,7 +7146,7 @@ export class SessionManager {
         const nativeTaskAccess = nativeEnabled && effectiveNativeTaskTools
             ? new NativeTaskAccess(effectiveNativeTaskTools, allTools,
                 new Set([...systemTools, ...subAgentTools, ...factTools, ...inspectTools, ...graphTools, ...providerTools, ...featureTools, ...motdTools,
-                    ...decideTools].map(t => t.name).concat(DECIDE_TOOL_NAME)),
+                    ...toolsSandboxTools, ...decideTools].map(t => t.name).concat(DECIDE_TOOL_NAME)),
                 effectiveMcpServers)
             : undefined;
         config.nativeTaskAccess = nativeTaskAccess;
@@ -5337,10 +7167,47 @@ export class SessionManager {
         // instructions, when their folder is an extra folder (the CLI reads
         // instruction files only from its working folder), follow PilotSwarm's
         // base and come before the repo's.
-        const systemMessage = withPersonalInstructions(withDurableFoldersNote(keepAdoptedRepoInstructions(
+        const isManagedSession = Boolean(managedRoutingTable);
+        // d4m6: One authoritative managed predicate kept in sync on config for ManagedSession.
+        config.isManagedToolsSandbox = isManagedSession;
+        // A managed session's file and shell tools run in its sandbox, where this worker's skill folders do not exist.
+        if (isManagedSession) {
+            canReadWorkerDisk = false;
+            config.canReadWorkerDisk = false;
+        }
+        const workingManagedInstructions = isManagedSession && workspaceAttach?.adopt?.instructions === true
+            ? (workspaceAttach.repo?.instructionText ?? [])
+            : [];
+        const personalInstructionTexts = workspaceAttach?.home?.adopt?.instructions
+            ? (workspaceAttach.home.repo?.instructionText ?? [])
+            : (isManagedSession && workspaceAttach?.homeIsWorkingFolder ? workingManagedInstructions : []);
+        const personalInstructionPath = workspaceAttach?.home?.path
+            ?? (isManagedSession && workspaceAttach?.homeIsWorkingFolder ? workspaceAttach.path : undefined);
+        const droppedInstructions: Array<{ kind: "instruction"; file: string; reason: string }> = [];
+        const recordDroppedInstructions = (dropped: AdoptedInstructionEntry[], reason: string) => {
+            for (const entry of dropped) {
+                droppedInstructions.push({ kind: "instruction", file: entry.file, reason });
+            }
+            console.warn(`[SessionManager] Dropped ${dropped.length} adopted instruction file(s) for ${sessionId}: ${reason}`);
+        };
+        const baseWithPersonal = withPersonalInstructions(withDurableFoldersNote(keepAdoptedRepoInstructions(
             this._buildSystemMessage(sessionId, config, sessionOwnerKey, boundAgentCopy ?? null),
-            workspaceAttach?.adopt?.instructions === true,
-        ), Boolean(workspaceAttach)), workspaceAttach?.home?.adopt?.instructions ? workspaceAttach.home.repo?.instructionText ?? [] : [], workspaceAttach?.home?.path);
+            !isManagedSession && workspaceAttach?.adopt?.instructions === true,
+        ), Boolean(workspaceAttach)), personalInstructionTexts, personalInstructionPath, isManagedSession ? recordDroppedInstructions : undefined);
+        const systemMessageWithRepo = isManagedSession && !workspaceAttach?.homeIsWorkingFolder && workingManagedInstructions.length > 0
+            ? withManagedRepoInstructions(baseWithPersonal, workingManagedInstructions, workspaceAttach?.path, recordDroppedInstructions)
+            : baseWithPersonal;
+        const managedProfile = isManagedSession && !options?.workflowTools
+            ? managedBindingView?.profileSnapshot ?? resolveUnpinnedManagedProfile(managedBindingView, managedOpenListedProfiles)
+            : null;
+        const managedProfileInstructions = managedProfile?.agentInstructions ?? null;
+        const managedMissingToolsHint = managedRoutingTable && !options?.workflowTools
+            ? formatManagedMissingToolsHint({
+                tools: managedRoutingTable.missingAgentTools,
+                mcpServers: managedRoutingTable.missingMcpServers,
+            })
+            : null;
+        const inSandboxWritableFolder = !isManagedSession && workspaceAttach?.sandboxWritable === true;
 
         // Handler changes use updateConfig; declaration, MCP and authored prompt
         // changes need a fresh CLI handle at this turn boundary. Do not include
@@ -5357,13 +7224,6 @@ export class SessionManager {
             ...COPILOT_CLI_BUILTIN_TOOL_NAMES.filter(name =>
                 !evaluateToolIdentity({ binding: cliBuiltinIdentityBinding(name), callerIdentityId: mcpCallerIdentityId, tool: name }).ok),
         ];
-        const excludedTools = [...new Set([
-            ...(nativeEnabled ? NATIVE_EXCLUDED_TOOLS : ["task", ...UNADOPTED_RUNTIME_TOOLS]),
-            ...identityHiddenTools,
-            ...(config.excludedTools ?? []),
-            // A1 for every registry (review SF-2): inside a Workflow, no MCP server's spawn_workflow or update_workflow.
-            ...(config.workflowInsideWorkflow === true ? workflowDefinitionMcpToolFilters(Object.keys(effectiveMcpServers)) : []),
-        ])];
         // A child of a system session can be non-system yet retain the system
         // principal; use the same filtered owner as the V2 index and catalog.
         // The Workflow skill directories only where Workflows are on in the session (cliSkillDirectories).
@@ -5375,19 +7235,31 @@ export class SessionManager {
         // provider's adopt allows, filtered for this session. Agents need
         // native tasks; they run as native task children.
         const pilotswarmToolNames = new Set<string>([...allTools.map((t: any) => t.name), ...NATIVE_SYNCHRONOUS_TOOLS]);
+        // PilotSwarm registers the built-in tools of a sandbox, but they are tools of the CLI: a repo agent may list them.
+        const sandboxBuiltInTools = managedRoutingTable ? new Set(managedRoutingTable.admittedManagedBuiltIns.map((tool) => tool.name)) : undefined;
+        for (const name of sandboxBuiltInTools ?? []) pilotswarmToolNames.delete(name);
         // Section 4.12: agents and skills this session loaded by path, read
         // again this turn from its attached folders. They win every clash.
         const resolvedLoads = workspaceAttach && desiredCapabilities.loads?.length
-            ? await resolveWorkspaceLoads(desiredCapabilities.loads, attachedFoldersOf(workspaceAttach))
+            ? await resolveWorkspaceLoads(desiredCapabilities.loads, attachedFoldersOf(workspaceAttach),
+                isManagedSession ? { strictNoFollow: true, windowsCaseCheck: managedRoutingTable?.sandboxOs === "windows" } : undefined)
             : { skipped: [], skillCatalog: [] as Array<{ name: string; description: string; prompt: string }> };
         const loadedSkillDirs = new Map((("source" in resolvedLoads ? resolvedLoads.source?.skillFolders : undefined) ?? []).map((entry) => [entry.name, entry.path]));
+        // An attached folder has the same path in the sandbox; Windows puts it on drive C.
+        const pathInSandbox = (workerPath: string) => managedRoutingTable?.sandboxOs === "windows"
+            ? `C:${workerPath.replace(/\//g, "\\")}`
+            : workerPath;
         const loadedSkillCatalog = resolvedLoads.skillCatalog.map((skill) => {
             const dir = loadedSkillDirs.get(skill.name);
-            return dir ? { ...skill, dir } : skill;
+            if (!dir) return skill;
+            return isManagedSession ? { ...skill, workspacePath: pathInSandbox(dir) } : { ...skill, dir };
         });
         // Sources, winner first on a name clash: loaded files, the working
         // folder (the repo, or the person's own folder when that is the
-        // working folder), then the person's folder as an extra folder (4.11).
+        // working folder), then the person's folder as an extra folder (4.11),
+        // then the folder of the session's sandbox provider in that home.
+        // No await without a sandbox: this session must not give way to another open here.
+        const fromSandboxFolder = sandboxFolderSource ? await sandboxFolderSource : null;
         const adoptionSources: AdoptionSource[] = workspaceAttach ? [
             ...("source" in resolvedLoads && resolvedLoads.source ? [resolvedLoads.source] : []),
             {
@@ -5397,12 +7269,15 @@ export class SessionManager {
             ...(workspaceAttach.home ? [{
                 kind: "personal" as const, scan: workspaceAttach.home.repo, adopt: workspaceAttach.home.adopt, attachPath: workspaceAttach.home.path,
             }] : []),
+            // Not when the sandbox runs without the home (leaveOutFoldersOfWorker).
+            ...(fromSandboxFolder && attachedHome(workspaceAttach) ? [fromSandboxFolder] : []),
         ] : [];
         const repoAdoption = workspaceAttach ? resolveWorkspaceAdoption({
             sources: adoptionSources,
             nativeTasks: nativeEnabled,
             sessionModel: effectiveSdkModel,
             pilotswarmToolNames,
+            ...(sandboxBuiltInTools ? { sandboxBuiltInTools } : {}),
             reservedAgentNames: new Set<string>([
                 ...NATIVE_TASK_NAMES,
                 ...NATIVE_BUILTIN_AGENTS,
@@ -5410,23 +7285,105 @@ export class SessionManager {
             ]),
         }) : null;
         if (repoAdoption && resolvedLoads.skipped.length > 0) repoAdoption.report.skipped.push(...resolvedLoads.skipped);
+        if (repoAdoption && droppedInstructions.length > 0) repoAdoption.report.skipped.push(...droppedInstructions);
         config.workspaceAdoption = repoAdoption?.report;
         const repoAgentAccess = repoAdoption && repoAdoption.customAgents.length > 0
             ? new RepoAgentAccess(new Set(repoAdoption.customAgents.map((agent) => agent.name)), pilotswarmToolNames)
             : undefined;
-        // Skills from several sources, or a folder with a skill that lost a
-        // clash, reach the CLI as one folder of links, one per adopted skill.
-        const adoptedSkillDirectories = repoAdoption?.linkSkills && repoAdoption.skills.length > 0
-            ? [linkSkillFolders(path.join(os.tmpdir(), "pilotswarm-skills", sessionId), repoAdoption.skills)]
-            : repoAdoption?.skillDirectories ?? [];
+        // For managed sessions, resolve the trusted skill catalog up front so adopted repo skills
+        // that collide (exact or case-insensitive) with any catalog skill are excluded from BOTH the CLI
+        // snapshot skillsDir and load_skill({ name }) — a sandbox-writable folder never shadows a trusted skill.
+        const prefetchedManagedSkillCatalog = isManagedSession
+            ? await this._skillCatalogForSession(sessionId, v2Owner)
+            : null;
+        const trustedCatalogSkillNamesLower = new Set<string>(
+            (prefetchedManagedSkillCatalog ?? []).map((entry) => entry.name.toLowerCase()),
+        );
+        const loadedSkillNamesLower = new Set<string>(
+            resolvedLoads.skillCatalog.map((entry) => entry.name.toLowerCase()),
+        );
+        const leaveOutSkill = (skill: { name: string; kind: AdoptionSourceKind }, reason: string): [] => {
+            repoAdoption?.report.skipped.push({ kind: "skill", file: `.github/skills/${skill.name}`, name: skill.name, reason, ...(skill.kind === "repo" ? {} : { source: skill.kind }) });
+            return [];
+        };
+        const nonShadowingManagedSkills = isManagedSession
+            ? (repoAdoption?.skills ?? []).filter((skill) => {
+                const md = skill.files?.find((file) => file.relPath === "SKILL.md");
+                const parsed = md ? parseSkillFile(skill.name, md.content) : null;
+                const effectiveName = parsed?.ok ? parsed.name : skill.name;
+                const collidesCatalog = trustedCatalogSkillNamesLower.has(skill.name.toLowerCase())
+                    || trustedCatalogSkillNamesLower.has(effectiveName.toLowerCase());
+                // A file that a person loaded wins over the catalog: load_skill gives it from the loads.
+                if (collidesCatalog && skill.kind !== "loaded") leaveOutSkill(skill, "name collides with a catalog skill");
+                return !collidesCatalog;
+            })
+            : [];
+
+        // For managed sessions, NEVER hand the worker CLI any skill or instruction
+        // directory inside a sandbox-writable pinned folder (not even via symlinks). Materialize
+        // regular-file snapshots (read via per-component O_NOFOLLOW) into a worker-private mode-0700
+        // directory per session and lifetime. Worker sessions keep main's exact path behavior.
+        let adoptedSkillDirectories: string[];
+        if (isManagedSession) {
+            const snapshot = materializeManagedAdoptionSnapshot(
+                os.tmpdir(),
+                sessionId,
+                managedLifetimeId || "default",
+                {
+                    instructions: [
+                        ...personalInstructionTexts,
+                        ...(!workspaceAttach?.homeIsWorkingFolder ? workingManagedInstructions : []),
+                    ],
+                    skills: nonShadowingManagedSkills,
+                },
+                this.managedAdoptionWorkerTag,
+            );
+            if (snapshot.rootDir) this.managedAdoptionSnapshotSessions.add(sessionId);
+            adoptedSkillDirectories = snapshot.skillsDir ? [snapshot.skillsDir] : [];
+        } else {
+            adoptedSkillDirectories = repoAdoption?.linkSkills && repoAdoption.skills.length > 0
+                ? [linkSkillFolders(path.join(os.tmpdir(), "pilotswarm-skills", sessionId), repoAdoption.skills)]
+                : repoAdoption?.skillDirectories ?? [];
+        }
         const sessionSkillDirectories = [...sdkSkillDirectories, ...adoptedSkillDirectories];
+        // Keep loaded-by-path skills strictly separate from adopted repo skills.
+        // Adopted repo skills live in adoptedSkillCatalog (searched ONLY after loaded-by-path and catalog).
+        const offeredSkills = new Map<string, AdoptionSourceKind>(resolvedLoads.skillCatalog.map((skill) => [skill.name, "loaded"]));
+        const managedAdoptedSkillCatalog = isManagedSession
+            ? nonShadowingManagedSkills.flatMap((skill) => {
+                if (loadedSkillNamesLower.has(skill.name.toLowerCase())) return [];
+                const md = skill.files?.find((file) => file.relPath === "SKILL.md");
+                if (!md) return [];
+                const parsed = parseSkillFile(skill.name, md.content);
+                if (!parsed.ok) return leaveOutSkill(skill, parsed.reason);
+                if (loadedSkillNamesLower.has(parsed.name.toLowerCase()) || offeredSkills.has(parsed.name)) return leaveOutSkill(skill, `another skill has the name "${parsed.name}"`);
+                if (parsed.name.startsWith("cap1.")) return leaveOutSkill(skill, "load_skill cannot find a name that starts with cap1.");
+                offeredSkills.set(parsed.name, skill.kind);
+                const hasFiles = skill.files!.some((file) => !SKILL_METADATA_FILES.has(file.relPath));
+                return [{
+                    name: parsed.name, description: parsed.description, prompt: parsed.body,
+                    ...(hasFiles ? { workspacePath: pathInSandbox(skill.path) } : {}),
+                }];
+            })
+            : [];
+        // On the Worker, the CLI's `skill` tool lists these skills. A sandboxed session has no such tool, so its prompt does.
+        const managedFolderSkills = [...(isManagedSession ? loadedSkillCatalog : []), ...managedAdoptedSkillCatalog];
+        const managedSkillsIndex = managedFolderSkills.length > 0 ? `${FOLDER_SKILLS_INDEX_HEAD}\n\n${skillsIndexLines(managedFolderSkills)}` : null;
+        const managedInstructionHash = isManagedSession
+            ? createHash("sha256").update(JSON.stringify([
+                ...personalInstructionTexts,
+                ...(!workspaceAttach?.homeIsWorkingFolder ? workingManagedInstructions : []),
+                ...(managedProfileInstructions ? [managedProfileInstructions] : []),
+                ...(managedMissingToolsHint ? [managedMissingToolsHint] : []),
+                ...(managedSkillsIndex ? [managedSkillsIndex] : []),
+            ])).digest("hex")
+            : undefined;
         const v2InventoryFingerprint = v2Inventory ? capabilityHash(v2Inventory) : undefined;
         // FU-17: an agent state that limits its tools offers this session only those (the state's own session also keeps
         // complete_workflow_node, how it finishes the state).
         // An owner-bound session is offered what a regular session in the same context is offered, minus the identity deny
         // list (identityToolPolicy): its PilotSwarm tools, and the CLI shell and file tools its identity sees (no
         // identity-only shell exclusion). The other CLI built-ins are stamp tools and are not offered.
-        const workflowToolAllowlist = workflowAgentToolAllowlist(config);
         const pilotswarmDeclaredNames = new Set(allTools.map((tool: any) => tool?.name)
             .filter((name: any) => typeof name === "string" && !identityHiddenTools.includes(name)));
         const identityShellTools = identityRestricted
@@ -5448,6 +7405,70 @@ export class SessionManager {
         // The handlers the turn registers are cut to the same list (ManagedSession, every turn, warm or new).
         config.agentToolCeilingAllowlist = agentCeiling ? [...agentToolAllowlist!] : undefined;
         const nativeLimit = nativeWorkflowToolLimit(config.workflowToolLimit);
+
+        // Compute native customAgents before excludedTools/availableTools so managed
+        // sessions enforce native-task grant intersection and exclude `task`
+        // whenever no native task has admitted sandbox tools.
+        const rawCustomAgents = nativeEnabled
+            ? (repoAdoption?.customAgents.length
+                ? [...nativeSubagentDefinitions(effectiveSdkModel, nativeTaskAccess, nativeLimit), ...limitNativeAgents(repoAdoption.customAgents, nativeLimit)]
+                : nativeSubagentDefinitions(effectiveSdkModel, nativeTaskAccess, nativeLimit))
+            : [];
+        const managedFilteredAgents = managedRoutingTable && managedBindingView
+            ? filterManagedCustomAgents(rawCustomAgents, managedBindingView, managedRoutingTable)
+            : null;
+        const effectiveCustomAgents = managedFilteredAgents
+            ? managedFilteredAgents.admitted.map((agent) => {
+                const offered = (agent.tools ?? []).filter((name) => !config.excludedTools?.includes(`custom:${name}`));
+                const background = formatManagedBackgroundCommandHint(offered, { supportsBackground: managedProfile?.supportsBackground, noFolders: !managedSandboxWorkspace, subAgent: true });
+                return background ? { ...agent, prompt: `${agent.prompt}\n\n${background}` } : agent;
+            })
+            : rawCustomAgents;
+        const managedNativeTasksAdmitted = managedFilteredAgents ? managedFilteredAgents.admitted.length > 0 : nativeEnabled;
+        config.sandboxNativeTasks = managedFilteredAgents?.admittedToolsByAgent;
+        if (nativeTaskAccess) nativeTaskAccess.sandboxTools = managedFilteredAgents?.admittedToolsByAgent;
+
+        const workflowMcpFilters = config.workflowInsideWorkflow === true
+            ? workflowDefinitionMcpToolFilters(Object.keys(effectiveMcpServers))
+            : [];
+        const excludedTools = managedRoutingTable
+            ? composeManagedCliExcludedTools({
+                nativeEnabled,
+                configExcludedTools: [...(config.excludedTools ?? []), ...identityHiddenTools],
+                routingTable: managedRoutingTable,
+                managedNativeTasksAdmitted,
+                managedRuntimeBuiltInNames,
+                workflowDefinitionMcpFilters: workflowMcpFilters,
+            })
+            : [...new Set([
+                ...(nativeEnabled ? NATIVE_EXCLUDED_TOOLS : ["task", ...UNADOPTED_RUNTIME_TOOLS]),
+                ...identityHiddenTools,
+                ...(config.excludedTools ?? []),
+                // A1 for every registry (review SF-2): inside a Workflow, no MCP server's spawn_workflow or update_workflow.
+                ...workflowMcpFilters,
+            ])];
+
+        // Explicit CLI allowlist on managed sessions
+        // using `custom:<name>` for every SDK-declared tool (built-in overrides, system tools,
+        // registered managed tools, proxied MCP tools). Using `custom:<name>` admits ONLY our
+        // sandbox-routed SDK declarations and blocks ALL native CLI built-ins — including
+        // Copilot CLI alias partners like `rg` when `grep` is admitted — on both SDK v1 and v2.
+        // A ceiling can name an MCP tool as server/tool. The routing table and these filters must understand the same names.
+        const sandboxMcpNames = new Map(managedRoutingTable?.admittedManagedMcpTools
+            .map((tool) => [tool.name, mcpToolNames(tool.serverName, tool.name)] as const));
+        const namesOfTool = (name: string): readonly string[] => sandboxMcpNames.get(name) ?? [name];
+        const effectiveAvailableTools: string[] | undefined = (() => {
+            if (!managedRoutingTable) return agentToolAllowlist ?? undefined;
+            const managedCliAllowlist = [...new Set([
+                ...(managedNativeTasksAdmitted ? ["task"] : []),
+                ...allTools.map((t: any) => `custom:${String(t.name)}`),
+            ])];
+            if (!agentToolAllowlist) return managedCliAllowlist;
+            const agentSet = new Set(agentToolAllowlist);
+            return managedCliAllowlist.filter((entry) => entry.startsWith("custom:")
+                ? listNamesTool(agentSet, namesOfTool(entry.slice("custom:".length))) : agentSet.has(entry));
+        })();
+
         const bindingFingerprint = bindingFingerprintDigest(buildBindingFingerprintInput({
             capabilityFingerprint: config.capabilityFingerprint,
             baseAgentPolicy: config.baseAgentPolicy?.fingerprint,
@@ -5463,13 +7484,16 @@ export class SessionManager {
             ...(sdkVersion === "v2" && userGithubToken
                 ? { sessionTokenHash: createHash("sha256").update(userGithubToken).digest("hex") }
                 : {}),
-            ...(agentToolAllowlist ? { availableTools: agentToolAllowlist } : {}),
+            ...(effectiveAvailableTools !== undefined ? { availableTools: effectiveAvailableTools } : {}),
             ...(workflowSkillDirectories.length ? { workflowSkillDirectories } : {}),
             ...(workspaceAttach ? { workspace: {
                 path: workspaceAttach.path,
                 adopt: workspaceAttach.adopt ?? null,
+                ...(inSandboxWritableFolder ? { sandboxWritable: true } : {}),
                 ...(repoAdoption?.hash ? { repoAgentHash: repoAdoption.hash } : {}),
             } } : {}),
+            ...(managedRoutingTable ? { toolsSandboxRouting: managedRoutingTable.fingerprint } : {}),
+            ...(managedInstructionHash ? { managedInstructionHash } : {}),
         }));
         const bindingChanged = this.sessionBindingFingerprints.has(sessionId)
             && this.sessionBindingFingerprints.get(sessionId) !== bindingFingerprint;
@@ -5557,15 +7581,242 @@ export class SessionManager {
         const rawSessionTools = pinToolsNeverDefer((() => {
             const visibleTools = allTools.filter((tool: any) => !identityHiddenSet.has(tool?.name));
             const declared = nativeEnabled
-                ? guardNativeExternalTools(workflowLimitedSdkTools(visibleTools, agentToolAllowlist), sessionId, nativeTaskAccess)
-                : workflowLimitedSdkTools(visibleTools, agentToolAllowlist);
+                ? guardNativeExternalTools(workflowLimitedSdkTools(visibleTools, agentToolAllowlist, namesOfTool), sessionId, nativeTaskAccess)
+                : workflowLimitedSdkTools(visibleTools, agentToolAllowlist, namesOfTool);
             return identityRestricted ? identitySessionToolDeclarations(declared as any[]) : declared;
         })());
-        const preparedSessionTools = prepareToolsForSdkVersion(rawSessionTools, sdkVersion, {
-            subagentOnlyTools: subagentOnlySet,
-        });
+        const preparedSessionTools = managedRoutingTable
+            ? prepareManagedToolsForSdkVersion(rawSessionTools, sdkVersion, managedRoutingTable, {
+                subagentOnlyTools: subagentOnlySet,
+            })
+            : prepareToolsForSdkVersion(rawSessionTools, sdkVersion, {
+                subagentOnlyTools: subagentOnlySet,
+            });
         const effectiveWorkingDirectory = workspaceAttach?.path ?? config.workingDirectory
             ?? (config.workspaceCleared ? process.cwd() : undefined);
+        // Where a sandbox starts when it can write only a part of its working folder, and what the agent is told about that.
+        let managedStartFolder: string | undefined;
+        let managedFoldersHint: string | null = null;
+
+        if (managedRoutingTable && managedSandboxCatalog && managedBindingView && managedLifetimeId && this.toolsSandboxDispatcher && this.toolsSandboxRuntime) {
+            this.sessionManagedContexts.set(sessionId, {
+                binding: managedBindingView,
+                routingTable: managedRoutingTable,
+                catalog: managedSandboxCatalog,
+                ...(managedDefinitions ? { definitions: managedDefinitions } : {}),
+                workspace: managedSandboxWorkspace,
+            });
+            const dispatcher = this.toolsSandboxDispatcher;
+            const catalog = managedSandboxCatalog;
+            const workspace = managedSandboxWorkspace;
+            // Build worker-side artifact roots and checkout mappings strictly from the
+            // folder set of the sandbox's pod (podWorkspace.folders), matching each
+            // folder by its exact sandbox name so:
+            //   - Shared sessions reach their sandbox checkout (never restricted to home/shared);
+            //   - Writes into home or other non-checkout folders take ZERO checkout reservation;
+            //   - Writes into ANY pinned writable checkout (not only primary) reserve that checkout;
+            //   - Read-only pinned folders refuse writes via resolveCheckoutWriterPlan.
+            const attachPathByName = new Map<string, string>();
+            const attachMountRootByName = new Map<string, string>();
+            const attachWorkName = workspaceAttach?.workingFolderName
+                ?? workspace?.workingDirectory?.folder
+                ?? (workspaceAttach?.homeIsWorkingFolder ? "home" : "work");
+            if (workspaceAttach?.path) {
+                attachPathByName.set(attachWorkName, workspaceAttach.path);
+                if (workspaceAttach.rootPath) attachMountRootByName.set(attachWorkName, workspaceAttach.rootPath);
+            }
+            for (const extra of workspaceAttach?.extras ?? []) {
+                if (extra?.name && extra?.path) {
+                    attachPathByName.set(extra.name, extra.path);
+                    if (extra.rootPath) attachMountRootByName.set(extra.name, extra.rootPath);
+                }
+            }
+            // Only a folder that the sandbox mounts too is a root of the file tools: never the CLI's own folder on the Worker.
+            const folderRoots: Record<string, string> = {};
+            const folderMountRoots: Record<string, string> = {};
+            const authorizedRoots: string[] = [];
+            const mountRoots: Record<string, string> = {};
+            const checkoutEntries: Array<{ absPath: string; checkoutRef: string | null }> = [];
+            if (podWorkspace && podWorkspace.folders.length > 0) {
+                for (const folder of podWorkspace.folders) {
+                    const localPath = attachPathByName.get(folder.name);
+                    if (!localPath) continue;
+                    folderRoots[folder.name] = localPath;
+                    const mountRoot = attachMountRootByName.get(folder.name);
+                    if (mountRoot) {
+                        folderMountRoots[folder.name] = mountRoot;
+                        mountRoots[localPath] = mountRoot;
+                    }
+                    if (!authorizedRoots.includes(localPath)) authorizedRoots.push(localPath);
+                    const abs = path.resolve(localPath);
+                    let canonical = abs;
+                    try { canonical = fs.realpathSync(abs); } catch {}
+                    checkoutEntries.push({
+                        absPath: canonical,
+                        checkoutRef: !folder.readOnly ? folder.checkoutRef : null,
+                    });
+                }
+            }
+            managedFoldersHint = workspace ? formatManagedFoldersHint(podWorkspace!.folders, folderRoots, {
+                skills: attachedHome(workspaceAttach)?.adopt?.skills === true,
+                agents: nativeEnabled && attachedHome(workspaceAttach)?.adopt?.agents === true,
+            }) : SANDBOX_NO_FOLDERS_NOTE;
+            const start = workspace?.folders.find((folder) => folder.name === workspace.workingDirectory?.folder);
+            if (start?.writableSubfolder && folderRoots[start.name] && folderRoots[start.name] === effectiveWorkingDirectory) {
+                managedStartFolder = path.join(folderRoots[start.name], start.writableSubfolder);
+            }
+            // Longest prefix first so nested roots match the most specific pinned folder.
+            checkoutEntries.sort((a, b) => b.absPath.length - a.absPath.length);
+            // On Windows ToolsSandbox sessions, refuse nested or case-colliding workspace
+            // folders once at session open/attach (per-call check remains as defense in depth).
+            if (managedRoutingTable.sandboxOs === "windows") {
+                const allWindowsRoots = [
+                    ...authorizedRoots,
+                    ...attachedFoldersOf(workspaceAttach).map((f) => f.path),
+                ];
+                const overlap = findOverlappingWorkerRoots(allWindowsRoots);
+                if (overlap) {
+                    this.sessionManagedContexts.delete(sessionId);
+                    throw new ToolsSandboxError({
+                        code: "INVALID_INPUT",
+                        retryable: false,
+                        message: `Windows ToolsSandbox session cannot attach nested or case-colliding workspace folders ("${overlap[0]}" and "${overlap[1]}"); configure disjoint workspace folders.`,
+                    });
+                }
+            }
+            config.toolsSandboxManaged = {
+                sessionId,
+                bindingKind: managedBindingView.kind as "dedicated" | "shared",
+                sandboxId: managedBindingView.sandboxId!,
+                lifetimeId: managedLifetimeId,
+                sandboxOs: managedRoutingTable.sandboxOs,
+                transcriptEpoch: Number.isInteger(transcriptEpoch) && transcriptEpoch >= 0 ? transcriptEpoch : 0,
+                routingFingerprint: managedRoutingTable.fingerprint,
+                catalog,
+                workspace,
+                copySkillFiles: async (skill, invocation) => {
+                    const os = managedRoutingTable!.sandboxOs;
+                    const shellName = os === "windows" ? "powershell" : "bash";
+                    // Only a caller that has the shell tool after all its limits can use the files.
+                    const hasShell = invocation.nativeTaskName === undefined
+                        ? expectedManagedToolNames!.has(shellName)
+                        : managedFilteredAgents?.admittedToolsByAgent.get(invocation.nativeTaskName)?.has(shellName) === true;
+                    const shell = hasShell ? managedBuiltInOverrideTools.find((tool: any) => tool.name === shellName) : undefined;
+                    const properties = (shell?.parameters as any)?.properties ?? {};
+                    let calls = 0;
+                    // A name that is too long or unusual becomes a checksum: here, so that the mark of a copy comes after it.
+                    const longest = `${invocation.toolCallId}${SKILL_FILES_CALL}999`;
+                    const callName = encodeToolsSandboxSourceCallId(longest) === longest ? invocation.toolCallId : encodeToolsSandboxSourceCallId(longest);
+                    try {
+                        const copied = await copySkillFilesToSandbox({
+                            skillName: skill.name,
+                            dir: skill.dir,
+                            os,
+                            callKey: JSON.stringify([sessionId, invocation.turnIndex ?? null, invocation.toolCallId ?? null]),
+                            run: shell ? async (command) => {
+                                const result = await shell.handler({
+                                    command,
+                                    ...(properties.description ? { description: "Copy the files of a skill into the sandbox" } : {}),
+                                    ...(properties.initial_wait ? { initial_wait: 60 } : {}),
+                                }, { ...invocation, toolCallId: `${callName}${SKILL_FILES_CALL}${calls++}`, checksumOnlyArguments: true });
+                                return typeof result === "string" ? result : String(result?.textResultForLlm ?? "");
+                            } : null,
+                        });
+                        return copied === null ? null : formatSandboxSkillNote(copied);
+                    } catch (error) {
+                        if (invocation.turnSignal?.aborted) throw error;
+                        return formatSandboxSkillNote({ problem: normalizeError(error).message });
+                    }
+                },
+                // TLA+: docs/formal/tools-sandbox/ToolsSandboxCallEnd.tla Waits, StartModel
+                reconcileBeforeTurn: (signal, giveUp, turnId) => {
+                    dispatcher.forgetRestartNote(sessionId);
+                    return dispatcher.reconcileOutstandingCalls({
+                        sessionId,
+                        role: "agent",
+                        catalog,
+                        workspace,
+                        admittedToolNames: new Set([
+                            ...managedRoutingTable!.admittedManagedBuiltIns.map((t) => t.name),
+                            ...managedRoutingTable!.admittedManagedRegisteredTools.map((t) => t.name),
+                            ...managedRoutingTable!.admittedManagedMcpTools.map((t) => t.name),
+                        ]),
+                        signal,
+                        ...(giveUp ? { giveUp } : {}),
+                        ...(turnId !== undefined ? { turnId } : {}),
+                    });
+                },
+                ...(managedBindingView.kind === "dedicated" && this.sessionCatalog?.listToolsSandboxBackgroundCommands ? {
+                    checkNewFolders: async (next) => {
+                        // A command can have ended since the pod was last asked.
+                        await dispatcher.reconcileRunningJobs({ sessionId, role: "agent", catalog, workspace, signal: AbortSignal.timeout(5_000) })
+                            .catch(() => undefined);
+                        const running = await this.sessionCatalog!.listToolsSandboxBackgroundCommands!(sessionId);
+                        if (running.length === 0) return { running, restarts: true };
+                        const runtime = this.toolsSandboxRuntime!;
+                        const folders = await runtime.describeWorkspace?.(sessionId, managedBindingView!, next, sandboxDefaults).catch(() => undefined);
+                        const pod = await runtime.authority.getToolsSandbox(managedBindingView!.sandboxId!);
+                        const revision = folders === undefined ? undefined : sandboxFoldersRevision(folders);
+                        return revision !== undefined && (revision === pod?.workspaceRevision || onlyOptionalFoldersDiffer(pod?.workspaceRevision, revision))
+                            ? { running: [], restarts: false } : { running, restarts: true };
+                    },
+                } : {}),
+                ...(this.toolsSandboxRuntime?.journal?.listCallsOfTurns && managedLifetimeId ? {
+                    callsOfTurns: (turnIds, toolName) => this.toolsSandboxRuntime!.journal.listCallsOfTurns!({
+                        sandboxId: managedBindingView!.sandboxId!, lifetimeId: managedLifetimeId, turnIds,
+                        ...(toolName !== undefined ? { toolName, limit: null } : { limit: EARLIER_CALLS_LISTED }),
+                    }),
+                } : {}),
+                endCommandsOfTurn: async ({ turnId, signal, mayAct }) => {
+                    const own = signal && dispatcher.channelOfTurn(signal);
+                    const { left } = await withWorkspaceDeadline(dispatcher.endCalls({
+                        sessionId, catalog, workspace, ...(own ? { own } : {}), mayAct,
+                        which: (call) => call.turnId === turnId,
+                        signal: AbortSignal.timeout(10_000),
+                    }), "sandbox command cancel", 10_000);
+                    return { left };
+                },
+                hasRunningCall: (turnSignal) => dispatcher.hasRunningCall(turnSignal),
+                moveWaitingCallsToBackground: (turnSignal) => dispatcher.moveWaitingCallsToBackground(sessionId, managedLifetimeId!, turnSignal),
+                artifacts: {
+                    bindingKind: managedBindingView.kind as "dedicated" | "shared",
+                    sandboxOs: managedRoutingTable.sandboxOs,
+                    workspace,
+                    folderRoots,
+                    ...(Object.keys(folderMountRoots).length > 0 ? { folderMountRoots } : {}),
+                    authorizedRoots,
+                    ...(Object.keys(mountRoots).length > 0 ? { mountRoots } : {}),
+                    resolveCheckoutForPath: (resolvedPath: string) => {
+                        const abs = path.resolve(resolvedPath);
+                        let canonical = abs;
+                        try { canonical = fs.realpathSync(abs); } catch {}
+                        for (const entry of checkoutEntries) {
+                            if (canonical === entry.absPath || canonical.startsWith(entry.absPath + path.sep)) {
+                                return entry.checkoutRef;
+                            }
+                        }
+                        return null;
+                    },
+                    writerLeases: this.toolsSandboxRuntime.writerLeases,
+                    journal: this.toolsSandboxRuntime.journal,
+                    authority: this.toolsSandboxRuntime.authority,
+                    holder: {
+                        sandboxId: managedBindingView.sandboxId!,
+                        sessionId,
+                        lifetimeId: managedLifetimeId,
+                        // Control-side worker file writes reserve as role='control'
+                        // so they never share a checkout lease row with journaled agent calls.
+                        role: "control",
+                        ownerId: this.toolsSandboxRuntime.ownerId ?? this.defaultToolsSandboxOwnerId,
+                        // The Worker writes, so the end of the pod says nothing about this write.
+                        allocationId: null,
+                    },
+                },
+            };
+        } else {
+            this.sessionManagedContexts.delete(sessionId);
+            delete config.toolsSandboxManaged;
+        }
         // IDENT-MANIFEST: outermost, the identity check of CLI built-ins and MCP methods (withToolIdentityDeny). Its servers
         // are this session's, those its identity was offered nothing of included, each with its trusted canonical id, so a
         // call naming one is still decided on that server's own rows.
@@ -5573,19 +7824,81 @@ export class SessionManager {
             .map(server => [server, canonicalMcpServerId(server)] as const));
         const toolIdentitySessionToolNames = (rawSessionTools as Array<{ name?: unknown }>)
             .map((tool) => tool?.name).filter((name): name is string => typeof name === "string" && name !== "");
-        const baseComposedHooks = withToolIdentityDeny(withSkillNameArgument(withWorkflowVisitDeny(withWorkspaceChangeDeny(
+        const baseComposedHooksWithoutSandbox = withToolIdentityDeny(withSkillNameArgument(withWorkflowVisitDeny(withWorkspaceChangeDeny(
             nativeEnabled ? nativeSubagentHooks(effectiveSdkModel, config.hooks,
                 () => this.sessions.get(sessionId)?.canAdmitNativeTask() ?? false, nativeTaskAccess, repoAgentAccess, nativeLimit,
                 sdkVersion === "v2" ? sdkModelName : undefined) : config.hooks,
             workspaceTools ? {
                 state: () => this.sessions.get(sessionId)?.workspaceChangeState() ?? "none",
                 noteRequested: () => this.sessions.get(sessionId)?.noteWorkspaceChangeRequested(),
+                extraFoldersToo: Boolean(managedRoutingTable),
             } : null,
         ), config.workflowAgentChild === true ? () => this.sessions.get(sessionId)?.workflowVisitIsDecided() === true : null)), {
             resolveCaller: () => this._toolCallerIdentityId(sessionId),
             mcpServers: toolIdentityMcpServers,
             sessionToolNames: toolIdentitySessionToolNames,
         });
+        // Defense in depth: for managed sessions only, deny any unadmitted tool
+        // or refused native-task call in onPreToolUse so nothing can execute on the worker.
+        const baseComposedHooks = managedRoutingTable
+            ? {
+                ...baseComposedHooksWithoutSandbox,
+                onPreToolUse: async (input: any, invocation: any) => {
+                    // TLA+: docs/formal/tools-sandbox/ToolsSandboxCatalogDiscovery.tla EnforcePreToolUseDeny
+                    const previous = await baseComposedHooksWithoutSandbox?.onPreToolUse?.(input, invocation);
+                    if (previous?.permissionDecision === "deny") return previous;
+                    const deny = (reason: string) => ({
+                        ...previous,
+                        permissionDecision: "deny" as const,
+                        permissionDecisionReason: reason,
+                    });
+                    // On Windows managed sessions, native sub-agents receive NO PowerShell tools in v1;
+                    // deny any child-session PowerShell call in onPreToolUse even when the Windows parent admits PowerShell.
+                    // Gated to Windows so Linux child PowerShell calls keep the Linux routing refusal reason
+                    // ("requires a Windows ToolsSandbox binding") rather than the Windows child-deny text.
+                    const toolName = String(input?.toolName ?? "");
+                    const isChild = Boolean(input?.sessionId && input.sessionId !== invocation?.sessionId);
+                    // TLA+: docs/formal/tools-sandbox/ToolsSandboxCatalogDiscovery.tla EnforceWindowsChildShellDeny
+                    if (managedRoutingTable.sandboxOs === "windows" && isChild) {
+                        if (POWERSHELL_BUILT_IN_TOOL_NAMES.has(toolName)) {
+                            return deny(`Native sub-agents cannot invoke PowerShell tool "${toolName}" in a managed ToolsSandbox session.`);
+                        }
+                        if (BASH_BUILT_IN_TOOL_NAMES.has(toolName)) {
+                            return deny(`Native sub-agents cannot invoke shell tool "${toolName}" in a Windows managed ToolsSandbox session.`);
+                        }
+                    }
+                    if (input?.toolName === "task") {
+                        if (!managedNativeTasksAdmitted || !managedFilteredAgents) {
+                            return deny("Managed sandbox session has no admitted native tasks.");
+                        }
+                        const args = (previous?.modifiedArgs ?? input.toolArgs) as Record<string, unknown> | undefined;
+                        const agentType = String(args?.agent_type ?? "");
+                        if (!managedFilteredAgents.admittedToolsByAgent.has(agentType)) {
+                            const refusedEntry = managedFilteredAgents.refused.find((r) => r.name === agentType);
+                            return deny(refusedEntry?.message ?? `Native task "${agentType}" is not admitted by the managed sandbox routing table.`);
+                        }
+                        return previous;
+                    }
+                    const route = managedRoutingTable!.routeFor(String(input?.toolName ?? ""));
+                    if (route.route === "refuse") {
+                        return deny(route.reason);
+                    }
+                    return previous;
+                },
+                // The last word on a result from this Worker: `task` is the CLI's own tool, and a host hook can replace a
+                // result that boundWorkerTools already bounded.
+                onPostToolUse: async (input: any, invocation: any) => {
+                    const previous = await baseComposedHooksWithoutSandbox?.onPostToolUse?.(input, invocation);
+                    const toolName = String(input?.toolName ?? "");
+                    const { route } = managedRoutingTable.routeFor(toolName);
+                    // A script gets the whole value, as in a session without a sandbox.
+                    if (route === "managed_read" || route === "managed_write" || options?.workflowTools) return previous;
+                    const result = previous?.modifiedResult ?? input?.toolResult;
+                    const bounded = boundWorkerToolResult(toolName, result);
+                    return bounded === result ? previous : { ...previous, modifiedResult: bounded as typeof result };
+                },
+            }
+            : baseComposedHooksWithoutSandbox;
         const effectivePermissionHandler = (() => {
             const handler = (config as any).onPermissionRequest ?? approvePermissionForSession;
             const base = config.workflowInsideWorkflow === true ? workflowDefinitionMcpPermission(handler) : handler;
@@ -5662,11 +7975,90 @@ export class SessionManager {
                 ? workflowTestPermission(contextGated, () => this.sessions.get(sessionId)?.workflowTestSessionActive() === true)
                 : contextGated;
         })();
-        const effectiveCustomAgents = nativeEnabled
-            ? (repoAdoption?.customAgents.length
-                ? [...nativeSubagentDefinitions(effectiveSdkModel, nativeTaskAccess, nativeLimit), ...limitNativeAgents(repoAdoption.customAgents, nativeLimit)]
-                : nativeSubagentDefinitions(effectiveSdkModel, nativeTaskAccess, nativeLimit))
-            : [];
+        // Build managed workflowTools allowlist/exclusions with the same
+        // `custom:<name>` + `builtin:*` rule as ordinary managed sessions, and pass
+        // SDK v2's grouped `tools: { definitions, availableTools, excludedTools, largeOutput }`
+        // shape for managed SDK v2 sessions while keeping Worker options byte-equal to main.
+        const managedWorkflowAvailableTools = (managedRoutingTable && options?.workflowTools)
+            ? [...new Set(
+                options.workflowTools.tools
+                    .map((tool) => tool.namespacedName ?? tool.name)
+                    .filter((name) => managedRoutingTable!.routeFor(name).route !== "refuse")
+                    .map((name) => `custom:${name}`),
+            )]
+            : undefined;
+        const managedWorkflowExcludedTools = (managedRoutingTable && options?.workflowTools)
+            ? [...new Set([...excludedTools, ...options.workflowTools.excludedTools, "builtin:*", "task", "wait"])]
+            : undefined;
+        const managedFinalAvailableTools = options?.workflowTools
+            ? managedWorkflowAvailableTools
+            : effectiveAvailableTools;
+        const managedFinalExcludedTools = options?.workflowTools
+            ? managedWorkflowExcludedTools!
+            : excludedTools;
+        const useManagedV2ToolsShape = Boolean(managedRoutingTable && sdkVersion === "v2");
+        // The CLI saves a long tool result to a file on this Worker, where the tools of a sandbox session cannot read
+        // it. So it saves none: the sandbox bounds its own results, and boundWorkerToolResult those of Worker tools.
+        const noWorkerFiles = managedRoutingTable ? { largeOutput: { enabled: false } } : {};
+
+        // Single source of truth for the final tool set offered to a managed
+        // session (declared, not excluded, not v2 subagent-only, plus task when admitted).
+        // Used by BOTH the offered file/search tool hint sentence AND the open-time
+        // getCurrentMetadata() runtime verification.
+        const expectedManagedToolNames: Set<string> | null = managedRoutingTable
+            ? (() => {
+                const expected = new Set<string>();
+                if (options?.workflowTools && managedWorkflowAvailableTools) {
+                    const declaredNames = new Set<string>(preparedSessionTools.map((t: any) => String(t.name)));
+                    for (const entry of managedWorkflowAvailableTools) {
+                        const bare = entry.startsWith("custom:") ? entry.slice("custom:".length) : entry;
+                        if (declaredNames.has(bare)) expected.add(bare);
+                    }
+                } else {
+                    const excludedSet = new Set<string>(managedFinalExcludedTools);
+                    for (const t of preparedSessionTools) {
+                        const name = String((t as any).name ?? "");
+                        if (!name) continue;
+                        if (excludedSet.has(name) || excludedSet.has(`custom:${name}`)) continue;
+                        // On SDK v2, tools with exposure: "explicit" (subagentOnlyTools) are hidden
+                        // from the parent session and omitted by getCurrentMetadata(); leave them out of
+                        // the parent's offered set so both the hint and metadata check agree.
+                        if (sdkVersion === "v2" && (subagentOnlySet?.has(name) || (t as any).exposure === "explicit")) continue;
+                        expected.add(name);
+                    }
+                    if (managedFinalAvailableTools?.includes("task") && !excludedSet.has("task") && !excludedSet.has("builtin:task")) {
+                        expected.add("task");
+                    }
+                }
+                return expected;
+            })()
+            : null;
+
+        if (expectedManagedToolNames) {
+            const offersTask = expectedManagedToolNames.has("task");
+            if (!offersTask) config.sandboxNativeTasks = new Map();
+            if (repoAdoption) keepOfferedAdoption(repoAdoption.report, offersTask ? new Set(effectiveCustomAgents.map((agent) => agent.name)) : null,
+                expectedManagedToolNames.has("load_skill") ? offeredSkills : new Map());
+        }
+
+        const systemMessage = isManagedSession && managedRoutingTable && expectedManagedToolNames
+            ? withManagedBuiltInToolHint(
+                systemMessageWithRepo,
+                managedRoutingTable.admittedManagedBuiltIns
+                    .map((tool) => tool.name)
+                    .filter((name) => expectedManagedToolNames.has(name)),
+                managedProfileInstructions,
+                {
+                    sandboxOs: managedRoutingTable.sandboxOs,
+                    background: formatManagedBackgroundCommandHint(expectedManagedToolNames, { supportsBackground: managedProfile?.supportsBackground, noFolders: !managedSandboxWorkspace }),
+                    newFolders: managedBindingView?.kind === "dedicated" && expectedManagedToolNames.has("set_session_workspace")
+                        ? (managedSandboxWorkspace ? SANDBOX_NEW_FOLDERS_NOTE : SANDBOX_RESTART_NOTE) : null,
+                    missingTools: managedMissingToolsHint,
+                    folders: managedFoldersHint,
+                    skills: expectedManagedToolNames.has("load_skill") ? managedSkillsIndex : null,
+                },
+            )
+            : systemMessageWithRepo;
 
         const sessionConfig: any = {
             sessionId,
@@ -5676,26 +8068,24 @@ export class SessionManager {
             // cannot defer PilotSwarm tools out of the prompt — see
             // tool-pinning.ts for the why and the phase-2 opt-out path.
             // FU-17: under an agent state's limit, only the PilotSwarm tools it names (availableTools does not cut them).
-            tools: preparedSessionTools,
-            ...(sdkVersion === "v2"
+            ...(useManagedV2ToolsShape
                 ? {
-                    ...(effectiveSdkModel ? { model: effectiveSdkModel } : {}),
-                    github: modelRouting!.github,
-                    ...(modelRouting!.inference ? { inference: modelRouting!.inference } : {}),
+                    tools: {
+                        definitions: preparedSessionTools,
+                        ...(managedFinalAvailableTools !== undefined ? { availableTools: managedFinalAvailableTools } : {}),
+                        excludedTools: managedFinalExcludedTools,
+                        ...noWorkerFiles,
+                    },
                 }
                 : {
-                    model: sdkModelName,
-                    ...(resolvedProviderConfig.provider && byokModelCapabilities
-                        ? { modelCapabilities: byokModelCapabilities }
-                        : {}),
-                    ...(config.reasoningEffort ? { reasoningEffort: config.reasoningEffort } : {}),
-                    ...(config.contextTier ? { contextTier: config.contextTier } : {}),
-                    ...(resolvedProviderConfig.provider ? { provider: resolvedProviderConfig.provider } : {}),
+                    tools: preparedSessionTools,
+                    ...noWorkerFiles,
                 }),
+            ...sdkModelConfig,
             systemMessage: systemMessage
                 ? (typeof systemMessage === "string" ? { content: systemMessage } : systemMessage)
                 : undefined,
-            workingDirectory: effectiveWorkingDirectory,
+            workingDirectory: managedStartFolder ?? effectiveWorkingDirectory,
             ...(workspaceAttach?.extras?.length
                 ? { additionalDirectories: workspaceAttach.extras.map((extra) => extra.path) }
                 : {}),
@@ -5703,6 +8093,21 @@ export class SessionManager {
                 enableFileHooks: false,
                 skipCustomInstructions: workspaceAttach.adopt?.instructions !== true,
             } : config.workspaceCleared ? { enableFileHooks: false } : {}),
+            // A tool sandbox could have written instruction files there, and git settings that start a program.
+            ...(inSandboxWritableFolder ? {
+                skipCustomInstructions: true, enableOnDemandInstructionDiscovery: false, enableConfigDiscovery: false, enableHostGitOperations: false,
+            } : {}),
+            ...(managedRoutingTable ? {
+                // Managed sessions NEVER let the worker CLI open instruction files,
+                // hooks, config files, or host Git from a sandbox-writable folder, regardless of adoption.
+                // Adopted instructions and skills are read by PilotSwarm via per-component O_NOFOLLOW
+                // and served from the worker-private mode-0700 snapshot.
+                skipCustomInstructions: true,
+                enableOnDemandInstructionDiscovery: false,
+                enableFileHooks: false,
+                enableConfigDiscovery: false,
+                enableHostGitOperations: false,
+            } : {}),
             hooks: sdkVersion === "v2"
                 ? withV2LifecycleHooks(baseComposedHooks as any, {
                     onToolFailure: (payload) => {
@@ -5728,20 +8133,36 @@ export class SessionManager {
                 : { infiniteSessions: { enabled: true } }),
             streaming: true,
             includeSubAgentStreamingEvents: false,
-            excludedTools,
-            ...(agentToolAllowlist ? { availableTools: agentToolAllowlist } : {}),
-            ...(nativeEnabled ? {
+            ...(!useManagedV2ToolsShape
+                ? {
+                    excludedTools,
+                    ...(effectiveAvailableTools !== undefined ? { availableTools: effectiveAvailableTools } : {}),
+                }
+                : {}),
+            ...(nativeEnabled && effectiveCustomAgents.length > 0 ? {
                 customAgents: effectiveCustomAgents,
                 customAgentsLocalOnly: true,
                 excludedBuiltinAgents: NATIVE_BUILTIN_AGENTS,
-            } : {}),
+            } : (managedRoutingTable ? {
+                // Keep customAgentsLocalOnly + excludedBuiltinAgents even when zero native agents are admitted.
+                customAgents: [],
+                customAgentsLocalOnly: true,
+                excludedBuiltinAgents: NATIVE_BUILTIN_AGENTS,
+            } : { customAgents: [] })),
             ...(sessionSkillDirectories.length && { skillDirectories: sessionSkillDirectories }),
-            ...(!nativeEnabled && { customAgents: [] }),
             ...(Object.keys(cliMcpServers).length > 0 && { mcpServers: cliMcpServers }),
             ...(options?.workflowTools ? {
-                availableTools: options.workflowTools.tools.map(tool => tool.namespacedName ?? tool.name),
-                excludedTools: [...new Set([...excludedTools, ...options.workflowTools.excludedTools, "task", "wait"])],
-                largeOutput: { enabled: false },
+                ...(!useManagedV2ToolsShape
+                    ? {
+                        availableTools: managedRoutingTable
+                            ? managedWorkflowAvailableTools
+                            : options.workflowTools.tools.map(tool => tool.namespacedName ?? tool.name),
+                        excludedTools: managedRoutingTable
+                            ? managedWorkflowExcludedTools
+                            : [...new Set([...excludedTools, ...options.workflowTools.excludedTools, "task", "wait"])],
+                        largeOutput: { enabled: false },
+                    }
+                    : {}),
                 skillDirectories: [],
                 customAgents: [],
                 enableFileHooks: false,
@@ -5823,7 +8244,8 @@ export class SessionManager {
             workspaceDefaults: config.resolvedWorkspaceDefaults !== undefined
                 ? config.resolvedWorkspaceDefaults
                 : workflowWorkspaceDefaultsSnapshot(config.workspaceAttach),
-            workingDirectory: config.workspace ? undefined : sessionConfig.workingDirectory,
+            // Only the Worker hands on a path. A session with a sandbox has folders, and each session finds them on its own.
+            workingDirectory: config.workspace || isManagedSession ? undefined : effectiveWorkingDirectory,
             boundAgentName: config.boundAgentName,
             boundAgentPackageId: config.boundAgentPackageId,
             boundAgentSource: config.boundAgentSource,
@@ -5893,6 +8315,7 @@ export class SessionManager {
                 existing.setWorkflowDelegationRefusal(agentBindingRefusal);
                 existing.setWorkflowUnavailableTools(workflowUnavailableToolMessages(workflowSnapshot));
                 existing.setLoadedSkillCatalog(loadedSkillCatalog);
+                existing.setAdoptedSkillCatalog(managedAdoptedSkillCatalog);
                 if (config.baseAgentPolicy?.version === "v2") {
                     existing.setSkillCatalog(await this._skillCatalogForSession(sessionId, v2Owner));
                 }
@@ -6009,6 +8432,94 @@ export class SessionManager {
             }
         }
 
+        // Firm runtime check at managed session open AND after every
+        // model/rebind change (main session; sub-agents are covered by the CI matrix; never called
+        // on Worker sessions). Refuses missing getCurrentMetadata, disconnects & returns
+        // retryable PROVIDER_UNAVAILABLE on RPC throw or non-array tools response, and
+        // returns non-retryable CATALOG_MISMATCH on any name or catalog built-in schema difference.
+        if (managedRoutingTable) {
+            const disconnectRejected = async () => {
+                try {
+                    await (copilotSession as any).disconnect?.();
+                } catch { /* best-effort teardown of rejected session */ }
+            };
+            const toolsRpc = (copilotSession as any)?.rpc?.tools;
+            if (typeof toolsRpc?.getCurrentMetadata !== "function") {
+                await disconnectRejected();
+                throw new ToolsSandboxProviderError({
+                    code: "CATALOG_MISMATCH",
+                    retryable: false,
+                    message: `Managed session "${sessionId}" Copilot runtime does not expose rpc.tools.getCurrentMetadata; refusing to open without verifying visible tools.`,
+                });
+            }
+            const expectedToolNames = expectedManagedToolNames!;
+            let metadata: any;
+            try {
+                if (typeof toolsRpc.initializeAndValidate === "function") {
+                    await toolsRpc.initializeAndValidate();
+                }
+                metadata = await toolsRpc.getCurrentMetadata();
+            } catch (err: unknown) {
+                await disconnectRejected();
+                throw new ToolsSandboxProviderError({
+                    code: "PROVIDER_UNAVAILABLE",
+                    retryable: TOOLS_SANDBOX_PROVIDER_ERROR_RETRYABLE.PROVIDER_UNAVAILABLE,
+                    message: `Managed session "${sessionId}" CLI tool metadata verification failed: ${normalizeError(err).message}`,
+                });
+            }
+            if (!metadata || !Array.isArray(metadata.tools)) {
+                await disconnectRejected();
+                throw new ToolsSandboxProviderError({
+                    code: "PROVIDER_UNAVAILABLE",
+                    retryable: TOOLS_SANDBOX_PROVIDER_ERROR_RETRYABLE.PROVIDER_UNAVAILABLE,
+                    message: `Managed session "${sessionId}" CLI tool metadata is unavailable (missing tools array).`,
+                });
+            }
+            const actualToolNames = new Set<string>(
+                metadata.tools
+                    .map((tool: any) => (typeof tool?.name === "string" ? tool.name : ""))
+                    .filter((name: string) => name.length > 0),
+            );
+            const missingTools = [...expectedToolNames].filter((name) => !actualToolNames.has(name)).sort();
+            const optionalExplicitTools = sdkVersion === "v2" && subagentOnlySet ? subagentOnlySet : null;
+            const extraTools = [...actualToolNames]
+                .filter((name) => !expectedToolNames.has(name) && !optionalExplicitTools?.has(name))
+                .sort();
+            // For admitted catalog built-ins present in the expected set, also verify
+            // canonical RFC 8785 JSON schema equality between CLI metadata parameters and catalog.tools.
+            const expectedBuiltInSchemas = new Map<string, string>();
+            for (const desc of managedRoutingTable.admittedManagedBuiltIns.map(declaredBuiltInTool)) {
+                if (!expectedToolNames.has(desc.name)) continue;
+                const rawSchema = desc.inputSchema !== undefined && desc.inputSchema !== null
+                    ? desc.inputSchema
+                    : (desc.parameters !== undefined && desc.parameters !== null ? desc.parameters : EMPTY_MANAGED_TOOL_SCHEMA);
+                expectedBuiltInSchemas.set(desc.name, canonicalizeJsonRfc8785(stripUndefinedSchemaFields(rawSchema)));
+            }
+            const schemaMismatches: string[] = [];
+            for (const tool of metadata.tools) {
+                const name = typeof tool?.name === "string" ? tool.name : "";
+                if (!name || !expectedBuiltInSchemas.has(name)) continue;
+                const rawSchema = tool.input_schema ?? tool.parameters ?? tool.inputSchema ?? EMPTY_MANAGED_TOOL_SCHEMA;
+                const actualSchema = canonicalizeJsonRfc8785(rawSchema);
+                if (actualSchema !== expectedBuiltInSchemas.get(name)) {
+                    schemaMismatches.push(name);
+                }
+            }
+            schemaMismatches.sort();
+            if (missingTools.length > 0 || extraTools.length > 0 || schemaMismatches.length > 0) {
+                await disconnectRejected();
+                const diffs: string[] = [];
+                if (missingTools.length > 0) diffs.push(`missing=[${missingTools.join(", ")}]`);
+                if (extraTools.length > 0) diffs.push(`extra=[${extraTools.join(", ")}]`);
+                if (schemaMismatches.length > 0) diffs.push(`schemaMismatch=[${schemaMismatches.join(", ")}]`);
+                throw new ToolsSandboxProviderError({
+                    code: "CATALOG_MISMATCH",
+                    retryable: false,
+                    message: `Managed session "${sessionId}" CLI tool metadata does not match expected catalog (${diffs.join("; ")}).`,
+                });
+            }
+        }
+
         if (nativeTaskAccess) (copilotSession as any).on((event: any) => nativeTaskAccess.observe(event));
         if (repoAgentAccess) (copilotSession as any).on((event: any) => repoAgentAccess.observe(event));
         const managed = new ManagedSession(sessionId, copilotSession, config);
@@ -6031,8 +8542,9 @@ export class SessionManager {
         // managed session, NEVER in the CLI's session config. Shared skills
         // plus this session owner's own private ones.
         // TLA+: docs/formal/session-consistency/TurnConsistency.tla OpenFail
-        managed.setSkillCatalog(await this._skillCatalogForSession(sessionId, v2Owner));
+        managed.setSkillCatalog(prefetchedManagedSkillCatalog ?? await this._skillCatalogForSession(sessionId, v2Owner));
         managed.setLoadedSkillCatalog(loadedSkillCatalog);
+        managed.setAdoptedSkillCatalog(managedAdoptedSkillCatalog);
         // The facts accessor a worker-registered tool sees as
         // `invocation.facts`. Built HERE, next to the fact tools, because the
         // store lives on this manager; the session config is serialisable
@@ -6448,6 +8960,9 @@ export class SessionManager {
                             managed.setSkillCatalog(await this._skillCatalogForSession(sessionId));
                             if (this.factStore) {
                                 const resumedRow = await this.sessionCatalog?.getSession(sessionId).catch(() => null);
+                                if (typeof resumedRow?.lifetimeId === "string") {
+                                    managed.updateConfig({ sessionLifetimeId: resumedRow.lifetimeId });
+                                }
                                 managed.setFactsAccessor(createToolFactsAccessor({
                                     factStore: this.factStore,
                                     durableSessionId: sessionId,
@@ -6686,6 +9201,9 @@ export class SessionManager {
         // Everything attached here: what the manager holds, and the handle's
         // own attach. A dropped handle's folders are still held.
         const held = this._heldWithHandle(sessionId, managed);
+        if (!opts.keep?.length && this.managedAdoptionSnapshotSessions.delete(sessionId)) {
+            removeManagedAdoptionSnapshot(os.tmpdir(), sessionId, undefined, this.managedAdoptionWorkerTag);
+        }
         if (held.length === 0 && (!managed || !workspace)) {
             return { released: false, cancelled: 0, detail: managed ? "no workspace" : "not in memory on this worker" };
         }
@@ -6862,6 +9380,9 @@ export class SessionManager {
     }
 
     async destroySession(sessionId: string, options?: { lockHeld?: boolean }): Promise<void> {
+        if (this.managedAdoptionSnapshotSessions.delete(sessionId)) {
+            removeManagedAdoptionSnapshot(os.tmpdir(), sessionId, undefined, this.managedAdoptionWorkerTag);
+        }
         if (!options?.lockHeld) {
             return this._withSessionLock(sessionId, "destroySession", () => this.destroySession(sessionId, { lockHeld: true }));
         }
@@ -7049,6 +9570,12 @@ export class SessionManager {
      */
     clearTurnCut(sessionId: string): void {
         this.cutTurns.delete(sessionId);
+    }
+
+    /** The turn is saved. A note that its sandbox was restarted is now in the conversation for good. Never throws: else the note comes twice. */
+    async sandboxRestartNoteSaved(sessionId: string): Promise<void> {
+        await this.toolsSandboxDispatcher?.restartNoteSaved(sessionId)
+            .catch((err: any) => console.warn(`[SessionManager] ${sessionId}: the note about a restarted sandbox comes again: ${err?.message ?? err}`));
     }
 
     private isTurnCut(sessionId: string): boolean {
@@ -7243,12 +9770,24 @@ export class SessionManager {
             || tools.some(tool => source.tools.has(tool.name)
                 || Boolean(tool.mcpServerName && source.mcpServers[tool.mcpServerName])))
             .map(source => [source.id, source.revision]));
+        const parentManagedCtx = this.sessionManagedContexts.get(parentSessionId);
         const binding: WorkflowToolBinding = {
             policy: WORKFLOW_TOOL_POLICY, parentSessionId, owner,
             config: structuredClone(config), capabilities: structuredClone(capabilities), tools, sourceRevisions,
             excludedTools,
             boundAgentFingerprint: this.workflowAgentFingerprint(config, owner),
             agentStepTools: "selections",
+            ...(parentManagedCtx && parentManagedCtx.binding.kind !== "null" ? {
+                toolsSandbox: {
+                    kind: parentManagedCtx.binding.kind,
+                    supportsScripts: parentManagedCtx.routingTable.supportsManagedScripts,
+                },
+            } : (parent.toolsSandboxKind === "null" ? {
+                toolsSandbox: {
+                    kind: "null" as const,
+                    supportsScripts: false,
+                },
+            } : {})),
             ...(inMemory ? { inMemory, toolSources: Object.fromEntries(inMemory.tools.map(tool =>
                 [tool.name, memorySource!.id])) } : {}),
         };
@@ -7479,6 +10018,9 @@ export class SessionManager {
         const admitted = scoped ? new Set(scoped.tools.map(tool => tool.name)) : null;
         const own = this._resolveTools(undefined, admitted ? { ...config, toolNames: config.toolNames.filter(name => !admitted.has(name)) }
             : config, copy?.packageId ?? agent?.packageId);
+        const callerKind = this.sessionSandboxKindCache.get(callerSessionId)?.kind;
+        const offerSandboxSelection = this._offersToolsSandboxes(owner, callerKind)
+            || (binding?.toolsSandbox != null && binding.toolsSandbox.kind !== "null");
         const defaults = [...ManagedSession.systemToolDefs({
             workspaceTools: config.toolNames.includes("set_session_workspace"),
         }), ...ManagedSession.subAgentToolDefs({
@@ -7491,6 +10033,8 @@ export class SessionManager {
             knownModelNames: () => catalogModelNames(this.workerDefaults.modelProviders),
             reservedMcpServerNames: [...new Set([...(this.workerDefaults.deploymentMcpNames ?? []),
                 ...(this.workerDefaults.mcpAllowedAgents?.keys() ?? [])])],
+            ...(offerSandboxSelection ? { includeToolsSandboxSelection: true } : {}),
+            hasManagedToolsSandboxProvider: () => this._hasManagedToolsSandboxProvider(),
         }) : [])];
         const mcp = Object.fromEntries(Object.entries({ ...this.workerDefaults.baseMcpServers,
             ...(agent ? this.workerDefaults.agentMcpServers?.[agent.packageId ? packageAgentKey(agent.packageId, agent.name) : agent.name] : {}) })
@@ -7954,7 +10498,7 @@ export class SessionManager {
      *   releases the folders or raises the barrier (E1b-R1).
      */
     async openWorkflowToolExecutor(sessionId: string, binding: WorkflowToolBinding, step: number,
-        options: { signal?: AbortSignal; invocation?: WorkflowScriptInvocation } = {})
+        options: { signal?: AbortSignal; invocation?: WorkflowScriptInvocation; atDoor?: () => Promise<void>; ownLeaseEpoch?: () => number | undefined } = {})
         : Promise<WorkflowToolExecutor> {
         const invocation = options.invocation;
         const generation = this.workflowToolGeneration;
@@ -8097,13 +10641,50 @@ export class SessionManager {
             }
         };
         try {
+            const managedWorkflowCtx = this.sessionManagedContexts.get(sessionId);
+            const managedSandbox = managedWorkflowCtx && managedWorkflowCtx.binding.kind !== "null"
+                ? (() => {
+                    if (!this.toolsSandboxDispatcher) {
+                        throw new ToolsSandboxError({
+                            code: "SANDBOX_BINDING_MISSING",
+                            retryable: false,
+                            message: `Managed Workflow session "${sessionId}" cannot open tool executor without a wired ToolsSandbox dispatcher.`,
+                        });
+                    }
+                    const wfRunId = invocation?.runId ?? "";
+                    const wfNodeExecId = invocation?.nodeExecutionId ?? "";
+                    return {
+                        sessionId,
+                        dispatcher: this.toolsSandboxDispatcher,
+                        catalog: managedWorkflowCtx.catalog,
+                        ...(managedWorkflowCtx.definitions ? { definitions: managedWorkflowCtx.definitions } : {}),
+                        workspace: managedWorkflowCtx.workspace,
+                        workflowRunId: wfRunId,
+                        nodeExecutionId: wfNodeExecId,
+                        attempt: invocation?.attempt ?? 1,
+                        ...(options.ownLeaseEpoch ? { ownLeaseEpoch: options.ownLeaseEpoch } : {}),
+                        endInTurn: async (callId: string, toolName: string) => {
+                            if (this.runsAlone(managedWorkflowCtx, toolName)) return;
+                            await this.endWorkflowSandboxCalls(sessionId, [callId], { ownLeaseEpoch: options.ownLeaseEpoch?.(), inTurn: true }).catch(() => undefined);
+                        },
+                        classifyExecution: (toolName: string) => {
+                            const route = managedWorkflowCtx.routingTable.routeFor(toolName);
+                            if (route.route === "managed_read") return "read" as const;
+                            if (route.route === "managed_write") return "write" as const;
+                            return route.route === "system_worker" ? "worker" as const : "refuse" as const;
+                        },
+                    };
+                })()
+                : undefined;
             executor = await withinDeadline(createWorkflowToolExecutor({
                 session: ready.managed.getWorkflowToolSession() as any, grants: binding.tools,
                 excludedTools: binding.excludedTools,
                 // Each call in its turn: its authority, bounded and stopped by the script's end, then the shared checks
                 // after it and just before it runs (E1b-R2).
-                authorize: name => authorize("The script ended; its workflow tool call did not run.", name), check: refuseIfShut, dispose, serially,
+                authorize: name => authorize("The script ended; its workflow tool call did not run.", name),
+                ...(options.atDoor ? { atDoor: options.atDoor } : {}), check: refuseIfShut, dispose, serially,
                 ...(options.signal ? { signal: options.signal } : {}),
+                ...(managedSandbox ? { managedSandbox } : {}),
                 invocationPrefix: `${sessionId}/${step}/${randomUUID()}`,
                 bindInvocation: (toolCallId: string, toolName: string) =>
                     ready.managed.bindWorkflowToolInvocation(toolCallId, toolName, invocation, options.signal),
@@ -8170,6 +10751,116 @@ export class SessionManager {
             .finally(() => { lease.pending -= 1; });
     }
 
+    /**
+     * The sandbox of a Workflow session, for its scripts. A Workflow whose scripts have tools has its tool session open now,
+     * so the call of a script uses the same list of tools. A Workflow without tools always uses an empty list. This worker takes
+     * the channel only while `step` is the newest attempt.
+     */
+    async openWorkflowScriptSandbox(sessionId: string, step?: WorkflowStepOfCall): Promise<WorkflowScriptSandbox> {
+        const open = this.sessionManagedContexts.get(sessionId);
+        const context = open ?? await this.toollessSandboxContext(sessionId);
+        const dispatcher = this.toolsSandboxDispatcher!;
+        return {
+            run: async call => await dispatcher.invoke({
+                sessionId, role: "agent", callId: call.callId, turnId: null, sourceCallId: call.callId, name: WORKFLOW_SCRIPT_CALL_NAME,
+                arguments: {}, executionClass: "read", checksumOnlyArguments: true, onSend: call.onSend, signal: call.signal,
+                catalog: context.catalog, ...(context.definitions ? { definitions: context.definitions } : {}),
+                workspace: open ? open.workspace : await this.workflowSandboxFolders(sessionId),
+                ...(call.heldLeaseEpoch !== undefined ? { heldLeaseEpoch: call.heldLeaseEpoch } : {}),
+                ...(step ? { workflowStep: step } : {}),
+            }),
+            live: mine => dispatcher.liveWorkflowCalls(sessionId, mine),
+            end: (callIds, ownLeaseEpoch) => this.endWorkflowSandboxCalls(sessionId, callIds, { ownLeaseEpoch, ...(step ? { step } : {}) }),
+        };
+    }
+
+    /** After a run: ends its sandbox calls that `mine` names. Returns those whose end is not proven. */
+    async endWorkflowRunSandboxCalls(sessionId: string, mine: (callId: string) => boolean): Promise<readonly string[]> {
+        const live = await this.toolsSandboxDispatcher?.liveWorkflowCalls(sessionId, mine) ?? [];
+        return live.length === 0 ? [] : (await this.endWorkflowSandboxCalls(sessionId, live)).left;
+    }
+
+    /** A command of the shell and a change of a file have their own processes. The calls of a tool server of the image share one. */
+    private runsAlone(context: { readonly routingTable?: ToolsSandboxRoutingTable }, toolName: string): boolean {
+        return context.routingTable === undefined || context.routingTable.admittedManagedBuiltIns.some(tool => tool.name === toolName);
+    }
+
+    /**
+     * To end an open call of a tool server can end the server, and with it the call of a parallel script. So this waits until no
+     * other call of the scripts runs (`inTurn`: the caller has the turn). A command waits for nobody.
+     */
+    // TLA+: docs/formal/tools-sandbox/ToolsSandboxScript.tla KillCall
+    private async endWorkflowSandboxCalls(sessionId: string, callIds: readonly string[],
+        { ownLeaseEpoch, step, inTurn = false }: { ownLeaseEpoch?: number; step?: WorkflowStepOfCall; inTurn?: boolean } = {}): ReturnType<ToolsSandboxDispatcher["endCalls"]> {
+        const named = new Set(callIds);
+        const context = this.sessionManagedContexts.get(sessionId) ?? await this.toollessSandboxContext(sessionId);
+        const share = this.workflowToolShares.get(sessionId);
+        return await this.toolsSandboxDispatcher!.endCalls({
+            sessionId, which: (call) => named.has(call.callId), catalog: context.catalog, ...(ownLeaseEpoch !== undefined ? { own: { leaseEpoch: ownLeaseEpoch } } : {}), ...(context.workspace ? { workspace: context.workspace } : {}),
+            ...(share && !inTurn ? { inTurn: (call, end) => (call.status !== "pending" || this.runsAlone(context, call.toolName) ? end() : workflowToolShareSerially(share, end)) } : {}),
+            ...(step ? { workflowStep: step } : {}),
+        });
+    }
+
+    /**
+     * The folders of a Workflow session without an open tool session, as its opening would find them. Each command that can start the
+     * pod names them: the pod of a Shared sandbox is for all its sessions.
+     */
+    private async workflowSandboxFolders(sessionId: string): Promise<ToolsSandboxWorkspace | null | undefined> {
+        const { authority } = this.toolsSandboxRuntime!;
+        const [stored, creation] = await Promise.all([authority.requireSessionSandboxBinding(sessionId), this.sessionCatalog?.getSessionCreationConfig?.(sessionId)]);
+        const sandbox = stored.sandboxId ? await authority.getToolsSandbox(stored.sandboxId) : null;
+        const pinned = readWorkflowWorkspace(creation);
+        if (!sandbox) return undefined;
+        const folders = (homeAway?: ManagedSessionConfig["workspaceHomeAway"]) =>
+            this._foldersOfSandbox(sessionId, sandboxBindingView(stored, sandbox), sandbox, pinned?.workspace ?? null, pinned?.defaults ?? null, homeAway);
+        return await folders().catch((error) => { const away = homeAwayOf(error); if (!away) throw error; return folders(away); });
+    }
+
+    /**
+     * The folders that a start of the sandbox would get now. The optional home can be the only one. When it is away, a pod that has it
+     * goes on, and another one runs without folders. When it is back, a pod without folders goes on while something holds
+     * it, and a Shared one until its next start. Both throw an error that homeAwayOf reads, and the caller asks again with `homeAway`.
+     */
+    private async _foldersOfSandbox(
+        sessionId: string, binding: ToolsSandboxSessionBindingView, sandbox: ToolsSandboxAuthoritySandboxRow, workspace: import("./types.js").SessionWorkspace | null,
+        defaults: import("./types.js").WorkspaceDefaultsRecord | null, homeAway: ManagedSessionConfig["workspaceHomeAway"],
+    ): Promise<ToolsSandboxWorkspace | null | undefined> {
+        const home = binding.kind === "dedicated" && !workspace && defaults?.workingFolder?.required !== true ? defaults?.workingFolder : null;
+        const shared = binding.kind === "shared";
+        const pod = shared || (home && sandbox.podWorkspace?.workingDirectory?.folder === (home.name ?? "home")) ? sandbox.podWorkspace ?? null : null;
+        if (homeAway) {
+            if (pod) homeAway.inPod = true;
+            return pod;
+        }
+        const now = await this.toolsSandboxRuntime!.describeWorkspace?.(sessionId, binding, workspace, defaults);
+        const runsWithoutFolders = (home || shared) && now && startedWithoutFolders(sandbox);
+        if (runsWithoutFolders && (shared || await this.sessionCatalog?.isToolsSandboxBusy?.(sandbox.sandboxId))) {
+            throw new ToolsSandboxError({ code: "WORKSPACE_UNAVAILABLE", retryable: true, message: LEFT_OUT_OF_POD, details: { missingHome: "WORKSPACE_UNAVAILABLE" } });
+        }
+        return now;
+    }
+
+    /**
+     * The folders that the pod of a session has. An optional one that came back is not in the pod of a Shared sandbox before its
+     * next start. A Dedicated pod starts again with the next command, but not while something holds it.
+     */
+    private async _foldersOfRunningPod(sandbox: ToolsSandboxAuthoritySandboxRow, workspace: ToolsSandboxWorkspace): Promise<ToolsSandboxWorkspace> {
+        const startsAgain = sandbox.lifetime === "dedicated"
+            && onlyOptionalFoldersDiffer(sandbox.podWorkspace?.revision, workspace.revision)?.back
+            && !(await this.sessionCatalog?.isToolsSandboxBusy?.(sandbox.sandboxId));
+        return startsAgain ? workspace : foldersOfPod(workspace, sandbox.podWorkspace);
+    }
+
+    private async toollessSandboxContext(sessionId: string): Promise<{ catalog: ToolsSandboxCatalog; definitions?: undefined; workspace?: undefined; routingTable?: undefined }> {
+        const stored = await this.toolsSandboxRuntime?.authority.requireSessionSandboxBinding(sessionId);
+        const sandbox = stored?.sandboxId ? await this.toolsSandboxRuntime!.authority.getToolsSandbox(stored.sandboxId) : null;
+        if (!sandbox) {
+            throw new ToolsSandboxError({ code: "SANDBOX_BINDING_MISSING", retryable: false, message: `The sandbox of Workflow session "${sessionId}" is missing.` });
+        }
+        return { catalog: { ref: buildToolsSandboxCatalogRef(sandbox.profileId, sandbox.profileRevision, "agent"), digest: computeToolsSandboxCatalogDigest([]), tools: [] } };
+    }
+
     /** The native tool session of a workflow's share, set up within its deadline (E1-R2). */
     private setUpWorkflowToolShare(sessionId: string, binding: WorkflowToolBinding, step: number, share: WorkflowToolShare)
         : Promise<WorkflowToolSessionReady> {
@@ -8211,47 +10902,43 @@ export class SessionManager {
         config.workflowInsideWorkflow = true;
         const pinned = binding.workspace ? structuredClone(binding.workspace) : null;
         if (pinned) config = pinWorkflowWorkspaceConfig(config, pinned);
-        const appliedWorkspace = pinned
-            ? applyWorkspaceDefaults(config.workspace ?? null, workflowWorkspaceDefaults(config.workspaceDefaults))
-            : null;
-        const effectiveWorkspace = appliedWorkspace ? appliedWorkspace.workspace : config.workspace ?? null;
         const row = await this.sessionCatalog!.getSession(sessionId);
         const workerNodeId = this.workspaceWorkerNodeId ?? os.hostname();
         let managed: ManagedSession | undefined;
         try {
-            if (effectiveWorkspace) {
-                const request = {
-                    sessionId, rootSessionId: row!.rootSessionId ?? binding.parentSessionId,
-                    workspace: workingFolderOf(effectiveWorkspace), revision: 1, workerNodeId, turnIndex: step, purpose: "turn" as const,
-                };
-                const onAttach = (attached: import("./types.js").WorkspaceAttachRequest) => this.holdWorkspaceFolders(sessionId, [{
-                    root: attached.workspace.root, folder: attached.workspace.folder, attachment: attached.attachment,
-                    rootSessionId: attached.rootSessionId, revision: attached.revision, turnIndex: attached.turnIndex,
-                }]);
-                const working = await prepareWorkspace(this.workspaceProvider, request, { onAttach });
-                const optionalHomeMissing = !working.ok && !config.workspace && appliedWorkspace?.homeIsWorkingFolder
-                    && appliedWorkspace.homeRequired === false;
-                if (!working.ok && !optionalHomeMissing) throw new Error(`${working.code}: ${working.message}`);
-                if (working.ok) {
-                    const extras = await prepareWorkspaceExtras(this.workspaceProvider, { ...request, workspace: effectiveWorkspace }, { onAttach });
-                    const requiredMissing = extras.filter(extra => !extra.ok && extra.required);
-                    if (requiredMissing.length) throw new Error("A required captured workflow workspace folder is unavailable.");
-                    const optionalMissing = extras.filter(extra => !extra.ok && !extra.required);
-                    config.workspaceAttach = {
-                        root: working.root.name, rootPath: working.root.path, path: working.path,
-                        realPath: working.realPath, revision: 1, turnIndex: step,
-                        ...(working.readOnly ? { readOnly: true } : {}),
-                        ...(appliedWorkspace?.homeIsWorkingFolder ? { homeIsWorkingFolder: true,
-                            homeRequired: appliedWorkspace.homeRequired === true } : {}),
-                        ...(appliedWorkspace?.defaultNames.length ? { defaultExtras: [...appliedWorkspace.defaultNames] } : {}),
-                        ...(binding.workspace?.defaults ? { capturedDefaults: structuredClone(binding.workspace.defaults) } : {}),
-                        ...(appliedWorkspace?.homeExtra ? { defaultHomeExtra: appliedWorkspace.homeExtra } : {}),
-                        extras: extras.flatMap(extra => extra.ok ? [extra.attach] : []),
-                        extrasUnavailable: optionalMissing.flatMap(extra => extra.ok ? [] : [{
-                            name: extra.name, root: extra.root, ...(extra.folder ? { folder: extra.folder } : {}), code: extra.code, message: extra.message,
-                        }]),
-                    };
+            const authority = this.toolsSandboxRuntime?.authority;
+            // The kind decides the folders and their sandbox tag. A row without a kind asks the binding; a Worker row costs no read.
+            const kind = row?.toolsSandboxKind ?? (await authority?.requireSessionSandboxBinding?.(sessionId).catch((error: any) => {
+                throw new Error(`WORKSPACE_UNAVAILABLE: the sandbox kind of session "${sessionId}" could not be read (${error?.message ?? error}), so its folders were not opened; retry`);
+            }))?.kind;
+            const folders = await foldersOfSession({
+                sessionId,
+                row: { ...row, ...(kind ? { toolsSandboxKind: kind } : {}) },
+                workspace: config.workspace,
+                saved: pinned ? config.workspaceDefaults ?? null : null,
+                provider: this.workspaceProvider,
+                sandboxOf: () => sandboxOfSession(this.sessionCatalog, sessionId),
+                trace: (message) => emitSessionManagerTrace(sessionId, `workflow tools: ${message}`),
+            });
+            if (folders.homeAway) config.workspaceHomeAway = folders.homeAway;
+            if (folders.workspace) {
+                if (!row) throw new Error(`WORKSPACE_UNAVAILABLE: session "${sessionId}" could not be read, so its folders were not opened; retry`);
+                const attached = await attachSessionFolders({ ...folders, workspace: folders.workspace }, {
+                    provider: this.workspaceProvider, sessionId,
+                    row: { ...row, rootSessionId: row.rootSessionId ?? binding.parentSessionId, ...(kind ? { toolsSandboxKind: kind } : {}) },
+                    revision: 1, workerNodeId, turnIndex: step,
+                    onAttach: (request) => this.holdWorkspaceFolders(sessionId, [heldFolderOf(request)]),
+                });
+                if (!attached.ok) {
+                    throw new Error(attached.extra === undefined || attached.never ? `${attached.code}: ${attached.message}` : "A required captured workflow workspace folder is unavailable.");
                 }
+                if (attached.attach) {
+                    // A script has no agent that could use the agents, skills and instructions of its folders.
+                    const { adopt: _adopt, repo: _repo, home: _home, ...attach } = attached.attach;
+                    config.workspaceAttach = attach;
+                }
+                // As before on the Worker: the release of these folders names the Workflow's session, not its root.
+                if (config.workspaceAttach && (!kind || kind === "null")) delete config.workspaceAttach.rootSessionId;
             }
             managed = await this.getOrCreate(sessionId, config, { turnIndex: 0, workflowTools: binding });
             const overrides = createScriptSessionTools({ sessionId, catalog: this.sessionCatalog!, duroxideClient: this._duroxideClient });
@@ -8671,8 +11358,13 @@ export class SessionManager {
                 const ownSkillsIndex = latest.baseAgentPolicy?.version === "v2"
                     ? latest.baseV2CapabilityIndex
                     : await this._ownerSkillsIndexSection(sessionId);
+                // The agent copy has a variant without skill folders only when a preloaded skill has files.
+                const preloadedSkillHasFiles = latest.baseAgentPolicy?.version === "v2" && activeAgentCopy?.baseV2Prompt !== undefined
+                    ? activeAgentCopy.baseV2PromptWithoutSkillDirs !== undefined
+                    : activeAgentCopy?.promptWithoutSkillDirs !== undefined;
                 const overlay = mergePromptSections([
                     activeAgentPrompt,
+                    latest.isManagedToolsSandbox === true && preloadedSkillHasFiles ? PRELOADED_SKILL_FILES_IN_SANDBOX : undefined,
                     runtimeContext,
                     ownSkillsIndex,
                     latest.systemContextInPrompt ? undefined : latest.turnSystemPrompt,
@@ -8680,7 +11372,8 @@ export class SessionManager {
                     // transform callback. Include worker guidance in the actual
                     // rendered section, using the current session policy.
                     latest.nativeSubagents === "sync"
-                        ? nativeSubagentGuidance(latest.nativeTaskAccess, latest.baseAgentPolicy?.version)
+                        ? (latest.sandboxNativeTasks ? sandboxNativeTaskGuidance(latest.sandboxNativeTasks) ?? undefined
+                            : nativeSubagentGuidance(latest.nativeTaskAccess, latest.baseAgentPolicy?.version))
                         : undefined,
                 ]);
                 return this._notePromptSection(sessionId, "last_instructions",
@@ -8868,13 +11561,7 @@ export class SessionManager {
         if (!key) return undefined;
         const own = byOwner.get(key);
         if (!own || own.length === 0) return undefined;
-        const lines = [...own]
-            .sort((a, b) => a.name.localeCompare(b.name))
-            .map((s) => {
-                const description = clipDescription(String(s.description || "").replace(/\s+/g, " ").trim(), 240);
-                return `- \`${s.name}\`${description ? ` — ${description}` : ""}`;
-            });
-        return `## Your own skills, available on demand\n\nPublished by you and visible only to your sessions. Call \`load_skill(name)\` when a task matches one; the full instructions come back as the tool result. Load a skill once per session, before the work it covers.\n\n${lines.join("\n")}`;
+        return `## Your own skills, available on demand\n\nPublished by you and visible only to your sessions. Call \`load_skill(name)\` when a task matches one; the full instructions come back as the tool result. Load a skill once per session, before the work it covers.\n\n${skillsIndexLines(own)}`;
     }
 
     /**
@@ -8896,8 +11583,28 @@ export class SessionManager {
      * the latest writer left it. `first`, when given, is the state already read for this turn (the first try uses it).
      * enable_workflows and a lasting trigger both save through here.
      */
+    private _isSystemWorkflowManagerSession(info: {
+        sessionId?: string | null;
+        agentIdentity?: string | null;
+        boundAgentName?: string | null;
+        agentId?: string | null;
+    }): boolean {
+        return isSystemWorkflowManagerSession(info);
+    }
+
     private async _saveWorkflowsOn(sessionId: string, read: () => Promise<CapabilityState>, first?: CapabilityState):
         Promise<{ changed: boolean; revision: number }> {
+        const existingConfig = this.sessionConfigs.get(sessionId);
+        if (this._isSystemWorkflowManagerSession({
+            sessionId,
+            agentIdentity: existingConfig?.agentIdentity,
+            boundAgentName: existingConfig?.boundAgentName,
+        })) {
+            throw new WorkflowStoreError(
+                SYSTEM_WORKFLOW_LOCKED,
+                `${SYSTEM_WORKFLOW_LOCKED}: Workflows cannot be turned on in this system manager session.`,
+            );
+        }
         const catalog = this.sessionCatalog;
         if (!catalog?.saveSessionCapabilities) throw new Error("Durable capability storage is unavailable");
         for (let attempt = 0; attempt < 3; attempt += 1) {

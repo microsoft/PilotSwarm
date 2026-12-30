@@ -124,6 +124,8 @@ export interface AgentConfig {
     title?: string;
     /** Parent system agent ID slug (e.g. "pilotswarm"). Makes this a sub-agent of the parent. */
     parent?: string;
+    /** Optional worker capability requirement (e.g. "tools-sandbox-provider"). */
+    requires?: string;
     /** Splash banner (terminal markup) shown in the portal when the session is selected. */
     splash?: string;
     /** Narrow-viewport splash variant, swapped in when the main splash art is wider than the pane (mobile portal, narrow terminals). */
@@ -370,10 +372,10 @@ export function agentFrontmatterProblem(content: string): string | null {
  * Handles simple `key: value` pairs and YAML list syntax for `tools` and `skills`.
  */
 function parseAgentFrontmatter(content: string): {
-    meta: { nativeTaskTools?: NativeTaskTools; workflowInterface?: AgentWorkflowInterfaceDeclaration; name?: string; description?: string; tools?: string[]; skills?: string[]; mcpServers?: string[]; inheritDefaultMcpServers?: boolean; system?: boolean; id?: string; title?: string; parent?: string; splash?: string; splashMobile?: string; initialPrompt?: string; initialRequiredTool?: string; crawler?: boolean; harvester?: boolean; schemaVersion?: number; version?: string; startedBy?: string[]; supportsDirectStart?: boolean; workflows?: string[]; toolCeiling?: string[] | string; rootOnly?: boolean | string };
+    meta: { nativeTaskTools?: NativeTaskTools; workflowInterface?: AgentWorkflowInterfaceDeclaration; name?: string; description?: string; tools?: string[]; skills?: string[]; mcpServers?: string[]; inheritDefaultMcpServers?: boolean; system?: boolean; id?: string; title?: string; parent?: string; requires?: string; splash?: string; splashMobile?: string; initialPrompt?: string; initialRequiredTool?: string; crawler?: boolean; harvester?: boolean; schemaVersion?: number; version?: string; startedBy?: string[]; supportsDirectStart?: boolean; workflows?: string[]; toolCeiling?: string[] | string; rootOnly?: boolean | string };
     body: string;
 } {
-    const meta: { nativeTaskTools?: NativeTaskTools; workflowInterface?: AgentWorkflowInterfaceDeclaration; name?: string; description?: string; tools?: string[]; skills?: string[]; mcpServers?: string[]; inheritDefaultMcpServers?: boolean; system?: boolean; id?: string; title?: string; parent?: string; splash?: string; splashMobile?: string; initialPrompt?: string; initialRequiredTool?: string; crawler?: boolean; harvester?: boolean; schemaVersion?: number; version?: string; startedBy?: string[]; supportsDirectStart?: boolean; workflows?: string[]; toolCeiling?: string[] | string; rootOnly?: boolean | string } = {};
+    const meta: { nativeTaskTools?: NativeTaskTools; workflowInterface?: AgentWorkflowInterfaceDeclaration; name?: string; description?: string; tools?: string[]; skills?: string[]; mcpServers?: string[]; inheritDefaultMcpServers?: boolean; system?: boolean; id?: string; title?: string; parent?: string; requires?: string; splash?: string; splashMobile?: string; initialPrompt?: string; initialRequiredTool?: string; crawler?: boolean; harvester?: boolean; schemaVersion?: number; version?: string; startedBy?: string[]; supportsDirectStart?: boolean; workflows?: string[]; toolCeiling?: string[] | string; rootOnly?: boolean | string } = {};
 
     if (!content.startsWith("---")) {
         return { meta, body: content };
@@ -520,6 +522,7 @@ function parseAgentFrontmatter(content: string): {
         else if (key === "id") meta.id = value;
         else if (key === "title") meta.title = value;
         else if (key === "parent") meta.parent = value;
+        else if (key === "requires") meta.requires = value || undefined;
         else if (key === "schemaVersion") {
             const n = Number(value);
             if (Number.isFinite(n) && n > 0) meta.schemaVersion = Math.floor(n);
@@ -648,6 +651,7 @@ export function loadAgentFiles(agentsDir: string, options: LoadAgentFilesOptions
                 id: meta.id,
                 title: meta.title,
                 parent: meta.parent,
+                ...(meta.requires ? { requires: meta.requires } : {}),
                 splash: meta.splash,
                 splashMobile: meta.splashMobile,
                 initialPrompt: meta.initialPrompt,

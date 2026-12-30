@@ -154,7 +154,7 @@ async function harness(env, { wrap = {}, options = {} } = {}) {
         notifyParent: async () => { throw new Error("These workflows notify no parent."); },
         deleteSession: async sessionId => catalog.softDeleteSession(sessionId),
         wakeBackstopMs: 500,
-        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.90" },
+        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.91" },
         ...options,
     });
     await runtime.start();

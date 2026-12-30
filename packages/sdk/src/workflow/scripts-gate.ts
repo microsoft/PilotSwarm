@@ -9,6 +9,7 @@
  */
 import { compileWorkflow, type WorkflowIR } from "./compiler.js";
 import { WorkflowStoreError } from "./store.js";
+import { isTrustedSystemWorkflowStart, type SystemWorkflowStartOption } from "./system-workflows.js";
 
 export const WORKFLOW_SCRIPTS_DISABLED = "WORKFLOW_SCRIPTS_DISABLED";
 
@@ -72,12 +73,34 @@ export function workflowScriptsDisabledText(nodes: readonly string[], when: "sav
         + (when === "save" ? "Nothing was saved." : when === "test" ? "Nothing was tested." : "Nothing was started.");
 }
 
+export interface RequireWorkflowScriptsOptions {
+    /** Trusted internal start option; skips the scripts-disabled check at `start` ONLY when the definition matches the descriptor. */
+    readonly systemStart?: SystemWorkflowStartOption | null;
+    readonly yamlSha256?: string | null;
+    readonly version?: string | null;
+}
+
 /**
  * Refuses (WORKFLOW_SCRIPTS_DISABLED) a definition with a script node on a host whose workers run no scripts. `scripts`
  * absent: not known here, no refusal. An IR that is not there (a definition that does not compile) has no node to refuse.
  */
-export function requireWorkflowScripts(host: { scripts?: boolean }, ir: Pick<WorkflowIR, "nodes"> | null | undefined, when: "save" | "start" | "test"): void {
+export function requireWorkflowScripts(
+    host: { scripts?: boolean },
+    ir: Pick<WorkflowIR, "nodes"> | null | undefined,
+    when: "save" | "start" | "test",
+    options?: RequireWorkflowScriptsOptions,
+): void {
     if (host.scripts !== false) return;
+    if (
+        when === "start"
+        && options?.systemStart
+        && isTrustedSystemWorkflowStart(options.systemStart, {
+            yamlSha256: options.yamlSha256,
+            ...(options.version !== undefined ? { version: options.version } : {}),
+        })
+    ) {
+        return;
+    }
     const nodes = workflowScriptNodes(ir);
     if (!nodes.length) return;
     throw new WorkflowStoreError(WORKFLOW_SCRIPTS_DISABLED, workflowScriptsDisabledText(nodes, when), { scriptNodes: nodes, setting: "PILOTSWARM_WORKFLOW_SCRIPTS" });

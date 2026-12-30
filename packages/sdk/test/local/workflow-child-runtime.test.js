@@ -123,7 +123,7 @@ states:
   s1:
     type: spawn
     definition: sleep-child
-    inputs: { id: 1, seconds: 4 }
+    inputs: { id: 1, seconds: 12 }
     transition: { next: { started: s2, failure: failed } }
   s2:
     type: spawn
@@ -234,7 +234,7 @@ states:
   spawn_bg:
     type: spawn
     definition: sleep-child
-    inputs: { id: 99, seconds: 3 }
+    inputs: { id: 99, seconds: 12 }
     transition: { next: { started: tick, failure: failed } }
   tick:
     type: script
@@ -316,7 +316,7 @@ describe("Child Workflows end-to-end runtime (T11-T16, A1, A5, C2-C4)", () => {
                 expect(saved.receipt.valid, JSON.stringify(saved.receipt.diagnostics)).toBe(true);
             }
 
-            // T11: spawn 3 children (4s, 1s, 2s) -> received in order 2, 3, 1.
+            // T11: spawn 3 children (12s, 1s, 2s) -> received in order 2, 3, 1.
             const p1 = await startSessionWorkflowDefinition(h.host, {
                 ownerSessionId: chat, definition: { name: "parent-three" }, inputs: {},
                 actor: ENGINE, operationId: "start-t11", owner: OWNER,
@@ -336,7 +336,7 @@ describe("Child Workflows end-to-end runtime (T11-T16, A1, A5, C2-C4)", () => {
             expect(msgs.find(m => m.definition === "fail-child")).toMatchObject({ status: "failed", outcome: "failed", stateId: "boom", output: { reason: "broke" } });
             expect(msgs.find(m => m.definition === "timeout-child")).toMatchObject({ status: "failed", error: { code: "timed_out" } });
 
-            // T12: poll loop runs on schedule while background child runs 3s, then collects its ended message once.
+            // T12: poll loop runs on schedule while background child runs 12s, then collects its ended message once.
             const pPoll = await startSessionWorkflowDefinition(h.host, {
                 ownerSessionId: chat, definition: { name: "parent-poll" }, inputs: {},
                 actor: ENGINE, operationId: "start-t12", owner: OWNER,

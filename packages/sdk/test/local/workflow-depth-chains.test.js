@@ -236,7 +236,7 @@ describe("I9 depth rule: all 14 chains and PostgreSQL invariants", () => {
             expect(c10.refusal).toContain("A sub-agent here would be at level 3.");
 
             // ── Chain 11: person 0 -> W1 (0) -> W2 (1) -> W3 (2) (allowed; step at 2 cannot delegate; W4 refused) ──
-            await expect(requireWorkflowStartLimits(host, w2.wfId)).resolves.toBeUndefined();
+            await expect(requireWorkflowStartLimits(host, w2.wfId)).resolves.toEqual({ toolsSandboxKind: "null" });
             const w3 = await createWf(w2.wfId, { withAgentStep: true });
             expect(await h.store.readWorkflowLineage(w3.wfId)).toMatchObject({ level: 2, hasWorkflow: true });
             createdSteps.length = 0;
@@ -250,7 +250,7 @@ describe("I9 depth rule: all 14 chains and PostgreSQL invariants", () => {
             expect(w4Refused.details).toMatchObject({ nestingLevel: 2, workflowLevel: 3, maxNestingLevel: 2 });
 
             // ── Chain 12: person 0 -> sub 1 -> W1 (1) -> W2 (2) (allowed; step at 2 cannot delegate; W3 refused) ──
-            await expect(requireWorkflowStartLimits(host, s1Wf.wfId)).resolves.toBeUndefined();
+            await expect(requireWorkflowStartLimits(host, s1Wf.wfId)).resolves.toEqual({ toolsSandboxKind: "null" });
             const s1Wf2 = await createWf(s1Wf.wfId, { withAgentStep: true });
             expect(await h.store.readWorkflowLineage(s1Wf2.wfId)).toMatchObject({ level: 2, hasWorkflow: true });
             createdSteps.length = 0;

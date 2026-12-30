@@ -1,5 +1,5 @@
 /**
- * Identity sessions — CMS model (migration 0115), failing-first.
+ * Identity sessions — CMS model (migration 0127), failing-first.
  *
  * An owner-bound identity session (owner-token-broker pin and owner pair) is bound to its owner's identity
  * at creation and never changes; it cannot be shared (visibility, targeted
@@ -57,7 +57,7 @@ async function expectIdentityRefusal(promise) {
     expect(`${err.code ?? ""} ${err.message ?? ""}`).toMatch(/IDENTITY_SESSION/);
 }
 
-describe.skipIf(!DATABASE_URL)("identity sessions (migration 0115)", () => {
+describe.skipIf(!DATABASE_URL)("identity sessions (migration 0127)", () => {
     let catalog, pool;
     let root, child, managed, managedOther;
     const S = `"${SCHEMA}"`;

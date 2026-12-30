@@ -7,9 +7,8 @@ import path from "node:path";
 import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 import { killProcessGroup, killProcessTree } from "../process-tree.js";
-import { assertJsonValue, WorkflowJsonError } from "./json.js";
-import { WorkflowToolChangedError } from "./tool-policy.js";
-import { retryWorkflowPackageCheck, WorkflowPackageToolError, WorkflowTemporaryToolError } from "./package-pins.js";
+import { errorText, ScriptAnswers, type RunScriptNodeResult, type ScriptToolCall, type WorkflowScriptState } from "./script-answers.js";
+import { ToolsSandboxError } from "../tools-sandbox.js";
 import {
     boundedSpawn, buildScrubbedScriptEnv, confirmScriptFsBoundary, CREDENTIAL_REQUEST_UNSUPPORTED_MESSAGE, IDENTITY_USER_AUTH_UNAVAILABLE_MESSAGE,
     looksLikeCredentialTool, SCRIPT_CREDENTIAL_TOOL, SCRIPT_FS_BOUNDARY_UNAVAILABLE_MESSAGE, SCRIPT_NETWORK_ISOLATION_UNAVAILABLE_MESSAGE,
@@ -17,18 +16,8 @@ import {
     scrubbedPermissionProblem, type ScriptFsBoundary,
 } from "./script-sandbox.js";
 
-/** The script state the runner runs: its id, its source (a Node ES module) and its timeout. */
-export interface WorkflowScriptState {
-    id: string;
-    source: string;
-    timeoutSeconds: number;
-}
-
-/** A tool call a script makes. */
-export interface ScriptToolCall {
-    name: string;
-    arguments: Record<string, unknown>;
-}
+export { failedToolResult, SCRIPT_NODE_MAX_TOOL_CALLS } from "./script-answers.js";
+export type { RunScriptNodeResult, ScriptResultSource, ScriptToolCall, ScriptToolCallRecord, WorkflowScriptState } from "./script-answers.js";
 
 export class WorkflowExecutionError extends Error {
     constructor(message: string) {
@@ -37,10 +26,7 @@ export class WorkflowExecutionError extends Error {
     }
 }
 
-/** Most tool calls one node execution may make. */
-export const SCRIPT_NODE_MAX_TOOL_CALLS = 500;
 const RPC_MAX_BODY_BYTES = 1024 * 1024;
-const TOOL_RESULT_MAX_BYTES = 1024 * 1024;
 const STREAM_TAIL_BYTES = 16 * 1024;
 
 /** Environment variables a script inherits from the worker. Everything else is dropped. */
@@ -52,13 +38,6 @@ const INHERITED_ENV = ["PATH", "LANG", "LC_ALL", "TZ", "SYSTEMROOT", "WINDIR", "
  * (Node 26 then prints an experimental-flag warning on the script's stderr).
  */
 const NETWORK_GRANT = process.allowedNodeEnvironmentFlags.has("--allow-net") ? ["--allow-net"] : [];
-
-/**
- * "invalid": the script reported a result that is not plain JSON
- * (through setResult, the endpoint or its final stdout line). "not_started":
- * the caller's entry boundary refused to start the script.
- */
-export type ScriptResultSource = "reported" | "stdout" | "exit" | "timeout" | "cancelled" | "invalid" | "not_started";
 
 const CANCEL_POLL_MS = 250;
 /**
@@ -72,13 +51,6 @@ const SCRUBBED_ENDPOINT_FD = 4;
 const BRIDGE_MAX_FRAME_BYTES = 8 * 1024 * 1024;
 /** Most endpoint requests a script may have in flight at once. */
 const BRIDGE_MAX_INFLIGHT = 64;
-
-export interface ScriptToolCallRecord {
-    name: string;
-    ok: boolean;
-    durationMs: number;
-    error?: string;
-}
 
 export interface RunScriptNodeRequest {
     sessionId: string;
@@ -100,6 +72,17 @@ export interface RunScriptNodeRequest {
      */
     enter?: (start: (context: Record<string, unknown>) => void) => Promise<boolean>;
     /**
+     * When the Workflow session uses a managed ToolsSandbox (`dedicated` or
+     * `shared`), scripts must not silently run as worker child processes.
+     * Unsupported managed scripts are refused before `enter` or `spawn`.
+     */
+    toolsSandbox?: {
+        kind: "null" | "dedicated" | "shared";
+        supportsScripts?: boolean;
+        /** Optional sandbox-side script executor when supportsScripts is true (never falls back to worker Node). */
+        runManagedScript?: (request: RunScriptNodeRequest) => Promise<RunScriptNodeResult>;
+    };
+    /**
      * Run credential-scrubbed (an identity session tree): an allowlisted environment checked against a credential
      * denylist, file access only to the fresh work folder (Node's permission model plus a kernel Landlock boundary via
      * setpriv, confirmed per run by a preflight), a seccomp filter refusing AF_UNIX sockets, a private network namespace
@@ -107,23 +90,6 @@ export interface RunScriptNodeRequest {
      * before the entry boundary is called. Credential requests are answered IDENTITY_USER_AUTH_UNAVAILABLE.
      */
     credentialScrub?: boolean;
-}
-
-export interface RunScriptNodeResult {
-    outcome: string;
-    output: unknown;
-    resultSource: ScriptResultSource;
-    exitCode: number | null;
-    durationMs: number;
-    stdoutTail: string;
-    stderrTail: string;
-    /** The script wrote more stderr than is kept, so stderrTail lost its front (it may begin inside a line). Absent: kept whole. */
-    stderrCut?: boolean;
-    toolCalls: ScriptToolCallRecord[];
-    /** Why the reported result is not plain JSON (resultSource "invalid"). */
-    problem?: string;
-    /** A typed host refusal, never inferred from script-authored stderr. */
-    toolFailure?: { message: string; details: WorkflowPackageToolError["details"] | WorkflowTemporaryToolError["details"] };
 }
 
 /**
@@ -138,12 +104,33 @@ export interface RunScriptNodeResult {
  * reported (as invalid), so the node fails with invalid_output, and the
  * script then sees the error.
  */
-const SCRIPT_PRELUDE = `import { readFileSync as __psReadFileSync, writeSync as __psWriteFailure } from "node:fs";
+const SCRIPT_PRELUDE = scriptPrelude('__psReadFileSync(0, "utf8")', "process.env.PILOTSWARM_WORKFLOW_TOKEN");
+
+/**
+ * The module of a script in a sandbox: the first line of its input is the token, which the sandbox makes. It uses node:http,
+ * because fetch gives up after five minutes without an answer, and a tool call can wait longer for its turn.
+ */
+export function sandboxScriptSource(source: string): string {
+    return `${scriptPrelude('__psInput.slice(__psInput.indexOf("\\n") + 1)', '__psInput.slice(0, __psInput.indexOf("\\n"))',
+        'import { request as __psRequest } from "node:http";\nconst __psInput = __psReadFileSync(0, "utf8");\n', SANDBOX_FETCH)}\n${source}\n`;
+}
+
+const SANDBOX_FETCH = `(url, { method, headers, body }) => new Promise((resolve, reject) => {
+    const request = __psRequest(url, { method, headers, agent: false }, response => {
+        const chunks = [];
+        response.on("data", chunk => chunks.push(chunk)).on("error", reject);
+        response.on("end", () => resolve({ json: async () => JSON.parse(Buffer.concat(chunks).toString("utf8")) }));
+    });
+    request.on("error", reject).end(body);
+})`;
+
+function scriptPrelude(context: string, token: string, first = "", fetch = "globalThis.fetch"): string {
+    return `import { readFileSync as __psReadFileSync, writeSync as __psWriteFailure } from "node:fs";
 import { createRequire as __psCreateRequire } from "node:module";
 import { request as __psHttpRequest } from "node:http";
 import { Socket as __psNetSocket } from "node:net";
 const require = __psCreateRequire(import.meta.url);
-const context = JSON.parse(__psReadFileSync(0, "utf8") || "{}");
+${first}const context = JSON.parse(${context} || "{}");
 const __psStringify = JSON.stringify;
 const __psOwnKeys = Reflect.ownKeys;
 const __psOwnProperty = Reflect.getOwnPropertyDescriptor;
@@ -156,9 +143,9 @@ const __psCharCodeAt = String.prototype.charCodeAt;
 const __psString = String;
 const __psObjectPrototype = Object.prototype;
 const __psArrayPrototype = Array.prototype;
-const __psFetch = globalThis.fetch;
+const __psFetch = ${fetch};
 const __psEndpoint = process.env.PILOTSWARM_WORKFLOW_ENDPOINT;
-const __psToken = process.env.PILOTSWARM_WORKFLOW_TOKEN;
+const __psToken = ${token};
 const __psSocket = typeof __psEndpoint === "string" && __psEndpoint.startsWith("unix:") ? __psEndpoint.slice(5) : null;
 const __psChannelMode = __psEndpoint === "${SCRUBBED_ENDPOINT}";
 const __psParse = JSON.parse;
@@ -399,6 +386,7 @@ async function setResult(outcome, output = null) {
     await __psPost("/result", body);
 }
 `;
+}
 
 /** The SDK's `engines.node` range; a script runs only on a worker Node inside it. */
 export const WORKFLOW_NODE_ENGINES = "^24.22.1 || >=26.12.1";
@@ -474,31 +462,6 @@ class StreamTail {
     }
 }
 
-function toJsonSafe(value: unknown): unknown {
-    if (value === undefined) return null;
-    return JSON.parse(JSON.stringify(value));
-}
-
-function oversizedToolResult(name: string, serialized: string): string | null {
-    const bytes = Buffer.byteLength(serialized, "utf8");
-    return bytes > TOOL_RESULT_MAX_BYTES
-        ? `Workflow tool '${name}' result is ${bytes} bytes; limit is ${TOOL_RESULT_MAX_BYTES} bytes. Use paging or request a smaller result.`
-        : null;
-}
-
-function lastJsonResultLine(stdout: string): { outcome: string; output: unknown } | null {
-    const lines = stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-    const last = lines.at(-1);
-    if (!last || !last.startsWith("{")) return null;
-    try {
-        const parsed = JSON.parse(last);
-        if (parsed && typeof parsed.outcome === "string" && parsed.outcome.trim()) {
-            return { outcome: parsed.outcome, output: Object.hasOwn(parsed, "output") ? parsed.output : null };
-        }
-    } catch { /* not a result line */ }
-    return null;
-}
-
 function tokensMatch(header: string | undefined, token: string): boolean {
     const expected = Buffer.from(`Bearer ${token}`);
     const actual = Buffer.from(String(header ?? ""));
@@ -524,42 +487,6 @@ function readBody(request: http.IncomingMessage): Promise<unknown> {
         });
         request.on("error", reject);
     });
-}
-
-/**
- * A tool result that reports its own failure: a JSON object (not an array) whose own `ok` is `false`.
- * A script's callTool throws it unless the call passes `{ allowFailure: true }`.
- */
-export function failedToolResult(name: string, result: unknown): { message: string; code?: string; status: unknown } | null {
-    if (result === null || typeof result !== "object" || Array.isArray(result)) return null;
-    const record = result as Record<string, unknown>;
-    if (!Object.prototype.hasOwnProperty.call(record, "ok") || record.ok !== false) return null;
-    const error = record.error;
-    const errorRecord = error !== null && typeof error === "object" && !Array.isArray(error) ? error as Record<string, unknown> : null;
-    const code = typeof errorRecord?.code === "string" && errorRecord.code ? errorRecord.code
-        : typeof record.error_class === "string" && record.error_class ? record.error_class : undefined;
-    const status = record.status === undefined ? null : record.status;
-    const message = typeof errorRecord?.message === "string" && errorRecord.message ? errorRecord.message
-        : typeof error === "string" && error ? error
-            : code ? code
-                : typeof status === "number" ? `${name} failed with status ${status}`
-                    : `${name} failed: ${JSON.stringify(result)}`;
-    return { message, ...(code ? { code } : {}), status };
-}
-
-function errorText(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
-}
-
-/** Why a parsed request value is not plain JSON (e.g. 1e400 parsed to Infinity), or null. */
-function plainJsonProblem(value: unknown, path: string): string | null {
-    try {
-        assertJsonValue(value, path);
-        return null;
-    } catch (error) {
-        if (error instanceof WorkflowJsonError) return error.message;
-        throw error;
-    }
 }
 
 function hasNonFiniteNumber(value: unknown): boolean {
@@ -716,6 +643,23 @@ function bridgeEndpointPipe(channel: Duplex, socketPath: string): { close(): voi
  */
 export async function runScriptNode(request: RunScriptNodeRequest): Promise<RunScriptNodeResult> {
     const { node } = request;
+    if (request.toolsSandbox && request.toolsSandbox.kind !== "null") {
+        if (request.toolsSandbox.supportsScripts !== true) {
+            throw new ToolsSandboxError({
+                code: "FORBIDDEN",
+                retryable: false,
+                message: `Script state '${node.id}' cannot run on the worker for a managed (${request.toolsSandbox.kind}) ToolsSandbox session whose pinned profile does not support managed scripts.`,
+            });
+        }
+        if (typeof request.toolsSandbox.runManagedScript === "function") {
+            return await request.toolsSandbox.runManagedScript(request);
+        }
+        throw new ToolsSandboxError({
+            code: "PROVIDER_UNAVAILABLE",
+            retryable: true,
+            message: `Script state '${node.id}' requires managed sandbox script execution (${request.toolsSandbox.kind}), which is not wired on this worker.`,
+        });
+    }
     const executable = process.execPath;
     const refusal = workflowScriptRuntimeRefusal(node.id, process.versions.node, process.allowedNodeEnvironmentFlags);
     if (refusal !== null) {
@@ -729,14 +673,16 @@ export async function runScriptNode(request: RunScriptNodeRequest): Promise<RunS
         if (!sandbox.ok) throw new ScriptSandboxUnavailableError(`${SCRIPT_NETWORK_ISOLATION_UNAVAILABLE_MESSAGE}. ${sandbox.reason}`);
         unshare = sandbox.unshare;
     }
-    const startedAt = Date.now();
     const token = randomBytes(32).toString("hex");
-    const toolCalls: ScriptToolCallRecord[] = [];
-    let admittedToolCalls = 0;
-    let acceptingToolCalls = true;
-    let reported: { outcome: string; output: unknown; invalid?: string } | null = null;
-    let toolFailure: RunScriptNodeResult["toolFailure"];
-    const packageFailures = new Map<string, NonNullable<RunScriptNodeResult["toolFailure"]>>();
+    const answers = new ScriptAnswers(node, async call => {
+        // A credential request never reaches a tool. A scrubbed (identity) script needs user auth, which
+        // does not exist yet; any other script cannot request credentials. Never the worker's identity.
+        if (call.name === SCRIPT_CREDENTIAL_TOOL) {
+            throw scriptToolError(scrub ? IDENTITY_USER_AUTH_UNAVAILABLE_MESSAGE : CREDENTIAL_REQUEST_UNSUPPORTED_MESSAGE);
+        }
+        if (scrub && looksLikeCredentialTool(call.name)) throw scriptToolError(IDENTITY_USER_AUTH_UNAVAILABLE_MESSAGE);
+        return request.callTool(call);
+    });
 
     const server = http.createServer(async (req, res) => {
         const reply = (status: number, body: unknown) => {
@@ -747,84 +693,11 @@ export async function runScriptNode(request: RunScriptNodeRequest): Promise<RunS
             reply(403, { ok: false, error: "forbidden" });
             return;
         }
-        let body: any;
+        let body: unknown;
         try { body = await readBody(req); }
         catch (error) { reply(400, { ok: false, error: errorText(error) }); return; }
-
-        if (req.url === "/result") {
-            // A refused result is still the script's latest result: the node
-            // fails with invalid_output instead of running on without one.
-            // The marker's presence refuses the result, whatever its text.
-            const outcome = typeof body?.outcome === "string" ? body.outcome : "";
-            const marked = body !== null && typeof body === "object" && Object.hasOwn(body, "invalid");
-            const problem: string | null = marked
-                ? (typeof body.invalid === "string" && body.invalid.trim() ? body.invalid : "the script reported a result it could not encode")
-                : !outcome.trim() ? "outcome must be a non-empty string"
-                : plainJsonProblem(Object.hasOwn(body, "output") ? body.output : null, "output");
-            if (problem !== null) {
-                reported = { outcome, output: null, invalid: problem };
-                reply(400, { ok: false, error: problem });
-                return;
-            }
-            reported = { outcome, output: Object.hasOwn(body, "output") ? body.output : null };
-            reply(200, { ok: true, result: null });
-            return;
-        }
-        if (req.url === "/tool") {
-            if (!acceptingToolCalls) { reply(409, { ok: false, error: "Workflow state is stopping" }); return; }
-            const name = typeof body?.name === "string" ? body.name.trim() : "";
-            if (!name) { reply(400, { ok: false, error: "name is required" }); return; }
-            if (admittedToolCalls >= SCRIPT_NODE_MAX_TOOL_CALLS) {
-                reply(429, { ok: false, error: `a node may make at most ${SCRIPT_NODE_MAX_TOOL_CALLS} tool calls` });
-                return;
-            }
-            const rawArguments = body?.arguments === undefined ? {} : body.arguments;
-            const argumentsProblem = rawArguments === null || typeof rawArguments !== "object" || Array.isArray(rawArguments)
-                ? "arguments must be a JSON object" : plainJsonProblem(rawArguments, "arguments");
-            if (argumentsProblem) {
-                reply(400, { ok: false, error: argumentsProblem });
-                return;
-            }
-            const args = rawArguments as Record<string, unknown>;
-            const callStarted = Date.now();
-            admittedToolCalls++;
-            try {
-                // A credential request never reaches a tool. A scrubbed (identity) script needs user auth, which
-                // does not exist yet; any other script cannot request credentials. Never the worker's identity.
-                if (name === SCRIPT_CREDENTIAL_TOOL) {
-                    throw scriptToolError(scrub ? IDENTITY_USER_AUTH_UNAVAILABLE_MESSAGE : CREDENTIAL_REQUEST_UNSUPPORTED_MESSAGE);
-                }
-                if (scrub && looksLikeCredentialTool(name)) throw scriptToolError(IDENTITY_USER_AUTH_UNAVAILABLE_MESSAGE);
-                const result = await retryWorkflowPackageCheck(name, () => request.callTool({ name, arguments: args }),
-                    { deadline: startedAt + node.timeoutSeconds * 1000, isStopped: () => !acceptingToolCalls });
-                const normalized = toJsonSafe(result);
-                const oversized = oversizedToolResult(name, JSON.stringify(normalized));
-                if (oversized) throw new Error(oversized);
-                const failure = body?.throwOnFailure === true ? failedToolResult(name, normalized) : null;
-                if (failure) {
-                    toolCalls.push({ name, ok: false, durationMs: Date.now() - callStarted, error: failure.message });
-                    reply(200, { ok: false, error: failure.message, ...(failure.code ? { code: failure.code } : {}), status: failure.status, result: normalized });
-                    return;
-                }
-                toolCalls.push({ name, ok: true, durationMs: Date.now() - callStarted });
-                reply(200, { ok: true, result: normalized });
-            } catch (error) {
-                const message = errorText(error);
-                const reportedError = oversizedToolResult(name, JSON.stringify(message)) ?? message;
-                const typed = error instanceof WorkflowPackageToolError || error instanceof WorkflowTemporaryToolError;
-                const failureId = typed ? randomBytes(16).toString("hex") : undefined;
-                if (failureId && typed) {
-                    packageFailures.set(failureId, { message: reportedError, details: error.details });
-                }
-                const code = typeof (error as { code?: unknown })?.code === "string" ? (error as { code: string }).code : undefined;
-                toolCalls.push({ name, ok: false, durationMs: Date.now() - callStarted, error: reportedError });
-                const change = error instanceof WorkflowToolChangedError ? error.changes[0] : null;
-                reply(200, { ok: false, error: reportedError, ...(code ? { code } : {}), ...(failureId ? { failureId } : {}),
-                    ...(change ? { toolChange: { tool: change.tool, kind: change.kind } } : {}) });
-            }
-            return;
-        }
-        reply(404, { ok: false, error: "unknown route" });
+        const answer = await answers.answer(req.url ?? "", body);
+        reply(answer.status, answer.body);
     });
 
     let workDir: string;
@@ -954,7 +827,7 @@ export async function runScriptNode(request: RunScriptNodeRequest): Promise<RunS
                 }
                 const bridge = scrub ? bridgeEndpointPipe(endpointPipe!, endpointSocket!) : null;
                 const stop = () => {
-                    acceptingToolCalls = false;
+                    answers.stop();
                     const tree = killProcessTree(child.pid);
                     const group = groupLeader && killProcessGroup(child.pid);
                     if (!tree && !group) child.kill("SIGKILL");
@@ -1031,8 +904,8 @@ export async function runScriptNode(request: RunScriptNodeRequest): Promise<RunS
             }
             if (!entered) {
                 return {
-                    outcome: "", output: null, resultSource: "not_started", exitCode: null, durationMs: Date.now() - startedAt,
-                    stdoutTail: "", stderrTail: "", toolCalls,
+                    outcome: "", output: null, resultSource: "not_started", exitCode: null, durationMs: Date.now() - answers.startedAt,
+                    stdoutTail: "", stderrTail: "", toolCalls: answers.toolCalls,
                 };
             }
         } else {
@@ -1040,14 +913,7 @@ export async function runScriptNode(request: RunScriptNodeRequest): Promise<RunS
         }
         if (!launch.exited) throw new WorkflowExecutionError(`Script state '${node.id}' did not start.`);
         const exitCode = await launch.exited;
-        // The bounded plain pipe carries only identities issued by this broker, never handles or script-authored details.
-        for (const line of failurePipe.text().split("\n")) {
-            if (/^[0-9a-f]{32}$/.test(line)) {
-                const failure = packageFailures.get(line);
-                if (failure) toolFailure = failure;
-            }
-        }
-        acceptingToolCalls = false;
+        answers.stop();
         if (toolCancellation) {
             try { await toolCancellation; }
             catch (error) {
@@ -1057,45 +923,10 @@ export async function runScriptNode(request: RunScriptNodeRequest): Promise<RunS
             }
         }
 
-        const stdoutTail = stdout.text();
-        const stderrTail = stderr.text();
-        const common = {
-            exitCode,
-            durationMs: Date.now() - startedAt,
-            stdoutTail,
-            stderrTail,
-            ...(stderr.cut ? { stderrCut: true } : {}),
-            toolCalls,
-        };
-        if (cancelled) {
-            return { ...common, outcome: "cancelled", output: null, resultSource: "cancelled" };
-        }
-        if (timedOut) {
-            return { ...common, outcome: "timeout", output: { timeoutSeconds: node.timeoutSeconds }, resultSource: "timeout" };
-        }
-        const finalReport = reported as { outcome: string; output: unknown; invalid?: string } | null;
-        // The last setResult, else a final stdout result line, else the exit code; every value checked.
-        if (finalReport?.invalid !== undefined) {
-            return { ...common, outcome: finalReport.outcome, output: null, resultSource: "invalid", problem: finalReport.invalid };
-        }
-        if (finalReport) return { ...common, outcome: finalReport.outcome, output: finalReport.output, resultSource: "reported" };
-        const line = lastJsonResultLine(stdoutTail);
-        if (line) {
-            const problem = plainJsonProblem(line.output, "output");
-            if (problem) return { ...common, outcome: line.outcome, output: null, resultSource: "invalid", problem };
-            return { ...common, outcome: line.outcome, output: line.output, resultSource: "stdout" };
-        }
-        if (exitCode === 0) {
-            const text = stdoutTail.trim();
-            return { ...common, outcome: "success", output: text ? text : null, resultSource: "exit" };
-        }
-        return {
-            ...common,
-            outcome: "failure",
-            output: { exitCode, stderr: stderrTail.trim().slice(-4_096) },
-            resultSource: "exit",
-            ...(toolFailure ? { toolFailure } : {}),
-        };
+        return answers.result({
+            exitCode, stdoutTail: stdout.text(), stderrTail: stderr.text(), stderrCut: stderr.cut, failurePipe: failurePipe.text(),
+            ...(cancelled ? { stopped: "cancelled" as const } : timedOut ? { stopped: "timeout" as const } : {}),
+        });
     } finally {
         server.close();
         server.closeAllConnections?.();

@@ -19,12 +19,16 @@ export interface OperationParamSpec {
     type?: "string" | "number" | "boolean" | "json";
     /** A string query param that is an id: carried only as one string; any other value is carried as the empty string (invalid). */
     strict?: boolean;
+    /** A number query param that accepts only a strict positive decimal integer string. */
+    strictInt?: boolean;
 }
 
 export interface Operation {
     name: string;
     method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
     path: string;
+    strictBody?: boolean;
+    strictQuery?: boolean;
     params?: Record<string, OperationParamSpec>;
     summary: string;
 }
@@ -56,9 +60,13 @@ export declare class ApiError extends Error {
     sharing?: Readonly<{ allowed: false; reasonCode: "SHARING_DISABLED_BY_IDENTITY_POLICY"; reason: string }>;
     identityId?: string;
     identityLabel?: string;
+    /** ToolsSandbox retryable advice preserved across HTTP. */
+    retryable?: boolean;
+    /** ToolsSandbox retry backoff hint in ms preserved across HTTP. */
+    retryAfterMs?: number;
     constructor(message: string, opts?: { code?: string; status?: number; candidates?: string[]; etag?: string | null; size?: number;
         details?: unknown; fix?: string; sharing?: Readonly<{ allowed: false; reasonCode: "SHARING_DISABLED_BY_IDENTITY_POLICY"; reason: string }>;
-        identityId?: string; identityLabel?: string });
+        identityId?: string; identityLabel?: string; retryable?: boolean; retryAfterMs?: number });
 }
 
 export interface NonManagementOperationOwner {

@@ -70,7 +70,7 @@ async function harness(env) {
         notifyParent: async () => {},
         deleteSession: async sessionId => catalog.softDeleteSession(sessionId),
         wakeBackstopMs: 500, testPollMs: 50, 
-        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.90" },
+        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.91" },
     });
     await runtime.start();
     return {

@@ -78,7 +78,7 @@ jobs:
       group: ci-provider-database
       cancel-in-progress: false
     environment: azure-deploy
-    timeout-minutes: ${{ needs.resolve.outputs.providers != 'baseline' && 180 || 59 }}
+    timeout-minutes: ${{ needs.resolve.outputs.providers != 'baseline' && 360 || 59 }}
     permissions:
       contents: read
       pull-requests: read

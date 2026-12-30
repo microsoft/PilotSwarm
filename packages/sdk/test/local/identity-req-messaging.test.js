@@ -100,7 +100,7 @@ async function fixture(env) {
     const enqueued = [];
     const duroxideClient = {
         getStatus: async () => ({ status: "Running" }),
-        getInstanceInfo: async () => ({ orchestrationVersion: "1.0.90" }),
+        getInstanceInfo: async () => ({ orchestrationVersion: "1.0.91" }),
         enqueueEvent: async (instance, queue, payload) => { enqueued.push({ instance, queue, ...JSON.parse(payload) }); },
     };
     const handlers = {};
@@ -184,7 +184,7 @@ async function signalHarness(fx) {
         store: view, catalog: fx.catalog, enabled: () => true,
         resolveToolBinding: async () => null, openToolExecutor: async () => { throw new Error("no tool runs here"); },
         authorizeParentNotification: async () => false, notifyParent: async () => {}, deleteSession: async () => {},
-        sessionQueue: { status: async () => "Running", version: async () => "1.0.90",
+        sessionQueue: { status: async () => "Running", version: async () => "1.0.91",
             enqueue: async (sessionId, message) => { recipientWakes.push({ sessionId, message }); } },
     });
     const deliver = (wf, exchangeId) => activities[WORKFLOW_ACTIVITIES.deliver]({ getClient: () => ({}) },
@@ -388,7 +388,7 @@ describe("identity-req-messaging High 2: both parties resolve before enqueue or 
             await expectRefused("unreadable target identity", "d1", "d2");
             // Unreadable sender/replier binding.
             await expectRefused("unreadable sender identity", "d2", "d1");
-            // No sentinel can be stored (CMS 0115 stores exact names only), so no legacy pin can bind.
+            // No sentinel can be stored (CMS 0127 stores exact names only), so no legacy pin can bind.
             await expect(raw(`UPDATE ${S} SET identity = '@legacy-default' WHERE session_id = $1`, [fx.ids.d2]))
                 .rejects.toThrow(/sessions_identity_name_check/);
 

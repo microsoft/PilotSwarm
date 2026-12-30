@@ -158,7 +158,7 @@ describe("identity schema compatibility", () => {
         }
     }, 120_000);
 
-    it("keeps migrated 0116 identity state protected after identity creation is turned off", async () => {
+    it("keeps migrated 0128 identity state protected after identity creation is turned off", async () => {
         const env = getEnv();
         useRunAsMeRegistry();
         const migrated = await PgSessionCatalog.create(env.store, env.cmsSchema);
@@ -182,7 +182,7 @@ describe("identity schema compatibility", () => {
             await expect(reopened.getSessionIdentity(userSessionId)).resolves.toEqual({
                 mode: "user", provider: OWNER.provider, subject: OWNER.subject, rootSessionId: userSessionId,
                 incarnation: expect.any(String),
-                // Migration 0115: the root stores the exact name and the built-in pin its writer named (storage supplies
+                // Migration 0127: the root stores the exact name and the built-in pin its writer named (storage supplies
                 // none: a create that names no identity is refused).
                 identity: "user",
                 binding: "owner-token-broker",

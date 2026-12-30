@@ -1,3 +1,5 @@
+import { isToolsSandboxError, isToolsSandboxProviderError } from "pilotswarm-sdk";
+
 /**
  * The body of an error answer, the same on /api/v1 and the legacy /api/rpc:
  * its code and message, plus the fields a client needs to act on a 4xx:
@@ -27,18 +29,22 @@ function redactDeep(value, depth = 0) {
 }
 
 export function errorDetail(error, status, code) {
+    const isTypedToolsSandboxError = isToolsSandboxError(error) || isToolsSandboxProviderError(error);
+    const exposeMessage = status < 500 || error?.expose === true || (status === 503 && isTypedToolsSandboxError);
     const identity = identitySessionsEnabled(process.env);
     const clean = (value) => identity ? redactIdentitySecrets(value) : value;
     const detail = {
         code,
-        message: clean(status >= 500 && error?.expose !== true ? "Internal server error" : (error?.message || String(error))),
+        message: clean(exposeMessage ? (error?.message || String(error)) : "Internal server error"),
     };
+    if (typeof error?.retryable === "boolean" && (status < 500 || status === 503)) detail.retryable = error.retryable;
+    if (Number.isFinite(error?.retryAfterMs) && (status < 500 || status === 503)) detail.retryAfterMs = error.retryAfterMs;
     if (status >= 500) return detail;
     if (Array.isArray(error?.candidates)) detail.candidates = identity ? redactDeep(error.candidates) : error.candidates;
     if (Array.isArray(error?.validation?.errors)) detail.validation = identity ? redactDeep(error.validation) : error.validation;
     if (error && Object.prototype.hasOwnProperty.call(error, "etag") && (error.etag === null || typeof error.etag === "string")) detail.etag = error.etag === null ? null : clean(error.etag);
     if (Number.isFinite(error?.size)) detail.size = error.size;
-    // A refusal that marks its details as safe to show (a workflow command's field errors, its controlling agent).
-    if (error?.exposeDetails === true && error.details !== undefined && error.details !== null) detail.details = identity ? redactDeep(error.details) : error.details;
+    // A refusal that marks its details as safe to show (a workflow command's field errors, its controlling agent, SANDBOX_IN_USE boundCount).
+    if ((error?.exposeDetails === true || isTypedToolsSandboxError) && error.details !== undefined && error.details !== null) detail.details = identity ? redactDeep(error.details) : error.details;
     return detail;
 }

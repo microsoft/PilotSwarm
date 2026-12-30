@@ -10,6 +10,7 @@
       "OneUse",
       "NoCancelledEffect",
       "SiblingIsolation",
+      "NoCrossMemberResult",
       "ReleaseKeepsNewBinding",
       "CancellationVisible"
     ],
@@ -18,7 +19,7 @@
     "deadlock": false,
     "batch": "inv1",
     "head": "see README correspondence",
-    "note": "Bounded safety: OneUse, NoCancelledEffect, SiblingIsolation, ReleaseKeepsNewBinding, CancellationVisible",
+    "note": "Bounded safety: OneUse, NoCancelledEffect, SiblingIsolation, NoCrossMemberResult, ReleaseKeepsNewBinding, CancellationVisible",
     "tlc": {
       "comment": "inv.single: expected PASS",
       "spec": "Spec",
@@ -32,6 +33,7 @@
         "OneUse",
         "NoCancelledEffect",
         "SiblingIsolation",
+        "NoCrossMemberResult",
         "ReleaseKeepsNewBinding",
         "CancellationVisible"
       ],
@@ -50,6 +52,7 @@
       "OneUse",
       "NoCancelledEffect",
       "SiblingIsolation",
+      "NoCrossMemberResult",
       "ReleaseKeepsNewBinding",
       "CancellationVisible"
     ],
@@ -58,7 +61,7 @@
     "deadlock": false,
     "batch": "inv1",
     "head": "see README correspondence",
-    "note": "Bounded safety: OneUse, NoCancelledEffect, SiblingIsolation, ReleaseKeepsNewBinding, CancellationVisible",
+    "note": "Bounded safety: OneUse, NoCancelledEffect, SiblingIsolation, NoCrossMemberResult, ReleaseKeepsNewBinding, CancellationVisible",
     "tlc": {
       "comment": "inv.siblings: expected PASS",
       "spec": "Spec",
@@ -72,6 +75,7 @@
         "OneUse",
         "NoCancelledEffect",
         "SiblingIsolation",
+        "NoCrossMemberResult",
         "ReleaseKeepsNewBinding",
         "CancellationVisible"
       ],
@@ -90,6 +94,7 @@
       "OneUse",
       "NoCancelledEffect",
       "SiblingIsolation",
+      "NoCrossMemberResult",
       "ReleaseKeepsNewBinding",
       "CancellationVisible"
     ],
@@ -98,7 +103,7 @@
     "deadlock": false,
     "batch": "inv1",
     "head": "see README correspondence",
-    "note": "Bounded safety: OneUse, NoCancelledEffect, SiblingIsolation, ReleaseKeepsNewBinding, CancellationVisible",
+    "note": "Bounded safety: OneUse, NoCancelledEffect, SiblingIsolation, NoCrossMemberResult, ReleaseKeepsNewBinding, CancellationVisible",
     "tlc": {
       "comment": "inv.rebind: expected PASS",
       "spec": "Spec",
@@ -112,6 +117,7 @@
         "OneUse",
         "NoCancelledEffect",
         "SiblingIsolation",
+        "NoCrossMemberResult",
         "ReleaseKeepsNewBinding",
         "CancellationVisible"
       ],
@@ -274,6 +280,70 @@
       "invariants": [
         "TypeOK",
         "ReleaseKeepsNewBinding"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "inv.shared-callid-collision",
+    "module": "WorkflowToolInvocation",
+    "group": "fault",
+    "spec": "Spec",
+    "config": "inv.shared-callid-collision.cfg",
+    "invariants": [
+      "TypeOK",
+      "NoCrossMemberResult"
+    ],
+    "properties": [],
+    "expected": "VIOLATION",
+    "deadlock": false,
+    "batch": "inv1",
+    "head": "see README correspondence",
+    "note": "Bounded safety: NoCrossMemberResult",
+    "tlc": {
+      "comment": "inv.shared-callid-collision: expected VIOLATION",
+      "spec": "Spec",
+      "constants": {
+        "Owners": "2",
+        "Attempts": "1",
+        "Fault": "\"shared-callid-collision\""
+      },
+      "invariants": [
+        "TypeOK",
+        "NoCrossMemberResult"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "inv.wit-shared-same-callid",
+    "module": "WorkflowToolInvocation",
+    "group": "witness",
+    "spec": "Spec",
+    "config": "inv.wit-shared-same-callid.cfg",
+    "invariants": [
+      "TypeOK",
+      "W_NoSharedSameCallIdIsolated"
+    ],
+    "properties": [],
+    "expected": "VIOLATION",
+    "deadlock": false,
+    "batch": "inv1",
+    "head": "see README correspondence",
+    "note": "Bounded safety: W_NoSharedSameCallIdIsolated",
+    "tlc": {
+      "comment": "inv.wit-shared-same-callid: expected VIOLATION",
+      "spec": "Spec",
+      "constants": {
+        "Owners": "2",
+        "Attempts": "1",
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "W_NoSharedSameCallIdIsolated"
       ],
       "properties": [],
       "deadlock": false

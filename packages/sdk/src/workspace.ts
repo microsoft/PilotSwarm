@@ -9,6 +9,7 @@
  * Steps 1 and 2 share one deadline. PilotSwarm cannot stop a provider that
  * blocks its event loop; it can only stop waiting for one that is slow.
  */
+import crypto from "node:crypto";
 import path from "node:path";
 import {
     WORKSPACE_ERROR_CODES,
@@ -24,19 +25,68 @@ import {
     type WorkspaceProvider,
     type WorkspaceReleaseReason,
     type WorkflowWorkspace,
+    type WorkspaceFolderToShow,
+    type WorkspaceFoldersToShowRequest,
     type WorkspaceReleaseRequest,
     type WorkspaceRoot,
 } from "./types.js";
+import {
+    ToolsSandboxError,
+    validateWorkspaceSandboxCapabilities,
+    type ToolsSandboxDirectory,
+    type ToolsSandboxFolder,
+    type ToolsSandboxWorkspace,
+    type WorkspaceSandboxDescribeRequest,
+    type WorkspaceSandboxDescribeResult,
+    type WorkspaceSandboxFolderSpec,
+    type WorkspaceSandboxOwner,
+    type WorkspaceSandboxRefusal,
+    type WorkspaceSandboxReleaseRequest,
+    type WorkspaceSandboxReleaseResult,
+    type WorkspaceSandboxRetainRequest,
+    type WorkspaceSandboxRetainResult,
+    isBelowSandboxHomeFolder,
+} from "./tools-sandbox.js";
+import {
+    assertAuthorizedWorkspaceSandboxOwner,
+    assertManagedCheckoutAccess,
+    assertProviderSupportsWorkspaceRef,
+    computeToolsSandboxWorkspaceRevision,
+    isOpaqueWorkspaceRef,
+    refuseManagedHomeSubFolder,
+    validateToolsSandboxDirectory,
+    validateToolsSandboxWorkspace,
+    workspaceFolderRefs,
+} from "./tools-sandbox-workspace.js";
 import {
     checkDefaultFolder,
     checkWorkspacePath,
     extraFolderRecord,
     foldersOverlap,
+    isManagedHomeSubFolderRefusal,
+    isRequiredWorkspaceExtra,
     validateWorkspaceText,
     workingFolderOf,
     DEFAULT_PATH_CHECK_TIMEOUT_MS,
     type RepoScan,
 } from "./workspace-check.js";
+import {
+    applyWorkspaceDefaults,
+    defaultsRecordOf,
+    hasSandboxFolders,
+    normalizeSandboxDefaultsRecord,
+    workflowWorkspaceDefaults,
+    type WorkspaceWithDefaults,
+} from "./workspace-defaults.js";
+export {
+    applyWorkspaceDefaults,
+    defaultsRecordOf,
+    hasSandboxFolders,
+    normalizeSandboxDefaultsRecord,
+    workflowWorkspaceDefaults,
+    type WorkspaceWithDefaults,
+};
+import { raceWithTimeoutAndSignal } from "./null-tools-sandbox.js";
 import { WORKSPACE_ORCHESTRATION_MIN_VERSION } from "./orchestration-version.js";
 
 export const DEFAULT_ATTACH_TIMEOUT_MS = 30_000;
@@ -110,8 +160,12 @@ export type WorkspacePreparation =
         repo?: RepoScan;
         /** The provider says the folder is mounted read-only. */
         readOnly?: boolean;
+        /** Tool sandboxes can write the folder, so nothing is adopted from it. */
+        sandboxWritable?: boolean;
         /** The provider's note for the model (WorkspaceAttachResult.notice), trimmed. */
         notice?: string;
+        /** True when prepared for a managed sandbox under strict symlink-confined O_NOFOLLOW adoption. */
+        strictNoFollow?: boolean;
     }
     | { ok: false; code: string; message: string; retryAfterMs?: number };
 
@@ -145,12 +199,13 @@ function withDeadline<T>(work: Promise<T>, ms: number, onTimeout: () => T): Prom
 export async function listWorkspaceRoots(
     provider: WorkspaceProvider | null | undefined,
     timeoutMs = DEFAULT_ATTACH_TIMEOUT_MS,
-): Promise<{ ok: true; roots: WorkspaceRoot[] } | Failure> {
+    wanted?: string,
+): Promise<{ ok: true; roots: WorkspaceRoot[]; unanswered?: Error } | Failure> {
     if (!provider) return { ok: true, roots: [] };
     const timedOut = Symbol("timeout");
     try {
         const roots = await withDeadline<WorkspaceRoot[] | typeof timedOut>(
-            Promise.resolve().then(() => provider.listRoots()),
+            Promise.resolve().then(() => provider.listRoots(wanted)),
             timeoutMs,
             () => timedOut,
         );
@@ -161,6 +216,7 @@ export async function listWorkspaceRoots(
             roots: roots
                 .filter((root) => root && typeof root.name === "string" && typeof root.path === "string")
                 .map((root) => ({ name: root.name, path: root.path })),
+            ...("unanswered" in roots ? { unanswered: roots.unanswered as Error } : {}),
         };
     } catch (error: any) {
         return failure(WORKSPACE_ERROR_CODES.ATTACH_FAILED, `listRoots failed: ${error?.message ?? error}`);
@@ -173,10 +229,11 @@ export async function checkWorkspaceRoot(
     workspace: SessionWorkspace,
     timeoutMs = DEFAULT_ATTACH_TIMEOUT_MS,
 ): Promise<{ ok: true; root: WorkspaceRoot } | Failure> {
-    const listed = await listWorkspaceRoots(provider, timeoutMs);
+    const listed = await listWorkspaceRoots(provider, timeoutMs, workspace.root);
     if (!listed.ok) return listed;
     const root = listed.roots.find((candidate) => candidate.name === workspace.root);
     if (!root) {
+        if (listed.unanswered) return failure(WORKSPACE_ERROR_CODES.ATTACH_FAILED, `listRoots failed: ${listed.unanswered.message}`);
         return failure(WORKSPACE_ERROR_CODES.ROOT_UNKNOWN, provider
             ? `workspace root "${workspace.root}" is not served by this worker's provider`
             : "this worker has no workspace provider or workspace roots");
@@ -200,6 +257,25 @@ export async function prepareWorkspace(
     const attachTimeoutMs = opts.attachTimeoutMs ?? DEFAULT_ATTACH_TIMEOUT_MS;
     const text = validateWorkspaceText(req.workspace);
     if (!text.ok) return failure(text.code, text.message);
+    if (req.workspaceRef !== undefined) {
+        if (req.toolsSandboxKind === "null") {
+            try {
+                assertManagedCheckoutAccess({ bindingKind: "null", checkoutRef: req.workspaceRef });
+            } catch (error: any) {
+                return failure(error?.code || "WORKSPACE_FORBIDDEN", String(error?.message ?? error));
+            }
+        }
+        try {
+            assertProviderSupportsWorkspaceRef(provider, req.workspaceRef);
+        } catch (error: any) {
+            const code = typeof error?.code === "string" && error.code ? error.code : "WORKSPACE_UNSUPPORTED";
+            return failure(code, String(error?.message ?? "workspace provider does not support workspaceRef"));
+        }
+    }
+    if (req.toolsSandboxKind === "dedicated" || req.toolsSandboxKind === "shared") {
+        const refused = await refuseManagedHomeSubFolder(provider, req, workspaceFolderRefs(workingFolderOf(text.workspace)));
+        if (refused) return failure(refused.code, refused.message, refused.retryAfterMs);
+    }
     // The provider attaches one folder per call: the working folder here,
     // or one extra folder (req.attachment names it). Never the whole record.
     const workspace = workingFolderOf(text.workspace);
@@ -240,12 +316,17 @@ export async function prepareWorkspace(
     // Nothing is adopted from an extra folder (section 4.10), except the
     // deployment's default home folder (4.11). The CLI reads instruction
     // files only from its working folder, so an extra folder's are read here.
-    const adopt = isExtra && !opts.adoptExtra ? undefined : normalizeAdopt(attached.adopt);
+    const isManagedSandbox = req.toolsSandboxKind === "dedicated" || req.toolsSandboxKind === "shared";
+    // A sandbox could have written every file of such a folder: nothing in it is followed.
+    let sandboxWritable = attached.sandboxWritable === true;
+    const adopt = (isExtra && !opts.adoptExtra) || sandboxWritable ? undefined : normalizeAdopt(attached.adopt);
     const collect = adopt && (adopt.agents || adopt.skills || adopt.instructions)
         ? {
             agents: adopt.agents, skills: adopt.skills, instructions: adopt.instructions,
             ...(adopt.folder ? { folder: true } : {}),
-            ...(isExtra && adopt.instructions ? { instructionText: true } : {}),
+            ...((isExtra || isManagedSandbox) && adopt.instructions ? { instructionText: true } : {}),
+            ...(isManagedSandbox && adopt.skills ? { skillContent: true } : {}),
+            ...(isManagedSandbox ? { strictNoFollow: true } : {}),
         }
         : undefined;
     const checked = await checkWorkspacePath({
@@ -254,17 +335,22 @@ export async function prepareWorkspace(
         path: attached.path,
         timeoutMs: opts.checkTimeoutMs ?? DEFAULT_PATH_CHECK_TIMEOUT_MS,
         ...(collect ? { collect } : {}),
+        ...(isManagedSandbox ? { queue: req.owner ? `${req.owner.provider}:${req.owner.subject}` : req.rootSessionId } : {}),
     });
     if (!checked.ok) return failure(checked.code, checked.message);
+    // Also when the provider does not say it, for example because it knows no sandboxes any more.
+    if (!isManagedSandbox && isBelowSandboxHomeFolder(checked.realPath)) sandboxWritable = true;
     return {
         ok: true,
         root: rootCheck.root,
         path: path.normalize(attached.path),
         realPath: checked.realPath,
-        ...(adopt ? { adopt } : {}),
-        ...(checked.repo ? { repo: checked.repo } : {}),
+        ...(adopt && !sandboxWritable ? { adopt } : {}),
+        ...(checked.repo && !sandboxWritable ? { repo: checked.repo } : {}),
         ...(attached.readOnly === true ? { readOnly: true } : {}),
+        ...(sandboxWritable ? { sandboxWritable: true } : {}),
         ...(providerNotice(attached.notice) ? { notice: providerNotice(attached.notice) } : {}),
+        ...(isManagedSandbox ? { strictNoFollow: true } : {}),
     };
 }
 
@@ -283,7 +369,7 @@ export type WorkspaceExtraPreparation =
     | {
         name: string; required: boolean; ok: true; attach: WorkspaceExtraAttach; notice?: string;
         /** Only for the folder named by opts.adoptFrom: what it adopts, and what the check read. */
-        adopt?: WorkspaceAdopt; repo?: RepoScan;
+        adopt?: WorkspaceAdopt; repo?: RepoScan; strictNoFollow?: boolean;
     }
     | { name: string; required: boolean; root: string; folder?: string; ok: false; code: string; message: string; retryAfterMs?: number };
 
@@ -306,7 +392,7 @@ export async function prepareWorkspaceExtras(
     const names = (opts.names ?? Object.keys(extras)).filter((name) => extras[name]).sort();
     return Promise.all(names.map(async (name): Promise<WorkspaceExtraPreparation> => {
         const extra = extras[name];
-        const required = extra.required !== false;
+        const required = isRequiredWorkspaceExtra(extra);
         const { adoptFrom: _adoptFrom, names: _names, ...attachOpts } = opts;
         const prepared = await prepareWorkspace(provider, { ...req, workspace: extraFolderRecord(extra), attachment: name },
             { ...attachOpts, ...(opts.adoptFrom === name ? { adoptExtra: true } : {}) });
@@ -332,6 +418,7 @@ export async function prepareWorkspaceExtras(
             ...(prepared.notice ? { notice: prepared.notice } : {}),
             ...(opts.adoptFrom === name && prepared.adopt ? { adopt: prepared.adopt } : {}),
             ...(opts.adoptFrom === name && prepared.repo ? { repo: prepared.repo } : {}),
+            ...(prepared.strictNoFollow ? { strictNoFollow: true } : {}),
         };
     }));
 }
@@ -343,33 +430,274 @@ export async function prepareWorkspaceExtras(
  * attach. Example: repo clones from the repo provider, plus a log share
  * from the built-in provider.
  */
-export function combineWorkspaceProviders(providers: WorkspaceProvider[]): WorkspaceProvider {
+/**
+ * Single source of truth for building the sandbox folder-spec list from a
+ * session workspace record and defaults record. Delegates directly to
+ * `applyWorkspaceDefaults` — the exact same decision used by the workspace
+ * answer (`defaultsRecordOf`) and worker attach — so skipped defaults (overlap
+ * with the working folder, overlap with an explicit extra, name clash, invalid
+ * default, or missing working folder) never enter the sandbox folder list.
+ */
+function resolveSandboxFolderSpecsWithMeta(
+    workspace: SessionWorkspace | null | undefined,
+    defaults: WorkspaceDefaultsRecord | null | undefined,
+): { specs: WorkspaceSandboxFolderSpec[]; defaultExtraNames: Set<string> } {
+    const applied = applyWorkspaceDefaults(workspace ?? null, workflowWorkspaceDefaults(defaults));
+    const effective = applied.workspace;
+    if (!effective) return { specs: [], defaultExtraNames: new Set() };
+
+    const specs: WorkspaceSandboxFolderSpec[] = [];
+    const defaultExtraNames = new Set<string>(applied.defaultNames);
+    const workingIsDefaultHome = !workspace && applied.homeIsWorkingFolder;
+    specs.push({
+        name: workingIsDefaultHome ? (defaults?.workingFolder?.name ?? "home") : "work",
+        root: effective.root,
+        ...(effective.folder ? { folder: effective.folder } : {}),
+        required: true,
+        isWorking: true,
+        ...(workingIsDefaultHome ? { home: true } : {}),
+        // Without the home, the session has no folders at all. So the home can be away only if no other default folder is required.
+        ...(workingIsDefaultHome && defaults?.workingFolder?.required !== true && !Object.values(effective.extra ?? {}).some(isRequiredWorkspaceExtra)
+            ? { mayBeAway: true as const } : {}),
+    });
+    for (const [name, extra] of Object.entries(effective.extra ?? {})) {
+        specs.push({
+            name,
+            root: extra.root,
+            ...(extra.folder ? { folder: extra.folder } : {}),
+            required: isRequiredWorkspaceExtra(extra),
+            isWorking: false,
+            ...(name === applied.homeExtra ? { home: true } : {}),
+        });
+    }
+    // Required folders first: a folder that a required and an optional one both need belongs to the required one.
+    specs.sort((a, b) => Number(b.required) - Number(a.required));
+    return { specs, defaultExtraNames };
+}
+
+const askedFolders = (specs: readonly WorkspaceSandboxFolderSpec[]) => specs.filter((spec) => !spec.required && !spec.isWorking);
+
+export function resolveSandboxFolderSpecs(
+    workspace: SessionWorkspace | null | undefined,
+    defaults: WorkspaceDefaultsRecord | null | undefined,
+): WorkspaceSandboxFolderSpec[] {
+    return resolveSandboxFolderSpecsWithMeta(workspace, defaults).specs;
+}
+
+/** An optional folder that gives no answer in this time is away. It is less than the time of a whole description, so the required folders keep theirs. */
+const OPTIONAL_FOLDER_TIMEOUT_MS = 10_000;
+
+export function combineWorkspaceProviders(providers: WorkspaceProvider[], limits: { optionalFolderTimeoutMs?: number } = {}): WorkspaceProvider {
     const list = providers.filter(Boolean);
-    const route = async (rootName: string): Promise<WorkspaceProvider | null> => {
-        for (const provider of list) {
-            const roots = await provider.listRoots();
-            if (Array.isArray(roots) && roots.some((root) => root?.name === rootName)) return provider;
-        }
-        return null;
+    const timeoutMs = limits.optionalFolderTimeoutMs ?? OPTIONAL_FOLDER_TIMEOUT_MS;
+    const inTime = <T>(what: string, run: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal) =>
+        raceWithTimeoutAndSignal(run, { timeoutMs, signal, makeTimeoutError: () => new Error(`${what} gave no answer within ${timeoutMs} ms`) });
+    const rootsOf = async (provider: WorkspaceProvider): Promise<WorkspaceRoot[]> => {
+        const roots = await provider.listRoots();
+        return Array.isArray(roots) ? roots : [];
     };
+    /** The provider of a root. One that fails or hangs does not matter when another one has the root. */
+    const route = async (rootName: string): Promise<WorkspaceProvider | null> => {
+        const answers = list.map(async (provider) => ((await rootsOf(provider)).some((root) => root?.name === rootName) ? provider : null));
+        const found = await Promise.any(answers.map(async (answer) => (await answer) ?? Promise.reject(null))).catch(() => null);
+        return found ?? (await Promise.all(answers)).find(Boolean) ?? null;
+    };
+    const mergeTransientPatterns = (...lists: Array<readonly string[] | undefined>): string[] | undefined => {
+        const merged = new Set<string>();
+        for (const list of lists) {
+            if (!Array.isArray(list)) continue;
+            for (const p of list) merged.add(p);
+        }
+        return merged.size > 0 ? [...merged].sort() : undefined;
+    };
+
+    // The first provider's home wins; extra folders merge by name, the
+    // first provider's winning.
+    const combinedDefaultFolders = list.some((provider) => provider.defaultFolders)
+        ? async (ctx: WorkspaceDefaultsContext): Promise<WorkspaceDefaults | null> => {
+            let home: WorkspaceDefaults["home"];
+            const extra: NonNullable<WorkspaceDefaults["extra"]> = {};
+            for (const provider of list) {
+                const defaults = provider.defaultFolders ? await provider.defaultFolders(ctx) : null;
+                if (!defaults) continue;
+                if (!home && defaults.home) home = defaults.home;
+                for (const [name, value] of Object.entries(defaults.extra ?? {})) {
+                    if (!Object.prototype.hasOwnProperty.call(extra, name)) extra[name] = value;
+                }
+            }
+            if (!home && Object.keys(extra).length === 0) return null;
+            return { ...(home ? { home } : {}), ...(Object.keys(extra).length > 0 ? { extra } : {}) };
+        }
+        : undefined;
+
+    interface DescribeBase {
+        owner: WorkspaceSandboxOwner;
+        providerId: string;
+        profileId: string;
+        profileRevision: string;
+        sandboxId: string;
+        sessionId: string;
+        rootSessionId: string;
+        signal: AbortSignal;
+    }
+    const canBeAway = (spec: WorkspaceSandboxFolderSpec) => (spec.isWorking ? spec.mayBeAway === true : !spec.required);
+    const describeSingleSpec = async (
+        spec: WorkspaceSandboxFolderSpec,
+        baseReq: DescribeBase,
+    ): Promise<
+        | { ok: true; folder: ToolsSandboxFolder; extraFolders: ToolsSandboxFolder[]; workingDirectory: ToolsSandboxDirectory | null; workspaceRef: string; held: boolean; describedSpec: WorkspaceSandboxFolderSpec | null; transientEntryPatterns?: readonly string[] }
+        | { ok: true; omitted: true }
+        | { ok: false; code: any; message: string; retryable: boolean; retryAfterMs?: number }
+    > => {
+        // An optional folder never holds a sandbox back, whatever the reason. Only the rule about sub-folders of the home stays a refusal.
+        const refused = (refusal: WorkspaceSandboxRefusal): WorkspaceSandboxRefusal | { ok: true; omitted: true } =>
+            !spec.required && !spec.isWorking && !baseReq.signal.aborted && !isManagedHomeSubFolderRefusal(refusal) ? { ok: true, omitted: true } : refusal;
+        let held = false;
+        const ask = async (signal: AbortSignal): Promise<WorkspaceSandboxDescribeResult> => {
+            const provider = await route(spec.root);
+            held = typeof provider?.releaseSandbox === "function";
+            if (!provider) {
+                return { ok: false, code: "WORKSPACE_NOT_FOUND", message: `workspace root "${spec.root}" is not served by any provider`, retryable: false };
+            }
+            if (typeof provider.describeForSandbox !== "function") {
+                return { ok: false, code: "WORKSPACE_UNSUPPORTED", message: `provider for root "${spec.root}" does not implement describeForSandbox`, retryable: false };
+            }
+            const singleWorkspace: SessionWorkspace = {
+                schema: 1,
+                root: spec.root,
+                ...(spec.folder ? { folder: spec.folder } : {}),
+            };
+            return await provider.describeForSandbox({
+                owner: baseReq.owner,
+                providerId: baseReq.providerId,
+                profileId: baseReq.profileId,
+                profileRevision: baseReq.profileRevision,
+                target: {
+                    lifetime: "dedicated",
+                    sandboxId: baseReq.sandboxId,
+                    sessionId: baseReq.sessionId,
+                    rootSessionId: baseReq.rootSessionId,
+                    workspace: singleWorkspace,
+                    defaults: null,
+                },
+                signal,
+            });
+        };
+        let res: WorkspaceSandboxDescribeResult;
+        try {
+            res = canBeAway(spec) ? await inTime(`folder "${spec.name}"`, ask, baseReq.signal) : await ask(baseReq.signal);
+        } catch (error: any) {
+            if (!canBeAway(spec) || baseReq.signal.aborted) throw error;
+            return refused({ ok: false, code: "WORKSPACE_UNAVAILABLE", message: String(error?.message ?? error), retryable: true });
+        }
+        if (!res.ok) return refused(res);
+        if (!res.workspace || res.workspace.folders.length === 0) {
+            return refused({ ok: false, code: "WORKSPACE_NOT_FOUND", message: `folder "${spec.name}" could not be resolved`, retryable: false });
+        }
+        const rawFolder = res.workspace.folders[0];
+        const folder: ToolsSandboxFolder = {
+            ...rawFolder,
+            name: spec.name,
+            required: spec.required,
+        };
+        const extraFolders = res.workspace.folders.slice(1).map((folder) => ({ ...folder, required: spec.required && folder.required }));
+        const workingDirectory = spec.isWorking && res.workspace.workingDirectory
+            ? { folder: spec.name, relativePath: res.workspace.workingDirectory.relativePath }
+            : null;
+        const childSpec = Array.isArray(res.folderSpecs) && res.folderSpecs.length > 0 ? res.folderSpecs[0] : null;
+        // Never fabricate a folderSpec from unchecked caller spec.folder when the child
+        // provider did not return provider-verified folderSpecs.
+        const describedSpec: WorkspaceSandboxFolderSpec | null = childSpec
+            ? {
+                name: spec.name,
+                root: childSpec.root,
+                ...(typeof childSpec.folder === "string" && childSpec.folder.length > 0 ? { folder: childSpec.folder } : {}),
+                required: spec.required,
+                isWorking: spec.isWorking,
+                ...(spec.home === true ? { home: true } : {}),
+            }
+            : null;
+        return {
+            ok: true,
+            folder,
+            extraFolders,
+            workingDirectory,
+            workspaceRef: res.workspace.workspaceRef,
+            held,
+            describedSpec,
+            ...(res.workspace.transientEntryPatterns ? { transientEntryPatterns: res.workspace.transientEntryPatterns } : {}),
+        };
+    };
+
+    /** The folder where a member starts, or the sandbox's own when the member's is an optional one that is away. */
+    const startFolder = (
+        wanted: ToolsSandboxDirectory | null, names: Set<string>, missing: readonly WorkspaceSandboxFolderSpec[], own: ToolsSandboxDirectory | null,
+    ): ToolsSandboxDirectory | null => (
+        wanted === null ? null : missing.some((spec) => spec.name === wanted.folder) ? own : validateToolsSandboxDirectory(wanted, names));
+
+    const hasDescribe = list.some((provider) => typeof provider.describeForSandbox === "function");
+    /** Describes folders. The optional ones are asked beside the others, so they take no time from them. The first refusal is the whole answer. */
+    const describeSpecs = async (specs: readonly WorkspaceSandboxFolderSpec[], baseReq: DescribeBase) => {
+        const answers = new Map(specs.filter((spec) => !spec.isWorking && canBeAway(spec)).map((spec) => [spec, describeSingleSpec(spec, baseReq)]));
+        for (const answer of answers.values()) answer.catch(() => {});
+        const described: Array<[WorkspaceSandboxFolderSpec, Awaited<ReturnType<typeof describeSingleSpec>>]> = [];
+        for (const spec of specs) {
+            if (answers.has(spec)) continue;
+            const desc = await describeSingleSpec(spec, baseReq);
+            if (!desc.ok) return [[spec, desc]] as typeof described;
+            answers.set(spec, Promise.resolve(desc));
+        }
+        for (const spec of specs) described.push([spec, await answers.get(spec)!]);
+        return described;
+    };
+
+    const showing = list.filter((provider) => typeof provider.foldersToShow === "function");
+    const hasRetain = list.some((provider) => typeof provider.retainForSandbox === "function");
+    const hasReleaseSandbox = list.some((provider) => typeof provider.releaseSandbox === "function");
+
     return {
-        async listRoots() {
+        async listRoots(wanted) {
             const all: WorkspaceRoot[] = [];
             const seen = new Set<string>();
-            for (const provider of list) {
-                const roots = await provider.listRoots();
-                for (const root of Array.isArray(roots) ? roots : []) {
+            const lists = list.map(rootsOf);
+            // Nobody waits long for a provider that hangs. But the provider of the wanted root has all the time that the caller gives.
+            const found = wanted === undefined ? Promise.resolve()
+                : Promise.any(lists.map(async (roots) => ((await roots).some((root) => root?.name === wanted) ? undefined : Promise.reject(null)))).catch(() => {});
+            const answers = await Promise.allSettled(lists.map((roots) => Promise.race([roots, found.then(() => inTime("listRoots", () => roots))])));
+            for (const answer of answers) {
+                for (const root of answer.status === "fulfilled" ? answer.value : []) {
                     if (seen.has(root.name)) throw new Error(`workspace root "${root.name}" is listed by two providers`);
                     seen.add(root.name);
                     all.push({ name: root.name, path: root.path });
                 }
             }
-            return all;
+            const failed = answers.find((answer) => answer.status === "rejected");
+            if (!failed) return all;
+            if (all.length === 0) throw failed.reason;
+            // The folders of the others can be used. listWorkspaceRoots passes this on, for a root that is not in the list.
+            return Object.defineProperty(all, "unanswered", { value: failed.reason });
         },
         async ensureAttached(req) {
             const provider = await route(req.workspace.root);
             if (!provider) {
                 return { ok: false, code: WORKSPACE_ERROR_CODES.ROOT_UNKNOWN, message: `workspace root "${req.workspace.root}" is not served by any provider on this worker` };
+            }
+            if (req.workspaceRef !== undefined) {
+                if (req.toolsSandboxKind === "null") {
+                    try {
+                        assertManagedCheckoutAccess({ bindingKind: "null", checkoutRef: req.workspaceRef });
+                    } catch (error: any) {
+                        return { ok: false, code: error?.code ?? "WORKSPACE_FORBIDDEN", message: String(error?.message ?? error) };
+                    }
+                }
+                if (!isOpaqueWorkspaceRef(req.workspaceRef)) {
+                    return { ok: false, code: "INVALID_INPUT", message: "WorkspaceAttachRequest.workspaceRef must be an opaque reference" };
+                }
+                try {
+                    validateWorkspaceSandboxCapabilities(provider, "shared");
+                } catch (error: any) {
+                    return { ok: false, code: error?.code ?? "WORKSPACE_UNSUPPORTED", message: String(error?.message ?? error) };
+                }
             }
             return provider.ensureAttached(req);
         },
@@ -377,24 +705,548 @@ export function combineWorkspaceProviders(providers: WorkspaceProvider[]): Works
             const provider = await route(req.workspace.root);
             await provider?.release?.(req);
         },
-        // The first provider's home wins; extra folders merge by name, the
-        // first provider's winning.
-        ...(list.some((provider) => provider.defaultFolders) ? {
-            async defaultFolders(ctx: WorkspaceDefaultsContext) {
-                let home: WorkspaceDefaults["home"];
-                const extra: NonNullable<WorkspaceDefaults["extra"]> = {};
-                for (const provider of list) {
-                    const defaults = provider.defaultFolders ? await provider.defaultFolders(ctx) : null;
-                    if (!defaults) continue;
-                    if (!home && defaults.home) home = defaults.home;
-                    for (const [name, value] of Object.entries(defaults.extra ?? {})) {
-                        if (!Object.prototype.hasOwnProperty.call(extra, name)) extra[name] = value;
+        ...(combinedDefaultFolders ? { defaultFolders: combinedDefaultFolders } : {}),
+        ...(hasRetain ? {
+            async retainForSandbox(req: WorkspaceSandboxRetainRequest): Promise<WorkspaceSandboxRetainResult> {
+                if (req.signal?.aborted) {
+                    return { ok: false, code: "WORKSPACE_UNAVAILABLE", message: "workspace retain was aborted", retryable: true };
+                }
+                const ownerErr = assertAuthorizedWorkspaceSandboxOwner(req.owner);
+                if (ownerErr) return ownerErr;
+                const { specs, defaultExtraNames } = resolveSandboxFolderSpecsWithMeta(req.workspace, req.defaults);
+                if (specs.length === 0) {
+                    const holder = list.find((p) => typeof p.retainForSandbox === "function");
+                    if (!holder) {
+                        return { ok: false, code: "WORKSPACE_UNSUPPORTED", message: "no child provider implements retainForSandbox", retryable: false };
+                    }
+                    const res = await holder.retainForSandbox!({ ...req, workspace: null, defaults: null, folderSpecs: [] });
+                    if (!res.ok) return res;
+                    return { ok: true, workspaceRef: res.workspaceRef, workspace: null, folderSpecs: [], ...(res.root ? { root: res.root } : {}) };
+                }
+
+                const primary = specs[0];
+                const primaryProvider = await route(primary.root);
+                if (!primaryProvider) {
+                    return { ok: false, code: "WORKSPACE_NOT_FOUND", message: `workspace root "${primary.root}" is not served by any provider`, retryable: false };
+                }
+                if (typeof primaryProvider.retainForSandbox !== "function") {
+                    const holder = list.find((p) => typeof p.retainForSandbox === "function");
+                    if (!holder) {
+                        return { ok: false, code: "WORKSPACE_UNSUPPORTED", message: `provider for root "${primary.root}" does not implement retainForSandbox`, retryable: false };
+                    }
+                    const folders: ToolsSandboxFolder[] = [];
+                    const seenFolderNames = new Set<string>();
+                    const transientLists: Array<readonly string[] | undefined> = [];
+                    let workingDirectory: ToolsSandboxDirectory | null = null;
+                    for (const [spec, desc] of await describeSpecs(specs, {
+                        owner: req.owner,
+                        providerId: req.providerId,
+                        profileId: req.profileId,
+                        profileRevision: req.profileRevision,
+                        sandboxId: req.sandboxId,
+                        sessionId: req.sandboxId,
+                        rootSessionId: req.sandboxId,
+                        signal: req.signal,
+                    })) {
+                        if (!desc.ok) return desc;
+                        if ("omitted" in desc) continue;
+                        if (desc.transientEntryPatterns) transientLists.push(desc.transientEntryPatterns);
+                        if (!seenFolderNames.has(desc.folder.name)) {
+                            seenFolderNames.add(desc.folder.name);
+                            folders.push(desc.folder);
+                        }
+                        for (const depFolder of desc.extraFolders) {
+                            if (!seenFolderNames.has(depFolder.name)) {
+                                seenFolderNames.add(depFolder.name);
+                                folders.push(depFolder);
+                            }
+                        }
+                        if (desc.workingDirectory && !workingDirectory) {
+                            workingDirectory = desc.workingDirectory;
+                        }
+                    }
+                    if (folders.length === 0 || !workingDirectory) {
+                        return { ok: false, code: "WORKSPACE_UNAVAILABLE", message: `primary folder "${primary.name}" could not be resolved for sandbox retention`, retryable: true };
+                    }
+                    const holderRetain = await holder.retainForSandbox!({
+                        ...req,
+                        workspace: null,
+                        defaults: null,
+                        folderSpecs: specs,
+                    });
+                    if (!holderRetain.ok) return holderRetain;
+                    const transientEntryPatterns = mergeTransientPatterns(...transientLists);
+                    const revision = computeToolsSandboxWorkspaceRevision({ folders, asked: askedFolders(specs) });
+                    let workspace: ToolsSandboxWorkspace;
+                    try {
+                        workspace = validateToolsSandboxWorkspace({
+                            workspaceRef: holderRetain.workspaceRef,
+                            revision,
+                            folders,
+                            workingDirectory,
+                            ...(transientEntryPatterns ? { transientEntryPatterns } : {}),
+                        });
+                    } catch (error) {
+                        if (typeof holder.releaseSandbox === "function") {
+                            await holder.releaseSandbox({
+                                sandboxId: req.sandboxId,
+                                owner: req.owner,
+                                workspaceRef: holderRetain.workspaceRef,
+                                signal: req.signal,
+                            }).catch(() => {});
+                        }
+                        throw error;
+                    }
+                    return { ok: true, workspaceRef: holderRetain.workspaceRef, workspace, folderSpecs: specs, ...(holderRetain.root ? { root: holderRetain.root } : {}) };
+                }
+
+                // Resolve and authorize all non-primary folders BEFORE retaining the primary
+                // checkout so a missing or forbidden extra never leaks a primary hold.
+                const extraResolved: Array<{ spec: WorkspaceSandboxFolderSpec; isDefault: boolean; folder: ToolsSandboxFolder; extraFolders: ToolsSandboxFolder[]; transientEntryPatterns?: readonly string[] }> = [];
+                const keptSpecs: WorkspaceSandboxFolderSpec[] = [primary];
+                const seenExtraNames = new Set<string>([primary.name]);
+                const seenExtraSourceRefs = new Set<string>();
+                for (const [spec, desc] of await describeSpecs(specs.slice(1), {
+                    owner: req.owner,
+                    providerId: req.providerId,
+                    profileId: req.profileId,
+                    profileRevision: req.profileRevision,
+                    sandboxId: req.sandboxId,
+                    sessionId: req.sandboxId,
+                    rootSessionId: req.sandboxId,
+                    signal: req.signal,
+                })) {
+                    const isDefault = defaultExtraNames.has(spec.name);
+                    if (!desc.ok) return desc;
+                    // The sandbox keeps the wish, and its next start after the folder is back has it.
+                    if ("omitted" in desc) {
+                        keptSpecs.push(spec);
+                        continue;
+                    }
+                    // d8m1: apply name & default-extra sourceRef deduplication BEFORE passing folderSpecs to primaryProvider.retainForSandbox
+                    if (seenExtraNames.has(desc.folder.name)) continue;
+                    if (isDefault && seenExtraSourceRefs.has(desc.folder.sourceRef)) continue;
+                    seenExtraNames.add(desc.folder.name);
+                    seenExtraSourceRefs.add(desc.folder.sourceRef);
+                    keptSpecs.push(spec);
+                    extraResolved.push({
+                        spec,
+                        isDefault,
+                        folder: desc.folder,
+                        extraFolders: desc.extraFolders,
+                        ...(desc.transientEntryPatterns ? { transientEntryPatterns: desc.transientEntryPatterns } : {}),
+                    });
+                }
+
+                const primaryWorkspace: SessionWorkspace = {
+                    schema: 1,
+                    root: primary.root,
+                    ...(primary.folder ? { folder: primary.folder } : {}),
+                };
+                const primaryRetain = await primaryProvider.retainForSandbox({
+                    ...req,
+                    workspace: primaryWorkspace,
+                    defaults: null,
+                    folderSpecs: keptSpecs,
+                });
+                if (!primaryRetain.ok) return primaryRetain;
+                if (!primaryRetain.workspace || primaryRetain.workspace.folders.length === 0) {
+                    if (typeof primaryProvider.releaseSandbox === "function") {
+                        await primaryProvider.releaseSandbox({
+                            sandboxId: req.sandboxId,
+                            owner: req.owner,
+                            workspaceRef: primaryRetain.workspaceRef,
+                            signal: req.signal,
+                        }).catch(() => {});
+                    }
+                    return { ok: false, code: "WORKSPACE_UNAVAILABLE", message: `primary folder "${primary.name}" did not resolve on retain`, retryable: true };
+                }
+
+                const folders: ToolsSandboxFolder[] = [
+                    {
+                        ...primaryRetain.workspace.folders[0],
+                        name: primary.name,
+                        required: primary.required,
+                    },
+                    ...primaryRetain.workspace.folders.slice(1),
+                ];
+                const seenFolderNames = new Set(folders.map((f) => f.name));
+                const seenSourceRefs = new Set(folders.map((f) => f.sourceRef));
+                const twice = new Set<WorkspaceSandboxFolderSpec>();
+                for (const item of extraResolved) {
+                    if (seenFolderNames.has(item.folder.name) || (item.isDefault && seenSourceRefs.has(item.folder.sourceRef))) {
+                        twice.add(item.spec);
+                        continue;
+                    }
+                    seenFolderNames.add(item.folder.name);
+                    seenSourceRefs.add(item.folder.sourceRef);
+                    folders.push(item.folder);
+                    for (const depFolder of item.extraFolders) {
+                        if (!seenFolderNames.has(depFolder.name)) {
+                            seenFolderNames.add(depFolder.name);
+                            seenSourceRefs.add(depFolder.sourceRef);
+                            folders.push(depFolder);
+                        }
                     }
                 }
-                if (!home && Object.keys(extra).length === 0) return null;
-                return { ...(home ? { home } : {}), ...(Object.keys(extra).length > 0 ? { extra } : {}) };
+
+                const finalSpecs = keptSpecs.filter((spec) => !twice.has(spec));
+
+                const workingDirectory: ToolsSandboxDirectory | null = primaryRetain.workspace.workingDirectory
+                    ? { folder: primary.name, relativePath: primaryRetain.workspace.workingDirectory.relativePath }
+                    : { folder: primary.name, relativePath: "" };
+                const transientEntryPatterns = mergeTransientPatterns(
+                    primaryRetain.workspace.transientEntryPatterns,
+                    ...extraResolved.map((e) => e.transientEntryPatterns),
+                );
+                const revision = computeToolsSandboxWorkspaceRevision({ folders, asked: askedFolders(finalSpecs) });
+                let workspace: ToolsSandboxWorkspace;
+                try {
+                    workspace = validateToolsSandboxWorkspace({
+                        workspaceRef: primaryRetain.workspaceRef,
+                        revision,
+                        folders,
+                        workingDirectory,
+                        ...(transientEntryPatterns ? { transientEntryPatterns } : {}),
+                    });
+                } catch (error) {
+                    if (typeof primaryProvider.releaseSandbox === "function") {
+                        await primaryProvider.releaseSandbox({
+                            sandboxId: req.sandboxId,
+                            owner: req.owner,
+                            workspaceRef: primaryRetain.workspaceRef,
+                            signal: req.signal,
+                        }).catch(() => {});
+                    }
+                    throw error;
+                }
+                const keptNames = new Set(finalSpecs.map((spec) => spec.name));
+                const projectedFolderSpecs = primaryRetain.folderSpecs
+                    ? primaryRetain.folderSpecs.filter((spec) => spec.isWorking || keptNames.has(spec.name))
+                    : finalSpecs;
+                return { ok: true, workspaceRef: primaryRetain.workspaceRef, workspace, folderSpecs: projectedFolderSpecs, root: primaryRetain.root ?? primary.root };
             },
         } : {}),
+        ...(showing.length > 0 ? {
+            async foldersToShow(req: WorkspaceFoldersToShowRequest): Promise<WorkspaceFolderToShow[]> {
+                return (await Promise.all(showing.map((provider) => provider.foldersToShow!(req)))).flat();
+            },
+        } : {}),
+        ...(hasDescribe ? {
+            async describeForSandbox(req: WorkspaceSandboxDescribeRequest): Promise<WorkspaceSandboxDescribeResult> {
+                if (req.signal?.aborted) {
+                    return { ok: false, code: "WORKSPACE_UNAVAILABLE", message: "workspace describe was aborted", retryable: true };
+                }
+                const ownerErr = assertAuthorizedWorkspaceSandboxOwner(req.owner);
+                if (ownerErr) return ownerErr;
+
+                if (req.target.lifetime === "dedicated") {
+                    const { specs, defaultExtraNames } = resolveSandboxFolderSpecsWithMeta(req.target.workspace, req.target.defaults);
+                    if (specs.length === 0) return { ok: true, workspace: null, folderSpecs: [] };
+                    const missing: WorkspaceSandboxFolderSpec[] = [];
+
+                    const folders: ToolsSandboxFolder[] = [];
+                    const describedSpecs: WorkspaceSandboxFolderSpec[] = [];
+                    let allHaveFolderSpecs = true;
+                    const seenFolderNames = new Set<string>();
+                    const seenSourceRefs = new Set<string>();
+                    const transientLists: Array<readonly string[] | undefined> = [];
+                    let workingDirectory: ToolsSandboxDirectory | null = null;
+                    let primaryWorkspaceRef: string | null = null;
+                    const heldBy: Array<{ workspaceRef: string; root: string }> = [];
+
+                    for (const [spec, desc] of await describeSpecs(specs, {
+                        owner: req.owner,
+                        providerId: req.providerId,
+                        profileId: req.profileId,
+                        profileRevision: req.profileRevision,
+                        sandboxId: req.target.sandboxId,
+                        sessionId: req.target.sessionId,
+                        rootSessionId: req.target.rootSessionId,
+                        signal: req.signal,
+                    })) {
+                        if (!desc.ok && spec.mayBeAway && !req.signal?.aborted && !isManagedHomeSubFolderRefusal(desc)) {
+                            return { ok: true, workspace: null, folderSpecs: [], missing: specs, missingHome: { code: desc.code, message: desc.message } };
+                        }
+                        if (!desc.ok) return desc;
+                        if ("omitted" in desc) {
+                            missing.push(spec);
+                            continue;
+                        }
+                        if (desc.transientEntryPatterns) transientLists.push(desc.transientEntryPatterns);
+                        if (desc.held) heldBy.push({ workspaceRef: desc.workspaceRef, root: spec.root });
+                        if (!primaryWorkspaceRef && spec.isWorking && desc.workspaceRef) {
+                            primaryWorkspaceRef = desc.workspaceRef;
+                        }
+                        const isDefault = defaultExtraNames.has(spec.name);
+                        if (!seenFolderNames.has(desc.folder.name) && !(isDefault && seenSourceRefs.has(desc.folder.sourceRef))) {
+                            seenFolderNames.add(desc.folder.name);
+                            seenSourceRefs.add(desc.folder.sourceRef);
+                            folders.push(desc.folder);
+                            if (desc.describedSpec) {
+                                describedSpecs.push(desc.describedSpec);
+                            } else {
+                                allHaveFolderSpecs = false;
+                            }
+                        }
+                        for (const depFolder of desc.extraFolders) {
+                            if (!seenFolderNames.has(depFolder.name)) {
+                                seenFolderNames.add(depFolder.name);
+                                seenSourceRefs.add(depFolder.sourceRef);
+                                folders.push(depFolder);
+                            }
+                        }
+                        if (desc.workingDirectory && !workingDirectory) {
+                            workingDirectory = desc.workingDirectory;
+                        }
+                    }
+
+                    if (folders.length === 0) return { ok: true, workspace: null, folderSpecs: [] };
+                    const transientEntryPatterns = mergeTransientPatterns(...transientLists);
+                    const revision = computeToolsSandboxWorkspaceRevision({ folders, asked: askedFolders(specs) });
+                    const refSeed = `${req.target.sandboxId}:${req.target.rootSessionId}:${folders.map((f) => `${f.name}=${f.sourceRef}`).join(",")}`;
+                    const workspaceRef = primaryWorkspaceRef ?? `wsref-ded-${crypto.createHash("sha256").update(refSeed, "utf8").digest("hex").slice(0, 24)}`;
+                    return {
+                        ok: true,
+                        workspace: validateToolsSandboxWorkspace({
+                            workspaceRef,
+                            revision,
+                            folders,
+                            workingDirectory,
+                            ...(transientEntryPatterns ? { transientEntryPatterns } : {}),
+                            heldBy,
+                        }),
+                        ...(allHaveFolderSpecs ? { folderSpecs: describedSpecs } : {}),
+                        ...(missing.length > 0 ? { missing } : {}),
+                    };
+                }
+
+                // Shared target: query ONLY durable retaining children (no process-local Map, no fallback).
+                const retainingChildren = list.filter((p) => typeof p.retainForSandbox === "function" && typeof p.describeForSandbox === "function");
+                let lastRefusal: WorkspaceSandboxDescribeResult | null = null;
+                for (const provider of retainingChildren) {
+                    const primaryRes = await provider.describeForSandbox!({
+                        ...req,
+                        target: {
+                            lifetime: "shared",
+                            sandboxId: req.target.sandboxId,
+                            workspaceRef: req.target.workspaceRef,
+                            ...(req.target.sessionId ? { sessionId: req.target.sessionId } : {}),
+                        },
+                    });
+                    if (!primaryRes.ok) {
+                        if (primaryRes.code === "WORKSPACE_FORBIDDEN" || primaryRes.code === "WORKSPACE_MISMATCH" || primaryRes.code === "WORKSPACE_UNAVAILABLE") {
+                            return primaryRes;
+                        }
+                        lastRefusal = primaryRes;
+                        continue;
+                    }
+
+                    const durableSpecs = primaryRes.folderSpecs;
+                    // A sandboxed session takes no home sub-folder: check the
+                    // retained folders before any of them is described.
+                    if (req.purpose !== "release" && Array.isArray(durableSpecs) && durableSpecs.length > 0) {
+                        const homeRefusal = await refuseManagedHomeSubFolder({ defaultFolders: combinedDefaultFolders },
+                            { sessionId: req.target.sessionId ?? req.target.sandboxId, owner: req.owner }, durableSpecs);
+                        if (homeRefusal) return homeRefusal;
+                    }
+                    if (Array.isArray(durableSpecs) && durableSpecs.length === 0) {
+                        return { ok: true, workspace: null, folderSpecs: [] };
+                    }
+                    if (!primaryRes.workspace) {
+                        if (Array.isArray(durableSpecs) && durableSpecs.length > 0) {
+                            const folders: ToolsSandboxFolder[] = [];
+                            const seenFolderNames = new Set<string>();
+                            const transientLists: Array<readonly string[] | undefined> = [];
+                            const missing: WorkspaceSandboxFolderSpec[] = [];
+                            let workingDirectory: ToolsSandboxDirectory | null = null;
+                            for (const [spec, desc] of await describeSpecs(durableSpecs, {
+                                owner: req.owner,
+                                providerId: req.providerId,
+                                profileId: req.profileId,
+                                profileRevision: req.profileRevision,
+                                sandboxId: req.target.sandboxId,
+                                sessionId: req.target.sessionId ?? req.target.sandboxId,
+                                rootSessionId: req.target.sandboxId,
+                                signal: req.signal,
+                            })) {
+                                if (!desc.ok && spec.mayBeAway && !req.signal?.aborted && !isManagedHomeSubFolderRefusal(desc)) {
+                                    return { ok: true, workspace: null, folderSpecs: durableSpecs, missing: durableSpecs, missingHome: { code: desc.code, message: desc.message } };
+                                }
+                                if (!desc.ok) return desc;
+                                if ("omitted" in desc) {
+                                    missing.push(spec);
+                                    continue;
+                                }
+                                if (desc.transientEntryPatterns) transientLists.push(desc.transientEntryPatterns);
+                                if (!seenFolderNames.has(desc.folder.name)) {
+                                    seenFolderNames.add(desc.folder.name);
+                                    folders.push(desc.folder);
+                                }
+                                for (const depFolder of desc.extraFolders) {
+                                    if (!seenFolderNames.has(depFolder.name)) {
+                                        seenFolderNames.add(depFolder.name);
+                                        folders.push(depFolder);
+                                    }
+                                }
+                                if (desc.workingDirectory && !workingDirectory) {
+                                    workingDirectory = desc.workingDirectory;
+                                }
+                            }
+                            if (folders.length === 0) {
+                                return { ok: false, code: "WORKSPACE_UNAVAILABLE", message: `retained sandbox "${req.target.sandboxId}" resolved no workspace folders`, retryable: true };
+                            }
+                            const allowedNames = new Set(folders.map((f) => f.name));
+                            if (req.target.workingDirectory !== undefined) {
+                                workingDirectory = startFolder(req.target.workingDirectory, allowedNames, missing, workingDirectory);
+                            }
+                            const transientEntryPatterns = mergeTransientPatterns(...transientLists);
+                            const revision = computeToolsSandboxWorkspaceRevision({ folders, asked: askedFolders(durableSpecs) });
+                            return {
+                                ok: true,
+                                workspace: validateToolsSandboxWorkspace({
+                                    workspaceRef: req.target.workspaceRef,
+                                    revision,
+                                    folders,
+                                    workingDirectory,
+                                    ...(transientEntryPatterns ? { transientEntryPatterns } : {}),
+                                }),
+                                folderSpecs: durableSpecs,
+                                ...(missing.length > 0 ? { missing } : {}),
+                            };
+                        }
+                        return { ok: true, workspace: null, ...(Array.isArray(durableSpecs) ? { folderSpecs: durableSpecs } : {}) };
+                    }
+                    // When multiple providers are combined, a retaining child MUST return
+                    // typed folderSpecs; refusing with WORKSPACE_UNSUPPORTED prevents silently
+                    // dropping extra folders and returning a mismatched revision.
+                    if (list.length > 1 && !Array.isArray(durableSpecs)) {
+                        return {
+                            ok: false,
+                            code: "WORKSPACE_UNSUPPORTED",
+                            message: `retaining provider for sandbox "${req.target.sandboxId}" did not return durable folderSpecs for multi-root composition`,
+                            retryable: false,
+                        };
+                    }
+
+                    const specs = Array.isArray(durableSpecs) && durableSpecs.length > 0 ? durableSpecs : null;
+                    const primarySpec = specs ? specs[0] : null;
+                    const primaryName = primarySpec?.name ?? primaryRes.workspace.folders[0].name;
+                    const folders: ToolsSandboxFolder[] = [
+                        {
+                            ...primaryRes.workspace.folders[0],
+                            name: primaryName,
+                            required: primarySpec ? primarySpec.required : primaryRes.workspace.folders[0].required,
+                        },
+                        ...primaryRes.workspace.folders.slice(1),
+                    ];
+                    const seenFolderNames = new Set(folders.map((f) => f.name));
+                    const seenSourceRefs = new Set(folders.map((f) => f.sourceRef));
+                    const transientLists: Array<readonly string[] | undefined> = [primaryRes.workspace.transientEntryPatterns];
+                    const missing: WorkspaceSandboxFolderSpec[] = [];
+
+                    if (specs) {
+                        for (const [spec, desc] of await describeSpecs(specs.slice(1), {
+                            owner: req.owner,
+                            providerId: req.providerId,
+                            profileId: req.profileId,
+                            profileRevision: req.profileRevision,
+                            sandboxId: req.target.sandboxId,
+                            sessionId: req.target.sessionId ?? req.target.sandboxId,
+                            rootSessionId: req.target.sandboxId,
+                            signal: req.signal,
+                        })) {
+                            if (!desc.ok) return desc;
+                            if ("omitted" in desc) {
+                                missing.push(spec);
+                                continue;
+                            }
+                            // Away at the creation, so nobody could see that it is another folder under a second name.
+                            if (!spec.required && seenSourceRefs.has(desc.folder.sourceRef)) continue;
+                            if (desc.transientEntryPatterns) transientLists.push(desc.transientEntryPatterns);
+                            if (!seenFolderNames.has(desc.folder.name)) {
+                                seenFolderNames.add(desc.folder.name);
+                                seenSourceRefs.add(desc.folder.sourceRef);
+                                folders.push(desc.folder);
+                            }
+                            for (const depFolder of desc.extraFolders) {
+                                if (!seenFolderNames.has(depFolder.name)) {
+                                    seenFolderNames.add(depFolder.name);
+                                    seenSourceRefs.add(depFolder.sourceRef);
+                                    folders.push(depFolder);
+                                }
+                            }
+                        }
+                    }
+
+                    const allowedNames = new Set(folders.map((f) => f.name));
+                    let workingDirectory: ToolsSandboxDirectory | null = primaryRes.workspace.workingDirectory
+                        ? { folder: primaryName, relativePath: primaryRes.workspace.workingDirectory.relativePath }
+                        : { folder: primaryName, relativePath: "" };
+                    if (req.target.workingDirectory !== undefined) {
+                        workingDirectory = startFolder(req.target.workingDirectory, allowedNames, missing, workingDirectory);
+                    }
+
+                    const transientEntryPatterns = mergeTransientPatterns(...transientLists);
+                    const revision = computeToolsSandboxWorkspaceRevision({ folders, ...(specs ? { asked: askedFolders(specs) } : {}) });
+                    return {
+                        ok: true,
+                        workspace: validateToolsSandboxWorkspace({
+                            workspaceRef: req.target.workspaceRef,
+                            revision,
+                            folders,
+                            workingDirectory,
+                            ...(transientEntryPatterns ? { transientEntryPatterns } : {}),
+                        }),
+                        ...(specs ? { folderSpecs: specs } : {}),
+                        ...(missing.length > 0 ? { missing } : {}),
+                    };
+                }
+                return lastRefusal ?? { ok: false, code: "WORKSPACE_NOT_FOUND", message: `retained sandbox "${req.target.sandboxId}" was not found`, retryable: false };
+            },
+        } : {}),
+        ...(hasReleaseSandbox ? {
+            async releaseSandbox(req: WorkspaceSandboxReleaseRequest): Promise<WorkspaceSandboxReleaseResult> {
+                if (req.signal?.aborted) {
+                    return { ok: false, code: "WORKSPACE_UNAVAILABLE", message: "workspace release was aborted", retryable: true };
+                }
+                const ownerErr = assertAuthorizedWorkspaceSandboxOwner(req.owner);
+                if (ownerErr) return ownerErr;
+                const holder = req.root ? await route(req.root) : null;
+                if (req.root && typeof holder?.releaseSandbox !== "function") {
+                    return { ok: false, code: "WORKSPACE_UNAVAILABLE", message: `root "${req.root}" is not served here`, retryable: true };
+                }
+                const targets = holder ? [holder] : list.filter((p) => typeof p.releaseSandbox === "function");
+                if (targets.length === 0) {
+                    return { ok: false, code: "WORKSPACE_UNSUPPORTED", message: "no child provider implements releaseSandbox", retryable: false };
+                }
+                let preserved = false;
+                let preservation: Readonly<Record<string, unknown>> | undefined;
+                for (const provider of targets) {
+                    const res = await provider.releaseSandbox!(req);
+                    if (!res.ok) return res;
+                    if (res.preserved === true) {
+                        preserved = true;
+                        if (res.preservation) preservation = res.preservation;
+                    }
+                }
+                return {
+                    ok: true,
+                    ...(preserved ? { preserved: true } : {}),
+                    ...(preservation ? { preservation } : {}),
+                };
+            },
+        } : {}),
+    };
+}
+
+/** The sandbox that default folders are asked for: a profile with the snapshot it was saved with. */
+export function workspaceDefaultsTarget(profile: {
+    providerId?: string | null; profileId?: string | null; profileRevision?: string | null; profileSnapshot?: { sandboxOs?: "linux" | "windows" } | null;
+}): NonNullable<WorkspaceDefaultsContext["target"]> {
+    return {
+        providerId: profile.providerId ?? "", profileId: profile.profileId ?? "", profileRevision: profile.profileRevision ?? "",
+        sandboxOs: profile.profileSnapshot?.sandboxOs ?? "linux",
     };
 }
 
@@ -409,7 +1261,7 @@ export const DEFAULT_FOLDERS_TIMEOUT_MS = 5_000;
 export async function resolveWorkspaceDefaults(
     provider: WorkspaceProvider | null | undefined,
     ctx: WorkspaceDefaultsContext,
-    opts: { timeoutMs?: number; onError?: (message: string) => void } = {},
+    opts: { timeoutMs?: number; onError?: (message: string, error?: any) => void } = {},
 ): Promise<WorkspaceDefaults | null> {
     if (!provider?.defaultFolders) return null;
     const timedOut: unique symbol = Symbol("timeout");
@@ -425,145 +1277,9 @@ export async function resolveWorkspaceDefaults(
         }
         return result && typeof result === "object" ? result : null;
     } catch (error: any) {
-        opts.onError?.(`defaultFolders failed: ${error?.message ?? error}`);
+        opts.onError?.(`defaultFolders failed: ${error?.message ?? error}`, error);
         return null;
     }
-}
-
-/** A session's record with the deployment's default folders applied (section 4.11). */
-export interface WorkspaceWithDefaults {
-    /** What this turn attaches. Null: no working folder at all (the worker's own folder is used). */
-    workspace: SessionWorkspace | null;
-    /** The extra folders that came from the defaults, not from the record. */
-    defaultNames: string[];
-    /** The default home folder's name when it was added as an extra folder. */
-    homeExtra?: string;
-    /** The working folder is the default home folder: the record had none, or named the same folder. */
-    homeIsWorkingFolder: boolean;
-    /** The default home folder's requirement when it is the working folder. */
-    homeRequired?: boolean;
-    /** Defaults left out, and why. */
-    skipped: Array<{ name: string; reason: string }>;
-}
-
-/**
- * Apply a provider's default folders to a session's record. Nothing here is
- * saved; the record keeps only what the session, its creator or its agent
- * set. The rules:
- *
- *   1. Working folder: the record's. With none, the default home folder.
- *      With neither, none (and the default extra folders are left out: an
- *      extra folder needs a working folder).
- *   2. The default home folder, when it is not the working folder, becomes
- *      an extra folder under its name. The same folder as the working
- *      folder: it is the working folder, not added again.
- *   3. Default extra folders are added under their names.
- *   4. A default is left out when the record uses its name, or when it
- *      overlaps a folder already in the result (the same folder, or one
- *      inside the other, in one root).
- *   5. Defaults never count against MAX_WORKSPACE_EXTRAS. They are optional
- *      unless the provider marks one required.
- */
-export function applyWorkspaceDefaults(
-    stored: SessionWorkspace | null | undefined,
-    defaults: WorkspaceDefaults | null | undefined,
-): WorkspaceWithDefaults {
-    const skipped: Array<{ name: string; reason: string }> = [];
-    const base: WorkspaceWithDefaults = { workspace: stored ?? null, defaultNames: [], homeIsWorkingFolder: false, skipped };
-    if (!defaults) return base;
-    let home: { name: string; folder: SessionWorkspaceExtra } | null = null;
-    if (defaults.home) {
-        const checked = checkDefaultFolder(defaults.home.name, defaults.home);
-        if (checked.ok) home = checked;
-        else skipped.push({ name: String(defaults.home.name ?? "home"), reason: checked.message });
-    }
-    const extras: Array<{ name: string; folder: SessionWorkspaceExtra }> = [];
-    for (const [name, value] of Object.entries(defaults.extra ?? {})) {
-        const checked = checkDefaultFolder(name, value);
-        if (checked.ok) extras.push(checked);
-        else skipped.push({ name, reason: checked.message });
-    }
-
-    let working: SessionWorkspace;
-    let homeIsWorkingFolder = false;
-    if (stored) {
-        working = stored;
-        if (home && home.folder.root === stored.root && (home.folder.folder ?? "") === (stored.folder ?? "")) {
-            homeIsWorkingFolder = true;
-        }
-    } else if (home) {
-        working = { schema: 1, root: home.folder.root, ...(home.folder.folder ? { folder: home.folder.folder } : {}) };
-        homeIsWorkingFolder = true;
-    } else {
-        for (const extra of extras) skipped.push({ name: extra.name, reason: "the session has no working folder" });
-        return { ...base, skipped };
-    }
-
-    const extra: Record<string, SessionWorkspaceExtra> = { ...(stored?.extra ?? {}) };
-    const taken: Array<{ name: string; root: string; folder?: string }> = [
-        { name: "the working folder", root: working.root, ...(working.folder ? { folder: working.folder } : {}) },
-        ...Object.entries(extra).map(([name, value]) => ({ name: `extra folder "${name}"`, root: value.root, ...(value.folder ? { folder: value.folder } : {}) })),
-    ];
-    const defaultNames: string[] = [];
-    let homeExtra: string | undefined;
-    const add = (candidate: { name: string; folder: SessionWorkspaceExtra }, isHome: boolean) => {
-        if (Object.prototype.hasOwnProperty.call(extra, candidate.name)) {
-            skipped.push({ name: candidate.name, reason: "the session's record uses this name" });
-            return;
-        }
-        const clash = taken.find((folder) => foldersOverlap(candidate.folder, folder));
-        if (clash) {
-            skipped.push({ name: candidate.name, reason: `it overlaps ${clash.name}` });
-            return;
-        }
-        extra[candidate.name] = candidate.folder;
-        taken.push({ name: `extra folder "${candidate.name}"`, root: candidate.folder.root, ...(candidate.folder.folder ? { folder: candidate.folder.folder } : {}) });
-        defaultNames.push(candidate.name);
-        if (isHome) homeExtra = candidate.name;
-    };
-    if (home && !homeIsWorkingFolder) add(home, true);
-    for (const candidate of extras) add(candidate, false);
-    const workspace: SessionWorkspace = {
-        schema: 1,
-        root: working.root,
-        ...(working.folder ? { folder: working.folder } : {}),
-        ...(Object.keys(extra).length > 0 ? { extra } : {}),
-    };
-    return { workspace, defaultNames, ...(homeExtra ? { homeExtra } : {}), homeIsWorkingFolder,
-        ...(homeIsWorkingFolder && home ? { homeRequired: home.folder.required === true } : {}), skipped };
-}
-
-/**
- * Section 4.11: the defaults a turn used, for the session.workspace_defaults
- * event. `recordHasWorkingFolder`: the session's own record names a working
- * folder, so the person's folder is not the working folder by default even
- * when it is the same folder. `skipped` lists the defaults left out, and
- * why. Null when the turn has no folders, or used no defaults and left none
- * out.
- */
-export function defaultsRecordOf(
-    applied: WorkspaceWithDefaults,
-    recordHasWorkingFolder: boolean,
-): import("./types.js").WorkspaceDefaultsRecord | null {
-    const workspace = applied.workspace;
-    if (!workspace) return null;
-    const workingFolder = applied.homeIsWorkingFolder && !recordHasWorkingFolder
-        ? { root: workspace.root, ...(workspace.folder ? { folder: workspace.folder } : {}),
-            ...(applied.homeRequired === true ? { required: true as const } : {}) }
-        : null;
-    const extra = applied.defaultNames.flatMap((name) => {
-        const folder = workspace.extra?.[name];
-        return folder ? [{
-            name,
-            root: folder.root,
-            ...(folder.folder ? { folder: folder.folder } : {}),
-            ...(name === applied.homeExtra ? { home: true as const } : {}),
-            ...(folder.required === true ? { required: true as const } : {}),
-        }] : [];
-    });
-    const skipped = applied.skipped.map((skip) => ({ name: skip.name, reason: skip.reason }));
-    if (!workingFolder && extra.length === 0 && skipped.length === 0) return null;
-    return { workingFolder, extra, ...(skipped.length > 0 ? { skipped } : {}) };
 }
 
 /** Section 4.11: a stored session.workspace_defaults payload, checked; null when it names nothing. */
@@ -607,6 +1323,27 @@ export function capturedWorkspaceDefaultsRecord(defaults: import("./types.js").W
         ...(home.folder.required === true ? { required: true as const } : {}),
     } : null;
     return workingFolder || extras.length > 0 ? { workingFolder, extra: extras } : null;
+}
+
+/**
+ * The default folders of a sandboxed session. An answer without any folder is kept as an answer, apart from `undefined`,
+ * "nobody asked yet". A required folder that cannot be used refuses the session: it never runs without it.
+ */
+export function sandboxDefaultsRecord(defaults: import("./types.js").WorkspaceDefaults | null): import("./types.js").WorkspaceDefaultsRecord {
+    for (const [name, folder] of [...(defaults?.home ? [[defaults.home.name, defaults.home] as const] : []), ...Object.entries(defaults?.extra ?? {})]) {
+        const checked = checkDefaultFolder(name, folder);
+        if (checked.ok || (folder as { required?: unknown } | null)?.required !== true) continue;
+        throw new ToolsSandboxError({
+            code: "WORKSPACE_UNAVAILABLE", retryable: false,
+            message: `The required default folder "${String(name)}" cannot be used: ${checked.message}. Ask an administrator to correct it.`,
+        });
+    }
+    return capturedWorkspaceDefaultsRecord(defaults) ?? { workingFolder: null, extra: [] };
+}
+
+/** Whether these defaults are known and name no folder: `null` turns the default folders off. `undefined`: nobody asked yet. */
+export function namesNoDefaultFolder(record: import("./types.js").WorkspaceDefaultsRecord | null | undefined): boolean {
+    return record !== undefined && !hasSandboxFolders(null, record);
 }
 
 /** The default folders actually attached for this turn, as a replayable Start snapshot. */
@@ -661,33 +1398,6 @@ export function applySessionWorkspaceSelection<T extends {
         if (selection !== null) config.workspace = structuredClone(selection);
     }
     return config;
-}
-
-/** Turn a stored Workflow defaults snapshot into the provider-default shape used by every turn. */
-export function workflowWorkspaceDefaults(record: import("./types.js").WorkspaceDefaultsRecord | null | undefined): WorkspaceDefaults | null {
-    if (!record) return null;
-    const home = record.workingFolder
-        ? {
-            name: record.workingFolder.name ?? record.extra.find(one => one.home === true)?.name ?? "home",
-            root: record.workingFolder.root,
-            ...(record.workingFolder.folder ? { folder: record.workingFolder.folder } : {}),
-            required: record.workingFolder.required === true,
-        }
-        : record.extra.find(one => one.home === true);
-    const extra = Object.fromEntries(record.extra.filter(one => one.home !== true || record.workingFolder !== null).map(one => [one.name, {
-        root: one.root,
-        ...(one.folder ? { folder: one.folder } : {}),
-        required: one.required === true,
-    }]));
-    return {
-        ...(home ? { home: {
-            name: home.name,
-            root: home.root,
-            ...(home.folder ? { folder: home.folder } : {}),
-            required: home.required === true,
-        } } : {}),
-        ...(Object.keys(extra).length > 0 ? { extra } : {}),
-    };
 }
 
 /** Read the selection a new Workflow stored. Null is a legacy Workflow, which keeps its old behavior. */

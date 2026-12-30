@@ -30,6 +30,7 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "createSessionGroup",
     "createSessionWithIdentity",
     "createSignalEndpoint",
+    "createToolsSandbox",
     "createWebhookBinding",
     "createWebhookConnector",
     "createWebhookSessionTemplate",
@@ -45,7 +46,9 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "deleteSession",
     "deleteSessionGroup",
     "deleteSessionWorkflowDefinition",
+    "deleteToolsSandbox",
     "denyIdentityToken",
+    "detachToolsSandboxSession",
     "dismissMotd",
     "downloadArtifact",
     "exportExecutionHistory",
@@ -109,6 +112,8 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "getSessionWorkspace",
     "getSharedFactsStats",
     "getSystemGitHubCopilotKeyStatus",
+    "getToolsSandbox",
+    "getToolsSandboxDefaults",
     "getTopEventEmitters",
     "getUserFeatureFlags",
     "getUserStats",
@@ -120,6 +125,8 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "grantSessionShare",
     "graphNeighbourhood",
     "graphStats",
+    "invokeAdminOperation",
+    "listAdminContributions",
     "listAgentPackageEditors",
     "listAgentPackages",
     "listAgentWorkerState",
@@ -149,6 +156,8 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "listSessionWorkflowDefinitions",
     "listSessionWorkspaceFolders",
     "listSignalEndpoints",
+    "listToolsSandboxes",
+    "listToolsSandboxProfiles",
     "listWebhookBindings",
     "listWebhookConnectors",
     "listWebhookReceipts",
@@ -175,6 +184,8 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "resetCanvasShareLink",
     "resetClusterFeatureFlag",
     "restartSystemSession",
+    "restartToolsSandbox",
+    "retireToolsSandbox",
     "retrySessionWorkspace",
     "revokeAgentPackageEditor",
     "revokeAllIdentityTokens",
@@ -214,6 +225,7 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "setSystemGitHubCopilotKey",
     "setSystemModelDefault",
     "setSystemSessionModel",
+    "setToolsSandboxDefault",
     "setUserFeatureFlag",
     "similarFacts",
     "startFactsEmbedder",
@@ -221,6 +233,7 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "steerSessionTurn",
     "stopFactsEmbedder",
     "stopSessionTurn",
+    "stopToolsSandboxCompute",
     "storeFact",
     "submitIdentityToken",
     "testWebhookBinding",
@@ -417,6 +430,7 @@ export interface ManagementOps {
         groupId?: any;
         visibility?: any;
         workspace?: any;
+        toolsSandbox?: any;
         identityId?: any;
     }): Promise<any>;
 
@@ -436,6 +450,7 @@ export interface ManagementOps {
         groupId?: any;
         visibility?: any;
         workspace?: any;
+        toolsSandbox?: any;
         identityId?: any;
     }): Promise<any>;
 
@@ -444,6 +459,7 @@ export interface ManagementOps {
      * @remarks `POST /sessions/for-agent/with-identity` — access: `session:create`
      */
     createSessionForAgentWithIdentity(params: {
+        toolsSandbox?: any;
         agentName?: any;
         model?: any;
         reasoningEffort?: any;
@@ -470,6 +486,7 @@ export interface ManagementOps {
         groupId?: any;
         visibility?: any;
         originatingSessionId?: any;
+        toolsSandbox?: any;
         identityId?: any;
     }): Promise<any>;
 
@@ -478,6 +495,7 @@ export interface ManagementOps {
      * @remarks `POST /sessions/for-workflow/with-identity` — access: `session:create`
      */
     createSessionForWorkflowWithIdentity(params: {
+        toolsSandbox?: any;
         ref?: any;
         model?: any;
         reasoningEffort?: any;
@@ -501,6 +519,7 @@ export interface ManagementOps {
      * @remarks `POST /sessions/with-identity` — access: `session:create`
      */
     createSessionWithIdentity(params: {
+        toolsSandbox?: any;
         model?: any;
         reasoningEffort?: any;
         contextTier?: any;
@@ -523,6 +542,17 @@ export interface ManagementOps {
         expiresInSeconds?: any;
         maxUses?: any;
         rateLimitPerMin?: any;
+    }): Promise<any>;
+
+    /**
+     * Reserve a named shared ToolsSandbox and retain its workspace. Owner-scoped idempotencyKey replays the original receipt; changed inputs conflict (IDEMPOTENCY_CONFLICT). Needs the caller's sessions.tools_sandbox flag (FEATURE_DISABLED).
+     * @remarks `POST /tools-sandboxes` — access: `authed`
+     */
+    createToolsSandbox(params: {
+        name?: any;
+        profileId?: any;
+        workspace?: any;
+        idempotencyKey?: any;
     }): Promise<any>;
 
     /**
@@ -675,6 +705,15 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
+     * Delete an owned named ToolsSandbox after verifying expected version and zero active/detaching members (SANDBOX_IN_USE).
+     * @remarks `DELETE /tools-sandboxes/:sandboxId` — access: `authed`
+     */
+    deleteToolsSandbox(params: {
+        sandboxId: string;
+        version?: number;
+    }): Promise<any>;
+
+    /**
      * Identity sessions: deny a pending token approval request for exactly that action.
      * @remarks `POST /sessions/:sessionId/identity-token/deny` — access: `session:write`
      */
@@ -683,6 +722,16 @@ export interface ManagementOps {
         requestId?: any;
         action?: any;
         reason?: any;
+    }): Promise<any>;
+
+    /**
+     * Permanently detach one bound session from an owned named ToolsSandbox. Requires expected version; refuses while calls or writer leases remain active (WORKSPACE_BUSY). A detached session cannot return to Worker.
+     * @remarks `POST /tools-sandboxes/:sandboxId/sessions/:sessionId/detach` — access: `authed`
+     */
+    detachToolsSandboxSession(params: {
+        sandboxId: string;
+        sessionId: string;
+        version?: any;
     }): Promise<any>;
 
     /**
@@ -1208,6 +1257,20 @@ export interface ManagementOps {
     getSystemGitHubCopilotKeyStatus(params?: Record<string, never>): Promise<any>;
 
     /**
+     * Inspect one owned ToolsSandbox (pinned profile, workspace summary, bound sessions, compute state, version, pending cleanup). Non-owners receive 404 NOT_FOUND.
+     * @remarks `GET /tools-sandboxes/:sandboxId` — access: `authed`
+     */
+    getToolsSandbox(params: {
+        sandboxId: string;
+    }): Promise<any>;
+
+    /**
+     * Read deployment, user, and effective ToolsSandbox defaults.
+     * @remarks `GET /tools-sandboxes/defaults` — access: `authed`
+     */
+    getToolsSandboxDefaults(params?: Record<string, never>): Promise<any>;
+
+    /**
      * Noisiest event emitters since a date.
      * @remarks `GET /management/events/top-emitters` — access: `fleet:read`
      */
@@ -1295,6 +1358,21 @@ export interface ManagementOps {
     graphStats(params: {
         namespace?: string;
     }): Promise<any>;
+
+    /**
+     * Invoke one trusted startup-registered AdminContribution operation with server-side fleet:admin, inputSchema, host authorize(), and outputSchema enforcement. [admin]
+     * @remarks `POST /admin/extensions/invoke` — access: `fleet:admin` (admin)
+     */
+    invokeAdminOperation(params: {
+        operation?: any;
+        input?: any;
+    }): Promise<any>;
+
+    /**
+     * List trusted startup-registered host AdminContributions (serializable declarative views and operation schemas only). [admin]
+     * @remarks `GET /admin/extensions` — access: `fleet:admin` (admin)
+     */
+    listAdminContributions(params?: Record<string, never>): Promise<any>;
 
     /**
      * Editors of the shared copy of a package. Visible to anyone who can see the package.
@@ -1511,6 +1589,22 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
+     * List the caller's own named ToolsSandboxes. Never discloses another owner's resources.
+     * @remarks `GET /tools-sandboxes` — access: `authed`
+     */
+    listToolsSandboxes(params: {
+        includeDeleted?: boolean;
+    }): Promise<any>;
+
+    /**
+     * List permitted ToolsSandbox profiles for the deployment (with optional agentId validation) together with effective defaults. enabled is the caller's sessions.tools_sandbox flag; while it is false, notice says how to turn it on, and profiles is empty except for an administrator. A Windows profile gets available false and an unavailableReason only when the workspace provider refuses the caller a folder in time. No answer, or a slow one, changes nothing. A profile can have whenToChoose and whatToExpect, the provider's texts for people.
+     * @remarks `GET /tools-sandboxes/profiles` — access: `authed`
+     */
+    listToolsSandboxProfiles(params: {
+        agentId?: string;
+    }): Promise<any>;
+
+    /**
      * List webhook bindings (owner-scoped; admins see all).
      * @remarks `GET /webhooks/bindings` — access: `authed`
      */
@@ -1653,7 +1747,7 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * Read a durable Workflow session without changing it: its definition (state, current revision, diagnostics; no YAML), graph and runs, and one run (runId, default the live run). Each section of the run holds its newest rows; rows still open are listed apart, however old, and run.pages gives each section's nextCursor. Separate reads: cursor (JSON: a nextCursor given back as it was) reads that section's next, older page; executionId (not with cursor) one node execution's whole input and its whole output or error (each page and view row has an inputPreview beside its outputPreview); limit (a JSON integer, 1 to 200) sets the rows per page; kvRevision (a JSON integer) a revision of the run's variables, and kvKey with it one variable, whole; agentVersions (JSON true, alone) the agent versions publishing the current revision would lock now, locking nothing; definitionRevision (a JSON integer, alone) that revision's YAML as saved and formatted; stepInput (JSON { state, input? }, alone) an agent step's input fields in the current draft and, with input, the draft's YAML with only that step's inputs changed. The two YAML reads are for a caller who may change the workflow. 404 NOT_FOUND unless the session is readable, WORKFLOW_NOT_FOUND for a session that is not a durable Workflow, RUN_NOT_FOUND, EXECUTION_NOT_FOUND, KV_REVISION_NOT_FOUND or DEFINITION_REVISION_NOT_FOUND for a run, execution or revision it does not have; 400 WORKFLOW_CURSOR_INVALID for a cursor that a read of this workflow did not return, WORKFLOW_READ_INVALID for an invalid limit or executionId, or a cursor with an executionId. rerunPlan (JSON { executionId?, mode?: run_again | continue | supply, revision?, outcome?, viaMcp? }, alone; never an output) previews a re-run of an ended Workflow from a step as Start would make it: the chosen visit, revision fit (default the source Workflow's revision), reused and carried counts, warnings, supplyContract and, with outcome, a supply preview; for a decision, supplyContract.outcomeOnly is true and supplyContract.outcomes lists the choices, with no output schema or maxOutputBytes; a revision that does not fit or an outcome that is not valid is still 200. allowed and blockedReason say whether this caller's Start would be taken (viaMcp: true, or originatingSessionId, never reuses an answered approval); a caller who cannot start Workflows reads only revision { target, source, fits }. 400 RERUN_VISIT_REQUIRED, 404 RERUN_VISIT_NOT_FOUND, 409 RERUN_SOURCE_ACTIVE or RERUN_SOURCE_GONE, 422 RERUN_NOT_A_WORKFLOW, RERUN_VISIT_NOT_ALLOWED or RERUN_SUPPLY_NOT_ALLOWED.
+     * Read a durable Workflow session without changing it: its definition (state, current revision, diagnostics; no YAML), graph and runs, and one run (runId, default the live run). Each section of the run holds its newest rows; rows still open are listed apart, however old, and run.pages gives each section's nextCursor. Separate reads: cursor (JSON: a nextCursor given back as it was) reads that section's next, older page; executionId (not with cursor) one node execution's whole input and its whole output or error (each page and view row has an inputPreview beside its outputPreview); limit (a JSON integer, 1 to 200) sets the rows per page; kvRevision (a JSON integer) a revision of the run's variables, and kvKey with it one variable, whole; agentVersions (JSON true, alone) the agent versions publishing the current revision would lock now, locking nothing; definitionRevision (a JSON integer, alone) that revision's YAML as saved and formatted; stepInput (JSON { state, input? }, alone) an agent step's input fields in the current draft and, with input, the draft's YAML with only that step's inputs changed. The two YAML reads are for a caller who may change the workflow. 404 NOT_FOUND unless the session is readable, WORKFLOW_NOT_FOUND for a session that is not a durable Workflow, RUN_NOT_FOUND, EXECUTION_NOT_FOUND, KV_REVISION_NOT_FOUND or DEFINITION_REVISION_NOT_FOUND for a run, execution or revision it does not have; 400 WORKFLOW_CURSOR_INVALID for a cursor that a read of this workflow did not return, WORKFLOW_READ_INVALID for an invalid limit or executionId, or a cursor with an executionId. rerunPlan (JSON { executionId?, mode?: run_again | continue | supply, revision?, outcome?, viaMcp? }, alone; never an output) previews a re-run of an ended Workflow from a step as Start would make it: the chosen visit, revision fit (default the source Workflow's revision), reused and carried counts, warnings, supplyContract and, with outcome, a supply preview; for a decision, supplyContract.outcomeOnly is true and supplyContract.outcomes lists the choices, with no output schema or maxOutputBytes; a revision that does not fit or an outcome that is not valid is still 200. allowed and blockedReason say whether this caller's Start would be taken (viaMcp: true, or originatingSessionId, never reuses an answered approval); a caller who cannot start Workflows reads only revision { target, source, fits }. 400 RERUN_VISIT_REQUIRED, 404 RERUN_VISIT_NOT_FOUND, 409 RERUN_SOURCE_ACTIVE, RERUN_SOURCE_GONE or RERUN_HISTORY_PRUNED, 422 RERUN_NOT_A_WORKFLOW, RERUN_VISIT_NOT_ALLOWED or RERUN_SUPPLY_NOT_ALLOWED.
      * @remarks `GET /sessions/:sessionId/workflow` — access: `session:read`
      */
     readWorkflow(params: {
@@ -1762,6 +1856,26 @@ export interface ManagementOps {
     restartSystemSession(params: {
         agentIdOrSessionId: string;
         options?: any;
+    }): Promise<any>;
+
+    /**
+     * Restart the sandbox of a session: end what runs in it, wait until it is gone, and start it again with the same folders and the current version of its profile. The answer comes when it runs or when the start failed. Files in its folders stay; other files can be lost.
+     * @remarks `POST /sessions/:sessionId/tools-sandbox/restart` — access: `session:manage`
+     */
+    restartToolsSandbox(params: {
+        sessionId: string;
+        originatingSessionId?: any;
+    }): Promise<any>;
+
+    /**
+     * Retire a named shared ToolsSandbox (fleet:admin): preview affected sessions with dryRun, or revoke memberships and schedule compute release. Retiring keeps the files in its folders and deletes files that are only in the sandbox. [admin]
+     * @remarks `POST /tools-sandboxes/:sandboxId/retire` — access: `fleet:admin` (admin)
+     */
+    retireToolsSandbox(params: {
+        sandboxId: string;
+        version?: any;
+        dryRun?: any;
+        reason?: any;
     }): Promise<any>;
 
     /**
@@ -2148,6 +2262,15 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
+     * Set a user or deployment ToolsSandbox default. Deployment scope requires fleet:admin and cannot select a personal shared sandbox; existing sessions do not change. A sandbox as user default needs the caller's sessions.tools_sandbox flag (FEATURE_DISABLED).
+     * @remarks `PUT /tools-sandboxes/defaults` — access: `authed`
+     */
+    setToolsSandboxDefault(params: {
+        scope?: any;
+        selection?: any;
+    }): Promise<any>;
+
+    /**
      * Set a user's feature preference. [admin]
      * @remarks `PUT /management/users/:userId/features/:featureKey` — access: `fleet:admin`
      */
@@ -2178,7 +2301,7 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * A person starts a new Workflow from a revision of a session's Workflow Definition (501 only from a client created without a person's workflow commands): accepts definitionId or name; revision, default the newest valid one; runAgainOf, a Workflow of this definition whose revision is started again (with its Agent model choices unless agentModels is given and its pinned Decision model choices unless decisionModels is given); workspace (optional): omit to capture the owning session's effective workspace and default folders; an object selects another record plus the captured defaults; null selects no workspace record but keeps captured defaults; "none" selects no workspace record and no defaults. agentModels (OF-S2-7), optional: agent node id (its key under states:) to { model: provider:model, reasoningEffort?, contextTier? }, checked against that revision and the owning session's catalog (the agent nodes spend as that session's owner, whoever starts it), an effort or tier being one the model lists (400 AGENT_MODELS_INVALID, 422 AGENT_MODEL_UNAVAILABLE); an empty map clears Run again's choices; without it every agent node uses the session's model. decisionModels is the separate Decision-node map: state id to { model }, checked against the exact revision and current eligible Cluster Decision Default catalog; it has no chat reasoning/context fallback. Refused for a session that has ended (409 SESSION_NOT_LIVE), a deleted definition (409 DEFINITION_DELETED) or a revision with errors (422 DEFINITION_INVALID). Owner or admin; operationId names the new Workflow, so a retry returns it. Optional key (1-128 characters, exact, nonblank valid Unicode without NUL) deduplicates starts in the owning session across different operationIds: a repeat returns the original Workflow, run and revision; different start arguments conflict. Use a new key, or omit it, for a deliberate new attempt. originatingSessionId inside a Workflow is refused (403 WORKFLOW_DEFINITION_TOOLS_REFUSED). rerunFrom ({ workflowId, executionId?, mode?: run_again | continue | supply, result?: { outcome, output? }, note? }) re-runs an ended Workflow of this definition from a step, reusing the steps before it: revision defaults to that Workflow's; omit inputs, workspace and runAgainOf (400 RERUN_ARGUMENT_REFUSED); mode supply records the given result of one top-level script, agent or decision step with a required note. Decision supply takes only the outcome. viaMcp: true (an MCP server's call) and originatingSessionId never reuse an answered approval (403 RERUN_APPROVAL_REUSED). Refusals: 404 RERUN_VISIT_NOT_FOUND or WORKFLOW_DELETED, 409 RERUN_SOURCE_ACTIVE, RERUN_SOURCE_GONE or WORKFLOW_TOOLS_UNAVAILABLE, 422 RERUN_INCOMPATIBLE, RERUN_VISIT_NOT_ALLOWED, RERUN_SUPPLY_NOT_ALLOWED, RERUN_SUPPLIED_RESULT_INVALID, RERUN_NOT_A_WORKFLOW or RERUN_TOO_LARGE. A server that supports it advertises workflows.rerun: true in its bootstrap.
+     * A person starts a new Workflow from a revision of a session's Workflow Definition (501 only from a client created without a person's workflow commands): accepts definitionId or name; revision, default the newest valid one; runAgainOf, a Workflow of this definition whose revision is started again (with its Agent model choices unless agentModels is given and its pinned Decision model choices unless decisionModels is given); workspace (optional): omit to capture the owning session's effective workspace and default folders; an object selects another record plus the captured defaults; null selects no workspace record but keeps captured defaults; "none" selects no workspace record and no defaults. agentModels (OF-S2-7), optional: agent node id (its key under states:) to { model: provider:model, reasoningEffort?, contextTier? }, checked against that revision and the owning session's catalog (the agent nodes spend as that session's owner, whoever starts it), an effort or tier being one the model lists (400 AGENT_MODELS_INVALID, 422 AGENT_MODEL_UNAVAILABLE); an empty map clears Run again's choices; without it every agent node uses the session's model. decisionModels is the separate Decision-node map: state id to { model }, checked against the exact revision and current eligible Cluster Decision Default catalog; it has no chat reasoning/context fallback. Refused for a session that has ended (409 SESSION_NOT_LIVE), a deleted definition (409 DEFINITION_DELETED) or a revision with errors (422 DEFINITION_INVALID). Owner or admin; operationId names the new Workflow, so a retry returns it. Optional key (1-128 characters, exact, nonblank valid Unicode without NUL) deduplicates starts in the owning session across different operationIds: a repeat returns the original Workflow, run and revision; different start arguments conflict. Use a new key, or omit it, for a deliberate new attempt. originatingSessionId inside a Workflow is refused (403 WORKFLOW_DEFINITION_TOOLS_REFUSED). rerunFrom ({ workflowId, executionId?, mode?: run_again | continue | supply, result?: { outcome, output? }, note? }) re-runs an ended Workflow of this definition from a step, reusing the steps before it: revision defaults to that Workflow's; omit inputs, workspace and runAgainOf (400 RERUN_ARGUMENT_REFUSED); mode supply records the given result of one top-level script, agent or decision step with a required note. Decision supply takes only the outcome. viaMcp: true (an MCP server's call) and originatingSessionId never reuse an answered approval (403 RERUN_APPROVAL_REUSED). Refusals: 404 RERUN_VISIT_NOT_FOUND or WORKFLOW_DELETED, 409 RERUN_SOURCE_ACTIVE, RERUN_SOURCE_GONE, RERUN_HISTORY_PRUNED or WORKFLOW_TOOLS_UNAVAILABLE, 422 RERUN_INCOMPATIBLE, RERUN_VISIT_NOT_ALLOWED, RERUN_SUPPLY_NOT_ALLOWED, RERUN_SUPPLIED_RESULT_INVALID, RERUN_NOT_A_WORKFLOW or RERUN_TOO_LARGE. A server that supports it advertises workflows.rerun: true in its bootstrap.
      * @remarks `POST /sessions/:sessionId/workflow-definitions/start` — access: `session:manage`
      */
     startSessionWorkflowDefinition(params: {
@@ -2224,6 +2347,16 @@ export interface ManagementOps {
     stopSessionTurn(params: {
         sessionId: string;
         options?: any;
+    }): Promise<any>;
+
+    /**
+     * Stop sandbox compute.
+     * @remarks `POST /tools-sandboxes/:sandboxId/stop` — access: `authed`
+     */
+    stopToolsSandboxCompute(params: {
+        sandboxId: string;
+        version?: any;
+        originatingSessionId?: any;
     }): Promise<any>;
 
     /**
@@ -2488,6 +2621,7 @@ export function createManagementOps(
         createSessionGroup: (params: Record<string, unknown> = {}) => callOp("createSessionGroup", params),
         createSessionWithIdentity: (params: Record<string, unknown> = {}) => callOp("createSessionWithIdentity", params),
         createSignalEndpoint: (params: Record<string, unknown> = {}) => callOp("createSignalEndpoint", params),
+        createToolsSandbox: (params: Record<string, unknown> = {}) => callOp("createToolsSandbox", params),
         createWebhookBinding: (params: Record<string, unknown> = {}) => callOp("createWebhookBinding", params),
         createWebhookConnector: (params: Record<string, unknown> = {}) => callOp("createWebhookConnector", params),
         createWebhookSessionTemplate: (params: Record<string, unknown> = {}) => callOp("createWebhookSessionTemplate", params),
@@ -2503,7 +2637,9 @@ export function createManagementOps(
         deleteSession: (params: Record<string, unknown> = {}) => callOp("deleteSession", params),
         deleteSessionGroup: (params: Record<string, unknown> = {}) => callOp("deleteSessionGroup", params),
         deleteSessionWorkflowDefinition: (params: Record<string, unknown> = {}) => callOp("deleteSessionWorkflowDefinition", params),
+        deleteToolsSandbox: (params: Record<string, unknown> = {}) => callOp("deleteToolsSandbox", params),
         denyIdentityToken: (params: Record<string, unknown> = {}) => callOp("denyIdentityToken", params),
+        detachToolsSandboxSession: (params: Record<string, unknown> = {}) => callOp("detachToolsSandboxSession", params),
         dismissMotd: (params: Record<string, unknown> = {}) => callOp("dismissMotd", params),
         downloadArtifact: (params: Record<string, unknown> = {}) => callOp("downloadArtifact", params),
         exportExecutionHistory: (params: Record<string, unknown> = {}) => callOp("exportExecutionHistory", params),
@@ -2567,6 +2703,8 @@ export function createManagementOps(
         getSessionWorkspace: (params: Record<string, unknown> = {}) => callOp("getSessionWorkspace", params),
         getSharedFactsStats: (params: Record<string, unknown> = {}) => callOp("getSharedFactsStats", params),
         getSystemGitHubCopilotKeyStatus: (params: Record<string, unknown> = {}) => callOp("getSystemGitHubCopilotKeyStatus", params),
+        getToolsSandbox: (params: Record<string, unknown> = {}) => callOp("getToolsSandbox", params),
+        getToolsSandboxDefaults: (params: Record<string, unknown> = {}) => callOp("getToolsSandboxDefaults", params),
         getTopEventEmitters: (params: Record<string, unknown> = {}) => callOp("getTopEventEmitters", params),
         getUserFeatureFlags: (params: Record<string, unknown> = {}) => callOp("getUserFeatureFlags", params),
         getUserStats: (params: Record<string, unknown> = {}) => callOp("getUserStats", params),
@@ -2578,6 +2716,8 @@ export function createManagementOps(
         grantSessionShare: (params: Record<string, unknown> = {}) => callOp("grantSessionShare", params),
         graphNeighbourhood: (params: Record<string, unknown> = {}) => callOp("graphNeighbourhood", params),
         graphStats: (params: Record<string, unknown> = {}) => callOp("graphStats", params),
+        invokeAdminOperation: (params: Record<string, unknown> = {}) => callOp("invokeAdminOperation", params),
+        listAdminContributions: (params: Record<string, unknown> = {}) => callOp("listAdminContributions", params),
         listAgentPackageEditors: (params: Record<string, unknown> = {}) => callOp("listAgentPackageEditors", params),
         listAgentPackages: (params: Record<string, unknown> = {}) => callOp("listAgentPackages", params),
         listAgentWorkerState: (params: Record<string, unknown> = {}) => callOp("listAgentWorkerState", params),
@@ -2607,6 +2747,8 @@ export function createManagementOps(
         listSessionWorkflowDefinitions: (params: Record<string, unknown> = {}) => callOp("listSessionWorkflowDefinitions", params),
         listSessionWorkspaceFolders: (params: Record<string, unknown> = {}) => callOp("listSessionWorkspaceFolders", params),
         listSignalEndpoints: (params: Record<string, unknown> = {}) => callOp("listSignalEndpoints", params),
+        listToolsSandboxes: (params: Record<string, unknown> = {}) => callOp("listToolsSandboxes", params),
+        listToolsSandboxProfiles: (params: Record<string, unknown> = {}) => callOp("listToolsSandboxProfiles", params),
         listWebhookBindings: (params: Record<string, unknown> = {}) => callOp("listWebhookBindings", params),
         listWebhookConnectors: (params: Record<string, unknown> = {}) => callOp("listWebhookConnectors", params),
         listWebhookReceipts: (params: Record<string, unknown> = {}) => callOp("listWebhookReceipts", params),
@@ -2633,6 +2775,8 @@ export function createManagementOps(
         resetCanvasShareLink: (params: Record<string, unknown> = {}) => callOp("resetCanvasShareLink", params),
         resetClusterFeatureFlag: (params: Record<string, unknown> = {}) => callOp("resetClusterFeatureFlag", params),
         restartSystemSession: (params: Record<string, unknown> = {}) => callOp("restartSystemSession", params),
+        restartToolsSandbox: (params: Record<string, unknown> = {}) => callOp("restartToolsSandbox", params),
+        retireToolsSandbox: (params: Record<string, unknown> = {}) => callOp("retireToolsSandbox", params),
         retrySessionWorkspace: (params: Record<string, unknown> = {}) => callOp("retrySessionWorkspace", params),
         revokeAgentPackageEditor: (params: Record<string, unknown> = {}) => callOp("revokeAgentPackageEditor", params),
         revokeAllIdentityTokens: (params: Record<string, unknown> = {}) => callOp("revokeAllIdentityTokens", params),
@@ -2672,6 +2816,7 @@ export function createManagementOps(
         setSystemGitHubCopilotKey: (params: Record<string, unknown> = {}) => callOp("setSystemGitHubCopilotKey", params),
         setSystemModelDefault: (params: Record<string, unknown> = {}) => callOp("setSystemModelDefault", params),
         setSystemSessionModel: (params: Record<string, unknown> = {}) => callOp("setSystemSessionModel", params),
+        setToolsSandboxDefault: (params: Record<string, unknown> = {}) => callOp("setToolsSandboxDefault", params),
         setUserFeatureFlag: (params: Record<string, unknown> = {}) => callOp("setUserFeatureFlag", params),
         similarFacts: (params: Record<string, unknown> = {}) => callOp("similarFacts", params),
         startFactsEmbedder: (params: Record<string, unknown> = {}) => callOp("startFactsEmbedder", params),
@@ -2679,6 +2824,7 @@ export function createManagementOps(
         steerSessionTurn: (params: Record<string, unknown> = {}) => callOp("steerSessionTurn", params),
         stopFactsEmbedder: (params: Record<string, unknown> = {}) => callOp("stopFactsEmbedder", params),
         stopSessionTurn: (params: Record<string, unknown> = {}) => callOp("stopSessionTurn", params),
+        stopToolsSandboxCompute: (params: Record<string, unknown> = {}) => callOp("stopToolsSandboxCompute", params),
         storeFact: (params: Record<string, unknown> = {}) => callOp("storeFact", params),
         submitIdentityToken: (params: Record<string, unknown> = {}) => callOp("submitIdentityToken", params),
         testWebhookBinding: (params: Record<string, unknown> = {}) => callOp("testWebhookBinding", params),

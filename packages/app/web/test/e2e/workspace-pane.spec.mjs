@@ -938,6 +938,130 @@ test("a rename that fails does not take focus later; Escape outside the pane lea
     await expect(dialog).toHaveCount(0);
 });
 
+test("a folder that only the tab shows: its note, why it is not there yet, and then its files, read-only", async ({ page }, testInfo) => {
+    const saved = new Folder({ "login.txt": "fixed\n", "docs/guide.md": "guide\n" });
+    const list = saved.handle.bind(saved);
+    saved.handle = (call) => {
+        if (call.op === "git") {
+            const commits = [["b", "Fix the login"], ["a", "Start"]].map(([one, subject]) => ({ sha: one.repeat(40), short: one.repeat(7), author: "Ana", email: "ana@example.com", time: 1_790_000_000, parents: [], refs: [], subject }));
+            if (call.what === "show") return { status: 200, body: { ok: true, result: { repo: true, available: true, commit: { ...commits.find((one) => one.sha === call.sha), body: "" }, base: null, files: [], truncated: false } } };
+            const result = call.what === "repos" ? { top: true, repos: [], truncated: false } : call.what === "log" ? { repo: true, available: true, commits, more: false }
+                : { repo: true, available: true, head: "b".repeat(40), branch: "topic", upstream: null, ahead: 0, behind: 0, previousBranch: null, stash: { message: "x" }, since: null, state: null, files: [], truncated: false };
+            return { status: 200, body: { ok: true, result } };
+        }
+        const answer = list(call);
+        if (call.op === "list") { answer.body.result.readOnly = true; for (const entry of answer.body.result.entries) entry.readOnly = true; }
+        if (call.op === "read") answer.body.result.readOnly = true;
+        return answer;
+    };
+    await routeWorkspace(page, new Folder({ "notes.txt": "mine\n" }), { others: { "shown:site": saved } });
+    let ready = false;
+    const why = "The files of the saved branch are being prepared.";
+    const shown = () => ({ id: "shown:site", name: "site", role: "extra", home: false, root: "a", folder: "saved/s1/site", readOnly: true, shown: true, note: "saved by the agent", git: true, ...(ready ? { opened: true, available: true, base: "/ws/a/saved/s1/site" } : { opened: false, available: false, unavailable: why }) });
+    await page.route(`**/management/sessions/${sessionId}/workspace/folders`, (route) => route.fulfill({ json: { ok: true, result: { enabled: true, git: false, computeState: "stopped", maxBytes: 20 * 1024 * 1024, folders: [FOLDERS[0], shown()] } } }));
+    await openWorkspace(page);
+    await expect(page.locator(".ps-ws-compute-stopped"), "the folder of the sandbox says it").toHaveCount(1);
+    const chip = page.getByRole("tab", { name: /^site/ });
+    await expect(chip).toContainText("saved by the agent");
+    await chip.click();
+    await expect(page.locator(".ps-ws-tree")).toHaveText(why);
+    // No button for a new file: not while the folder cannot be opened, and not while its files load.
+    const adds = async () => { for (const name of ["Upload files", "New file", "New folder"]) await expect(page.getByRole("button", { name, exact: true })).toHaveCount(0); };
+    await adds();
+    let load, asked;
+    const listed = new Promise((resolve) => { load = resolve; }), asks = new Promise((resolve) => { asked = resolve; });
+    await page.route(`**/management/sessions/${sessionId}/workspace/files`, async (route) => {
+        const { call } = route.request().postDataJSON();
+        if (call.folder === "shown:site" && call.op === "list") { asked(); await listed; }
+        return route.fallback();
+    });
+    ready = true;
+    await asks;
+    await adds();
+    load();
+    const file = page.getByRole("tree", { name: "Files in site" }).getByRole("treeitem").filter({ hasText: "login.txt" });
+    await expect(file).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator(".ps-ws-toolbar .ps-ws-pill")).toHaveText("Read-only");
+    // Nothing can be put into it: no word about it, and a drop does nothing, also on a folder inside.
+    await expect(page.locator(".ps-ws-viewer .ps-ws-message")).toHaveText("Pick a file to open it.");
+    const inside = page.getByRole("tree", { name: "Files in site" });
+    for (const target of [inside, inside.getByRole("treeitem").filter({ hasText: "docs" })]) {
+        const taken = await target.evaluate((node) => {
+            const data = new DataTransfer();
+            data.items.add(new File(["x"], "dropped.txt", { type: "text/plain" }));
+            return ["dragover", "drop"].map((type) => !node.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: data })));
+        });
+        expect(taken, "the browser does not open the file in place of the page").toEqual([true, true]);
+        await expect(page.locator(".ps-ws-pane .is-drop")).toHaveCount(0);
+    }
+    await page.waitForTimeout(500);
+    expect([...saved.nodes.keys()].filter((name) => name.includes("dropped"))).toEqual([]);
+    await file.click();
+    await expect(editor(page)).toHaveText("fixed");
+    await expect(page.getByRole("button", { name: "Save", exact: true })).toHaveCount(0);
+    // Its Git does not need the sandbox, and nothing here changes the folder.
+    await expect(page.locator(".ps-ws-compute-stopped")).toHaveCount(0);
+    await page.getByRole("tab", { name: /^History/ }).click();
+    await page.getByText("Start", { exact: true }).click();
+    await expect(page.getByRole("button", { name: "Show in Changes" })).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("shown-folder.png") });
+    for (const name of ["Check out this commit", "Put them back"]) await expect(page.getByRole("button", { name })).toHaveCount(0);
+});
+
+test("a folder that only the tab shows says \"not pushed\" only until its branch is on the server", async ({ page }) => {
+    const saved = new Folder({ "login.txt": "fixed\n" });
+    const list = saved.handle.bind(saved);
+    let pushed = { upstream: null, ahead: 0 };
+    saved.handle = (call) => (call.op !== "git" ? list(call) : { status: 200, body: { ok: true, result: call.what === "repos" ? { top: true, repos: [], truncated: false }
+        : { repo: true, available: true, head: "b".repeat(40), branch: "topic", behind: 0, ...pushed, previousBranch: null, stash: null, since: null, state: null, files: [], truncated: false } } });
+    await page.clock.install();
+    await routeWorkspace(page, saved);
+    // The session has a sandbox, and it is stopped. Git of this folder is asked every 10 s all the same.
+    await page.route(/\/api\/v1\/(?:management\/)?sessions(?:\/[^/?]+)?(?:\?|$)/, async (route) => {
+        if (route.request().method() !== "GET") return route.fallback();
+        const response = await route.fetch(), body = await response.json();
+        for (const one of [body.result, ...(body.result?.sessions ?? [])]) if (one?.sessionId === sessionId) one.toolsSandbox = { kind: "dedicated", profileId: "linux", computeState: "stopped" };
+        return route.fulfill({ response, json: body });
+    });
+    await page.route(`**/management/sessions/${sessionId}/workspace/folders`, (route) => route.fulfill({ json: { ok: true, result: { enabled: true, git: false, computeState: "stopped", maxBytes: 20 * 1024 * 1024,
+        folders: [{ ...FOLDERS[0], id: "shown:site", name: "site", role: "extra", home: false, readOnly: true, shown: true, note: "saved by the agent", git: true }] } } }));
+    await openWorkspace(page);
+    const branch = page.locator(".ps-ws-toolbar .ps-ws-branch");
+    await expect(branch).toHaveText("topicnot pushed");
+    pushed = { upstream: "origin/topic", ahead: 0 };
+    await page.clock.fastForward(11_000);
+    await expect(branch).toHaveText("topic✓");
+    // A newer save, not published yet.
+    pushed = { upstream: "origin/topic", ahead: 1 };
+    await page.clock.fastForward(11_000);
+    await expect(branch).toHaveText("topic↑1");
+    // The page can still wait for an answer that this test passes on. Playwright drops it when the test ends.
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+});
+
+test("on a phone, a long note stays inside the button of its folder", async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true });
+    const page = await context.newPage();
+    try {
+        const long = { ...FOLDERS[0], id: "shown:x", role: "extra", home: false, name: "customer-billing-service", shown: true, git: false, note: "saved by the agent, a newer save follows in a moment", readOnly: true };
+        await routeWorkspace(page, new Folder({ "a.txt": "a\n" }), { folders: [FOLDERS[0], long] });
+        await page.goto(`http://127.0.0.1:${stub.port}/?session=${sessionId}`);
+        await page.getByRole("button", { name: "Show canvas" }).click();
+        await page.getByRole("tab", { name: "The session's folders and files" }).click();
+        const chip = page.getByRole("tab", { name: /^customer-billing-service/ });
+        const box = await chip.boundingBox();
+        expect(box.x + box.width).toBeLessThanOrEqual(360);
+        for (const part of await chip.locator("span").all()) {
+            const text = await part.boundingBox();
+            expect(text.y, "top").toBeGreaterThanOrEqual(box.y);
+            expect(text.y + text.height, "bottom").toBeLessThanOrEqual(box.y + box.height);
+        }
+        expect((await page.getByRole("tab", { name: new RegExp(`^${FOLDERS[0].name}`) }).boundingBox()).height, "a short one keeps its height").toBe(26);
+    } finally {
+        await context.close();
+    }
+});
+
 test("a folder on a root this portal does not serve gets the regular check, not the 2 s one", async ({ page }) => {
     await routeWorkspace(page, new Folder({}), { folders: [{ ...FOLDERS[0], opened: true, available: false }] });
     let reads = 0;
@@ -1361,4 +1485,44 @@ test("a first click selects a folder; a second click within 8 s opens it, the ne
     // The arrow opens and closes at once.
     await docs.locator(".ps-ws-twisty").click();
     await expect(docs).toHaveAttribute("aria-expanded", "false");
+});
+
+test("a Windows folder shows and copies its Windows path, without Git; a Linux folder is unchanged", async ({ browser }) => {
+    const windowsPath = "C:\\ws\\wintrial\\alice\\trial1";
+    const windows = [{ id: "working", name: "home", role: "working", home: true, root: "wintrial", folder: "alice/trial1", available: true, base: "/ws/wintrial/alice/trial1", displayPath: windowsPath }];
+    for (const [phone, viewport] of [[false, { width: 1440, height: 900 }], [true, { width: 390, height: 844 }]]) {
+        const context = await browser.newContext({ viewport, permissions: ["clipboard-read", "clipboard-write"], ...(phone ? { isMobile: true, hasTouch: true } : {}) });
+        const page = await context.newPage();
+        const open = async (folders, git) => {
+            const folder = new Folder({ "hello.ps1": "Get-Location\n", "tool/.git/HEAD": "ref: refs/heads/main\n" });
+            await routeWorkspace(page, folder);
+            await page.route(`**/management/sessions/${sessionId}/workspace/folders`, (route) => route.fulfill({
+                json: { ok: true, result: { enabled: true, maxBytes: 20 * 1024 * 1024, git, folders, computeState: "stopped" } },
+            }));
+            await page.goto(`http://127.0.0.1:${stub.port}/?session=${sessionId}`);
+            await page.getByRole("button", { name: "Show canvas" }).click();
+            await page.getByRole("tab", { name: phone ? "The session's folders and files" : "Workspace" }).click();
+            await expect(page.locator(".ps-ws-folder-path")).toBeVisible();
+            return folder;
+        };
+        try {
+            const folder = await open(windows, false);
+            const path = page.locator(".ps-ws-folder-path");
+            await expect(path).toHaveText(windowsPath);
+            await expect(path).toHaveAttribute("title", windowsPath);
+            expect(await path.evaluate((node) => node.scrollWidth <= node.clientWidth), "the whole path is in view").toBe(true);
+            await page.getByRole("button", { name: "Copy path" }).click();
+            await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(windowsPath);
+            await expect(page.getByRole("combobox", { name: "Repository" })).toHaveCount(0);
+            expect(folder.calls.filter((call) => call.op === "git")).toEqual([]);
+            const bar = await page.locator(".ps-ws-toolbar").boundingBox();
+            expect(bar.x + bar.width).toBeLessThanOrEqual(viewport.width + 1);
+
+            await open(FOLDERS, false);
+            await expect(path).toHaveText("a/sessions/s1/app");
+            await expect(page.getByRole("button", { name: "Copy path" })).toHaveCount(0);
+        } finally {
+            await context.close();
+        }
+    }
 });

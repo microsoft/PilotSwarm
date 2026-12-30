@@ -146,7 +146,7 @@ export function usePortalAuth(authConfig) {
                     account, accessToken, principal, authorization,
                     error: null,
                 });
-                if (result.interactive) provider.notifySignIn?.();
+                provider.notifySignIn?.(Boolean(result.interactive));
                 for (const resume of reconnects) resume();
                 reconnects.clear();
             } catch (error) {

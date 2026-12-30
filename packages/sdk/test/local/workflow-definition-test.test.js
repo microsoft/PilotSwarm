@@ -88,7 +88,7 @@ async function harness(env, options = {}) {
         deleteSession: async sessionId => catalog.softDeleteSession(sessionId),
         wakeBackstopMs: 500,
         testPollMs: 50,
-        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.90" },
+        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.91" },
         ...(options.decisionNodes ? { decisionNodes: options.decisionNodes } : {}),
     });
     await runtime.start();

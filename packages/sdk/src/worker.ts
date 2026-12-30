@@ -1,10 +1,12 @@
-import { capabilityHash, type CapabilitySource } from "./capability-catalog.js";
+import { STATIC_REGISTERED_TOOLS_SOURCE_ID, capabilityHash, type CapabilitySource } from "./capability-catalog.js";
+import { startToolsSandboxProviders } from "./extension-storage-pg.js";
 import { declaredToolIdentities, identityRegistry, isBuiltinToolDefinition, markPackageTool, mcpCanonicalServerId, packageToolOrigin, mcpPublishedBinding, mcpTransportBindingFingerprint, mcpTransportBindingOf, publishMcpToolPolicy, runAsMeRegistered, sealIdentityRegistry, toolIdentityInventoryReport, validateToolIdentityDeclarations, type McpTransportBinding, type ToolIdentityInventory } from "./identity-registry.js";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
 import { resolveWorkflowCapabilitySnapshot, type WorkflowToolLabels, type WorkflowCapabilitySnapshot } from "./workflow/package-pins.js";
 import type { WorkflowToolBinding } from "./workflow/tool-policy.js";
 import { isWorkflowTestBench } from "./workflow/test-bench.js";
 import { workflowScriptsEnabledFromEnv } from "./workflow/scripts-gate.js";
+import { createWorkflowSandboxScripts } from "./workflow/sandbox-scripts.js";
 import { deploymentStepKindPolicy, workflowStepKindPolicyFromEnv, type WorkflowStepKindPolicy } from "./workflow/step-kind-policy.js";
 import { assertNoUserSessionSettings } from "./user-session-settings.js";
 import { ownerBoundIdentitiesFeatures, registeredIdentityFeatures } from "./identity-features.js";
@@ -28,13 +30,18 @@ import {
     DURABLE_SESSION_RETIRED_ORCHESTRATION_SENTINELS,
     createRetiredOrchestrationSentinel,
 } from "./orchestration-registry.js";
-import { PgSessionCatalog, resolveEffectiveSpawnOwner } from "./cms.js";
+import { PgSessionCatalog, resolveEffectiveSpawnOwner, WORKER_CAPABILITY_TOOLS_SANDBOX_PROVIDERS_KEY } from "./cms.js";
 import { createAgentDiscoveryTool } from "./agent-discovery.js";
 import type { AgentPackageInstallEntry, SessionCatalog } from "./cms.js";
 import { TurnControlHub } from "./turn-control.js";
 import { loadAgentFiles, validateAgentDefinition } from "./agent-loader.js";
 import { composeDeclaredSkillsPrompt, loadSkillsSync, type Skill } from "./skills.js";
-import { resolveSystemAgentSessionPlans, startSystemAgents } from "./system-agents.js";
+import {
+    isReservedSystemAgentId,
+    isReservedSystemAgentName,
+    resolveSystemAgentSessionPlans,
+    startSystemAgents,
+} from "./system-agents.js";
 import { firstRuntimeModel } from "./provider-catalog.js";
 import { createDecisionProvider } from "./decision-provider.js";
 import { loadMcpConfig, mcpAllowlistAdmits, mcpCredentialTarget, mcpServerIdentities, type McpAllowlistAgent } from "./mcp-loader.js";
@@ -55,20 +62,63 @@ import { maybeInstallIdentityRedaction } from "./identity-secret-redaction.js";
 import { getDuroxideStorageProvider, getRuntimeStorageProvider } from "./storage-providers.js";
 import { createSweeperTools } from "./sweeper-tools.js";
 import { createResourceManagerTools } from "./resourcemgr-tools.js";
+import { SANDBOX_MANAGER_SESSION_ID, createToolsSandboxCleanupManagerTools, ensureToolsSandboxCleanup } from "./tools-sandbox-cleanup-manager-tools.js";
+import { askForEndOfProgram, ToolsSandboxCleanupProcessor, type ToolsSandboxCleanupStore } from "./tools-sandbox-cleanup.js";
+import { createToolsSandboxCleanupPassHandler } from "./tools-sandbox-cleanup-pass.js";
+import { sanitizeToolsSandboxCleanupError } from "./tools-sandbox-cleanup-sanitize.js";
 import { composeSystemPrompt, mergePromptSections } from "./prompt-layering.js";
 import { buildSchemaIdentifier } from "./prompt-layers.js";
 import { DEFAULT_TURN_TIMEOUT_MS, ManagedSession } from "./managed-session.js";
 import { findReservedPackageToolName } from "./reserved-tool-names.js";
 import type { Tool } from "@github/copilot-sdk";
 import type { PilotSwarmWorkerOptions, ManagedSessionConfig, WorkspaceProvider } from "./types.js";
-import { createBuiltInWorkspaceProvider } from "./workspace.js";
+import {
+    NULL_TOOLS_SANDBOX_PROVIDER_ID,
+    ToolsSandboxError,
+    ToolsSandboxProviderError,
+    checkToolsSandboxSameRevisionCompatibility,
+    toolsSandboxProfileRefusal,
+    verifyToolsSandboxProfileRepin,
+    type ToolsSandboxCapabilitiesRequest,
+    type ToolsSandboxExecutorCapabilities,
+    type ToolsSandboxMode,
+    type ToolsSandboxProfile,
+    type ToolsSandboxProfileSnapshot,
+    type ToolsSandboxProvider,
+    type ToolsSandboxToolFamily,
+} from "./tools-sandbox.js";
+import {
+    DEFAULT_DESCRIBE_WORKSPACE_TIMEOUT_MS,
+    DEFAULT_PROVIDER_PROBE_TIMEOUT_MS,
+    ToolsSandboxProviderRegistry,
+    isToolsSandboxRegistryProxy,
+    raceWithTimeoutAndSignal,
+    type ToolsSandboxProviderRegistryView,
+} from "./null-tools-sandbox.js";
+import {
+    createCmsCheckoutWriterLeaseStore,
+    createCmsManagedToolCallJournalStore,
+    createCmsToolsSandboxAuthorityStore,
+} from "./tools-sandbox-journal.js";
+import { describeWorkspaceForSandbox, normalizeWorkspaceSandboxOwner, refuseUnusableSandboxFolders } from "./tools-sandbox-workspace.js";
+import { AdminContributionRegistry } from "./tools-sandbox-admin.js";
+import { createBuiltInWorkspaceProvider, hasSandboxFolders } from "./workspace.js";
 import type { AgentConfig } from "./agent-loader.js";
 import { installAgentPackageEntry, installAgentPackages, loadAgentPackageTools, type InstalledAgentPackage } from "./agent-package-installer.js";
 import { parsePinnedAgentPackageId } from "./agent-package-pins.js";
-import { registerWorkflow } from "./workflow/runtime.js";
+import { registerWorkflow, type SystemWorkflowPassHandler } from "./workflow/runtime.js";
+import {
+    loadSystemWorkflow,
+    SYSTEM_WORKFLOW_DESCRIPTORS,
+    TOOLS_SANDBOX_CLEANUP_DESCRIPTOR,
+    TOOLS_SANDBOX_CLEANUP_REF,
+    type LoadedSystemWorkflow,
+} from "./workflow/system-workflows.js";
 import { workflowParentNotifier } from "./workflow/parent-delivery.js";
 import fs from "node:fs";
 import os from "node:os";
+import { sweepManagedAdoptionSnapshots } from "./workspace-repo-agents.js";
+import { randomUUID } from "node:crypto";
 import { monitorEventLoopDelay, type IntervalHistogram } from "node:perf_hooks";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -84,6 +134,210 @@ const DEFAULT_SESSION_STATE_DIR = path.join(os.homedir(), ".copilot", "session-s
 const DEFAULT_ORCHESTRATION_CONCURRENCY = 2;
 const DEFAULT_WORKER_CONCURRENCY = 2;
 const DEFAULT_DUROXIDE_PG_POOL_MAX = 10;
+
+const EMPTY_EXECUTOR_CAPABILITIES: ToolsSandboxExecutorCapabilities = Object.freeze({
+    tools: Object.freeze([]),
+    mcpServers: Object.freeze([]),
+    supportsScripts: false,
+});
+
+/**
+ * Resolve managed executor capabilities for a session open or Workflow script check.
+ * - Uses typed `provider.getExecutorCapabilities?(request)` without Worker schema
+ *   fallback or `programs` derivation. Providers omitting `getExecutorCapabilities`
+ *   admit zero built-in tools (`tools: []`, `builtInTools: undefined`).
+ * - When `binding.allocationId !== null` (running allocation): queries the pinned
+ *   `(profileId, profileRevision, allocationId)` strictly and verifies same-revision
+ *   compatibility against `binding.profileSnapshot`.
+ * - When `binding.allocationId === null` (stopped / post-ack-loss): resolves the
+ *   provider's current available revision of `profileId` and verifies its walls
+ *   via the shared `verifyToolsSandboxProfileRepin` verifier — failing closed with
+ *   non-retryable `PROFILE_UNAVAILABLE` if unverifiable, incompatible, or removed.
+ */
+export interface ToolsSandboxSessionOpenCapabilitiesResult {
+    readonly capabilities: ToolsSandboxExecutorCapabilities;
+    readonly listedProfiles: {
+        readonly providerId: string;
+        readonly profiles: readonly ToolsSandboxProfile[];
+    } | null;
+    /** The profile revision that the capabilities belong to. */
+    readonly profileRevision: string | null;
+    /** What the sandbox pins if it starts with that revision. */
+    readonly profileSnapshot: ToolsSandboxProfileSnapshot | null;
+}
+
+// TLA+: docs/formal/tools-sandbox/ToolsSandboxCatalogDiscovery.tla SendCapabilitiesProbe
+export async function resolveToolsSandboxSessionOpenCapabilities(
+    provider: ToolsSandboxProvider,
+    binding: {
+        readonly providerId?: string | null;
+        readonly profileId?: string | null;
+        readonly profileRevision?: string | null;
+        readonly allocationId?: string | null;
+        readonly sandboxId?: string | null;
+        readonly ownerId?: string | null;
+        readonly lifetime?: ToolsSandboxMode | null;
+        readonly profileSnapshot?: ToolsSandboxProfileSnapshot | null;
+    },
+    opts?: {
+        readonly toolFamily?: ToolsSandboxToolFamily;
+        /** @internal */ probeTimeoutMs?: number;
+    },
+): Promise<ToolsSandboxSessionOpenCapabilitiesResult> {
+    const hasExplicitTimeoutOverride = typeof opts?.probeTimeoutMs === "number"
+        && Number.isFinite(opts.probeTimeoutMs)
+        && opts.probeTimeoutMs > 0;
+    const probeTimeoutMs = hasExplicitTimeoutOverride
+        ? Math.max(20, Math.round(opts!.probeTimeoutMs!))
+        : DEFAULT_PROVIDER_PROBE_TIMEOUT_MS;
+    const alreadyTimedByRegistry = isToolsSandboxRegistryProxy(provider) && !hasExplicitTimeoutOverride;
+    const getCapsFn = typeof provider.getExecutorCapabilities === "function"
+        ? provider.getExecutorCapabilities.bind(provider)
+        : null;
+    let listedProfiles: ToolsSandboxSessionOpenCapabilitiesResult["listedProfiles"] = null;
+
+    const callListProfiles = async () => {
+        const listed = alreadyTimedByRegistry
+            ? await provider.listProfiles()
+            : await raceWithTimeoutAndSignal(
+                () => provider.listProfiles(),
+                {
+                    timeoutMs: probeTimeoutMs,
+                    makeTimeoutError: () => new ToolsSandboxProviderError({
+                        code: "PROVIDER_UNAVAILABLE",
+                        retryable: true,
+                        message: `ToolsSandbox provider "${binding.providerId ?? provider.id}" listProfiles() timed out after ${probeTimeoutMs} ms.`,
+                    }),
+                },
+            );
+        if (Array.isArray(listed)) {
+            listedProfiles = { providerId: provider.id, profiles: listed };
+        }
+        return listed;
+    };
+
+    const callProviderCaps = async (
+        profileRevision: string,
+        allocationId: string | null,
+        toolFamily?: ToolsSandboxToolFamily,
+    ): Promise<ToolsSandboxExecutorCapabilities | null> => {
+        if (!getCapsFn) return null;
+        const makeReq = (signal?: AbortSignal): ToolsSandboxCapabilitiesRequest => ({
+            providerId: binding.providerId ?? provider.id,
+            profileId: binding.profileId ?? "",
+            profileRevision,
+            ...(allocationId !== null ? { allocationId } : {}),
+            ...(toolFamily ? { toolFamily } : {}),
+            ...(signal ? { signal } : {}),
+            ...(binding.sandboxId ? { sandboxId: binding.sandboxId } : {}),
+            ...(binding.ownerId ? { ownerId: binding.ownerId } : {}),
+            ...(binding.lifetime ? { lifetime: binding.lifetime } : {}),
+        });
+        const raw = alreadyTimedByRegistry
+            ? await getCapsFn(makeReq())
+            : await raceWithTimeoutAndSignal<ToolsSandboxExecutorCapabilities>(
+                (childSignal) => getCapsFn(makeReq(childSignal)),
+                {
+                    timeoutMs: probeTimeoutMs,
+                    makeTimeoutError: () => new ToolsSandboxProviderError({
+                        code: "PROVIDER_UNAVAILABLE",
+                        retryable: true,
+                        message: `ToolsSandbox provider "${binding.providerId ?? provider.id}" getExecutorCapabilities() timed out after ${probeTimeoutMs} ms.`,
+                    }),
+                },
+            );
+        if (!raw || typeof raw !== "object" || Array.isArray(raw) || !Array.isArray(raw.tools)) {
+            throw new ToolsSandboxError({
+                code: "INVALID_INPUT",
+                retryable: false,
+                message: `ToolsSandbox provider "${binding.providerId ?? provider.id}" getExecutorCapabilities() returned a malformed capabilities object.`,
+            });
+        }
+        return raw;
+    };
+
+    if (binding.allocationId !== null && binding.allocationId !== undefined) {
+        const runningCaps = (await callProviderCaps(
+            binding.profileRevision ?? "",
+            binding.allocationId,
+            opts?.toolFamily,
+        )) ?? EMPTY_EXECUTOR_CAPABILITIES;
+
+        if (binding.profileSnapshot) {
+            const compat = checkToolsSandboxSameRevisionCompatibility({
+                pinned: binding.profileSnapshot,
+                candidateCaps: runningCaps,
+            });
+            if (!compat.compatible) {
+                throw toolsSandboxProfileRefusal(binding.profileId ?? "", binding.profileRevision, compat);
+            }
+        }
+        return { capabilities: runningCaps, listedProfiles, profileRevision: binding.profileRevision ?? null, profileSnapshot: binding.profileSnapshot ?? null };
+    }
+
+    // No running allocation (stopped / post-ack-loss): resolve current revision of profileId.
+    const profiles = await callListProfiles();
+    const matchingId = profiles.filter((p) => p.profileId === binding.profileId);
+    const exactListed = matchingId.find((p) =>
+        p.revision === binding.profileRevision
+        && p.available !== false);
+    const current = exactListed ?? matchingId.find((p) => p.available !== false);
+
+    if (!current) {
+        const providerLabel = binding.providerId ?? provider.id;
+        if (matchingId.length > 0) {
+            throw new ToolsSandboxProviderError({
+                code: "PROFILE_UNAVAILABLE",
+                retryable: false,
+                message: `Profile "${binding.profileId}" is not available now on provider "${providerLabel}". Try again later; if it stays unavailable, ask the operator.`,
+            });
+        }
+        if (profiles.length > 0 || binding.profileSnapshot) {
+            throw new ToolsSandboxProviderError({
+                code: "PROFILE_UNAVAILABLE",
+                retryable: false,
+                message: `Profile "${binding.profileId}" was removed from provider "${providerLabel}"; start a new session (Dedicated) or create a new named sandbox (Shared).`,
+            });
+        }
+        const fallbackCaps = (await callProviderCaps(binding.profileRevision ?? "", null, opts?.toolFamily)) ?? EMPTY_EXECUTOR_CAPABILITIES;
+        return { capabilities: fallbackCaps, listedProfiles, profileRevision: binding.profileRevision ?? null, profileSnapshot: binding.profileSnapshot ?? null };
+    }
+
+    const currentCaps = await callProviderCaps(current.revision, null, opts?.toolFamily);
+    const lifetime: ToolsSandboxMode = binding.lifetime === "shared" ? "shared" : "dedicated";
+    const { snapshot } = await verifyToolsSandboxProfileRepin({
+        profileId: binding.profileId ?? current.profileId,
+        currentRevision: binding.profileRevision,
+        lifetime,
+        pinnedSnapshot: binding.profileSnapshot,
+        candidate: current,
+        allProfiles: profiles,
+        candidateCaps: currentCaps,
+        fetchCaps: (rev) => callProviderCaps(rev, null),
+    });
+
+    return { capabilities: currentCaps ?? EMPTY_EXECUTOR_CAPABILITIES, listedProfiles, profileRevision: current.revision, profileSnapshot: snapshot };
+}
+
+export async function resolveToolsSandboxExecutorCapabilities(
+    provider: ToolsSandboxProvider,
+    binding: {
+        readonly providerId?: string | null;
+        readonly profileId?: string | null;
+        readonly profileRevision?: string | null;
+        readonly allocationId?: string | null;
+        readonly sandboxId?: string | null;
+        readonly ownerId?: string | null;
+        readonly lifetime?: ToolsSandboxMode | null;
+        readonly profileSnapshot?: ToolsSandboxProfileSnapshot | null;
+    },
+    opts?: {
+        readonly toolFamily?: ToolsSandboxToolFamily;
+        /** @internal */ probeTimeoutMs?: number;
+    },
+): Promise<ToolsSandboxExecutorCapabilities> {
+    return (await resolveToolsSandboxSessionOpenCapabilities(provider, binding, opts)).capabilities;
+}
 
 function normalizeAgentIdentity(value: unknown): string {
     return String(value ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "");
@@ -351,6 +605,12 @@ export class PilotSwarmWorker {
     private _spawnSdkClient: Promise<{ stop(): Promise<void>; _workflowAgentModelCheck(): any; _workflowDecisionAdmission(): any }> | null = null;
     /** Worker-level tool registry — name → Tool. */
     private toolRegistry = new Map<string, Tool<any>>();
+    /** Host-registered ToolsSandbox providers (always includes built-in Null). */
+    private readonly _toolsSandboxProviders = new ToolsSandboxProviderRegistry();
+    /** Host-registered declarative AdminContributions (startup-only). */
+    private readonly _adminContributionRegistry: AdminContributionRegistry;
+    /** Registered workspace provider retained for background ToolsSandbox workspace cleanup. */
+    private _workspaceProvider: WorkspaceProvider | null = null;
     private _identityUserDelegation: IdentityUserDelegation | null = null;
     /** Loaded skill directories from plugins + direct config. */
     private _loadedSkillDirs: string[] = [];
@@ -416,6 +676,8 @@ export class PilotSwarmWorker {
     private _modelProvidersReloadTimer: ReturnType<typeof setInterval> | null = null;
     /** Close admission when drain begins; _started stays true until teardown ends. */
     private _providerReconciliationEnabled = false;
+    /** The same check that the Sandbox Manager makes. It starts or repairs the one Cleanup run, unless an admin stopped it. */
+    private _ensureToolsSandboxCleanup: (() => Promise<void>) | null = null;
     private _providerReconciliation: Promise<void> | null = null;
     /** Embedded PilotSwarm framework prompt. */
     private _frameworkBasePrompt: string | null = null;
@@ -427,6 +689,20 @@ export class PilotSwarmWorker {
     private _appDefaultToolNames: string[] = [];
     /** System agents loaded from plugins — started automatically on worker start. */
     private _loadedSystemAgents: AgentConfig[] = [];
+    /** Locked SDK management-tier system workflows verified via static descriptors. */
+    private _loadedSystemWorkflows = new Map<string, LoadedSystemWorkflow>();
+    /** True after the initial constructor plugin load has completed. */
+    private _pluginsLoadedOnce = false;
+    /** Prevents repeating the disabled-management-agents startup error on package refreshes. */
+    private _loggedDisabledMgmtWithProviderError = false;
+    private _warnedFailedReleaseAt = Number.NEGATIVE_INFINITY;
+    /** Drain/stop abort controller for in-flight ToolsSandbox Cleanup Workflow passes. */
+    private _toolsSandboxCleanupPassAbort: AbortController | null = null;
+    /** Registered in-process SDK pass handler wired into WorkflowRuntimeDeps.systemWorkflowPassHandlers. */
+    private _toolsSandboxCleanupPassHandler: SystemWorkflowPassHandler | null = null;
+    /** In-flight `processOnce` promises awaited (bounded) before closing `_catalog` on stop/drain. */
+    private _inFlightToolsSandboxCleanupPasses = new Set<Promise<unknown>>();
+    private _releaseStoppedToolsSandbox: ((sandboxId: string) => void) | null = null;
     /** Prompt lookup used for direct named/system sessions. */
     private _agentPromptLookup: Record<string, AgentPromptEntry> = {};
     /** Descriptor for the PilotSwarm framework base layer (from system default.agent.md). */
@@ -523,6 +799,11 @@ export class PilotSwarmWorker {
             copilotClientIdleStopMs: resolveCopilotClientIdleStopMs(options.copilotClientIdleStopMs),
             copilotRuntimeOomScoreAdj: resolveCopilotRuntimeOomScoreAdj(options.copilotRuntimeOomScoreAdj),
         };
+        /** @internal Test-only override for registry probe timeout (production default: 10_000 ms). */
+        const rawProbeTimeout = (options as { /** @internal */ toolsSandboxProbeTimeoutMs?: number }).toolsSandboxProbeTimeoutMs;
+        if (typeof rawProbeTimeout === "number" && Number.isFinite(rawProbeTimeout) && rawProbeTimeout > 0) {
+            this._toolsSandboxProviders.setProbeTimeoutMs(rawProbeTimeout);
+        }
         const effectiveSessionStateDir = options.sessionStateDir ?? DEFAULT_SESSION_STATE_DIR;
 
         // Agent packages: resolve the cache dir up front; installation itself
@@ -567,6 +848,18 @@ export class PilotSwarmWorker {
             defaultSessionStore = new FilesystemSessionStore(storeDir, effectiveSessionStateDir);
         }
         this.sessionStore = options.sessionStore ?? defaultSessionStore;
+
+        // Register constructor-supplied ToolsSandbox providers before loading
+        // plugins so requirement-gated system agents (e.g. sandbox-manager)
+        // see them on the first pass.
+        const startupProviders = [
+            ...(options.hostExtensions?.toolsSandboxProviders ?? []),
+            ...(options.toolsSandboxProviders ?? []),
+        ];
+        for (const sandboxProvider of startupProviders) {
+            // Not through the public method: a class of the host can override it, and its fields do not exist yet.
+            this._toolsSandboxProviders.register(sandboxProvider);
+        }
 
         // Load plugins and merge with direct config — must happen before SessionManager init
         this._loadPlugins();
@@ -638,9 +931,15 @@ export class PilotSwarmWorker {
         );
         this.sessionManager.setModelProvidersRefresher(() => this._refreshProviderRegistry());
         this.sessionManager.setModelProviderTypes(this._modelProviderTypes);
-        this.sessionManager.setWorkspaceProvider(options.workspaceProvider
-            ?? (options.workspaceRoots?.length ? createBuiltInWorkspaceProvider(options.workspaceRoots) : null),
-        this.config.workerNodeId ?? undefined);
+        this._workspaceProvider = options.workspaceProvider
+            ?? (options.workspaceRoots?.length ? createBuiltInWorkspaceProvider(options.workspaceRoots) : null);
+        this.sessionManager.setWorkspaceProvider(this._workspaceProvider, this.config.workerNodeId ?? undefined);
+        const startupContributions = [
+            ...(options.hostExtensions?.adminContributions ?? []),
+            ...(options.adminContributions ?? []),
+        ];
+        this._adminContributionRegistry = new AdminContributionRegistry(startupContributions);
+        this.sessionManager.setToolsSandboxExtensions(this._toolsSandboxProviders, this._adminContributionRegistry);
     }
 
     private _startProviderPolling(): void {
@@ -648,8 +947,8 @@ export class PilotSwarmWorker {
         // Poll for model_providers.json changes (30s, unref'd so it never
         // holds the process open). On reload, swap the worker's registry AND
         // the SessionManager's — new sessions and per-turn model resolution
-        // pick up the fresh catalog immediately.
-        if (!this._modelProvidersReloadTimer && (this._modelProvidersReloader?.path || this._modelProviders)) {
+        // pick up the fresh catalog immediately. The same tick looks after the Cleanup run, also without any model.
+        if (!this._modelProvidersReloadTimer && (this._modelProvidersReloader?.path || this._modelProviders || this._ensureToolsSandboxCleanup)) {
             this._modelProvidersReloadTimer = setInterval(() => {
                 this._reconcileProvidersAndSystemAgents(true);
             }, 30_000);
@@ -689,6 +988,10 @@ export class PilotSwarmWorker {
             if (this._providerReconciliationEnabled) await this._startSystemAgents();
         })()
             .catch((err) => console.warn(`[PilotSwarmWorker] provider/system reconciliation failed: ${String((err as Error)?.message ?? err)}`))
+            // The Cleanup run does not depend on a turn of the Sandbox Manager: a Stop or a missing model can end each of them.
+            // TLA+: docs/formal/tools-sandbox/ToolsSandboxCleanupDriver.tla Ensure
+            .then(() => (this._providerReconciliationEnabled ? this._ensureToolsSandboxCleanup?.() : undefined))
+            .catch((err) => console.warn(`[PilotSwarmWorker] the look at the ToolsSandbox Cleanup run failed: ${String((err as Error)?.message ?? err)}`))
             .finally(() => { this._providerReconciliation = null; });
     }
 
@@ -859,8 +1162,149 @@ export class PilotSwarmWorker {
      * before every turn of a workspace session. Replaces `workspaceRoots` and
      * any earlier provider; pass null to remove it.
      */
+    /** @internal Release local worker workspace state for a detached/deleted sandbox member, skipping stale lifetimes (d3m1). */
+    private async _handleToolsSandboxSessionReleased(item: { sessionId?: string | null; lifetimeId?: string | null }): Promise<void> {
+        if (!item?.sessionId) return;
+        if (item.lifetimeId && this._catalog && typeof this._catalog.getSession === "function") {
+            // d4m5: Do not swallow getSession failures — throw so the cleanup item retries rather than
+            // releasing a newer lifetime's workspace blindly.
+            const current = await this._catalog.getSession(item.sessionId);
+            if (current?.lifetimeId && current.lifetimeId !== item.lifetimeId) {
+                return;
+            }
+        }
+        await this.sessionManager.releaseWorkspace(item.sessionId, {
+            reason: "evict",
+            workerNodeId: this.config.workerNodeId ?? os.hostname(),
+        }).catch(() => {});
+    }
+
     setWorkspaceProvider(provider: WorkspaceProvider | null): void {
+        this._workspaceProvider = provider;
         this.sessionManager.setWorkspaceProvider(provider, this.config.workerNodeId ?? undefined);
+    }
+
+    private _hasNonNullToolsSandboxProvider(): boolean {
+        return this._toolsSandboxProviders
+            ?.listProviders()
+            .some((provider) => provider.id !== NULL_TOOLS_SANDBOX_PROVIDER_ID) ?? false;
+    }
+
+    private _nonNullToolsSandboxProviderIds(): string[] {
+        return this._toolsSandboxProviders
+            ?.listProviders()
+            .map((provider) => provider.id)
+            .filter((id) => id !== NULL_TOOLS_SANDBOX_PROVIDER_ID)
+            .sort() ?? [];
+    }
+
+    private _meetsAgentRequirement(agent: Pick<AgentConfig, "name" | "requires">): boolean {
+        if (!agent.requires) return true;
+        if (agent.requires === "tools-sandbox-provider") {
+            return this._hasNonNullToolsSandboxProvider();
+        }
+        console.warn(`[PilotSwarmWorker] Skipping agent "${agent.name}": unsupported requirement "${agent.requires}".`);
+        return false;
+    }
+
+    private _getToolsSandboxCleanupPassSignal(): AbortSignal {
+        this._toolsSandboxCleanupPassAbort ??= new AbortController();
+        return this._toolsSandboxCleanupPassAbort.signal;
+    }
+
+    // TLA+: docs/formal/tools-sandbox/ToolsSandboxCleanupPass.tla WorkerLeaves
+    private _abortToolsSandboxCleanupPasses(reason: string): void {
+        const controller = this._toolsSandboxCleanupPassAbort;
+        if (controller && !controller.signal.aborted) {
+            controller.abort(Object.assign(new Error(reason), { code: "ABORTED" }));
+        }
+    }
+
+    /**
+     * `racePassWithAbort` lets the pass handler return
+     * immediately on drain/stop while an underlying `processOnce` call may still
+     * be settling its DB or cleanup tail. Wait (bounded) before closing
+     * `_catalog` so the pool is never torn down underneath an active pass.
+     */
+    private async _awaitInFlightToolsSandboxCleanupPasses(timeoutMs: number): Promise<void> {
+        const inFlight = this._inFlightToolsSandboxCleanupPasses;
+        if (!inFlight || inFlight.size === 0) return;
+        const pending = [...inFlight];
+        const limitMs = Math.max(0, Math.trunc(timeoutMs));
+        if (limitMs === 0) return;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            const timedOut = await Promise.race([
+                Promise.allSettled(pending).then(() => false),
+                new Promise<boolean>((resolve) => {
+                    timer = setTimeout(() => resolve(true), limitMs);
+                    timer.unref?.();
+                }),
+            ]);
+            if (timedOut) {
+                console.warn(
+                    `[PilotSwarmWorker] ${inFlight.size} in-flight ToolsSandbox cleanup pass(es) `
+                    + `did not settle within ${limitMs}ms before catalog close; proceeding with shutdown.`,
+                );
+            }
+        } finally {
+            if (timer) clearTimeout(timer);
+        }
+    }
+
+    private async _awaitPendingToolsSandboxCancelMarks(timeoutMs: number): Promise<void> {
+        if (typeof this.sessionManager?.awaitPendingToolsSandboxCancelMarks !== "function") return;
+        const limitMs = Math.max(0, Math.trunc(timeoutMs));
+        const { timedOut, pendingCount } = await this.sessionManager.awaitPendingToolsSandboxCancelMarks(limitMs);
+        if (timedOut && pendingCount > 0) {
+            console.warn(
+                `[PilotSwarmWorker] ${pendingCount} pending ToolsSandbox cancel-mark write(s) `
+                + `did not settle within ${limitMs}ms before catalog close; proceeding with shutdown.`,
+            );
+        }
+    }
+
+    /** Return a verified SDK management-tier system Workflow loaded by ref, or null if absent/disabled. */
+    getSystemWorkflow(ref: string): LoadedSystemWorkflow | null {
+        return this._loadedSystemWorkflows?.get(ref) ?? null;
+    }
+
+    /** Abort signal wired to in-flight ToolsSandbox Cleanup Workflow passes (aborted on stop/drain). */
+    get toolsSandboxCleanupPassSignal(): AbortSignal {
+        return this._getToolsSandboxCleanupPassSignal();
+    }
+
+    /** @internal Registered SDK pass handler for `pilotswarm/tools-sandbox-cleanup` (null until started). */
+    get toolsSandboxCleanupPassHandler(): SystemWorkflowPassHandler | null {
+        return this._toolsSandboxCleanupPassHandler ?? null;
+    }
+
+    /**
+     * Register a host-supplied ToolsSandboxProvider on this worker before start().
+     * Provider IDs must be unique and cannot reuse the built-in "null" ID.
+     */
+    registerToolsSandboxProvider(provider: ToolsSandboxProvider): void {
+        if (this._started || this._toolsSandboxProviders.isRegistrationClosed) {
+            throw new ToolsSandboxError({
+                code: "INVALID_INPUT",
+                retryable: false,
+                message: "Cannot register a ToolsSandboxProvider after the worker has started.",
+            });
+        }
+        const hadNonNull = this._hasNonNullToolsSandboxProvider();
+        this._toolsSandboxProviders.register(provider);
+        // Reload plugins in place when the first non-null provider is registered
+        // after construction (before start()) so requirement-gated agents
+        // (sandbox-manager) and startup warnings reflect the provider immediately.
+        if (!hadNonNull && this._hasNonNullToolsSandboxProvider() && this._pluginsLoadedOnce) {
+            this._resetLoadedPluginState();
+            this._loadPlugins();
+        }
+    }
+
+    /** Read-only view of registered ToolsSandbox providers (always includes the built-in Null provider). */
+    get toolsSandboxRegistry(): ToolsSandboxProviderRegistryView {
+        return this._toolsSandboxProviders.asReadOnlyView();
     }
 
     /** Store full config (with tools/hooks) for a session. */
@@ -959,13 +1403,17 @@ export class PilotSwarmWorker {
 
     async start(): Promise<void> {
         if (this._started) return;
+        this._toolsSandboxProviders.freeze();
         this._stopRequested = false;
+        this._toolsSandboxCleanupPassAbort = new AbortController();
         // Hard rule: with identity sessions on, stdout, stderr and Error stacks are scrubbed of tokens and keys.
         // It stays for the life of the process, so shutdown logs are scrubbed too.
         if (!this._identityRedactionUninstall) this._identityRedactionUninstall = maybeInstallIdentityRedaction(process.env);
         // Workflow tools are available again after a stop of this worker (E1-R4).
         this.sessionManager.startWorkflowTools();
         this.sessionManager.startGeneration();
+        // d4m3: Sweep any stale managed adoption snapshots left behind by a prior crashed worker process.
+        try { sweepManagedAdoptionSnapshots(os.tmpdir(), this.sessionManager.getManagedAdoptionSnapshotTag()); } catch {}
 
         const trace = this.config.traceWriter ?? (() => {});
         const store = this.config.store;
@@ -1008,9 +1456,29 @@ export class PilotSwarmWorker {
                 try {
                     this._catalog = await runtimeStorageProvider.createSessionCatalog(storage.runtime);
                     await this._catalog.initialize();
+                    if (typeof this._catalog.verifyToolsSandboxBackfill === "function") {
+                        const backfill = await this._catalog.verifyToolsSandboxBackfill();
+                        if (!backfill.ok) {
+                            await this._catalog.close().catch(() => {});
+                            this._catalog = null;
+                            throw new ToolsSandboxError({
+                                code: "SANDBOX_BINDING_MISSING",
+                                retryable: false,
+                                message: `Refusing to start worker: incomplete ToolsSandbox backfill (${backfill.missingLifetimeIds} missing lifetime_id, ${backfill.missingBindings} missing bindings${backfill.missingMarker ? ", missing 0115_backfill_complete marker" : ""}).`,
+                                details: {
+                                    missingLifetimeIds: backfill.missingLifetimeIds,
+                                    missingBindings: backfill.missingBindings,
+                                    ...(backfill.missingMarker ? { missingMarker: true } : {}),
+                                },
+                            });
+                        }
+                    }
                     lastErr = null;
                     break;
                 } catch (err) {
+                    if (err instanceof ToolsSandboxError || String((err as Error)?.message ?? "").includes("INCOMPATIBLE_SCHEMA")) {
+                        throw err;
+                    }
                     lastErr = err;
                     this._catalog = null;
                     const delayMs = Math.min(15_000, 1_000 * 2 ** (attempt - 1));
@@ -1025,6 +1493,8 @@ export class PilotSwarmWorker {
         // Tell the catalog when the resolved storage (options or env) refuses identity mode (managed
         // identity database auth).
         recordIdentityPlatformRefusal(this._catalog, storage);
+
+        await startToolsSandboxProviders(this._toolsSandboxProviders, this._catalog);
 
         // Session turn control: one LISTEN connection per worker (design 4.4).
         // Without a PostgreSQL client config the hub still runs on its 5 s look.
@@ -1181,6 +1651,132 @@ export class PilotSwarmWorker {
             this.sessionManager.setLineageSessionLookup(async (sessionId) => (
                 resolveSpawnTreeSessionIds(sessionId, this._catalog!)
             ));
+            // Wire the ToolsSandbox runtime automatically at trusted startup when
+            // at least one managed ToolsSandboxProvider is registered on this worker.
+            const hasManagedSandboxProvider = this._toolsSandboxProviders.listProviders()
+                .some((p) => p.id !== NULL_TOOLS_SANDBOX_PROVIDER_ID);
+            const cmsCatalog = this._catalog as PgSessionCatalog;
+            if (hasManagedSandboxProvider
+                && typeof cmsCatalog.requireSessionSandboxBinding === "function"
+                && typeof cmsCatalog.recordManagedToolCall === "function"
+                && typeof cmsCatalog.asCheckoutWriterLeaseStore === "function") {
+                // Include per-process PID + boot nonce so a restarted worker on the same
+                // workerNodeId ALWAYS advances the lease epoch and fences any hung predecessor.
+                const workerOwnerId = `${this.config.workerNodeId ?? `worker-${os.hostname()}`}:${process.pid}:${randomUUID().slice(0, 8)}`;
+                this.sessionManager.setToolsSandboxRuntime({
+                    providers: this._toolsSandboxProviders.asReadOnlyView(),
+                    authority: createCmsToolsSandboxAuthorityStore(cmsCatalog),
+                    journal: createCmsManagedToolCallJournalStore(cmsCatalog),
+                    writerLeases: createCmsCheckoutWriterLeaseStore(cmsCatalog),
+                    ownerId: workerOwnerId,
+                    releaseStoppedSandbox: (sandboxId) => this._releaseStoppedToolsSandbox?.(sandboxId),
+                    describeWorkspace: async (sessionId, binding, sessionWorkspace, sessionDefaults) => {
+                        const wp = this.sessionManager.getWorkspaceProvider();
+                        const row = await this._catalog?.getSession(sessionId);
+                        const owner = normalizeWorkspaceSandboxOwner(row?.owner);
+                        const rootSessionId = row?.rootSessionId ?? sessionId;
+                        const target = binding.kind === "shared" && binding.workspaceRef
+                            ? { lifetime: "shared" as const, sandboxId: binding.sandboxId!, workspaceRef: binding.workspaceRef }
+                            : {
+                                lifetime: "dedicated" as const,
+                                sandboxId: binding.sandboxId!,
+                                sessionId,
+                                rootSessionId,
+                                workspace: sessionWorkspace ?? null,
+                                defaults: sessionDefaults ?? null,
+                            };
+                        const hasFolders = target.lifetime === "shared" || hasSandboxFolders(target.workspace, target.defaults);
+                        // Without folders a session starts in an empty folder of its sandbox. A Windows session always has its own folder.
+                        const needsFolders = binding.profileSnapshot?.sandboxOs === "windows" && owner && wp?.describeForSandbox;
+                        if (!hasFolders && !needsFolders) return null;
+                        const refused = refuseUnusableSandboxFolders({ provider: wp, owner });
+                        if (refused) throw new ToolsSandboxError({ code: refused.code, retryable: false, message: refused.message });
+                        let described: Awaited<ReturnType<typeof describeWorkspaceForSandbox>>;
+                        /** @internal Test-only override for Dedicated turn-start describe timeout (production default: 30_000 ms). */
+                        const rawDescTimeout = (this.config as { /** @internal */ toolsSandboxDescribeTimeoutMs?: number }).toolsSandboxDescribeTimeoutMs;
+                        const describeTimeoutMs = typeof rawDescTimeout === "number" && Number.isFinite(rawDescTimeout) && rawDescTimeout > 0
+                            ? Math.max(20, Math.round(rawDescTimeout))
+                            : DEFAULT_DESCRIBE_WORKSPACE_TIMEOUT_MS;
+                        try {
+                            described = await raceWithTimeoutAndSignal(
+                                (timedSignal) => describeWorkspaceForSandbox(wp, {
+                                    owner: owner!,
+                                    target,
+                                    providerId: binding.providerId ?? "",
+                                    profileId: binding.profileId ?? "",
+                                    profileRevision: binding.profileRevision ?? "",
+                                    signal: timedSignal,
+                                }),
+                                {
+                                    timeoutMs: describeTimeoutMs,
+                                    makeTimeoutError: () => new ToolsSandboxError({
+                                        code: "WORKSPACE_UNAVAILABLE",
+                                        retryable: true,
+                                        message: `Managed sandbox workspace describe failed: timed out after ${describeTimeoutMs} ms.`,
+                                    }),
+                                },
+                            );
+                        } catch (descErr: any) {
+                            if ((descErr instanceof ToolsSandboxError) && descErr.code.startsWith("WORKSPACE_")) {
+                                throw descErr;
+                            }
+                            throw new ToolsSandboxError({
+                                code: "WORKSPACE_UNAVAILABLE",
+                                retryable: !(descErr instanceof ToolsSandboxError) || descErr.retryable,
+                                message: `Managed sandbox workspace describe failed: ${descErr?.message ?? String(descErr)}`,
+                            });
+                        }
+                        if (!described.ok) {
+                            const wsErr = new ToolsSandboxError({
+                                code: described.code,
+                                retryable: described.code === "WORKSPACE_UNAVAILABLE" && described.retryable !== false,
+                                message: described.message,
+                            });
+                            if (typeof described.retryAfterMs === "number") {
+                                (wsErr as any).retryAfterMs = described.retryAfterMs;
+                            }
+                            throw wsErr;
+                        }
+                        // The caller opens the session again without folders, as on the Worker (section 4.11).
+                        if (described.missingHome) {
+                            throw new ToolsSandboxError({
+                                code: "WORKSPACE_UNAVAILABLE", retryable: true, message: described.missingHome.message, details: { missingHome: described.missingHome.code },
+                            });
+                        }
+                        if (!described.workspace || described.workspace.folders.length === 0 || !described.workspace.workingDirectory) {
+                            throw new ToolsSandboxError({
+                                code: "WORKSPACE_UNAVAILABLE",
+                                retryable: false,
+                                message: "Managed sandbox requires a resolved workspace with a working directory; refusing to start sandbox without a workspace.",
+                            });
+                        }
+                        return described.workspace;
+                    },
+                    resolveSessionOpenCapabilities: async (_sessionId, binding, openOpts) => {
+                        const provider = binding.providerId
+                            ? this._toolsSandboxProviders.get(binding.providerId)
+                            : undefined;
+                        if (!provider) {
+                            return {
+                                capabilities: { tools: [], mcpServers: [], supportsScripts: false },
+                                listedProfiles: null,
+                                profileRevision: binding.profileRevision ?? null,
+                                profileSnapshot: binding.profileSnapshot ?? null,
+                            };
+                        }
+                        /** @internal Test-only override for probe timeout (production default: 10_000 ms). */
+                        const rawProbeTimeout = (this.config as { /** @internal */ toolsSandboxProbeTimeoutMs?: number }).toolsSandboxProbeTimeoutMs;
+                        return await resolveToolsSandboxSessionOpenCapabilities(
+                            provider,
+                            binding,
+                            {
+                                ...(openOpts?.toolFamily ? { toolFamily: openOpts.toolFamily } : {}),
+                                ...(typeof rawProbeTimeout === "number" ? { probeTimeoutMs: rawProbeTimeout } : {}),
+                            },
+                        );
+                    },
+                });
+            }
             // The agent decide tool's host: the same provider store and provider factory as Workflow Decision nodes.
             const providers = this._catalog.providers;
             if (providers) {
@@ -1244,6 +1840,9 @@ export class PilotSwarmWorker {
         }
 
         // The store the activities' own clients use; a workflow agent state's child is created through one (milestone).
+        const nonNullSandboxProviders = this._toolsSandboxProviders
+            .listProviders()
+            .filter((p) => p.id !== "null");
         const internalClientConfig: NonNullable<Parameters<typeof registerActivities>[8]> = {
             storageConfig: storage,
             duroxideSchema: storage.duroxide.schema,
@@ -1255,6 +1854,10 @@ export class PilotSwarmWorker {
             useManagedIdentity: storage.runtime.useManagedIdentity,
             aadDbUser: storage.runtime.aadDbUser,
             ...(this.config.modelProvidersPath ? { modelProvidersPath: this.config.modelProvidersPath } : {}),
+            ...(nonNullSandboxProviders.length > 0 ? { toolsSandboxProviders: nonNullSandboxProviders } : {}),
+            ...(typeof (this.config as { toolsSandboxDescribeTimeoutMs?: number }).toolsSandboxDescribeTimeoutMs === "number"
+                ? { toolsSandboxDescribeTimeoutMs: (this.config as { toolsSandboxDescribeTimeoutMs?: number }).toolsSandboxDescribeTimeoutMs }
+                : {}),
         };
         registerActivities(
             this.runtime,
@@ -1311,6 +1914,8 @@ export class PilotSwarmWorker {
                         lastError: error.message,
                         waitReason: null,
                         lastActiveAt: new Date(),
+                        // Its turn never goes on.
+                        closeControls: true,
                     });
                 } catch {}
                 try {
@@ -1381,8 +1986,112 @@ export class PilotSwarmWorker {
         // A parent whose session orchestration has ended reads no queued message: none is queued, and the caller is told
         // (adversarial review WFO-3: the catalog row alone said the parent was there).
         const notifyWorkflowParent = workflowParentNotifier(workflowClient);
+        // Shared Workflow host factory (used by Workflow spawn steps and Sandbox Manager cleanup tools).
+        const createWorkflowHost = async (client: any) => {
+            const [{ PilotSwarmClient }, { createWorkflowAgentResolver }, { createPackageWorkflowSource }, { readWorkflowPackagePins }, { workflowTestModeFromEnv }] = await Promise.all([
+                import("./client.js"),
+                import("./workflow/agent-resolver.js"),
+                import("./workflow/session-packages.js"),
+                import("./workflow/package-pins.js"),
+                import("./workflow/test-mode-switch.js"),
+            ]);
+            if (!this._provider || !this._catalog || !this.factStore) {
+                throw new Error("Workflow spawn host requires the worker's shared provider, catalog, and fact store.");
+            }
+            this._spawnSdkClient ??= (async () => {
+                const sdkClient = new PilotSwarmClient({ store: storage.duroxide.url, cmsSchema: storage.runtime.cmsSchema, ...internalClientConfig });
+                await sdkClient._startOnShared({ provider: this._provider!, catalog: this._catalog!, factStore: this.factStore! });
+                return sdkClient;
+            })();
+            const sdkClient = await this._spawnSdkClient;
+            const packageWorkflows = this.artifactStore
+                ? createPackageWorkflowSource({ catalog: this._catalog, artifactStore: this.artifactStore }) : undefined;
+            return {
+                store: this._catalog.workflowStore!(),
+                catalog: this._catalog,
+                duroxideClient: client,
+                readPackagePins: (id: string) => readWorkflowPackagePins(this._catalog!, id),
+                scripts: workflowScriptSettings.enabled,
+                stepKinds: workflowStepKinds,
+                sandboxScripts: createWorkflowSandboxScripts({ catalog: this._catalog, provider: (id) => this._toolsSandboxProviders.get(id) }),
+                ...(packageWorkflows ? { packageWorkflows } : {}),
+                checkAgentModel: sdkClient._workflowAgentModelCheck(),
+                ...sdkClient._workflowDecisionAdmission(),
+                describeAgentTools: (node: any, binding: any, caller: any, agent: any) => this.sessionManager.describeWorkflowAgentTools(node, binding, caller, agent),
+                testMode: workflowTestModeFromEnv(),
+                resolveAgent: createWorkflowAgentResolver({
+                    catalog: this._catalog,
+                    deploymentAgents: () => ({ userAgents: [...this._rawLoadedAgents], systemAgents: [...this._loadedSystemAgents] }),
+                }),
+            };
+        };
+
         // Workflow: drafts, publication and durable runs (migration 0088).
         if (this._catalog?.workflowStore) {
+            // TLA+: docs/formal/tools-sandbox/ToolsSandboxCleanupPass.tla WorkerStart
+            const cleanupPassProcessor =
+                this._hasNonNullToolsSandboxProvider()
+                && typeof this._catalog.claimToolsSandboxCleanupBatch === "function"
+                    ? new ToolsSandboxCleanupProcessor({
+                        catalog: this._catalog as unknown as ToolsSandboxCleanupStore,
+                        getProvider: (id) => this._toolsSandboxProviders.get(id),
+                        listLocalProviderIds: () => this._nonNullToolsSandboxProviderIds(),
+                        getWorkspaceProvider: () => this._workspaceProvider,
+                        workerId: this.config.workerNodeId ? `worker:${this.config.workerNodeId}` : undefined,
+                        endOfProgram: askForEndOfProgram(workflowClient),
+                        onSessionReleased: (item) => this._handleToolsSandboxSessionReleased(item),
+                        onError: (err) => {
+                            const sanitized = sanitizeToolsSandboxCleanupError(err);
+                            console.warn(`[ToolsSandboxCleanup] Pass sub-step error (${sanitized.code}): ${sanitized.text}`);
+                        },
+                        // At most once a minute, as for the late releases. No name of a session or sandbox.
+                        onPoisonItem: (item, error) => {
+                            if (performance.now() - this._warnedFailedReleaseAt < 60_000) return;
+                            this._warnedFailedReleaseAt = performance.now();
+                            console.warn(`[ToolsSandboxCleanup] A ${item.scope} release failed ${item.attempts} times, and is tried again. Last error: ${sanitizeToolsSandboxCleanupError(error).text}`);
+                        },
+                    })
+                    : null;
+            const runTrackedProcessOnce = cleanupPassProcessor
+                ? (opts: { ownerToken: string; signal: AbortSignal; limit: number; sandboxId?: string }) => {
+                    const run = cleanupPassProcessor.processOnce(opts);
+                    const settled = run.then(() => undefined, () => undefined);
+                    const inFlight = (this._inFlightToolsSandboxCleanupPasses ??= new Set());
+                    inFlight.add(settled);
+                    void settled.finally(() => {
+                        inFlight.delete(settled);
+                    });
+                    return run;
+                }
+                : undefined;
+            // The person waits for this stop: do not wait for the next pass, which does it if this one fails.
+            this._releaseStoppedToolsSandbox = runTrackedProcessOnce ? (sandboxId) => {
+                const signal = this._getToolsSandboxCleanupPassSignal();
+                if (signal.aborted) return;
+                runTrackedProcessOnce({ ownerToken: `folders:${randomUUID()}`, signal, limit: 1, sandboxId }).catch((err) => {
+                    console.warn(`[ToolsSandboxCleanup] The release of a stopped sandbox is left to the next pass: ${sanitizeToolsSandboxCleanupError(err).text}`);
+                });
+            } : null;
+            const baseCleanupPassHandler = createToolsSandboxCleanupPassHandler({
+                catalog: this._catalog,
+                workflowStore: this._catalog.workflowStore(),
+                ...(runTrackedProcessOnce ? { runProcessOnce: runTrackedProcessOnce } : {}),
+                hasProvider: () => this._hasNonNullToolsSandboxProvider(),
+                workerNodeId: this.config.workerNodeId ?? os.hostname(),
+                descriptor: TOOLS_SANDBOX_CLEANUP_DESCRIPTOR,
+            });
+            const cleanupPassHandler: SystemWorkflowPassHandler = (context) => {
+                const combinedSignal = AbortSignal.any([
+                    context.signal,
+                    this._getToolsSandboxCleanupPassSignal(),
+                ]);
+                return baseCleanupPassHandler({
+                    ...context,
+                    signal: combinedSignal,
+                });
+            };
+            this._toolsSandboxCleanupPassHandler = cleanupPassHandler;
+
             registerWorkflow(this.runtime, {
                 store: this._catalog.workflowStore(),
                 catalog: this._catalog,
@@ -1390,6 +2099,10 @@ export class PilotSwarmWorker {
                 stepKinds: () => workflowStepKinds,
                 resolveToolBinding: resolveWorkflowToolBinding,
                 openToolExecutor: (sessionId, binding, step, options) => this.sessionManager.openWorkflowToolExecutor(sessionId, binding, step, options),
+                resolveScriptToolsSandbox: (sessionId, opts) => this.sessionManager.resolveWorkflowScriptSandbox(sessionId, opts),
+                openScriptSandbox: (sessionId, step) => this.sessionManager.openWorkflowScriptSandbox(sessionId, step),
+                activitySlots: workerConcurrency,
+                endSandboxCalls: (sessionId, mine) => this.sessionManager.endWorkflowRunSandboxCalls(sessionId, mine),
                 // An owner-bound script's owner-token tool runs here, through the same entry point agent steps use.
                 // Its audit row is written by the delegation's one audit writer, only when the setting is on.
                 identityScriptTools: (() => {
@@ -1404,6 +2117,9 @@ export class PilotSwarmWorker {
                 })(),
                 authorizeParentNotification: authorizeWorkflowParentNotification,
                 notifyParent: notifyWorkflowParent,
+                systemWorkflowPassHandlers: {
+                    [TOOLS_SANDBOX_CLEANUP_REF]: cleanupPassHandler,
+                },
                 deleteSession: async (sessionId) => {
                     await this._catalog?.softDeleteSession(sessionId);
                     await this.factStore?.deleteSessionFactsForSession(sessionId);
@@ -1413,43 +2129,7 @@ export class PilotSwarmWorker {
                     providerFor: (qualifiedModel: string, providerInstanceId: string, providerUpdatedAt: string | null) =>
                         this._decisionProviderFor(qualifiedModel, providerInstanceId, providerUpdatedAt),
                 } } : {}),
-                spawnChildHost: async (client) => {
-                    const [{ PilotSwarmClient }, { createWorkflowAgentResolver }, { createPackageWorkflowSource }, { readWorkflowPackagePins }, { workflowTestModeFromEnv }] = await Promise.all([
-                        import("./client.js"),
-                        import("./workflow/agent-resolver.js"),
-                        import("./workflow/session-packages.js"),
-                        import("./workflow/package-pins.js"),
-                        import("./workflow/test-mode-switch.js"),
-                    ]);
-                    if (!this._provider || !this._catalog || !this.factStore) {
-                        throw new Error("Workflow spawn host requires the worker's shared provider, catalog, and fact store.");
-                    }
-                    this._spawnSdkClient ??= (async () => {
-                        const sdkClient = new PilotSwarmClient({ store: storage.duroxide.url, cmsSchema: storage.runtime.cmsSchema, ...internalClientConfig });
-                        await sdkClient._startOnShared({ provider: this._provider!, catalog: this._catalog!, factStore: this.factStore! });
-                        return sdkClient;
-                    })();
-                    const sdkClient = await this._spawnSdkClient;
-                    const packageWorkflows = this.artifactStore
-                        ? createPackageWorkflowSource({ catalog: this._catalog, artifactStore: this.artifactStore }) : undefined;
-                    return {
-                        store: this._catalog.workflowStore!(),
-                        catalog: this._catalog,
-                        duroxideClient: client,
-                        readPackagePins: id => readWorkflowPackagePins(this._catalog!, id),
-                        scripts: workflowScriptSettings.enabled,
-                        stepKinds: workflowStepKinds,
-                        ...(packageWorkflows ? { packageWorkflows } : {}),
-                        checkAgentModel: sdkClient._workflowAgentModelCheck(),
-                        ...sdkClient._workflowDecisionAdmission(),
-                        describeAgentTools: (node, binding, caller, agent) => this.sessionManager.describeWorkflowAgentTools(node, binding, caller, agent),
-                        testMode: workflowTestModeFromEnv(),
-                        resolveAgent: createWorkflowAgentResolver({
-                            catalog: this._catalog,
-                            deploymentAgents: () => ({ userAgents: [...this._rawLoadedAgents], systemAgents: [...this._loadedSystemAgents] }),
-                        }),
-                    };
-                },
+                spawnChildHost: createWorkflowHost,
                 // This worker's agent host.
                 agentNodes: milestone.workflowMilestoneAgentNodes({
                     catalog: this._catalog,
@@ -1458,6 +2138,13 @@ export class PilotSwarmWorker {
                     // Review L4: each child's client borrows this worker's provider, catalog and fact store.
                     shared: this._provider && this._catalog && this.factStore
                         ? { provider: this._provider, catalog: this._catalog, factStore: this.factStore } : null,
+                    noteSessionSandboxKind: (sessionId, lifetimeId, kind) =>
+                        this.sessionManager.noteSessionSandboxKind(sessionId, lifetimeId, kind),
+                    resolveChildToolsSandbox: (parentSessionId, childOwner, parentLifetimeId) =>
+                        this.sessionManager.resolveChildToolsSandboxForSpawn(parentSessionId, {
+                            childOwner,
+                            ...(parentLifetimeId ? { parentLifetimeId } : {}),
+                        }),
                 }),
             });
         }
@@ -1474,6 +2161,38 @@ export class PilotSwarmWorker {
                 storeUrl: storage.duroxide.url,
             });
             this.registerTools(sweeperTools);
+
+            // Auto-register Sandbox Manager cleanup tools ONLY when the manager is
+            // planned on this Worker (non-null ToolsSandbox provider + management
+            // agents enabled + CMS workflow store). Passing `workflowHost` from
+            // `createWorkflowHost` wires both `tools_sandbox_cleanup_ensure` and
+            // `tools_sandbox_cleanup_status` (with `readLatestMarkedRun` and the
+            // controller probe). Never pass test-only `loaderOptions`.
+            if (
+                this._catalog.workflowStore
+                && !(this.config as any).disableManagementAgents
+                && this._hasNonNullToolsSandboxProvider()
+            ) {
+                const cleanupManagerClient = new Client(this._provider);
+                const cleanupWorkflowHost = this.factStore
+                    ? await createWorkflowHost(cleanupManagerClient)
+                    : {
+                        store: this._catalog.workflowStore(),
+                        catalog: this._catalog,
+                        duroxideClient: cleanupManagerClient,
+                        scripts: workflowScriptSettings.enabled,
+                        stepKinds: workflowStepKinds,
+                    };
+                const cleanupManagerTools = createToolsSandboxCleanupManagerTools({ catalog: this._catalog, workflowHost: cleanupWorkflowHost, fleetPool: this._workerPool });
+                this.registerTools(cleanupManagerTools);
+                const cleanupCatalog = this._catalog;
+                this._ensureToolsSandboxCleanup = async () => {
+                    const manager = await cleanupCatalog.getSession(SANDBOX_MANAGER_SESSION_ID);
+                    if (!manager) return;
+                    await ensureToolsSandboxCleanup({ catalog: cleanupCatalog, workflowHost: cleanupWorkflowHost, fleetPool: this._workerPool },
+                        { durableSessionId: SANDBOX_MANAGER_SESSION_ID, lifetimeId: manager.lifetimeId });
+                };
+            }
         }
 
         // Auto-register artifact tools (blob storage or local filesystem)
@@ -1609,6 +2328,9 @@ export class PilotSwarmWorker {
         this._stopRequested = true;
         // Before the runtime drain: a turn the drain cancels from here on is cut, not saved (session-proxy runTurn).
         this.sessionManager.beginDrain();
+        if (typeof this._abortToolsSandboxCleanupPasses === "function") {
+            this._abortToolsSandboxCleanupPasses("Worker stopping.");
+        }
         this._stopProviderPolling();
         if (this._evictionTimer) {
             clearInterval(this._evictionTimer);
@@ -1628,23 +2350,24 @@ export class PilotSwarmWorker {
             this._eventLoopHist.disable();
             this._eventLoopHist = null;
         }
+        const rawShutdownTimeoutMs = Number.parseInt(
+            process.env.PILOTSWARM_WORKER_SHUTDOWN_TIMEOUT_MS || "",
+            10,
+        );
+        const shutdownTimeoutMs = Number.isFinite(rawShutdownTimeoutMs) && rawShutdownTimeoutMs >= 0
+            ? rawShutdownTimeoutMs
+            : 5000;
         if (this.runtime) {
             // Native shutdown before startup settles can observe no runtime
             // and return, leaving a dispatcher that starts after its stores close.
             // Startup errors propagate through start(); teardown still runs.
             try { await this._runtimeStartup; } catch {}
-            const rawShutdownTimeoutMs = Number.parseInt(
-                process.env.PILOTSWARM_WORKER_SHUTDOWN_TIMEOUT_MS || "",
-                10,
-            );
-            const shutdownTimeoutMs = Number.isFinite(rawShutdownTimeoutMs) && rawShutdownTimeoutMs >= 0
-                ? rawShutdownTimeoutMs
-                : 5000;
             untrackDuroxideRuntime(this.runtime);
             await this.runtime.shutdown(shutdownTimeoutMs);
             this.runtime = null;
             this._runtimeStartup = null;
         }
+        this._toolsSandboxCleanupPassHandler = null;
         // Stop fetching first, then let any already-admitted bootstrap finish
         // while the catalog/provider it uses are still open.
         await this._providerReconciliation;
@@ -1658,6 +2381,13 @@ export class PilotSwarmWorker {
             this.sessionManager.setTurnControlHub(null);
             await this._turnControlHub.stop();
             this._turnControlHub = null;
+        }
+        if (typeof this._awaitInFlightToolsSandboxCleanupPasses === "function") {
+            await this._awaitInFlightToolsSandboxCleanupPasses(shutdownTimeoutMs);
+        }
+        // TLA+: docs/formal/tools-sandbox/ToolsSandboxCancelDrain.tla AwaitCancelMarks, CloseCatalog
+        if (typeof this._awaitPendingToolsSandboxCancelMarks === "function") {
+            await this._awaitPendingToolsSandboxCancelMarks(Math.min(shutdownTimeoutMs, 5_000));
         }
         if (this._catalog) {
             try { await this._catalog.close(); } catch {}
@@ -1679,6 +2409,7 @@ export class PilotSwarmWorker {
         }
         this._provider = null;
         this._started = false;
+        this._loggedDisabledMgmtWithProviderError = false;
     }
 
     /**
@@ -1710,6 +2441,9 @@ export class PilotSwarmWorker {
         this._stopRequested = true;
         // Before the runtime drain: a turn the drain cancels from here on is cut, not saved (session-proxy runTurn).
         this.sessionManager.beginDrain();
+        if (typeof this._abortToolsSandboxCleanupPasses === "function") {
+            this._abortToolsSandboxCleanupPasses("Worker draining.");
+        }
         this._stopProviderPolling();
         const rawDrainMs = Number.parseInt(process.env.PILOTSWARM_WORKER_SHUTDOWN_TIMEOUT_MS || "", 10);
         const drainBudgetMs = Number.isFinite(rawDrainMs) && rawDrainMs >= 0 ? rawDrainMs : 60_000;
@@ -1805,6 +2539,7 @@ export class PilotSwarmWorker {
                 }
             });
         }
+        // TLA+: docs/formal/tools-sandbox/ToolsSandboxCancelDrain.tla AwaitCancelMarks, CloseCatalog
         await bounded("closing the worker", () => this.stop());
     }
 
@@ -1848,7 +2583,7 @@ export class PilotSwarmWorker {
         });
         // Deployment-registered tools already have deployment-wide selectable semantics.
         const tools = new Map(this.toolRegistry);
-        if (tools.size) sources.push({ id: "static:registered-tools", name: "Deployment tools", source: "static", scope: "shared",
+        if (tools.size) sources.push({ id: STATIC_REGISTERED_TOOLS_SOURCE_ID, name: "Deployment tools", source: "static", scope: "shared",
             revision: capabilityHash([...tools.values()].map(t => ({ name: t.name, description: t.description, parameters: t.parameters }))),
             tools, mcpServers: {}, artifacts: [...tools.values()].map(t => ({ kind: "tool", name: t.name, description: t.description ?? "" })) });
         return sources;
@@ -1873,6 +2608,7 @@ export class PilotSwarmWorker {
         this._rawLoadedAgents.length = 0;
         this._loadedAgents.length = 0;
         this._loadedSystemAgents.length = 0;
+        this._loadedSystemWorkflows?.clear();
         this._availableBundledAgents.clear();
         for (const key of Object.keys(this._loadedMcpServers)) delete this._loadedMcpServers[key];
         for (const key of Object.keys(this._agentMcpServers)) delete this._agentMcpServers[key];
@@ -1998,7 +2734,9 @@ export class PilotSwarmWorker {
                         this.toolRegistry.keys(),
                     );
                     if (collision) {
-                        throw new Error(`package tool "${collision}" conflicts with a reserved platform or deployment tool`);
+                        pkg.status = "error";
+                        pkg.error = `package tool name is reserved: package tool "${collision}" conflicts with a reserved platform or deployment tool`;
+                        continue;
                     }
                     const ownMap = new Map<string, Tool<any>>();
                     for (const tool of tools) {
@@ -2028,7 +2766,9 @@ export class PilotSwarmWorker {
                         this.toolRegistry.keys(),
                     );
                     if (collision) {
-                        throw new Error(`package tool "${collision}" conflicts with a reserved platform or deployment tool`);
+                        pkg.status = "error";
+                        pkg.error = `package tool name is reserved: package tool "${collision}" conflicts with a reserved platform or deployment tool`;
+                        continue;
                     }
                     const ownMap = new Map<string, Tool<any>>(tools.map((tool: any): [string, Tool<any>] => [String(tool.name), tool]));
                     if (ownMap.size > 0) packageToolsByPackage.set(pkg.packageId, ownMap);
@@ -2319,6 +3059,7 @@ export class PilotSwarmWorker {
                 blobStore: Boolean(this.blobStore),
                 enhancedFacts: Boolean(this.factStore && isEnhancedFactStore(this.factStore)),
                 graph: Boolean(this.graphStore),
+                [WORKER_CAPABILITY_TOOLS_SANDBOX_PROVIDERS_KEY]: this._nonNullToolsSandboxProviderIds(),
             },
             runtime: {
                 substrate: process.env.KUBERNETES_SERVICE_HOST ? "kubernetes" : "process",
@@ -2418,6 +3159,22 @@ export class PilotSwarmWorker {
         if (!(this.config as any).disableManagementAgents) {
             const mgmtDir = path.join(sdkPluginsDir, "mgmt");
             this._loadPluginDir(mgmtDir, "management");
+            // Load the system Workflow asset only when this
+            // Worker has a sandbox provider AND management agents are on so a
+            // broken asset can never break providerless Workers (the pass
+            // handler uses the static descriptor directly).
+            if (this._hasNonNullToolsSandboxProvider()) {
+                const workflows = (this._loadedSystemWorkflows ??= new Map());
+                for (const descriptor of SYSTEM_WORKFLOW_DESCRIPTORS) {
+                    workflows.set(descriptor.ref, loadSystemWorkflow(descriptor));
+                }
+            }
+        } else if (this._hasNonNullToolsSandboxProvider() && !this._loggedDisabledMgmtWithProviderError) {
+            this._loggedDisabledMgmtWithProviderError = true;
+            console.error(
+                "[PilotSwarmWorker] ToolsSandbox provider(s) are registered while disableManagementAgents is enabled; "
+                + "the Sandbox Manager and ToolsSandbox Cleanup Workflow will not start, so queued sandbox cleanups will not run.",
+            );
         }
 
         // ── Tier 3: SDK bundled default agents (policy opt-in) ───────
@@ -2453,6 +3210,13 @@ export class PilotSwarmWorker {
         }
         if (this.config.customAgents?.length) {
             for (const agent of this.config.customAgents) {
+                if (isReservedSystemAgentId((agent as AgentConfig).id) || isReservedSystemAgentName(agent.name)) {
+                    console.warn(
+                        `[PilotSwarmWorker] Agent "${agent.name}" uses a reserved SDK management system agent id or name; ignoring inline customAgents entry.`,
+                    );
+                    continue;
+                }
+                if (!this._meetsAgentRequirement(agent as AgentConfig)) continue;
                 const issues = validateAgentDefinition(agent);
                 if (issues.length > 0) {
                     throw new Error(`Invalid custom agent "${agent.name}": ${issues.map((issue) => issue.message).join("; ")}`);
@@ -2533,6 +3297,7 @@ export class PilotSwarmWorker {
         if (parts.length > 0) {
             console.log(`[PilotSwarmWorker] Loaded: ${parts.join("; ")}`);
         }
+        this._pluginsLoadedOnce = true;
     }
 
     /**
@@ -3009,6 +3774,11 @@ export class PilotSwarmWorker {
                 console.warn(`[PilotSwarmWorker] Ignoring bundled default agent ${agent.name}: optional bundled agents must be user-creatable named agents.`);
                 continue;
             }
+            if (isReservedSystemAgentId(agent.id) || isReservedSystemAgentName(agent.name)) {
+                console.warn(`[PilotSwarmWorker] Ignoring bundled default agent ${agent.name}: id or name is reserved for the SDK management tier.`);
+                continue;
+            }
+            if (!this._meetsAgentRequirement(agent)) continue;
             agent.namespace = "pilotswarm";
             agent.promptLayerKind = "app-agent";
             const key = normalizeAgentIdentity(agent.name);
@@ -3137,6 +3907,13 @@ export class PilotSwarmWorker {
             const agents = loadAgentFiles(agentsDir);
             for (const agent of agents) {
                 if (pinnedRevision && (agent.name === "default" || agent.system)) continue;
+                if (layer !== "management" && (isReservedSystemAgentId(agent.id) || isReservedSystemAgentName(agent.name))) {
+                    console.warn(
+                        `[PilotSwarmWorker] Agent "${agent.name}"${agent.id ? ` (id="${agent.id}")` : ""} is reserved for the SDK management tier; ignoring definition from ${absDir}.`,
+                    );
+                    continue;
+                }
+                if (!this._meetsAgentRequirement(agent)) continue;
                 agent.namespace = namespace;
                 if (agent.name !== "default" && !agent.system) source.artifacts.push({ kind: "agent", name: agent.name,
                     description: agent.description ?? "", body: agent.prompt, skills: agent.skills, tools: agent.tools ?? undefined,
@@ -3312,8 +4089,11 @@ export class PilotSwarmWorker {
             return;
         }
 
+        const eligibleSystemAgents = this._loadedSystemAgents.filter((agent) => this._meetsAgentRequirement(agent));
+        if (eligibleSystemAgents.length === 0) return;
+
         const overrideByAgent = new Map(overrides.map((override) => [override.agentId, override]));
-        for (const plan of resolveSystemAgentSessionPlans(this._loadedSystemAgents)) {
+        for (const plan of resolveSystemAgentSessionPlans(eligibleSystemAgents)) {
             if (!this._providerReconciliationEnabled) return;
             const override = overrideByAgent.get(plan.agent.id);
             const route = override ?? systemDefault;
@@ -3324,7 +4104,7 @@ export class PilotSwarmWorker {
             await startSystemAgents({
                 catalog: this._catalog,
                 duroxideClient,
-                agents: this._loadedSystemAgents,
+                agents: eligibleSystemAgents,
                 agentId: plan.agent.id,
                 defaultModel: route.model,
                 ...(route.reasoning ? { defaultReasoningEffort: route.reasoning as any } : {}),

@@ -1,8 +1,8 @@
 /**
- * Durable session orchestration v1.0.89: durable typed signals (`SessionSignalV1`),
- * O(1) KV signal buffering and deduplication, `wait_for_signal` (timed/indefinite
- * with interrupt-and-rearm), and `wait_for_any` (explicit first-winner races).
- * The prior behavior replays in orchestration_1_0_88/.
+ * Durable session orchestration v1.0.91: a queued session or Workflow message is
+ * rechecked on arrival and at its release, and a regeneration activity carries
+ * the request's mode.
+ * The prior behavior replays in orchestration_1_0_90/.
  *
  * Flat event loop backed by a KV FIFO work buffer:
  *   1. `createRuntime` builds the mutable runtime and runs startup gates.
@@ -30,7 +30,7 @@ import { DURABLE_SESSION_LATEST_VERSION } from "../orchestration-version.js";
 
 export { CURRENT_ORCHESTRATION_VERSION };
 
-export function* durableSessionOrchestration_1_0_90(
+export function* durableSessionOrchestration_1_0_91(
     ctx: any,
     input: OrchestrationInput,
 ): Generator<any, string, any> {

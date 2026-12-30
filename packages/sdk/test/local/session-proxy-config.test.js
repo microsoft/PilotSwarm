@@ -116,6 +116,7 @@ describe("runTurn config backfill", () => {
             async getSessionIdentity(sessionId) { return { mode: "default", provider: null, subject: null, rootSessionId: sessionId, identity: "default", binding: "ambient" }; },
             async getSession() { return { state: "pending" }; },
             async updateSession() {},
+            async requireSessionSandboxBinding(id) { return { sessionId: id, lifetimeId: `lt-${id}`, kind: "null", sandboxId: null, membershipState: "active" }; },
         };
         client.duroxideClient = {
             async startOrchestrationVersioned(_id, _name, input) {

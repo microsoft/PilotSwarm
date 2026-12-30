@@ -159,7 +159,7 @@ test("every CMS migration runs on every deployment, the identity ones included: 
     const all = migrations.map((m) => `${m.version}:${m.name}`);
     assert.ok(all.includes("0106:copilot_sdk_v2_flag"), "main's 0106 runs");
     assert.ok(all.includes("0110:session_events_after_seq_zero"), "main's 0110 runs");
-    for (const name of ["0114:reader_floor", "0115:logical_identities", "0116:identity_token_store", "0117:identity_eligibility", "0118:identity_sharing_levels"]) {
+    for (const name of ["0126:reader_floor", "0127:logical_identities", "0128:identity_token_store", "0129:identity_eligibility", "0130:identity_sharing_levels"]) {
         assert.ok(all.includes(name), `${name} runs on every deployment`);
     }
 });

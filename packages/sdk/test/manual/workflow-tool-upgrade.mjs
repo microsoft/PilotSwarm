@@ -26,7 +26,7 @@ try {
         const { createWorkflowToolExecutor } = await load("workflow/tool-executor");
         const { createCopilotClient } = await load("copilot-client");
         const { WORKFLOW_CONTROLLER_VERSION } = await load("workflow/controller-version");
-        assert.equal(WORKFLOW_CONTROLLER_VERSION, index === 2 ? "1.3.0" : "1.4.0");
+        assert.equal(WORKFLOW_CONTROLLER_VERSION, index === 2 ? "1.3.0" : "1.5.0");
         const home = join(root, String(index));
         const worker = new PilotSwarmWorker({ sessionStateDir: join(home, "sessions"), disableManagementAgents: true });
         const client = createCopilotClient({ env: { ...process.env, COPILOT_HOME: home }, logLevel: "error" });
@@ -238,7 +238,7 @@ try {
                 console.log("Build B: compatible lookup served. Changed store_note paused before dispatch; tools_changed received.");
                 await update({ operation: "readmit", pause_id: notice.pauseId, reason: "Accept the numeric input" });
                 assert.equal((await host.duroxideClient.waitForOrchestration(controllerInstanceId, 60_000)).status, "Completed");
-                assert.equal((await host.duroxideClient.getInstanceInfo(controllerInstanceId)).orchestrationVersion, "1.4.0");
+                assert.equal((await host.duroxideClient.getInstanceInfo(controllerInstanceId)).orchestrationVersion, "1.5.0");
                 const ended = await host.store.readRun(runId);
                 assert.equal(ended.terminalOutcome, "succeeded");
                 assert.deepEqual(ended.terminalOutput, { cursor: 42 });
@@ -246,7 +246,7 @@ try {
                 assert.equal(notices.length, 1);
                 assert.deepEqual(served, [["lookup_order", "served by 0"], ["lookup_order", "served by 1"],
                     ["lookup_order", "served by 1"], ["store_note", "served by 1"]]);
-                console.log("Build B: one notice and audit, handoff to 1.4.0, prefix once, interrupted lookup twice, store_note once, cursor 42, succeeded.");
+                console.log("Build B: one notice and audit, handoff to 1.5.0, prefix once, interrupted lookup twice, store_note once, cursor 42, succeeded.");
             });
         } finally {
             await sql.query(`DROP SCHEMA IF EXISTS "${cms}" CASCADE`);

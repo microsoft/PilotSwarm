@@ -37,6 +37,16 @@ import { validateCanvasAction, formatCanvasActionPrompt, createCanvasActionLimit
 import { shouldKeepSessionWarning } from "./session-errors.js";
 import { formatFifoOverflowItemNotice, normalizeFifoOverflowData } from "./fifo-overflow.js";
 import {
+    formatToolsSandboxRefusal,
+    formatToolsSandboxWorkspace,
+    isToolsSandboxRefusalCode,
+    readySandboxTab,
+    sandboxTabBlock,
+    sandboxTabWhenOff,
+    selectedSandboxChoice,
+    TOOLS_SANDBOX_FEATURE,
+} from "./tools-sandbox.js";
+import {
     computeLegacyLayout,
     getBaseSessionPaneHeight,
     getFocusLeftTarget,
@@ -62,6 +72,7 @@ import {
     selectChatLines,
     selectFileBrowserItems,
     selectChatOrderedArtifactIds,
+    selectSessionToolsSandbox,
     selectFileSessionIdsForScope,
     selectFilesScope,
     selectFilesView,
@@ -88,6 +99,7 @@ import {
 } from "./workflow-owner.js";
 import { sessionDefinitionFailure, sessionDefinitionReadKey } from "./workflow-session-definitions.js";
 import { workflowRerunPlanQuery, workflowRerunStartProblems } from "./workflow-rerun.js";
+import { fromStep, stepBefore } from "./session-steps.js";
 import { getTheme, listThemes } from "./themes/index.js";
 import { identityRefusalText, pickConnectedSessionRow, sessionSharingState, sharingDisabledDecision, SHARING_DISABLED_BY_IDENTITY_POLICY,
     IDENTITY_TOOL_CALLS_TAB, IDENTITY_TOOL_CALLS_LOAD_FAILED, identityToolCallsTabVisible, pickIdentityToolCallRow,
@@ -109,6 +121,13 @@ export const IDENTITY_WAKE_PROMPT = "Please retry the last step that needed my s
 function identityTokenRequestLive(request, now = Date.now()) {
     const expiresAt = Number(request?.expiresAt);
     return !(Number.isFinite(expiresAt) && expiresAt > 0) || expiresAt > now;
+}
+
+/** The ToolsSandbox admin operations load with the admin pane, not with the portal's startup code. */
+const loadToolsSandboxAdmin = () => import("./tools-sandbox-admin.js");
+
+function defaultSandboxRefused(options, error) {
+    return !options.toolsSandbox && ["SANDBOX_DELETED", "PROFILE_UNAVAILABLE"].includes(error?.code);
 }
 
 function supersedePreviewReads(previewReads, sessionId = null, filename = null) {
@@ -3459,6 +3478,8 @@ export class PilotSwarmUiController {
         if (!session || session.isGroup) return false;
         const status = String(session.status || "").toLowerCase();
         if (ACTIVE_DETAIL_SYNC_STATUSES.has(status)) return true;
+        // A restart changes the sandbox and not the session, so nothing else brings its state to the open details.
+        if (["stopping", "starting"].includes(session.toolsSandbox?.computeState) || this.getState().admin?.sandboxes?.restarts?.[sessionId]?.pending) return true;
         if (!this._lastDetailSyncedAt || !this._lastDetailSyncedAt.has(sessionId)) return true;
         return this._lastDetailSyncedAt.get(sessionId) !== sessionUpdatedAtMs(session);
     }
@@ -4438,9 +4459,25 @@ export class PilotSwarmUiController {
      * Open the Admin Console (replaces sessions+chat with the per-user
      * admin view) and refresh the user profile so the UI is current.
      */
+    syncToolsSandboxCapabilities() {
+        if (typeof this.transport.getToolsSandboxCapabilities !== "function") return null;
+        const caps = this.transport.getToolsSandboxCapabilities();
+        if (!caps || typeof caps !== "object") return null;
+        const next = {
+            hasManagedProviders: caps.hasManagedProviders === true,
+            hasAdminContributions: caps.hasAdminContributions === true,
+        };
+        const prev = this.getState().admin?.sandboxes?.capabilities;
+        if (!prev || prev.hasManagedProviders !== next.hasManagedProviders || prev.hasAdminContributions !== next.hasAdminContributions) {
+            this._patchAdminSandboxes({ capabilities: next });
+        }
+        return next;
+    }
+
     async openAdminConsole() {
         // One MODE at a time — see openBudget.
         if (this.getState().ui?.budgetOpen) this.closeBudget();
+        const sandboxCaps = this.syncToolsSandboxCapabilities();
         this.dispatch({ type: "admin/visibility", visible: true });
         this.dispatch({ type: "admin/connectedSessions", patch: { available: this._connectedSessionsAvailable() } });
         await this.refreshAdminProfile().catch(() => {});
@@ -4449,6 +4486,11 @@ export class PilotSwarmUiController {
         this.dispatch({ type: "admin/connectedSessions", patch: { available: this._connectedSessionsAvailable() } });
         if (this.getState().admin?.section === "features") void this.refreshFeatureFlags();
         if (this.getState().admin?.section === "motd") void this.refreshAdminMotds();
+        // For a person, the settings tree shows "My sandboxes" by their flag and list. An administrator always has it.
+        if (this.getState().admin?.section === "sandboxes"
+            || (sandboxCaps?.hasManagedProviders && !this.getState().admin?.profile?.isAdmin)) {
+            void this.refreshAdminToolsSandboxes().catch(() => {});
+        }
         void this.refreshAdminModelProviders().catch(() => {});
         void this.refreshAdminAgentPackages().catch(() => {});
     }
@@ -4972,6 +5014,178 @@ export class PilotSwarmUiController {
             // fetched minutes ago render as a dead fleet ("0 live").
             void this.refreshAdminWorkers().catch(() => {});
         }
+        if (section === "sandboxes") {
+            void this.refreshAdminToolsSandboxes().catch(() => {});
+        }
+    }
+
+    _patchAdminSandboxes(patch) {
+        this.dispatch({ type: "admin/sandboxes/patch", patch });
+    }
+
+    setAdminToolsSandboxPage(page) {
+        const next = typeof page === "string" && page ? page : "mine";
+        this._patchAdminSandboxes({ page: next });
+    }
+
+    /**
+     * An answer counts only for the question that is still open. `place`: what the answer fills. The function that comes back says
+     * whether no later question for this place was asked and, with `dialog`, whether the dialog it was asked in is still open.
+     */
+    openQuestion(place, { dialog = false } = {}) {
+        this._questions ??= {};
+        const number = this._questions[place] = (this._questions[place] || 0) + 1;
+        const dialogNow = () => `${this._closedDialogs || 0} ${this.getState().ui.modal?.type}`;
+        const asked = dialog ? dialogNow() : null;
+        return () => this._questions[place] === number && (!dialog || dialogNow() === asked);
+    }
+
+    async setAdminToolsSandboxIncludeDeleted(...args) {
+        return (await loadToolsSandboxAdmin()).setAdminToolsSandboxIncludeDeleted(this, ...args);
+    }
+
+    async dismissAdminToolsSandboxMutationError(...args) {
+        return (await loadToolsSandboxAdmin()).dismissAdminToolsSandboxMutationError(this, ...args);
+    }
+
+    async refreshAdminToolsSandboxes(options = {}) {
+        const state = this.getState();
+        const sb = state.admin?.sandboxes || {};
+        const includeDeleted = options.includeDeleted !== undefined
+            ? Boolean(options.includeDeleted)
+            : Boolean(sb.includeDeleted);
+        const isAdmin = Boolean(state.admin?.profile?.isAdmin);
+        const isOpen = this.openQuestion("adminSandboxes");
+        this._patchAdminSandboxes({ loading: true, error: null, includeDeleted });
+        try {
+            const caps = this.syncToolsSandboxCapabilities();
+            const nullDefs = { deployment: { kind: "null" }, user: null, effective: { kind: "null" } };
+            const [profilesRes, sandboxesRes] = await Promise.all([
+                typeof this.transport.listToolsSandboxProfiles === "function"
+                    ? this.transport.listToolsSandboxProfiles()
+                    : { profiles: [], defaults: nullDefs },
+                typeof this.transport.listToolsSandboxes === "function"
+                    ? this.transport.listToolsSandboxes({ includeDeleted })
+                    : { sandboxes: [] },
+            ]);
+            const defaults = profilesRes?.defaults || nullDefs;
+            let contributions = [];
+            let contributionsError = null;
+            const shouldFetchContributions = isAdmin
+                && typeof this.transport.listAdminContributions === "function"
+                && (!caps || caps.hasAdminContributions !== false);
+            if (shouldFetchContributions) {
+                try {
+                    const extRes = await this.transport.listAdminContributions();
+                    contributions = Array.isArray(extRes?.contributions) ? extRes.contributions : [];
+                } catch (extErr) {
+                    contributionsError = formatToolsSandboxRefusal(extErr);
+                }
+            }
+            if (!isOpen()) return { ok: true };
+            const list = Array.isArray(sandboxesRes?.sandboxes) ? sandboxesRes.sandboxes : [];
+            const selectedId = this.getState().admin?.sandboxes?.selectedSandboxId;
+            const stillPresent = Boolean(selectedId && list.some((row) => row.sandboxId === selectedId));
+            if (selectedId && !stillPresent) this.openQuestion("adminSandboxDetail");
+            this._patchAdminSandboxes({
+                loading: false,
+                error: null,
+                enabled: profilesRes?.enabled ?? null,
+                profiles: Array.isArray(profilesRes?.profiles) ? profilesRes.profiles : [],
+                defaults,
+                list,
+                selectedSandboxId: stillPresent ? selectedId : null,
+                ...(stillPresent ? {} : { detail: null, detailLoading: false, detailError: null }),
+                contributions,
+                contributionsLoading: false,
+                contributionsError,
+                fetchedAt: Date.now(),
+            });
+            if (stillPresent) {
+                await this.inspectAdminToolsSandbox(selectedId);
+            }
+            return { ok: true };
+        } catch (error) {
+            const refusal = formatToolsSandboxRefusal(error);
+            if (isOpen()) this._patchAdminSandboxes({ loading: false, error: refusal });
+            return { ok: false, error: refusal };
+        }
+    }
+
+    async inspectAdminToolsSandbox(sandboxId) {
+        const isOpen = this.openQuestion("adminSandboxDetail");
+        if (!sandboxId) {
+            this._patchAdminSandboxes({ selectedSandboxId: null, detail: null, detailLoading: false, detailError: null });
+            return { ok: true, detail: null };
+        }
+        if (typeof this.transport.getToolsSandbox !== "function") {
+            const refusal = formatToolsSandboxRefusal("Sandbox inspection is not available.");
+            this._patchAdminSandboxes({ detailLoading: false, detailError: refusal });
+            return { ok: false, error: refusal };
+        }
+        const shown = this.getState().admin?.sandboxes?.detail;
+        this._patchAdminSandboxes({
+            selectedSandboxId: sandboxId, detail: shown?.sandboxId === sandboxId ? shown : null, detailLoading: true, detailError: null,
+        });
+        try {
+            const detail = await this.transport.getToolsSandbox(sandboxId);
+            if (isOpen()) {
+                const current = this.getState().admin.sandboxes;
+                const wsLabel = formatToolsSandboxWorkspace(detail?.workspace).checkoutLabel;
+                const workspacesById = wsLabel
+                    ? { ...(current.workspacesById || {}), [sandboxId]: wsLabel }
+                    : (current.workspacesById || {});
+                this._patchAdminSandboxes({ detail, detailLoading: false, detailError: null, workspacesById });
+            }
+            return { ok: true, detail };
+        } catch (error) {
+            const refusal = formatToolsSandboxRefusal(error);
+            if (isOpen()) this._patchAdminSandboxes({ detailLoading: false, detailError: refusal });
+            return { ok: false, error: refusal };
+        }
+    }
+
+    async _runSandboxMutation(pending, run, { refreshOnVersionConflict = false, extra = null, op = null, unavailable = null } = {}) {
+        if (op && typeof this.transport[op] !== "function") {
+            return { ok: false, error: formatToolsSandboxRefusal(unavailable || "Action is not available.") };
+        }
+        this._patchAdminSandboxes({ mutation: { pending, error: null } });
+        try {
+            const out = await run();
+            this._patchAdminSandboxes({ mutation: { pending: null, error: null } });
+            return { ok: true, ...out, ...(extra || {}) };
+        } catch (error) {
+            const refusal = formatToolsSandboxRefusal(error);
+            this._patchAdminSandboxes({ mutation: { pending: null, error: refusal } });
+            if (refreshOnVersionConflict && refusal.code === "VERSION_CONFLICT") {
+                await this.refreshAdminToolsSandboxes();
+            }
+            return { ok: false, error: refusal, ...(extra || {}) };
+        }
+    }
+
+    async createAdminToolsSandbox(...args) {
+        return (await loadToolsSandboxAdmin()).createAdminToolsSandbox(this, ...args);
+    }
+
+    async detachAdminToolsSandboxSession(...args) {
+        return (await loadToolsSandboxAdmin()).detachAdminToolsSandboxSession(this, ...args);
+    }
+
+    async deleteAdminToolsSandbox(...args) {
+        return (await loadToolsSandboxAdmin()).deleteAdminToolsSandbox(this, ...args);
+    }
+
+    async retireAdminToolsSandbox(...args) {
+        return (await loadToolsSandboxAdmin()).retireAdminToolsSandbox(this, ...args);
+    }
+
+    async setAdminToolsSandboxDefault(...args) {
+        return (await loadToolsSandboxAdmin()).setAdminToolsSandboxDefault(this, ...args);
+    }
+
+    async invokeAdminContributionOperation(...args) {
+        return (await loadToolsSandboxAdmin()).invokeAdminContributionOperation(this, ...args);
     }
 
     /** Settings "Connected sessions": load the owner's session trees that hold their token. */
@@ -5546,12 +5760,17 @@ export class PilotSwarmUiController {
                     // here) keep the server's effective value and source.
                     const flags = data.flags.map(flag => flag.featureKey === featureKey ? updated : flag);
                     this.dispatch({ type: "admin/features", patch: { data: { ...data, flags } } });
+                    // Known at once, also when the refresh below fails. A setting for others does not say it: ask again.
+                    if (featureKey === TOOLS_SANDBOX_FEATURE) {
+                        this._patchAdminSandboxes({ enabled: features.mode === "mine" ? updated.effective : null });
+                    }
                 }
                 if (draft && this.getState().admin.features.drafts?.[draftKey] === draft) {
                     const drafts = { ...this.getState().admin.features.drafts };
                     delete drafts[draftKey];
                     this.dispatch({ type: "admin/features", patch: { drafts } });
                 }
+                if (featureKey === TOOLS_SANDBOX_FEATURE) void this.refreshAdminToolsSandboxes().catch(() => {});
                 await this.refreshFeatureFlags();
                 if (this._featureContext() === target) this.dispatch({ type: "admin/features", patch: { notice: "Setting saved." } });
             }
@@ -9984,7 +10203,14 @@ export class PilotSwarmUiController {
         this.scheduleSessionsRefresh(0);
     }
 
-    async createSession(options = {}) {
+    _formatCreateErrorStatus(error, fallback) {
+        if (isToolsSandboxRefusalCode(error?.code)) {
+            return formatToolsSandboxRefusal(error).summary;
+        }
+        return error?.message || String(error) || fallback;
+    }
+
+    async createSession(options = {}, { _captureError = null } = {}) {
         try {
             const requestOptions = this.applyActiveGroupDefault(options);
             let created = await this.transport.createSession(requestOptions);
@@ -9994,12 +10220,13 @@ export class PilotSwarmUiController {
             await this.openCreatedSession(created, requestOptions);
             return created;
         } catch (error) {
+            if (_captureError) _captureError.error = error;
             this._createRefusalStatus(error, "Failed to create session");
             return null;
         }
     }
 
-    async createSessionForAgent(agentName, options = {}) {
+    async createSessionForAgent(agentName, options = {}, { _captureError = null } = {}) {
         if (typeof this.transport.createSessionForAgent !== "function") {
             throw new Error("Named-agent session creation is not supported by this transport");
         }
@@ -10016,6 +10243,7 @@ export class PilotSwarmUiController {
             await this.openCreatedSession(created, requestOptions);
             return created;
         } catch (error) {
+            if (_captureError) _captureError.error = error;
             this._createRefusalStatus(error, "Failed to create session");
             return null;
         }
@@ -10025,7 +10253,7 @@ export class PilotSwarmUiController {
         const identityText = identityRefusalText(error);
         this.dispatch({
             type: "ui/status",
-            text: identityText ?? (error?.message || String(error) || fallback),
+            text: identityText ?? this._formatCreateErrorStatus(error, fallback),
             ...(identityText ? { code: error.code } : {}),
         });
     }
@@ -10035,7 +10263,7 @@ export class PilotSwarmUiController {
      * the definition, locked, gives the session its card and how to coordinate it, and asks it to greet the person and ask for
      * the inputs it needs. The model is the one chosen (else the deployment's default). Never throws: a refusal is a status.
      */
-    async createSessionForWorkflow(ref, options = {}) {
+    async createSessionForWorkflow(ref, options = {}, { _captureError = null } = {}) {
         if (typeof this.transport.createSessionForWorkflow !== "function") {
             this.dispatch({ type: "ui/status", text: "This connection cannot make a session for a Workflow." });
             return null;
@@ -10047,6 +10275,7 @@ export class PilotSwarmUiController {
                 ...(options.contextTier ? { contextTier: options.contextTier } : {}),
                 ...(options.groupId ? { groupId: options.groupId } : {}),
                 ...(options.visibility ? { visibility: options.visibility } : {}),
+                ...(options.toolsSandbox ? { toolsSandbox: options.toolsSandbox } : {}),
                 ...(typeof options.identityId === "string" && options.identityId ? { identityId: options.identityId } : {}),
             });
             const created = withRequestedIdentity(await this.transport.createSessionForWorkflow(ref, requestOptions), requestOptions);
@@ -10054,6 +10283,7 @@ export class PilotSwarmUiController {
             await this.openCreatedSession(created, requestOptions);
             return created;
         } catch (error) {
+            if (_captureError) _captureError.error = error;
             this._createRefusalStatus(error, "The session for the Workflow could not be made.");
             return null;
         }
@@ -10645,7 +10875,7 @@ export class PilotSwarmUiController {
      * it. `previousFocus` is threaded from the previous step because that step
      * is deliberately still up, so it cannot be recovered from focus state.
      */
-    async openSessionAgentPicker(options = {}, previousFocusOverride = null) {
+    async openSessionAgentPicker(options = {}, previousFocusOverride = null, defaultError = null) {
         const previousFocus = previousFocusOverride ?? this.getState().ui.focusRegion;
         const dismiss = () => {
             this.dispatch({ type: "ui/modal", modal: null });
@@ -10654,6 +10884,29 @@ export class PilotSwarmUiController {
             }
         };
 
+        const before = fromStep(this.getState().ui.modal);
+        const dialog = before?.kept?.dialog;
+        if (dialog) {
+            this.dispatch({ type: "ui/modal", modal: { ...dialog, ...before, error: null, tab: dialog.tab === "sandbox" ? "sandbox" : null, sessionOptions: options } });
+            await this._resumeSandboxTab();
+            return;
+        }
+        // The answers count only for the last Next, and only while its step is open with the same selection.
+        const asked = this.getState().ui.modal;
+        const isLastNext = this.openQuestion("sessionDialog");
+        const hasLeft = () => !isLastNext() || ["type", "items", "selectedIndex"].some((key) => this.getState().ui.modal?.[key] !== asked?.[key]);
+
+        // The sandboxes load beside the agents.
+        const refused = defaultError ? { force: true, mustChoose: true } : null;
+        let sandbox = null;
+        let isKnown;
+        const sandboxKnown = new Promise((resolve) => { isKnown = resolve; });
+        const sandboxRead = this._readSandboxTab((next) => {
+            sandbox = next;
+            isKnown();
+            this._patchSandboxTab(next);
+        }, { selection: options.toolsSandbox, ...refused });
+
         let agents = [];
         try {
             agents = typeof this.transport.listCreatableAgents === "function"
@@ -10661,6 +10914,7 @@ export class PilotSwarmUiController {
                 : [];
             this.rememberAgentTitles(agents);
         } catch (error) {
+            if (hasLeft()) return;
             // The previous step is deliberately still on screen. If the fetch
             // fails we own dismissing it — otherwise the flow strands on a step
             // whose Enter key has already been consumed.
@@ -10687,8 +10941,12 @@ export class PilotSwarmUiController {
         const allowGeneric = sessionPolicy?.creation?.allowGeneric ?? true;
         if (!Array.isArray(agents)) agents = [];
 
-        if (agents.length === 0 && workflowItems.length === 0
-            && (!allowGeneric || typeof this.transport.listBindableIdentities !== "function")) {
+        const listsIdentities = typeof this.transport.listBindableIdentities === "function";
+        const hasOnlyGeneric = agents.length === 0 && workflowItems.length === 0;
+        // Without agents, the dialog opens only for a person who has sandboxes. That is one question, or none if they are known to be off.
+        if (hasOnlyGeneric && allowGeneric && !listsIdentities && this.getState().admin?.sandboxes?.enabled !== false) await Promise.race([sandboxRead, sandboxKnown]);
+        if (hasLeft()) return;
+        if (!defaultError && hasOnlyGeneric && !(allowGeneric && (sandbox || listsIdentities))) {
             dismiss();
             if (!allowGeneric) {
                 this.dispatch({
@@ -10697,7 +10955,10 @@ export class PilotSwarmUiController {
                 });
                 return;
             }
-            await this.createSession(options);
+            const capture = { error: null };
+            const created = await this.createSession(options, { _captureError: capture });
+            if (created || this.getState().ui.modal || !defaultSandboxRefused(options, capture.error)) return;
+            await this.openSessionAgentPicker(options, previousFocus, capture.error);
             return;
         }
 
@@ -10778,11 +11039,15 @@ export class PilotSwarmUiController {
             ? this._agentPickerSort
             : AGENT_PICKER_DEFAULT_SORT;
         const items = buildAgentPickerItems(catalog, { query: "", sort, usage, genericItem, workflowItems });
+        if (hasLeft()) return;
 
         this.dispatch({
             type: "ui/modal",
             modal: {
                 type: "sessionAgentPicker",
+                ...before,
+                ...(defaultError ? { error: formatToolsSandboxRefusal(defaultError), tab: "sandbox", refused } : {}),
+                ...(sandbox ? { sandbox } : {}),
                 title: workflowItems.length ? "Select an agent or a Workflow for the new session" : "Select agent for new session",
                 catalog,
                 genericItem,
@@ -10804,7 +11069,7 @@ export class PilotSwarmUiController {
             },
         });
         this.dispatch({ type: "ui/status", text: "Select an agent and press Enter" });
-        if (identitySeq !== null) await this._loadPickerIdentities(identitySeq);
+        await Promise.all([this._loadSandboxTabDetail(), ...(identitySeq !== null ? [this._loadPickerIdentities(identitySeq)] : [])]);
     }
 
     /**
@@ -10909,7 +11174,11 @@ export class PilotSwarmUiController {
             : null;
         const allowGeneric = sessionPolicy?.creation?.allowGeneric ?? true;
         if (allowGeneric) {
-            await this.createSession(options);
+            const capture = { error: null };
+            await this.createSession(options, { _captureError: capture });
+            if (defaultSandboxRefused(options, capture.error) && !this.getState().ui.modal) {
+                await this.openSessionAgentPicker(options, null, capture.error);
+            }
             return;
         }
         if (typeof this.transport.listModels === "function") {
@@ -10933,17 +11202,20 @@ export class PilotSwarmUiController {
             return;
         }
 
+        const before = fromStep(this.getState().ui.modal);
+        const shownEffort = supported.includes(before?.kept?.reasoningEffort) ? before.kept.reasoningEffort : selectedEffort;
         const items = supported.map((effort) => ({
             id: effort,
             effort,
             label: effort,
             isDefault: selectedEffort === effort,
         }));
-        const selectedIndex = Math.max(0, items.findIndex((item) => item.id === selectedEffort));
+        const selectedIndex = Math.max(0, items.findIndex((item) => item.id === shownEffort));
         this.dispatch({
             type: "ui/modal",
             modal: {
                 type: "reasoningEffortPicker",
+                ...before,
                 title: sessionOptions?.mode === "switchModel"
                     ? `Switch reasoning for ${modelItem?.modelName || modelItem?.qualifiedName || "model"}`
                     : `Reasoning effort for ${modelItem?.modelName || modelItem?.qualifiedName || "model"}`,
@@ -10980,6 +11252,8 @@ export class PilotSwarmUiController {
             return;
         }
 
+        const before = fromStep(this.getState().ui.modal);
+        const shownTier = supported.includes(before?.kept?.contextTier) ? before.kept.contextTier : selectedTier;
         const items = supported.map((tier) => ({
             id: tier,
             tier,
@@ -10987,11 +11261,12 @@ export class PilotSwarmUiController {
             label: formatContextTierLabel(tier, modelItem?.contextWindowSizes?.[tier]),
             isDefault: selectedTier === tier,
         }));
-        const selectedIndex = Math.max(0, items.findIndex((item) => item.id === selectedTier));
+        const selectedIndex = Math.max(0, items.findIndex((item) => item.id === shownTier));
         this.dispatch({
             type: "ui/modal",
             modal: {
                 type: "contextTierPicker",
+                ...before,
                 title: `Context window for ${modelItem?.modelName || modelItem?.qualifiedName || "model"}`,
                 items,
                 selectedIndex,
@@ -11001,6 +11276,107 @@ export class PilotSwarmUiController {
             },
         });
         this.dispatch({ type: "ui/status", text: "Select a context window and press Enter" });
+    }
+
+    /**
+     * Reads what the tab "Sandbox" of the create-session dialog offers and calls `show` with each new state: loading, ready or
+     * error, or null when this person gets no tab. `force`: also ask when no provider is known, because a default was refused.
+     */
+    async _readSandboxTab(show, { selection = null, mustChoose = false, force = false } = {}) {
+        const isOpen = this.openQuestion("sandboxTab");
+        if (typeof this.transport.listToolsSandboxProfiles !== "function") return;
+        if (!force && this.syncToolsSandboxCapabilities()?.hasManagedProviders === false) return show(null);
+        const wasEnabled = () => this.getState().admin?.sandboxes?.enabled;
+        if (wasEnabled() && !force) show({ status: "loading" });
+        try {
+            // Off: no provider is asked, also for an administrator, whose list of profiles does not depend on the flag.
+            const flag = typeof this.transport.getToolsSandboxDefaults === "function"
+                ? await this.transport.getToolsSandboxDefaults().catch(() => null)
+                : null;
+            if (!isOpen()) return;
+            if (flag?.enabled === true && !force) show({ status: "loading" });
+            const isOff = flag?.enabled === false;
+            const sandboxesRead = !isOff && typeof this.transport.listToolsSandboxes === "function"
+                ? this.transport.listToolsSandboxes({ includeDeleted: false }) : Promise.resolve(null);
+            // Without the flag this list does not matter, and neither does its failure.
+            sandboxesRead.catch(() => {});
+            const profilesRes = isOff ? flag : await this.transport.listToolsSandboxProfiles();
+            if (!isOpen()) return;
+            // The server says whether this person turned "Tool sandboxes" on. No answer counts as off.
+            this._patchAdminSandboxes({ enabled: profilesRes?.enabled ?? null });
+            const sandboxNow = () => this.getState().ui.modal?.sandbox;
+            // A choice that the person made while the list was read again counts.
+            const chosen = () => selectedSandboxChoice(sandboxNow())?.selection ?? selection;
+            if (profilesRes?.enabled !== true) {
+                // Turned off after the person saw or named a sandbox: never the Worker without a word.
+                const wasThere = force || sandboxNow()?.status === "ready" || (chosen() && chosen().kind !== "null");
+                return show(wasThere ? sandboxTabWhenOff(chosen()) : null);
+            }
+            const sandboxes = (await sandboxesRead)?.sandboxes ?? [];
+            if (!isOpen()) return;
+            const profiles = Array.isArray(profilesRes.profiles) ? profilesRes.profiles : [];
+            const defaults = profilesRes.defaults || { deployment: { kind: "null" }, user: null, effective: { kind: "null" } };
+            this._patchAdminSandboxes({ profiles, defaults });
+            show(readySandboxTab({ profiles, sandboxes, defaults, selection: chosen(), mustChoose }));
+            await this._loadSandboxTabDetail();
+        } catch (error) {
+            if (!isOpen()) return;
+            // After a refusal, the dialog still has the list from before.
+            if (this.getState().ui.modal?.sandbox?.status === "ready") return;
+            const refusal = formatToolsSandboxRefusal(error);
+            // A person whose "Tool sandboxes" flag was off at the last answer gets no tab, not even its error.
+            show(wasEnabled() === false || refusal.code === "PORTAL_AUTH_REQUIRED" ? null : { status: "error", error: refusal });
+        }
+    }
+
+    /** Back in the create-session dialog and in "Switch model": the step before, with every choice kept. */
+    backInSessionDialog() {
+        const modal = stepBefore(this.getState().ui.modal);
+        if (modal) this.dispatch({ type: "ui/modal", modal });
+    }
+
+    _patchSandboxTab(sandbox) {
+        const modal = this.getState().ui.modal;
+        if (modal?.type !== "sessionAgentPicker") return;
+        const { sandbox: _before, tab: _tab, ...rest } = modal;
+        this.dispatch({ type: "ui/modal", modal: sandbox ? { ...modal, sandbox } : rest });
+    }
+
+    /** A dialog that comes back reads what it had not finished reading. `modal.refused`: how to read after a refusal, also with Retry. */
+    _resumeSandboxTab() {
+        const { sandbox, sessionOptions, refused } = this.getState().ui.modal;
+        return sandbox?.status === "ready" ? this._loadSandboxTabDetail()
+            : this._readSandboxTab((next) => this._patchSandboxTab(next), { selection: sessionOptions?.toolsSandbox, ...refused });
+    }
+
+    retrySandboxTab() {
+        this._patchSandboxTab({ status: "loading" });
+        return this._resumeSandboxTab();
+    }
+
+    /** `tab`: "agent" or "sandbox". */
+    showSessionDialogTab(tab) {
+        const modal = this.getState().ui.modal;
+        if (modal?.type === "sessionAgentPicker" && modal.sandbox) this.dispatch({ type: "ui/modal", modal: { ...modal, tab } });
+    }
+
+    async selectSandboxTabChoice(id) {
+        const modal = this.getState().ui.modal;
+        if (modal?.type !== "sessionAgentPicker" || !modal.sandbox?.choices?.some((choice) => choice.id === id)) return;
+        // A refusal of the choice before says nothing about this one.
+        const error = isToolsSandboxRefusalCode(modal.error?.code) ? null : modal.error;
+        this.dispatch({ type: "ui/modal", modal: { ...modal, error, sandbox: { ...modal.sandbox, selectedId: id, detail: null } } });
+        await this._loadSandboxTabDetail();
+    }
+
+    /** The folder, the members and the commands of the selected Shared sandbox. */
+    async _loadSandboxTabDetail() {
+        const isOpen = this.openQuestion("sandboxTabDetail", { dialog: true });
+        const { sandboxId } = selectedSandboxChoice(this.getState().ui.modal?.sandbox) ?? {};
+        if (!sandboxId || typeof this.transport.getToolsSandbox !== "function") return;
+        const detail = await this.transport.getToolsSandbox(sandboxId)
+            .then((value) => ({ value }), (error) => ({ error: formatToolsSandboxRefusal(error) }));
+        if (isOpen()) this._patchSandboxTab({ ...this.getState().ui.modal.sandbox, detail });
     }
 
     /**
@@ -13054,6 +13430,7 @@ export class PilotSwarmUiController {
     closeModal() {
         const modal = this.getState().ui.modal;
         if (!modal) return;
+        this._closedDialogs = (this._closedDialogs || 0) + 1;
         this.dispatch({ type: "ui/modal", modal: null });
         if (modal.type === "themePicker" && modal.currentThemeId) {
             this.dispatch({ type: "ui/theme", themeId: modal.currentThemeId });
@@ -13183,6 +13560,13 @@ export class PilotSwarmUiController {
         if (modal.type === "help") {
             const current = Math.max(0, Number(modal.selectedIndex) || 0);
             this.dispatch({ type: "ui/modalSelection", index: Math.max(0, current + delta) });
+            return;
+        }
+        if (modal.type === "sessionAgentPicker" && modal.sandbox && modal.tab === "sandbox") {
+            const choices = modal.sandbox.choices ?? [];
+            const current = choices.findIndex((choice) => choice.id === modal.sandbox.selectedId);
+            const next = current < 0 ? (delta > 0 ? 0 : choices.length - 1) : (current + delta + choices.length) % choices.length;
+            void this.selectSandboxTabChoice(choices[next]?.id);
             return;
         }
         if (!Array.isArray(modal.items) || modal.items.length === 0) return;
@@ -13430,6 +13814,12 @@ export class PilotSwarmUiController {
                 });
                 return;
             }
+            const block = sandboxTabBlock(modal.sandbox);
+            if (block) {
+                this.showSessionDialogTab("sandbox");
+                this.dispatch({ type: "ui/status", text: block });
+                return;
+            }
             // Every create from the picker names the selected identity, the default included. A list that could not be
             // read, or an identity the row may not use, creates nothing: no other identity is assumed.
             let identityOptions = {};
@@ -13442,29 +13832,47 @@ export class PilotSwarmUiController {
                 identityOptions = { identityId: view.selectedId };
             }
             const previousFocus = modal.previousFocus;
-            const sessionOptions = modal.sessionOptions || {};
+            const modalSnapshot = { ...modal, error: null };
+            const selection = selectedSandboxChoice(modal.sandbox)?.selection;
+            const sessionOptions = { ...(modal.sessionOptions || {}), ...(selection ? { toolsSandbox: selection } : {}) };
+            // Close immediately (matching main's New session UX for Worker and
+            // happy-path users); reopen with preserved choices and coded refusal if create fails.
             this.dispatch({ type: "ui/modal", modal: null });
             if (previousFocus) {
                 this.setFocus(previousFocus);
             }
+            const capture = { error: null };
+            let created = null;
             if (!item || item.kind === "generic") {
-                await this.createSession({ ...sessionOptions, ...identityOptions });
-                return;
+                created = await this.createSession({ ...sessionOptions, ...identityOptions }, { _captureError: capture });
+            } else if (item.kind === "workflow") {
+                // Stage 2.3 (P2, D8): a package's Workflow Definition: a session that runs it, on the model chosen in the model step
+                // (else the deployment's default; the card's suggestion is shown, never applied unasked).
+                created = await this.createSessionForWorkflow(item.ref, { ...sessionOptions, ...identityOptions }, { _captureError: capture });
+            } else {
+                created = await this.createSessionForAgent(item.agentName, {
+                    ...sessionOptions,
+                    ...(item.title ? { title: item.title } : {}),
+                    ...(item.splash ? { splash: item.splash } : {}),
+                    ...(item.splashMobile ? { splashMobile: item.splashMobile } : {}),
+                    ...(item.initialPrompt ? { initialPrompt: item.initialPrompt } : {}),
+                    ...identityOptions,
+                }, { _captureError: capture });
             }
-            // Stage 2.3 (P2, D8): a package's Workflow Definition: a session that runs it, on the model chosen in the model step
-            // (else the deployment's default; the card's suggestion is shown, never applied unasked).
-            if (item.kind === "workflow") {
-                await this.createSessionForWorkflow(item.ref, { ...sessionOptions, ...identityOptions });
-                return;
+            if (!created && capture.error && !this.getState().ui.modal) {
+                const isAboutSandbox = isToolsSandboxRefusalCode(capture.error.code);
+                const refusal = isAboutSandbox || (sessionOptions.toolsSandbox && sessionOptions.toolsSandbox.kind !== "null")
+                    ? formatToolsSandboxRefusal(capture.error)
+                    : { code: null, message: capture.error?.message || "Failed to create session", retryable: false, retryHint: null };
+                const refused = isAboutSandbox ? { force: true, mustChoose: defaultSandboxRefused(sessionOptions, refusal) } : modal.refused;
+                this.dispatch({
+                    type: "ui/modal",
+                    modal: { ...modalSnapshot, error: refusal, tab: isAboutSandbox ? "sandbox" : null, ...(refused ? { refused } : {}) },
+                });
+                if (isAboutSandbox) {
+                    await this._readSandboxTab((next) => this._patchSandboxTab(next), { selection: sessionOptions.toolsSandbox, ...refused });
+                } else await this._resumeSandboxTab();
             }
-            await this.createSessionForAgent(item.agentName, {
-                ...sessionOptions,
-                ...(item.title ? { title: item.title } : {}),
-                ...(item.splash ? { splash: item.splash } : {}),
-                ...(item.splashMobile ? { splashMobile: item.splashMobile } : {}),
-                ...(item.initialPrompt ? { initialPrompt: item.initialPrompt } : {}),
-                ...identityOptions,
-            });
             return;
         }
         if (modal.type === "logFilter") {
@@ -16070,12 +16478,14 @@ export class PilotSwarmUiController {
         if (!confirmed) {
             const session = activeSession;
             const label = session?.title || sessionId.slice(0, 8);
+            const sandboxInfo = selectSessionToolsSandbox(state, sessionId);
+            const sandboxNote = sandboxInfo?.deleteImpactNote ? ` ${sandboxInfo.deleteImpactNote}` : "";
             this.dispatch({
                 type: "ui/modal",
                 modal: {
                     type: "confirm",
                     title: "Delete Session",
-                    message: `Delete session "${label}"? This action cannot be undone.`,
+                    message: `Delete session "${label}"?${sandboxNote} This action cannot be undone.`,
                     confirmLabel: "Delete",
                     action: "deleteSession",
                     sessionId,

@@ -745,7 +745,7 @@ async function harness(env, { wakeBackstopMs = 500, workerConcurrency = WORKER_S
         notifyParent: async () => { throw new Error("These workflows notify no parent."); },
         deleteSession: async sessionId => catalog.softDeleteSession(sessionId),
         wakeBackstopMs,
-        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.90" },
+        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.91" },
     });
     await runtime.start();
     return {
@@ -1126,7 +1126,7 @@ async function restartRuntimeOn(base) {
         notifyParent: async () => { throw new Error("These workflows notify no parent."); },
         deleteSession: async sessionId => base.catalog.softDeleteSession(sessionId),
         wakeBackstopMs: 500, 
-        sessionQueue: { ...sessionQueueTransport(base.client), version: async () => "1.0.90" },
+        sessionQueue: { ...sessionQueueTransport(base.client), version: async () => "1.0.91" },
     });
     await runtime.start();
     let running = true;

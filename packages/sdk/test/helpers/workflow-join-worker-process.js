@@ -42,7 +42,7 @@ async function start(message) {
         notifyParent: async () => { throw new Error("These workflows notify no parent."); },
         deleteSession: async sessionId => catalog.softDeleteSession(sessionId),
         wakeBackstopMs: Number.isSafeInteger(message.wakeBackstopMs) ? message.wakeBackstopMs : 500, 
-        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.90" },
+        sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.91" },
     });
     await runtime.start();
     // BC14: a build whose storage needs a root's name and pin gets them from that build's own registry (the default); an

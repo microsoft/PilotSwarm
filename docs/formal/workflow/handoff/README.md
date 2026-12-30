@@ -1,5 +1,8 @@
 # Workflow controller hand-off at continue-as-new
 
+Batch `ch5` checks the same for 1.5.0, which starts the scripts of a sandboxed Workflow in its sandbox: runs admitted at
+1.0.0 through 1.5.0 move to 1.5.0 and keep their admission features. A run admitted before 1.5.0 has no sandbox.
+
 Batch `ch4` checks that controllers admitted at 1.0.0 through 1.4.0 hand off to 1.4.0 without changing admission features.
 `Inv_Refresh` requires the new handler after a continuation. The pinned-target fault violates it.
 `wit.ch4-moves` reaches the transition from 1.3.0. The [readmission model](../orchestration/CORRESPONDENCE-tools.md) covers retry after this handoff.

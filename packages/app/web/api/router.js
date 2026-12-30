@@ -1,6 +1,7 @@
 import express from "express";
 import path from "node:path";
 import { API_VERSION, OPERATIONS, coerceQueryValue } from "pilotswarm-sdk/api";
+import { isToolsSandboxError, isToolsSandboxProviderError } from "pilotswarm-sdk";
 import { isCreateOperation, readRouteCreateInput } from "../identity-create-input.js";
 import { getAuthConfig } from "../auth.js";
 import { getPublicAuthContext } from "../auth/authz/engine.js";
@@ -51,7 +52,9 @@ const ERROR_STATUS_BY_CODE = {
     VALIDATION_FAILED: 400,
     CONFLICT: 409,
     SYSTEM_SESSION_PROTECTED: 409,
+    SYSTEM_WORKFLOW_LOCKED: 403,
     ORCHESTRATION_VERSION_RETIRED: 409,
+    INVALID_INPUT: 400,
     // Identity sessions. IDENTITY_SESSION_DENIED carries its own status
     // (403 refusal, 400 bad create request); creating with the gate off is 403.
     IDENTITY_SESSIONS_DISABLED: 403,
@@ -82,6 +85,41 @@ const ERROR_STATUS_BY_CODE = {
     WEBHOOK_OVERLOADED: 503,
 };
 
+// ToolsSandbox-specific status mapping applies ONLY to branded
+// ToolsSandboxError / ToolsSandboxProviderError instances so existing routes
+// (e.g. setSessionWorkspace returning 422 WORKSPACE_UNAVAILABLE) keep their
+// exact error.status unchanged.
+const TOOLS_SANDBOX_ERROR_STATUS_BY_CODE = {
+    INVALID_INPUT: 400,
+    FORBIDDEN: 403,
+    FEATURE_DISABLED: 403,
+    WORKSPACE_FORBIDDEN: 403,
+    WORKSPACE_NOT_FOUND: 404,
+    PROFILE_UNAVAILABLE: 409,
+    ALLOCATION_LOST: 409,
+    START_CHANGED: 409,
+    STALE_EPOCH: 409,
+    CATALOG_MISMATCH: 409,
+    CALL_CONFLICT: 409,
+    WORKSPACE_BUSY: 409,
+    WORKSPACE_MISMATCH: 409,
+    WORKSPACE_UNSUPPORTED: 409,
+    CALL_OUTCOME_UNKNOWN: 409,
+    SANDBOX_DELETED: 409,
+    SANDBOX_DETACHED: 409,
+    SANDBOX_NO_MEMBER: 409,
+    SANDBOX_IN_USE: 409,
+    IDEMPOTENCY_CONFLICT: 409,
+    VERSION_CONFLICT: 409,
+    NAME_IN_USE: 409,
+    OUTPUT_EXPIRED: 410,
+    SANDBOX_BINDING_MISSING: 500,
+    PROVIDER_UNAVAILABLE: 503,
+    WORKSPACE_UNAVAILABLE: 503,
+    SANDBOX_BUSY: 503,
+    RELEASE_UNCONFIRMED: 503,
+};
+
 // Domain/lifecycle errors the runtime throws with actionable, non-sensitive
 // messages. These are client errors (their message is the whole value), so
 // they keep their text; everything else that reaches 500 is treated as an
@@ -89,11 +127,15 @@ const ERROR_STATUS_BY_CODE = {
 const CLIENT_ERROR_MESSAGE = /must be|is required|cannot be|Unsupported|is not started|terminal orchestration|cannot accept new messages|not found|already|Unknown model|does not support reasoning effort|GitHub Copilot key/i;
 
 function statusForError(error) {
+    if (isToolsSandboxError(error) || isToolsSandboxProviderError(error)) {
+        const tsbxStatus = TOOLS_SANDBOX_ERROR_STATUS_BY_CODE[error.code];
+        if (tsbxStatus) return tsbxStatus;
+    }
     const byCode = ERROR_STATUS_BY_CODE[error?.code];
     if (byCode) return byCode;
     if (Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599) return error.status;
     const message = String(error?.message || "");
-    // A 0115 trigger RAISE that reached here unwrapped is a refusal, not a bad request.
+    // A 0127 trigger RAISE that reached here unwrapped is a refusal, not a bad request.
     if (/^IDENTITY_SESSION_(DENIED|IMMUTABLE):/.test(message)) return 403;
     if (/is not started|terminal orchestration|cannot accept new messages|already/i.test(message)) return 409;
     if (CLIENT_ERROR_MESSAGE.test(message)) return 400;
@@ -132,7 +174,7 @@ function sendError(res, error, fallbackStatus) {
 // (runtime.js "session:copy"), so this is defence in depth, not the gate.
 const ID_PARAM_KEYS = new Set([
     "sessionId", "parentSessionId", "childSessionId", "agentIdOrSessionId", "groupId",
-    "fromSessionId", "toSessionId",
+    "fromSessionId", "toSessionId", "sandboxId",
 ]);
 const SAFE_ID = /^[\w:.-]{1,200}$/;
 
@@ -156,17 +198,48 @@ function isAdminAuth(auth) {
     return role === "admin" || role === "anonymous";
 }
 
+const FORBIDDEN_OWN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 function collectParams(op, req) {
     const params = {};
+    const declaredBodyKeys = new Set();
     for (const [key, spec] of Object.entries(op.params || {})) {
         if (spec.in === "path") {
             params[key] = req.params[spec.name || key];
         } else if (spec.in === "query") {
-            // A strict param (an id) is read only as one string; a repeated or structured one stays invalid (protocol.js).
+            // A strict param (an id) is read only as one string; strictInt enforces positive decimal integers.
             const value = coerceQueryValue(req.query[key], spec.type, spec);
             if (value !== undefined) params[key] = value;
-        } else if (req.body && Object.prototype.hasOwnProperty.call(req.body, key)) {
-            params[key] = req.body[key];
+        } else {
+            declaredBodyKeys.add(key);
+            if (req.body && Object.prototype.hasOwnProperty.call(req.body, key)) {
+                params[key] = req.body[key];
+            }
+        }
+    }
+    // strictBody operations refuse any undeclared JSON body field with 400 INVALID_INPUT
+    // so HTTP and direct SDK surfaces enforce identical unknown-key rejections.
+    if (op.strictBody && req.body !== undefined && req.body !== null) {
+        if (typeof req.body !== "object" || Array.isArray(req.body)) {
+            throw Object.assign(new Error(`${op.name} request body must be a JSON object.`), { code: "INVALID_INPUT", status: 400 });
+        }
+        for (const key of Object.keys(req.body)) {
+            if (FORBIDDEN_OWN_KEYS.has(key) || !declaredBodyKeys.has(key)) {
+                throw Object.assign(new Error(`Unsupported ${op.name} field "${key}".`), { code: "INVALID_INPUT", status: 400 });
+            }
+        }
+    }
+    // strictQuery operations refuse any undeclared query parameter with 400 INVALID_INPUT.
+    if (op.strictQuery && req.query && typeof req.query === "object") {
+        const declaredQueryKeys = new Set(
+            Object.entries(op.params || {})
+                .filter(([, spec]) => spec.in === "query")
+                .map(([key]) => key),
+        );
+        for (const key of Object.keys(req.query)) {
+            if (FORBIDDEN_OWN_KEYS.has(key) || !declaredQueryKeys.has(key)) {
+                throw Object.assign(new Error(`Unsupported ${op.name} field "${key}".`), { code: "INVALID_INPUT", status: 400 });
+            }
         }
     }
     // Row 8: on a session update, identity selectors and owner keys are forwarded by raw presence (only those keys), so
@@ -305,6 +378,72 @@ export function createApiRouter({ runtime, requireAuth }) {
                     res.setHeader("Cache-Control", "no-store, max-age=0");
                 }
                 res.json({ ok: true, result: result === undefined ? null : result });
+            } catch (error) {
+                sendError(res, error);
+            }
+        });
+    }
+
+    // ── Trusted startup-registered host AdminContribution routes ────────
+    // Mounted under /api/v1/admin/extensions/<contributionId><op.path>.
+    // All body/query/path fields are preserved so inputSchema rejects unknown
+    // fields with 400 INVALID_INPUT before host authorize() or handler().
+    const adminRegistry = runtime.getAdminContributionRegistry?.() ?? null;
+    for (const binding of adminRegistry?.listRouteBindings?.() ?? []) {
+        const op = binding.operation;
+        const expressPath = binding.subPath.replace(/:([\w]+)/g, ":$1");
+        router[op.method.toLowerCase()](expressPath, async (req, res) => {
+            try {
+                if (!isAdminAuth(req.auth)) {
+                    sendError(res, Object.assign(new Error("This operation requires the admin role."), { code: "FORBIDDEN" }), 403);
+                    return;
+                }
+                const input = {};
+                if (req.body !== undefined && req.body !== null) {
+                    if (typeof req.body !== "object" || Array.isArray(req.body)) {
+                        sendError(res, Object.assign(new Error("Request body must be a JSON object."), { code: "INVALID_INPUT", status: 400 }), 400);
+                        return;
+                    }
+                    // Copy own keys safely and explicitly reject __proto__/constructor/prototype.
+                    for (const key of Object.keys(req.body)) {
+                        if (FORBIDDEN_OWN_KEYS.has(key)) {
+                            sendError(res, Object.assign(new Error(`Unsupported field "${key}".`), { code: "INVALID_INPUT", status: 400 }), 400);
+                            return;
+                        }
+                        input[key] = req.body[key];
+                    }
+                }
+                for (const [qKey, qVal] of Object.entries(req.query || {})) {
+                    if (FORBIDDEN_OWN_KEYS.has(qKey)) {
+                        sendError(res, Object.assign(new Error(`Unsupported field "${qKey}".`), { code: "INVALID_INPUT", status: 400 }), 400);
+                        return;
+                    }
+                    const spec = op.params?.[qKey];
+                    if (spec && spec.in === "query") {
+                        const coerced = coerceQueryValue(qVal, spec.type, spec);
+                        if (coerced !== undefined) input[qKey] = coerced;
+                    } else if (qVal !== undefined) {
+                        input[qKey] = qVal;
+                    }
+                }
+                for (const [key, spec] of Object.entries(op.params || {})) {
+                    if (spec.in === "path") {
+                        input[key] = req.params[spec.name || key];
+                    }
+                }
+                // Propagate request abort signal into host admin handlers.
+                const reqAbort = new AbortController();
+                const onClose = () => { if (!res.writableEnded) reqAbort.abort(); };
+                res.on("close", onClose);
+                try {
+                    const invoked = await runtime.call("invokeAdminOperation", { operation: op.name, input }, req.auth, { signal: reqAbort.signal });
+                    const unwrapped = invoked && typeof invoked === "object" && Object.prototype.hasOwnProperty.call(invoked, "result")
+                        ? invoked.result
+                        : invoked;
+                    res.json({ ok: true, result: unwrapped === undefined ? null : unwrapped });
+                } finally {
+                    res.off("close", onClose);
+                }
             } catch (error) {
                 sendError(res, error);
             }

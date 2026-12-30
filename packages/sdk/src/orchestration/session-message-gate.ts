@@ -3,7 +3,7 @@ import type { DurableSessionRuntime } from "./state.js";
 import { validClientMessageIds } from "./utils.js";
 
 /**
- * 1.0.90: recheck one queued session message or Workflow message for this session, now (a fresh activity call: an
+ * 1.0.91: recheck one queued session message or Workflow message for this session, now (a fresh activity call: an
  * earlier answer is never reused). True releases it. A refusal or a failed check drops it, with nothing recorded on
  * this session and nothing entered in its duplicate window (the activity records the fixed reason on the sender's when
  * one is known). `provenOlder`: an item without an admission that an older execution carried (in the FIFO, the pending
@@ -34,7 +34,7 @@ export function* recheckQueuedSessionMessageItem(
 }
 
 /**
- * An item an execution before 1.0.90 carried, which may hold follow-ups merged into it: released only between two
+ * An item an execution before 1.0.91 carried, which may hold follow-ups merged into it: released only between two
  * sessions of the ambient default identity (session-messages.ts bothAmbientDefault), otherwise quarantined.
  * TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla ReleasePending (OlderComposite, DefaultPair)
  */

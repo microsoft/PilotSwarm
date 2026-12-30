@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { SessionCatalog, SessionRow } from "./cms.js";
 import { formatOwnerLabel } from "./session-owner-utils.js";
 import { agentSender } from "./message-sender.js";
+import { enqueueGuardedSessionEvent } from "./workflow/system-workflow-policy.js";
 import { DEFAULT_IDENTITY_MODE, checkSessionInteraction, interactionAllowed, interactionParty, type SessionIdentity } from "./identity-sessions.js";
 import { IDENTITY_REGISTRY_MISMATCH, identityRegistry } from "./identity-registry.js";
 import { parseSessionOrchestrationPatch } from "./orchestration-version.js";
@@ -152,7 +153,7 @@ async function validateSessionMessageTarget(
     return targetRow;
 }
 
-// ── Queued-message admission (session orchestration 1.0.90) ────────────────────────────────────────────────────────
+// ── Queued-message admission (session orchestration 1.0.91) ────────────────────────────────────────────────────────
 // TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla (Send, Arrive, Take, Dispatch)
 
 /**
@@ -199,7 +200,7 @@ function decideOnParties(subject: { origin: string; kinds: QueuedSessionMessageK
 /**
  * Recheck one queued session message for its recipient, now: the admitting configuration (fingerprint), both sessions
  * live, and the interaction rule for each operation it can be. Never reuses an earlier answer. Returns the fixed refusal,
- * or null to release it. A legacy (pre-1.0.90) message is rechecked only when proven older (carried by an older
+ * or null to release it. A legacy (pre-1.0.91) message is rechecked only when proven older (carried by an older
  * execution); a fresh one without an admission is refused.
  */
 export async function recheckQueuedSessionMessage(catalog: { getSessionIdentity?(sessionId: string): Promise<SessionIdentity | null> } | null | undefined,
@@ -223,12 +224,12 @@ export async function recheckQueuedSessionMessage(catalog: { getSessionIdentity?
 /** One protected input of a dispatch, as the recipient's queue stored it. */
 export interface QueuedReleaseItem {
     clientMessageIds: string[]; sender: unknown; prompt: string | null; provenOlder: boolean;
-    /** An execution before 1.0.90 carried it, so follow-ups may be merged into its text. */
+    /** An execution before 1.0.91 carried it, so follow-ups may be merged into its text. */
     olderCarry?: boolean;
 }
 
 /**
- * Whether both sessions run as the ambient default identity. An execution or a sender before 1.0.90 knew no other, so
+ * Whether both sessions run as the ambient default identity. An execution or a sender before 1.0.91 knew no other, so
  * between two such sessions a message without an admission, or one carried with follow-ups merged into it, holds
  * nothing another identity owns: it is released under the ordinary pair rule instead of being lost at the upgrade.
  * TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla DefaultPair
@@ -246,7 +247,7 @@ type ReleaseCatalog = {
 const RELEASE_ROUNDS = 3;
 
 /**
- * Every protected input of one dispatch, decided together at one release boundary (1.0.90; identity model step A,
+ * Every protected input of one dispatch, decided together at one release boundary (1.0.91; identity model step A,
  * Security round 6). Each item keeps its own provenance and its own allow or deny; one refusal never denies another
  * item or the turn. Each round reads every party once in one statement and the configuration fingerprint, checks the
  * Workflow messages against their outbox rows, then reads the parties and the fingerprint again: a change in between
@@ -339,7 +340,7 @@ export async function decideQueuedRelease(catalog: ReleaseCatalog, store: Parame
 }
 
 /**
- * A Workflow send's message or a request state's request, at the recipient (1.0.90; Security round 5, finding 2): its
+ * A Workflow send's message or a request state's request, at the recipient (1.0.91; Security round 5, finding 2): its
  * outbox row must name this run, this recipient and this mode, and the delivery must still be allowed now
  * (store.deliveryReleaseRefusal: both sessions live, admitted under this configuration, the pair allowed). Every call
  * decides anew. Null releases it.
@@ -439,16 +440,22 @@ export async function sendInternalSessionMessage(
         crossOwnerPreamble +
         replyInstructions +
         `\nRequest body:\n${body}`;
-    runtime.beforeEnqueue?.();
-    await runtime.duroxideClient.enqueueEvent(
-        orchestrationId,
-        "messages",
-        JSON.stringify({
+    await enqueueGuardedSessionEvent({
+        markerReader: runtime.catalog.workflowStore?.() ?? null,
+        instanceId: orchestrationId,
+        sessionId: toSessionId,
+        knownSessionMarker: targetRow.systemRef,
+        beforeSend: runtime.beforeEnqueue,
+        send: () => runtime.duroxideClient.enqueueEvent(
+            orchestrationId,
+            "messages",
+            JSON.stringify({
             prompt: message, sender: sessionMessageSender(fromSessionId, senderRow),
             // TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla Send (the admission rides with the message)
             clientMessageIds: [sessionMessageAdmissionId(input.expectsResponse === true ? "request" : "send", fromSessionId)],
         }),
-    );
+        ),
+    });
     return { requestId };
 }
 
@@ -492,13 +499,19 @@ export async function replyInternalSessionMessage(
         `[SESSION_MESSAGE_RESPONSE request_id=${requestId} from=${fromSessionId}${relationTag} verdict=${verdict}]\n` +
         `${guidance}\n\n` +
         body;
-    runtime.beforeEnqueue?.();
-    await runtime.duroxideClient.enqueueEvent(
-        orchestrationId,
-        "messages",
-        JSON.stringify({
+    await enqueueGuardedSessionEvent({
+        markerReader: runtime.catalog.workflowStore?.() ?? null,
+        instanceId: orchestrationId,
+        sessionId: toSessionId,
+        knownSessionMarker: targetRow.systemRef,
+        beforeSend: runtime.beforeEnqueue,
+        send: () => runtime.duroxideClient.enqueueEvent(
+            orchestrationId,
+            "messages",
+            JSON.stringify({
             prompt: message, sender: sessionMessageSender(fromSessionId, senderRow),
             clientMessageIds: [sessionMessageAdmissionId("response", fromSessionId)],
         }),
-    );
+        ),
+    });
 }

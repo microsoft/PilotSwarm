@@ -1,5 +1,5 @@
 /**
- * The published identity eligibility snapshot on PostgreSQL (migration 0117, table identity_eligibility).
+ * The published identity eligibility snapshot on PostgreSQL (migration 0129, table identity_eligibility).
  *
  * @module
  */

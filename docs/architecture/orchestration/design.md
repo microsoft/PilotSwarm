@@ -311,24 +311,24 @@ id is not marked as seen. The session keeps running. Items that fit take
 exactly the same path as before. Other KV values the orchestration writes (the
 latest response, command responses) are not covered by this cap.
 
-### Regeneration activities carry the request's mode (1.0.90)
+### Regeneration activities carry the request's mode (1.0.91)
 
-1.0.90 schedules `runRegenSpawnDistiller` with `requestedMode: "llm"` (reached only for an llm request) and
+1.0.91 schedules `runRegenSpawnDistiller` with `requestedMode: "llm"` (reached only for an llm request) and
 `runRegenDistill` with the mode of the request it accepted (`"llm"` or `"deterministic"`). The activities use a
 model only for an explicit `"llm"`; an unmarked input, as every frozen handler (1.0.82–1.0.89) schedules it, gets the
 deterministic package and no distiller session. Duroxide compares each durable call's input on replay, so 1.0.89
 (main's signals release) is frozen in `orchestration_1_0_89/` exactly as main deployed it and in-flight 1.0.89
-sessions keep replaying on it. PR 457 builds had frozen a different 1.0.89 (the queued-message recheck, now in 1.0.90);
+sessions keep replaying on it. PR 457 builds had frozen a different 1.0.89 (the queued-message recheck, now in 1.0.91);
 an environment that ran one must be drained or reset before the merged build (`docs/developer/deploy/aks.md`).
 
-### Queued session messages are rechecked (1.0.90)
+### Queued session messages are rechecked (1.0.91)
 
 A session message (`send_session_message`, `reply_session_message`) is checked
 when it is sent, and it carries its admission in a client message id: its
 operation (`send`, `request` or `response`), the identity configuration
 fingerprint that admitted it, and the sending session
 (`session-message-admission.ts`). It is sent only to a session whose
-orchestration is 1.0.90 or later; an older or unknown version gets nothing, so
+orchestration is 1.0.91 or later; an older or unknown version gets nothing, so
 no worker drains it without the check. A Workflow send state's message and a
 request state's request are checked when they are queued
 (`store.deliveryReleaseRefusal`); their outbox row is their admission.
@@ -344,13 +344,13 @@ sender or two messages merged into one item by an older execution. A
 quarantined item is never released and never treated as ordinary input.
 
 Readable text is queued only for a recipient that rechecks it at its release: a
-session message is sent only to a 1.0.90 session, and a Workflow send outside
+session message is sent only to a 1.0.91 session, and a Workflow send outside
 the durable intake or a request state's request fails `unsupported_contract` for
 an older or unknown recipient, before anything is queued (`releaseCheckedVersion`).
 Nothing is added to such an item's text on arrival (no timer note, resume note or
 child digest), so the item's decision covers all of it.
 
-In 1.0.90 the recipient rechecks each such item in the `recheckSessionMessage`
+In 1.0.91 the recipient rechecks each such item in the `recheckSessionMessage`
 activity, each time a fresh call, so an earlier allow is never reused:
 
 - at its arrival (drain and the pre-dispatch sweep), before anything is taken
@@ -551,6 +551,40 @@ The same classifier handles both `runTurn` throws and `TurnResult` of type
 toward the same retry budget as thrown errors; returned authentication failures
 stop immediately with the fix-your-key guidance rather than entering retry.
 
+**The first message of a system agent (1.0.90)** has no last attempt, because the
+agent sets its timer in this turn. While `state.firstMessageOwed` is set, every
+failure of the table except the missing session state takes the "any other error"
+way, also a sign-in error and an error with `retryable: false`: an admin can
+correct the key or the model meanwhile. The pauses are 15 s, 30 s, 1, 2 and 4
+minutes, then 5 minutes each. The attempt is the same turn, kept in
+`state.ownedRetry`. The pause is a wait with the gate `first_message`, so commands
+go on, and a message starts the next attempt at once. The row has the state
+`error`, and its text gives the time of the next attempt. `session.error` comes
+once, after the third attempt. A change of the model starts the next attempt, and
+no other turn. A first message that began on an older version keeps its three
+attempts.
+
+A Stop of this turn is no answer to the message either. The message comes again
+after 5 minutes in the same way, as a turn with a new name. The parent hears of
+no failure, and the count of the attempts begins anew. The Stop of any other turn
+is final.
+
+**A schedule after a turn that failed for good (1.0.90, issue \#614).**
+`scheduleGoesOn` is the last step of every such turn. If the session has a `cron`
+or `cron_at` schedule, it arms the next wake-up as after a turn that worked: at
+its normal time, or after the rest of an interrupted interval. A failed wake-up of
+`cron_at` counts for `max_fires`. The status stays `error` until a turn works.
+A sub-agent tells its parent once when it begins to fail (`state.failureTold`),
+for every kind of failure but a sign-in error. It tells it again after a turn
+worked, or when a message came.
+
+**What a failed turn did (1.0.90).** An error result carries the schedule changes
+(`cron`, `cron_at`, set and cancel) and the folder changes that the tools accepted
+before the failure (`acceptedChanges` in `managed-session.ts`). They apply before
+the next attempt. So a cancelled schedule does not come back, and a schedule that
+the agent set is there. When a turn sets or cancels a schedule, a fire of the old
+one that still waits in the queue goes with it.
+
 #### Copilot runtime loss
 
 When the Copilot runtime child of a pooled client exits during a turn (an OOM
@@ -585,6 +619,12 @@ before the exit keeps its type. Before it returns, the worker:
 - drops the warm session (`invalidateWarmSession`, with a bounded destroy);
 - skips the snapshot commit and leaves the turn sentinel dirty, emitting
   `session.snapshot_unpublished { reason: "transport_loss" }`.
+
+A turn that ends with an error before its model ran (`notRun: true`, for example
+because its sandbox gave no answer) has nothing to save. It skips the commit in
+the same way, with the reason `not_run`. The orchestration keeps what came with
+the prompt for the next attempt, as after a gate refusal: held prompts, their
+images and the workspace notes (`modelGotPrompt` in `orchestration/turn.ts`).
 
 Other warm sessions on the same runtime are dropped when they are next used, by
 a turn or by a spawn or workflow capture. The idle eviction sweep, the one

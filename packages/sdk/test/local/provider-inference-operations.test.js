@@ -34,7 +34,7 @@ const LATEST_AT_PIN = "0095";
 const PROVIDER = "pio-provider";
 const MODEL = "pio-provider:decision-1";
 
-/** A root session row as a current writer inserts it: it names its identity and pin for exactly its id (CMS 0115). */
+/** A root session row as a current writer inserts it: it names its identity and pin for exactly its id (CMS 0127). */
 async function insertRootSession(pool, sessionId, sql, args) {
     const client = await pool.connect();
     try {

@@ -161,7 +161,7 @@ export function isIdentityBindError(error: unknown): error is IdentitySessionErr
 export const IDENTITY_ID_PATTERN = /^[a-z0-9-]{1,40}$/;
 const REFUSAL_CODE_PATTERN = /^[A-Z][A-Z0-9_]{2,63}$/;
 
-/** Legacy row sentinels (migration 0117); never registrable (ids have no "@"). The default one's pin target is "default". */
+/** Legacy row sentinels (migration 0129); never registrable (ids have no "@"). The default one's pin target is "default". */
 export const LEGACY_DEFAULT_IDENTITY = "@legacy-default";
 export const LEGACY_USER_IDENTITY = "@legacy-user";
 export const LEGACY_IDENTITY_SENTINELS = Object.freeze([LEGACY_DEFAULT_IDENTITY, LEGACY_USER_IDENTITY] as const);
@@ -241,7 +241,7 @@ export function discoveryContext(surface: IdentityBindContext["surface"], person
     return { surface, route: "discovery", restrictedClient: personSignedIn !== true };
 }
 
-/** REQ16: a root's stored record (migration 0115): its surface, and a person only where the portal verified one. */
+/** REQ16: a root's stored record (migration 0127): its surface, and a person only where the portal verified one. */
 export interface RootBindRecord {
     readonly surface: IdentityBindContext["surface"];
     readonly personSignedIn: boolean;
@@ -505,7 +505,7 @@ export interface SealedIdentityRegistry {
 export type IdentityLookup = Readonly<Pick<SealedIdentityRegistry, "fingerprint" | "implicit" | "interactionMode" | "ids" | "get"
     | "defaultIdentity" | "bindingOf" | "listBindable" | "resolveCreate" | "interaction">>;
 
-/** CMS-recorded mapping of legacy sentinels to registered identity ids (migration 0117 pin rule). */
+/** CMS-recorded mapping of legacy sentinels to registered identity ids (migration 0129 pin rule). */
 export type LegacyIdentityPins = Readonly<Partial<Record<LegacyIdentitySentinel, string | null>>>;
 
 function invalid(message: string): IdentitySessionError {

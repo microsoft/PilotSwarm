@@ -22,6 +22,8 @@ import type { IntakeAttemptDispatch, IntakeStimulus } from "./intake-machine.js"
 import { IntakeShapeError, intakeId, intakeObject } from "../workflow/intake.js";
 import { restoreWorkflowTurnFailure, type WorkflowTurnFailureReport } from "./workflow-turn-failure.js";
 
+export type TimerGate = "budget" | "workspace" | "first_message";
+
 export interface ActiveTimer {
     deadlineMs: number;
     originalDurationMs: number;
@@ -37,7 +39,7 @@ export interface ActiveTimer {
     /** Set by the provider-budget gate. See TurnResult's wait variant. */
     budget?: boolean;
     /** 1.0.80: the gate that created this wait. Read with timerGate(), which falls back to `budget`. */
-    gate?: "budget" | "workspace";
+    gate?: TimerGate;
     /** 1.0.89: waitId bound to a signal-timeout timer so stale fires are ignored. */
     waitId?: string;
 }
@@ -59,7 +61,7 @@ export interface InterruptedWaitTimer {
     /** A budget pause is re-derived by the next turn, never re-armed. */
     budget?: boolean;
     /** 1.0.80: a gate wait (budget or workspace) is never re-armed. */
-    gate?: "budget" | "workspace";
+    gate?: TimerGate;
 }
 
 export interface InterruptedCronTimer {
@@ -79,7 +81,7 @@ export interface BudgetStashedPrompt {
     attachments?: PromptAttachmentRef[];
     /** 1.0.80: who wrote the held prompt, also stamped on its stash-time user.message. */
     sender?: MessageSender;
-    /** 1.0.90: held by an older execution (input without queuedMessagesSeparated); a queued message among them is quarantined. */
+    /** 1.0.91: held by an older execution (input without queuedMessagesSeparated); a queued message among them is quarantined. */
     olderCarry?: boolean;
 }
 
@@ -117,7 +119,7 @@ export interface DurableSessionState {
     /** 1.0.81: the client message ids and sender of the carried pendingPrompt. */
     pendingClientMessageIds?: string[];
     pendingSender?: MessageSender;
-    /** 1.0.90: the pending prompt was carried by an older execution (OrchestrationInput.queuedMessagesSeparated). */
+    /** 1.0.91: the pending prompt was carried by an older execution (OrchestrationInput.queuedMessagesSeparated). */
     pendingPromptOlderCarry?: boolean;
     pendingRequiredTool?: string;
     pendingSystemPrompt?: string;
@@ -130,6 +132,10 @@ export interface DurableSessionState {
     subAgents: SubAgentEntry[];
     /** Child-side: first completion report already sent to the parent. */
     reportedFirstCompletionToParent: boolean;
+    /** 1.0.90: a system agent whose first message has not worked yet. It sets the agent's timer, so it is tried again until it works. */
+    firstMessageOwed: boolean;
+    /** Issue 614: the parent knows that this session fails. It hears of it again after a turn worked, or when a message came. */
+    failureTold: boolean;
 
     taskContext?: string;
     cronSchedule?: CronSchedule;
@@ -190,6 +196,13 @@ export interface DurableSessionState {
      * gets past the check, with the held prompts.
      */
     workspaceHeldNote?: string;
+    /** 1.0.90: the name of the turn that a gate refused. Its next try has it again, also when another message starts that try. */
+    heldTurnName?: string;
+    /**
+     * 1.0.90: the turns that can have run a command and that no conversation knows: they failed for good, or their prompts are still
+     * held. The newest is the last. The next turn has a name of its own, and its model gets the list of what these turns already ran.
+     */
+    earlierTurnNames: string[];
     /**
      * The workspace was cleared, and the worker that holds the session may
      * still have the old folder attached, with shells running in it. The
@@ -323,6 +336,8 @@ export interface DurableSessionState {
  * sender): the turn activity's result says so. It is absent otherwise (so the
  * owed retry of any other prompt keeps its shape), and in an input that 1.0.87 or older
  * wrote.
+ *
+ * 1.0.90: `turnName` is the lasting name of the turn. Its first attempt draws it, and it goes with the prompt that is kept.
  */
 export interface OwnedRetry {
     prompt: string;
@@ -336,6 +351,7 @@ export interface OwnedRetry {
     thrownTurnKey: string | null;
     fresh: boolean;
     promptRecorded?: true;
+    turnName?: string;
 }
 
 const OWNED_RETRY_KEYS = [
@@ -349,9 +365,9 @@ const OWNED_RETRY_KEYS = [
  */
 export function restoreOwnedRetry(raw: unknown, path = "$.ownedRetry"): OwnedRetry | null {
     if (raw === undefined) return null;
-    // Issue 513: `promptRecorded` is the one optional field. Only `true` is stored.
-    const recorded = raw !== null && typeof raw === "object" && Object.hasOwn(raw, "promptRecorded");
-    const value = intakeObject(raw, path, recorded ? [...OWNED_RETRY_KEYS, "promptRecorded"] : OWNED_RETRY_KEYS);
+    // The optional fields. Issue 513: of `promptRecorded`, only `true` is stored.
+    const [recorded, named] = ["promptRecorded", "turnName"].map((key) => raw !== null && typeof raw === "object" && Object.hasOwn(raw, key));
+    const value = intakeObject(raw, path, [...OWNED_RETRY_KEYS, ...(recorded ? ["promptRecorded"] : []), ...(named ? ["turnName"] : [])]);
     const fail = (field: string, message: string): never => { throw new IntakeShapeError(`${path}.${field}`, message); };
     if (typeof value.prompt !== "string" || value.prompt.length === 0) fail("prompt", "is not a prompt");
     if (typeof value.bootstrap !== "boolean") fail("bootstrap", "is not a boolean");
@@ -371,11 +387,19 @@ export function restoreOwnedRetry(raw: unknown, path = "$.ownedRetry"): OwnedRet
     if (value.fresh === true && (retryCount !== 0 || thrownTurnKey !== null)) fail("fresh", "is set on a retry with a count or a key");
     if (recorded && value.promptRecorded !== true) fail("promptRecorded", "is not true");
     return {
+        // First, so the end of the stored text stays as it was before 1.0.90.
+        ...(named ? { turnName: intakeId(value.turnName, `${path}.turnName`) } : {}),
         prompt: value.prompt as string, bootstrap: value.bootstrap as boolean, requiredTool: value.requiredTool as string | null,
         cycleOrigin: value.cycleOrigin as OwnedRetry["cycleOrigin"], clientMessageIds: [...(ids as string[])], sender,
         attachments: sanitizePromptAttachmentRefs(attachments), retryCount: retryCount as number, thrownTurnKey, fresh: value.fresh as boolean,
         ...(recorded ? { promptRecorded: true as const } : {}),
     };
+}
+
+/** A system agent's first message waits for its next attempt: the retry is owed, and its timer is armed. Nothing starts before it. */
+// TLA+: docs/formal/tools-sandbox/ToolsSandboxCleanupDriver.tla TurnFails
+export function gateHoldsTurn(state: DurableSessionState): boolean {
+    return state.ownedRetry !== null && timerGate(state.activeTimer) === "first_message";
 }
 
 /**
@@ -391,7 +415,8 @@ export function restoreOwnedRetry(raw: unknown, path = "$.ownedRetry"): OwnedRet
  * key, so it never adopts a saved turn. `promptRecorded` (issue 513): a
  * record step confirmed the opening prompt's record.
  */
-export function ownedRetryOverrides(retry: Partial<OrchestrationInput>, fresh = false, promptRecorded = false): Partial<OrchestrationInput> {
+export function ownedRetryOverrides(retry: Partial<OrchestrationInput>, fresh = false, promptRecorded = false,
+    turnName: string | null = null): Partial<OrchestrationInput> {
     const { prompt, bootstrapPrompt, requiredTool, cycleOrigin, clientMessageIds, sender, attachments, retryCount, thrownTurnKey, ...rest } = retry;
     const ownedRetry: OwnedRetry = {
         prompt: prompt ?? "", bootstrap: bootstrapPrompt === true, requiredTool: requiredTool || null, cycleOrigin: cycleOrigin ?? null,
@@ -399,6 +424,7 @@ export function ownedRetryOverrides(retry: Partial<OrchestrationInput>, fresh = 
         attachments: sanitizePromptAttachmentRefs(attachments), retryCount: fresh ? 0 : retryCount ?? 0,
         thrownTurnKey: fresh ? null : thrownTurnKey || null, fresh,
         ...(promptRecorded ? { promptRecorded: true as const } : {}),
+        ...(turnName ? { turnName } : {}),
     };
     // Checked whole (an empty prompt fails the execution), as its continue-as-new checks it again.
     return { ...rest, ownedRetry: restoreOwnedRetry(ownedRetry) } as Partial<OrchestrationInput>;
@@ -503,7 +529,9 @@ export interface DurableSessionRuntime {
      * attempt runs with them, sends that key again and takes the intake's
      * retry marker; every other attempt sends no earlier key.
      */
-    ownedRetryAttempt?: { retryCount: number; thrownTurnKey: string | null };
+    ownedRetryAttempt?: { retryCount: number; thrownTurnKey: string | null; turnName?: string };
+    /** 1.0.90: the lasting name of the turn in flight: that of its first attempt. Null until the first attempt starts. */
+    turnName?: string | null;
     /** 1.0.83 (design 5.5): the attempt in flight that carries the invocation, and what it reported so far; null when it carries none. */
     intakeAttempt?: { invocationId: string; dispatch: IntakeAttemptDispatch | null } | null;
     /** 1.0.89: set by drain() when MAX_DRAIN_PER_TURN was hit during a signal wait, so decide() re-drains for queued Stop/cancel first. */
@@ -532,7 +560,7 @@ export const WORKSPACE_RETRY_WAKE_PROMPT =
 
 /** The system-only turn after the agent's set_session_workspace; the worker adds the changed-cwd note. */
 /**
- * 1.0.90 (Security round 6): the one wake that runs in place of a queued message an older execution carried merged with
+ * 1.0.91 (Security round 6): the one wake that runs in place of a queued message an older execution carried merged with
  * its follow-ups (it cannot be split, so it is quarantined). Fixed text: it names no message and holds none of its text.
  */
 export const OLDER_CARRY_WAKE_PROMPT =
@@ -600,9 +628,9 @@ export function extraFoldersChangedNote(
 }
 
 /** The gate behind a wait result, a timer or an interrupted wait. `budget: true` is the pre-1.0.80 spelling. */
-export function timerGate(value: { gate?: unknown; budget?: unknown } | null | undefined): "budget" | "workspace" | undefined {
+export function timerGate(value: { gate?: unknown; budget?: unknown } | null | undefined): TimerGate | undefined {
     if (!value) return undefined;
-    if (value.gate === "workspace") return "workspace";
+    if (value.gate === "workspace" || value.gate === "first_message") return value.gate;
     if (value.gate === "budget" || value.budget === true) return "budget";
     return undefined;
 }
@@ -619,6 +647,10 @@ export function workspaceRetryDelayMs(step: number, retryAfterMs: unknown, sched
 }
 
 export const MAX_RETRIES = 3;
+/** The longest pause before the first message of a system agent is tried again. */
+export const MAX_RETRY_DELAY_SECONDS = 300;
+/** Turns that ran and failed for good, one after the other, while the same prompt was held. */
+export const EARLIER_TURNS_KEPT = 20;
 // Kept as a literal (not imported from child-budget.ts) so freezing 1.0.88 pins its replay-sensitive cap;
 // parity with WORKFLOW_CHILD_BUDGET_MAX is asserted in test/unit/spawn-agent-child-budget.test.mjs.
 export const MAX_SUB_AGENTS = 100;
@@ -780,6 +812,8 @@ export function createInitialState(input: OrchestrationInput, options: DurableSe
         pendingToolActions: input.pendingToolActions ? [...input.pendingToolActions] : [],
         subAgents: input.subAgents ? [...input.subAgents] : [],
         reportedFirstCompletionToParent: Boolean(input.reportedFirstCompletionToParent),
+        firstMessageOwed: input.firstMessageOwed ?? (input.isSystem === true && !input.iteration && Boolean(pendingPrompt)),
+        failureTold: input.failureTold === true,
 
         taskContext: input.taskContext,
         cronSchedule: input.cronSchedule ? { ...input.cronSchedule } : undefined,
@@ -804,6 +838,8 @@ export function createInitialState(input: OrchestrationInput, options: DurableSe
         workspaceStatus: input.workspaceStatus ? { ...input.workspaceStatus } : null,
         workspaceNotice: typeof input.workspaceNotice === "string" && input.workspaceNotice ? input.workspaceNotice : undefined,
         workspaceHeldNote: typeof input.workspaceHeldNote === "string" && input.workspaceHeldNote ? input.workspaceHeldNote : undefined,
+        heldTurnName: typeof input.heldTurnName === "string" && input.heldTurnName ? input.heldTurnName : undefined,
+        earlierTurnNames: Array.isArray(input.earlierTurnNames) ? input.earlierTurnNames.filter((name) => typeof name === "string" && name !== "") : [],
         workspaceReleasePending: input.workspaceReleasePending === true,
         workspaceRetry: input.workspaceRetry
             ? { step: input.workspaceRetry.step ?? 0, failures: { ...(input.workspaceRetry.failures ?? { workerNodeId: "", count: 0 }) } }

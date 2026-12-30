@@ -57,6 +57,11 @@ import {
     normalizeArtifactEntries,
     normalizeSessionPause,
 } from "./state.js";
+import {
+    buildSharedSandboxPreJoinSummary,
+    formatToolsSandboxWorkspace,
+    sandboxTabView,
+} from "./tools-sandbox.js";
 
 export const ACTIVE_HIGHLIGHT_BACKGROUND = "activeHighlightBackground";
 export const ACTIVE_HIGHLIGHT_FOREGROUND = "activeHighlightForeground";
@@ -1062,7 +1067,15 @@ function canPinSessionRow(session) {
     );
 }
 
-function buildSelectedSessionMetaRuns(session, mode) {
+function isViewerSessionOwner(state, session) {
+    const viewer = state?.auth?.principal?.provider && state?.auth?.principal?.subject
+        ? state.auth.principal
+        : (state?.admin?.profile?.provider && state?.admin?.profile?.subject ? state.admin.profile : null);
+    if (!viewer || !session?.owner?.provider || !session?.owner?.subject) return true;
+    return viewer.provider === session.owner.provider && viewer.subject === session.owner.subject;
+}
+
+function buildSelectedSessionMetaRuns(session, mode, state = null) {
     const runs = [];
     // Live regeneration chip: the orchestration publishes regenStage in
     // customStatus while the pipeline runs (archiving → distilling →
@@ -1093,6 +1106,22 @@ function buildSelectedSessionMetaRuns(session, mode) {
     if (compactionBadge) {
         if (runs.length > 0) runs.push({ text: " · ", color: "gray" });
         runs.push({ text: compactionBadge.text, color: compactionBadge.color });
+    }
+
+    const ts = session?.toolsSandbox;
+    const tsKind = ts?.kind || ts?.selection?.kind || "null";
+    if (ts && tsKind !== "null") {
+        const ownerMatch = isViewerSessionOwner(state, session);
+        const profiles = Array.isArray(state?.admin?.sandboxes?.profiles) ? state.admin.sandboxes.profiles : [];
+        const profileId = ts.profileId || ts.selection?.profileId || "";
+        const profileLabel = profiles.find((p) => p?.profileId === profileId)?.label || profileId || "profile";
+        const tsLabel = tsKind === "shared"
+            ? (ownerMatch && ts.sandboxName ? `Shared · ${ts.sandboxName}` : "Shared")
+            : `Dedicated · ${profileLabel}`;
+        const tsWarning = ts.membershipState === "detached"
+            || ts.membershipState === "revoked";
+        if (runs.length > 0) runs.push({ text: " · ", color: "gray" });
+        runs.push({ text: tsLabel, color: tsWarning ? "yellow" : "cyan" });
     }
 
     return runs;
@@ -4500,7 +4529,7 @@ export function selectChatPaneChrome(state, options = {}) {
     // Border top-right: status · model · context (mirrors the session-row meta),
     // with the live turn-progress label appended while a turn is running.
     const mode = state.connection?.mode || "local";
-    const metaRuns = buildSelectedSessionMetaRuns(session, mode);
+    const metaRuns = buildSelectedSessionMetaRuns(session, mode, state);
     const progressRuns = buildChatProgressTitleRuns(progress);
     const titleRight = progressRuns
         ? [...metaRuns, ...(metaRuns.length ? [{ text: " · ", color: "gray" }] : []), ...progressRuns]
@@ -5530,13 +5559,41 @@ export function selectAdminConsole(state) {
     // rows select a package).
     const motdReadable = canReadMotd(state);
     const connectedAvailable = admin.connectedSessions?.available === true;
-    const section = ["providers", "packages", "workers", "features", "appearance", "webhooks", ...(motdReadable ? ["motd"] : []), ...(connectedAvailable ? ["connected"] : [])].includes(admin.section) ? admin.section : "providers";
+    const sandboxesView = selectAdminSandboxes(state);
+    const sandboxPage = sandboxesView.page || "mine";
+    const sandboxContributions = isAdmin
+        ? sandboxesView.contributions.filter((c) => c?.view?.parentSection === "sandboxes")
+        : [];
+    const sandboxCaps = sandboxesView.capabilities || {};
+    // Without the "Tool sandboxes" flag, a person gets this entry only while they still have a sandbox (or the
+    // page is open). An administrator keeps it: the page holds the deployment default.
+    const sandboxesVisible = Boolean(
+        admin.section === "sandboxes"
+        || (sandboxesView.enabled === true && (sandboxCaps.hasManagedProviders || sandboxesView.profiles.length > 0
+            || ["dedicated", "shared"].includes(sandboxesView.defaults.effective?.kind)))
+        || (isAdmin && (sandboxCaps.hasManagedProviders || sandboxCaps.hasAdminContributions || sandboxContributions.length > 0))
+        || sandboxesView.sandboxes.some((s) => s?.state !== "deleted")
+        || sandboxesView.sessionSandboxes.some((s) => s.computeState !== "deleted" && !["detached", "revoked"].includes(s.membershipState)),
+    );
+    const section = ["providers", "sandboxes", "packages", "workers", "features", "appearance", "webhooks", ...(motdReadable ? ["motd"] : []), ...(connectedAvailable ? ["connected"] : [])].includes(admin.section) ? admin.section : "providers";
     const settingsTree = [
         { id: "appearance", kind: "section", depth: 0, label: "Appearance", selected: section === "appearance" },
         ...(connectedAvailable ? [{ id: "connected", kind: "section", depth: 0, label: "Connected sessions", selected: section === "connected" }] : []),
         { id: "providers", kind: "section", depth: 0, label: "Model Providers", selected: false },
         { id: "myProviders", kind: "subsection", depth: 1, label: "My Providers", selected: section === "providers" && providerPage === "mine" },
         ...(isAdmin ? [{ id: "sharedProviders", kind: "subsection", depth: 1, label: "Shared Providers", selected: section === "providers" && providerPage === "shared" }] : []),
+        ...(sandboxesVisible ? [
+            { id: "sandboxes", kind: "section", depth: 0, label: "Sandboxes", selected: false },
+            { id: "mySandboxes", kind: "subsection", depth: 1, label: "My sandboxes", selected: section === "sandboxes" && sandboxPage === "mine" },
+            ...sandboxContributions.map((contribution) => ({
+                id: `sandboxExt:${contribution.id}`,
+                kind: "subsection",
+                depth: 1,
+                label: contribution.view?.title || contribution.id,
+                contributionId: contribution.id,
+                selected: section === "sandboxes" && sandboxPage === `ext:${contribution.id}`,
+            })),
+        ] : []),
         { id: "features", kind: "section", depth: 0, label: "Feature flags", selected: section === "features" },
         { id: "webhooks", kind: "section", depth: 0, label: "Webhooks", selected: section === "webhooks" },
         { id: "agents", kind: "section", depth: 0, label: "Packages", selected: section === "packages" && !pkgState.selectedName },
@@ -5969,6 +6026,7 @@ export function selectAdminConsole(state) {
         packages: packagesView,
         workers: workersView,
         modelProviders,
+        sandboxes: sandboxesView,
         ghcpKey: {
             configured: Boolean(profile?.githubCopilotKeySet),
             targetConfigured,
@@ -6874,7 +6932,7 @@ export function selectStatusBar(state) {
     if (state.ui.modal?.type === "reasoningEffortPicker") {
         return {
             left: "Select reasoning effort for the new session",
-            right: "up/down move · enter create · esc cancel",
+            right: "up/down move · enter next · esc cancel",
         };
     }
     if (state.ui.modal?.type === "themePicker") {
@@ -10717,3 +10775,149 @@ export function selectPromptUploadInFlight(state, sessionId = state?.sessions?.a
         || (!sessionId && uploads[COMPOSER_UPLOAD_INTENT_SESSION_ID]?.count),
     );
 }
+
+export function selectSessionToolsSandbox(state, sessionId = state?.sessions?.activeSessionId || null) {
+    const session = sessionId ? state?.sessions?.byId?.[sessionId] : null;
+    const ts = session?.toolsSandbox || null;
+    const kind = ts?.kind || ts?.selection?.kind || "null";
+    const ownerMatch = isViewerSessionOwner(state, session);
+    const profiles = Array.isArray(state?.admin?.sandboxes?.profiles) ? state.admin.sandboxes.profiles : [];
+    const sandboxes = Array.isArray(state?.admin?.sandboxes?.list) ? state.admin.sandboxes.list : [];
+    const workspacesById = state?.admin?.sandboxes?.workspacesById || {};
+    const profileId = ts?.profileId || ts?.selection?.profileId || null;
+    const profileLabel = profileId ? (profiles.find((p) => p?.profileId === profileId)?.label || profileId) : null;
+    const selection = ts?.selection || (
+        kind === "dedicated"
+            ? { kind: "dedicated", profileId: profileId || "" }
+            : kind === "shared"
+                ? { kind: "shared", sandboxId: ownerMatch ? (ts?.sandboxId || "") : "" }
+                : { kind: "null" }
+    );
+    const visibleSandboxName = kind === "shared" && ownerMatch ? (ts?.sandboxName || null) : null;
+    const visibleSandboxId = kind === "shared" ? (ownerMatch ? (ts?.sandboxId ?? null) : null) : (ts?.sandboxId ?? null);
+    const label = kind === "null"
+        ? "Worker"
+        : kind === "dedicated"
+            ? `Dedicated · ${profileLabel || "profile"}`
+            : (visibleSandboxName ? `Shared · ${visibleSandboxName}` : "Shared");
+    const membershipState = ts?.membershipState || "active";
+    const computeState = kind === "null" ? null : (ts?.computeState ?? null);
+    const isDetached = membershipState === "detached" || membershipState === "revoked";
+    const matchedSandbox = kind === "shared" && ownerMatch && visibleSandboxId
+        ? sandboxes.find((s) => s?.sandboxId === visibleSandboxId) || null
+        : null;
+    const workspaceLabel = kind === "shared" && ownerMatch && visibleSandboxId
+        ? (workspacesById[visibleSandboxId] || null)
+        : null;
+    const boundSessionCount = matchedSandbox ? (Number(matchedSandbox.boundSessionCount) || 0) : null;
+    let deleteImpactNote = null;
+    if (kind === "dedicated") {
+        deleteImpactNote = "Deletes this session and its dedicated sandbox. Its processes stop. Files in its folders stay; files that are only in the sandbox are deleted.";
+    } else if (kind === "shared") {
+        const display = visibleSandboxName || "this named sandbox";
+        deleteImpactNote = `Disconnects this session from "${display}". Its processes stop; the named sandbox and workspace remain.`;
+    }
+    return {
+        selection,
+        kind,
+        isOwner: ownerMatch,
+        showInDetails: kind !== "null",
+        label,
+        sandboxId: visibleSandboxId,
+        sandboxName: visibleSandboxName,
+        providerId: ts?.providerId ?? null,
+        profileId,
+        profileLabel,
+        profileRevision: ts?.profileRevision ?? null,
+        computeState,
+        isOver: ts?.isOver === true,
+        membershipState,
+        isDetached,
+        workspaceLabel,
+        boundSessionCount,
+        deleteImpactNote,
+    };
+}
+
+function buildSessionTitlesById(state) {
+    const out = {};
+    const byId = state?.sessions?.byId || {};
+    for (const [sid, session] of Object.entries(byId)) {
+        if (session?.title && typeof session.title === "string" && session.title.trim()) {
+            out[sid] = session.title.trim();
+        }
+    }
+    return out;
+}
+
+export function selectAdminSandboxes(state) {
+    const sb = state?.admin?.sandboxes || {};
+    const isAdmin = Boolean(state?.admin?.profile?.isAdmin);
+    const profiles = Array.isArray(sb.profiles) ? sb.profiles : [];
+    const sandboxes = Array.isArray(sb.list) ? sb.list : [];
+    const contributions = isAdmin && Array.isArray(sb.contributions)
+        ? sb.contributions.filter((c) => c?.view?.parentSection === "sandboxes")
+        : [];
+    const defaults = sb.defaults || { deployment: { kind: "null" }, user: null, effective: { kind: "null" } };
+    const sessionTitlesById = buildSessionTitlesById(state);
+    const workspacesById = { ...(sb.workspacesById || {}) };
+    if (sb.detail?.sandboxId && sb.detail?.workspace) {
+        const label = formatToolsSandboxWorkspace(sb.detail.workspace).checkoutLabel;
+        if (label) workspacesById[sb.detail.sandboxId] = label;
+    }
+    const pLabels = new Map(profiles.map((p) => [p.profileId, p.label || p.profileId]));
+    const sessionSandboxes = Object.values(state?.sessions?.byId || {})
+        .filter((s) => s && !s.isGroup && !s.isSystem && (s.toolsSandbox?.kind || s.toolsSandbox?.selection?.kind || "null") !== "null" && isViewerSessionOwner(state, s))
+        .sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0))
+        .map((s) => {
+            const ts = s.toolsSandbox;
+            const kind = ts.kind || ts.selection?.kind;
+            const pId = ts.profileId || ts.selection?.profileId || "";
+            return {
+                sessionId: s.sessionId,
+                title: s.title || s.sessionId.slice(0, 8),
+                kind,
+                sandboxLabel: kind === "shared"
+                    ? (ts.sandboxName ? `Shared · ${ts.sandboxName}` : "Shared")
+                    : `Dedicated · ${pLabels.get(pId) || pId || "profile"}`,
+                computeState: ts.computeState || null,
+                membershipState: ts.membershipState || "active",
+                updatedAt: s.updatedAt || s.createdAt || null,
+            };
+        });
+    return {
+        capabilities: sb.capabilities || { hasManagedProviders: false, hasAdminContributions: false },
+        enabled: sb.enabled ?? null,
+        loading: Boolean(sb.loading),
+        error: sb.error || null,
+        page: sb.page || "mine",
+        includeDeleted: Boolean(sb.includeDeleted),
+        profiles,
+        sharedProfiles: profiles.filter((p) => p?.modes?.includes("shared")),
+        dedicatedProfiles: profiles.filter((p) => p?.modes?.includes("dedicated")),
+        defaults,
+        sandboxes,
+        workspacesById,
+        sessionTitlesById,
+        sessionSandboxes,
+        selectedSandboxId: sb.selectedSandboxId || null,
+        detail: sb.detail || null,
+        detailLoading: Boolean(sb.detailLoading),
+        detailError: sb.detailError || null,
+        contributions,
+        contributionsLoading: Boolean(sb.contributionsLoading),
+        contributionsError: sb.contributionsError || null,
+        contributionData: sb.contributionData || {},
+        mutation: sb.mutation || { pending: null, error: null },
+        fetchedAt: sb.fetchedAt || 0,
+        isAdmin,
+    };
+}
+
+/** The tab "Sandbox" of the create-session dialog, or null when this dialog has none. */
+export function selectSandboxTab(state) {
+    const modal = state?.ui?.modal;
+    if (modal?.type !== "sessionAgentPicker" || !modal.sandbox) return null;
+    return { isShown: modal.tab === "sandbox", ...sandboxTabView(modal.sandbox, buildSessionTitlesById(state)) };
+}
+

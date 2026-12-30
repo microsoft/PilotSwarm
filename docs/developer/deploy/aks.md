@@ -1044,12 +1044,12 @@ WHERE rerun_of_run_id IS NOT NULL AND status IN ('admitted', 'running', 'paused'
 (Prefix the table with the deployment's Workflow schema.) Then stop every
 worker, deploy the older release, and start them. The `0104` columns stay.
 
-### Upgrading to orchestration 1.0.90 (regeneration activities carry the request's mode)
+### Upgrading to orchestration 1.0.91 (regeneration activities carry the request's mode)
 
-Session orchestration 1.0.90 passes each regeneration's mode (`requestedMode`) to its distill activities; only
+Session orchestration 1.0.91 passes each regeneration's mode (`requestedMode`) to its distill activities; only
 an explicit `"llm"` mode may use a model. A session that was regenerating on 1.0.89 (main's signals release) when the
 new workers start keeps replaying on the frozen 1.0.89: its regeneration completes with the deterministic package (no
-model), and the session moves to 1.0.90 at that regeneration's flip or its next turn. No drain step is needed, except
+model), and the session moves to 1.0.91 at that regeneration's flip or its next turn. No drain step is needed, except
 for an environment that ran a PR 457 build (below).
 
 ### Environments that ran a PR 457 (owner-bound identities) build before the merge with main's signals release
@@ -1057,13 +1057,13 @@ for an environment that ran a PR 457 build (below).
 The merged build renumbers two things that a PR 457 build already wrote, so such an environment must be drained and
 reset before it runs the merged build. An environment that ran only main's releases needs nothing extra.
 
-- **Orchestration.** PR 457 builds froze their own 1.0.89 (the queued-message recheck) and ran 1.0.90. In the merged
-  build, 1.0.89 is main's signals tree and the recheck is in 1.0.90. A session that a PR 457 worker recorded at 1.0.89
+- **Orchestration.** PR 457 builds froze their own 1.0.89 (the queued-message recheck) and ran 1.0.91. In the merged
+  build, 1.0.89 is main's signals tree and the recheck is in 1.0.91. A session that a PR 457 worker recorded at 1.0.89
   in the middle of a queued-message recheck would replay on main's 1.0.89 and fail as nondeterministic. A session that
-  a PR 457 worker recorded at 1.0.90 has history from a different 1.0.90.
-- **CMS migrations.** PR 457 builds recorded interim identity migrations (0112..0119, later 0113..0121, later 0113..0116). The final build
-  has main's 0112 webhooks and 0113 workflow tool readmission migrations, 0114 `reader_floor` and the identity migrations 0115 `logical_identities`, 0116
-  `identity_token_store`, 0117 `identity_eligibility` and 0118 `identity_sharing_levels`. A database that recorded an interim build's identity
+  a PR 457 worker recorded at 1.0.91 has history from a different 1.0.91.
+- **CMS migrations.** PR 457 builds recorded interim identity migrations (0112..0119, later 0125..0121, later 0125..0128). The final build
+  has main's 0112 webhooks and 0113 workflow tool readmission migrations, 0126 `reader_floor` and the identity migrations 0127 `logical_identities`, 0128
+  `identity_token_store`, 0129 `identity_eligibility` and 0130 `identity_sharing_levels`. A database that recorded an interim build's identity
   migrations is refused at startup (`IDENTITY_SCHEMA_HISTORY_MIXED`) and must be reset; it is never converted.
 
 Before you upgrade such an environment: stop every worker, then either drain it (no running or pending sessions,
@@ -1085,12 +1085,12 @@ with the worker's storage settings and a login that owns the schemas:
   Lease passes its transition count as `--fencing-token` (each resume a newer one), or calls `migrateStore` with
   `lease: { token, assertHeld }` so the loss of the Lease stops the writes.
 
-### Upgrading to orchestration 1.0.90 (queued messages rechecked at release)
+### Upgrading to orchestration 1.0.91 (queued messages rechecked at release)
 
-Session orchestration 1.0.90 rechecks each queued session message and Workflow
+Session orchestration 1.0.91 rechecks each queued session message and Workflow
 message at its release (identity model step A). The release deploys like any
 other orchestration version release: existing sessions keep replaying on the
-frozen 1.0.88 and move to 1.0.90 after their next turn. While a session is still
+frozen 1.0.88 and move to 1.0.91 after their next turn. While a session is still
 on an older version:
 
 - a session message to it is refused at the sender (send again after its next
@@ -1103,7 +1103,7 @@ on an older version:
 
 No drain step is needed before the upgrade. A queued message that an older
 execution carried as its pending prompt, or held for the budget or workspace
-gate, may have follow-ups merged into its text and cannot be split. 1.0.90
+gate, may have follow-ups merged into its text and cannot be split. 1.0.91
 quarantines it (it is never released) and runs one fixed wake in place of a
 pending one, so the agent continues its task without that text.
 

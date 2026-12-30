@@ -25,6 +25,7 @@ import assert from "node:assert/strict";
 import {
     clientWorkflowAgentChildCreator, createWorkflowAgentNodeHost, sessionLevel, SESSION_MAX_NESTING_LEVEL, WORKFLOW_AGENT_PROMPT_SENDER,
 } from "../../dist/workflow/agent-host.js";
+import { ToolsSandboxError } from "../../dist/tools-sandbox.js";
 
 const OWNER = { provider: "test", subject: "alice", email: null, displayName: null };
 
@@ -44,6 +45,15 @@ function request(fields = {}) {
         deadlineAt: "2026-11-02T08:00:00.000Z", ...fields,
     };
 }
+
+test("a sandbox that refuses the session for good fails the step at once, and one that can answer later is asked again", async () => {
+    const hostThatThrows = error => createWorkflowAgentNodeHost({ getSession: async id => rows()[id] ?? null, resolveAgent: async () => null, createChild: async () => { throw error; } });
+    const final = new ToolsSandboxError({ code: "WORKSPACE_MISMATCH", retryable: false, message: "The folder is not the one of the sandbox." });
+    assert.deepEqual(await hostThatThrows(final).spawn(request()), { refused: { code: "unavailable",
+        message: "The agent session of this step cannot use its sandbox. WORKSPACE_MISMATCH: The folder is not the one of the sandbox." } });
+    const later = new ToolsSandboxError({ code: "SANDBOX_BUSY", retryable: true, message: "The sandbox is still preparing." });
+    await assert.rejects(hostThatThrows(later).spawn(request()), later);
+});
 
 function hostOver(sessions, definitions = {}, creationConfig = null) {
     const created = [];

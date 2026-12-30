@@ -1,5 +1,6 @@
 import { BrowserAuthErrorCodes, InteractionRequiredAuthError, PublicClientApplication, UrlString } from "@azure/msal-browser";
 import { ApiError } from "pilotswarm-sdk/api";
+import { DEEP_LINK_SESSION_STORAGE_KEY, readDeepLinkTargetFromUrl } from "../../lib/deep-link.js";
 
 const networkErrors = new Set([
     BrowserAuthErrorCodes.noNetworkConnectivity,
@@ -7,17 +8,63 @@ const networkErrors = new Set([
     BrowserAuthErrorCodes.getRequestFailed,
 ]);
 
+const timeoutErrors = new Set([
+    BrowserAuthErrorCodes.monitorWindowTimeout,
+    BrowserAuthErrorCodes.timedOut,
+]);
+
 function isMobileBrowser() {
     return /Mobi|Android|iPhone|iPad|iPod/i.test(window.navigator.userAgent || "");
 }
 
+function usesAutoRedirect() {
+    const ua = window.navigator.userAgent || "";
+    return isMobileBrowser()
+        || (/Safari/i.test(ua) && !/Chrome|Chromium|CriOS|Edg|OPR|Firefox|FxiOS|Android/i.test(ua));
+}
+
+function hasAddressError() {
+    const hasParam = (raw) => {
+        const text = raw?.startsWith("?") || raw?.startsWith("#") ? raw.slice(1) : raw;
+        return Boolean(text && new URLSearchParams(text).get("error"));
+    };
+    return hasParam(window.location?.search) || hasParam(window.location?.hash);
+}
+
+function getStorage(kind) {
+    try { return (window && kind in window ? window[kind] : globalThis?.[kind]) || null; } catch { return null; }
+}
+
+function readKey(kind, key) {
+    try { return key ? getStorage(kind)?.getItem(key)?.trim() || null : null; } catch { return null; }
+}
+
+function writeKey(kind, key, value) {
+    const store = key ? getStorage(kind) : null;
+    if (!store) return false;
+    try {
+        store.setItem(key, value);
+        return store.getItem(key) === value;
+    } catch {
+        return false;
+    }
+}
+
+function removeKey(kind, key) {
+    try { if (key) getStorage(kind)?.removeItem(key); } catch { /* ignore */ }
+}
+
 export function createEntraBrowserAuthProvider() {
     let msal = null;
+    let clientId = "";
     let scopes;
     let account = null;
     let renewal = null;
     let generation = 0;
     let channel;
+
+    const lastAccountKey = () => clientId ? `pilotswarm.portal.lastAccount:${clientId}` : "";
+    const redirectMarkKey = () => clientId ? `pilotswarm.portal.autoRedirect:${clientId}` : "";
 
     function sameAccount(expected, actual) {
         if (!expected || !actual) return Boolean(actual);
@@ -37,19 +84,24 @@ export function createEntraBrowserAuthProvider() {
         const timeout = Object.assign(new Error("could not renew sign-in"), { code: "SIGN_IN_TIMEOUT" });
         const deadline = new Promise((resolve, reject) => {
             flight.cancel = resolve;
-            timer = setTimeout(() => reject(timeout), 30_000);
+            // Stay 500 ms inside ApiClient's 30 s request limit so a stalled retryRefresh yields 401.
+            timer = setTimeout(() => reject(timeout), 29_500);
         });
         // One deadline for the whole sequence, including callers that join late.
         try {
             let interactionRequired = false;
             let networkFailure = false;
-            for (const step of ["silent", "forceRefresh", "ssoSilent"]) {
+            let hadNetworkFailure = false;
+            let definiteNoSignIn = false;
+            const steps = ["silent", "forceRefresh", "ssoSilent"];
+            for (let i = 0; i < steps.length; i++) {
+                const step = steps[i];
                 if (step === "silent" && (flight.forceRefresh || !candidate)) continue;
                 if (step === "forceRefresh" && (interactionRequired || !candidate)) continue;
                 try {
                     const request = step === "ssoSilent"
                         ? msal.ssoSilent({ scopes, ...(candidate?.username ? { loginHint: candidate.username } : {}) })
-                        : msal.acquireTokenSilent({ scopes, account: candidate, forceRefresh: step === "forceRefresh" });
+                        : msal.acquireTokenSilent({ scopes, account: candidate, forceRefresh: step !== "silent" });
                     const response = await Promise.race([request, deadline]);
                     if (renewal !== flight) return null;
                     // A 401/4401 can arrive while MSAL is reading its cache.
@@ -67,15 +119,29 @@ export function createEntraBrowserAuthProvider() {
                         errorCode: error === timeout ? "timeout" : code(error?.errorCode),
                         subError: code(error?.subError),
                     });
-                    if (error === timeout) throw error;
-                    interactionRequired ||= error instanceof InteractionRequiredAuthError;
+                    if (error === timeout) {
+                        if (step === "retryRefresh") {
+                            flight.definiteNoSignIn = false;
+                            return null;
+                        }
+                        throw error;
+                    }
+                    const isInteraction = error instanceof InteractionRequiredAuthError;
+                    if (step === "ssoSilent" && isInteraction && error?.errorCode === "login_required"
+                        && hadNetworkFailure && candidate) {
+                        steps.push("retryRefresh");
+                    }
+                    interactionRequired ||= isInteraction;
+                    definiteNoSignIn = isInteraction;
                     // An iframe timeout alone is ambiguous. After a failed
                     // network request it is not evidence that sign-in expired.
-                    if (error?.errorCode !== BrowserAuthErrorCodes.monitorWindowTimeout) {
+                    if (!timeoutErrors.has(error?.errorCode)) {
                         networkFailure = networkErrors.has(error?.errorCode);
+                        hadNetworkFailure ||= networkFailure;
                     }
                 }
             }
+            flight.definiteNoSignIn = definiteNoSignIn;
             if (networkFailure && !interactionRequired) {
                 throw new ApiError("could not renew sign-in", { code: "SIGN_IN_NETWORK", status: 503 });
             }
@@ -88,7 +154,7 @@ export function createEntraBrowserAuthProvider() {
 
     function acquireToken(candidate, forceRefresh = false) {
         if (!renewal) {
-            const flight = { forceRefresh };
+            const flight = { forceRefresh, definiteNoSignIn: false };
             renewal = flight;
             flight.promise = renew(flight, candidate);
             return flight.promise;
@@ -105,7 +171,10 @@ export function createEntraBrowserAuthProvider() {
             }
             const current = generation;
             const clientConfig = authConfig?.client || {};
-            scopes = [`${clientConfig.clientId}/.default`];
+            clientId = clientConfig.clientId || "";
+            scopes = [`${clientId}/.default`];
+            const hadRedirectMark = Boolean(readKey("sessionStorage", redirectMarkKey()));
+            const hadAddressError = hasAddressError();
             msal = new PublicClientApplication({
                 auth: {
                     clientId: clientConfig.clientId,
@@ -127,10 +196,43 @@ export function createEntraBrowserAuthProvider() {
             }
             await msal.initialize();
             if (current !== generation) return {};
-            const redirectResult = await msal.handleRedirectPromise();
+            let redirectResult;
+            try {
+                redirectResult = await msal.handleRedirectPromise();
+            } finally {
+                if (hadRedirectMark && current === generation) removeKey("sessionStorage", redirectMarkKey());
+            }
             if (current !== generation) return {};
-            account = redirectResult?.account || msal.getAllAccounts()[0] || null;
-            const accessToken = redirectResult?.accessToken || await acquireToken(account);
+            if (!redirectResult && (hadRedirectMark || hadAddressError)) {
+                return { account: null, accessToken: null, interactive: false };
+            }
+            const autoRedirect = usesAutoRedirect();
+            const remembered = autoRedirect ? readKey("localStorage", lastAccountKey()) : null;
+            const accounts = msal.getAllAccounts();
+            const matched = remembered ? accounts.find(item => item?.username === remembered) : null;
+            account = redirectResult?.account || matched || accounts[0] || null;
+            let flight = null;
+            let accessToken = redirectResult?.accessToken || null;
+            if (!accessToken) {
+                const promise = acquireToken(account);
+                flight = renewal;
+                accessToken = await promise;
+            }
+            if (current !== generation) return {};
+            const topLevel = window.parent === window && (!window.top || window.top === window);
+            if (!accessToken && !redirectResult && !hadRedirectMark && !hadAddressError
+                && flight?.definiteNoSignIn
+                && topLevel && window.navigator?.onLine !== false
+                && autoRedirect && remembered
+                && writeKey("sessionStorage", redirectMarkKey(), "1")) {
+                const target = readDeepLinkTargetFromUrl();
+                if (target && !writeKey("sessionStorage", DEEP_LINK_SESSION_STORAGE_KEY, JSON.stringify(target))) {
+                    removeKey("sessionStorage", redirectMarkKey());
+                    return { account, accessToken, interactive: false };
+                }
+                await msal.loginRedirect({ scopes, loginHint: remembered });
+                return { account: null, accessToken: null, redirected: true };
+            }
             return { account, accessToken, interactive: Boolean(redirectResult?.account) };
         },
         async resume(workspaceAccount) {
@@ -138,8 +240,12 @@ export function createEntraBrowserAuthProvider() {
             const accessToken = await acquireToken(candidate);
             return { account, accessToken };
         },
-        notifySignIn() {
-            msal.setActiveAccount?.(account);
+        notifySignIn(interactive) {
+            removeKey("sessionStorage", redirectMarkKey());
+            const username = typeof account?.username === "string" ? account.username.trim() : "";
+            if (username) writeKey("localStorage", lastAccountKey(), username);
+            if (interactive === false) return;
+            msal?.setActiveAccount?.(account);
             channel?.postMessage("signed-in");
         },
         dispose() {
@@ -165,10 +271,19 @@ export function createEntraBrowserAuthProvider() {
             return { account, accessToken: result.accessToken || await acquireToken(account), interactive: true };
         },
         async signOut() {
+            removeKey("localStorage", lastAccountKey());
+            removeKey("sessionStorage", redirectMarkKey());
             invalidate();
             const currentAccount = account;
             account = null;
             if (!msal) return { account, accessToken: null };
+            if (usesAutoRedirect() && typeof msal.clearCache === "function") {
+                for (const cached of msal.getAllAccounts() || []) {
+                    if (!currentAccount || !sameAccount(currentAccount, cached)) {
+                        try { await msal.clearCache({ account: cached }); } catch { /* ignore */ }
+                    }
+                }
+            }
             if (isMobileBrowser()) {
                 await msal.logoutRedirect({ account: currentAccount || undefined });
                 return { account: null, accessToken: null, redirected: true };
@@ -241,4 +356,3 @@ export function createEntraBrowserAuthProvider() {
         },
     };
 }
-

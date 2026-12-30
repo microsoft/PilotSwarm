@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { WS_PATH, OPERATIONS } from "pilotswarm-sdk/api";
-import { buildSessionCatalogPgClientConfig, identitySessionsEnabled, maybeInstallIdentityRedaction } from "pilotswarm-sdk";
+import { buildSessionCatalogPgClientConfig, isToolsSandboxError, isToolsSandboxProviderError, identitySessionsEnabled, maybeInstallIdentityRedaction } from "pilotswarm-sdk";
 import { getPortalAssetFile, getPortalConfig, parsePortalLinkOrigins } from "./config.js";
 import { authenticateRequest, getAuthConfig, getAuthProvider } from "./auth.js";
 import { assertClientRestrictionConfigured } from "./auth/client-restriction.js";
@@ -62,6 +62,7 @@ const LEGACY_RPC_STATUS_BY_CODE = {
     PORTAL_AUTH_REQUIRED: 401,
     UNAUTHORIZED: 401,
     FORBIDDEN: 403,
+    SYSTEM_WORKFLOW_LOCKED: 403,
     NOT_FOUND: 404,
     REGENERATE_UNSUPPORTED: 409,
     FACTS_ENHANCED_UNSUPPORTED: 409,
@@ -71,6 +72,38 @@ const LEGACY_RPC_STATUS_BY_CODE = {
     PAYLOAD_TOO_LARGE: 413,
     IDENTITY_SESSIONS_DISABLED: 403,
     SHARING_DISABLED_BY_IDENTITY_POLICY: 403,
+    INVALID_INPUT: 400,
+};
+
+const TOOLS_SANDBOX_RPC_STATUS_BY_CODE = {
+    INVALID_INPUT: 400,
+    FORBIDDEN: 403,
+    FEATURE_DISABLED: 403,
+    WORKSPACE_FORBIDDEN: 403,
+    WORKSPACE_NOT_FOUND: 404,
+    PROFILE_UNAVAILABLE: 409,
+    ALLOCATION_LOST: 409,
+    START_CHANGED: 409,
+    STALE_EPOCH: 409,
+    CATALOG_MISMATCH: 409,
+    CALL_CONFLICT: 409,
+    WORKSPACE_BUSY: 409,
+    WORKSPACE_MISMATCH: 409,
+    WORKSPACE_UNSUPPORTED: 409,
+    CALL_OUTCOME_UNKNOWN: 409,
+    SANDBOX_DELETED: 409,
+    SANDBOX_DETACHED: 409,
+    SANDBOX_NO_MEMBER: 409,
+    SANDBOX_IN_USE: 409,
+    IDEMPOTENCY_CONFLICT: 409,
+    VERSION_CONFLICT: 409,
+    NAME_IN_USE: 409,
+    OUTPUT_EXPIRED: 410,
+    SANDBOX_BINDING_MISSING: 500,
+    PROVIDER_UNAVAILABLE: 503,
+    WORKSPACE_UNAVAILABLE: 503,
+    SANDBOX_BUSY: 503,
+    RELEASE_UNCONFIRMED: 503,
 };
 
 
@@ -82,7 +115,11 @@ export function createJsonRpcError(error, fallbackStatus = 500) {
     if (sharing) return sharing;
     const bind = identityBindErrorBody(error);
     if (bind) return bind;
-    const status = LEGACY_RPC_STATUS_BY_CODE[error?.code]
+    const tsbxStatus = (isToolsSandboxError(error) || isToolsSandboxProviderError(error))
+        ? TOOLS_SANDBOX_RPC_STATUS_BY_CODE[error.code]
+        : null;
+    const status = tsbxStatus
+        || LEGACY_RPC_STATUS_BY_CODE[error?.code]
         || (Number.isInteger(error?.status) ? error.status : fallbackStatus);
     const code = error?.code
         || (status === 400 ? "INVALID_REQUEST"
@@ -163,7 +200,15 @@ function browserDelegatedCredentialAssets(modules) {
 export async function startServer(opts = {}) {
     // Hard rule: with identity sessions on, stdout, stderr and Error stacks are scrubbed of tokens and keys.
     maybeInstallIdentityRedaction(process.env);
-    const { port = Number(process.env.PORT) || 3001, host = process.env.PORTAL_HOST, workers } = opts;
+    const {
+        port = Number(process.env.PORT) || 3001,
+        host = process.env.PORTAL_HOST,
+        workers,
+        hostExtensions,
+        toolsSandboxProviders,
+        adminContributions,
+        workspaceProvider,
+    } = opts;
     if (Number.isFinite(workers) && !process.env.WORKERS) {
         process.env.WORKERS = String(workers);
     }
@@ -206,6 +251,10 @@ export async function startServer(opts = {}) {
         aadDbUser: process.env.PILOTSWARM_DB_AAD_USER || undefined,
     };
     const runtime = new PortalRuntime(portalRuntimeOptions(storageOptions, mode, {
+        ...(hostExtensions !== undefined ? { hostExtensions } : {}),
+        ...(toolsSandboxProviders !== undefined ? { toolsSandboxProviders } : {}),
+        ...(adminContributions !== undefined ? { adminContributions } : {}),
+        ...(workspaceProvider !== undefined ? { workspaceProvider } : {}),
         identityCredentialProviders: opts.identityCredentialProviders,
     }));
 

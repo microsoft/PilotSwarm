@@ -1011,6 +1011,36 @@ export function createInitialState({ mode = "local", branding = null, docs = nul
                 lastAttemptAt: 0,
                 lastSkip: null,
             },
+            sandboxes: {
+                capabilities: {
+                    hasManagedProviders: false,
+                    hasAdminContributions: false,
+                },
+                // The person's "Tool sandboxes" flag, as the server last said it. null: not read yet.
+                enabled: null,
+                loading: false,
+                error: null,
+                page: "mine",
+                includeDeleted: false,
+                profiles: [],
+                defaults: {
+                    deployment: { kind: "null" },
+                    user: null,
+                    effective: { kind: "null" },
+                },
+                list: [],
+                workspacesById: {},
+                selectedSandboxId: null,
+                detail: null,
+                detailLoading: false,
+                detailError: null,
+                contributions: [],
+                contributionsLoading: false,
+                contributionsError: null,
+                contributionData: {},
+                mutation: { pending: null, error: null },
+                fetchedAt: 0,
+            },
         },
     };
 }

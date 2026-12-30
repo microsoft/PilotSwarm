@@ -189,6 +189,17 @@ export class HttpApiTransport {
         return this.bootstrap?.sessionCreationPolicy || null;
     }
 
+    getToolsSandboxCapabilities() {
+        const ts = this.bootstrap?.toolsSandbox;
+        if (!ts || typeof ts !== "object") {
+            return { hasManagedProviders: false, hasAdminContributions: false };
+        }
+        return {
+            hasManagedProviders: ts.hasManagedProviders === true,
+            hasAdminContributions: ts.hasAdminContributions === true,
+        };
+    }
+
     // "available" | "unavailable" from the portal bootstrap; null when the server did not say.
     getIdentitySessionsCapability() {
         return this.bootstrap?.identitySessions ?? null;

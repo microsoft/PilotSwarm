@@ -34,7 +34,7 @@ test("Direction matters on replies", async (t) => {
         recordEvents: async () => {},
     };
     const enqueued = [];
-    const duroxideClient = { getStatus: async () => ({ status: "Running" }), getInstanceInfo: async () => ({ orchestrationVersion: "1.0.90" }),
+    const duroxideClient = { getStatus: async () => ({ status: "Running" }), getInstanceInfo: async () => ({ orchestrationVersion: "1.0.91" }),
         enqueueEvent: async (_id, _q, payload) => { enqueued.push(JSON.parse(payload)); } };
     const runtime = { catalog, duroxideClient };
 
@@ -66,7 +66,7 @@ test("A failed persisted root lookup gets no sessionless default", async (t) => 
             getSession: async (id) => ({ sessionId: id, title: id.slice(0, 4), state: "running", sessionKind: "agent" }),
             recordEvents: async () => {},
         };
-        const duroxideClient = { getStatus: async () => ({ status: "Running" }), getInstanceInfo: async () => ({ orchestrationVersion: "1.0.90" }),
+        const duroxideClient = { getStatus: async () => ({ status: "Running" }), getInstanceInfo: async () => ({ orchestrationVersion: "1.0.91" }),
             enqueueEvent: async (_id, _q, payload) => { enqueued.push(JSON.parse(payload)); } };
         resetSessionMessageRateLimitsForTests();
         let error = null;
@@ -107,7 +107,7 @@ test("Session-backed messaging resolves both identities before any enqueue or wa
             getSession: async (id) => ({ sessionId: id, title: id.slice(0, 4), state: "running", sessionKind: "agent" }),
             recordEvents: async () => { writes.events++; },
         };
-        const duroxideClient = { getStatus: async () => ({ status: "Running" }), getInstanceInfo: async () => ({ orchestrationVersion: "1.0.90" }),
+        const duroxideClient = { getStatus: async () => ({ status: "Running" }), getInstanceInfo: async () => ({ orchestrationVersion: "1.0.91" }),
             enqueueEvent: async () => { writes.enqueue++; } };
         const runtime = { catalog, duroxideClient, beforeEnqueue: () => { writes.beforeEnqueue++; } };
         resetSessionMessageRateLimitsForTests();

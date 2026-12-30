@@ -169,6 +169,7 @@ needs a new message. `plan.carried` shows `{ count, contracts }`.
 | `404 WORKFLOW_DELETED` | A retry of a Start whose claimed Workflow was cleaned up before it started. Use a new `key` or `operation_id`. |
 | `409 RERUN_SOURCE_ACTIVE` | The source is still running or paused. Stop it first (ask the person), then re-run. |
 | `409 RERUN_SOURCE_GONE` | The source was cleaned up; only its result is kept. Use Run again (a plain `start`). |
+| `409 RERUN_HISTORY_PRUNED` | Older visits of this `unlimited` source were pruned, so step re-run is unavailable. Use Run again (a plain `start`). |
 | `409 WORKFLOW_TOOLS_UNAVAILABLE` | This Start cannot hand over the tools the scripts call. Ask the session (its agent) to re-run it. |
 | `409 OPERATION_CONFLICT` | The `key` or `operation_id` was used with other arguments. Repeat them exactly, or use a new one. |
 | `422 RERUN_NOT_A_WORKFLOW` | The source was not started from a saved definition, or is a test. Use a plain `start`. |

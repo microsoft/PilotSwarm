@@ -3,7 +3,7 @@
 (* FB-064: a running Workflow moves to the latest controller at            *)
 (* continue-as-new, as sessions do.                                        *)
 (*                                                                          *)
-(* Versions: 0 through 4 represent 1.0.0 through 1.4.0. Latest is 1 at the *)
+(* Versions: 0 through 5 represent 1.0.0 through 1.5.0. Latest is 1 at the *)
 (* FB-064 head (batches ch1 and ch2) and 2 at the Decision head (ch3),     *)
 (* where 1.1.0 is frozen and 1.2.0 adds the Decision state. A run is        *)
 (* admitted at a version, stored on the run; each execution runs on a      *)
@@ -29,10 +29,10 @@ CONSTANTS
     N,             \* steps in the plan
     MaxCan,        \* continue-as-new points explored
     LenientParse,  \* hypothetical: the frozen plan parsers accepted a state type they do not know (they do not)
-    Latest,        \* 1 (original), 2 (Decision), or 4 (readmission)
+    Latest,        \* 1 (original), 2 (Decision), 4 (readmission), or 5 (scripts in a sandbox)
     Feature120     \* code: 1.2.0 has 1.1.0's features (carry and approval); FALSE is a mutant
 
-ASSUME Latest \in {1, 2, 4} /\ Admitted \in 0..Latest /\ GateBy \in {"admission", "execution"}
+ASSUME Latest \in {1, 2, 4, 5} /\ Admitted \in 0..Latest /\ GateBy \in {"admission", "execution"}
 ASSUME Target \in {"latest", "pinned", "down"} /\ Feature120 \in BOOLEAN
 ASSUME DecisionDecl => (Latest >= 2 /\ N >= 3)
 
@@ -120,7 +120,7 @@ Inv_CarryKept == (CarryDecl /\ Admitted >= 1) => \A k \in Steps : shape[k] \in {
 \* Decision dispatch requires both an eligible handler and a capable admission.
 Inv_DecisionOnLatest == decisionActive => decisionExec >= 2
 Inv_DecisionAdmitted == decisionActive => Admitted >= 2
-Inv_Refresh == Latest = 4 /\ cans > 0 => exec = 4
+Inv_Refresh == Latest >= 4 /\ cans > 0 => exec = Latest
 Prop_Ends == <>(status # "running")
 
 \* Witnesses (each must be violated).

@@ -777,7 +777,7 @@ describe("migration 0104: workflow_rerun", () => {
                 notifyParent: async () => {},
                 deleteSession: async id => catalog.softDeleteSession(id),
                 wakeBackstopMs: 500,
-                sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.90" },
+                sessionQueue: { ...sessionQueueTransport(client), version: async () => "1.0.91" },
             });
             await runtime.start();
             return runtime;

@@ -24,11 +24,11 @@ import { resolveEffectiveSpawnOwner, type SessionCatalog, type SessionRow } from
 import { checkSessionInteraction, filterIdentityVisibleSessions, IdentitySessionError, identityLineageLookupRefusal, identityParentMissing, identityParentUnavailable, parentReadWithin } from "./identity-sessions.js";
 import { recordSessionEndRequested } from "./session-end-mark.js";
 import { admissionToWait, PROVIDER_BUDGET_WAKE_PROMPT, PROVIDER_REMOVED_MODEL_SOURCE } from "./provider-budgets.js";
-import { applySessionWorkspaceSelection, applyWorkspaceDefaults, capturedWorkspaceDefaultsRecord, checkWorkspaceForSpawn, defaultsRecordOf, orchestrationSupportsWorkspaces, prepareWorkspace, prepareWorkspaceExtras, readDefaultsRecord, resolveWorkspaceDefaults, sameDefaultsRecord, workflowWorkspaceDefaults, workflowWorkspaceDefaultsSnapshot, WORKSPACE_PARTIAL_CHANGES_NOTE, workspaceOpenedKey } from "./workspace.js";
-import { workingFolderOf } from "./workspace-check.js";
+import { applySessionWorkspaceSelection, capturedWorkspaceDefaultsRecord, checkWorkspaceForSpawn, defaultsRecordOf, orchestrationSupportsWorkspaces, prepareWorkspace, prepareWorkspaceExtras, readDefaultsRecord, sameDefaultsRecord, workflowWorkspaceDefaultsSnapshot, WORKSPACE_PARTIAL_CHANGES_NOTE, workspaceOpenedKey } from "./workspace.js";
+import { attachSessionFolders, foldersOfSession, heldFolderOf, sandboxOfSession, type SessionFolders } from "./session-folders.js";
 import { changedExtraNames, sameWorkingFolder } from "./workspace-check.js";
 import { adoptionNote, sameAdoption } from "./workspace-repo-agents.js";
-import { WORKSPACE_FILES_CHANGED_EVENT, WORKSPACE_FILES_NOTED_EVENT, workspaceFileChangesNote, workspaceFileChangesToTell } from "./workspace-files.js";
+import { WORKSPACE_FILES_CHANGED_EVENT, WORKSPACE_FILES_CHANGING_EVENT, WORKSPACE_FILES_NOTED_EVENT, readWorkspaceFileChanges, workspaceFileChangesNote, workspaceFileChangesToTell } from "./workspace-files.js";
 import { appendSystemContextBlock, splitSystemContextBlock } from "./prompt-system-context.js";
 import { buildCheckAgentsReport, CHECK_AGENTS_MEMO_EVENT, type CheckAgentsMemo } from "./check-agents-report.js";
 // One predicate, every surface: the portal, the viewer spine and the control
@@ -42,7 +42,7 @@ import { SESSION_STATE_MISSING_PREFIX, INTAKE_ENDED_BEFORE_SEND_MESSAGE, sanitiz
 import type { ArtifactStore } from "./session-store.js";
 import type { ManagedSession } from "./managed-session.js";
 import type { AgentConfig } from "./agent-loader.js";
-import { systemChildAgentUUID } from "./agent-loader.js";
+import { systemAgentUUID, systemChildAgentUUID } from "./agent-loader.js";
 import { PilotSwarmClient } from "./client.js";
 import {
     extractSessionOrchestrationVersion,
@@ -60,6 +60,9 @@ import { approvePermissionForSession } from "./permissions.js";
 import { formatSessionTimestamp, sessionTimestampMillis } from "./session-list-timestamps.js";
 import { formatSessionOwnerLabel, getSessionOwnerKind, matchesSessionOwnerFilters } from "./session-owner-utils.js";
 import { cmsRetryBestEffort, cmsRetryCritical, isTransientCmsError } from "./cms-retry.js";
+import { formatToolsSandboxError, isToolsSandboxCodedError } from "./tools-sandbox-tools.js";
+import { isToolsSandboxError, isToolsSandboxProviderError, ToolsSandboxError } from "./tools-sandbox.js";
+import { normalizeWorkspaceSandboxOwner, refuseManagedHomeSubFolder, refuseUnusableSandboxFolders, workspaceFolderRefs } from "./tools-sandbox-workspace.js";
 import {
     archiveName,
     artifactExists,
@@ -92,6 +95,7 @@ import { attemptStoreRecovery, runTurnCommit, runTurnPreamble, savedControlCurso
 import { readTurnCommitFile, supportsVersionedSnapshots, writeTurnSentinel } from "./snapshot-protocol.js";
 import { LiveTurnControl } from "./turn-control.js";
 import { workflowVisitOfStopRequestId, type WorkflowAgentMemoryLossReason, type WorkflowLineage, type WorkflowStore, type WorkflowTurnVisit } from "./workflow/store.js";
+import { enqueueGuardedSessionEvent, resolveSystemWorkflowMarkerReader } from "./workflow/system-workflow-policy.js";
 import { CapabilityGrantError } from "./tool-grant.js";
 import type { WorkflowAgentToolContext } from "./workflow/tool-policy.js";
 import { WORKFLOW_AGENT_TURN_FAILURE_ACTIVITY } from "./workflow/agent-turn-failure.js";
@@ -118,16 +122,22 @@ import { workflowTestModeFromEnv } from "./workflow/test-mode-switch.js";
 import { workflowDefinitionFromTool } from "./workflow/definition-tool.js";
 import { createPackageWorkflowSource, manifestAgentWorkflows } from "./workflow/session-packages.js";
 import { requireWorkflowScriptsInYaml } from "./workflow/scripts-gate.js";
+import { createWorkflowSandboxScripts } from "./workflow/sandbox-scripts.js";
 import { authorizeWorkflowTestNotice, workflowTestAgentScope, workflowTestAgentToolCall } from "./workflow/test-agent-tools.js";
 import { SESSION_MAX_NESTING_LEVEL, sessionInsideWorkflow, spawnNesting, spawnNestingRefusal, spawnNestingRefusalReason, workflowDefinitionToolsRefused } from "./workflow/input-policy.js";
 import { applyOperatorCommandToWorkflow, applySessionCommandToWorkflow, processOwnerReadmission } from "./workflow/service.js";
+import {
+    isSystemWorkflowManagerSession,
+    normalizeSystemMarker,
+    systemWorkflowMarkerForDefinitionName,
+} from "./workflow/system-workflow-policy.js";
 import { composeIntakePrompt, intakeExposedWitness, parseIntakeTurnField, type IntakeTurnField } from "./workflow/intake.js";
 import { admitWorkflowIntake, WorkflowIntakeAdmissionError } from "./workflow/intake-admission.js";
 import type { SpawnWorkflowToolArgs } from "./workflow/tool-spec.js";
 import { sessionIdentityFeatures } from "./identity-features.js";
 import { isWorkflowTestBench } from "./workflow/test-bench.js";
 
-const SYSTEM_AGENT_IDS = new Set(["pilotswarm", "sweeper", "resourcemgr", "facts-manager"]);
+export const SYSTEM_AGENT_IDS = new Set(["pilotswarm", "sweeper", "resourcemgr", "facts-manager", "sandbox-manager"]);
 
 /** How long summarizeSession's one-shot (runtime start, session create and title prompt together) may take before it uses the fallback title. */
 export const SUMMARIZE_SESSION_TIMEOUT_MS = 60_000;
@@ -1118,6 +1128,73 @@ export function isQuietWorkflowNoticeTurn(input: {
     return type !== null && isWorkflowRuntimeSender(input.sender, type);
 }
 
+
+/**
+ * Whether any text in `texts` carries a `[WORKFLOW_UPDATE ...]` notice from an
+ * unmarked Workflow run. Marked system runs (identified via `system_ref` on the
+ * run or workflow session, or by static descriptor ref in the header — never by
+ * YAML hash) are ignored so they never trigger Workflow tools.
+ */
+export async function promptsHaveUnmarkedWorkflowUpdate(
+    texts: readonly string[],
+    store: Pick<WorkflowStore, "readRun" | "readSessionSystemRef">,
+): Promise<boolean> {
+    const headerRe = /\[WORKFLOW_UPDATE\b[^\]]*\]/g;
+    for (const raw of texts) {
+        if (!raw || !/\[WORKFLOW_UPDATE\b/.test(raw)) continue;
+        const matches = raw.match(headerRe);
+        if (!matches || matches.length === 0) return true;
+        for (const block of matches) {
+            const parsed = parseWorkflowUpdateHeader(block);
+            if (!parsed) return true;
+            const wfField = parsed.fields.workflow;
+            if (typeof wfField === "string" && wfField.length > 0) {
+                const at = wfField.indexOf("@");
+                const wfName = at >= 0 ? wfField.slice(0, at) : wfField;
+                if (systemWorkflowMarkerForDefinitionName(wfName)) continue;
+            }
+            const runId = parsed.fields.run;
+            if (
+                typeof runId === "string"
+                && runId.length > 0
+                && runId !== "-"
+                && store
+                && typeof store === "object"
+                && "readRun" in store
+                && typeof store.readRun === "function"
+            ) {
+                try {
+                    const run = await store.readRun(runId);
+                    if (normalizeSystemMarker(run?.systemRef)) continue;
+                } catch {
+                    // A read that fails is no trigger.
+                    continue;
+                }
+            }
+            const fromId = parsed.fields.from;
+            if (
+                typeof fromId === "string"
+                && fromId.length > 0
+                && fromId !== "-"
+                && store
+                && typeof store === "object"
+                && "readSessionSystemRef" in store
+                && typeof store.readSessionSystemRef === "function"
+            ) {
+                try {
+                    const sessionRef = await store.readSessionSystemRef(fromId);
+                    if (normalizeSystemMarker(sessionRef)) continue;
+                } catch {
+                    // A read that fails is no trigger.
+                    continue;
+                }
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
 /**
  * Whether a prompt is the runtime's own notice, recorded as a system.message. A workflow's message is one only when the
  * runtime queued it with its own sender (`sender`, the queued message's server-stamped sender; SF-2).
@@ -1126,6 +1203,7 @@ function isInternalSystemPrompt(text?: string, sender?: unknown): boolean {
     const normalized = normalizePromptText(text);
     if (!normalized) return false;
     if (/^\[WORKFLOW_UPDATE\b/i.test(normalized)) return workflowUpdateSender(normalized, sender) !== null;
+    if (/^\[SANDBOX_CLEANUP_RUN_ENDED\b/i.test(normalized)) return isWorkflowRuntimeSender(sender, "ended");
 
     return /^\[SYSTEM:/i.test(normalized)
         || /^\[CHILD_UPDATE\b/i.test(normalized)
@@ -1312,7 +1390,7 @@ async function unsavedFreshPredecessorRecorded(
         .reduce<{ seq?: unknown; data?: any } | null>((best, event) => (!best || Number(event.seq) > Number(best.seq) ? event : best), null);
     const data = latest?.data;
     return Boolean(data)
-        && (data.reason === "transport_loss" || data.reason === "stopped")
+        && (data.reason === "transport_loss" || data.reason === "stopped" || data.reason === "not_run")
         && data.freshChain === true
         && data.modelMemoryCommitted === false
         && data.baseVersion === 0
@@ -1442,7 +1520,7 @@ export function createSessionProxy(
             prompt: string,
             bootstrap?: boolean,
             turnIndex?: number,
-            turnMeta?: { parentSessionId?: string; nestingLevel?: number; requiredTool?: string; cycleOrigin?: "cron" | "cron_at"; retryCount?: number; clientMessageIds?: string[]; sender?: unknown; snapshot?: { expectedVersion?: number; turnKey: string }; attachments?: Array<{ filename: string; contentType: string; sizeBytes: number }>; transcriptEpoch?: number; epochStart?: boolean; stashedPrompts?: string[]; stashedAttachments?: Array<{ filename: string; contentType: string; sizeBytes: number }>; workspaceRevision?: number; workspaceNotice?: string; carriedSteers?: import("./types.js").LateSteer[]; intake?: IntakeTurnField; promptRecorded?: boolean },
+            turnMeta?: { parentSessionId?: string; nestingLevel?: number; requiredTool?: string; cycleOrigin?: "cron" | "cron_at"; retryCount?: number; turnName?: string; earlierTurnNames?: string[]; clientMessageIds?: string[]; sender?: unknown; snapshot?: { expectedVersion?: number; turnKey: string }; attachments?: Array<{ filename: string; contentType: string; sizeBytes: number }>; transcriptEpoch?: number; epochStart?: boolean; stashedPrompts?: string[]; stashedAttachments?: Array<{ filename: string; contentType: string; sizeBytes: number }>; workspaceRevision?: number; workspaceNotice?: string; carriedSteers?: import("./types.js").LateSteer[]; intake?: IntakeTurnField; promptRecorded?: boolean },
         ) {
             // Workflow intake (1.0.83): turns run as runTurnV5 /
             // runTurnEpochV5, on the turn-control path, with the workflow-
@@ -1478,6 +1556,8 @@ export function createSessionProxy(
                     ...(turnMeta?.requiredTool ? { requiredTool: turnMeta.requiredTool } : {}),
                     ...(turnMeta?.cycleOrigin ? { cycleOrigin: turnMeta.cycleOrigin } : {}),
                     ...(turnMeta?.retryCount != null ? { retryCount: turnMeta.retryCount } : {}),
+                    ...(turnMeta?.turnName ? { turnName: turnMeta.turnName } : {}),
+                    ...(turnMeta?.earlierTurnNames ? { earlierTurnNames: turnMeta.earlierTurnNames } : {}),
                     ...(turnMeta?.clientMessageIds && turnMeta.clientMessageIds.length > 0
                         ? { clientMessageIds: turnMeta.clientMessageIds }
                         : {}),
@@ -1987,8 +2067,8 @@ export function createSessionManagerProxy(
             return ctx.scheduleActivity("deleteSession", payload);
         },
         /** Update a session's CMS state (e.g. "rejected" for policy violations). */
-        updateCmsState(sessionId: string, state: string, lastError?: string | null, waitReason?: string | null, opts?: { closeControls?: boolean }) {
-            const payload: { sessionId: string; state: string; lastError?: string | null; waitReason?: string | null; closeControls?: true } = {
+        updateCmsState(sessionId: string, state: string, lastError?: string | null, waitReason?: string | null, opts?: { closeControls?: boolean; endedTurn?: { name: string; number: string } }) {
+            const payload: { sessionId: string; state: string; lastError?: string | null; waitReason?: string | null; closeControls?: true; endedTurn?: { name: string; number: string } } = {
                 sessionId,
                 state,
             };
@@ -1998,6 +2078,7 @@ export function createSessionManagerProxy(
             // unclosed carried steers. Absent otherwise, so older payloads
             // replay unchanged.
             if (opts?.closeControls === true) payload.closeControls = true;
+            if (opts?.endedTurn) payload.endedTurn = opts.endedTurn;
             return ctx.scheduleActivity("updateCmsState", payload);
         },
         /**
@@ -2025,7 +2106,7 @@ export function createSessionManagerProxy(
             return ctx.scheduleActivity("recordSessionEvent", { sessionId, events });
         },
         /**
-         * 1.0.90: recheck one queued session message for this session now (arrival or release); a fresh call each time.
+         * 1.0.91: recheck one queued session message for this session now (arrival or release); a fresh call each time.
          * TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla Arrive, Take, Dispatch
          */
         recheckSessionMessage(input: { recipientSessionId: string; stage: "arrival" | "release"; clientMessageIds: string[];
@@ -2033,7 +2114,7 @@ export function createSessionManagerProxy(
             return ctx.scheduleActivity("recheckSessionMessage", input);
         },
         /**
-         * 1.0.90 (round 6): decide every protected input of one dispatch together, at one release boundary, each with
+         * 1.0.91 (round 6): decide every protected input of one dispatch together, at one release boundary, each with
          * its own allow or deny. TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla Dispatch, ReleaseStash
          */
         releaseSessionMessages(input: { recipientSessionId: string; items: Array<{ clientMessageIds: string[]; sender: unknown;
@@ -2085,6 +2166,48 @@ export function createSessionManagerProxy(
 // Thin dispatchers — each is a one-liner that calls the corresponding
 // SessionManager or ManagedSession method.
 
+/**
+ * The sandbox kind a catalog session row decides: "null" (Worker),
+ * "dedicated" or "shared". Undefined when it decides none: no row (a failed
+ * or empty read) or a binding that is not readable. A catalog without
+ * ToolsSandbox tables leaves the field out: its sessions are Worker sessions.
+ */
+function decidedSandboxKind(row: any): "null" | "dedicated" | "shared" | undefined {
+    if (!row || typeof row !== "object") return undefined;
+    if (!Object.prototype.hasOwnProperty.call(row, "toolsSandboxKind")) return "null";
+    const kind = row.toolsSandboxKind;
+    return kind === "null" || kind === "dedicated" || kind === "shared" ? kind : undefined;
+}
+
+/**
+ * True when a session's folders may be opened with the sandbox tag a catalog
+ * row gives (none for a Worker row). A row that decides no kind is replaced
+ * by the stored binding, read strictly: only a Worker binding lets the folder
+ * work go on untagged; a sandboxed one needs its row (owner and tag), and a
+ * read that fails decides nothing. A deployment with no binding store at all
+ * has Worker sessions only.
+ */
+async function sandboxKindDecidedForFolders(
+    sessionId: string,
+    row: any,
+    catalog: any,
+    sessionManager: { getToolsSandboxRuntime?: () => { authority?: { requireSessionSandboxBinding?: (id: string) => Promise<{ kind?: string } | null> } } | null },
+): Promise<boolean> {
+    if (decidedSandboxKind(row) !== undefined) return true;
+    const store = typeof catalog?.requireSessionSandboxBinding === "function"
+        ? catalog
+        : sessionManager.getToolsSandboxRuntime?.()?.authority;
+    if (typeof store?.requireSessionSandboxBinding !== "function") return true;
+    try {
+        const binding = await store.requireSessionSandboxBinding(sessionId);
+        return binding?.kind === "null";
+    } catch {
+        return false;
+    }
+}
+
+const UNDECIDED_SANDBOX_KIND_MESSAGE = "this session's sandbox kind could not be read, so its folders were not opened; retry";
+
 export function registerActivities(
     runtime: any,
     sessionManager: SessionManager,
@@ -2109,6 +2232,10 @@ export function registerActivities(
         aadDbUser?: string;
         /** The worker's explicit model-providers file, so the clients that create child sessions resolve the same providers. */
         modelProvidersPath?: string;
+        /** Host-registered ToolsSandbox providers so worker-internal clients resolve Dedicated defaults/profiles. */
+        toolsSandboxProviders?: readonly import("./tools-sandbox.js").ToolsSandboxProvider[];
+        /** @internal Test-only bound (ms) for turn-start describeForSandbox() calls (production default: 30_000 ms). */
+        toolsSandboxDescribeTimeoutMs?: number;
     },
     /** Loaded system agents — used by resolveAgentConfig activity. */
     systemAgents?: AgentConfig[],
@@ -2136,20 +2263,27 @@ export function registerActivities(
     // these clients resolve the SAME store as the worker — otherwise
     // parent-triggered deleteSession / cleanup / reads would hit the wrong DB
     // when facts live on an enhanced (HorizonDB) store.
-    const internalClientConfig = () => ({
-        store: storeUrl!,
-        ...(clientConfig?.storageConfig != null && { storageConfig: clientConfig.storageConfig }),
-        cmsSchema,
-        ...(clientConfig?.duroxideSchema != null && { duroxideSchema: clientConfig.duroxideSchema }),
-        ...(clientConfig?.factsSchema != null && { factsSchema: clientConfig.factsSchema }),
-        ...(clientConfig?.cmsFactsDatabaseUrl != null && { cmsFactsDatabaseUrl: clientConfig.cmsFactsDatabaseUrl }),
-        ...(clientConfig?.enhancedFactsDatabaseUrl != null && { enhancedFactsDatabaseUrl: clientConfig.enhancedFactsDatabaseUrl }),
-        ...(clientConfig?.factsProvider != null && { factsProvider: clientConfig.factsProvider }),
-        ...(clientConfig?.enhancedFactsSchema != null && { enhancedFactsSchema: clientConfig.enhancedFactsSchema }),
-        ...(clientConfig?.useManagedIdentity != null && { useManagedIdentity: clientConfig.useManagedIdentity }),
-        ...(clientConfig?.aadDbUser != null && { aadDbUser: clientConfig.aadDbUser }),
-        ...(clientConfig?.modelProvidersPath != null && { modelProvidersPath: clientConfig.modelProvidersPath }),
-    });
+    const safeWorkspaceProvider = () =>
+        typeof sessionManager?.getWorkspaceProvider === "function" ? sessionManager.getWorkspaceProvider() : null;
+    const internalClientConfig = (opts?: { includeWorkspaceProvider?: boolean }) => {
+        const wp = opts?.includeWorkspaceProvider ? safeWorkspaceProvider() : null;
+        return {
+            store: storeUrl!,
+            ...(clientConfig?.storageConfig != null && { storageConfig: clientConfig.storageConfig }),
+            cmsSchema,
+            ...(clientConfig?.duroxideSchema != null && { duroxideSchema: clientConfig.duroxideSchema }),
+            ...(clientConfig?.factsSchema != null && { factsSchema: clientConfig.factsSchema }),
+            ...(clientConfig?.cmsFactsDatabaseUrl != null && { cmsFactsDatabaseUrl: clientConfig.cmsFactsDatabaseUrl }),
+            ...(clientConfig?.enhancedFactsDatabaseUrl != null && { enhancedFactsDatabaseUrl: clientConfig.enhancedFactsDatabaseUrl }),
+            ...(clientConfig?.factsProvider != null && { factsProvider: clientConfig.factsProvider }),
+            ...(clientConfig?.enhancedFactsSchema != null && { enhancedFactsSchema: clientConfig.enhancedFactsSchema }),
+            ...(clientConfig?.useManagedIdentity != null && { useManagedIdentity: clientConfig.useManagedIdentity }),
+            ...(clientConfig?.aadDbUser != null && { aadDbUser: clientConfig.aadDbUser }),
+            ...(clientConfig?.modelProvidersPath != null && { modelProvidersPath: clientConfig.modelProvidersPath }),
+            ...(clientConfig?.toolsSandboxProviders?.length ? { toolsSandboxProviders: clientConfig.toolsSandboxProviders } : {}),
+            ...(wp ? { workspaceProvider: wp } : {}),
+        };
+    };
     // Batch 7 (n-5): those clients borrow this worker's own duroxide provider, session catalog and fact store
     // (PilotSwarmClient._startOnShared) instead of opening three pools of their own per call or per turn, which is how one
     // status turn opened 13 or more extra connections at once (2026-11-04). Their queries share the worker's bounded
@@ -2174,6 +2308,34 @@ export function registerActivities(
      * (settleCheckAttaches): held while the session is on this worker, and
      * released later with the turn's own folders; released at once otherwise.
      */
+    /**
+     * Tag a managed session's control-side workspace attach with its durable
+     * sandbox kind and normalized owner (using the joined SessionRow column — zero
+     * extra DB queries on Worker sessions). For Shared sandboxes, also carry the
+     * sandbox's durable workspaceRef so named checkouts authorize cleanly.
+     */
+    const managedAttachContext = async (
+        sessionId: string,
+        row: import("./cms.js").SessionRow | null | undefined,
+    ): Promise<Partial<Pick<import("./types.js").WorkspaceAttachRequest, "toolsSandboxKind" | "owner" | "workspaceRef">>> => {
+        const kind = row?.toolsSandboxKind;
+        if (kind !== "dedicated" && kind !== "shared") return {};
+        const owner = normalizeWorkspaceSandboxOwner(row?.owner);
+        let workspaceRef: string | undefined;
+        if (kind === "shared" && catalog && typeof (catalog as any).getSessionSandboxBinding === "function") {
+            const binding = await (catalog as any).getSessionSandboxBinding(sessionId).catch(() => null);
+            if (binding?.sandboxId && typeof (catalog as any).getToolsSandbox === "function") {
+                const sb = await (catalog as any).getToolsSandbox(binding.sandboxId).catch(() => null);
+                if (typeof sb?.workspaceRef === "string" && sb.workspaceRef) workspaceRef = sb.workspaceRef;
+            }
+        }
+        return {
+            toolsSandboxKind: kind,
+            ...(owner ? { owner } : {}),
+            ...(workspaceRef ? { workspaceRef } : {}),
+        };
+    };
+
     const checkWorkspaceHere = async (
         req: import("./types.js").WorkspaceAttachRequest,
         opts: { extras?: string[]; skipWorkingFolder?: boolean } = {},
@@ -2182,17 +2344,12 @@ export function registerActivities(
         | { ok: false; code: string; message: string }
     > => {
         const provider = sessionManager.getWorkspaceProvider();
+        const refused = req.toolsSandboxKind === "dedicated" ? refuseUnusableSandboxFolders({ provider, owner: req.owner ?? null }) : null;
+        if (refused) return { ok: false, code: refused.code, message: refused.message };
         const sent: import("./types.js").WorkspaceAttachRequest[] = [];
         const onAttach = (request: import("./types.js").WorkspaceAttachRequest) => { sent.push(request); };
         const finish = async <T extends { ok: boolean }>(result: T): Promise<T> => {
-            await sessionManager.settleCheckAttaches(req.sessionId, sent.map((request) => ({
-                root: request.workspace.root,
-                ...(request.workspace.folder ? { folder: request.workspace.folder } : {}),
-                ...(request.attachment ? { attachment: request.attachment } : {}),
-                rootSessionId: request.rootSessionId,
-                revision: request.revision,
-                turnIndex: request.turnIndex,
-            })), { workerNodeId: req.workerNodeId }).catch(() => undefined);
+            await sessionManager.settleCheckAttaches(req.sessionId, sent.map(heldFolderOf), { workerNodeId: req.workerNodeId }).catch(() => undefined);
             return result;
         };
         // A check runs no turn: the provider leaves one-time work, such as a
@@ -2228,6 +2385,7 @@ export function registerActivities(
         sessionId: string,
         revision: number,
         trace: (message: string) => void,
+        isManaged = false,
     ): Promise<string | undefined> => {
         const list = (value: unknown) => (Array.isArray(value) ? value : []);
         const report: import("./types.js").WorkspaceAdoptionReport = session.getWorkspaceState().adoption ?? { agents: [], skills: [], skipped: [] };
@@ -2237,10 +2395,18 @@ export function registerActivities(
             if (catalog) {
                 const [latest] = await catalog.getSessionEventsBefore(sessionId, Number.MAX_SAFE_INTEGER, 1, ["session.workspace_adopted"]).catch(() => []);
                 const data: any = latest?.data;
-                if (data) previous = { agents: list(data.agents), skills: list(data.skills), skipped: list(data.skipped) };
+                if (data) previous = {
+                    ...(isManaged && typeof data.repo === "string" ? { repo: data.repo } : {}),
+                    agents: list(data.agents),
+                    skills: list(data.skills),
+                    skipped: list(data.skipped),
+                    ...(isManaged && data.personal ? { personal: data.personal } : {}),
+                    ...(isManaged && data.loaded ? { loaded: data.loaded } : {}),
+                    ...(isManaged && data.sandbox ? { sandbox: data.sandbox } : {}),
+                };
             }
         }
-        const empty = report.agents.length === 0 && report.skills.length === 0 && report.skipped.length === 0;
+        const empty = report.agents.length === 0 && report.skills.length === 0 && report.skipped.length === 0 && !report.sandbox;
         if ((previous === null && empty) || (previous && sameAdoption(previous, report))) {
             session.setRecordedAdoption(previous);
             return undefined;
@@ -2369,6 +2535,9 @@ export function registerActivities(
             requiredTool?: string;
             cycleOrigin?: "cron" | "cron_at";
             retryCount?: number;
+            /** 1.0.90+: the lasting name of the turn, the same for all its attempts. */
+            turnName?: string;
+            earlierTurnNames?: string[];
             /**
              * Issue 513 (orchestration 1.0.88+): the record of this opening prompt exists. A record step of an earlier
              * attempt confirmed it (TurnResult.promptRecorded), so this attempt records no opening prompt. Absent
@@ -2651,6 +2820,12 @@ export function registerActivities(
         // body's catch.
         let cancelled = false;
         let activeSession: any = null;
+        /** The name of this turn in the sandbox of its session, from the input, so a Worker that never opened the session knows it too. Undefined for a session on the Worker. When nobody could say which it is, the name goes along: it finds no commands of a session on the Worker. */
+        const sandboxTurnIdNow = (): string | undefined => {
+            const sandboxed = (activeSession ?? sessionManager.get?.(input.sessionId))?.hasToolsSandbox?.()
+                ?? (!catalogSessionRow || catalogSessionRow.toolsSandboxKind === "dedicated" || catalogSessionRow.toolsSandboxKind === "shared");
+            return sandboxed ? input.turnName ?? `${input.transcriptEpoch ?? 0}.${input.turnIndex ?? 0}` : undefined;
+        };
         let cutTaskCancel: Promise<void> | null = null;
         const isDrainOrShutdown = (): boolean =>
             Boolean(sessionManager.isDraining?.(turnGeneration))
@@ -2707,7 +2882,7 @@ export function registerActivities(
         // Stage 2.1 (E2-4, F3): a person's save of one of this session's Workflow Definitions left a note; the session reads the notes
         // at the start of its next turn's prompt (read once per attempt; a save never starts a turn), and they are consumed only
         // when that turn succeeds, so a turn that fails leaves them for its retry.
-        const sessionNotes: { read: { ids: number[]; text: string } | null } = { read: null };
+        const sessionNotes: { read: { ids: number[]; text: string } | null; skipConsume?: boolean } = { read: null };
         const readSessionNotesOnce = async (): Promise<{ ids: number[]; text: string }> => {
             if (sessionNotes.read !== null) return sessionNotes.read;
             sessionNotes.read = { ids: [], text: "" };
@@ -2745,7 +2920,18 @@ export function registerActivities(
         let intakeIncludedAny = false;
         let intakeRun: { included: boolean; refused: "exposed" | "settled" | null } | null = null;
         let adoptedSavedResult = false;
-        const withIntakeWitness = (result: TurnResult): TurnResult => {
+        /** A run of this attempt gave the prompt to the model. A second run of the attempt does not change that. */
+        let promptSent = false;
+        /** The conversation of the last run that got the prompt is gone. */
+        let conversationLost = false;
+        const withIntakeWitness = (outcome: TurnResult): TurnResult => {
+            // A saved result is of another attempt, and has its own word.
+            const lostRun = catalogSessionRow?.activeTurnIndex === (input.turnIndex ?? 0) ? { ranBefore: true as const } : {};
+            const result: TurnResult = adoptedSavedResult ? outcome
+                : outcome.type === "completed" && outcome.notRun ? { ...outcome, ...lostRun }
+                    : outcome.type === "stopped" && !promptSent ? { ...outcome, notRun: true, ...lostRun }
+                        : outcome.type === "error" ? { ...outcome, notRun: promptSent ? undefined : true, ...(promptSent ? {} : lostRun), ...(conversationLost ? { conversationLost: true } : {}) }
+                            : outcome;
             if (turnIntake === null) return result;
             const invocationId = turnIntake.invocationId;
             if (adoptedSavedResult) {
@@ -2828,8 +3014,11 @@ export function registerActivities(
                 try {
                     // Test-only probe: a turn end that never succeeds (design 5.1, double fault).
                     await faultPointAsync("turn.control.before-end", { sessionId: input.sessionId });
+                    const sandboxTurnId = sandboxTurnIdNow();
                     return await catalog!.turnEnd(input.sessionId, tc!.turn, cursor, kind, carried,
-                        ...(tc!.visitFence ? [{ visitFence: tc!.visitFence }] : []));
+                        ...(tc!.visitFence || sandboxTurnId !== undefined
+                            ? [{ ...(tc!.visitFence ? { visitFence: tc!.visitFence } : {}), ...(sandboxTurnId !== undefined ? { sandboxTurnId,
+                                sandboxTurnNumber: `${input.transcriptEpoch ?? 0}.${input.turnIndex ?? 0}`, ...(tc!.started ? { attemptId: tc!.attemptId } : {}) } : {}) }] : []));
                 } catch (err) {
                     lastErr = err;
                     activityCtx.traceInfo(`[turn-control] turnEnd attempt ${attempt} failed session=${input.sessionId}: ${String((err as Error)?.message ?? err)}`);
@@ -2905,6 +3094,8 @@ export function registerActivities(
         // WORKFLOW_AGENT_REPLY_SETTLE.ms later (a model that keeps going; turnTimeoutMs may be 0) is stopped as a Stop stops a
         // turn, so the next visit's prompt never waits behind it for long; that reply is not committed.
         let visitDecidedThisTurn = false;
+        /** Set by the report: ends the commands of this turn in the sandbox of the session, if it has one. */
+        let endSandboxCommands: (() => Promise<void>) | null = null;
         let replySettleTimer: ReturnType<typeof setTimeout> | null = null;
         // Review D-2: why this turn, whose visit is decided, may end without its snapshot committed (recorded on the visit).
         let replyLimitHit = false;
@@ -2925,7 +3116,7 @@ export function registerActivities(
                 ...(lostCycles.rerunRecap !== undefined ? { rerunRecap: lostCycles.rerunRecap } : {}),
             })
             : text;
-        const noteVisitDecided = (managed: Pick<ManagedSession, "getActiveTurn" | "cancelBackgroundTasks">): void => {
+        const noteVisitDecided = (managed: Pick<ManagedSession, "getActiveTurn" | "cancelBackgroundTasks"> & Partial<Pick<ManagedSession, "endSandboxCommandsOfTurn">>): void => {
             visitDecidedThisTurn = true;
             if (replySettleTimer) return;
             // Review D-1: the background work this turn started before the report (a shell the turn waits for) ends now, as a
@@ -2933,6 +3124,9 @@ export function registerActivities(
             // runs only while this same turn still runs, so its window (the turn's start until now) holds this turn's tasks only;
             // it is bounded as the Stop's own cancel is.
             const active = managed.getActiveTurn();
+            endSandboxCommands = async () => {
+                if (active) await managed.endSandboxCommandsOfTurn?.(active);
+            };
             const cancelTurnTasks = (when: string): void => {
                 if (!active || managed.getActiveTurn() !== active) return;
                 void cancelBackgroundTasksWithin(managed, "the report's task cancel", STOP_TASK_CANCEL_DEADLINE_MS,
@@ -2941,6 +3135,8 @@ export function registerActivities(
                     .catch((err: any) => traceWarn(`[runTurn] session=${input.sessionId}: ${when} could not end its turn's background tasks: ${err?.message ?? err}`));
             };
             cancelTurnTasks("the report");
+            // One look is enough in the sandbox: after the report, the turn starts no command there (decideWorkflowVisit).
+            void endSandboxCommands();
             // Whole-PR review P-1: a call in the report's own model message is not refused (the CLI runs a message's pre-tool
             // hooks before any handler), so it may start background work just after the report. A second pass takes it.
             const recheck = setTimeout(() => cancelTurnTasks("the check after the report"), WORKFLOW_REPORT_TASK_RECHECK_MS);
@@ -2981,6 +3177,19 @@ export function registerActivities(
                 openingRecorded = typeof row?.turnHigh === "number" && row.turnHigh >= tc.turn;
             }
             return openingRecorded ? { ...result, promptRecorded: true } as TurnResult : result;
+        };
+
+        // A gate refuses the turn before its start, so nothing of it is recorded. The Workflow store says whether the session is
+        // a Workflow agent state's, as it does for a turn that gets past the gates (workflowAgentChild below). A read that
+        // fails fails the attempt (it is retried): no guess.
+        const isWorkflowStep = async (): Promise<boolean> => {
+            if (!catalog?.workflowStore) return false;
+            const lineage = await cmsRetryCritical(
+                `runTurn.refusedStep session=${input.sessionId}`,
+                () => catalog!.workflowStore!().readWorkflowLineage(input.sessionId),
+                (msg) => activityCtx.traceInfo(msg),
+            );
+            return lineage?.agentRoot?.distance === 0;
         };
 
         try {
@@ -3188,6 +3397,7 @@ export function registerActivities(
                         () => catalog!.getSession(input.sessionId),
                         (msg) => activityCtx.traceInfo(msg),
                     );
+
                     runConfig.model = catalogSessionRow?.model ?? admission.modelQualified;
                     runConfig.reasoningEffort = catalogSessionRow?.reasoningEffort ?? undefined;
                     runConfig.contextTier = catalogSessionRow?.contextTier ?? undefined;
@@ -3244,161 +3454,225 @@ export function registerActivities(
         // turn only, never saved. Not for an orchestration older than 1.0.80,
         // which cannot hold a turn for a folder.
         const workspaceConfig = runConfig as ManagedSessionConfig;
-        const workspaceDefaults = workspaceConfig.workspaceToolsBlocked ? null
-            : workspaceConfig.workspaceDefaults !== undefined ? workflowWorkspaceDefaults(workspaceConfig.workspaceDefaults)
-            : await resolveWorkspaceDefaults(sessionManager.getWorkspaceProvider(), {
+        const workspaceRevision = input.workspaceRevision ?? 1;
+        const attachWorker = workerNodeId ?? os.hostname();
+        const holdForWorkspace = async (failure: { code: string; message: string; retryAfterMs?: number }, attachment?: string): Promise<TurnResult> => {
+            sessionNotes.skipConsume = true;
+            activityCtx.traceInfo(
+                `[runTurn] workspace unavailable for ${input.sessionId}${attachment ? ` (extra folder ${attachment})` : ""}: ${failure.code} ${failure.message}`,
+            );
+            if (catalog) {
+                await cmsRetryBestEffort(
+                    `runTurn.recordEvent workspace-unavailable session=${input.sessionId}`,
+                    () => catalog!.recordEvents(input.sessionId, [{
+                        eventType: "session.workspace_unavailable",
+                        data: {
+                            revision: workspaceRevision,
+                            code: failure.code,
+                            message: failure.message,
+                            workerNodeId: attachWorker,
+                            ...(attachment ? { attachment } : {}),
+                        },
+                    }], workerNodeId),
+                    (msg) => activityCtx.traceInfo(msg),
+                );
+            }
+            return {
+                type: "wait",
+                seconds: WORKSPACE_WAIT_FALLBACK_SECONDS,
+                reason: `workspace unavailable: ${failure.message}`,
+                gate: "workspace",
+                code: failure.code,
+                workerNodeId: attachWorker,
+                ...(failure.retryAfterMs !== undefined ? { retryAfterMs: failure.retryAfterMs } : {}),
+            } as TurnResult;
+        };
+        // A folder that is not available now holds the turn on the session's own plan, as on the Worker. A folder that this
+        // session can never have ends the turn with its reason. There is nothing in between.
+        const refuseSandboxWorkspace = async (
+            failure: { code: string; message: string; retryable?: boolean; retryAfterMs?: number; keepHeldOnWait?: boolean },
+        ): Promise<TurnResult> => {
+            // Never consume Workflow Definition notes on a turn that never
+            // ran the model. `keepHeldOnWait` keeps the previous turn's held folders and warm handle.
+            sessionNotes.skipConsume = true;
+            // A final refusal ends the turn before its start, so a Workflow agent step has lost its task: nobody sends it again.
+            // So its turn fails for good, and the step fails at once with the reason (orchestration/workflow-turn-failure.ts).
+            const failsStep = !failure.retryable && await isWorkflowStep();
+            if (failure.retryable) {
+                if (!failure.keepHeldOnWait && typeof sessionManager?.releaseWorkspace === "function") {
+                    await sessionManager.releaseWorkspace(input.sessionId, {
+                        reason: "error",
+                        workerNodeId: attachWorker,
+                        revision: input.workspaceRevision,
+                        turnIndex: input.turnIndex,
+                        lockHeld: true,
+                    }).catch(() => {});
+                }
+                return await holdForWorkspace({
+                    code: failure.code,
+                    message: failure.message,
+                    ...(failure.retryAfterMs !== undefined ? { retryAfterMs: failure.retryAfterMs } : {}),
+                });
+            }
+            if (typeof sessionManager?.releaseWorkspace === "function") {
+                await sessionManager.releaseWorkspace(input.sessionId, {
+                    reason: "error",
+                    workerNodeId: attachWorker,
+                    revision: input.workspaceRevision,
+                    turnIndex: input.turnIndex,
+                    lockHeld: true,
+                }).catch(() => {});
+            }
+            const refusalContent = `Sandbox workspace refused (${failure.code}): ${failure.message}. Resolve the workspace conflict or change the workspace in the portal workspace control, then retry.`;
+            activityCtx.traceInfo(`[runTurn] managed sandbox workspace refusal (non-retryable): ${failure.code} ${failure.message}`);
+            if (catalog) {
+                const eventsToRecord: Array<{ eventType: string; data: unknown }> = [];
+                if (!input.bootstrap && !failsStep) {
+                    const rawInput = input as any;
+                    eventsToRecord.push({
+                        eventType: "user.message",
+                        data: {
+                            content: input.prompt,
+                            ...(rawInput.clientMessageIds?.length ? { clientMessageIds: rawInput.clientMessageIds } : {}),
+                            ...(rawInput.sender ? { sender: rawInput.sender } : {}),
+                        },
+                    });
+                }
+                eventsToRecord.push(
+                    {
+                        eventType: "session.workspace_unavailable",
+                        data: {
+                            revision: workspaceRevision,
+                            code: failure.code,
+                            message: failure.message,
+                            workerNodeId: attachWorker,
+                        },
+                    },
+                    ...(failsStep ? [] : [{
+                        eventType: "assistant.message",
+                        data: { content: refusalContent },
+                    },
+                    {
+                        eventType: "session.turn_completed",
+                        data: { iteration: input.turnIndex ?? 0 },
+                    }]),
+                );
+                await cmsRetryBestEffort(
+                    `runTurn.recordEvent sandbox-workspace-refusal session=${input.sessionId}`,
+                    () => catalog!.recordEvents(input.sessionId, eventsToRecord, workerNodeId),
+                    (msg) => activityCtx.traceInfo(msg),
+                );
+            }
+            if (failsStep) return { type: "error", message: refusalContent, retryable: false, events: [] } as TurnResult;
+            return { type: "completed", content: refusalContent, notRun: true } as TurnResult;
+        };
+
+        // Convert any escaping ToolsSandbox refusal (provider or service
+        // error, pre-model or during turn execution) into a structured TurnResult instead of a
+        // raw activity throw. Non-retryable refusals end the turn ONCE with their own text;
+        // retryable refusals use the bounded blocked-retry path. Database errors still throw.
+        const returnToolsSandboxRefusal = async (
+            err: import("./tools-sandbox.js").ToolsSandboxError | import("./tools-sandbox.js").ToolsSandboxProviderError,
+        ): Promise<TurnResult> => {
+            sessionNotes.skipConsume = true;
+            const retryable = err.retryable === true;
+            const message = err.message || String(err);
+            activityCtx.traceInfo(`[runTurn] ToolsSandbox refusal (${err.code}, retryable=${retryable}): ${message}`);
+            if (!retryable && typeof sessionManager?.releaseWorkspace === "function") {
+                await sessionManager.releaseWorkspace(input.sessionId, {
+                    reason: "error",
+                    workerNodeId: attachWorker,
+                    revision: input.workspaceRevision,
+                    turnIndex: input.turnIndex,
+                    lockHeld: true,
+                }).catch(() => {});
+            }
+            return { type: "error", message, retryable, events: [] } as TurnResult;
+        };
+
+        // Which folders the session has. A Shared session gets the pinned folders of its sandbox, so that the Worker-side
+        // paths (artifact files, CLI folder, get_session_workspace, adoption) agree with the shell of the sandbox.
+        let folders: SessionFolders;
+        try {
+            folders = await foldersOfSession({
                 sessionId: input.sessionId,
-                rootSessionId: catalogSessionRow?.rootSessionId ?? input.sessionId,
-                owner: catalogSessionRow?.owner ?? null,
-                isSystem: Boolean(catalogSessionRow?.isSystem),
-            }, { onError: (message) => activityCtx.traceInfo(`[runTurn] workspace defaults for ${input.sessionId}: ${message}`) });
-        const withDefaults = applyWorkspaceDefaults(runConfig.workspace ?? null, workspaceDefaults);
-        for (const skip of withDefaults.skipped) {
-            activityCtx.traceInfo(`[runTurn] default folder "${skip.name}" left out for ${input.sessionId}: ${skip.reason}`);
+                row: catalogSessionRow,
+                workspace: runConfig.workspace,
+                saved: workspaceConfig.workspaceToolsBlocked ? null : workspaceConfig.workspaceDefaults,
+                provider: safeWorkspaceProvider(),
+                sandboxOf: () => sandboxOfSession(catalog, input.sessionId),
+                describeTimeoutMs: clientConfig?.toolsSandboxDescribeTimeoutMs,
+                trace: (message) => activityCtx.traceInfo(`[runTurn] ${message}`),
+            });
+        } catch (error: any) {
+            if (!isToolsSandboxError(error)) throw error;
+            return await refuseSandboxWorkspace({
+                code: error.code, message: error.message, retryable: error.retryable, keepHeldOnWait: true,
+                ...(typeof (error as any).retryAfterMs === "number" ? { retryAfterMs: (error as any).retryAfterMs } : {}),
+            });
         }
-        const turnWorkspace = withDefaults.workspace;
+        const turnWorkspace = folders.workspace;
         // Section 4.11: the defaults this turn used, once its folders attached.
         let turnDefaults: import("./types.js").WorkspaceDefaultsRecord | null = null;
-        const turnCapturedDefaults = capturedWorkspaceDefaultsRecord(workspaceDefaults);
+        const turnCapturedDefaults = capturedWorkspaceDefaultsRecord(folders.defaults);
         (runConfig as ManagedSessionConfig).resolvedWorkspaceDefaults = turnCapturedDefaults;
+        if (folders.homeAway) (runConfig as ManagedSessionConfig).workspaceHomeAway = folders.homeAway;
         if (turnWorkspace) {
-            const workspaceRevision = input.workspaceRevision ?? 1;
-            const attachWorker = workerNodeId ?? os.hostname();
-            const attachRequest = {
-                sessionId: input.sessionId,
-                rootSessionId: catalogSessionRow?.rootSessionId ?? input.sessionId,
-                workspace: turnWorkspace,
-                revision: workspaceRevision,
-                workerNodeId: attachWorker,
-                turnIndex: input.turnIndex ?? 0,
-                purpose: "turn" as const,
-            };
-            const holdForWorkspace = async (failure: { code: string; message: string; retryAfterMs?: number }, attachment?: string): Promise<TurnResult> => {
-                activityCtx.traceInfo(
-                    `[runTurn] workspace unavailable for ${input.sessionId}${attachment ? ` (extra folder ${attachment})` : ""}: ${failure.code} ${failure.message}`,
-                );
-                if (catalog) {
-                    await cmsRetryBestEffort(
-                        `runTurn.recordEvent workspace-unavailable session=${input.sessionId}`,
-                        () => catalog!.recordEvents(input.sessionId, [{
-                            eventType: "session.workspace_unavailable",
-                            data: {
-                                revision: workspaceRevision,
-                                code: failure.code,
-                                message: failure.message,
-                                workerNodeId: attachWorker,
-                                ...(attachment ? { attachment } : {}),
-                            },
-                        }], workerNodeId),
-                        (msg) => activityCtx.traceInfo(msg),
-                    );
-                }
-                return {
-                    type: "wait",
-                    seconds: WORKSPACE_WAIT_FALLBACK_SECONDS,
-                    reason: `workspace unavailable: ${failure.message}`,
-                    gate: "workspace",
-                    code: failure.code,
-                    workerNodeId: attachWorker,
-                    ...(failure.retryAfterMs !== undefined ? { retryAfterMs: failure.retryAfterMs } : {}),
-                } as TurnResult;
-            };
+            // The sandbox tag of every attach below comes from the catalog
+            // row. Without a row that decides Worker or sandbox, no folder
+            // is opened: the turn waits.
+            if (catalog && !(await sandboxKindDecidedForFolders(input.sessionId, catalogSessionRow, catalog, sessionManager))) {
+                return await refuseSandboxWorkspace({
+                    code: "WORKSPACE_UNAVAILABLE",
+                    message: UNDECIDED_SANDBOX_KIND_MESSAGE,
+                    retryable: true,
+                    keepHeldOnWait: true,
+                });
+            }
             // Every attach request this preamble sends. A turn that is held
             // after some of them succeeded leaves those folders held on this
             // worker, so the next release covers them (section 4.10).
             const sentAttaches: import("./types.js").WorkspaceAttachRequest[] = [];
-            const onAttach = (request: import("./types.js").WorkspaceAttachRequest) => { sentAttaches.push(request); };
-            const holdSent = () => sessionManager.holdWorkspaceFolders(input.sessionId, sentAttaches.map((request) => ({
-                root: request.workspace.root,
-                ...(request.workspace.folder ? { folder: request.workspace.folder } : {}),
-                ...(request.attachment ? { attachment: request.attachment } : {}),
-                rootSessionId: request.rootSessionId,
-                revision: request.revision,
-                turnIndex: request.turnIndex,
-            })));
-            // The working folder alone: default extra folders do not count
-            // against the record's limit, so the whole record is not re-checked here.
-            const prepared = await prepareWorkspace(sessionManager.getWorkspaceProvider(),
-                { ...attachRequest, workspace: workingFolderOf(turnWorkspace) }, { onAttach });
-            // Section 4.11: the person's own folder is the working folder only
-            // because the record has none. Unless the provider marked it
-            // required, it is optional like any default folder: the turn runs
-            // without folders, and the model is told. A plain chat must not
-            // wait for a file server.
-            const optionalHome = !runConfig.workspace && withDefaults.homeIsWorkingFolder && workspaceDefaults?.home?.required !== true;
-            if (!prepared.ok && !optionalHome) {
+            const holdSent = () => sessionManager.holdWorkspaceFolders(input.sessionId, sentAttaches.map(heldFolderOf));
+            const attached = await attachSessionFolders({ ...folders, workspace: turnWorkspace }, {
+                provider: sessionManager.getWorkspaceProvider(),
+                sessionId: input.sessionId,
+                row: catalogSessionRow,
+                revision: workspaceRevision,
+                workerNodeId: attachWorker,
+                turnIndex: input.turnIndex ?? 0,
+                ...(typeof activityCtx?.sessionId === "string" ? { affinityKey: activityCtx.sessionId } : {}),
+                onAttach: (request) => { sentAttaches.push(request); },
+            });
+            if (!attached.ok) {
                 holdSent();
-                return await holdForWorkspace(prepared);
+                const message = attached.extra !== undefined ? `extra folder "${attached.extra}": ${attached.message}` : attached.message;
+                // A folder that a rule forbids is a policy refusal, not a wait: the person changes the workspace.
+                if (attached.never) return await refuseSandboxWorkspace({ code: attached.code, message, retryable: false });
+                return await holdForWorkspace({
+                    code: attached.code, message, ...(attached.retryAfterMs !== undefined ? { retryAfterMs: attached.retryAfterMs } : {}),
+                }, attached.extra);
             }
-            if (!prepared.ok) {
+            if (attached.missingHome) {
                 holdSent();
-                activityCtx.traceInfo(`[runTurn] default home folder unavailable for ${input.sessionId}; the turn runs without folders: ${prepared.code} ${prepared.message}`);
-                const home = workingFolderOf(turnWorkspace);
-                defaultFolderNotices.push(
-                    `Your own folder (root "${home.root}"${home.folder ? `, folder "${home.folder}"` : ""}) is not available in this turn `
-                    + `(${prepared.code}: ${prepared.message}). This turn runs in a temporary folder on this worker, with no extra folders: `
+                const { code, message } = attached.missingHome;
+                if (catalogSessionRow?.toolsSandboxKind === "dedicated") (runConfig as ManagedSessionConfig).workspaceHomeAway = attached.missingHome;
+                activityCtx.traceInfo(`[runTurn] default home folder unavailable for ${input.sessionId}; the turn runs without folders: ${code} ${message}`);
+                // A sandboxed turn hears it after its open, where its sandbox can say the same (below).
+                if (!(runConfig as ManagedSessionConfig).workspaceHomeAway) defaultFolderNotices.push(
+                    `Your own folder (root "${turnWorkspace.root}"${turnWorkspace.folder ? `, folder "${turnWorkspace.folder}"` : ""}) is not available in this turn `
+                    + `(${code}: ${message}). This turn runs in a temporary folder on this worker, with no extra folders: `
                     + "files written there are not kept. Tell the user if the task needs their folder.",
                 );
             }
-            if (prepared.ok) {
-                // Extra folders (section 4.10): a required one that fails holds
-                // the prompt like the working folder; an optional one is left
-                // out of this turn and the model is told. The default home folder
-                // is the one extra folder that may adopt (4.11).
-                const extras = turnWorkspace.extra && Object.keys(turnWorkspace.extra).length > 0
-                    ? await prepareWorkspaceExtras(sessionManager.getWorkspaceProvider(), attachRequest,
-                        { onAttach, ...(withDefaults.homeExtra ? { adoptFrom: withDefaults.homeExtra } : {}) })
-                    : [];
-                const heldBy = extras.find((extra) => !extra.ok && extra.required);
-                if (heldBy && !heldBy.ok) {
-                    holdSent();
-                    return await holdForWorkspace({
-                        code: heldBy.code,
-                        message: `extra folder "${heldBy.name}": ${heldBy.message}`,
-                        ...(heldBy.retryAfterMs !== undefined ? { retryAfterMs: heldBy.retryAfterMs } : {}),
-                    }, heldBy.name);
-                }
-                if (prepared.notice) providerWorkspaceNotices.push(prepared.notice);
-                for (const extra of extras) if (extra.ok && extra.notice) providerWorkspaceNotices.push(extra.notice);
-                const extrasAttached = extras.flatMap((extra) => (extra.ok ? [extra.attach] : []));
-                const extrasUnavailable = extras.flatMap((extra) => (extra.ok ? [] : [{
-                    name: extra.name, root: extra.root, ...(extra.folder ? { folder: extra.folder } : {}), code: extra.code, message: extra.message,
-                }]));
-                for (const missing of extrasUnavailable) {
+            if (attached.attach) {
+                (runConfig as ManagedSessionConfig).workspaceAttach = attached.attach;
+                providerWorkspaceNotices.push(...attached.notices);
+                for (const missing of attached.attach.extrasUnavailable ?? []) {
                     activityCtx.traceInfo(`[runTurn] optional extra folder ${missing.name} unavailable for ${input.sessionId}: ${missing.code} ${missing.message}`);
                 }
-                const homeExtra = withDefaults.homeExtra
-                    ? extras.find((extra) => extra.ok && extra.name === withDefaults.homeExtra)
-                    : undefined;
-                (runConfig as ManagedSessionConfig).workspaceAttach = {
-                    root: prepared.root.name,
-                    rootPath: prepared.root.path,
-                    path: prepared.path,
-                    realPath: prepared.realPath,
-                    ...(prepared.adopt ? { adopt: prepared.adopt } : {}),
-                    ...(prepared.repo ? { repo: prepared.repo } : {}),
-                    // Section 4.11: which folders came from the deployment's
-                    // defaults, and what the default home folder adopts when it
-                    // is an extra folder (the working folder's adoption is above).
-                    ...(withDefaults.homeIsWorkingFolder && workspaceDefaults?.home ? { homeIsWorkingFolder: true,
-                        homeRequired: workspaceDefaults.home.required === true } : {}),
-                    ...(capturedWorkspaceDefaultsRecord(workspaceDefaults) ? {
-                        capturedDefaults: capturedWorkspaceDefaultsRecord(workspaceDefaults)!,
-                    } : {}),
-                    ...(withDefaults.defaultNames.length > 0 ? { defaultExtras: [...withDefaults.defaultNames] } : {}),
-                    ...(withDefaults.homeExtra ? { defaultHomeExtra: withDefaults.homeExtra } : {}),
-                    ...(homeExtra && homeExtra.ok && homeExtra.adopt ? {
-                        home: { name: homeExtra.name, path: homeExtra.attach.path, adopt: homeExtra.adopt, ...(homeExtra.repo ? { repo: homeExtra.repo } : {}) },
-                    } : {}),
-                    revision: workspaceRevision,
-                    rootSessionId: catalogSessionRow?.rootSessionId ?? input.sessionId,
-                    turnIndex: input.turnIndex ?? 0,
-                    ...(typeof activityCtx?.sessionId === "string" && activityCtx.sessionId ? { affinityKey: activityCtx.sessionId } : {}),
-                    ...(prepared.readOnly ? { readOnly: true } : {}),
-                    ...(extrasAttached.length > 0 ? { extras: extrasAttached } : {}),
-                    ...(extrasUnavailable.length > 0 ? { extrasUnavailable } : {}),
-                };
-                turnDefaults = defaultsRecordOf(withDefaults, Boolean(runConfig.workspace));
+                if (folders.pinned) holdSent();
+                else turnDefaults = defaultsRecordOf(folders, Boolean(runConfig.workspace));
             }
         }
 
@@ -3454,17 +3728,15 @@ export function registerActivities(
             let ownerFileNote: string | null = null;
             if (catalog && turnWorkspace) {
                 try {
-                    const events = (await catalog.getSessionEventsBefore(input.sessionId, Number.MAX_SAFE_INTEGER, 200,
-                        [WORKSPACE_FILES_CHANGED_EVENT, WORKSPACE_FILES_NOTED_EVENT]))
-                        .slice()
-                        .sort((a: any, b: any) => Number(a.seq) - Number(b.seq));
                     const turnIndex = input.turnIndex ?? 0;
+                    const { events, older } = await readWorkspaceFileChanges((seq, limit) => catalog.getSessionEventsBefore(input.sessionId, seq, limit,
+                        [WORKSPACE_FILES_CHANGED_EVENT, WORKSPACE_FILES_CHANGING_EVENT, WORKSPACE_FILES_NOTED_EVENT]), turnIndex);
                     const { changed, from, again } = workspaceFileChangesToTell(events, turnIndex);
-                    ownerFileNote = workspaceFileChangesNote(changed.map((event: any) => event.data));
+                    ownerFileNote = workspaceFileChangesNote(changed.map((event: any) => ({ ...event.data, began: event.eventType === WORKSPACE_FILES_CHANGING_EVENT })), older);
                     if (ownerFileNote && !again) {
                         await catalog.recordEvents(input.sessionId, [{
                             eventType: WORKSPACE_FILES_NOTED_EVENT,
-                            data: { fromSeq: from, throughSeq: Number(changed[changed.length - 1].seq), turnIndex },
+                            data: { fromSeq: from, throughSeq: Number((changed.at(-1) ?? events.at(-1))!.seq), turnIndex },
                         }], workerNodeId);
                     }
                 } catch (error: any) {
@@ -3501,10 +3773,10 @@ export function registerActivities(
         //     and was lost (a worker crash redelivers the same input).
         // The row was read at the top of this activity, before this
         // attempt writes the index.
+        const earlierAttempt = (input.retryCount ?? 0) > 0
+            || (typeof catalogSessionRow?.activeTurnIndex === "number"
+                && catalogSessionRow.activeTurnIndex === (input.turnIndex ?? 0));
         if ((runConfig as ManagedSessionConfig).workspaceAttach) {
-            const earlierAttempt = (input.retryCount ?? 0) > 0
-                || (typeof catalogSessionRow?.activeTurnIndex === "number"
-                    && catalogSessionRow.activeTurnIndex === (input.turnIndex ?? 0));
             if (earlierAttempt) {
                 const split = splitSystemContextBlock(effectivePrompt);
                 effectivePrompt = appendSystemContextBlock(
@@ -3541,7 +3813,9 @@ export function registerActivities(
         // turn, whatever the Workflow's carried delete does meanwhile. Every turn of orchestration 1.0.83 reads the lineage.
         if (workflowLineage?.deleted === true) {
             const reason = "This session was deleted; this turn was not run.";
-            const durable = activityCtx.getClient?.() ?? null;
+            // A restart of a system session ends its program itself and starts a new one with the same id. The command would reach
+            // the new one, which must refuse it and would end as failed.
+            const durable = workflowLineage.isSystem ? null : activityCtx.getClient?.() ?? null;
             if (durable) {
                 await durable.enqueueEvent(`session-${input.sessionId}`, "messages", JSON.stringify({
                     type: "cmd", cmd: "delete", id: `deleted-session-turn:${input.sessionId}`, args: { reason },
@@ -3583,13 +3857,24 @@ export function registerActivities(
         // Workflow is read only while they are off.
         if (workflowRequestTurn && catalog?.workflowStore) {
             const store = catalog.workflowStore();
-            const notes = await readSessionNotesOnce();
-            const stashed = Array.isArray((input as any).stashedPrompts) ? (input as any).stashedPrompts.map((item: any) => String(item?.prompt ?? item ?? "")) : [];
-            const updates = [effectivePrompt ?? "", ...stashed].some(text => /\[WORKFLOW_UPDATE\b/.test(text));
-            if (turnIntake !== null || updates || notes.text || catalogSessionRow?.workflowRef) {
-                (runConfig as ManagedSessionConfig).workflowContextTrigger = "lasting";
+            const isSystemManager = isSystemWorkflowManagerSession({
+                sessionId: input.sessionId,
+                agentIdentity: runConfig.agentIdentity,
+                boundAgentName: runConfig.boundAgentName,
+                agentId: catalogSessionRow?.agentId,
+            });
+            if (!isSystemManager) {
+                const notes = await readSessionNotesOnce();
+                const stashed = Array.isArray((input as any).stashedPrompts) ? (input as any).stashedPrompts.map((item: any) => String(item?.prompt ?? item ?? "")) : [];
+                const updates = await promptsHaveUnmarkedWorkflowUpdate([effectivePrompt ?? "", ...stashed], store);
+                const hasUnmarkedWorkflowRef = Boolean(
+                    catalogSessionRow?.workflowRef && !systemWorkflowMarkerForDefinitionName(catalogSessionRow.workflowRef),
+                );
+                if (turnIntake !== null || updates || notes.text || hasUnmarkedWorkflowRef) {
+                    (runConfig as ManagedSessionConfig).workflowContextTrigger = "lasting";
+                }
+                (runConfig as ManagedSessionConfig).workflowContextOwnsCheck = () => store.sessionDefinitions.hasWorkflows(input.sessionId);
             }
-            (runConfig as ManagedSessionConfig).workflowContextOwnsCheck = () => store.sessionDefinitions.hasWorkflows(input.sessionId);
         }
         const workflowTestScope = workflowLineage?.agentRoot && catalog?.workflowStore
             ? await workflowTestAgentScope(catalog.workflowStore(), workflowLineage)
@@ -3685,6 +3970,7 @@ export function registerActivities(
                             // TLA+: docs/formal/session-consistency/TurnConsistency.tla Recov
                             session = await sessionManager.getOrCreate(input.sessionId, runConfig, {
                                 turnIndex: input.turnIndex,
+                                transcriptEpoch: input.transcriptEpoch ?? 0,
                                 trace,
                                 lockHeld: true,
                                 ...(workflowAgentTools ? { workflowAgentTools } : {}),
@@ -3693,7 +3979,9 @@ export function registerActivities(
                             // The activity's own catch handles these by type: keep the type.
                             if (resumeErr instanceof PackageToolBindingError
                                 || resumeErr instanceof BoundAgentPackageUnavailableError
-                                || isSessionLockAcquireTimeoutError(resumeErr)) throw resumeErr;
+                                || isSessionLockAcquireTimeoutError(resumeErr)
+                                || isToolsSandboxError(resumeErr)
+                                || isToolsSandboxProviderError(resumeErr)) throw resumeErr;
                             trace(
                                 `session=${input.sessionId} snapshot v${recoveredVersion} second open failed: ` +
                                 `${resumeErr?.message ?? resumeErr}; failing the attempt with stored snapshot kept`,
@@ -3746,12 +4034,16 @@ export function registerActivities(
                     // TLA+: docs/formal/session-consistency/TurnConsistency.tla Lossy
                     session = await measureLifecycle("hydration", () => sessionManager.getOrCreate(input.sessionId, runConfig, {
                         turnIndex: 0,
+                        transcriptEpoch: input.transcriptEpoch ?? 0,
                         trace,
                         lockHeld: true,
                         ...(workflowAgentTools ? { workflowAgentTools } : {}),
                     }), () => "lossy_handoff");
                     activeSession = session;
                 } catch (recoveryErr: any) {
+                    if (isToolsSandboxProviderError(recoveryErr) || isToolsSandboxError(recoveryErr)) {
+                        return await returnToolsSandboxRefusal(recoveryErr);
+                    }
                     const recoveryMessage = recoveryErr?.message || String(recoveryErr);
                     const fatalMessage = isMissingSessionStateErrorMessage(recoveryMessage)
                         ? buildUnrecoverableSessionLossMessage(
@@ -3763,8 +4055,18 @@ export function registerActivities(
                     // TLA+: docs/formal/session-consistency/TurnConsistency.tla LossyFail
                     return await failForMissingState(fatalMessage);
                 }
-                effectivePrompt = mergePromptSections([LOSSY_SESSION_REPLAY_NOTICE, input.prompt]) || input.prompt;
+                effectivePrompt = mergePromptSections([LOSSY_SESSION_REPLAY_NOTICE, effectivePrompt]) || effectivePrompt;
                 }
+            } else if (isToolsSandboxError(err) && err.code.startsWith("WORKSPACE_")) {
+                const retryAfterMs = typeof (err as any).retryAfterMs === "number" ? (err as any).retryAfterMs : undefined;
+                return await refuseSandboxWorkspace({
+                    code: err.code,
+                    retryable: err.retryable,
+                    message: err.message,
+                    ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+                });
+            } else if (isToolsSandboxProviderError(err) || isToolsSandboxError(err)) {
+                return await returnToolsSandboxRefusal(err);
             } else {
                 throw err;
             }
@@ -3792,7 +4094,8 @@ export function registerActivities(
             if (inlineSdkClientPromise) return await inlineSdkClientPromise;
             if (!storeUrl) throw new Error("No storeUrl — cannot create PilotSwarmClient");
             inlineSdkClientPromise = (async () => {
-                const startedClient = new PilotSwarmClient(internalClientConfig());
+                const isManagedTurn = catalogSessionRow?.toolsSandboxKind === "dedicated" || catalogSessionRow?.toolsSandboxKind === "shared";
+                const startedClient = new PilotSwarmClient(internalClientConfig({ includeWorkspaceProvider: isManagedTurn }));
                 // The turn's own client creates its sub-agents (spawn_agent) and agent sessions (create_agent_session), at the
                 // latest version (1.0.83), as a person's new session starts.
                 await startInternalClient(startedClient);
@@ -3834,6 +4137,7 @@ export function registerActivities(
                 readPackagePins: id => import("./workflow/package-pins.js").then(module => module.readWorkflowPackagePins(catalog, id)),
                 // Stage 2.0: this worker's script setting gates script nodes at save and Start (scripts-gate.ts).
                 scripts: sessionManager.workflowScriptsEnabled,
+                sandboxScripts: createWorkflowSandboxScripts({ catalog, provider: id => sessionManager.getToolsSandboxRuntime()?.providers.get(id) }),
                 stepKinds: sessionManager.workflowStepKinds,
                 // Stage 2.3: packages' Workflow Definitions, for a session to attach and start.
                 ...(packageWorkflowSource ? { packageWorkflows: packageWorkflowSource } : {}),
@@ -4066,7 +4370,8 @@ export function registerActivities(
         };
         const withManagementClient = async <T>(fn: (client: PilotSwarmManagementClient) => Promise<T>): Promise<T> => {
             if (!storeUrl) throw new Error("No storeUrl — cannot create PilotSwarmManagementClient");
-            const client = new PilotSwarmManagementClient(internalClientConfig());
+            const isManagedTurn = catalogSessionRow?.toolsSandboxKind === "dedicated" || catalogSessionRow?.toolsSandboxKind === "shared";
+            const client = new PilotSwarmManagementClient(internalClientConfig({ includeWorkspaceProvider: isManagedTurn }));
             try {
                 await client.start();
                 return await fn(client);
@@ -4148,13 +4453,16 @@ export function registerActivities(
              * agent's set_session_workspace, run on this worker with the same
              * code as the turn preamble, at the revision the change would get.
              */
-            checkWorkspace: async (args: { workspace: import("./types.js").SessionWorkspace; extras?: string[]; skipWorkingFolder?: boolean }) => checkWorkspaceHere({
+            checkWorkspace: async (args: { workspace: import("./types.js").SessionWorkspace; extras?: string[]; skipWorkingFolder?: boolean }) => (catalog && !(await sandboxKindDecidedForFolders(input.sessionId, catalogSessionRow, catalog, sessionManager)))
+                ? { ok: false as const, code: "WORKSPACE_UNAVAILABLE", message: UNDECIDED_SANDBOX_KIND_MESSAGE }
+                : checkWorkspaceHere({
                 sessionId: input.sessionId,
                 rootSessionId: catalogSessionRow?.rootSessionId ?? input.sessionId,
                 workspace: args.workspace,
                 revision: (input.workspaceRevision ?? 0) + 1,
                 workerNodeId: workerNodeId ?? os.hostname(),
                 turnIndex: input.turnIndex ?? 0,
+                ...(await managedAttachContext(input.sessionId, catalogSessionRow)),
             }, {
                 ...(args.extras ? { extras: args.extras } : {}),
                 ...(args.skipWorkingFolder ? { skipWorkingFolder: true } : {}),
@@ -4238,11 +4546,16 @@ export function registerActivities(
                     }
                     bridgeStep("message_agent_session", "queueing the message");
                     // FU-9: an agent's words, from this session, never merged with a person's.
-                    await (sdkClient as any)._getDuroxideClient().enqueueEvent(
-                        targetOrchId,
-                        "messages",
-                        JSON.stringify({ prompt: message, sender: agentSender(input.sessionId, `agent ${input.sessionId.slice(0, 8)}`) }),
-                    );
+                    await enqueueGuardedSessionEvent({
+                        markerReader: resolveSystemWorkflowMarkerReader(catalog, sdkClient),
+                        instanceId: targetOrchId,
+                        sessionId: targetId,
+                        send: () => (sdkClient as any)._getDuroxideClient().enqueueEvent(
+                            targetOrchId,
+                            "messages",
+                            JSON.stringify({ prompt: message, sender: agentSender(input.sessionId, `agent ${input.sessionId.slice(0, 8)}`) }),
+                        ),
+                    });
                     return `[SYSTEM: delivered to ${targetId} as a user message. `
                         + `It runs on its own schedule — read_session_info / read_agent_events to see what it did.]`;
                 } catch (error: any) {
@@ -4301,7 +4614,12 @@ export function registerActivities(
                         bridgeStep("manage_agent_session", "applying the delete");
                         if (!await operatorCommandApplied(sdkClient, targetId, deleteCommand)) {
                             bridgeStep("manage_agent_session", "queueing the delete");
-                            await sdkClient._getDuroxideClient().enqueueEvent(targetOrchId, "messages", JSON.stringify(deleteCommand));
+                            await enqueueGuardedSessionEvent({
+                                markerReader: resolveSystemWorkflowMarkerReader(catalog, sdkClient),
+                                instanceId: targetOrchId,
+                                sessionId: targetId,
+                                send: () => sdkClient._getDuroxideClient().enqueueEvent(targetOrchId, "messages", JSON.stringify(deleteCommand)),
+                            });
                         }
                         return `[SYSTEM: graceful deletion requested for ${targetId}. It cancels its descendants first, then deletes itself. Poll read_session_info to confirm. Reason: ${reason}]`;
                     }
@@ -4321,8 +4639,15 @@ export function registerActivities(
                         // G1 residual: the end is marked on the session before its command is queued (session-end-mark.ts).
                         // The mark and its command are one step for the fence, so it never leaves a mark without its command.
                         bridgeStep("manage_agent_session", `queueing the ${action}`);
-                        if (catalog) await recordSessionEndRequested(catalog, targetId, command, input.sessionId);
-                        await sdkClient._getDuroxideClient().enqueueEvent(targetOrchId, "messages", JSON.stringify(command));
+                        await enqueueGuardedSessionEvent({
+                            markerReader: resolveSystemWorkflowMarkerReader(catalog, sdkClient),
+                            instanceId: targetOrchId,
+                            sessionId: targetId,
+                            beforeSend: async () => {
+                                if (catalog) await recordSessionEndRequested(catalog, targetId, command, input.sessionId);
+                            },
+                            send: () => sdkClient._getDuroxideClient().enqueueEvent(targetOrchId, "messages", JSON.stringify(command)),
+                        });
                     }
                     return `[SYSTEM: ${action} requested for ${targetId}. It settles on its own schedule — poll read_session_info to confirm. Reason: ${reason}]`;
                 } catch (error: any) {
@@ -4441,9 +4766,14 @@ export function registerActivities(
                             id => catalog!.getSession(id), workflowSessionId, parentSessionId),
                         notice: async (parentSessionId, prompt, clientMessageId) => {
                             const parentOrchId = `session-${parentSessionId}`;
-                            await assertTargetOrchestrationSupported(host.duroxideClient, parentOrchId, parentSessionId, "workflowTestNotice");
-                            await host.duroxideClient.enqueueEvent(parentOrchId, "messages",
-                                JSON.stringify({ prompt, sender: { kind: "system", display: "workflow test" }, clientMessageIds: [clientMessageId] }));
+                            await enqueueGuardedSessionEvent({
+                                markerReader: host.store,
+                                instanceId: parentOrchId,
+                                sessionId: parentSessionId,
+                                beforeSend: () => assertTargetOrchestrationSupported(host.duroxideClient, parentOrchId, parentSessionId, "workflowTestNotice"),
+                                send: () => host.duroxideClient.enqueueEvent(parentOrchId, "messages",
+                                    JSON.stringify({ prompt, sender: { kind: "system", display: "workflow test" }, clientMessageIds: [clientMessageId] })),
+                            });
                         },
                     }, workflowTestScope, input.sessionId)(tool, args);
                 },
@@ -4462,6 +4792,7 @@ export function registerActivities(
                         visitDecided: storedTurnVisitDecided,
                         // A continued session's turn completes only the visit whose prompt it received (RT-3); a turn with none
                         // (null) completes none (D1).
+                        ...(session.activeSandboxTurnId?.() ? { sandboxTurnId: session.activeSandboxTurnId()! } : {}),
                         ...(workflowTurnVisit ? { turnVisit: workflowTurnVisit.nodeExecutionId } : {}) });
                 },
                 childWorkflows: async (args: Record<string, unknown>) => {
@@ -4503,6 +4834,7 @@ export function registerActivities(
                 reasoning_effort?: import("./model-providers.js").ReasoningEffort;
                 test_of?: string;
                 key?: string;
+                toolsSandbox?: import("./tools-sandbox.js").ToolsSandboxSelection;
             }) => {
                 try {
                     const agentName = String(args.agent_name || "").trim();
@@ -4554,6 +4886,9 @@ export function registerActivities(
                     // makes this a root. The sub-agent preamble that
                     // spawnAgent builds is deliberately NOT applied.
                     bridgeStep("create_agent_session", "creating the session");
+                    // The new session can have a sandbox although this one has none: its folders are chosen now.
+                    const wp = safeWorkspaceProvider();
+                    if (wp) (sdkClient as any).config.workspaceProvider = wp;
                     const created = await sdkClient.createSession({
                         sessionId: newSessionId,
                         nestingLevel: 0,
@@ -4566,6 +4901,7 @@ export function registerActivities(
                         promptLayering: { kind: "app-agent" as const },
                         ...(agentDef.tools ? { toolNames: agentDef.tools } : {}),
                         agentId: agentDef.id ?? agentDef.name,
+                        ...(args.toolsSandbox !== undefined ? { toolsSandbox: args.toolsSandbox } : {}),
                         ...(owner ? { owner } : {}),
                         identityBindContext: { surface: "worker", route: "agent", agentName: agentDef.name },
                     });
@@ -4615,6 +4951,9 @@ export function registerActivities(
                         + `It is a ROOT session owned by this session's owner — it is not your child, so it will not report back to you. `
                         + `Watch it with read_session_info / read_agent_events on ${newSessionId}.]`;
                 } catch (error: any) {
+                    if (isToolsSandboxCodedError(error, args.toolsSandbox !== undefined)) {
+                        return JSON.stringify(formatToolsSandboxError(error));
+                    }
                     return `[SYSTEM: create_agent_session failed — ${error?.message || String(error)}]`;
                 }
             },
@@ -4742,10 +5081,17 @@ export function registerActivities(
                     // authoritative CMS rows, not in-memory flags, so it
                     // survives worker restarts.
                     let inheritedOwner: import("./cms.js").UserPrincipal | null = null;
+                    let spawnedParentLifetimeId: string | null = null;
                     if (catalog) {
                         // A lineage that cannot be read, or a parent that is not there, refuses the spawn: never ownerless.
                         inheritedOwner = await resolveEffectiveSpawnOwner(
-                            (id) => catalog!.getSession(id),
+                            async (id) => {
+                                const row = await catalog!.getSession(id);
+                                if (id === input.sessionId && typeof row?.lifetimeId === "string" && row.lifetimeId.length > 0) {
+                                    spawnedParentLifetimeId = row.lifetimeId;
+                                }
+                                return row;
+                            },
                             input.sessionId,
                         );
                     }
@@ -4779,6 +5125,17 @@ export function registerActivities(
                     let childSessionIdForWorkspace: string | undefined;
                     if (args.workspace && args.workspace !== "none") {
                         childSessionIdForWorkspace = randomUUID();
+                        // The check below attaches without the sandbox tag:
+                        // an unread parent row is not taken as a Worker parent.
+                        if (catalog && !(await sandboxKindDecidedForFolders(input.sessionId, catalogSessionRow, catalog, sessionManager))) {
+                            return `[SYSTEM: spawn_agent failed — WORKSPACE_UNAVAILABLE: ${UNDECIDED_SANDBOX_KIND_MESSAGE}.]`;
+                        }
+                        if (catalogSessionRow?.toolsSandboxKind === "dedicated" || catalogSessionRow?.toolsSandboxKind === "shared") {
+                            const refused = await refuseManagedHomeSubFolder(sessionManager.getWorkspaceProvider(), {
+                                sessionId: childSessionIdForWorkspace, owner: catalogSessionRow.owner,
+                            }, workspaceFolderRefs(args.workspace));
+                            if (refused) return `[SYSTEM: spawn_agent failed — ${refused.code}: ${refused.message}]`;
+                        }
                         const checked = await checkWorkspaceForSpawn(sessionManager.getWorkspaceProvider(), {
                             sessionId: childSessionIdForWorkspace,
                             rootSessionId: catalogSessionRow?.rootSessionId ?? input.sessionId,
@@ -4886,7 +5243,22 @@ export function registerActivities(
                     }
 
                     bridgeStep("spawn_agent", "creating the child session");
-                    const childSession = await sdkClient.createSession({
+                    const inheritedSandbox = typeof sessionManager.resolveChildToolsSandboxForSpawn === "function"
+                        ? await sessionManager.resolveChildToolsSandboxForSpawn(input.sessionId, {
+                            childOwner: inheritedOwner ?? null,
+                            ...(spawnedParentLifetimeId ? { parentLifetimeId: spawnedParentLifetimeId } : {}),
+                        })
+                        : {};
+                    if (inheritedSandbox.toolsSandbox?.kind === "dedicated") {
+                        if (!childConfig.workspace && childConfig.workspaceDefaults === undefined) {
+                            const parentResolvedDefaults = (runConfig as ManagedSessionConfig).resolvedWorkspaceDefaults
+                                ?? (runConfig as ManagedSessionConfig).workspaceAttach?.capturedDefaults;
+                            if (parentResolvedDefaults) {
+                                childConfig.workspaceDefaults = structuredClone(parentResolvedDefaults);
+                            }
+                        }
+                    }
+                    const childSessionPayload = {
                         ...(childSessionIdForWorkspace ? { sessionId: childSessionIdForWorkspace } : {}),
                         parentSessionId: input.sessionId,
                         identityAccess: { sessionId: input.sessionId },
@@ -4912,7 +5284,14 @@ export function registerActivities(
                         // (lazily registering the user row); when null, the CMS
                         // falls back to copying the direct parent's owner row.
                         ...(inheritedOwner ? { owner: inheritedOwner } : {}),
-                    });
+                    };
+                    const childSession = inheritedSandbox.toolsSandbox
+                        ? await sdkClient._createSessionWithToolsSandbox({
+                            ...childSessionPayload,
+                            toolsSandbox: inheritedSandbox.toolsSandbox,
+                            resolvedToolsSandboxProfile: inheritedSandbox.resolvedToolsSandboxProfile,
+                        })
+                        : await sdkClient.createSession(childSessionPayload);
                     createdChildSessionId = childSession.sessionId;
 
                     if (catalog) {
@@ -5144,24 +5523,29 @@ export function registerActivities(
                         "regenerate_agent",
                     );
                     bridgeStep("regenerate_agent", "queueing the regeneration");
-                    await sdkClient._getDuroxideClient().enqueueEvent(
-                        child.orchId,
-                        "messages",
-                        JSON.stringify({
-                            type: "cmd",
-                            cmd: "regenerate",
-                            id: `regenerate-parent-${randomUUID()}`,
-                            args: {
-                                ...(args.handoff ? { handoff: String(args.handoff).slice(0, 4_000) } : {}),
-                                ...(args.instructions ? { instructions: String(args.instructions).slice(0, 4_000) } : {}),
-                                source: "parent",
-                            },
-                            // Parent-of gate evidence: the child's handler accepts
-                            // source "parent" only when this id equals its own
-                            // carried parentSessionId.
-                            requestedBy: input.sessionId,
-                        }),
-                    );
+                    await enqueueGuardedSessionEvent({
+                        markerReader: resolveSystemWorkflowMarkerReader(catalog, sdkClient),
+                        instanceId: child.orchId,
+                        sessionId: child.sessionId,
+                        send: () => sdkClient._getDuroxideClient().enqueueEvent(
+                            child.orchId,
+                            "messages",
+                            JSON.stringify({
+                                type: "cmd",
+                                cmd: "regenerate",
+                                id: `regenerate-parent-${randomUUID()}`,
+                                args: {
+                                    ...(args.handoff ? { handoff: String(args.handoff).slice(0, 4_000) } : {}),
+                                    ...(args.instructions ? { instructions: String(args.instructions).slice(0, 4_000) } : {}),
+                                    source: "parent",
+                                },
+                                // Parent-of gate evidence: the child's handler accepts
+                                // source "parent" only when this id equals its own
+                                // carried parentSessionId.
+                                requestedBy: input.sessionId,
+                            }),
+                        ),
+                    });
                     return `[SYSTEM: Regeneration requested for sub-agent ${child.orchId}. It applies at the child's next turn boundary; check_agents will reflect the rebirth. Continue your work in this SAME turn.]`;
                 } catch (err: any) {
                     return `[SYSTEM: regenerate_agent failed: ${err?.message || String(err)}]`;
@@ -5217,14 +5601,19 @@ export function registerActivities(
                             "message_agent",
                         );
                         bridgeStep("message_agent", "queueing the message");
-                        await sdkClient._getDuroxideClient().enqueueEvent(
-                            child.orchId,
-                            "messages",
-                            // A workflow state's session is told who wrote (the controlling parent agent); an own sub-agent's
-                            // message is its parent agent's (FU-9: never merged with a person's words).
-                            JSON.stringify({ prompt: args.message,
-                                sender: agentSender(input.sessionId, descendant ? "controlling parent agent" : "parent agent") }),
-                        );
+                        await enqueueGuardedSessionEvent({
+                            markerReader: resolveSystemWorkflowMarkerReader(catalog, sdkClient),
+                            instanceId: child.orchId,
+                            sessionId: child.sessionId,
+                            send: () => sdkClient._getDuroxideClient().enqueueEvent(
+                                child.orchId,
+                                "messages",
+                                // A workflow state's session is told who wrote (the controlling parent agent); an own sub-agent's
+                                // message is its parent agent's (FU-9: never merged with a person's words).
+                                JSON.stringify({ prompt: args.message,
+                                    sender: agentSender(input.sessionId, descendant ? "controlling parent agent" : "parent agent") }),
+                            ),
+                        });
                     };
                     if (args.deliver === "now") {
                         const caller = await parentControlCaller();
@@ -5479,8 +5868,15 @@ export function registerActivities(
                         // G1 residual: the end is marked on the child before its command is queued (session-end-mark.ts).
                         // The mark and its command are one step for the fence, so it never leaves a mark without its command.
                         bridgeStep("complete_agent", "queueing the command");
-                        if (catalog) await recordSessionEndRequested(catalog, child.sessionId, command, input.sessionId);
-                        await sdkClient._getDuroxideClient().enqueueEvent(child.orchId, "messages", JSON.stringify(command));
+                        await enqueueGuardedSessionEvent({
+                            markerReader: resolveSystemWorkflowMarkerReader(catalog, sdkClient),
+                            instanceId: child.orchId,
+                            sessionId: child.sessionId,
+                            beforeSend: async () => {
+                                if (catalog) await recordSessionEndRequested(catalog, child.sessionId, command, input.sessionId);
+                            },
+                            send: () => sdkClient._getDuroxideClient().enqueueEvent(child.orchId, "messages", JSON.stringify(command)),
+                        });
                     }
                     return `[SYSTEM: Graceful completion requested for sub-agent ${child.orchId}. ` +
                         `Use check_agents or wait_for_agents to observe final completion.]`;
@@ -5529,8 +5925,15 @@ export function registerActivities(
                         // G1 residual: the end is marked on the child before its command is queued (session-end-mark.ts).
                         // The mark and its command are one step for the fence, so it never leaves a mark without its command.
                         bridgeStep("cancel_agent", "queueing the command");
-                        if (catalog) await recordSessionEndRequested(catalog, child.sessionId, command, input.sessionId);
-                        await sdkClient._getDuroxideClient().enqueueEvent(child.orchId, "messages", JSON.stringify(command));
+                        await enqueueGuardedSessionEvent({
+                            markerReader: resolveSystemWorkflowMarkerReader(catalog, sdkClient),
+                            instanceId: child.orchId,
+                            sessionId: child.sessionId,
+                            beforeSend: async () => {
+                                if (catalog) await recordSessionEndRequested(catalog, child.sessionId, command, input.sessionId);
+                            },
+                            send: () => sdkClient._getDuroxideClient().enqueueEvent(child.orchId, "messages", JSON.stringify(command)),
+                        });
                     }
                     return `[SYSTEM: Graceful cancellation requested for sub-agent ${child.orchId}. ` +
                         `Use check_agents or wait_for_agents to observe final termination.${args.reason ? ` Reason: ${args.reason}` : ""}]`;
@@ -5571,7 +5974,12 @@ export function registerActivities(
                     bridgeStep("delete_agent", "applying the delete");
                     if (!await workflowChildCommandApplied(activityCtx, child.sessionId, command)) {
                         bridgeStep("delete_agent", "queueing the delete");
-                        await sdkClient._getDuroxideClient().enqueueEvent(child.orchId, "messages", JSON.stringify(command));
+                        await enqueueGuardedSessionEvent({
+                            markerReader: resolveSystemWorkflowMarkerReader(catalog, sdkClient),
+                            instanceId: child.orchId,
+                            sessionId: child.sessionId,
+                            send: () => sdkClient._getDuroxideClient().enqueueEvent(child.orchId, "messages", JSON.stringify(command)),
+                        });
                     }
                     return `[SYSTEM: Graceful deletion requested for sub-agent ${child.orchId}. ` +
                         `It will cancel its descendants first and then delete itself.${args.reason ? ` Reason: ${args.reason}` : ""}]`;
@@ -6054,7 +6462,7 @@ export function registerActivities(
                     () => {
                         // TLA+: docs/formal/session-consistency/TurnConsistency.tla TStart
                         if (lockCut()) return Promise.resolve(null);
-                        return catalog!.turnStart(input.sessionId, tc.turn, promptRecords, workerNodeId, tc.attemptId);
+                        return catalog!.turnStart(input.sessionId, tc.turn, promptRecords, workerNodeId, tc.attemptId, true);
                     },
                     (msg) => activityCtx.traceInfo(msg),
                 );
@@ -6093,6 +6501,7 @@ export function registerActivities(
                     // Review TH-4 (#382): a cancelled activity ends neither way. It returns cancelled, read again after the
                     // event drain, so it takes no carried steers and records no turn not run at admission.
                     if (lockCut()) return { type: "cancelled" } as TurnResult;
+                    await session.endSandboxCommandsOfTurn?.({ turnIndex: tc.turn, turnName: input.turnName, mayAct: () => !lockCut() });
                     await drainPendingEventWrites();
                     if (lockCut()) return { type: "cancelled" } as TurnResult;
                     tc.earlyStop = true;
@@ -6145,6 +6554,7 @@ export function registerActivities(
                     session.closeWorkflowTools();
                     // Review TH-4 (#382): as above, a cancelled activity returns cancelled.
                     if (lockCut()) return { type: "cancelled" } as TurnResult;
+                    await session.endSandboxCommandsOfTurn?.({ turnIndex: input.turnIndex ?? 0, turnName: input.turnName, mayAct: () => !lockCut() });
                     await drainPendingEventWrites();
                     if (lockCut()) return { type: "cancelled" } as TurnResult;
                     notRunAtAdmission = true;
@@ -6310,7 +6720,15 @@ export function registerActivities(
             const extrasBack = typeof session?.noteExtraAvailability === "function"
                 ? session.noteExtraAvailability(extrasUnavailable.map((missing) => missing.name), extrasAttached.map((extra) => extra.name))
                 : [];
+            const homeAway = (runConfig as ManagedSessionConfig).workspaceHomeAway;
+            // The portal asks for these folders itself, and shows which one is missing.
+            if (homeAway) turnDefaults = turnCapturedDefaults;
             const availabilityNotes = [
+                ...(homeAway ? [`Your own folder${turnWorkspace ? ` (root "${turnWorkspace.root}"${turnWorkspace.folder ? `, folder "${turnWorkspace.folder}"` : ""})` : ""} is not available in this turn `
+                    + `(${homeAway.code}: ${homeAway.message}). ${homeAway.inPod
+                        ? "The session's sandbox has it since its start, but commands that use it can fail. "
+                        : "This turn runs in an empty folder of the session's sandbox, with no extra folders: files written there are gone after the sandbox stops. "}`
+                    + "Tell the user if the task needs their folder."] : []),
                 ...extrasUnavailable.map((missing) => `Extra folder "${missing.name}" (root ${missing.root}${missing.folder ? `, folder ${missing.folder}` : ""}) is not available this turn: `
                     + `${missing.code}: ${missing.message}. Do not use its path in this turn.`),
                 ...extrasAttached.filter((extra) => extrasBack.includes(extra.name))
@@ -6346,7 +6764,8 @@ export function registerActivities(
             // handle adopted, recorded when new or changed; the model is told
             // in this turn's system-context block.
             if ((runConfig as ManagedSessionConfig).workspaceAttach && typeof session?.getRecordedAdoption === "function") {
-                const note = await noteWorkspaceAdoption(session, input.sessionId, input.workspaceRevision ?? 1, (msg) => activityCtx.traceInfo(msg));
+                const isManagedAdoption = catalogSessionRow?.toolsSandboxKind === "dedicated" || catalogSessionRow?.toolsSandboxKind === "shared";
+                const note = await noteWorkspaceAdoption(session, input.sessionId, input.workspaceRevision ?? 1, (msg) => activityCtx.traceInfo(msg), isManagedAdoption);
                 if (note) {
                     const split = splitSystemContextBlock(effectivePrompt);
                     effectivePrompt = appendSystemContextBlock(split.prompt, split.note ? `${split.note}\n\n${note}` : note);
@@ -6426,6 +6845,13 @@ export function registerActivities(
                 // and sends nothing.
                 const notes = await readSessionNotesOnce();
                 const visit = workflowTurnVisit ? workflowTurnVisit.nodeExecutionId : workflowAgentTools?.nodeExecutionId;
+                // After the decision of this step, the turn starts no command in the sandbox. This holds also for an agent that
+                // the agent of the step started. If the agent of the step goes on, the turns after the decision are free.
+                const agentRoot = workflowLineage?.agentRoot;
+                const inSandbox = catalogSessionRow?.toolsSandboxKind === "dedicated" || catalogSessionRow?.toolsSandboxKind === "shared";
+                const stepOfCommands = workflowAgentChild ? visit
+                    : agentRoot && inSandbox && (!workflowAgentSessionContinues(agentRoot)
+                        || (await catalog?.workflowStore?.().readNodeExecution(agentRoot.nodeExecutionId))?.state === "pending") ? agentRoot.nodeExecutionId : null;
                 const requiredTools = visit && workflowAgentChild && catalog?.workflowStore
                     ? await catalog.workflowStore().readAgentRequiredTools(visit) : [];
                 workflowRequiredToolNames = new Set(requiredTools);
@@ -6479,11 +6905,20 @@ export function registerActivities(
                     cycleOrigin: input.cycleOrigin,
                     ...((input as any).sender !== undefined ? { messageSender: (input as any).sender } : {}),
                     turnIndex: input.turnIndex,
+                    ...(input.turnName ? { turnName: input.turnName } : {}),
+                    ...(input.earlierTurnNames ? { earlierTurnNames: input.earlierTurnNames } : {}),
+                    ...(tc ? { turnAttempt: tc.attemptId } : {}),
+                    ...(stepOfCommands ? { workflowStep: stepOfCommands } : {}),
                     toolCallCounts,
                     controlToolBridge,
                     ...(turnAttachmentBlobs.length > 0 ? { attachments: turnAttachmentBlobs } : {}),
                     ...(tc?.live ? { turnControl: tc.live } : {}),
                 });
+                if (!((ran.type === "error" || ran.type === "stopped") && ran.notRun)) {
+                    promptSent = true;
+                    conversationLost = ran.type === "error" && (ran.transportLoss === true || isLiveSessionLostErrorMessage(ran.message)
+                        || isToolCallTranscriptCorruptionErrorMessage(ran.message));
+                }
                 // A run that returns after this worker began shutting down is not trusted, whatever it reports: the shutdown
                 // aborts running sessions, and an aborted run can return as completed. Its turn result is neither written
                 // back nor committed. A later attempt runs the turn again unless another attempt already saved a result (a
@@ -6575,12 +7010,16 @@ export function registerActivities(
                 try {
                     session = await sessionManager.getOrCreate(input.sessionId, runConfig, {
                         turnIndex: input.turnIndex,
+                        transcriptEpoch: input.transcriptEpoch ?? 0,
                         trace,
                         lockHeld: true,
                         ...(workflowAgentTools ? { workflowAgentTools } : {}),
                     });
                     activeSession = session;
                 } catch (err: any) {
+                    if (isToolsSandboxProviderError(err) || isToolsSandboxError(err)) {
+                        return await returnToolsSandboxRefusal(err);
+                    }
                     const recoveryMessage = err?.message || String(err);
                     const fatalMessage = isMissingSessionStateErrorMessage(recoveryMessage)
                         ? buildUnrecoverableSessionLossMessage(
@@ -6592,10 +7031,8 @@ export function registerActivities(
                     return await failForMissingState(fatalMessage);
                 }
 
-                // Turn control: the re-run starts from the folded turn prompt,
-                // so the carried and turn-start steers reach the model again.
-                const recoveryBase = withLostCycles(tc ? foldTurnControlText(input.prompt, tc.carriedText, tc.foldedSteerText) : input.prompt);
-                const recoveredPrompt = mergePromptSections([SESSION_RECOVERY_NOTICE, recoveryBase]) || recoveryBase;
+                // The first run got all of this, and its conversation is lost: the prompt with the held prompts, the folder notes and the steers.
+                const recoveredPrompt = mergePromptSections([SESSION_RECOVERY_NOTICE, effectivePrompt]) || effectivePrompt;
                 // Turn control: the lost conversation took any steers applied
                 // to it; count from the start again so turn end carries them.
                 tc?.live?.conversationLost();
@@ -6685,12 +7122,16 @@ export function registerActivities(
                 try {
                     session = await measureLifecycle("hydration", () => sessionManager.getOrCreate(input.sessionId, runConfig, {
                         turnIndex: 0,
+                        transcriptEpoch: input.transcriptEpoch ?? 0,
                         trace,
                         lockHeld: true,
                         ...(workflowAgentTools ? { workflowAgentTools } : {}),
                     }), () => "lossy_handoff");
                     activeSession = session;
                 } catch (err: any) {
+                    if (isToolsSandboxProviderError(err) || isToolsSandboxError(err)) {
+                        return await returnToolsSandboxRefusal(err);
+                    }
                     const recoveryMessage = err?.message || String(err);
                     const fatalMessage =
                         `Live Copilot transcript became inconsistent for ${input.sessionId}, and fresh-session recovery failed. ${recoveryMessage}`;
@@ -6700,8 +7141,7 @@ export function registerActivities(
                     return { type: "error", message: fatalMessage } as TurnResult;
                 }
 
-                const recoveryBase = withLostCycles(tc ? foldTurnControlText(input.prompt, tc.carriedText, tc.foldedSteerText) : input.prompt);
-                const recoveredPrompt = mergePromptSections([CORRUPTED_TRANSCRIPT_REPLAY_NOTICE, recoveryBase]) || recoveryBase;
+                const recoveredPrompt = mergePromptSections([CORRUPTED_TRANSCRIPT_REPLAY_NOTICE, effectivePrompt]) || effectivePrompt;
                 // Turn control: the lost conversation took any steers applied
                 // to it; count from the start again so turn end carries them.
                 tc?.live?.conversationLost();
@@ -6812,6 +7252,7 @@ export function registerActivities(
                     updates.lastError = null;
                 }
                 const turnEndedAt = new Date();
+                const sandboxTurn = sandboxTurnIdNow();
                 // TLA+: docs/formal/session-consistency/TurnConsistency.tla Wb
                 const writebackHasControls = await cmsRetryBestEffort(
                     `runTurn.postTurn completeTurnWriteback state=${updates.state} session=${input.sessionId}`,
@@ -6849,6 +7290,7 @@ export function registerActivities(
                         waitReason: updates.waitReason ?? null,
                         currentIteration: input.turnIndex ?? 0,
                         ...(tc ? { attemptId: tc.attemptId } : {}),
+                        ...(sandboxTurn !== undefined ? { sandboxTurnId: sandboxTurn } : {}),
                     }),
                     (msg) => activityCtx.traceInfo(msg),
                 );
@@ -6957,6 +7399,8 @@ export function registerActivities(
             : await runBody();
         // Whole-PR review P-9: the model run has returned, so the reply limit has nothing left to stop.
         if (replySettleTimer) { clearTimeout(replySettleTimer); replySettleTimer = null; }
+        // All calls of the turn have returned now. A command in a sandbox does not keep its turn open, so the next cycle could meet it.
+        await (endSandboxCommands as (() => Promise<void>) | null)?.();
 
         // The result is stored durably twice: as this activity's result (the
         // orchestration history) and in .ps-turn-commit.json (the session
@@ -6993,9 +7437,11 @@ export function registerActivities(
             // Review O-L1 (C1): a continued session's turn saves the visit fence it read at T3, so a turn end from this saved
             // result (a retry, or an adopted racing winner) fences with exactly that visit.
             if (tc?.visitFence) toSave = { ...toSave, turnVisitFence: { turn: tc.turn, visit: tc.visitFence.visit } } as TurnResult;
+            if (conversationLost && toSave.type === "error") toSave = { ...toSave, conversationLost: true };
             throwIfDrainCut("before the snapshot commit");
             // TLA+: docs/formal/session-consistency/TurnConsistency.tla Cas, Unp
             const committed = await runTurnCommit(lifecycle, lifecycleBaseVersion, toSave);
+            if (committed.published && promptSent && !conversationLost) await sessionManager.sandboxRestartNoteSaved?.(input.sessionId);
             if (committed.published || committed.alreadyCommitted) {
                 // Review SF-1 (#382): the local dir now holds a committed snapshot (this attempt's, or a racing winner's it
                 // restored), so a cancellation latched during or after the commit leaves nothing unsaved: it marks nothing,
@@ -7044,6 +7490,8 @@ export function registerActivities(
                                     + "session does not run it again."
                                 : reason === "transport_loss"
                                 ? "The turn lost its Copilot runtime connection: snapshot not committed; the retry resumes from the last committed snapshot on a fresh runtime."
+                                : reason === "not_run"
+                                ? "The turn ended before its model ran: there is nothing to save."
                                 : reason === "foreign_cancelled_winner"
                                 ? "An older worker build committed a cancelled attempt of this turn first: this turn's model "
                                     + "memory was not committed, and its control cursor and carried steers were not credited. "
@@ -7124,6 +7572,8 @@ export function registerActivities(
             return tc ? await finishTurnControl(saved, committed.published ? liveCursor : 0,
                 { noCarriedCredit: committed.unpublishedReason === "foreign_cancelled_winner" }) : saved;
         }
+        // An attempt that never ran the model says nothing about the conversation of an earlier one.
+        if (bodyResult.type !== "cancelled" && promptSent && !conversationLost) await sessionManager.sandboxRestartNoteSaved?.(input.sessionId);
         return tc ? await finishTurnControl(bodyResult, liveCursor) : bodyResult;
             } finally {
                 if (cancelPoll) { clearInterval(cancelPoll); cancelPoll = null; }
@@ -7136,7 +7586,7 @@ export function registerActivities(
             finalTurnResult = await withOpeningRecord(withIntakeWitness(finalTurnResult));
             // Stage 2.1 (F3): the notes this turn read are consumed with its success.
             const readNotes = sessionNotes.read?.ids ?? [];
-            if (readNotes.length && !["error", "cancelled", "stopped"].includes(finalTurnResult.type) && catalog?.workflowStore) {
+            if (readNotes.length && !sessionNotes.skipConsume && !["error", "cancelled", "stopped"].includes(finalTurnResult.type) && catalog?.workflowStore) {
                 await catalog.workflowStore().sessionDefinitions.consumeNotes(input.sessionId, readNotes)
                     .catch((error: any) => traceWarn(`[runTurn] could not mark the Workflow Definition notes of ${input.sessionId} read: ${error?.message ?? error}`));
             }
@@ -7151,6 +7601,21 @@ export function registerActivities(
                 const message = err.message || String(err);
                 activityCtx.traceInfo(`[runTurn] deterministic ${stepKindRefused ? "step-kind policy" : err instanceof IdentitySessionError ? "owner-bound" : "package-tool binding"} failure: ${message}`);
                 finalTurnResult = withIntakeWitness({ type: "error", message, retryable: false } as TurnResult);
+                return finalTurnResult;
+            }
+            // Catch any escaping ToolsSandboxError / ToolsSandboxProviderError
+            // from any point in runTurnHandler (pre-model or during turn execution) and convert it
+            // into a structured error TurnResult; database errors still throw unchanged.
+            if (isToolsSandboxProviderError(err) || isToolsSandboxError(err)) {
+                const message = err.message || String(err);
+                const retryable = err.retryable === true;
+                activityCtx.traceInfo(`[runTurn] ToolsSandbox refusal (${err.code}, retryable=${retryable}): ${message}`);
+                finalTurnResult = await withOpeningRecord(withIntakeWitness({
+                    type: "error",
+                    message,
+                    retryable,
+                    events: [],
+                } as TurnResult));
                 return finalTurnResult;
             }
             if (isSessionLockAcquireTimeoutError(err)) {
@@ -7321,60 +7786,55 @@ export function registerActivities(
                 runConfig.isCrawler = resolveCrawlerRole(runConfig.agentIdentity, runConfig.boundAgentName, userAgents, systemAgents);
                 runConfig.isHarvester = runConfig.isCrawler;
                 const workflowAgentTools = await applyWorkflowToolContext(runConfig, lineage, store);
-                if (store) {
-                    if (parent.workflowRef) runConfig.workflowContextTrigger = "lasting";
+                if (store && !isSystemWorkflowManagerSession({
+                    sessionId: input.parentSessionId,
+                    agentIdentity: runConfig.agentIdentity,
+                    boundAgentName: runConfig.boundAgentName,
+                    agentId: parent.agentId,
+                })) {
+                    if (parent.workflowRef && !systemWorkflowMarkerForDefinitionName(parent.workflowRef)) {
+                        runConfig.workflowContextTrigger = "lasting";
+                    }
                     runConfig.workflowContextOwnsCheck = () => store.sessionDefinitions.hasWorkflows(input.parentSessionId);
                 }
                 const provider = sessionManager.getWorkspaceProvider();
-                const defaults = await resolveWorkspaceDefaults(provider, {
-                    sessionId: input.parentSessionId, rootSessionId: parent.rootSessionId ?? input.parentSessionId,
-                    owner: parent.owner, isSystem: parent.isSystem,
-                }, { onError: message => activityCtx.traceInfo(`[captureSpawnTools] ${message}`) });
-                const withDefaults = applyWorkspaceDefaults(runConfig.workspace ?? null, defaults);
-                const workspace = withDefaults.workspace;
-                if (workspace) {
-                    const request: import("./types.js").WorkspaceAttachRequest = {
-                        sessionId: input.parentSessionId, rootSessionId: parent.rootSessionId ?? input.parentSessionId,
-                        workspace, revision: input.parentContext?.workspaceRevision || 1, workerNodeId: workerNodeId ?? os.hostname(),
-                        turnIndex, purpose: "turn",
-                    };
-                    const sent: import("./types.js").WorkspaceAttachRequest[] = [];
-                    const onAttach = (request: import("./types.js").WorkspaceAttachRequest) => {
-                        sent.push(request);
-                        sessionManager.holdWorkspaceFolders(input.parentSessionId, sent.map(request => ({
-                            root: request.workspace.root, ...(request.workspace.folder ? { folder: request.workspace.folder } : {}),
-                            ...(request.attachment ? { attachment: request.attachment } : {}),
-                            rootSessionId: request.rootSessionId, revision: request.revision, turnIndex: request.turnIndex,
-                        })));
-                    };
-                    const prepared = await prepareWorkspace(provider, { ...request, workspace: workingFolderOf(workspace) }, { onAttach });
-                    const optionalHome = !runConfig.workspace && withDefaults.homeIsWorkingFolder && defaults?.home?.required !== true;
-                    if (!prepared.ok && !optionalHome) throw new CapabilityGrantError(`The parent's workspace is unavailable (${prepared.code}: ${prepared.message}). No child was created.`);
-                    if (!prepared.ok) activityCtx.traceInfo(`[captureSpawnTools] optional home unavailable: ${prepared.code} ${prepared.message}`);
-                    if (prepared.ok) {
-                        const extras = workspace.extra ? await prepareWorkspaceExtras(provider, request,
-                            { onAttach, ...(withDefaults.homeExtra ? { adoptFrom: withDefaults.homeExtra } : {}) }) : [];
-                        const bad = extras.find(extra => !extra.ok && extra.required);
-                        if (bad && !bad.ok) throw new CapabilityGrantError(`The parent's required extra folder '${bad.name}' is unavailable (${bad.code}: ${bad.message}). No child was created.`);
-                        const homeExtra = withDefaults.homeExtra ? extras.find(extra => extra.ok && extra.name === withDefaults.homeExtra) : undefined;
-                        runConfig.workspaceAttach = {
-                            root: prepared.root.name, rootPath: prepared.root.path, path: prepared.path, realPath: prepared.realPath,
-                            ...(prepared.adopt ? { adopt: prepared.adopt } : {}), ...(prepared.repo ? { repo: prepared.repo } : {}),
-                            ...(withDefaults.homeIsWorkingFolder ? { homeIsWorkingFolder: true } : {}),
-                            ...(withDefaults.defaultNames.length ? { defaultExtras: [...withDefaults.defaultNames] } : {}),
-                            ...(homeExtra?.ok && homeExtra.adopt ? {
-                                home: { name: homeExtra.name, path: homeExtra.attach.path, adopt: homeExtra.adopt, ...(homeExtra.repo ? { repo: homeExtra.repo } : {}) },
-                            } : {}),
-                            ...(prepared.readOnly ? { readOnly: true } : {}),
-                            revision: request.revision, rootSessionId: request.rootSessionId, turnIndex: request.turnIndex,
-                            ...(typeof activityCtx.sessionId === "string" ? { affinityKey: activityCtx.sessionId } : {}),
-                            extras: extras.flatMap(extra => extra.ok ? [extra.attach] : []),
-                            extrasUnavailable: extras.flatMap(extra => extra.ok ? [] : [{
-                                name: extra.name, root: extra.root, ...(extra.folder ? { folder: extra.folder } : {}),
-                                code: extra.code, message: extra.message,
-                            }]),
-                        };
+                const unavailable = (failure: { code: string; message: string }) =>
+                    new CapabilityGrantError(`The parent's workspace is unavailable (${failure.code}: ${failure.message}). No child was created.`);
+                const sandboxed = parent.toolsSandboxKind === "dedicated" || parent.toolsSandboxKind === "shared";
+                const folders = await foldersOfSession({
+                    sessionId: input.parentSessionId,
+                    row: parent,
+                    workspace: runConfig.workspace,
+                    // On the Worker, the saved default folders of the parent were never read here.
+                    saved: sandboxed && config.workspaceDefaults !== undefined ? readDefaultsRecord(config.workspaceDefaults) : undefined,
+                    provider,
+                    sandboxOf: () => sandboxOfSession(catalog, input.parentSessionId),
+                    describeTimeoutMs: clientConfig?.toolsSandboxDescribeTimeoutMs,
+                    trace: (message) => activityCtx.traceInfo(`[captureSpawnTools] ${message}`),
+                }).catch((error: any) => { throw isToolsSandboxError(error) ? unavailable(error) : error; });
+                if (sandboxed) runConfig.resolvedWorkspaceDefaults = capturedWorkspaceDefaultsRecord(folders.defaults);
+                if (folders.homeAway) runConfig.workspaceHomeAway = folders.homeAway;
+                if (folders.workspace) {
+                    if (!(await sandboxKindDecidedForFolders(input.parentSessionId, parent, catalog, sessionManager))) {
+                        throw unavailable({ code: "WORKSPACE_UNAVAILABLE", message: UNDECIDED_SANDBOX_KIND_MESSAGE });
                     }
+                    const sent: import("./types.js").WorkspaceAttachRequest[] = [];
+                    const attached = await attachSessionFolders({ ...folders, workspace: folders.workspace }, {
+                        provider, sessionId: input.parentSessionId, row: parent,
+                        revision: input.parentContext?.workspaceRevision || 1, workerNodeId: workerNodeId ?? os.hostname(), turnIndex,
+                        ...(typeof activityCtx.sessionId === "string" ? { affinityKey: activityCtx.sessionId } : {}),
+                        onAttach: (request) => {
+                            sent.push(request);
+                            sessionManager.holdWorkspaceFolders(input.parentSessionId, sent.map(heldFolderOf));
+                        },
+                    });
+                    if (!attached.ok) {
+                        throw attached.extra === undefined ? unavailable(attached)
+                            : new CapabilityGrantError(`The parent's required extra folder '${attached.extra}' is unavailable (${attached.code}: ${attached.message}). No child was created.`);
+                    }
+                    if (attached.missingHome && parent.toolsSandboxKind === "dedicated") runConfig.workspaceHomeAway = attached.missingHome;
+                    if (attached.missingHome) activityCtx.traceInfo(`[captureSpawnTools] optional home unavailable: ${attached.missingHome.code} ${attached.missingHome.message}`);
+                    if (attached.attach) runConfig.workspaceAttach = attached.attach;
                 }
                 let epochStart = false;
                 if (sessionStore && supportsVersionedSnapshots(sessionStore)) {
@@ -7521,6 +7981,10 @@ export function registerActivities(
         // every turn, and one that is down must not block an unrelated change
         // (section 4.10).
         const sameFolderKept = Boolean(input.previous) && sameWorkingFolder(input.previous, input.workspace);
+        // The sandbox tag comes from the row: an unread row is not taken as a Worker session.
+        if (catalog && !(await sandboxKindDecidedForFolders(input.sessionId, row, catalog, sessionManager))) {
+            return { ok: false, code: "WORKSPACE_UNAVAILABLE", message: UNDECIDED_SANDBOX_KIND_MESSAGE };
+        }
         const checked = await checkWorkspaceHere({
             sessionId: input.sessionId,
             rootSessionId: (row as any)?.rootSessionId ?? input.sessionId,
@@ -7528,6 +7992,7 @@ export function registerActivities(
             revision: input.revision,
             workerNodeId: workerNodeId ?? os.hostname(),
             turnIndex: input.turnIndex,
+            ...(await managedAttachContext(input.sessionId, row)),
         }, {
             extras: changedExtraNames(input.previous ?? null, input.workspace),
             skipWorkingFolder: sameFolderKept,
@@ -7649,7 +8114,7 @@ export function registerActivities(
                         // titling a session "canvas-action action send data"
                         // is how one leaked into a session list. Runtime
                         // notices ("[SYSTEM: ...]") are not the user's words.
-                        if (trimmed && !trimmed.startsWith("[canvas-action] ") && !/^\[(SYSTEM:|WORKFLOW_UPDATE\b)/i.test(trimmed)) {
+                        if (trimmed && !trimmed.startsWith("[canvas-action] ") && !/^\[(SYSTEM:|WORKFLOW_UPDATE\b|SANDBOX_CLEANUP_RUN_ENDED\b)/i.test(trimmed)) {
                             lines.push(`User: ${trimmed.slice(0, 200)}`);
                             userMessages.push(trimmed);
                         }
@@ -7989,6 +8454,9 @@ export function registerActivities(
             // the model choice does not take it for an ownerless lineage.
             let lineageReadFailed = false;
             let lineageOwner: Promise<any> | null = null;
+            // The walk reads the parent's row first; the owner step below keeps it
+            // so a cold Worker spawn makes ZERO extra DB queries to check parent sandbox kind.
+            let lineageParentRow: any = null;
             const readLineageOwner = () => lineageOwner ??= (async () => {
                 const ownerLookupAt = Date.now();
                 const owner = await resolveEffectiveSpawnOwner(
@@ -7996,11 +8464,13 @@ export function registerActivities(
                     // making it invisible under owner-filtered tree views.
                     async (id) => {
                         try {
-                            return await cmsRetryCritical(
+                            const r = await cmsRetryCritical(
                                 `spawnChildSession.getSession ancestor=${id}`,
                                 () => catalog!.getSession(id),
                                 (msg) => activityCtx.traceInfo(msg),
                             );
+                            if (id === input.parentSessionId) lineageParentRow = r;
+                            return r;
                         } catch (err) {
                             lineageReadFailed = true;
                             throw err;
@@ -8035,18 +8505,30 @@ export function registerActivities(
             // staying a normal deletable session). True system children
             // (input.isSystem — the worker-managed agents) stay unowned by
             // design and keep their is_system row flag.
+            let fetchedParentRow: any = null;
             let inheritedOwner: any = null;
             if (!input.isSystem && catalog) {
                 inheritedOwner = await readLineageOwner();
+                fetchedParentRow = lineageParentRow;
             }
 
             // Session workspaces: a record the parent chose is checked here,
             // so a bad folder fails at spawn. An inherited one is not: the
             // parent is already using it.
             if (input.workspaceChosen && input.config.workspace) {
-                const parentRow = catalog
+                const parentRow = fetchedParentRow ?? (catalog
                     ? await cmsRetryBestEffort(`spawnChildSession.getSession parent=${input.parentSessionId}`, () => catalog!.getSession(input.parentSessionId), (msg) => activityCtx.traceInfo(msg))
-                    : null;
+                    : null);
+                if (parentRow) fetchedParentRow = parentRow;
+                if (catalog && !(await sandboxKindDecidedForFolders(input.parentSessionId, parentRow, catalog, sessionManager))) {
+                    throw new Error("WORKSPACE_UNAVAILABLE: the parent session's sandbox kind could not be read; no child was created.");
+                }
+                if (parentRow?.toolsSandboxKind === "dedicated" || parentRow?.toolsSandboxKind === "shared") {
+                    const refused = await refuseManagedHomeSubFolder(sessionManager.getWorkspaceProvider(), {
+                        sessionId: childSessionId, owner: parentRow.owner,
+                    }, workspaceFolderRefs(input.config.workspace));
+                    if (refused) throw new Error(`${refused.code}: ${refused.message}`);
+                }
                 const checked = await checkWorkspaceForSpawn(sessionManager.getWorkspaceProvider(), {
                     sessionId: childSessionId,
                     rootSessionId: (parentRow as any)?.rootSessionId ?? input.parentSessionId,
@@ -8059,11 +8541,43 @@ export function registerActivities(
                 if (!checked.ok) throw new Error(`${checked.code}: ${checked.message}`);
             }
 
+            if (fetchedParentRow?.toolsSandboxKind && typeof sessionManager.noteSessionSandboxKind === "function") {
+                sessionManager.noteSessionSandboxKind(
+                    input.parentSessionId,
+                    fetchedParentRow.lifetimeId ?? null,
+                    fetchedParentRow.toolsSandboxKind,
+                );
+            }
+
             // Create the child session via the SDK — handles CMS row + orchestration start
+            const childWorkspaceRef = input.workspaceChosen && input.config.workspace
+                ? `${input.config.workspace.root}:${input.config.workspace.folder ?? ""}`
+                : undefined;
+            // For system children, always defer parent-sandbox enforcement to the atomic
+            // in-transaction check inside lockLiveParent (cms.createSession) whenever the catalog supports it,
+            // avoiding an extra pre-create requireSessionSandboxBinding round trip even when the parent is cached.
+            const deferSystemParentCheck = Boolean(
+                input.isSystem === true
+                && (catalog as any)?.handlesToolsSandboxCreateInTx === true,
+            );
+            const inheritedSandbox = !deferSystemParentCheck && typeof sessionManager.resolveChildToolsSandboxForSpawn === "function"
+                ? await sessionManager.resolveChildToolsSandboxForSpawn(input.parentSessionId, {
+                    childOwner: inheritedOwner ?? null,
+                    parentLifetimeId: fetchedParentRow?.lifetimeId ?? null,
+                    ...(childWorkspaceRef !== undefined ? { childWorkspaceRef } : {}),
+                })
+                : {};
+            const childIsDedicated = fetchedParentRow?.toolsSandboxKind === "dedicated"
+                || (inheritedSandbox as any)?.toolsSandbox?.kind === "dedicated";
+            if (childIsDedicated) {
+                const wp = safeWorkspaceProvider();
+                if (wp && (sdkClient as any).config) (sdkClient as any).config.workspaceProvider = wp;
+            }
             const createSessionAt = Date.now();
-            const session = await sdkClient.createSession({
+            const spawnPayload = {
                 sessionId: childSessionId,
                 parentSessionId: input.parentSessionId,
+                ...(deferSystemParentCheck ? { toolsSandboxRefuseManagedParent: true } : {}),
                 identityAccess: { sessionId: spawnCaller },
                 nestingLevel: input.nestingLevel,
                 // S2RT-F3: a sub-agent counts toward its parent's budget, checked atomically with its creation (child-budget.ts).
@@ -8084,7 +8598,14 @@ export function registerActivities(
                 waitThreshold: input.config.waitThreshold,
                 agentId: input.agentId,
                 ...(inheritedOwner ? { owner: inheritedOwner } : {}),
-            });
+            };
+            const session = inheritedSandbox.toolsSandbox
+                ? await sdkClient._createSessionWithToolsSandbox({
+                    ...spawnPayload,
+                    toolsSandbox: inheritedSandbox.toolsSandbox,
+                    resolvedToolsSandboxProfile: inheritedSandbox.resolvedToolsSandboxProfile,
+                })
+                : await sdkClient.createSession(spawnPayload as any);
             trace(`sdkClient.createSession done (${Date.now() - createSessionAt}ms)`);
 
             // One-time metadata write: isSystem, title, agentId, splash
@@ -8204,13 +8725,17 @@ export function registerActivities(
             await assertActivityIdentityAccess(activityCtx, sdkClient, input.sessionId, "Send to session");
             // Enqueue directly to the orchestration's event queue. FU-9: the calling orchestration is an agent session
             // (a parent's message_agent, a child's failure report), so its prompt is an agent's, never a person's.
+            const markerReader = resolveSystemWorkflowMarkerReader(catalog, sdkClient);
             const sender = agentSender(sessionIdOfInstance(activityCtx?.instanceId),
                 input.message.startsWith("[CHILD_UPDATE") ? "sub-agent" : "parent agent");
-            await (sdkClient as any).duroxideClient.enqueueEvent(
-                orchestrationId,
-                "messages",
-                JSON.stringify({ prompt: input.message, sender }),
-            );
+            await enqueueGuardedSessionEvent({
+                markerReader,
+                instanceId: orchestrationId,
+                sessionId: input.sessionId,
+                send: () => (sdkClient as any).duroxideClient.enqueueEvent(
+                    orchestrationId, "messages", JSON.stringify({ prompt: input.message, sender }),
+                ),
+            });
             activityCtx.traceInfo(`[sendToSession] enqueued to ${orchestrationId}`);
         } finally {
             await sdkClient.stop();
@@ -8295,11 +8820,16 @@ export function registerActivities(
                     operation: "sendCommandToSession",
                 });
             }
-            await (sdkClient as any).duroxideClient.enqueueEvent(
-                orchestrationId,
-                "messages",
-                JSON.stringify(input.command),
-            );
+            await enqueueGuardedSessionEvent({
+                markerReader: resolveSystemWorkflowMarkerReader(catalog, sdkClient),
+                instanceId: orchestrationId,
+                sessionId: input.sessionId,
+                send: () => (sdkClient as any).duroxideClient.enqueueEvent(
+                    orchestrationId,
+                    "messages",
+                    JSON.stringify(input.command),
+                ),
+            });
             activityCtx.traceInfo(`[sendCommandToSession] enqueued to ${orchestrationId}`);
         } finally {
             await sdkClient.stop();
@@ -8555,13 +9085,14 @@ export function registerActivities(
         // TLA+: docs/formal/session-consistency/TurnConsistency.tla OrchCms
         runtime.registerActivity("updateCmsState", async (
             activityCtx: any,
-            input: { sessionId: string; state: string; lastError?: string | null; waitReason?: string | null; closeControls?: boolean },
+            input: { sessionId: string; state: string; lastError?: string | null; waitReason?: string | null; closeControls?: boolean; endedTurn?: { name: string; number: string } },
         ): Promise<{ replacedClientMessageIds: string[] } | void> => {
             activityCtx.traceInfo(`[updateCmsState] session=${input.sessionId} state=${input.state}${input.closeControls ? " closeControls" : ""}`);
-            const updates: { state: string; lastError?: string | null; waitReason?: string | null; closeControls?: boolean } = {
+            const updates: { state: string; lastError?: string | null; waitReason?: string | null; closeControls?: boolean; endedTurn?: { name: string; number: string } } = {
                 state: input.state,
             };
             if (input.closeControls === true) updates.closeControls = true;
+            if (input.endedTurn) updates.endedTurn = input.endedTurn;
             if (Object.prototype.hasOwnProperty.call(input, "lastError")) updates.lastError = input.lastError ?? null;
             if (Object.prototype.hasOwnProperty.call(input, "waitReason")) updates.waitReason = input.waitReason ?? null;
             await cmsRetryCritical(
@@ -8687,7 +9218,7 @@ export function registerActivities(
         }
     });
 
-    // ── recheckSessionMessage / releaseSessionMessages (1.0.90) ──────────────────────
+    // ── recheckSessionMessage / releaseSessionMessages (1.0.91) ──────────────────────
     // A queued session message or Workflow message is released to this session's prompt only after this check, at its
     // arrival and again at each release (each a fresh call). The class comes from the stored item (its stamped sender and
     // ids), never from a header alone. releaseSessionMessages decides every protected input of one dispatch together at
@@ -8695,7 +9226,7 @@ export function registerActivities(
     // decision for one item. A refusal returns a fixed reason, and records that reason (nothing else) on the SENDING
     // session when one is known from trusted data and live: the recipient's model and transcript get nothing.
     // Quarantined carryover (no trusted origin) is refused and traced on the worker only. A failure refuses.
-    // 1.0.90 (Security round 7, finding 2): no allow is held across a wait. Reporting a refusal reads and writes the
+    // 1.0.91 (Security round 7, finding 2): no allow is held across a wait. Reporting a refusal reads and writes the
     // sending session, so after any report the still-allowed items are decided again; only a decision that refuses
     // nothing new is returned, and nothing waits between it and the return.
     // TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla Arrive, Take, Dispatch, ReleaseStash (Allowed; a

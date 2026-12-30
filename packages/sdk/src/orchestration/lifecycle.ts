@@ -18,6 +18,7 @@ import {
     commandResponseKey,
 } from "../types.js";
 import { createSessionProxy } from "../session-proxy.js";
+import { removeQueuedTimerItemsOfKind } from "./queue.js";
 import { sameWorkingFolder, sameWorkspace, validateWorkspaceText, workingFolderOf } from "../workspace-check.js";
 import {
     beginGracefulShutdown,
@@ -31,6 +32,7 @@ import {
     REPEAT_SUMMARIZE_DELAY,
     WORKSPACE_RELEASE_CAP_MS,
     WORKSPACE_RETRY_WAKE_PROMPT,
+    gateHoldsTurn,
     timerGate,
     workspaceChangedNote,
     extraFoldersChangedNote,
@@ -256,12 +258,19 @@ export function ensureTaskContext(runtime: DurableSessionRuntime, sourcePrompt?:
         runtime.state.taskContext + "\"";
 }
 
+/** A turn set or cancelled a schedule. A fire of the old one that waits in the queue goes with it. */
+// TLA+: docs/formal/session-orchestration/TimerGeneration.tla PromptChangesSchedule, OldFireRuns
+function endOldSchedule(runtime: DurableSessionRuntime): void {
+    runtime.state.interruptedCronTimer = null;
+    for (const kind of ["cron|", "cron_at|"]) removeQueuedTimerItemsOfKind(runtime, kind);
+}
+
 export function applyCronAction(
     runtime: DurableSessionRuntime,
     action: Extract<TurnAction, { type: "cron" }>,
     sourcePrompt?: string,
 ): void {
-    runtime.state.interruptedCronTimer = null;
+    endOldSchedule(runtime);
     if (action.action === "cancel") {
         runtime.ctx.traceInfo("[orch] cron cancelled");
         runtime.state.cronSchedule = undefined;
@@ -283,7 +292,7 @@ export function* applyCronAtAction(
     action: Extract<TurnAction, { type: "cron_at" }>,
     sourcePrompt?: string,
 ): Generator<any, void, any> {
-    runtime.state.interruptedCronTimer = null;
+    endOldSchedule(runtime);
     if (action.action === "cancel") {
         runtime.ctx.traceInfo("[orch] cron_at cancelled");
         runtime.state.cronAtSchedule = undefined;
@@ -581,7 +590,7 @@ export function queueFollowup(runtime: DurableSessionRuntime, nextPrompt: string
         text = trimmed.slice("[SYSTEM:".length, -1).trim();
     }
     if (pendingPromptIsQueuedMessage(runtime)) {
-        // 1.0.90: never merged into a carried session or Workflow message, whose recheck can still refuse it; kept as the
+        // 1.0.91: never merged into a carried session or Workflow message, whose recheck can still refuse it; kept as the
         // next turn's note, so a refusal drops only the message's own text (TLA+: docs/formal/session-messaging/QueuedSessionMessage.tla Carry, KeepWake).
         runtime.state.pendingSystemPrompt = mergePrompt(runtime.state.pendingSystemPrompt, text);
         return;
@@ -589,7 +598,7 @@ export function queueFollowup(runtime: DurableSessionRuntime, nextPrompt: string
     runtime.state.pendingPrompt = mergePrompt(runtime.state.pendingPrompt, text);
 }
 
-/** 1.0.90: whether the carried pending prompt is a session or Workflow message (rechecked at its release). */
+/** 1.0.91: whether the carried pending prompt is a session or Workflow message (rechecked at its release). */
 export function pendingPromptIsQueuedMessage(runtime: DurableSessionRuntime): boolean {
     const { state } = runtime;
     return typeof state.pendingPrompt === "string" && sessionMessageCheckNeeded(
@@ -673,7 +682,7 @@ export function buildContinueInput(
             ? { clientMessageIds: [...state.pendingClientMessageIds] }
             : {}),
         ...(promptForInput && state.pendingSender ? { sender: state.pendingSender } : {}),
-        // 1.0.90: every follow-up was kept apart from a queued message; an older execution's carry stays marked.
+        // 1.0.91: every follow-up was kept apart from a queued message; an older execution's carry stays marked.
         ...(promptForInput || (state.budgetStash && state.budgetStash.length > 0) ? { queuedMessagesSeparated: true } : {}),
         ...(promptForInput && carriedPrompt === state.pendingPrompt && state.pendingPromptOlderCarry ? { pendingPromptOlderCarry: true } : {}),
         ...(carriedRequiredTool ? { requiredTool: carriedRequiredTool } : {}),
@@ -681,6 +690,8 @@ export function buildContinueInput(
         ...(promptForInput && bootstrapForInput !== undefined ? { bootstrapPrompt: bootstrapForInput } : {}),
         subAgents: state.subAgents,
         ...(state.reportedFirstCompletionToParent ? { reportedFirstCompletionToParent: true } : {}),
+        ...(options.isSystem ? { firstMessageOwed: state.firstMessageOwed } : {}),
+        ...(state.failureTold ? { failureTold: true } : {}),
         ...(state.pendingToolActions.length > 0 ? { pendingToolActions: state.pendingToolActions } : {}),
         // Session regeneration (1.0.67): epoch + in-flight pipeline state ride
         // EVERY continue-as-new (forced CANs included) or they silently drop.
@@ -699,7 +710,7 @@ export function buildContinueInput(
         retryCount: state.workspaceStatus?.state === "unavailable" ? state.retryCount : 0,
         ...(state.pendingInputQuestion ? { pendingInputQuestion: state.pendingInputQuestion } : {}),
         ...(state.waitingForAgentIds ? { waitingForAgentIds: state.waitingForAgentIds } : {}),
-        ...(state.interruptedWaitTimer ? { interruptedWaitTimer: state.interruptedWaitTimer } : {}),
+        ...(state.interruptedWaitTimer ? { interruptedWaitTimer: state.interruptedWaitTimer as OrchestrationInput["interruptedWaitTimer"] } : {}),
         // A queued-while-blocked prompt must survive the epoch boundary too,
         // or continue-as-new becomes one more way to destroy it.
         ...(state.budgetStash && state.budgetStash.length > 0 ? { budgetStash: state.budgetStash } : {}),
@@ -710,6 +721,8 @@ export function buildContinueInput(
         ...(state.workspaceStatus ? { workspaceStatus: { ...state.workspaceStatus } } : {}),
         ...(state.workspaceNotice ? { workspaceNotice: state.workspaceNotice } : {}),
         ...(state.workspaceHeldNote ? { workspaceHeldNote: state.workspaceHeldNote } : {}),
+        ...(state.heldTurnName ? { heldTurnName: state.heldTurnName } : {}),
+        ...(state.earlierTurnNames?.length ? { earlierTurnNames: [...state.earlierTurnNames] } : {}),
         ...(state.workspaceReleasePending ? { workspaceReleasePending: true } : {}),
         ...(state.workspaceRetry ? { workspaceRetry: { step: state.workspaceRetry.step, failures: { ...state.workspaceRetry.failures } } } : {}),
         ...(state.workspaceRetryScheduleMs?.length ? { workspaceRetryScheduleMs: [...state.workspaceRetryScheduleMs] } : {}),
@@ -910,9 +923,12 @@ export function* handleCommand(
             };
             yield* writeCommandResponse(runtime, resp);
             publishStatus(runtime, "idle");
-            yield* versionedContinueAsNew(runtime, continueInputWithPrompt(runtime, `Continue on ${newModelLabel}.`, {
-                bootstrapPrompt: true,
-            }));
+            // A system agent's first message that is owed starts on the new model; it needs no prompt to go on.
+            yield* versionedContinueAsNew(runtime, runtime.state.ownedRetry && runtime.state.firstMessageOwed
+                ? continueInput(runtime)
+                : continueInputWithPrompt(runtime, `Continue on ${newModelLabel}.`, {
+                    bootstrapPrompt: true,
+                }));
             return;
         }
         case "regenerate": {
@@ -1255,6 +1271,11 @@ function* handleSetWorkspaceCommand(runtime: DurableSessionRuntime, cmdMsg: Comm
 function* captureModelSwitchInterruptedTimer(runtime: DurableSessionRuntime, newModelLabel: string): Generator<any, void, any> {
     const timer: ActiveTimer | null = runtime.state.activeTimer;
     if (!timer) return;
+    if (gateHoldsTurn(runtime.state)) {
+        // The pause only holds a system agent's first message, which starts now.
+        runtime.state.activeTimer = null;
+        return;
+    }
     const now: number = yield runtime.ctx.utcNow();
     const notePrefix = `Model switch accepted; continuing immediately on ${newModelLabel}`;
     switch (timer.type) {
@@ -1501,6 +1522,9 @@ export function* advanceRegenPipeline(
         // Drop runtime notices that describe the dead transcript before the
         // carry-list is built.
         state.runtimeModelNotice = undefined;
+        // The turn whose retry is owed is over, too: the retry is the first attempt of a new one.
+        // TLA+: docs/formal/tools-sandbox/ToolsSandboxCallEnd.tla Regenerates
+        if (state.ownedRetry) delete state.ownedRetry.turnName;
         const canInput: OrchestrationInput = {
             ...continueInputWithPrompt(runtime, regen.bootstrap ?? "", { bootstrapPrompt: true }),
             // Grounding is prompt-level in M1 (FIRST ACTIONS in the rendered
@@ -1514,6 +1538,9 @@ export function* advanceRegenPipeline(
             regen: undefined,
             contextUsage: undefined,
             sharedPreambleSent: false,
+            // The turn that a gate held is over. What it was to do comes with the first turn of the new conversation, which has its own name.
+            // TLA+: docs/formal/tools-sandbox/ToolsSandboxCallEnd.tla Regenerates
+            heldTurnName: undefined,
             pendingEpochCommit: {
                 fromEpoch,
                 toEpoch,

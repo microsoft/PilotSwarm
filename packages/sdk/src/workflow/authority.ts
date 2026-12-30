@@ -41,9 +41,9 @@ export interface AuthoritySession {
      * owner-bound session; null or absent is unknown and permits nothing.
      */
     identityMode?: "default" | "user" | null;
-    /** The stored identity name (CMS 0115), when the row carries one. */
+    /** The stored identity name (CMS 0127), when the row carries one. */
     identityId?: string | null;
-    /** The tree's provider pin (CMS 0115), resolved with identityId. */
+    /** The tree's provider pin (CMS 0127), resolved with identityId. */
     binding?: string | null;
     /** The identity an owner-bound session is bound to; null for a managed session or when unknown. */
     identity?: { provider?: string | null; subject?: string | null } | null;

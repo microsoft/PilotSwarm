@@ -147,7 +147,7 @@ describe.skipIf(!OLD || !CURRENT)("upgrade matrix: PilotSwarm main data on this 
                 await admin.end();
             }
 
-            // ── Phase 0: PilotSwarm main writes the data (old code, migrations up to 0113).
+            // ── Phase 0: PilotSwarm main writes the data (old code, migrations up to 0125).
             const oldHelpers = await moduleAt(OLD, "test/helpers/scripted-workers.js");
             const oldWorkers = await moduleAt(OLD, "test/helpers/local-workers.js");
             const oldFacts = await moduleAt(OLD, "test/helpers/fact-store-helpers.js");

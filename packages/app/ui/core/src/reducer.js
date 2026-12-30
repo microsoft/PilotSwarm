@@ -4,6 +4,7 @@ import { normalizeWorkflowLayouts, workflowLayoutsWith } from "./workflow-layout
 import { SESSION_DEFINITION_READS_MAX, isWorkflowTestBench } from "./workflow-session-definitions.js";
 import { workflowArrivalAutoOpen, workflowLifecycleObserve } from "./workflow-lifecycle.js";
 import { normalizeThemeSound } from "./theme-sound.js";
+import { DEFAULT_THEME_ID, getTheme } from "./themes/index.js";
 import { normalizeCodeFont } from "./code-font.js";
 import { retainSessionWarnings } from "./session-errors.js";
 import { buildSessionTree, isManuallyOrderableSession } from "./session-tree.js";
@@ -1798,7 +1799,7 @@ function baseReducer(state, action) {
                     ...selection.ui,
                     moa: !state.ui.moaDirty && Object.prototype.hasOwnProperty.call(settings, "moa") ? normalizeMoa(settings.moa) : selection.ui.moa,
                     moaLoaded: true,
-                    themeId: hasTheme ? settings.themeId.trim() : selection.ui.themeId,
+                    themeId: hasTheme ? (getTheme(settings.themeId.trim())?.id || DEFAULT_THEME_ID) : selection.ui.themeId,
                     touchScale: hasTouchScale ? settings.touchScale : selection.ui.touchScale,
                     chatReading: nextChatReading || selection.ui.chatReading,
                     themeSound: nextThemeSound || selection.ui.themeSound,
@@ -4280,10 +4281,43 @@ function baseReducer(state, action) {
             };
         }
         case "admin/section": {
-            const section = ["providers", "packages", "workers", "features", "appearance", "webhooks", "motd", "connected", "ghcp"].includes(action.section) ? action.section : "ghcp";
+            const section = ["providers", "sandboxes", "packages", "workers", "features", "appearance", "webhooks", "motd", "connected", "ghcp"].includes(action.section) ? action.section : "ghcp";
             if (section === "motd" && !canReadMotd(state)) return state;
             if (section === "connected" && state.admin?.connectedSessions?.available !== true) return state;
             return { ...state, admin: { ...state.admin, section } };
+        }
+        case "admin/sandboxes/patch": {
+            return {
+                ...state,
+                admin: {
+                    ...state.admin,
+                    sandboxes: {
+                        ...state.admin.sandboxes,
+                        ...(action.patch || {}),
+                    },
+                },
+            };
+        }
+        case "admin/sandboxes/contributionOp": {
+            const opName = String(action.operation || "");
+            if (!opName) return state;
+            const prev = state.admin.sandboxes?.contributionData || {};
+            return {
+                ...state,
+                admin: {
+                    ...state.admin,
+                    sandboxes: {
+                        ...state.admin.sandboxes,
+                        contributionData: {
+                            ...prev,
+                            [opName]: {
+                                ...(prev[opName] || {}),
+                                ...(action.patch || {}),
+                            },
+                        },
+                    },
+                },
+            };
         }
         case "identityApprovals/queue":
             return { ...state, identityApprovals: { ...state.identityApprovals, queue: Array.isArray(action.queue) ? action.queue : [] } };

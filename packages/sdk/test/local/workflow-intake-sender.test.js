@@ -179,12 +179,12 @@ describe("workflow durable intake: the deliver activity (inactive)", () => {
         } finally { await h.close(); }
     });
 
-    it("outside the durable intake, only a recipient that rechecks queued messages (1.0.90) gets a plain, legacy copy; an older, unknown or unreadable version is refused with nothing enqueued", { timeout: INTAKE_ACTIVITY_TIMEOUT }, async () => {
+    it("outside the durable intake, only a recipient that rechecks queued messages (1.0.91) gets a plain, legacy copy; an older, unknown or unreadable version is refused with nothing enqueued", { timeout: INTAKE_ACTIVITY_TIMEOUT }, async () => {
         const h = await intakeActivityFixture(getEnv());
         try {
             const cases = [
-                [{ capability: false, version: "1.0.90" }, true],
-                [{ capability: undefined, version: "1.0.90" }, true],
+                [{ capability: false, version: "1.0.91" }, true],
+                [{ capability: undefined, version: "1.0.91" }, true],
                 [{ capability: false, version: "1.0.83" }, false],
                 [{ capability: undefined, version: "1.0.83" }, false],
                 [{ capability: true, version: "1.0.82" }, false],
@@ -284,6 +284,7 @@ describe("workflow durable intake: the session queue and the version check (inac
     it("the generic event ingress refuses the reserved workflowIntake field in the text it enqueues, a toJSON's included, and enqueues exactly that text (design 3)", async () => {
         const sent = [];
         const client = { _getDuroxideClient: () => ({ enqueueEvent: async (instanceId, queueName, data) => { sent.push({ instanceId, queueName, data }); } }) };
+        client._assertSessionNotDetached = async () => {};
         const session = new PilotSwarmSession("s1", client);
         const envelope = workflowSendIntakeEnvelope({ exchangeId: `nx-${"a".repeat(40)}`, workflowSessionId: "wf", runId: "run",
             recipientSessionId: "s1", contract: "Note@1", payloadSha256: "b".repeat(64) });

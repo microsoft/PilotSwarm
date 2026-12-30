@@ -1,10 +1,10 @@
 import { defineTool, type Tool } from "@github/copilot-sdk";
 import { declareBuiltinToolIdentities } from "./identity-registry.js";
-import { CapabilityCatalog, capabilityHash, resolveCapabilitySource, visibleCapabilitySource,
+import { CapabilityCatalog, STATIC_REGISTERED_TOOLS_SOURCE_ID, capabilityHash, resolveCapabilitySource, visibleCapabilitySource,
     type CapabilitySource, type CapabilityState, type CapabilitySelection } from "./capability-catalog.js";
 import type { FeatureOwner } from "./feature-flags.js";
 import { mcpAllowlistAdmits, type McpAllowlistAgent } from "./mcp-loader.js";
-import { findReservedPackageToolName } from "./reserved-tool-names.js";
+import { ARTIFACT_PLATFORM_TOOL_NAMES, findReservedPackageToolName } from "./reserved-tool-names.js";
 
 export interface PackageRequest {
     source_ref: string; tools?: string[]; mcp_servers?: string[];
@@ -115,7 +115,13 @@ export function bindCapabilities(sources: CapabilitySource[], owner: FeatureOwne
         for (const name of selection.tools) {
             const tool = source.tools.get(name);
             if (!tool || tool.name !== name) { problem = "Selected tool unavailable"; break; }
-            if (toolNames.has(name) || findReservedPackageToolName([name], [], [])) { problem = `Tool name collision or reserved name: ${name}`; break; }
+            const allowRegisteredPlatformArtifact = source.source === "static"
+                && source.id === STATIC_REGISTERED_TOOLS_SOURCE_ID
+                && (ARTIFACT_PLATFORM_TOOL_NAMES as readonly string[]).includes(name);
+            if (toolNames.has(name) || (!allowRegisteredPlatformArtifact && findReservedPackageToolName([name], [], []))) {
+                problem = `Tool name collision or reserved name: ${name}`;
+                break;
+            }
             selectedTools.push(tool);
         }
         for (const name of selection.mcpServers) {

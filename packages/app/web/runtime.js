@@ -1,6 +1,6 @@
 import { NodeSdkTransport } from "pilotswarm/host";
 import { identityToolCallView } from "pilotswarm-sdk";
-import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, IDENTITY_TOOL_NOT_SUPPORTED, identitySessionsEnabled, assertNoUserSessionSettings, RESTRICTIVE_IDENTITY_FEATURES, registeredIdentityFeatures, ownerBoundIdentitiesFeatures, ownerBoundIdentityIds, canvasScriptIdentityIds, runAsMeEligibilityFromSnapshot, runAsMeCopyKey, WORKFLOWS_NOT_AS_YOU } from "pilotswarm-sdk";
+import { sessionToolsSandboxForViewer, systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, IDENTITY_TOOL_NOT_SUPPORTED, identitySessionsEnabled, assertNoUserSessionSettings, RESTRICTIVE_IDENTITY_FEATURES, registeredIdentityFeatures, ownerBoundIdentitiesFeatures, ownerBoundIdentityIds, canvasScriptIdentityIds, runAsMeEligibilityFromSnapshot, runAsMeCopyKey, WORKFLOWS_NOT_AS_YOU } from "pilotswarm-sdk";
 import { isRestrictedClient, personSignedIn } from "./auth/client-restriction.js";
 import { discoveryContext, identityRegistry, sealIdentityRegistry, legacyIdentityPins, DEFAULT_IDENTITY_MODE, identitySharingFor, sharingRefusalFor, SharingDisabledError, identityBindError, identityCreateRefusal, IDENTITY_BIND_CHECK_UNAVAILABLE } from "pilotswarm-sdk";
 import { readCreateInput } from "./identity-create-input.js";
@@ -342,8 +342,18 @@ function providerNames(raw) {
  * The PortalRuntime options the portal server builds (server.js): its storage options and mode, exactly. Every deployment
  * runs the full Workflow engine and takes a person's workflow commands. Pure.
  */
-export function portalRuntimeOptions(storageOptions, mode, { identityCredentialProviders } = {}) {
-    return { ...storageOptions, mode, ...(identityCredentialProviders ? { identityCredentialProviders } : {}) };
+export function portalRuntimeOptions(storageOptions, mode, extra = {}) {
+    const { hostExtensions, toolsSandboxProviders, adminContributions, workspaceProvider, workflowCommands, identityCredentialProviders } = extra || {};
+    return {
+        ...storageOptions,
+        mode,
+        ...(hostExtensions !== undefined ? { hostExtensions } : {}),
+        ...(toolsSandboxProviders !== undefined ? { toolsSandboxProviders } : {}),
+        ...(adminContributions !== undefined ? { adminContributions } : {}),
+        ...(workspaceProvider !== undefined ? { workspaceProvider } : {}),
+        ...(workflowCommands !== undefined ? { workflowCommands } : {}),
+        ...(identityCredentialProviders ? { identityCredentialProviders } : {}),
+    };
 }
 
 // The tool call and its bound scope only. Titles are read live by the page; prompt text and raw paths are never served.
@@ -439,7 +449,23 @@ function shareCallNarrows(method, params) {
 }
 
 export class PortalRuntime {
-    constructor({ store, mode, useManagedIdentity, cmsFactsDatabaseUrl, aadDbUser, workflowCommands, identityCredentialProviders } = {}) {
+    constructor({
+        store,
+        mode,
+        useManagedIdentity,
+        cmsFactsDatabaseUrl,
+        aadDbUser,
+        cmsSchema,
+        duroxideSchema,
+        factsSchema,
+        modelProvidersPath,
+        workflowCommands,
+        hostExtensions,
+        toolsSandboxProviders,
+        adminContributions,
+        workspaceProvider,
+        identityCredentialProviders,
+    } = {}) {
         this.identityCredentialProviders = identityCredentialProviders ?? null;
         // What a session may use is declared per identity (policy.features); the retired PILOTSWARM_USER_SESSION_* settings
         // stop the portal here, by name.
@@ -448,8 +474,22 @@ export class PortalRuntime {
         sealIdentityRegistry();
         // workflowCommands (Workflow): a person's workflow commands; unset, the management client's default (taken). Only a
         // test passes null.
-        this.transport = new NodeSdkTransport({ store, mode, useManagedIdentity, cmsFactsDatabaseUrl, aadDbUser,
-            ...(workflowCommands !== undefined ? { workflowCommands } : {}) });
+        this.transport = new NodeSdkTransport({
+            store,
+            mode,
+            useManagedIdentity,
+            cmsFactsDatabaseUrl,
+            aadDbUser,
+            ...(cmsSchema ? { cmsSchema } : {}),
+            ...(duroxideSchema ? { duroxideSchema } : {}),
+            ...(factsSchema ? { factsSchema } : {}),
+            ...(modelProvidersPath ? { modelProvidersPath } : {}),
+            ...(workflowCommands !== undefined ? { workflowCommands } : {}),
+            ...(hostExtensions !== undefined ? { hostExtensions } : {}),
+            ...(toolsSandboxProviders !== undefined ? { toolsSandboxProviders } : {}),
+            ...(adminContributions !== undefined ? { adminContributions } : {}),
+            ...(workspaceProvider !== undefined ? { workspaceProvider } : {}),
+        });
         this.mode = mode;
         this.started = false;
         this.startPromise = null;
@@ -1788,6 +1828,18 @@ export class PortalRuntime {
             workflows: typeof this.transport.getWorkflowCapabilities === "function"
                 ? await this.transport.getWorkflowCapabilities()
                 : null,
+            // ToolsSandbox startup posture: when neither managed providers nor
+            // host AdminContributions are registered, clients keep the exact
+            // main-branch request count and hide empty Sandboxes chrome.
+            toolsSandbox: {
+                hasManagedProviders: Array.isArray(this.transport?.toolsSandboxProviders)
+                    && this.transport.toolsSandboxProviders.length > 0,
+                hasAdminContributions: Boolean(
+                    (Array.isArray(this.transport?.adminContributions) && this.transport.adminContributions.length > 0)
+                    || (typeof this.transport?.mgmt?.getAdminContributionRegistry === "function"
+                        && this.transport.mgmt.getAdminContributionRegistry().listSerializable().length > 0),
+                ),
+            },
             ...(identitySessionsEnabled(process.env) ? {
                 identitySessions: "available",
                 // The identities whose canvas pages and HTML previews run scripts (an explicit canvasScripts: true); the
@@ -1832,7 +1884,7 @@ export class PortalRuntime {
         return { principal, isAdmin: Boolean(isAdmin) };
     }
 
-    async call(method, params = {}, authContext = null) {
+    async call(method, params = {}, authContext = null, callOptions = null) {
         if (!IDENTITY_TOKEN_ROUTE_METHODS.has(method)) return this._callImpl(method, params, authContext);
         // Start-up, parameter checks and authorization on a token route are inside the fixed boundary.
         try {
@@ -1905,12 +1957,15 @@ export class PortalRuntime {
             }
         }
         const listViewer = this._listViewer(owner, isAdmin);
+        const dispatch = async () => {
         switch (method) {
-            case "listSessions":
-                // Identity sessions: only their owner lists them, admins included.
-                return this._filterIdentityRows(await (listViewer
+            case "listSessions": {
+                // Identity sessions: only their owner (or a person it is shared with) lists them, admins included.
+                const list = await this._filterIdentityRows(await (listViewer
                     ? this.transport.mgmt.listSessionsVisible(listViewer, placementPrincipal(authContext))
                     : this.transport.mgmt.listSessions(placementPrincipal(authContext))), owner);
+                return Array.isArray(list) ? list.map((s) => this._sessionViewForViewer(s, owner, isAdmin)) : list;
+            }
             case "listSessionGroups":
                 // Viewer-scoped: everyone (admins included) sees only their
                 // own groups — a group is a user's private organization.
@@ -1930,7 +1985,7 @@ export class PortalRuntime {
                 return this.transport.getChildOutcome(safeParams.childSessionId);
             case "listChildOutcomes":
                 return this.transport.listChildOutcomes(safeParams.parentSessionId);
-            case "listSessionsPage":
+            case "listSessionsPage": {
                 // The portal opts into a personal catalog even when its user
                 // also has unrestricted fleet administration. With no signed-in
                 // principal (trusted no-auth deployments), retain the legacy
@@ -1939,21 +1994,42 @@ export class PortalRuntime {
                     ? this._listViewer(owner, isAdmin, true)
                     : listViewer;
                 // Identity sessions: hidden rows never reach the page, nor its next cursor.
-                return this._listVisibleSessionsPage({
+                const page = await this._listVisibleSessionsPage({
                     ...normalizeSessionPageOptions(safeParams),
                     ...(pageViewer ? { viewer: pageViewer } : {}),
                     placement: placementPrincipal(authContext),
                 }, owner);
-            case "getSession":
-                return this.transport.mgmt.getSession(safeParams.sessionId, placementPrincipal(authContext));
+                if (page && Array.isArray(page.sessions)) {
+                    return { ...page, sessions: page.sessions.map((s) => this._sessionViewForViewer(s, owner, isAdmin)) };
+                }
+                return page;
+            }
+            case "getSession": {
+                const view = await this.transport.mgmt.getSession(safeParams.sessionId, placementPrincipal(authContext));
+                return this._sessionViewForViewer(view, owner, isAdmin);
+            }
             case "getOrchestrationStats":
                 return this.transport.getOrchestrationStats(safeParams.sessionId);
             case "getSessionMetricSummary":
                 return this.transport.getSessionMetricSummary(safeParams.sessionId);
             case "getSessionFootprint":
                 return this.transport.getSessionFootprint(safeParams.sessionId);
-            case "getSessionWorkspace":
-                return this.transport.getSessionWorkspace(safeParams.sessionId);
+            case "getSessionWorkspace": {
+                const canReadFiles = gate.snapshot
+                    ? evaluateSessionAccess("session:files", gate.snapshot, {
+                        isAdmin,
+                        adminScope: this.authz.adminScope,
+                        systemReadable: this.authz.systemVisibility === "read",
+                    }).allowed
+                    : true;
+                return this.transport.mgmt?._runWithPortalAccessHint
+                    ? this.transport.mgmt._runWithPortalAccessHint(
+                        safeParams.sessionId,
+                        { ...(gate.snapshot || {}), canReadFiles },
+                        () => this.transport.getSessionWorkspace(safeParams.sessionId),
+                    )
+                    : this.transport.getSessionWorkspace(safeParams.sessionId);
+            }
             // Workflow: the read-only view of a workflow session, after the session:read gate above (its not-found
             // privacy comes first). Only an absent run is omitted: a run given, empty or not a string included, reaches the
             // adapter's own validation unchanged. The run is looked up within the authorized workflow; nothing is changed.
@@ -2075,12 +2151,20 @@ export class PortalRuntime {
                     operationId: safeParams.operationId },
                     { principal: owner ? { provider: owner.provider, subject: owner.subject, displayName: owner.displayName ?? null } : null,
                         ...(safeParams.originatingSessionId !== undefined ? { originatingSessionId: safeParams.originatingSessionId } : {}) });
-            case "updateWorkflow":
+            case "updateWorkflow": {
                 // The session the command comes from, when the caller names one: a definition operation from inside a Workflow
                 // is refused (review SF-2).
-                return this.transport.updateWorkflow(safeParams.sessionId, safeParams.command,
-                    { principal: owner ? { provider: owner.provider, subject: owner.subject } : null, identityAccess,
-                        ...(safeParams.originatingSessionId !== undefined ? { originatingSessionId: safeParams.originatingSessionId } : {}) });
+                const workflowOptions = {
+                    principal: owner ? { provider: owner.provider, subject: owner.subject } : null,
+                    identityAccess,
+                    ...(safeParams.originatingSessionId !== undefined ? { originatingSessionId: safeParams.originatingSessionId } : {}),
+                };
+                // Portal-attested admin rides on a separate trailing host-only argument, never on options.principal or command JSON.
+                // The portal vouches for a person. A call that names a session comes from an agent, whoever signed it in.
+                return workflowOptions.originatingSessionId == null && this._resourceAdmin(isAdmin, gate.snapshot)
+                    ? this.transport.updateWorkflow(safeParams.sessionId, safeParams.command, workflowOptions, { portalAdmin: true })
+                    : this.transport.updateWorkflow(safeParams.sessionId, safeParams.command, workflowOptions);
+            }
             case "sendWorkflowInput": {
                 const input = {
                     contract: safeParams.contract,
@@ -2110,11 +2194,20 @@ export class PortalRuntime {
             // Workspace files (the Workspace pane): the session's owner only
             // (session:files); the files are on this portal's own mount.
             case "listSessionWorkspaceFolders":
-                return this.transport.listSessionWorkspaceFolders(safeParams.sessionId);
+                return this.transport.mgmt?._runWithPortalAccessHint
+                    ? this.transport.mgmt._runWithPortalAccessHint(safeParams.sessionId, gate.snapshot, () =>
+                        this.transport.listSessionWorkspaceFolders(safeParams.sessionId))
+                    : this.transport.listSessionWorkspaceFolders(safeParams.sessionId);
             case "sessionWorkspaceFiles":
-                return this.transport.sessionWorkspaceFiles(safeParams.sessionId, safeParams.call || {});
+                return this.transport.mgmt?._runWithPortalAccessHint
+                    ? this.transport.mgmt._runWithPortalAccessHint(safeParams.sessionId, gate.snapshot, () =>
+                        this.transport.sessionWorkspaceFiles(safeParams.sessionId, safeParams.call || {}))
+                    : this.transport.sessionWorkspaceFiles(safeParams.sessionId, safeParams.call || {});
             case "canvasWorkspace":
-                return this.transport.canvasWorkspace(safeParams.sessionId, safeParams.slot, safeParams.call || {});
+                return this.transport.mgmt?._runWithPortalAccessHint
+                    ? this.transport.mgmt._runWithPortalAccessHint(safeParams.sessionId, gate.snapshot, () =>
+                        this.transport.canvasWorkspace(safeParams.sessionId, safeParams.slot, safeParams.call || {}))
+                    : this.transport.canvasWorkspace(safeParams.sessionId, safeParams.slot, safeParams.call || {});
             case "regenerateSession":
                 return this.transport.regenerateSession(safeParams.sessionId, { ...(safeParams.options || {}), identityAccess });
             case "getSessionTokensByModel":
@@ -2313,6 +2406,7 @@ export class PortalRuntime {
                     owner,
                     visibility: prepared.visibility(normalizeVisibility(safeParams.visibility, this.authz.defaultVisibility)),
                     ...(safeParams.workspace != null ? { workspace: safeParams.workspace } : {}),
+                    ...(safeParams.toolsSandbox !== undefined ? { toolsSandbox: safeParams.toolsSandbox } : {}),
                     ...prepared.selectors,
                     identityBindContext: { surface: "portal", route: "generic", ...restriction, personSignedIn: person },
                 });
@@ -2358,6 +2452,7 @@ export class PortalRuntime {
                     isAdmin: resourceAdmin,
                     visibility: prepared.visibility(normalizeVisibility(safeParams.visibility, this.authz.defaultVisibility)),
                     ...(safeParams.workspace != null ? { workspace: safeParams.workspace } : {}),
+                    ...(safeParams.toolsSandbox !== undefined ? { toolsSandbox: safeParams.toolsSandbox } : {}),
                     ...prepared.selectors,
                     identityBindContext: { surface: "portal", route: "agent", agentName: String(safeParams.agentName ?? ""), ...restriction, personSignedIn: person },
                 });
@@ -2397,6 +2492,7 @@ export class PortalRuntime {
                     owner,
                     visibility: prepared.visibility(normalizeVisibility(safeParams.visibility, this.authz.defaultVisibility)),
                     ...(safeParams.originatingSessionId !== undefined ? { originatingSessionId: safeParams.originatingSessionId } : {}),
+                    ...(safeParams.toolsSandbox !== undefined ? { toolsSandbox: safeParams.toolsSandbox } : {}),
                     ...prepared.selectors,
                     identityBindContext: { surface: "portal", route: "workflow", ...restriction, personSignedIn: person },
                 });
@@ -2494,6 +2590,75 @@ export class PortalRuntime {
                 return this.transport.mgmt.getMotdImage({ principal: owner, isAdmin }, safeParams.motdId, safeParams.mobile);
             case "listMotds":
                 return this.transport.mgmt.listMotds({ principal: owner, isAdmin }, safeParams.limit, safeParams.before);
+
+            // ── ToolsSandbox management & declarative host administration ──
+            case "listToolsSandboxProfiles":
+                return this.transport.mgmt.listToolsSandboxProfiles(
+                    this._toolsSandboxCaller(authContext, owner, isAdmin),
+                    { ...(safeParams.agentId !== undefined ? { agentId: safeParams.agentId } : {}) },
+                );
+            case "getToolsSandboxDefaults":
+                return this.transport.mgmt.getToolsSandboxDefaults(
+                    this._toolsSandboxCaller(authContext, owner, isAdmin),
+                );
+            case "setToolsSandboxDefault":
+                return this.transport.mgmt.setToolsSandboxDefault(
+                    this._toolsSandboxCaller(authContext, owner, isAdmin),
+                    safeParams,
+                );
+            case "createToolsSandbox":
+                return this.transport.mgmt.createToolsSandbox(
+                    this._toolsSandboxCaller(authContext, owner, isAdmin),
+                    safeParams,
+                );
+            case "listToolsSandboxes":
+                return this.transport.mgmt.listToolsSandboxes(
+                    this._toolsSandboxCaller(authContext, owner, isAdmin),
+                    { ...(safeParams.includeDeleted !== undefined ? { includeDeleted: safeParams.includeDeleted } : {}) },
+                );
+            case "getToolsSandbox":
+                return this.transport.mgmt.getToolsSandbox(
+                    this._toolsSandboxCaller(authContext, owner, isAdmin),
+                    safeParams.sandboxId,
+                );
+            case "detachToolsSandboxSession":
+                return this.transport.mgmt.detachToolsSandboxSession(
+                    this._toolsSandboxCaller(authContext, owner, isAdmin),
+                    safeParams,
+                );
+            case "deleteToolsSandbox":
+                return this.transport.mgmt.deleteToolsSandbox(
+                    this._toolsSandboxCaller(authContext, owner, isAdmin),
+                    safeParams,
+                );
+            case "stopToolsSandboxCompute":
+                return this.transport.mgmt.stopToolsSandboxCompute(
+                    this._toolsSandboxCaller(authContext, owner, isAdmin),
+                    safeParams,
+                );
+            case "restartToolsSandbox":
+                return this.transport.mgmt.restartToolsSandbox(
+                    this._toolsSandboxCaller(authContext, owner, isAdmin),
+                    safeParams,
+                );
+            case "retireToolsSandbox":
+                return this.transport.mgmt.retireToolsSandbox(
+                    this._toolsSandboxCaller(authContext, owner, isAdmin),
+                    safeParams,
+                );
+            case "listAdminContributions":
+                return this.transport.mgmt.listAdminContributions(
+                    this._toolsSandboxCaller(authContext, owner, isAdmin),
+                );
+            case "invokeAdminOperation": {
+                // Pass AbortSignal out-of-band via callOptions so caller-supplied `_signal` in /api/rpc body is rejected as 400 INVALID_INPUT.
+                const signal = callOptions?.signal instanceof AbortSignal ? callOptions.signal : undefined;
+                return this.transport.mgmt.invokeAdminOperation(
+                    this._toolsSandboxCaller(authContext, owner, isAdmin),
+                    safeParams,
+                    signal,
+                );
+            }
             case "createMotd":
                 return this.transport.mgmt.createMotd({ principal: owner, isAdmin }, safeParams);
             case "getUserFeatureFlags":
@@ -3046,6 +3211,11 @@ export class PortalRuntime {
             default:
                 throw new Error(`Unsupported portal RPC method: ${method}`);
         }
+        };
+        if (safeParams.sessionId && gate.snapshot?.toolsSandboxKind !== undefined && this.transport.mgmt?._runWithPortalAccessHint) {
+            return this.transport.mgmt._runWithPortalAccessHint(String(safeParams.sessionId), gate.snapshot, dispatch);
+        }
+        return dispatch();
     }
 
     /**
@@ -3455,6 +3625,36 @@ export class PortalRuntime {
         } catch {
             return { slot: scope.slot, live: null };
         }
+    }
+
+    getAdminContributionRegistry() {
+        return this.transport?.getAdminContributionRegistry?.()
+            ?? this.transport?.mgmt?.getAdminContributionRegistry?.()
+            ?? null;
+    }
+
+    _sessionViewForViewer(view, owner, isAdmin) {
+        if (!view?.toolsSandbox) return view;
+        const viewer = { provider: owner?.provider, subject: owner?.subject, isAdmin, adminScope: this.authz.adminScope };
+        return { ...view, toolsSandbox: sessionToolsSandboxForViewer(view.toolsSandbox, view.owner, viewer) };
+    }
+
+    _toolsSandboxCaller(authContext, owner, isAdmin) {
+        const principal = owner || normalizeSessionOwner(authContext);
+        const role = authContext?.authorization?.role;
+        const roles = Array.isArray(authContext?.authorization?.matchedGroups)
+            ? [...authContext.authorization.matchedGroups]
+            : [];
+        if (role && !roles.includes(role)) roles.unshift(role);
+        return {
+            provider: principal?.provider ?? "",
+            subject: principal?.subject ?? "",
+            ...(principal?.email ? { email: principal.email } : {}),
+            displayName: principal?.displayName ?? null,
+            isAdmin: Boolean(isAdmin),
+            adminScope: this.authz.adminScope ?? "unrestricted",
+            roles,
+        };
     }
 
     startLogTail(handler) {

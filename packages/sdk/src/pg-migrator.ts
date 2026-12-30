@@ -9,6 +9,7 @@
 
 // Poll interval while waiting for the advisory migration lock (ms).
 const LOCK_POLL_INTERVAL_MS = 100;
+const CONCURRENT_INDEX_BUILD = /^(\s*(?:--[^\n]*\n\s*)*CREATE\s+(?:UNIQUE\s+)?INDEX)\s+CONCURRENTLY\s+/i;
 /** lock_not_available (a NOWAIT lock or lock_timeout) and deadlock_detected: a migration transaction is retried. */
 const LOCK_CONFLICT_CODES = new Set(["55P03", "40P01"]);
 const LOCK_CONFLICT_RETRY_MS = 500;
@@ -43,6 +44,13 @@ function resetSettingStatement(name: string): string {
 interface MigrationEntryBase {
     version: string;
     name: string;
+    /**
+     * Opt-in breaking-schema marker: when set, older binaries whose
+     * newest known migration is strictly below this version are refused with
+     * INCOMPATIBLE_SCHEMA. Ordinary additive migrations omit this so rollbacks
+     * and rolling upgrades continue to work.
+     */
+    minCompatibleVersion?: string;
 }
 
 export type MigrationEntry = MigrationEntryBase & (
@@ -133,13 +141,14 @@ export async function runMigrations(
     migrations: MigrationEntry[],
     lockSeed: number,
     verifyOrOptions?: ((applied: Array<{ version: string; name: string }>) => void) | RunMigrationsOptions,
-): Promise<void> {
+): Promise<string[]> {
     validateMigrationEntries(migrations);
     const options: RunMigrationsOptions = typeof verifyOrOptions === "function" ? { verifyApplied: verifyOrOptions } : (verifyOrOptions ?? {});
     const verifyApplied = options.verifyApplied;
     const borrowed = options.lockedClient ?? null;
     const lockKey = hashSchemaName(schema, lockSeed);
     const client = borrowed ?? await pool.connect();
+    const newlyApplied: string[] = [];
     // Review CI-114: a ROLLBACK or the unlock that fails (HorizonDB answered a ROLLBACK after a lock timeout with a server
     // error) leaves this connection in an aborted transaction, and maybe still holding the migration lock. It is then
     // discarded, never handed back to the pool, so no later query gets it and its session lock goes with it.
@@ -176,26 +185,54 @@ export async function runMigrations(
             }
         };
 
+        // CREATE INDEX CONCURRENTLY waits for every older transaction in the database, also one that never touches this
+        // schema: on HorizonDB the built-in pg_durable worker held a first start for minutes. In a schema with no
+        // relation yet, this run creates every table and nobody else writes to them, so a plain build is safe there.
+        const { rows: relations } = await client.query(
+            "SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 LIMIT 1", [schema]);
+        const plainIndexBuilds = relations.length === 0;
+
         await client.query(`CREATE SCHEMA IF NOT EXISTS "${schema}"`);
 
         const migrationsTable = `"${schema}".schema_migrations`;
         await client.query(`
             CREATE TABLE IF NOT EXISTS ${migrationsTable} (
-                version     TEXT PRIMARY KEY,
-                name        TEXT NOT NULL,
-                applied_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+                version                TEXT PRIMARY KEY,
+                name                   TEXT NOT NULL,
+                applied_at             TIMESTAMPTZ NOT NULL DEFAULT now(),
+                min_compatible_version TEXT
             )
         `);
+        await client.query(
+            `ALTER TABLE ${migrationsTable} ADD COLUMN IF NOT EXISTS min_compatible_version TEXT`,
+        );
 
         const { rows: applied } = await client.query(
-            `SELECT version, name FROM ${migrationsTable} ORDER BY version`,
+            `SELECT version, name, min_compatible_version FROM ${migrationsTable} ORDER BY version`,
         );
         verifyApplied?.(applied.map((r: any) => ({ version: String(r.version), name: String(r.name) })));
         const appliedSet = new Set(applied.map((r: any) => r.version));
 
+        if (migrations.length > 0 && applied.length > 0) {
+            const maxKnown = migrations[migrations.length - 1].version;
+            const requiredMin = applied
+                .map((r: any) => (typeof r.min_compatible_version === "string" && r.min_compatible_version.trim()
+                    ? r.min_compatible_version.trim()
+                    : null))
+                .filter((v: string | null): v is string => v !== null && v > maxKnown)
+                .sort();
+            if (requiredMin.length > 0) {
+                const highestRequired = requiredMin[requiredMin.length - 1];
+                throw new Error(
+                    `INCOMPATIBLE_SCHEMA: database schema "${schema}" requires minimum migration compatibility "${highestRequired}", which is newer than this binary's latest known migration "${maxKnown}". Upgrade this worker/client before connecting.`,
+                );
+            }
+        }
+
         for (const migration of migrations) {
             if (appliedSet.has(migration.version)) continue;
             await options.beforeEach?.(migration);
+            const minCompat = migration.minCompatibleVersion ?? null;
 
             if (migration.steps) {
                 // Autocommit path: no BEGIN wrapper. On a mid-way failure the
@@ -203,7 +240,7 @@ export async function runMigrations(
                 // on the next attempt.
                 for (const step of migration.steps) {
                     try {
-                        await client.query(step);
+                        await client.query(plainIndexBuilds ? step.replace(CONCURRENT_INDEX_BUILD, "$1 ") : step);
                     } catch (err) {
                         // A failed step can leave the connection inside an
                         // aborted explicit transaction (a step's own BEGIN);
@@ -227,9 +264,12 @@ export async function runMigrations(
                     continue;
                 }
                 await client.query(
-                    `INSERT INTO ${migrationsTable} (version, name) VALUES ($1, $2)`,
-                    [migration.version, migration.name],
+                    minCompat !== null
+                        ? `INSERT INTO ${migrationsTable} (version, name, min_compatible_version) VALUES ($1, $2, $3)`
+                        : `INSERT INTO ${migrationsTable} (version, name) VALUES ($1, $2)`,
+                    minCompat !== null ? [migration.version, migration.name, minCompat] : [migration.version, migration.name],
                 );
+                newlyApplied.push(migration.version);
                 continue;
             }
 
@@ -239,10 +279,13 @@ export async function runMigrations(
                     await options.inTransaction?.(client, migration);
                     await client.query(migration.sql);
                     await client.query(
-                        `INSERT INTO ${migrationsTable} (version, name) VALUES ($1, $2)`,
-                        [migration.version, migration.name],
+                        minCompat !== null
+                            ? `INSERT INTO ${migrationsTable} (version, name, min_compatible_version) VALUES ($1, $2, $3)`
+                            : `INSERT INTO ${migrationsTable} (version, name) VALUES ($1, $2)`,
+                        minCompat !== null ? [migration.version, migration.name, minCompat] : [migration.version, migration.name],
                     );
                     await client.query("COMMIT");
+                    newlyApplied.push(migration.version);
                     break;
                 } catch (err) {
                     await rollback();
@@ -255,6 +298,7 @@ export async function runMigrations(
             }
             await restoreSettings();
         }
+        return newlyApplied;
     } finally {
         if (unusable === null && restoreSettings) {
             await restoreSettings().catch((error: unknown) => { unusable = error; });
@@ -268,6 +312,34 @@ export async function runMigrations(
             // node-postgres: release(error) closes the connection instead of returning it to the pool.
             client.release(unusable === null ? undefined : (unusable instanceof Error ? unusable : new Error(String(unusable))));
         }
+    }
+}
+
+/**
+ * Execute `fn` while holding the schema-scoped PostgreSQL advisory migration lock,
+ * using the same non-blocking `pg_try_advisory_lock` polling loop as `runMigrations`.
+ */
+export async function withSchemaMigrationLock<T>(
+    pool: any,
+    schema: string,
+    lockSeed: number,
+    fn: (client: any) => Promise<T>,
+): Promise<T> {
+    const lockKey = hashSchemaName(schema, lockSeed);
+    const client = await pool.connect();
+    let unusable: unknown = null;
+    try {
+        for (;;) {
+            const { rows } = await client.query("SELECT pg_try_advisory_lock($1) AS locked", [lockKey]);
+            if (rows[0]?.locked === true) break;
+            await new Promise((resolve) => setTimeout(resolve, LOCK_POLL_INTERVAL_MS));
+        }
+        return await fn(client);
+    } finally {
+        if (unusable === null) {
+            await client.query("SELECT pg_advisory_unlock($1)", [lockKey]).catch((error: unknown) => { unusable = error; });
+        }
+        client.release(unusable === null ? undefined : (unusable instanceof Error ? unusable : new Error(String(unusable))));
     }
 }
 

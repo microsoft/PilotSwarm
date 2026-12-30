@@ -109,7 +109,7 @@ function sessionMessageRuntime() {
                 getSessionIdentity: async id => (rows[id] ? { mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" } : null) },
             duroxideClient: {
                 getStatus: async () => ({ status: "Running" }),
-                getInstanceInfo: async () => ({ orchestrationVersion: "1.0.90" }),
+                getInstanceInfo: async () => ({ orchestrationVersion: "1.0.91" }),
                 enqueueEvent: async (orchestrationId, queue, payload) => { enqueued.push({ orchestrationId, queue, payload: JSON.parse(payload) }); },
             },
         },
@@ -143,6 +143,7 @@ function eventSession() {
         sessionId: "owner-1",
         client: {
             _workflowStoreOrNull: () => null,
+            _assertSessionNotDetached: async () => {},
             _getDuroxideClient: () => ({ enqueueEvent: async (instanceId, queue, payload) => { enqueued.push({ instanceId, queue, payload: JSON.parse(payload) }); } }),
         },
     });

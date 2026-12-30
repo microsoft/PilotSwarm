@@ -8,7 +8,9 @@ import { ChatCallLine } from "./chat-call-line.js";
 import { chatActivityRunHeader } from "../../core/src/chat-activity.js";
 import React from "react";
 import { MotdOverlay } from "./motd-overlay.js";
-import { ConnectedSessionsPane, FeatureFlagsPanel, HtmlArtifactSourcePanel, IdentityToolCallsPane, MotdAdminPanel, WebhookPanel, WorkflowTab, WorkspacePane } from "./lazy-surfaces.js";
+import { AdminAddPackageDialog, AdminPackageDetailPane, AdminToolsSandboxesPane, AdminWorkersPane, AgentUsagePane, ClusterSummaryPane, ConnectedSessionsPane, FeatureFlagsPanel, HtmlArtifactSourcePanel, IdentityToolCallsPane, MotdAdminPanel, ProviderDayChart, ProviderSystemSpend, SessionSandboxSection, SandboxTabPanel, WebhookPanel, WorkflowTab, WorkspacePane } from "./lazy-surfaces.js";
+import { Segmented } from "./segmented.js";
+import { confirmAdminPackageDelete } from "./admin-package-delete.js";
 import { useMobileAdminNavigation, useMobileAdminOverlay } from "./mobile-admin-navigation.js";
 import { handleComposerFileDrop, handleImagePaste, hasFileDrag, partitionPromptFiles } from "./image-transfer.js";
 import { NativeTaskCard } from "./native-task-card.js";
@@ -20,7 +22,8 @@ import {
 import { WORKFLOW_LIFECYCLE_READ_MS, sessionLifecycleStamp, workflowDefinitionsReadDelay, workflowLifecycleNeedsAttention } from "../../core/src/workflow-lifecycle.js";
 import { normalizeSidePaneTab } from "../../core/src/state.js";
 import { providerDeleteConfirmText } from "../../core/src/controller.js";
-import { ModalDialog, focusGivenBack } from "./modal-dialog.js";
+import { randomUuid } from "../../core/src/random-id.js";
+import { ModalDialog, dialogKey, focusGivenBack } from "./modal-dialog.js";
 import { WorkflowInputWait, workflowInputWait } from "./workflow-input-wait.js";
 import { themeSoundPlayer } from "./theme-sound-player.js";
 import { TWO_FINGER_SWIPE_EVENT, classifyTwoFinger, useSwipeNavigation } from "./swipe-navigation.js";
@@ -93,10 +96,11 @@ import {
     selectModelPickerModal,
     selectNavigationError,
     selectProviderTable,
-    selectUsageSummary,
-    selectUsageAgents,
     selectReasoningEffortPickerModal,
     selectContextTierPickerModal,
+    hasNextStep,
+    selectSandboxTab,
+    selectSessionToolsSandbox,
     selectRenameSessionModal,
     RENAME_SESSION_MAX_LENGTH,
     getRenameSessionEditableTitle,
@@ -1274,16 +1278,11 @@ function applyTouchScale(enabled) {
     else delete document.documentElement.dataset.psTouch;
 }
 
-function applyCodeFont(choice, themeId) {
-    if (typeof document === "undefined") return;
-    // One attribute; the stylesheet maps it to --ps-mono.
-    document.documentElement.dataset.psMono = resolveCodeFont(choice, getTheme(themeId));
-}
-
-function applyDocumentTheme(themeId) {
+function applyDocumentTheme(themeId, codeFont) {
     const theme = getTheme(themeId);
     if (!theme || typeof document === "undefined") return;
     const root = document.documentElement;
+    root.dataset.psMono = resolveCodeFont(codeFont, theme);
     root.style.setProperty("--ps-page-background", theme.page.background);
     root.style.setProperty("--ps-page-foreground", theme.page.foreground);
     root.style.setProperty("--ps-surface", theme.palette.surface);
@@ -5729,6 +5728,11 @@ function SessionDetailBox({ session, childCount = 0, pause = null, controller = 
             ).catch(() => {}),
         }, pause.provider ? `Open ${pause.provider}` : "Open providers and budgets") : null));
 
+    const fullState = controller?.getState?.();
+    const sandboxDetail = selectSessionToolsSandbox(
+        fullState || { sessions: { byId: session?.sessionId ? { [session.sessionId]: session } : {} } },
+        session?.sessionId,
+    );
     // Collapsed, the box is one line: the state you check constantly (how full
     // the context is, when it last moved, whether it is stuck) without the ten
     // rows you look up once. Expanding is a click, and the choice is a
@@ -5802,7 +5806,7 @@ function SessionDetailBox({ session, childCount = 0, pause = null, controller = 
             field("Steps", workflow.steps),
         ] : [
             field("Model", model),
-            field("Context", context, percent != null && percent >= 85 ? "is-hot" : percent != null && percent >= 70 ? "is-warm" : ""),
+            field("Context", context, percent != null && percent >= 85 ? "is-hot" : percent != null && percent >= 70 ? " is-warm" : ""),
             stepOf ? sessionField("Step of", stepOf) : field("Cron", cron, session?.cronActive === true ? "is-armed" : ""),
             field("Agent", session?.agentId),
         ]),
@@ -5812,6 +5816,20 @@ function SessionDetailBox({ session, childCount = 0, pause = null, controller = 
         field("Updated", statusSummary ? `${statusSummary.relative} (${statusSummary.status})` : null),
         workflow ? null : field("Children", children),
         accessField(),
+        (() => {
+            const sb = sandboxDetail;
+            // Worker sessions show no Sandbox row at all.
+            if (!sb?.showInDetails) return null;
+            const parts = [sb.label];
+            // The state comes first: a narrow row cuts the end.
+            if (sb.isDetached) parts.unshift("detached");
+            else if (sb.computeState) parts.unshift(sb.computeState);
+            if (sb.workspaceLabel) parts.push(sb.workspaceLabel);
+            if (sb.boundSessionCount != null && sb.boundSessionCount > 0) {
+                parts.push(`${sb.boundSessionCount} ${sb.boundSessionCount === 1 ? "session" : "sessions"}`);
+            }
+            return field("Sandbox", parts.join(" · "), sb.isDetached ? "is-hot" : "");
+        })(),
         // Outside the fixed grid above: this one is a sentence, and the grid's
         // whole point is that every row is one clamped line.
         pauseBlock);
@@ -8201,6 +8219,7 @@ function SessionModifyModal({ controller, sessionId, initialTitle, titlePrefix =
                     // Section 4.11: folders the deployment gives every session; not in the record.
                     describeSessionWorkspace(workspace).defaults ? React.createElement("div", { className: "ps-share-section-sub ps-manage-workspace-defaults" },
                         describeSessionWorkspace(workspace).defaults) : null) : null,
+                React.createElement(SessionSandboxSection, { controller, sessionId }),
                 canRegenerate ? React.createElement(React.Fragment, null,
                     React.createElement("div", { className: "ps-share-section-label" }, "Context"),
                     React.createElement("div", { className: "ps-share-section-sub" },
@@ -10360,6 +10379,8 @@ function ScriptedCanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom,
                 }
                 const call = { op };
                 for (const field of CANVAS_WS_FIELDS) if (payload[field] !== undefined) call[field] = payload[field];
+                // In a sandbox, a command needs an ID. A page that asks again for the same run can send its own.
+                if (op === "run" && selectSessionToolsSandbox(controller.getState(), sessionId).kind !== "null") call.operationId = typeof payload.operationId === "string" && payload.operationId ? payload.operationId : randomUuid();
                 transport.canvasWorkspace(sessionId, slot, call)
                     .then((result) => {
                         if (op === "watch") canvasWatchersRef.current.add(source);
@@ -13931,30 +13952,6 @@ const BUDGET_PERIOD_TITLES = { day: "Daily", week: "Weekly", month: "Monthly" };
 // figure and nothing depends on being able to see the tint.
 const BUDGET_TONE_CLASS = { plain: "", amber: " warn", red: " over", idle: "" };
 
-/**
- * One number format for a WHOLE axis, chosen from its top value.
- *
- * A per-value formatter is right for a table and wrong for a scale: the same
- * y-axis printed 18.4M, 13.8M, 9.21M and 4.60M, and four precisions down one
- * ruler read as four different units.
- */
-function fixedScaleFormatter(max) {
-    const top = Math.abs(Number(max) || 0);
-    const [unit, div] = top >= 1e9 ? ["B", 1e9]
-        : top >= 1e6 ? ["M", 1e6]
-            : top >= 1e3 ? ["K", 1e3]
-                : ["", 1];
-    const scaled = top / div;
-    const decimals = unit === "" ? 0 : scaled >= 100 ? 0 : scaled >= 10 ? 1 : 2;
-    return (value) => {
-        const v = Number(value);
-        if (!Number.isFinite(v)) return "—";
-        // Zero is zero in every unit; "0.00M" is noise on the baseline.
-        if (v === 0) return "0";
-        return `${(v / div).toFixed(decimals)}${unit}`;
-    };
-}
-
 /** Parse "20,000,000" / "20M" / "20000000" to a whole number of tokens, or null. */
 function parseTokenCount(raw) {
     const s = String(raw ?? "").trim().replace(/[,_\s]/g, "").toUpperCase();
@@ -13988,10 +13985,6 @@ function budgetResetPhrase(resetsLabel) {
 }
 
 /** "3 sessions" / "1 session". */
-function budgetPlural(n, one, many) {
-    return `${n} ${n === 1 ? one : many}`;
-}
-
 /** Runtime catalogs name a pool; type catalogs name a provider template. */
 function budgetModelsForProvider(models, provider, rawRows = []) {
     if (!provider?.name) return [];
@@ -14129,24 +14122,6 @@ function SheetField({ label, hint, children }) {
         React.createElement("span", { className: "ps-budget-label" }, label),
         children,
         hint ? React.createElement("span", { className: "ps-budget-field-hint" }, hint) : null);
-}
-
-/**
- * A segmented control: one of N words.
- *
- * Pressed buttons, not radios. A radiogroup promises the arrow keys move
- * between the options and that only one of them is a tab stop; neither is true
- * here, so this claims no contract it does not keep.
- */
-function Segmented({ value, options, onChange, label = null }) {
-    return React.createElement("div", {
-        className: "ps-budget-seg", role: "group", "aria-label": label || undefined,
-    },
-    options.map((option) => React.createElement("button", {
-        key: option.value, type: "button", "aria-pressed": value === option.value ? "true" : "false",
-        className: `ps-budget-seg-btn${value === option.value ? " is-on" : ""}`,
-        onClick: () => onChange(option.value),
-    }, option.label)));
 }
 
 /**
@@ -14354,227 +14329,6 @@ function ProviderTable({ controller, view, defaults = null }) {
                         }, column.label)))),
                 // A selected row is followed by its split row.
                 React.createElement("tbody", null, view.rows.flatMap((row) => (row.selected ? [bodyRow(row), splitRow(row)] : [bodyRow(row)])))));
-}
-
-/**
- * The selected provider's days, with the dashed line at whatever quota the Day
- * cell just showed. The chart is drawn from the same number as the row, so the
- * two cannot disagree.
- */
-function ProviderDayChart({ controller, view }) {
-    const series = view.series;
-    const row = view.selected;
-    const paneProps = {
-        className: "ps-budget-chart-pane",
-        "data-range-days": String(view.rangeDays),
-    };
-
-    // How many dates the x-axis can print is MEASURED, not assumed. "About
-    // seven" is right at 1440px and wrong at 390px, where each slot is 15px,
-    // "08-16" needs 26px, and every date came out clipped to "08-".
-    const [axisNode, setAxisNode] = React.useState(null);
-    const [axisWidth, setAxisWidth] = React.useState(0);
-    React.useEffect(() => {
-        if (!axisNode || typeof ResizeObserver === "undefined") return undefined;
-        const measure = () => {
-            const next = Math.round(axisNode.getBoundingClientRect().width);
-            setAxisWidth((current) => (Math.abs(next - current) < 1 ? current : next));
-        };
-        const observer = new ResizeObserver(measure);
-        observer.observe(axisNode);
-        measure();
-        return () => observer.disconnect();
-    }, [axisNode]);
-
-    const days = series.days;
-    const dayCount = days.length;
-    const xTicks = React.useMemo(() => {
-        const GAP_PX = 5;    // .ps-budget-tl-x gap
-        const DATE_PX = 30;  // "08-16" plus a little air, at either axis font size
-        const room = axisWidth - ((dayCount - 1) * GAP_PX);
-        const fits = axisWidth > 0 ? Math.floor(room / DATE_PX) : 7;
-        const maxTicks = Math.max(1, Math.min(7, fits));
-        const every = Math.max(1, Math.ceil(dayCount / maxTicks));
-        const out = new Set();
-        // Anchored on the LAST day, so today is always named and the spacing
-        // runs evenly back from it.
-        for (let i = dayCount - 1; i >= 0; i -= every) out.add(i);
-        return out;
-    }, [axisWidth, dayCount]);
-
-    const head = React.createElement("div", { className: "ps-budget-chart-head" },
-        React.createElement("span", { className: "ps-budget-chart-title" },
-            React.createElement("strong", null, row.subject),
-            React.createElement("span", { className: "ps-budget-sub" },
-                ` · ${view.usageHeading.toLowerCase()}, by day`)),
-        React.createElement("div", { className: "ps-budget-chart-range" },
-            React.createElement(Segmented, {
-                value: view.rangeDays,
-                options: view.rangeOptions,
-                label: "Chart range",
-                onChange: (days) => controller.setBudgetRangeDays(days).catch(() => {}),
-            }),
-            React.createElement("span", { className: "ps-budget-sub" }, series.rangeLabel)));
-
-    // A failed read is a failure, never an empty chart: "no usage" and "we could
-    // not find out" are different facts and only one is safe to act on.
-    if (series.failed) {
-        return React.createElement("div", paneProps, head,
-            React.createElement("div", { className: "ps-budget-empty is-error", role: "alert" },
-                React.createElement("div", null, `The daily usage for ${row.subject} could not be read.`),
-                React.createElement("div", { className: "ps-budget-sub" }, series.error)));
-    }
-    if (series.loading && !series.loaded) {
-        return React.createElement("div", paneProps, head,
-            React.createElement("div", { className: "ps-budget-empty" }, "Reading the daily usage…"));
-    }
-
-    const scaleMax = series.scaleMax;
-    const ticks = [1, 0.75, 0.5, 0.25, 0];
-    const tickText = fixedScaleFormatter(scaleMax);
-    const activeDays = days.filter((day) => day.tokens > 0).length;
-    const quotaTop = series.quotaPct == null ? null : Math.max(0, Math.min(96, 100 - series.quotaPct));
-
-    const axisEl = React.createElement("div", { className: "ps-budget-xaxis" },
-        React.createElement("div", { className: "ps-budget-xaxis-spacer" }),
-        // ONE span per column, blank ones included, so a label always sits on
-        // its own bar.
-        React.createElement("div", { className: "ps-budget-tl-x", ref: setAxisNode },
-            days.map((day, index) => React.createElement("span", {
-                key: day.dayUtc,
-                className: xTicks.has(index) ? "is-tick" : undefined,
-            }, xTicks.has(index) ? day.label : ""))));
-
-    return React.createElement("div", paneProps, head,
-        // An administrator reading their own share sees a chart of two
-        // different subjects. Say which is which, or one reads as the other.
-        series.mixedScope ? React.createElement("div", { className: "ps-budget-note is-warn" },
-            "The bars are what the whole fleet spent on this provider each day. "
-            + "The dashed line is YOUR share of the daily limit, not the limit itself. "
-            + "Tick “Show overall usage” to read both as the provider's.") : null,
-        series.stale ? React.createElement("div", { className: "ps-budget-empty is-error", role: "alert" },
-            React.createElement("div", null, "These figures are from an earlier read. The most recent read failed."),
-            React.createElement("div", { className: "ps-budget-sub" }, series.error)) : null,
-        React.createElement("div", { className: "ps-budget-chart" },
-            React.createElement("div", { className: "ps-budget-yaxis-title" }, "tokens"),
-            React.createElement("div", { className: "ps-budget-plotwrap" },
-                React.createElement("div", { className: "ps-budget-yaxis" },
-                    // A range with nothing in it and no limit gets no ruler:
-                    // every tick on it would be a number nobody spent.
-                    scaleMax > 0
-                        ? ticks.map((frac) => React.createElement("div", {
-                            key: `t${frac}`, className: "ps-budget-ytick", style: { top: `${(1 - frac) * 100}%` },
-                        }, tickText(scaleMax * frac)))
-                        : null),
-                React.createElement("div", { className: "ps-budget-plot" },
-                    scaleMax > 0
-                        ? ticks.map((frac) => React.createElement("div", {
-                            key: `g${frac}`, className: "ps-budget-gridline", style: { top: `${(1 - frac) * 100}%` },
-                        }))
-                        : null,
-                    // The dashed line IS the Day cell's quota, the same object
-                    // the row printed. There is nothing to draw when the day is
-                    // uncapped.
-                    quotaTop == null ? null : React.createElement("div", {
-                        className: "ps-budget-tl-median", style: { top: `${quotaTop}%` },
-                    }, React.createElement("span", null, `the Day limit · ${series.quotaLabel} a day`)),
-                    React.createElement("div", { className: "ps-budget-bars" },
-                        days.map((day) => React.createElement("div", {
-                            key: day.dayUtc,
-                            className: `ps-budget-tl-col${day.tokens === 0 ? " is-idle" : ""}`
-                                + `${series.quotaTokens != null && day.tokens > series.quotaTokens ? " is-over" : ""}`,
-                            title: `${day.label} · ${day.tokens
-                                ? `${day.tokens.toLocaleString("en-US")} tokens · ${budgetPlural(day.turns, "chat turn", "chat turns")} · ${budgetPlural(day.operations, "operation", "operations")}`
-                                : day.operations > 0 ? `${budgetPlural(day.operations, "operation", "operations")} · ${day.unknownUsageOperations} unknown usage` : "no usage"}`,
-                        },
-                        React.createElement("div", {
-                            className: "ps-budget-tl-bar",
-                            // An idle day keeps a hairline so the column is
-                            // visibly a day that happened, not a gap.
-                            style: { height: day.tokens === 0 ? "2px" : `${Math.max(1, day.pct)}%` },
-                        })))),
-                    series.empty
-                        ? React.createElement("div", { className: "ps-budget-noaxis" },
-                            `No token usage on ${row.subject} in this range.`)
-                        : null)),
-            axisEl,
-            React.createElement("div", { className: "ps-budget-xaxis-title" },
-                `Daily totals · UTC · ${series.rangeLabel.toLowerCase()}`),
-            React.createElement("div", { className: "ps-budget-legend" },
-                React.createElement("span", null, `Peak ${series.peakLabel} tokens/day`),
-                React.createElement("span", null, `${activeDays} of ${dayCount} days used`),
-                series.quotaTokens != null
-                    ? React.createElement("span", null, `Dashed line: ${series.quotaLabel} a day`)
-                    : React.createElement("span", null, "No daily limit, so no line"))));
-}
-
-function ProviderSystemSpend({ view }) {
-    const spend = view.systemSpend;
-    if (!spend) return null;
-    const modelLabel = (label) => String(label || "").startsWith(`${view.selectedProvider}:`)
-        ? String(label).slice(view.selectedProvider.length + 1)
-        : String(label || "Unknown model");
-    return React.createElement("section", { className: "ps-budget-system-spend", "aria-label": "System spend" },
-        React.createElement("div", { className: "ps-budget-chart-head" },
-            React.createElement("span", { className: "ps-budget-chart-title" },
-                React.createElement("strong", null, "System spend")),
-            React.createElement("span", { className: "ps-budget-sub" }, spend.rangeLabel)),
-        spend.loading && !spend.loaded
-            ? React.createElement("div", { className: "ps-budget-empty" }, "Reading system spend…")
-            : null,
-        spend.error
-            ? React.createElement("div", { className: "ps-budget-empty is-error", role: "alert" }, spend.error)
-            : null,
-        spend.loaded ? React.createElement(React.Fragment, null,
-            // The headline: total tokens and turns as two stat tiles, then a
-            // per-model table with a share bar so the mix reads at a glance
-            // (77.9M of 94.7M on one model is the fact that matters).
-            React.createElement("div", { className: "ps-budget-system-stats" },
-                React.createElement("div", { className: "ps-budget-system-stat" },
-                    React.createElement("strong", null, spend.tokensLabel),
-                    React.createElement("span", null, "tokens")),
-                React.createElement("div", { className: "ps-budget-system-stat" },
-                    React.createElement("strong", null, formatCompactNumber(spend.turns)),
-                    React.createElement("span", null, spend.turns === 1 ? "turn" : "turns")),
-                React.createElement("div", { className: "ps-budget-system-stat" },
-                    React.createElement("strong", null, formatCompactNumber(spend.operations)),
-                    React.createElement("span", { title: `${spend.unknownUsageOperations} without complete provider usage` }, "operations")),
-                spend.unknownUsageOperations > 0
-                    ? React.createElement("div", { className: "ps-budget-system-stat" },
-                        React.createElement("strong", null, formatCompactNumber(spend.unknownUsageOperations)),
-                        React.createElement("span", null, "unknown usage"))
-                    : null,
-                spend.turns > 0
-                    ? React.createElement("div", { className: "ps-budget-system-stat" },
-                        React.createElement("strong", null, formatCompactNumber(Math.round(spend.turnTokens / spend.turns))),
-                        React.createElement("span", null, "tokens / turn"))
-                    : null),
-            spend.models.length
-                ? React.createElement("table", { className: "ps-budget-system-models" },
-                    React.createElement("thead", null,
-                        React.createElement("tr", null,
-                            React.createElement("th", { scope: "col" }, "Model"),
-                            React.createElement("th", { scope: "col", className: "is-num" }, "Tokens"),
-                            React.createElement("th", { scope: "col", className: "is-share" }, "Share"),
-                            React.createElement("th", { scope: "col", className: "is-num" }, "Turns"),
-                            React.createElement("th", { scope: "col", className: "is-num" }, "Operations"),
-                            React.createElement("th", { scope: "col", className: "is-num" }, "Unknown"))),
-                    React.createElement("tbody", null,
-                        spend.models.map((model) => {
-                            const share = spend.tokens > 0 ? model.tokens / spend.tokens : 0;
-                            const pct = Math.round(share * 100);
-                            return React.createElement("tr", { key: model.key },
-                                React.createElement("td", { className: "ps-budget-system-model-name" }, modelLabel(model.label)),
-                                React.createElement("td", { className: "is-num" }, model.tokensLabel),
-                                React.createElement("td", { className: "is-share" },
-                                    React.createElement("span", { className: "ps-budget-system-bar", role: "img", "aria-label": `${pct}% of system spend` },
-                                        React.createElement("span", { className: "ps-budget-system-bar-fill", style: { width: `${Math.max(share > 0 ? 1 : 0, share * 100)}%` } })),
-                                    React.createElement("span", { className: "ps-budget-system-pct" }, `${pct}%`)),
-                                React.createElement("td", { className: "is-num" }, formatCompactNumber(model.turns)),
-                                React.createElement("td", { className: "is-num" }, formatCompactNumber(model.operations)),
-                                React.createElement("td", { className: "is-num" }, formatCompactNumber(model.unknownUsageOperations)));
-                        })))
-                : React.createElement("div", { className: "ps-budget-sub" }, "No system spend in this range.")) : null);
 }
 
 /**
@@ -15028,460 +14782,6 @@ function budgetViewDeps(state) {
 }
 
 
-// ─── Agents tab ─────────────────────────────────────────────────────────
-
-/** Categorical fills for agent segments — readable on light and dark. */
-const AGENT_PALETTE = ["#5b8def", "#e8833a", "#3fb27f", "#c95d63", "#8f6fd8", "#2fa8bf", "#c9a227", "#d1699e", "#7a9a3b", "#8a8a8a"];
-const agentColor = (i) => AGENT_PALETTE[i % AGENT_PALETTE.length];
-
-/** Stacked-by-agent daily bars, linear axis — same geometry as SummaryChart. */
-function AgentStackChart({ view, included }) {
-    const W = 720; const H = 210; const padL = 58; const padB = 22; const padT = 8;
-    const order = view.agents.filter((a) => included.has(a.agent)).map((a) => a.agent);
-    const totals = view.dayKeys.map((day) => {
-        const perDay = view.daily.get(day) || new Map();
-        return order.reduce((sum, agent) => sum + (perDay.get(agent) || 0), 0);
-    });
-    const max = Math.max(0, ...totals) || 1;
-    const innerH = H - padB - padT;
-    const y = (v) => innerH - (v / max) * innerH;
-    const n = Math.max(1, view.dayKeys.length);
-    const slot = (W - padL) / n;
-    const barW = Math.max(3, slot * 0.66);
-    const labelEvery = n > 40 ? 10 : (n > 20 ? 5 : 1);
-    return React.createElement("svg", {
-        className: "ps-summary-chart", viewBox: `0 0 ${W} ${H}`, role: "img",
-        "aria-label": `Tokens per day by agent, ${n} days`,
-    },
-        [0, 0.25, 0.5, 0.75, 1].map((f) => React.createElement("g", { key: f },
-            React.createElement("line", { x1: padL, x2: W, y1: padT + innerH - f * innerH, y2: padT + innerH - f * innerH, className: "ps-summary-chart__grid" }),
-            React.createElement("text", { x: padL - 6, y: padT + innerH - f * innerH + 3, className: "ps-summary-chart__tick", textAnchor: "end" }, summaryTokens(f * max)))),
-        view.dayKeys.map((day, i) => {
-            const perDay = view.daily.get(day) || new Map();
-            const x = padL + i * slot + (slot - barW) / 2;
-            let cum = 0;
-            const segs = order.map((agent, ai) => {
-                const v = perDay.get(agent) || 0;
-                if (v <= 0) return null;
-                const y0 = padT + y(cum); cum += v; const y1 = padT + y(cum);
-                return React.createElement("rect", { key: agent, x, y: y1, width: barW, height: Math.max(0.5, y0 - y1 - 0.5), fill: agentColor(view.agents.findIndex((a) => a.agent === agent)) });
-            });
-            const title = `${day}: ${summaryTokens(cum)} tokens\n` + order
-                .map((agent) => [agent, perDay.get(agent) || 0]).filter(([, v]) => v > 0)
-                .sort((a, b) => b[1] - a[1]).map(([agent, v]) => `${agent}: ${summaryTokens(v)}`).join("\n");
-            return React.createElement("g", { key: day, className: "ps-summary-chart__bar" },
-                React.createElement("title", null, title),
-                segs,
-                (i % labelEvery === 0 || i === n - 1)
-                    ? React.createElement("text", { x: x + barW / 2, y: H - 6, className: "ps-summary-chart__day", textAnchor: "middle" }, day.slice(5))
-                    : null);
-        }));
-}
-
-const AGENT_SORTS = {
-    agent: (a, b) => a.agent.localeCompare(b.agent),
-    turns: (a, b) => b.turns - a.turns,
-    sessions: (a, b) => b.sessions - a.sessions,
-    total: (a, b) => b.total - a.total,
-    perTurn: (a, b) => b.perTurn - a.perTurn,
-    operations: (a, b) => b.operations - a.operations,
-    unknownUsageOperations: (a, b) => b.unknownUsageOperations - a.unknownUsageOperations,
-    cacheRead: (a, b) => b.cacheRead - a.cacheRead,
-};
-
-function agentsViewDeps(state) {
-    const a = state.budget?.agents || {};
-    const s = state.budget?.summary || {};
-    return [a.loading, a.error, a.fetchedAt, s.days, s.preset, (s.providers || []).join(","), (state.budget?.grid || []).length];
-}
-
-/**
- * The Agents tab: the same usage rows as the Cluster summary, pivoted by
- * the agent that ran the turn. The checkbox on each row slices the chart;
- * clicking a column header re-sorts the table. '(none)' is a session bound
- * to no agent — its tokens are real, so it is a row, not an omission.
- */
-function AgentUsagePane({ controller }) {
-    const deps = useControllerSelector(controller, agentsViewDeps, shallowEqualObject);
-    const view = React.useMemo(() => selectUsageAgents(controller.getState()), [controller, deps]);
-    const summaryView = React.useMemo(() => selectUsageSummary(controller.getState()), [controller, deps]);
-    React.useEffect(() => {
-        if (!view.loaded && !view.loading && !view.error) controller.loadUsageAgents().catch(() => {});
-    }, [controller]);
-
-    const [excluded, setExcluded] = React.useState(() => new Set());
-    const [sortKey, setSortKey] = React.useState("total");
-    const included = React.useMemo(() => new Set(view.agents.map((a) => a.agent).filter((name) => !excluded.has(name))), [view, excluded]);
-    const toggleAgent = (name) => setExcluded((prev) => {
-        const next = new Set(prev);
-        if (next.has(name)) next.delete(name); else next.add(name);
-        return next;
-    });
-    // The header checkbox: one click clears every agent out of the chart,
-    // the next brings them all back. Half-filled while the rows disagree.
-    const allNames = view.agents.map((a) => a.agent);
-    const includedCount = allNames.filter((name) => included.has(name)).length;
-    const allIncluded = allNames.length > 0 && includedCount === allNames.length;
-    const noneIncluded = includedCount === 0;
-    const toggleAll = () => setExcluded(() => (noneIncluded ? new Set() : new Set(allNames)));
-    const headerCheckboxRef = React.useCallback((node) => {
-        if (node) node.indeterminate = !allIncluded && !noneIncluded;
-    }, [allIncluded, noneIncluded]);
-    const rows = React.useMemo(() => [...view.agents].sort(AGENT_SORTS[sortKey] || AGENT_SORTS.total), [view, sortKey]);
-    const setRange = (days) => controller.setUsageSummaryFilter({ days }).catch(() => {});
-    const setProviders = ({ preset, providers }) => controller.setUsageSummaryFilter({ preset, providers }).catch(() => {});
-    const sortableHead = (key, label, title) => React.createElement("th", {
-        key: label, title: title || "Click to sort by this column",
-        style: { cursor: "pointer" },
-        onClick: () => setSortKey(key),
-    }, label, sortKey === key ? " ▾" : "");
-
-    return React.createElement("div", { className: `ps-summary${view.loading ? " is-loading" : ""}` },
-        React.createElement("div", { className: "ps-summary__filters" },
-            React.createElement(SummaryProviderPicker, { view: summaryView, onChange: setProviders }),
-            React.createElement("div", { className: "ps-budget-seg", role: "group", "aria-label": "Window" },
-                SUMMARY_RANGES.map((days) => React.createElement("button", {
-                    key: days, type: "button",
-                    className: `ps-budget-seg__button${view.days === days ? " is-on" : ""}`,
-                    "aria-pressed": view.days === days,
-                    onClick: () => setRange(days),
-                }, `${days}d`))),
-            React.createElement("span", { className: "ps-summary__scope" },
-                view.scope === "cluster" ? "Whole cluster, system sessions included" : "Your own usage")),
-        view.error ? React.createElement("div", { className: "ps-budget-empty is-error", role: "alert" },
-            React.createElement("div", null, "The agent pivot could not be read. "),
-            React.createElement("div", { className: "ps-budget-sub" }, view.error)) : null,
-        React.createElement("div", { className: "ps-summary__card" },
-            React.createElement("div", { className: "ps-summary__card-head" },
-                React.createElement("b", null, "Tokens per day, by agent"),
-                React.createElement("span", { className: "ps-summary__muted" },
-                    `last ${view.days} days · ${summaryTokens(view.windowTotal)} tokens · untick a row below to slice the chart`)),
-            view.loaded || view.windowTotal > 0
-                ? React.createElement(AgentStackChart, { view, included })
-                : null,
-            React.createElement("div", { className: "ps-summary__legend", style: { flexWrap: "wrap", marginTop: "6px" } },
-                view.agents.map((a, i) => included.has(a.agent) ? React.createElement("span", { key: a.agent },
-                    React.createElement("i", { className: "ps-summary-dot", style: { background: agentColor(i) } }), a.agent) : null))),
-        React.createElement("div", { className: "ps-summary__card" },
-            React.createElement("div", { className: "ps-summary__card-head" },
-                React.createElement("b", null, "By agent"),
-                React.createElement("span", { className: "ps-summary__muted" }, "Tok/turn uses chat tokens and chat turns only; operations are shown separately")),
-            view.agents.length === 0
-                ? React.createElement("div", { className: "ps-budget-empty" }, view.loaded ? "No token usage in this window." : (view.loading ? "Reading…" : ""))
-                : React.createElement("div", { className: "ps-summary__table-wrap" },
-                    React.createElement("table", { className: "ps-summary__table" },
-                        React.createElement("thead", null, React.createElement("tr", null,
-                            React.createElement("th", { title: noneIncluded ? "Put every agent back in the chart" : "Clear every agent out of the chart" },
-                                React.createElement("input", {
-                                    type: "checkbox", ref: headerCheckboxRef, checked: allIncluded,
-                                    onChange: toggleAll,
-                                    "aria-label": noneIncluded ? "Select all agents" : "Clear all agents",
-                                })),
-                            sortableHead("agent", "Agent"),
-                            React.createElement("th", { title: "Distinct model names this agent ran in the window" }, "Models"),
-                            sortableHead("turns", "Turns"),
-                            sortableHead("operations", "Operations", "Settled non-chat inference operations"),
-                            sortableHead("unknownUsageOperations", "Unknown", "Operations that settled without complete provider usage"),
-                            sortableHead("sessions", "Sessions"),
-                            sortableHead("total", "Total"),
-                            sortableHead("perTurn", "Tok/turn", "Window average: chat-turn tokens over chat turns; operations are excluded"),
-                            sortableHead("cacheRead", "Cache read"),
-                            React.createElement("th", null, "Cache write"),
-                            React.createElement("th", null, "Share"),
-                            React.createElement("th", null, "Trend"))),
-                        React.createElement("tbody", null, rows.map((a) => React.createElement("tr", { key: a.agent },
-                            React.createElement("td", null, React.createElement("input", {
-                                type: "checkbox", checked: !excluded.has(a.agent),
-                                onChange: () => toggleAgent(a.agent), "aria-label": `Include ${a.agent} in the chart`,
-                            })),
-                            React.createElement("td", { className: "is-model" },
-                                React.createElement("i", { className: "ps-summary-dot", style: { background: agentColor(view.agents.findIndex((x) => x.agent === a.agent)) } }),
-                                " ", a.agent),
-                            React.createElement("td", { title: a.models.join(", ") }, a.models.length <= 2 ? a.models.join(", ") : `${a.models.slice(0, 2).join(", ")} +${a.models.length - 2}`),
-                            React.createElement("td", null, a.turns),
-                            React.createElement("td", { title: `${a.unknownUsageOperations} without complete provider usage` }, a.operations),
-                            React.createElement("td", null, a.unknownUsageOperations),
-                            React.createElement("td", null, a.sessions),
-                            React.createElement("td", { className: "is-total" }, summaryTokens(a.total)),
-                            React.createElement("td", null, summaryTokens(Math.round(a.perTurn))),
-                            React.createElement("td", null, summaryTokens(a.cacheRead)),
-                            React.createElement("td", null, summaryTokens(a.cacheWrite)),
-                            React.createElement("td", { className: "is-share" },
-                                React.createElement("i", { className: "ps-summary-share", style: { width: `${Math.max(1, Math.round(a.share * 100))}px` } }),
-                                `${(a.share * 100).toFixed(a.share < 0.1 ? 1 : 0)}%`),
-                            React.createElement("td", null, React.createElement(SummarySparkline, {
-                                values: view.dayKeys.map((day) => { const found = a.daily.find((d) => d.day === day); return found ? Number(found.total) || 0 : 0; }),
-                            })))))))));
-}
-
-// ─── Cluster summary tab ────────────────────────────────────────────────
-
-const SUMMARY_RANGES = [14, 30, 90];
-const SUMMARY_PRESETS = [
-    { id: "all", label: "All providers" },
-    { id: "shared", label: "Shared providers" },
-    { id: "users", label: "User providers" },
-];
-
-function summaryPresetLabel(view) {
-    if (view.preset === "all") return "All providers";
-    if (view.preset === "shared") return "Shared providers";
-    if (view.preset === "users") return "User providers";
-    const n = view.selectedProviders.length;
-    return n === 0 ? "No providers" : (n === 1 ? view.selectedProviders[0] : `${n} providers`);
-}
-
-/**
- * The provider picker: three presets and a checkbox per provider. A preset
- * expands to an exact list of names before the request goes out — the
- * database never has to know what "Shared" meant on the day.
- */
-function SummaryProviderPicker({ view, onChange }) {
-    const [open, setOpen] = React.useState(false);
-    const ref = React.useRef(null);
-    React.useEffect(() => {
-        if (!open) return undefined;
-        const onDown = (event) => { if (ref.current && !ref.current.contains(event.target)) setOpen(false); };
-        const onKey = (event) => { if (event.key === "Escape") setOpen(false); };
-        document.addEventListener("pointerdown", onDown);
-        document.addEventListener("keydown", onKey);
-        return () => { document.removeEventListener("pointerdown", onDown); document.removeEventListener("keydown", onKey); };
-    }, [open]);
-
-    const namesFor = (preset) => (preset === "all" ? [] : view.providers
-        .filter((p) => (preset === "shared" ? p.class === "shared" : p.class !== "shared"))
-        .map((p) => p.name));
-    const checked = new Set(view.preset === "all"
-        ? view.providers.map((p) => p.name)
-        : (view.preset === "custom" ? view.selectedProviders : namesFor(view.preset)));
-
-    // A preset is a whole answer, so the menu closes on it; a checkbox is
-    // one step of a hand-picked list, so the menu stays open for the next.
-    const choosePreset = (preset) => { onChange({ preset, providers: namesFor(preset) }); setOpen(false); };
-    const toggle = (name) => {
-        const next = new Set(checked);
-        if (next.has(name)) next.delete(name); else next.add(name);
-        onChange({ preset: "custom", providers: Array.from(next) });
-    };
-
-    return React.createElement("div", { className: "ps-summary-picker", ref },
-        React.createElement("button", {
-            type: "button",
-            className: `ps-mini-button ps-summary-picker__button${open ? " is-open" : ""}`,
-            "aria-haspopup": "listbox",
-            "aria-expanded": open,
-            "aria-label": "Providers filter",
-            onClick: () => setOpen((v) => !v),
-        }, summaryPresetLabel(view), " ", React.createElement("span", { "aria-hidden": "true" }, "▾")),
-        open ? React.createElement("div", { className: "ps-summary-picker__menu", role: "listbox", "aria-label": "Providers" },
-            SUMMARY_PRESETS.map((preset) => React.createElement("button", {
-                key: preset.id,
-                type: "button",
-                role: "option",
-                "aria-selected": view.preset === preset.id,
-                className: `ps-summary-picker__preset${view.preset === preset.id ? " is-on" : ""}`,
-                onClick: () => choosePreset(preset.id),
-            }, preset.label)),
-            React.createElement("div", { className: "ps-summary-picker__rule", "aria-hidden": "true" }),
-            React.createElement("button", {
-                type: "button", className: "ps-summary-picker__preset is-clear",
-                onClick: () => onChange({ preset: "custom", providers: [] }),
-            }, "Clear all"),
-            view.providers.length === 0
-                ? React.createElement("div", { className: "ps-summary-picker__empty" }, "No providers to choose from.")
-                : view.providers.map((p) => React.createElement("label", { key: p.name, className: "ps-summary-picker__row" },
-                    React.createElement("input", {
-                        type: "checkbox",
-                        checked: checked.has(p.name),
-                        onChange: () => toggle(p.name),
-                        "aria-label": `Include ${p.name}`,
-                    }),
-                    React.createElement("span", { className: "ps-summary-picker__name" }, p.name),
-                    React.createElement("span", { className: `ps-scope-badge is-${p.class}` }, p.class === "shared" ? "shared" : "user")))) : null);
-}
-
-function summaryTokens(n) {
-    return formatCompactNumber(Number(n) || 0);
-}
-
-/**
- * The stacked bar chart: one bar per UTC day, drawn as SVG so it needs no
- * library and scales with the pane. A bar is the day's total, input +
- * output; the input segment is drawn as two — the part that was not in
- * the cache, and the part served from or written to it — because the cache
- * figures are parts of the input, not additions to it.
- * Linear by default; when one day is more than ten times the median of the
- * others, the axis goes to log10(1 + n) so the rest are not hairlines.
- */
-function SummaryChart({ series }) {
-    const W = 720; const H = 190; const padL = 58; const padB = 22; const padT = 8;
-    const totals = series.map((d) => d.total);
-    const max = Math.max(0, ...totals);
-    // Variant B: strictly linear. A spike is allowed to tower; composition
-    const log = false;
-    const scale = (v) => (log ? Math.log10(1 + v) : v);
-    const top = scale(max) || 1;
-    const innerH = H - padB - padT;
-    const y = (v) => innerH - (scale(v) / top) * innerH;
-    const n = Math.max(1, series.length);
-    const slot = (W - padL) / n;
-    const barW = Math.max(3, slot * 0.66);
-    // Ticks: quarters of the range on a linear axis; powers of ten on a log
-    // axis, so the labels are numbers a person recognises (10K, 1M) rather
-    // than wherever a quarter of log10(max) happens to land.
-    const ticks = log
-        ? [0, ...Array.from({ length: Math.floor(Math.log10(Math.max(10, max))) }, (_, i) => Math.pow(10, i + 1))]
-            .filter((v) => v <= max || v === 0)
-            .map((v) => ({ f: scale(v) / top, label: summaryTokens(v) }))
-        : [0, 0.25, 0.5, 0.75, 1].map((f) => ({ f, label: summaryTokens(f * max) }));
-    const labelEvery = n > 40 ? 10 : (n > 20 ? 5 : 1);
-    return React.createElement("svg", {
-        className: "ps-summary-chart", viewBox: `0 0 ${W} ${H}`, role: "img",
-        "aria-label": `Tokens per day, ${series.length} days${log ? ", log scale" : ""}`,
-    },
-        ticks.map((t) => React.createElement("g", { key: t.label + t.f },
-            React.createElement("line", { x1: padL, x2: W, y1: padT + innerH - t.f * innerH, y2: padT + innerH - t.f * innerH, className: "ps-summary-chart__grid" }),
-            React.createElement("text", { x: padL - 6, y: padT + innerH - t.f * innerH + 3, className: "ps-summary-chart__tick", textAnchor: "end" }, t.label))),
-        series.map((d, i) => {
-            const x = padL + i * slot + (slot - barW) / 2;
-            // Stack bottom-up: uncached input, cache read, cache write,
-            // output. The four add up to input + output — the day's total —
-            // because the two cache parts are carved out of the input. Under
-            // a log axis the stack is the log of the running total, so
-            // segment heights stay honest to the whole bar.
-            const cr = Math.min(d.input, d.cacheRead);
-            const cw = Math.min(d.input - cr, d.cacheWrite);
-            const cum1 = d.input - cr - cw; const cum2 = cum1 + cr; const cum3 = d.input; const cum4 = cum3 + d.output;
-            const yb = padT + innerH;
-            const y1 = padT + y(cum1); const y2 = padT + y(cum2); const y3 = padT + y(cum3); const y4 = padT + y(cum4);
-            const title = `${d.day}: ${summaryTokens(d.total)} tokens · in ${summaryTokens(d.input)} (cache r ${summaryTokens(d.cacheRead)} · w ${summaryTokens(d.cacheWrite)}) · out ${summaryTokens(d.output)} · ${d.turns} chat turns · ${d.operations} operations · ${d.unknownUsageOperations} unknown usage`;
-            return React.createElement("g", { key: d.day, className: "ps-summary-chart__bar" },
-                React.createElement("title", null, title),
-                React.createElement("rect", { x, y: y1, width: barW, height: Math.max(0, yb - y1), className: "is-in" }),
-                React.createElement("rect", { x, y: y2, width: barW, height: Math.max(0, y1 - y2), className: "is-cache" }),
-                React.createElement("rect", { x, y: y3, width: barW, height: Math.max(0, y2 - y3), className: "is-cache-w" }),
-                React.createElement("rect", { x, y: y4, width: barW, height: Math.max(0, y3 - y4), className: "is-out" }),
-                (i % labelEvery === 0 || i === n - 1)
-                    ? React.createElement("text", { x: x + barW / 2, y: H - 6, className: "ps-summary-chart__day", textAnchor: "middle" }, d.day.slice(5))
-                    : null);
-        }));
-}
-
-
-function SummarySparkline({ values }) {
-    const max = Math.max(0, ...values);
-    // 90 days at 4px is a 450px column; narrower bars past a month.
-    return React.createElement("span", {
-        className: "ps-summary-spark", "aria-hidden": "true",
-        style: { gridAutoColumns: values.length > 30 ? "2px" : "4px" },
-    },
-        values.map((v, i) => React.createElement("i", { key: i, style: { height: `${max > 0 ? Math.max(v > 0 ? 8 : 0, (v / max) * 100) : 0}%` } })));
-}
-
-function SummaryKpi({ label, w }) {
-    return React.createElement("div", { className: "ps-summary-kpi" },
-        React.createElement("div", { className: "ps-summary-kpi__label" }, label),
-        React.createElement("div", { className: "ps-summary-kpi__value" }, summaryTokens(w.total)),
-        // total = in + out; the cache pair is what the input was made of.
-        React.createElement("div", { className: "ps-summary-kpi__split", title: "Total is input + output. Cache read and write are parts of the input, not additions to it." },
-            React.createElement("span", null, React.createElement("i", { className: "ps-summary-dot is-in" }), "in ", summaryTokens(w.input)),
-            React.createElement("span", null, React.createElement("i", { className: "ps-summary-dot is-cache" }), "cache r ", summaryTokens(w.cacheRead)),
-            React.createElement("span", null, React.createElement("i", { className: "ps-summary-dot is-cache-w" }), "w ", summaryTokens(w.cacheWrite)),
-            React.createElement("span", null, React.createElement("i", { className: "ps-summary-dot is-out" }), "out ", summaryTokens(w.output)),
-            React.createElement("span", null, `· ${w.turns} chat turns`),
-            React.createElement("span", { title: "Settled non-chat inference operations; unknown usage is included in this count" },
-                `· ${w.operations} operations${w.unknownUsageOperations ? ` · ${w.unknownUsageOperations} unknown usage` : ""}`)));
-}
-
-function summaryViewDeps(state) {
-    const s = state.budget?.summary || {};
-    return [s.loading, s.error, s.fetchedAt, s.days, s.preset, (s.providers || []).join(","), (state.budget?.grid || []).length];
-}
-
-/**
- * The Cluster summary tab. Everything on it comes from ONE answer to
- * getProviderUsageSummary, so the KPIs, the chart and the model table can
- * never disagree about which usage rows were counted.
- */
-function ClusterSummaryPane({ controller }) {
-    const deps = useControllerSelector(controller, summaryViewDeps, shallowEqualObject);
-    const view = React.useMemo(() => selectUsageSummary(controller.getState()), [controller, deps]);
-    React.useEffect(() => {
-        if (!view.loaded && !view.loading && !view.error) controller.loadUsageSummary().catch(() => {});
-    }, [controller]);
-
-    const setRange = (days) => controller.setUsageSummaryFilter({ days }).catch(() => {});
-    const setProviders = ({ preset, providers }) => controller.setUsageSummaryFilter({ preset, providers }).catch(() => {});
-    const classes = view.classes.filter((c) => c.total > 0 || c.operations > 0);
-    const rangeLabel = `last ${view.days} days`;
-
-    return React.createElement("div", { className: `ps-summary${view.loading ? " is-loading" : ""}` },
-        React.createElement("div", { className: "ps-summary__filters" },
-            React.createElement(SummaryProviderPicker, { view, onChange: setProviders }),
-            React.createElement("div", { className: "ps-budget-seg", role: "group", "aria-label": "Window" },
-                SUMMARY_RANGES.map((days) => React.createElement("button", {
-                    key: days, type: "button",
-                    className: `ps-budget-seg__button${view.days === days ? " is-on" : ""}`,
-                    "aria-pressed": view.days === days,
-                    "aria-label": `Last ${days} days`,
-                    onClick: () => setRange(days),
-                }, `${days}d`))),
-            React.createElement("span", { className: "ps-summary__scope" },
-                view.scope === "cluster" ? "Whole cluster, system sessions included" : "Your own usage")),
-        view.error ? React.createElement("div", { className: "ps-budget-empty is-error", role: "alert" },
-            React.createElement("div", null, "The summary could not be read. "),
-            React.createElement("div", { className: "ps-budget-sub" }, view.error)) : null,
-        React.createElement("div", { className: "ps-summary__kpis" },
-            React.createElement(SummaryKpi, { label: "Today (UTC)", w: view.windows.day }),
-            React.createElement(SummaryKpi, { label: "Last 7 days", w: view.windows.week }),
-            React.createElement(SummaryKpi, { label: "Last 30 days", w: view.windows.month })),
-        React.createElement("div", { className: "ps-summary__card" },
-            React.createElement("div", { className: "ps-summary__card-head" },
-                React.createElement("b", null, "Tokens per day"),
-                React.createElement("span", { className: "ps-summary__legend" },
-                    React.createElement("span", { title: "Prompt tokens that were neither served from nor written to the cache" }, React.createElement("i", { className: "ps-summary-dot is-in" }), "input"),
-                    React.createElement("span", { title: "The part of the input served from the cache" }, React.createElement("i", { className: "ps-summary-dot is-cache" }), "cache read"),
-                    React.createElement("span", { title: "The part of the input written to the cache" }, React.createElement("i", { className: "ps-summary-dot is-cache-w" }), "cache write"),
-                    React.createElement("span", null, React.createElement("i", { className: "ps-summary-dot is-out" }), "output")),
-                React.createElement("span", { className: "ps-summary__muted" }, `${rangeLabel} · ${summaryTokens(view.windowTotal)} tokens`),
-                null),
-            view.windowTotal > 0 || view.loaded
-                ? React.createElement(SummaryChart, { series: view.series })
-                : null,
-            classes.length > 1 || classes.some((c) => c.operations > 0) ? React.createElement("div", { className: "ps-summary__muted" },
-                "By charge: ", classes.map((c, i) => `${i ? " · " : ""}${c.chargeClass} ${summaryTokens(c.total)}`
-                    + `${c.operations ? ` · ${c.operations} operations${c.unknownUsageOperations ? ` (${c.unknownUsageOperations} unknown usage)` : ""}` : ""}`).join("")) : null),
-        React.createElement("div", { className: "ps-summary__card" },
-            React.createElement("div", { className: "ps-summary__card-head" },
-                React.createElement("b", null, "By model"),
-                React.createElement("span", { className: "ps-summary__muted" }, `${rangeLabel} · across providers, efforts and context tiers`)),
-            view.models.length === 0
-                ? React.createElement("div", { className: "ps-budget-empty" }, view.loaded ? "No token usage in this window." : (view.loading ? "Reading…" : ""))
-                : React.createElement("div", { className: "ps-summary__table-wrap" },
-                    React.createElement("table", { className: "ps-summary__table" },
-                        React.createElement("thead", null, React.createElement("tr", null,
-                            [["Model"], ["Turns"], ["Providers", "Distinct provider names in the ledger for this window — including providers since deleted"],
-                                ["Input", "Prompt tokens, including what was served from and written to the cache"], ["Output"],
-                                ["Cache read", "The part of Input served from the cache"], ["Cache write", "The part of Input written to the cache"],
-                                ["Total", "Input + Output"], ["Operations", "Settled non-chat inference operations"],
-                                ["Unknown", "Operations without complete provider usage"], ["Share"], ["Trend"]]
-                                .map(([h, title]) => React.createElement("th", { key: h, title }, h)))),
-                        React.createElement("tbody", null, view.models.map((m) => React.createElement("tr", { key: m.model },
-                            React.createElement("td", { className: "is-model" }, m.model),
-                            React.createElement("td", null, m.turns),
-                            React.createElement("td", null, m.providers),
-                            React.createElement("td", null, summaryTokens(m.input)),
-                            React.createElement("td", null, summaryTokens(m.output)),
-                            React.createElement("td", null, summaryTokens(m.cacheRead)),
-                            React.createElement("td", null, summaryTokens(m.cacheWrite)),
-                            React.createElement("td", { className: "is-total" }, summaryTokens(m.total)),
-                            React.createElement("td", null, m.operations),
-                            React.createElement("td", null, m.unknownUsageOperations),
-                            React.createElement("td", { className: "is-share" },
-                                React.createElement("i", { className: "ps-summary-share", style: { width: `${Math.max(1, Math.round(m.share * 100))}px` } }),
-                                `${(m.share * 100).toFixed(m.share < 0.1 ? 1 : 0)}%`),
-                            React.createElement("td", null, React.createElement(SummarySparkline, { values: m.sparkline })))))))));
-}
 
 /**
  * The whole surface: a head, one table, and the selected provider's days.
@@ -15810,6 +15110,42 @@ function ProviderBudgetView({ controller }) {
         sheetEl);
 }
 
+const SESSION_DIALOG_TABS = [["agent", "Agent"], ["sandbox", "Sandbox"]];
+
+/** The tabs of the create-session dialog. The arrow keys move along them, and the panel follows. */
+function SessionDialogTabs({ controller, tab }) {
+    const refs = React.useRef({});
+    const move = (event) => {
+        const other = tab === "agent" ? "sandbox" : "agent";
+        const next = { ArrowLeft: other, ArrowRight: other, Home: "agent", End: "sandbox" }[event.key];
+        if (!next) return;
+        event.preventDefault();
+        controller.showSessionDialogTab(next);
+        refs.current[next]?.focus();
+    };
+    return React.createElement("div", { className: "ps-session-tabs", role: "tablist", "aria-label": "New session", onKeyDown: move },
+        SESSION_DIALOG_TABS.map(([id, label]) => React.createElement("button", {
+            key: id, ref: (node) => { refs.current[id] = node; }, type: "button", role: "tab", id: `ps-session-tab-${id}`, className: `ps-session-tab${tab === id ? " is-active" : ""}`,
+            "aria-selected": tab === id, "aria-controls": "ps-session-tabpanel", tabIndex: tab === id ? 0 : -1,
+            onClick: () => controller.showSessionDialogTab(id),
+        }, label)));
+}
+
+/** Which sandbox the session gets. A click opens the tab. */
+function SandboxLine({ controller, line }) {
+    return React.createElement("button", { type: "button", className: `ps-sandbox-line${line.warn ? " is-warn" : ""}`, onClick: () => controller.showSessionDialogTab("sandbox") },
+        React.createElement("small", null, "Sandbox"),
+        React.createElement("strong", null, line.name),
+        line.mark ? React.createElement("span", { className: `ps-sandbox-badge ${line.mark === "your choice" ? "is-accent" : "is-ok"}` }, line.mark) : null,
+        React.createElement("span", { className: "ps-sandbox-line__action" }, `${line.action} ›`));
+}
+
+/** With tabs or Back, Tab stays in the dialog and Enter presses the focused button. On a row and in the search box, Enter goes on. */
+function sessionDialogKey(event) {
+    if (event.key !== "Tab" && event.target.closest(".ps-modal-list, [role='radiogroup'], [role='tablist'], input")) return;
+    dialogKey(event, event.currentTarget);
+}
+
 export function ModalLayer({ controller }) {
     const themeId = useControllerSelector(controller, (state) => state.ui.themeId);
     const touchScale = useControllerSelector(controller, (state) => Boolean(state.ui.touchScale));
@@ -15822,6 +15158,7 @@ export function ModalLayer({ controller }) {
         modelPicker: selectModelPickerModal(state),
         reasoningEffortPicker: selectReasoningEffortPickerModal(state),
         contextTierPicker: selectContextTierPickerModal(state),
+        sandboxTab: selectSandboxTab(state),
         sessionAgentPicker: selectSessionAgentPickerModal(state),
         sessionGroupPicker: selectSessionGroupPickerModal(state),
         sessionGroupName: selectSessionGroupNameModal(state),
@@ -15930,6 +15267,12 @@ export function ModalLayer({ controller }) {
         modalState.historyFormat?.selectedRowIndex,
     ]);
 
+    // After the first step, the selected row has the focus: Enter goes on, and Tab reaches Back.
+    const stepWithFocus = (modal?.back || modal?.kept) && modal.type !== "sessionAgentPicker" ? modal.type : null;
+    React.useEffect(() => {
+        if (stepWithFocus) listModalRef.current?.querySelector(".is-selected")?.focus({ preventScroll: true });
+    }, [stepWithFocus]);
+
     if (!modal) return null;
 
     const close = () => controller.handleCommand(UI_COMMANDS.CLOSE_MODAL).catch(() => {});
@@ -16001,7 +15344,8 @@ export function ModalLayer({ controller }) {
             identity.conflict ? React.createElement("div", { className: "ps-identity-message is-error ps-identity-conflict", role: "alert" }, identity.conflict) : null);
     };
 
-    const renderListModal = (presentation, confirmLabel = "Apply", footerExtras = null, headerExtras = null, { bodyExtras = null, confirmDisabled = false } = {}) => {
+    // `tabs`: only for the create-session dialog of a person who has a choice of sandbox.
+    const renderListModal = (presentation, confirmLabel = "Apply", footerExtras = null, headerExtras = null, tabs = null, { bodyExtras = null, confirmDisabled = false } = {}) => {
         const rows = Array.isArray(presentation.rows) ? presentation.rows : [];
         const rowItemIndexes = Array.isArray(presentation.rowItemIndexes) ? presentation.rowItemIndexes : null;
         const usesHangingIndent = modal.type === "modelPicker" || modal.type === "reasoningEffortPicker" || modal.type === "contextTierPicker" || modal.type === "sessionAgentPicker";
@@ -16060,12 +15404,7 @@ export function ModalLayer({ controller }) {
                 ];
             });
 
-        return React.createElement("div", { className: "ps-modal-backdrop", onClick: close },
-        React.createElement("div", { className: `ps-modal is-list${modal.type === "themePicker" ? " is-theme-picker" : ""}`, onClick: (event) => event.stopPropagation() },
-            React.createElement("div", { className: "ps-modal-header" },
-                React.createElement("div", { className: "ps-modal-title" }, presentation.title),
-                React.createElement("button", { type: "button", className: "ps-modal-close", onClick: close, "aria-label": "Close", title: "Close" }, "✕"),
-            ),
+        const lists = React.createElement(React.Fragment, null,
             headerExtras,
             React.createElement("div", { className: "ps-modal-grid" },
                 React.createElement("div", { ref: listModalRef, className: "ps-modal-list" },
@@ -16077,13 +15416,28 @@ export function ModalLayer({ controller }) {
                 ),
             ),
             bodyExtras,
-            React.createElement("div", { className: "ps-modal-footer" },
+        );
+        return React.createElement("div", { className: "ps-modal-backdrop", onClick: close },
+        React.createElement("div", {
+            className: `ps-modal is-list${modal.type === "themePicker" ? " is-theme-picker" : ""}`, onClick: (event) => event.stopPropagation(),
+            ...(tabs || modal.back || modal.kept ? { onKeyDown: sessionDialogKey } : {}),
+        },
+            React.createElement("div", { className: "ps-modal-header" },
+                React.createElement("div", { className: "ps-modal-title" }, tabs ? "New session" : presentation.title),
+                React.createElement("button", { type: "button", className: "ps-modal-close", onClick: close, "aria-label": "Close", title: "Close" }, "✕"),
+            ),
+            tabs ? React.createElement(React.Fragment, null,
+                tabs.top,
+                React.createElement("div", { className: "ps-session-tabpanel", role: "tabpanel", id: "ps-session-tabpanel", "aria-label": tabs.panel ? "Sandbox" : "Agent" },
+                    tabs.panel ?? React.createElement(React.Fragment, null, tabs.line, lists))) : lists,
+            React.createElement("div", { className: `ps-modal-footer${modal.back || hasNextStep(modal) ? " has-steps" : ""}` },
+                modal.back ? React.createElement("button", { type: "button", className: "ps-modal-button is-back", onClick: () => controller.backInSessionDialog() }, "Back") : null,
                 footerExtras,
                 React.createElement("button", { type: "button", className: "ps-modal-button", onClick: close }, "Cancel"),
                 React.createElement("button", {
                     type: "button",
                     className: "ps-modal-button is-primary",
-                    disabled: confirmDisabled || undefined,
+                    ...(confirmDisabled || tabs?.isBlocked ? { disabled: true } : {}),
                     onClick: () => controller.handleCommand(UI_COMMANDS.MODAL_CONFIRM).catch(() => {}),
                 }, confirmLabel)),
         ));
@@ -16177,7 +15531,8 @@ export function ModalLayer({ controller }) {
     }
     // In switch-model mode the model/reasoning pickers retarget an existing
     // session, so the confirm action is "Switch Model", not "Create Session".
-    const pickerConfirmLabel = modal.sessionOptions?.mode === "switchModel" ? "Switch Model" : "Create Session";
+    // Before the last step, it only opens the next one.
+    const pickerConfirmLabel = hasNextStep(modal) ? "Next" : modal.sessionOptions?.mode === "switchModel" ? "Switch Model" : "Create Session";
     if (modal.type === "modelPicker" && modalState.modelPicker) {
         return renderListModal(modalState.modelPicker, pickerConfirmLabel);
     }
@@ -16194,7 +15549,16 @@ export function ModalLayer({ controller }) {
             ["name", "Name", "Alphabetical by agent name"],
             ["package", "Package", "Grouped by package name, then agent name"],
         ];
+        const sandboxTab = modalState.sandboxTab;
+        const createErrorBanner = modal.error
+            ? React.createElement("div", { className: "ps-sandbox-refusal", role: "alert" },
+                React.createElement("div", { className: "ps-sandbox-refusal__body" },
+                    modal.error.code ? React.createElement("span", { className: "ps-sandbox-refusal__code" }, modal.error.code) : null,
+                    React.createElement("span", { className: "ps-sandbox-refusal__message" }, modal.error.message),
+                    modal.error.retryHint ? React.createElement("span", { className: "ps-sandbox-refusal__hint" }, modal.error.retryHint) : null))
+            : null;
         const toolbar = React.createElement("div", { className: "ps-agent-picker-toolbar" },
+            sandboxTab ? null : createErrorBanner,
             React.createElement("input", {
                 type: "search",
                 className: "ps-agent-picker-search",
@@ -16203,7 +15567,8 @@ export function ModalLayer({ controller }) {
                 "data-modal-search": "true",
                 placeholder: "Search agents, packages, tools…",
                 value: modal.query || "",
-                autoFocus: true,
+                // Back from the tab "Sandbox", the focus stays where the person is.
+                autoFocus: !modal.tab,
                 "aria-label": "Search agents",
                 onChange: (event) => controller.setAgentPickerQuery(event.target.value),
                 // The list's own keys must still work from inside the box, but
@@ -16232,10 +15597,16 @@ export function ModalLayer({ controller }) {
                 }, label))),
         );
         const identity = modalState.sessionAgentPicker.identity;
-        return renderListModal(modalState.sessionAgentPicker, "Create Session", null, toolbar, {
-            bodyExtras: renderIdentitySection(identity),
-            confirmDisabled: Boolean(identity && !identity.canCreate),
-        });
+        return renderListModal(modalState.sessionAgentPicker, "Create Session",
+            sandboxTab?.block && modal.sandbox.selectedId ? React.createElement("span", { className: "ps-sandbox-block", role: "status" }, sandboxTab.block) : null,
+            toolbar, sandboxTab ? {
+                isBlocked: Boolean(sandboxTab.block) && (sandboxTab.isShown || Boolean(modal.sandbox.selectedId)),
+                top: React.createElement(React.Fragment, null,
+                    React.createElement(SessionDialogTabs, { controller, tab: sandboxTab.isShown ? "sandbox" : "agent" }),
+                    createErrorBanner),
+                line: React.createElement(SandboxLine, { controller, line: sandboxTab.line }),
+                panel: sandboxTab.isShown ? React.createElement(SandboxTabPanel, { controller, view: sandboxTab }) : null,
+            } : null, { bodyExtras: renderIdentitySection(identity), confirmDisabled: Boolean(identity && !identity.canCreate) });
     }
     if (modal.type === "sessionGroupPicker" && modalState.sessionGroupPicker) {
         return renderListModal(modalState.sessionGroupPicker, "Move");
@@ -17091,9 +16462,9 @@ function ThemeSoundControl({ setting, theme, onChange }) {
             : React.createElement("p", { className: "ps-admin-console__hint" }, "This theme has no sound."));
 }
 
-const CODE_FONT_LABELS = { theme: "Theme default", jetbrains: "JetBrains Mono", system: "System" };
+const CODE_FONT_LABELS = { theme: "Theme default", jetbrains: "JetBrains Mono", geist: "Geist Mono", system: "System" };
 
-/** The code font: the theme's choice, JetBrains Mono, or the system monospace. */
+/** The desktop buttons and phone picker use the same code font choices. */
 function CodeFontControl({ value, onChange }) {
     const current = normalizeCodeFont(value) || "theme";
     return React.createElement("div", { className: "ps-reading-control is-stacked ps-code-font-control" },
@@ -17238,6 +16609,10 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
     const showAppearance = view.section === "appearance";
     const showConnected = view.section === "connected";
     const showMotd = view.section === "motd";
+    const showSandboxes = view.section === "sandboxes";
+    const sandboxesSection = showSandboxes
+        ? React.createElement(AdminToolsSandboxesPane, { controller, view, mobile })
+        : null;
     const motdSection = showMotd
         ? React.createElement(MotdAdminPanel, { controller, state: motds, images: motdImages, canRead: motdReadable, mobile,
             isAdmin: view.isAdmin && (!featureRole || featureRole === "admin" || featureRole === "anonymous") })
@@ -17245,6 +16620,7 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
     const featureSection = showFeatures
         ? React.createElement(FeatureFlagsPanel, { controller, features, mobile,
             workers: featureWorkers?.list || [], workersError: featureWorkers?.error,
+            hasSandboxProvider: view.sandboxes?.capabilities?.hasManagedProviders === true,
             isAdmin: view.isAdmin && (!featureRole || featureRole === "admin" || featureRole === "anonymous") })
         : null;
     const webhookSection = showWebhooks
@@ -17389,8 +16765,8 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
 
     if (mobile) {
         const section = mobilePath[1]?.section;
-        const sectionTitles = { appearance: "Appearance", connected: CONNECTED_SESSIONS_TITLE, providers: "Model Providers", features: "Feature flags",
-            webhooks: "Webhooks", packages: "Packages", workers: "Workers", motd: "Message of the day" };
+        const sectionTitles = { appearance: "Appearance", connected: CONNECTED_SESSIONS_TITLE, providers: "Model Providers", sandboxes: "Sandboxes",
+            features: "Feature flags", webhooks: "Webhooks", packages: "Packages", workers: "Workers", motd: "Message of the day" };
         const title = mobilePage?.kind === "file" ? mobilePage.path
             : mobilePage?.kind === "package" ? packages.selectedName
             : mobilePath.length > 1 ? sectionTitles[section] : view.isAdmin ? "Admin Console" : "Settings";
@@ -17408,6 +16784,8 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
             body = tree;
         } else if (section === "workers") {
             body = React.createElement(AdminWorkersPane, { controller, view, mobile: true });
+        } else if (section === "sandboxes") {
+            body = sandboxesSection;
         } else {
             body = section === "appearance" ? React.createElement(AppearanceSettingsPane, { controller, mobile: true })
                 : section === "connected" ? React.createElement(ConnectedSessionsPane, { controller, mobile: true, buildSessionLink: buildSessionLinkUrl })
@@ -17464,89 +16842,16 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
                     ? detail
                     : showWorkers
                         ? React.createElement(AdminWorkersPane, { controller, view })
-                        : showAppearance
-                            ? React.createElement(AppearanceSettingsPane, { controller })
-                            : showConnected
+                        : showSandboxes
+                            ? sandboxesSection
+                            : showAppearance
+                                ? React.createElement(AppearanceSettingsPane, { controller })
+                                : showConnected
                                 ? React.createElement(ConnectedSessionsPane, { controller, buildSessionLink: buildSessionLinkUrl })
                                 : showMotd ? motdSection : showFeatures ? featureSection : showWebhooks ? webhookSection : providerSection),
             workspacePane),
         dialog,
         createProviderDialog);
-}
-
-function AdminWorkersPane({ controller, view, mobile = false }) {
-    const workers = view.workers || {};
-    const rows = workers.rows || [];
-    const counts = workers.counts || {};
-    // Liveness is heartbeat recency (~20s beats, 90s window): a static
-    // snapshot rots into "0 live" while the pane sits open. Poll while
-    // mounted; the host refreshes on `r`.
-    React.useEffect(() => {
-        const timer = window.setInterval(() => {
-            void controller.refreshAdminWorkers();
-        }, 25_000);
-        return () => window.clearInterval(timer);
-    }, [controller]);
-    return React.createElement("div", { className: "ps-admin-detail ps-admin-workers" },
-        React.createElement("div", { className: "ps-admin-workers__head" },
-            React.createElement("h3", null, "Workers"),
-            workers.summaryText
-                ? React.createElement("span", { className: "ps-admin-workers__summary" },
-                    `${workers.summaryText}${counts.pools > 1 ? ` · ${counts.pools} pools` : ""}${counts.draining ? ` · ${counts.draining} draining` : ""}`)
-                : null,
-            React.createElement("button", {
-                type: "button",
-                className: "ps-mini-button is-icon",
-                onClick: () => controller.refreshAdminWorkers(),
-                disabled: Boolean(workers.loading),
-                title: workers.loading ? "Refreshing…" : "Refresh the worker list",
-                "aria-label": "Refresh the worker list",
-            }, React.createElement("svg", { viewBox: "0 0 20 20", width: 15, height: 15, fill: "none", stroke: "currentColor", strokeWidth: 1.7, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true" },
-                React.createElement("path", { d: "M16.2 8.2A6.4 6.4 0 0 0 4.6 6.4M3.8 11.8a6.4 6.4 0 0 0 11.6 1.8" }),
-                React.createElement("path", { d: "M16.4 3.6v4.6h-4.6M3.6 16.4v-4.6h4.6" })))),
-        workers.error
-            ? React.createElement("div", { className: "ps-admin-console__error", role: "alert" }, workers.error)
-            : null,
-        workers.empty
-            ? React.createElement("p", { className: "ps-admin-console__hint" },
-                "No workers registered. Workers appear here on their first heartbeat and self-prune after an hour of silence.")
-            : mobile ? React.createElement("div", { className: "ps-admin-worker-cards" },
-                [...rows].sort((left, right) => Number(right.live) - Number(left.live)).map(row =>
-                    React.createElement("details", { key: row.id, className: "ps-admin-worker-card" },
-                        React.createElement("summary", null,
-                            React.createElement("span", { className: `ps-worker-dot${row.live ? " is-live" : ""}` }),
-                            React.createElement("strong", null, row.id),
-                            React.createElement("span", null, `${row.phase} · ${row.agoText}`)),
-                        React.createElement("dl", null,
-                            [["Pool", row.pool], ["Uptime", row.uptimeText], ["RSS", row.rssText], ["Sessions", row.sessions],
-                                ["Loop p99", row.eventLoopText], ["Packages", row.pkgText], ["SDK", row.sdkVersion], ["Substrate", row.substrate]]
-                                .map(([label, value]) => React.createElement(React.Fragment, { key: label },
-                                    React.createElement("dt", null, label), React.createElement("dd", null, value ?? "—")))))))
-            : React.createElement("div", { className: "ps-admin-workers__scroll" },
-                React.createElement("table", { className: "ps-admin-workers__table" },
-                    React.createElement("thead", null, React.createElement("tr", null,
-                        ["Worker", "Pool", "Phase", "Heartbeat", "Uptime", "RSS", "Sessions", "Loop p99", "Packages", "SDK"]
-                            .map((label) => React.createElement("th", { key: label }, label)))),
-                    React.createElement("tbody", null, rows.map((row) => React.createElement("tr", {
-                        key: row.id,
-                        className: row.live ? "is-live" : "is-stale",
-                    },
-                        React.createElement("td", { className: "ps-admin-workers__id", title: row.owner ? `owner: ${row.owner}` : undefined },
-                            React.createElement("span", { className: `ps-worker-dot${row.live ? " is-live" : ""}` }),
-                            row.id,
-                            row.substrate && row.substrate !== "kubernetes"
-                                ? React.createElement("span", { className: "ps-admin-workers__substrate" }, row.substrate)
-                                : null),
-                        React.createElement("td", null, row.pool),
-                        React.createElement("td", null,
-                            React.createElement("span", { className: `ps-worker-phase is-${row.phase}` }, row.phase)),
-                        React.createElement("td", null, row.agoText),
-                        React.createElement("td", null, row.uptimeText ?? "—"),
-                        React.createElement("td", null, row.rssText ?? "—"),
-                        React.createElement("td", null, row.sessions ?? "—"),
-                        React.createElement("td", null, row.eventLoopText ?? "—"),
-                        React.createElement("td", { title: row.pkgEpoch != null ? `epoch ${row.pkgEpoch}` : undefined }, row.pkgText ?? "—"),
-                        React.createElement("td", null, row.sdkVersion ?? "—")))))));
 }
 
 // The Find box searches packages only, so only package rows show a match.
@@ -17567,6 +16872,7 @@ function highlightPackageQuery(text, query) {
 
 function AdminMobileSettingsList({ controller, view, navigation }) {
     const summaries = { appearance: "Touch size and theme", connected: "Sessions that use your sign-in, and revoke", providers: "Your model connections and defaults",
+        sandboxes: "Named sandboxes and defaults",
         features: "Deployment capabilities", webhooks: "Connectors, bindings, signals, and receipts",
         agents: "Browse and manage published packages",
         motd: "Read announcements", workers: "Live workers and health" };
@@ -17577,6 +16883,7 @@ function AdminMobileSettingsList({ controller, view, navigation }) {
             const section = row.id === "agents" ? "packages" : row.id;
             navigation.drill({ kind: "section", section });
             if (section === "providers") controller.setAdminModelProviderPage("mine");
+            if (section === "sandboxes") controller.setAdminToolsSandboxPage("mine");
         } },
         React.createElement("span", null, React.createElement("strong", null, row.label),
             React.createElement("small", null, summaries[row.id])),
@@ -17618,6 +16925,12 @@ function AdminSettingsTree({ controller, view, mobile = false, navigation = null
                 } else if (row.id === "sharedProviders") {
                     controller.setAdminSection("providers");
                     controller.setAdminModelProviderPage("shared");
+                } else if (row.id === "sandboxes" || row.id === "mySandboxes") {
+                    controller.setAdminSection("sandboxes");
+                    controller.setAdminToolsSandboxPage("mine");
+                } else if (row.id.startsWith("sandboxExt:") && row.contributionId) {
+                    controller.setAdminSection("sandboxes");
+                    controller.setAdminToolsSandboxPage(`ext:${row.contributionId}`);
                 } else if (row.id === "features") {
                     controller.setAdminSection("features");
                 } else if (row.id === "webhooks") {
@@ -17728,254 +17041,6 @@ function AdminSettingsTree({ controller, view, mobile = false, navigation = null
 
 function listRows(tree, headEnd, tailStart, renderRow) {
     return tree.slice(headEnd, tailStart).map(renderRow);
-}
-
-async function confirmAdminPackageDelete(controller, detail, onDeleted) {
-    if (window.confirm(`Delete ${detail.name}? Every version and its artifacts are removed. Live sessions using its agents will fail on their next turn.`)) {
-        await controller.runAdminPackageAction("delete");
-        if (!controller.getState().admin.packages.selectedName) onDeleted?.();
-    }
-}
-
-function AdminPackageDetailPane({ controller, view, mobile = false }) {
-    const packages = view.packages || {};
-    const detail = packages.detail;
-    if (!packages.selectedName) {
-        return React.createElement("div", { className: "ps-admin-detail is-empty" },
-            React.createElement("h3", null, "Packages"),
-            React.createElement("p", { className: "ps-admin-console__hint" },
-                packages.empty
-                    ? "No packages yet. Add reusable skills, tools, MCP integrations, or authored agent workflows from a repo or folder — or use `pilotswarm agents push ./my-kit`."
-                    : "Select a package from the tree to see its detail, versions, and files."));
-    }
-    const confirmDelete = () => confirmAdminPackageDelete(controller, detail);
-    const act = (kind, arg) => () => controller.runAdminPackageAction(kind, arg);
-    const pending = detail.actionPending;
-    // Download is a pure read that streams to the browser, so it does not go
-    // through runAdminPackageAction (which mutates and refreshes the detail).
-    const downloadPackage = async () => {
-        try {
-            await controller.transport.saveAgentPackageDownload(
-                detail.name,
-                detail.activeSemver ?? null,
-                { scope: detail.scope, owner: detail.owner ?? null },
-            );
-        } catch (err) {
-            window.alert(`Could not download ${detail.name}: ${err?.message || err}`);
-        }
-    };
-    return React.createElement("div", { className: "ps-admin-detail" },
-        detail.error
-            ? React.createElement("div", { className: "ps-admin-console__error", role: "alert" },
-                `Package load failed: ${detail.error}`)
-            : null,
-        detail.loading
-            ? React.createElement("p", { className: "ps-admin-console__hint" }, "Loading package…")
-            : null,
-        React.createElement("div", { className: "ps-admin-detail__head" },
-            React.createElement("h3", null, detail.name),
-            React.createElement("span", { className: `ps-scope-badge is-${detail.scope}` }, detail.scope),
-            !detail.enabled ? React.createElement("span", { className: "ps-scope-badge is-off" }, "disabled") : null),
-        detail.description ? React.createElement("p", { className: "ps-admin-detail__desc" }, detail.description) : null,
-        React.createElement("dl", { className: "ps-admin-detail__meta" },
-            React.createElement("dt", null, "Version"),
-            React.createElement("dd", null, detail.activeSemver
-                ? `${detail.activeSemver} · sha ${detail.activeSha12 || "?"} · ${detail.sizeText}`
-                : "no active version"),
-            detail.fleet
-                ? [React.createElement("dt", { key: "fk" }, "Fleet"), React.createElement("dd", { key: "fv", className: "is-ok" }, detail.fleet.text)]
-                : null,
-            React.createElement("dt", null, "Created"),
-            React.createElement("dd", null, `${detail.createdBy || "unknown"} · ${detail.createdAtText}`)),
-        detail.agents.length
-            ? React.createElement("div", null,
-                React.createElement("div", { className: "ps-admin-detail__label" }, "Agents in this package"),
-                React.createElement("div", { className: "ps-admin-detail__chips" },
-                    detail.agents.map((agent) => React.createElement("span", { key: agent.name, className: "ps-agent-chip", title: agent.description },
-                        agent.name,
-                        agent.toolCount ? React.createElement("i", null, ` · ${agent.toolCount} tools`) : null))))
-            : null,
-        detail.versions.length
-            ? React.createElement("div", null,
-                React.createElement("div", { className: "ps-admin-detail__label" }, "Versions"),
-                React.createElement("div", { className: "ps-admin-versions" },
-                    detail.versions.map((version) => React.createElement("div", {
-                        key: version.semver,
-                        className: `ps-admin-version${version.active ? " is-active" : ""}`,
-                    },
-                        React.createElement("b", null, version.semver),
-                        React.createElement("span", null, version.sha12),
-                        React.createElement("span", null, version.dateText),
-                        version.active
-                            ? React.createElement("span", { className: "is-ok" }, "● active")
-                            : (detail.canEdit && !mobile
-                                ? React.createElement("button", { type: "button", className: "ps-mini-button", onClick: act("pin", version.semver), disabled: Boolean(pending) }, "Pin")
-                                : null)))))
-            : null,
-        // Editors live on the shared copy only. Everyone sees the list;
-        // only the owner/admin changes it.
-        detail.scope === "shared"
-            ? React.createElement(AdminPackageEditorsSection, { controller, detail, pending })
-            : null,
-        detail.canEdit
-            ? React.createElement("div", { className: "ps-admin-detail__actions" },
-                detail.source && detail.canManage && !mobile
-                    ? React.createElement("button", { type: "button", className: "ps-primary-button", onClick: act("sync"), disabled: Boolean(pending) },
-                        pending === "sync" ? "Syncing…" : "Sync now")
-                    : null,
-                // Publishing a new version is the same job as adding one, so it
-                // is the same dialog with the destination already chosen.
-                !mobile ? React.createElement("button", {
-                    type: "button",
-                    className: "ps-primary-button",
-                    onClick: () => controller.openAdminUpdatePackage(detail.name, detail.scope),
-                    disabled: Boolean(pending),
-                    title: `Publish a new version of ${detail.name} from a repo folder`,
-                }, "Update") : null,
-                // Promote MOVES this row to shared scope, so it only works
-                // while the shared name is free. Once a shared copy exists,
-                // the update path is republish: this version's exact bytes
-                // become a new version of the existing shared package.
-                !mobile && detail.scope === "user" && detail.hasSharedCounterpart
-                    ? React.createElement("button", {
-                        type: "button",
-                        className: "ps-mini-button",
-                        onClick: act("republish", detail.activeSemver),
-                        disabled: Boolean(pending) || !detail.activeSemver,
-                        title: `Publish ${detail.name}@${detail.activeSemver ?? "?"} into the existing shared package`,
-                    }, pending === "republish" ? "Publishing…" : `Publish ${detail.activeSemver ?? ""} to shared`)
-                    : (detail.canManage && !mobile
-                        ? React.createElement("button", { type: "button", className: "ps-mini-button", onClick: act(detail.scope === "shared" ? "demote" : "promote"), disabled: Boolean(pending),
-                            title: detail.scope === "shared" && detail.editors.length ? "Demoting revokes every editor grant" : undefined },
-                            detail.scope === "shared" ? "Demote to user" : "Promote to shared")
-                        : null),
-                !mobile && detail.scope === "shared" && !detail.hasOwnUserCounterpart
-                    ? React.createElement("button", {
-                        type: "button",
-                        className: "ps-mini-button",
-                        onClick: act("republish", detail.activeSemver),
-                        disabled: Boolean(pending) || !detail.activeSemver,
-                        title: "Copy the active version into your user scope as a private test bench",
-                    }, pending === "republish" ? "Copying…" : "Copy to my user scope")
-                    : null,
-                // Getting a published package back OUT. The Web API has always
-                // served it; without this the only way was the CLI, which is a
-                // strange gap for a console that can publish, promote and
-                // delete. Feature-detected: a host with nowhere to put a file
-                // does not offer it.
-                typeof controller.transport.saveAgentPackageDownload === "function"
-                    ? React.createElement("button", {
-                        type: "button",
-                        className: "ps-mini-button",
-                        onClick: () => downloadPackage(),
-                        disabled: Boolean(pending) || !detail.activeSemver,
-                        title: `Download ${detail.name}@${detail.activeSemver ?? "?"} as the .tgz the CLI would push`,
-                    }, pending === "download" ? "Downloading…" : "Download")
-                    : null,
-                React.createElement("button", { type: "button", className: "ps-mini-button", onClick: act(detail.enabled ? "disable" : "enable"), disabled: Boolean(pending) },
-                    detail.enabled ? "Disable" : "Enable"),
-                detail.canManage && !mobile
-                    ? React.createElement("button", { type: "button", className: "ps-mini-button is-danger", onClick: confirmDelete, disabled: Boolean(pending) }, "Delete")
-                    : null)
-            : React.createElement("p", { className: "ps-admin-console__hint" },
-                "Read-only: only the package creator, a granted editor, or an admin can modify it."),
-        detail.actionError
-            ? React.createElement("div", { className: "ps-admin-console__error", role: "alert" }, detail.actionError)
-            : null);
-}
-
-/**
- * Editors of a SHARED package: named users who may publish, pin and
- * enable/disable it (never scope, delete, or this list). Everyone who can
- * see the package sees the list; only the owner/admin changes it. Grantees
- * are picked from the same member directory the session-share dialog uses.
- */
-function AdminPackageEditorsSection({ controller, detail, pending }) {
-    const [query, setQuery] = React.useState("");
-    const [directory, setDirectory] = React.useState([]);
-    React.useEffect(() => {
-        if (!detail.canManage || typeof controller.transport.listKnownUsers !== "function") return undefined;
-        let cancelled = false;
-        controller.transport.listKnownUsers({ limit: 500 })
-            .then((users) => { if (!cancelled) setDirectory(Array.isArray(users) ? users : []); })
-            .catch(() => {});
-        return () => { cancelled = true; };
-    }, [controller, detail.canManage]);
-
-    const editorKeys = new Set(detail.editors.map((e) => `${e.provider}${e.subject}`));
-    const q = query.trim().toLowerCase();
-    const suggestions = q
-        ? directory.filter((u) => !editorKeys.has(`${u.provider}${u.subject}`) && (
-            (u.displayName && u.displayName.toLowerCase().includes(q))
-            || (u.email && u.email.toLowerCase().includes(q))
-            || (u.subject && u.subject.toLowerCase().includes(q)))).slice(0, 8)
-        : [];
-    const grant = (user) => {
-        if (!user?.provider || !user?.subject) return;
-        setQuery("");
-        controller.runAdminPackageAction("grantEditor", { provider: user.provider, subject: user.subject });
-    };
-    // Enter/Add grants only an EXACT match, or the single remaining
-    // suggestion. A typo must never hand write access to whoever happens
-    // to sort first in the directory — the person picks from the list.
-    const grantTyped = () => {
-        const text = query.trim();
-        if (!text) return;
-        const exact = directory.find((u) =>
-            (u.displayName && u.displayName.toLowerCase() === text.toLowerCase())
-            || (u.email && u.email.toLowerCase() === text.toLowerCase())
-            || (u.subject && u.subject.toLowerCase() === text.toLowerCase()));
-        if (exact) return grant(exact);
-        if (suggestions.length === 1) return grant(suggestions[0]);
-    };
-
-    return React.createElement("div", { className: "ps-admin-editors" },
-        React.createElement("div", { className: "ps-admin-detail__label" }, "Editors"),
-        detail.editors.length
-            ? React.createElement("div", { className: "ps-admin-detail__chips" },
-                detail.editors.map((e) => React.createElement("span", {
-                    key: `${e.provider}${e.subject}`,
-                    className: "ps-agent-chip",
-                    title: `${e.provider}:${e.subject}${e.grantedByDisplay ? ` · granted by ${e.grantedByDisplay}` : ""}`,
-                },
-                    e.label,
-                    detail.canManage
-                        ? React.createElement("button", {
-                            type: "button",
-                            className: "ps-chip-remove",
-                            "aria-label": `Remove editor ${e.label}`,
-                            disabled: Boolean(pending),
-                            onClick: () => controller.runAdminPackageAction("revokeEditor", { provider: e.provider, subject: e.subject }),
-                        }, "×")
-                        : null)))
-            : React.createElement("p", { className: "ps-admin-console__hint" },
-                detail.canManage
-                    ? "No editors yet. Add a person to let them publish, pin and enable this package. Grants are revoked if the package is demoted."
-                    : "Only the owner and admins can change this package."),
-        detail.canManage
-            ? React.createElement("div", { className: "ps-admin-editors__add" },
-                React.createElement("input", {
-                    type: "text",
-                    className: "ps-input",
-                    placeholder: "Add editor by name, email, or id…",
-                    value: query,
-                    disabled: Boolean(pending),
-                    onChange: (event) => setQuery(event.target.value),
-                    onKeyDown: (event) => { if (event.key === "Enter") { event.preventDefault(); grantTyped(); } },
-                    "aria-label": "Add editor",
-                }),
-                React.createElement("button", { type: "button", className: "ps-mini-button", onClick: grantTyped, disabled: Boolean(pending) || !query.trim() }, "Add"),
-                suggestions.length
-                    ? React.createElement("div", { className: "ps-admin-editors__suggestions", role: "listbox" },
-                        suggestions.map((u) => React.createElement("button", {
-                            key: `${u.provider}${u.subject}`,
-                            type: "button",
-                            role: "option",
-                            className: "ps-admin-editors__suggestion",
-                            onClick: () => grant(u),
-                        }, u.displayName || u.email || u.subject, u.email && u.displayName ? React.createElement("i", null, ` ${u.email}`) : null)))
-                    : null)
-            : null);
 }
 
 function AdminPackageWorkspacePane({ controller, view, layout = null, onLayout = null, mobile = false, previewOnly = false, onFile = null }) {
@@ -18125,169 +17190,6 @@ function AdminWorkspacePreviewBody({ file, theme }) {
         React.createElement("pre", { className: `ps-admin-ws__code lang-${language}` },
             React.createElement("code", null, renderHighlightedCode(file.text || "", language, theme))),
         truncatedNote);
-}
-
-function AdminAddPackageDialog({ controller, dialog }) {
-    // The authoring guide is DEPLOYMENT config: a layered app ships its own,
-    // carrying the base instructions plus the skills, tools and MCP servers
-    // that only exist on that fleet.
-    const guideUrl = useControllerSelector(controller, (state) => state.docs?.agentPackageGuideUrl || null);
-    const setField = (field) => (event) => controller.setAdminAddPackageField(field, event.target.value);
-    const kinds = [["repo", "GitHub / Azure DevOps"], ["upload", "Upload folder"]];
-    const isRepo = dialog.kind === "repo" || dialog.kind === "github" || dialog.kind === "ado";
-    const folderRef = React.useRef(null);
-    const [reading, setReading] = React.useState(false);
-    const UPLOAD_LIMIT = 2 * 1024 * 1024;
-    const onSubmit = (event) => {
-        event.preventDefault();
-        if (reading || dialog.submitting) return;
-        if (dialog.kind === "upload") {
-            const input = folderRef.current;
-            if (!input?.files?.length) {
-                controller.failAdminAddPackage("Choose a package folder first.");
-                return;
-            }
-            // Filter and size-check BEFORE reading a single byte: a folder
-            // with node_modules must not freeze the tab base64-reading
-            // megabytes the server would reject anyway.
-            const picked = [...input.files]
-                .map((file) => ({
-                    file,
-                    path: file.webkitRelativePath.split("/").slice(1).join("/") || file.name,
-                }))
-                .filter(({ path: rel }) => rel
-                    && !rel.split("/").includes("node_modules")
-                    && !rel.split("/").includes(".git"));
-            const totalBytes = picked.reduce((sum, { file }) => sum + file.size, 0);
-            if (picked.length === 0) {
-                controller.failAdminAddPackage("The chosen folder has no uploadable files.");
-                return;
-            }
-            if (totalBytes > UPLOAD_LIMIT) {
-                controller.failAdminAddPackage(
-                    `Folder is ${(totalBytes / (1024 * 1024)).toFixed(1)} MB after filtering — the upload envelope is 2 MB. Use a repo/URL source or 'pilotswarm agents push' for larger packages.`,
-                );
-                return;
-            }
-            setReading(true);
-            Promise.all(picked.map(({ file, path: rel }) => new Promise((resolve, reject) => {
-                const reader = new FileReader();
-                reader.onerror = () => reject(new Error(`could not read ${rel}`));
-                reader.onload = () => resolve({
-                    path: rel,
-                    contentBase64: String(reader.result).split(",", 2)[1] || "",
-                });
-                reader.readAsDataURL(file);
-            })))
-                .then((payload) => controller.submitAdminUploadPackage(payload, dialog.scope))
-                .catch((error) => controller.failAdminAddPackage(error?.message || "Could not read the chosen folder."))
-                .finally(() => setReading(false));
-            return;
-        }
-        controller.submitAdminAddPackage().catch(() => {});
-    };
-    return React.createElement("div", { className: "ps-modal-backdrop", onClick: () => controller.closeAdminAddPackage() },
-        React.createElement("form", {
-            className: "ps-modal ps-admin-add",
-            onClick: (event) => event.stopPropagation(),
-            // A form containing a type=password input is treated as a SIGN-IN
-            // form by Safari/Chrome, which then offer saved credentials on the
-            // nearest text input — the link box. These opt the whole form (and
-            // the password managers) out of that heuristic.
-            autoComplete: "off",
-            onSubmit,
-        },
-            React.createElement("div", { className: "ps-modal-header" },
-                React.createElement("span", null, dialog.updateName ? `Update ${dialog.updateName}` : "Add package"),
-                React.createElement("button", { type: "button", className: "ps-mini-button", onClick: () => controller.closeAdminAddPackage() }, "✕")),
-            React.createElement("div", { className: "ps-admin-add__body" },
-                React.createElement("p", { className: "ps-admin-console__hint" },
-                    "Packages can contain reusable skills, tools, MCP integrations, and authored agent workflows. No agent is required."),
-                React.createElement("div", { className: "ps-admin-add__tabs" },
-                    kinds.map(([kind, label]) => React.createElement("button", {
-                        key: kind,
-                        type: "button",
-                        className: `ps-admin-add__tab${dialog.kind === kind ? " is-on" : ""}`,
-                        onClick: () => controller.setAdminAddPackageField("kind", kind),
-                    }, label))),
-                isRepo
-                    ? [
-                        React.createElement("label", { key: "u", className: "ps-admin-add__field" }, "Link to plugin.json (or the folder containing it)",
-                            React.createElement("input", {
-                                value: dialog.repoUrl,
-                                onChange: setField("repoUrl"),
-                                placeholder: "https://github.com/org/repo/blob/main/my-agents/plugin.json",
-                                autoFocus: true,
-                                type: "url",
-                                name: "agent-package-link",
-                                autoComplete: "off",
-                                spellCheck: false,
-                                "data-1p-ignore": "true",
-                                "data-lpignore": "true",
-                                "data-bwignore": "true",
-                            })),
-                        React.createElement("div", { key: "h", className: "ps-admin-add__hint" },
-                            "Paste the browser URL — branch and path are read from the link. The files are read "
-                            + "by THIS BROWSER with your access (public GitHub needs nothing; Azure DevOps uses your "
-                            + "signed-in account) and uploaded as a package artifact."),
-                        React.createElement("label", { key: "t", className: "ps-admin-add__field" }, "PAT (only for private GitHub repos, or to override — used here, never stored)",
-                            React.createElement("input", {
-                                type: "password",
-                                value: dialog.authToken,
-                                onChange: setField("authToken"),
-                                name: "agent-package-pat",
-                                // "new-password" is what actually suppresses the
-                                // saved-credential prompt; "off" is ignored for
-                                // password inputs in Safari.
-                                autoComplete: "new-password",
-                                "data-1p-ignore": "true",
-                                "data-lpignore": "true",
-                                "data-bwignore": "true",
-                            })),
-                    ]
-                    : React.createElement("label", { className: "ps-admin-add__field" }, "Package folder with plugin.json — the manifest (≤ 2 MB; node_modules skipped)",
-                            React.createElement("input", { ref: folderRef, type: "file", webkitdirectory: "", directory: "", multiple: true })),
-                React.createElement("div", { className: "ps-admin-add__scope" },
-                    React.createElement("label", null,
-                        React.createElement("input", { type: "radio", name: "pkg-scope", checked: dialog.scope === "shared", disabled: Boolean(dialog.updateName), onChange: () => controller.setAdminAddPackageField("scope", "shared") }),
-                        " Shared — everyone can use it"),
-                    React.createElement("label", null,
-                        React.createElement("input", { type: "radio", name: "pkg-scope", checked: dialog.scope === "user", disabled: Boolean(dialog.updateName), onChange: () => controller.setAdminAddPackageField("scope", "user") }),
-                        " User — only you see it")),
-                dialog.updateName
-                    ? React.createElement("p", { className: "ps-admin-console__hint" },
-                        `Publishes a new version of ${dialog.updateName}. Its scope is unchanged — `
-                        + "use Demote/Promote on the package to move it.")
-                    : null,
-                // The authoring guide, linked where someone actually needs it.
-                // It is written to be handed to a coding assistant as-is, so
-                // the URL is worth being able to copy out of the dialog.
-                guideUrl
-                    ? React.createElement("p", { className: "ps-admin-console__hint" },
-                        "New to this? ",
-                        React.createElement("a", {
-                            href: guideUrl,
-                            target: "_blank",
-                            rel: "noreferrer noopener",
-                        }, "How to build a package"),
-                        " — a complete guide you can also hand straight to Claude or Copilot.")
-                    : null,
-                React.createElement("p", { className: "ps-admin-console__hint" },
-                    "Same thing from a terminal: pilotswarm agents push ./my-agents --shared"),
-                dialog.progress && !dialog.error
-                    ? React.createElement("p", { className: "ps-admin-add__progress" }, dialog.progress)
-                    : null,
-                dialog.error
-                    ? React.createElement("pre", { className: "ps-admin-add__error", role: "alert" }, dialog.error)
-                    : null),
-            React.createElement("div", { className: "ps-modal-footer" },
-                React.createElement("button", { type: "button", className: "ps-mini-button", onClick: () => controller.closeAdminAddPackage(), disabled: dialog.submitting }, "Cancel"),
-                React.createElement("button", { type: "submit", className: "ps-primary-button", disabled: dialog.submitting || reading },
-                    reading
-                        ? "Reading folder…"
-                        : dialog.submitting
-                            ? "Importing…"
-                            : dialog.updateName ? "Import & update" : "Import & publish"))));
 }
 
 function adminDefaultModel(defaultView) {
@@ -19232,9 +18134,8 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
     }, [controller, state.moa, state.activeSessionId, state.activityPaneAdjust, state.agentPickerUsage, state.canvasOpen, state.canvasPaneAdjust, state.canvasPrefs, state.canvasZen, state.sidePaneTab, state.collapsedSessionIds, state.openTerminatedSessionIds, state.diagnosticsOpen, state.diagnosticsPaneAdjust, state.diagnosticsSplitAdjust, state.ownerFilter, state.paneAdjust, state.manualOrder, state.sessionSortMode, state.sessionUsedAt, state.pinnedIds, state.portalSessionColumnAdjust, state.rightPaneMode, state.sessionDetailCollapsed, state.sessionPaneAdjust, state.sessionViews, state.themeId, state.touchScale, state.chatReading, state.themeSound, state.themeSoundMobile, state.codeFont, state.workflowLayouts, state.workflowPanelHeights, state.workflowPanelWidths]);
 
     React.useEffect(() => {
-        applyDocumentTheme(state.themeId);
+        applyDocumentTheme(state.themeId, state.codeFont);
         applyTouchScale(state.touchScale);
-        applyCodeFont(state.codeFont, state.themeId);
     }, [state.themeId, state.touchScale, state.codeFont]);
 
     // The theme's ambient sound, if it has one and the person turned sounds on.

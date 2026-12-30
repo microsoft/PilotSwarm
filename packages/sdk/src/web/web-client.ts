@@ -61,6 +61,7 @@ export class WebPilotSwarmClient {
         reasoningEffort?: string;
         contextTier?: string;
         groupId?: string | null;
+        toolsSandbox?: import("../tools-sandbox.js").ToolsSandboxSelection;
         onUserInputRequest?: UserInputHandler;
     } & Record<string, unknown>): Promise<WebPilotSwarmSession> {
         for (const key of ["sessionId", "parentSessionId", "agentId", "toolNames", "nestingLevel"]) {
@@ -76,13 +77,14 @@ export class WebPilotSwarmClient {
             contextTier: config?.contextTier,
             groupId: config?.groupId,
             ...(config?.workspace != null ? { workspace: config.workspace } : {}),
+            ...(config?.toolsSandbox !== undefined ? { toolsSandbox: config.toolsSandbox } : {}),
             // The Web API binds the bearer's principal; an owner is never sent.
         };
         // An explicit name only on the named operation; omission only on the ordinary one. One request either way.
         const view = identity !== undefined
             ? await callNamedCreate(() => this._api.call("createSessionWithIdentity", { ...body, identity }), identity)
             : await this._api.call("createSession", body);
-        return new WebPilotSwarmSession(view.sessionId, this._api, config?.onUserInputRequest);
+        return new WebPilotSwarmSession(view.sessionId, this._api, config?.onUserInputRequest, view.toolsSandbox ?? null);
     }
 
     /** The identities the signed-in caller may bind a new session to (display only; create checks again). */
@@ -101,6 +103,8 @@ export class WebPilotSwarmClient {
         groupId?: string | null;
         /** Session workspaces: the working folder, { root, folder? }. */
         workspace?: { root: string; folder?: string } | null;
+        /** Optional ToolsSandbox placement selection. */
+        toolsSandbox?: import("../tools-sandbox.js").ToolsSandboxSelection;
         /** START-ID: the registered logical identity to bind (an explicit "default" is that literal name); omit for the default. */
         identity?: string;
         /** @deprecated Use identity. Sent as the named operation's identity. */
@@ -119,19 +123,20 @@ export class WebPilotSwarmClient {
             initialPrompt: opts?.initialPrompt,
             groupId: opts?.groupId,
             ...(opts?.workspace != null ? { workspace: opts.workspace } : {}),
+            ...(opts?.toolsSandbox !== undefined ? { toolsSandbox: opts.toolsSandbox } : {}),
         };
         // The named operation sends initialPrompt only after the server's own bound-row check; the sender releases the
         // reference only when the echo is exactly the requested name.
         const view = identity !== undefined
             ? await callNamedCreate(() => this._api.call("createSessionForAgentWithIdentity", { ...body, identity }), identity)
             : await this._api.call("createSessionForAgent", body);
-        return new WebPilotSwarmSession(view.sessionId, this._api, opts?.onUserInputRequest);
+        return new WebPilotSwarmSession(view.sessionId, this._api, opts?.onUserInputRequest, view.toolsSandbox ?? null);
     }
 
     async resumeSession(sessionId: string, config?: { onUserInputRequest?: UserInputHandler }): Promise<WebPilotSwarmSession> {
         const view = await this._api.call("getSession", { sessionId });
         if (!view) throw new Error(`Session not found: ${sessionId}`);
-        return new WebPilotSwarmSession(sessionId, this._api, config?.onUserInputRequest);
+        return new WebPilotSwarmSession(sessionId, this._api, config?.onUserInputRequest, view.toolsSandbox ?? null);
     }
 
     async listSessions(): Promise<unknown[]> {
@@ -161,6 +166,7 @@ export class WebPilotSwarmClient {
  */
 export class WebPilotSwarmSession {
     readonly sessionId: string;
+    readonly toolsSandbox: import("../tools-sandbox-management.js").SessionToolsSandboxView | null;
     private api: ApiClient;
     private onUserInput?: UserInputHandler;
     private pendingTurn = false;
@@ -181,8 +187,14 @@ export class WebPilotSwarmSession {
     private liveBuffer: SessionEvent[] = [];
 
     /** @internal */
-    constructor(sessionId: string, api: ApiClient, onUserInput?: UserInputHandler) {
+    constructor(
+        sessionId: string,
+        api: ApiClient,
+        onUserInput?: UserInputHandler,
+        toolsSandbox: import("../tools-sandbox-management.js").SessionToolsSandboxView | null = null,
+    ) {
         this.sessionId = sessionId;
+        this.toolsSandbox = toolsSandbox;
         this.api = api;
         this.onUserInput = onUserInput;
     }

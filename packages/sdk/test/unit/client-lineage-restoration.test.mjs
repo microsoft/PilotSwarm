@@ -15,6 +15,10 @@ function fixture(records) {
             ? { mode: "default", provider: null, subject: null, rootSessionId: id, incarnation: null, identity: "default", binding: "ambient" } : null,
         getSessionCreationConfig: async () => ({ boundAgentName: "analyst", boundAgentPackageId: "pkg-selected", toolNames: ["catalog"] }),
         updateSession: async (id, changes) => { updates.push({ id, changes }); },
+        hasSessionRow: async id => rows.has(id),
+        getSessionSandboxBinding: async id => (rows.has(id) ? { sessionId: id, lifetimeId: `lt-${id}`, kind: "null", sandboxId: null, membershipState: "active" } : null),
+        requireSessionSandboxBinding: async id => ({ sessionId: id, lifetimeId: `lt-${id}`, kind: "null", sandboxId: null, membershipState: "active" }),
+        resolveEffectiveToolsSandboxSelection: async ({ explicit } = {}) => explicit ?? { kind: "null" },
     };
     client.duroxideClient = {
         startOrchestrationVersioned: async (id, name, input, version) => { starts.push({ id, name, input, version }); },

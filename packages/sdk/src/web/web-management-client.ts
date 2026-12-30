@@ -12,6 +12,30 @@ import type { MotdCreateInput, MotdViewer } from "../motd-store.js";
 import type { StopTurnOptions, StopTurnResult, SteerTurnOptions, SteerTurnResult, WorkflowReadOptions } from "../types.js";
 import type { WorkflowInputCapabilities } from "../workflow/input-policy.js";
 import type { SendWorkflowInputRequest, WorkflowInputSendReceipt } from "../workflow/human-commands.js";
+import type {
+    CreateToolsSandboxInput,
+    DeleteToolsSandboxInput,
+    RestartToolsSandboxInput,
+    StopToolsSandboxComputeInput,
+    DetachToolsSandboxSessionInput,
+    InvokeAdminOperationInput,
+    InvokeAdminOperationResult,
+    ListAdminContributionsResult,
+    RetireToolsSandboxInput,
+    SetToolsSandboxDefaultInput,
+    SetToolsSandboxDefaultResult,
+    ToolsSandboxCallerPrincipal,
+    ToolsSandboxCreateReceipt,
+    ToolsSandboxDefaultsView,
+    ToolsSandboxDeleteResult,
+    ToolsSandboxComputeStopResult,
+    ToolsSandboxRestartResult,
+    ToolsSandboxDetailView,
+    ToolsSandboxDetachResult,
+    ToolsSandboxProfilesResult,
+    ToolsSandboxRetireResult,
+    ToolsSandboxSummaryView,
+} from "../tools-sandbox-management.js";
 
 const WAIT_SLICE_MS = 25_000;
 
@@ -485,7 +509,7 @@ export class WebPilotSwarmManagementClient {
     }
 
     /** Phase 4: create a coordinating session for a package Workflow Definition (createSessionForWorkflow, session:create). */
-    async createSessionForWorkflow(ref: string, options: { model?: string; reasoningEffort?: string; contextTier?: string; groupId?: string | null; visibility?: string | null; originatingSessionId?: string | null; identity?: string; /** @deprecated Use identity. */ identityId?: string } = {}): Promise<any> {
+    async createSessionForWorkflow(ref: string, options: { model?: string; reasoningEffort?: string; contextTier?: string; groupId?: string | null; visibility?: string | null; originatingSessionId?: string | null; toolsSandbox?: import("../tools-sandbox.js").ToolsSandboxSelection; identity?: string; /** @deprecated Use identity. */ identityId?: string } = {}): Promise<any> {
         // START-ID: an explicit name only on the named operation (one request, echo checked); omission only on the ordinary one.
         const { identityId: identity } = readSenderSelection(options);
         const body = {
@@ -496,6 +520,7 @@ export class WebPilotSwarmManagementClient {
             ...(options.groupId !== undefined ? { groupId: options.groupId } : {}),
             ...(options.visibility !== undefined ? { visibility: options.visibility } : {}),
             ...(typeof options.originatingSessionId === "string" ? { originatingSessionId: options.originatingSessionId } : {}),
+            ...(options.toolsSandbox !== undefined ? { toolsSandbox: options.toolsSandbox } : {}),
         };
         return identity !== undefined
             ? callNamedCreate(() => this._api.call("createSessionForWorkflowWithIdentity", { ...body, identity }), identity)
@@ -1324,6 +1349,146 @@ export class WebPilotSwarmManagementClient {
 
     async listPausedSessions(_viewer?: unknown): Promise<any> {
         return this.ops.listPausedSessions();
+    }
+
+    // ── ToolsSandbox management & declarative host administration ───────
+    //
+    // Forward all own input fields verbatim so unknown fields fail with 400
+    // INVALID_INPUT identically on both direct and Web surfaces.
+    // The server derives caller identity and admin role from the HTTP auth context.
+
+    listToolsSandboxProfiles(opts?: { agentId?: string | null }): Promise<ToolsSandboxProfilesResult>;
+    listToolsSandboxProfiles(caller: ToolsSandboxCallerPrincipal, opts?: { agentId?: string | null }): Promise<ToolsSandboxProfilesResult>;
+    async listToolsSandboxProfiles(
+        first?: ToolsSandboxCallerPrincipal | { agentId?: string | null },
+        second?: { agentId?: string | null },
+    ): Promise<ToolsSandboxProfilesResult> {
+        const opts = second !== undefined ? second
+            : (first && typeof first === "object" && "agentId" in first ? first : undefined);
+        return this.ops.listToolsSandboxProfiles(opts?.agentId ? { agentId: opts.agentId } : {});
+    }
+
+    async getToolsSandboxDefaults(_caller?: ToolsSandboxCallerPrincipal): Promise<ToolsSandboxDefaultsView & { enabled: boolean | null }> {
+        return this.ops.getToolsSandboxDefaults();
+    }
+
+    setToolsSandboxDefault(input: SetToolsSandboxDefaultInput): Promise<SetToolsSandboxDefaultResult>;
+    setToolsSandboxDefault(caller: ToolsSandboxCallerPrincipal, input: SetToolsSandboxDefaultInput): Promise<SetToolsSandboxDefaultResult>;
+    async setToolsSandboxDefault(
+        first: ToolsSandboxCallerPrincipal | SetToolsSandboxDefaultInput,
+        second?: SetToolsSandboxDefaultInput,
+    ): Promise<SetToolsSandboxDefaultResult> {
+        const input = second ?? (first as SetToolsSandboxDefaultInput);
+        return this.ops.setToolsSandboxDefault({ ...(input as any) });
+    }
+
+    createToolsSandbox(input: CreateToolsSandboxInput): Promise<ToolsSandboxCreateReceipt>;
+    createToolsSandbox(caller: ToolsSandboxCallerPrincipal, input: CreateToolsSandboxInput, signal?: AbortSignal): Promise<ToolsSandboxCreateReceipt>;
+    async createToolsSandbox(
+        first: ToolsSandboxCallerPrincipal | CreateToolsSandboxInput,
+        second?: CreateToolsSandboxInput,
+    ): Promise<ToolsSandboxCreateReceipt> {
+        const input = second ?? (first as CreateToolsSandboxInput);
+        return this.ops.createToolsSandbox({ ...(input as any) });
+    }
+
+    listToolsSandboxes(opts?: { includeDeleted?: boolean }): Promise<{ sandboxes: ToolsSandboxSummaryView[] }>;
+    listToolsSandboxes(caller: ToolsSandboxCallerPrincipal, opts?: { includeDeleted?: boolean }): Promise<{ sandboxes: ToolsSandboxSummaryView[] }>;
+    async listToolsSandboxes(
+        first?: ToolsSandboxCallerPrincipal | { includeDeleted?: boolean },
+        second?: { includeDeleted?: boolean },
+    ): Promise<{ sandboxes: ToolsSandboxSummaryView[] }> {
+        const opts = second !== undefined ? second
+            : (first && typeof first === "object" && "includeDeleted" in first ? first : undefined);
+        return this.ops.listToolsSandboxes(opts?.includeDeleted !== undefined ? { includeDeleted: opts.includeDeleted } : {});
+    }
+
+    getToolsSandbox(sandboxIdOrReq: string | { sandboxId: string }): Promise<ToolsSandboxDetailView>;
+    getToolsSandbox(caller: ToolsSandboxCallerPrincipal, sandboxIdOrReq: string | { sandboxId: string }): Promise<ToolsSandboxDetailView>;
+    async getToolsSandbox(
+        first: ToolsSandboxCallerPrincipal | string | { sandboxId: string },
+        second?: string | { sandboxId: string },
+    ): Promise<ToolsSandboxDetailView> {
+        const target = second !== undefined ? second : first;
+        const sandboxId = typeof target === "string" ? target : (target as { sandboxId: string }).sandboxId;
+        return this.ops.getToolsSandbox({ sandboxId });
+    }
+
+    detachToolsSandboxSession(input: DetachToolsSandboxSessionInput): Promise<ToolsSandboxDetachResult>;
+    detachToolsSandboxSession(caller: ToolsSandboxCallerPrincipal, input: DetachToolsSandboxSessionInput): Promise<ToolsSandboxDetachResult>;
+    async detachToolsSandboxSession(
+        first: ToolsSandboxCallerPrincipal | DetachToolsSandboxSessionInput,
+        second?: DetachToolsSandboxSessionInput,
+    ): Promise<ToolsSandboxDetachResult> {
+        const input = second ?? (first as DetachToolsSandboxSessionInput);
+        return this.ops.detachToolsSandboxSession({ ...(input as any) });
+    }
+
+    deleteToolsSandbox(input: DeleteToolsSandboxInput): Promise<ToolsSandboxDeleteResult>;
+    deleteToolsSandbox(caller: ToolsSandboxCallerPrincipal, input: DeleteToolsSandboxInput): Promise<ToolsSandboxDeleteResult>;
+    async deleteToolsSandbox(
+        first: ToolsSandboxCallerPrincipal | DeleteToolsSandboxInput,
+        second?: DeleteToolsSandboxInput,
+    ): Promise<ToolsSandboxDeleteResult> {
+        const input = second ?? (first as DeleteToolsSandboxInput);
+        return this.ops.deleteToolsSandbox({ ...(input as any) });
+    }
+
+    stopToolsSandboxCompute(input: StopToolsSandboxComputeInput): Promise<ToolsSandboxComputeStopResult>;
+    stopToolsSandboxCompute(caller: ToolsSandboxCallerPrincipal, input: StopToolsSandboxComputeInput): Promise<ToolsSandboxComputeStopResult>;
+    async stopToolsSandboxCompute(
+        first: ToolsSandboxCallerPrincipal | StopToolsSandboxComputeInput,
+        second?: StopToolsSandboxComputeInput,
+    ): Promise<ToolsSandboxComputeStopResult> {
+        const input = second ?? (first as StopToolsSandboxComputeInput);
+        return this.ops.stopToolsSandboxCompute({ ...(input as any) });
+    }
+
+    restartToolsSandbox(input: RestartToolsSandboxInput): Promise<ToolsSandboxRestartResult>;
+    restartToolsSandbox(caller: ToolsSandboxCallerPrincipal, input: RestartToolsSandboxInput): Promise<ToolsSandboxRestartResult>;
+    async restartToolsSandbox(
+        first: ToolsSandboxCallerPrincipal | RestartToolsSandboxInput,
+        second?: RestartToolsSandboxInput,
+    ): Promise<ToolsSandboxRestartResult> {
+        const input = second ?? (first as RestartToolsSandboxInput);
+        return this.ops.restartToolsSandbox({ ...(input as any) });
+    }
+
+    retireToolsSandbox(input: RetireToolsSandboxInput): Promise<ToolsSandboxRetireResult>;
+    retireToolsSandbox(caller: ToolsSandboxCallerPrincipal, input: RetireToolsSandboxInput): Promise<ToolsSandboxRetireResult>;
+    async retireToolsSandbox(
+        first: ToolsSandboxCallerPrincipal | RetireToolsSandboxInput,
+        second?: RetireToolsSandboxInput,
+    ): Promise<ToolsSandboxRetireResult> {
+        const input = second ?? (first as RetireToolsSandboxInput);
+        return this.ops.retireToolsSandbox({ ...(input as any) });
+    }
+
+    async listAdminContributions(_caller?: ToolsSandboxCallerPrincipal): Promise<ListAdminContributionsResult> {
+        return this.ops.listAdminContributions();
+    }
+
+    invokeAdminOperation(operation: string, input?: Record<string, unknown>): Promise<InvokeAdminOperationResult>;
+    invokeAdminOperation(input: InvokeAdminOperationInput): Promise<InvokeAdminOperationResult>;
+    invokeAdminOperation(caller: ToolsSandboxCallerPrincipal, inputOrName: InvokeAdminOperationInput | string, paramsOrSignal?: Record<string, unknown> | AbortSignal, maybeSignal?: AbortSignal): Promise<InvokeAdminOperationResult>;
+    async invokeAdminOperation(
+        first: ToolsSandboxCallerPrincipal | InvokeAdminOperationInput | string,
+        second?: InvokeAdminOperationInput | Record<string, unknown> | string,
+        third?: Record<string, unknown> | AbortSignal,
+    ): Promise<InvokeAdminOperationResult> {
+        if (typeof first === "string") {
+            return this.ops.invokeAdminOperation({ operation: first, input: (second as Record<string, unknown>) ?? {} });
+        }
+        if (typeof second === "string") {
+            const input = third && !(third instanceof AbortSignal) ? third : {};
+            return this.ops.invokeAdminOperation({ operation: second, input });
+        }
+        const payload = (second && typeof second === "object" && "operation" in second ? second : first) as InvokeAdminOperationInput;
+        return this.ops.invokeAdminOperation({ ...(payload as any) });
+    }
+
+    getAdminContributionRegistry(): never {
+        throw webModeUnsupported("getAdminContributionRegistry", "use listAdminContributions() over HTTP");
     }
 
     // ── Direct-only plumbing: explicit, typed refusals ──────────────────

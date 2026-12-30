@@ -207,7 +207,7 @@ test("d52e5ed2: a session definition's Start gates the revision it would start b
         newestValidRevision: async () => 1,
         listWorkflows: async () => [],
         // Stage 2.4: Start's limits read the session's running children and (S2RT-F4) its stored nesting level after the gate.
-        runningChildren: async () => 0,
+        startBudget: async () => ({ running: 0 }),
         nestingLevel: async () => 0,
     };
     // Its session definitions read, and whether this start's Workflow exists (none); anything else of the store (what creating
@@ -241,7 +241,7 @@ test("stage 2.4: Start keeps spawn_agent's depth limit and its budget of 100 non
         readRevision: async () => ({ definitionId: "def-1", revision: 1, valid: true, irSha256: compiled.irSha256, yaml: WAIT_YAML }),
         newestValidRevision: async () => 1,
         listWorkflows: async () => [],
-        runningChildren: async () => running,
+        startBudget: async () => ({ running }),
         nestingLevel: async () => level,
     };
     let level = 0;

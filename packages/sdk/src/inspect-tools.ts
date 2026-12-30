@@ -54,6 +54,11 @@ import { projectUserAccounting, projectFleetAccounting } from "../api/src/admin-
 // MANAGER_AGENT_IDS lives there so the declaration and the per-turn handler
 // in managed-session gate on the SAME list.
 import { createAgentManagerTools, MANAGER_AGENT_IDS } from "./agent-manager-tools.js";
+import { ToolsSandboxProviderRegistry } from "./null-tools-sandbox.js";
+import {
+    CatalogToolsSandboxManagementStore, sessionToolsSandboxForViewer, ToolsSandboxManagementService, type SessionToolsSandboxView,
+} from "./tools-sandbox-management.js";
+import { isToolsSandboxError } from "./tools-sandbox.js";
 
 /**
  * Agent ids that hold the manager bundle.
@@ -273,6 +278,15 @@ export interface CreateInspectToolsOptions {
      * names, since every worker would drop that definition at load.
      */
     reservedMcpServerNames?: string[];
+    /** Forwarded to `createAgentManagerTools` to gate `create_agent_session`'s `toolsSandbox` parameter. */
+    includeToolsSandboxSelection?: boolean;
+    /**
+     * Whether this worker's ToolsSandbox provider registry holds
+     * at least one managed provider. When false and an inspected session's already-read
+     * row has `toolsSandboxKind === "null"`, `read_session_info` skips the binding query
+     * and omits `toolsSandbox` to match main's result and query count.
+     */
+    hasManagedToolsSandboxProvider?: boolean | (() => boolean);
 }
 
 function createInspectToolsUnscoped(opts: CreateInspectToolsOptions): Tool<any>[] {
@@ -762,10 +776,27 @@ function createInspectToolsUnscoped(opts: CreateInspectToolsOptions): Tool<any>[
             try {
                 const row = await catalog.getSession(id);
                 if (!row) return { sessionId: id, exists: false };
+                let toolsSandbox: SessionToolsSandboxView | null = null;
+                const catalogAny = catalog as any;
+                const hasManagedProvider = typeof opts.hasManagedToolsSandboxProvider === "function"
+                    ? Boolean(opts.hasManagedToolsSandboxProvider())
+                    : opts.hasManagedToolsSandboxProvider === true;
+                const inspectedKind = (row as any).toolsSandboxKind;
+                if (
+                    typeof catalogAny.requireSessionSandboxBinding === "function"
+                    && (hasManagedProvider || inspectedKind !== "null")
+                ) {
+                    const sbService = new ToolsSandboxManagementService({
+                        store: new CatalogToolsSandboxManagementStore(catalogAny),
+                        providerRegistry: new ToolsSandboxProviderRegistry(),
+                    });
+                    toolsSandbox = sessionToolsSandboxForViewer(await sbService.getSessionToolsSandbox(id), row.owner, await viewerFor()) ?? null;
+                }
                 return {
                     sessionId: row.sessionId,
                     exists: true,
                     title: row.title ?? null,
+                    ...(toolsSandbox ? { toolsSandbox } : {}),
                     ownerKind: getSessionOwnerKind(row),
                     ownerLabel: formatSessionOwnerLabel(row),
                     owner: row.owner ?? null,
@@ -788,6 +819,9 @@ function createInspectToolsUnscoped(opts: CreateInspectToolsOptions): Tool<any>[
                         : null,
                 };
             } catch (err: any) {
+                if (isToolsSandboxError(err)) {
+                    return { error: `read_session_info: ${err.code}: ${err.message}` };
+                }
                 return { error: `read_session_info: ${err?.message || String(err)}` };
             }
         },
@@ -1790,6 +1824,7 @@ function createInspectToolsUnscoped(opts: CreateInspectToolsOptions): Tool<any>[
             resolveViewer: viewerFor,
             reservedMcpServerNames: opts.reservedMcpServerNames ?? [],
             ...(opts.knownModelNames ? { knownModelNames: opts.knownModelNames } : {}),
+            ...(opts.includeToolsSandboxSelection === true ? { includeToolsSandboxSelection: true } : {}),
         }));
     }
 

@@ -61,6 +61,16 @@ const RemoteWorkspacePane = React.lazy(() => import("./workspace-pane.js").then(
 const RemoteMotdSplash = React.lazy(() => import("./motd.js").then((m) => ({ default: m.MotdSplash })));
 const RemoteMotdAdminPanel = React.lazy(() => import("./motd.js").then((m) => ({ default: m.MotdAdminPanel })));
 const RemoteFeatureFlagsPanel = React.lazy(() => import("./feature-flags-panel.js").then((m) => ({ default: m.FeatureFlagsPanel })));
+const RemoteAdminAddPackageDialog = React.lazy(() => import("./admin-package-panes.js").then((m) => ({ default: m.AdminAddPackageDialog })));
+const RemoteAdminPackageDetailPane = React.lazy(() => import("./admin-package-panes.js").then((m) => ({ default: m.AdminPackageDetailPane })));
+const RemoteAdminWorkersPane = React.lazy(() => import("./admin-package-panes.js").then((m) => ({ default: m.AdminWorkersPane })));
+const RemoteAdminToolsSandboxesPane = React.lazy(() => import("./tools-sandbox-admin.js").then((m) => ({ default: m.AdminToolsSandboxesPane })));
+const RemoteSandboxTabPanel = React.lazy(() => import("./tools-sandbox-picker.js").then((m) => ({ default: m.SandboxTabPanel })));
+const RemoteSessionSandboxSection = React.lazy(() => import("./tools-sandbox-restart.js").then((m) => ({ default: m.SessionSandboxSection })));
+const RemoteAgentUsagePane = React.lazy(() => import("./usage-summary-panes.js").then((m) => ({ default: m.AgentUsagePane })));
+const RemoteClusterSummaryPane = React.lazy(() => import("./usage-summary-panes.js").then((m) => ({ default: m.ClusterSummaryPane })));
+const RemoteProviderDayChart = React.lazy(() => import("./provider-budget-detail.js").then((m) => ({ default: m.ProviderDayChart })));
+const RemoteProviderSystemSpend = React.lazy(() => import("./provider-budget-detail.js").then((m) => ({ default: m.ProviderSystemSpend })));
 const RemoteConnectedSessionsPane = React.lazy(() => import("./connected-sessions-pane.js").then((m) => ({ default: m.ConnectedSessionsPane })));
 const RemoteIdentityToolCallsPane = React.lazy(() => import("./identity-tool-calls-pane.js").then((m) => ({ default: m.IdentityToolCallsPane })));
 const RemoteHtmlArtifactSourcePanel = React.lazy(() => import("./html-artifact-source-panel.js").then((m) => ({ default: m.HtmlArtifactSourcePanel })));
@@ -106,6 +116,78 @@ export function FeatureFlagsPanel(props) {
     );
 }
 
+export function AdminToolsSandboxesPane(props) {
+    return React.createElement(
+        LazySurfaceErrorBoundary,
+        { label: "Sandboxes" },
+        React.createElement(
+            React.Suspense,
+            { fallback: React.createElement("div", { className: "ps-sandbox-detail__loading", role: "status" }, "Loading sandboxes…") },
+            React.createElement(RemoteAdminToolsSandboxesPane, props),
+        ),
+    );
+}
+
+export function SandboxTabPanel(props) {
+    return React.createElement(
+        LazySurfaceErrorBoundary,
+        { label: "Sandboxes" },
+        React.createElement(
+            React.Suspense,
+            { fallback: React.createElement("div", { className: "ps-sandbox-detail__loading", role: "status" }, "Loading the sandboxes…") },
+            React.createElement(RemoteSandboxTabPanel, props),
+        ),
+    );
+}
+
+export function SessionSandboxSection(props) {
+    return React.createElement(
+        LazySurfaceErrorBoundary,
+        { label: "Sandbox" },
+        React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteSessionSandboxSection, props)),
+    );
+}
+
+export function AgentUsagePane(props) {
+    return React.createElement(
+        LazySurfaceErrorBoundary,
+        { label: "Agent usage" },
+        React.createElement(
+            React.Suspense,
+            { fallback: null },
+            React.createElement(RemoteAgentUsagePane, props),
+        ),
+    );
+}
+
+export function ClusterSummaryPane(props) {
+    return React.createElement(
+        LazySurfaceErrorBoundary,
+        { label: "Cluster summary" },
+        React.createElement(
+            React.Suspense,
+            { fallback: null },
+            React.createElement(RemoteClusterSummaryPane, props),
+        ),
+    );
+}
+
+export function ProviderDayChart(props) {
+    return React.createElement(
+        LazySurfaceErrorBoundary,
+        { label: "Provider usage by day" },
+        React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteProviderDayChart, props)),
+    );
+}
+
+export function ProviderSystemSpend(props) {
+    return React.createElement(
+        LazySurfaceErrorBoundary,
+        { label: "System spend" },
+        React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteProviderSystemSpend, props)),
+    );
+}
+
 // Owner-bound sessions only: the owner's connected sessions list loads when Settings opens it.
 export function ConnectedSessionsPane(props) {
     return React.createElement(
@@ -138,5 +220,29 @@ export function WebhookPanel(props) {
         LazySurfaceErrorBoundary,
         { label: "Webhooks" },
         React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteWebhookPanel, props)),
+    );
+}
+
+export function AdminAddPackageDialog(props) {
+    return React.createElement(
+        LazySurfaceErrorBoundary,
+        { label: "Add package" },
+        React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteAdminAddPackageDialog, props)),
+    );
+}
+
+export function AdminPackageDetailPane(props) {
+    return React.createElement(
+        LazySurfaceErrorBoundary,
+        { label: "Package details" },
+        React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteAdminPackageDetailPane, props)),
+    );
+}
+
+export function AdminWorkersPane(props) {
+    return React.createElement(
+        LazySurfaceErrorBoundary,
+        { label: "Workers" },
+        React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteAdminWorkersPane, props)),
     );
 }

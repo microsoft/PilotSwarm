@@ -16,7 +16,7 @@
  *   cluster Lease, when given) and the fencing token under a row lock; the loss of either lock stops the writes at once.
  *   A resume reacquires both, takes a newer fencing token, recollects all evidence and compares the record. The
  *   opening step (verifying -> done) is one transaction.
- * - The reader floor only rises (0114: GREATEST, guard on UPDATE, DELETE and TRUNCATE); there is no lowering path.
+ * - The reader floor only rises (0126: GREATEST, guard on UPDATE, DELETE and TRUNCATE); there is no lowering path.
  *
  * @module
  */
@@ -29,7 +29,7 @@ import { FACTS_MIGRATIONS } from "./facts-migrations.js";
 import { runFactsMigrations } from "./facts-migrator.js";
 import { hashSchemaName } from "./pg-migrator.js";
 import { parsePostgresUrl, resolveAadPostgresUser } from "./pg-pool-factory.js";
-import { storeTransitionTableSql } from "./migrations/reader-floor-0114.js";
+import { storeTransitionTableSql } from "./migrations/reader-floor-0126.js";
 import { identityUpgradeDefault } from "./identity-upgrade.js";
 import { declaredMcpToolIdentities, declaredToolIdentities, identityRegistry, type SealedIdentityRegistry } from "./identity-registry.js";
 
@@ -632,7 +632,7 @@ const a = JSON.parse(process.env.PS_QUEUE_INSTALL);
 /**
  * Create a new store: a plain CREATE SCHEMA per destination proves each is new (any existing schema stops it, and the
  * schemas this call created are dropped again, empty); then the transition record (kind initialize) is written, the
- * session catalog, facts and queue are installed to this build's generation (the floor is written by 0114) and the
+ * session catalog, facts and queue are installed to this build's generation (the floor is written by 0126) and the
  * record is set to done. An interrupted initialization stays refused everywhere; drop its schemas and run it again.
  */
 export async function initializeNewStore(options: InitializeNewStoreOptions): Promise<StoreLifecycleResult> {
@@ -733,7 +733,7 @@ export interface MigrateStoreOptions extends StoreDestinations {
     lease?: StoreLease;
     /** Roles the default check requires to be unable to log in or connect (ignored when `checks` is given). */
     deniedRoles?: readonly string[];
-    /** The identity registry whose default binds the rows of a main-0113 store (0115). Default: this process's. */
+    /** The identity registry whose default binds the rows of a main-0125 store (0127). Default: this process's. */
     registry?: SealedIdentityRegistry;
     holder?: string;
     /** Checks and reports only; writes nothing. */

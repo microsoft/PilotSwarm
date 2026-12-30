@@ -9,8 +9,47 @@ import {
 } from "./orchestration-registry.js";
 import type { SessionCatalog } from "./cms.js";
 import type { OrchestrationInput, SerializableSessionConfig } from "./types.js";
+import { SYSTEM_WORKFLOW_DESCRIPTORS } from "./workflow/system-workflows.js";
 
 const __sdkDir = path.dirname(fileURLToPath(import.meta.url));
+
+/**
+ * System-agent ids and names reserved for the SDK management tier (e.g.
+ * `sandbox-manager`, owner of the locked ToolsSandbox Cleanup Workflow). Later
+ * app/package tiers and programmatic `systemAgents` entries must never shadow
+ * or claim these ids or names.
+ */
+export const RESERVED_SYSTEM_AGENT_IDS: ReadonlySet<string> = new Set(
+    SYSTEM_WORKFLOW_DESCRIPTORS.map((descriptor) => descriptor.ownerAgentId),
+);
+
+export const RESERVED_SYSTEM_AGENT_NAMES: ReadonlySet<string> = new Set(
+    SYSTEM_WORKFLOW_DESCRIPTORS.map((descriptor) => descriptor.ownerAgentId),
+);
+
+function normalizeSystemAgentIdentity(value: unknown): string {
+    return String(value ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
+const RESERVED_SYSTEM_AGENT_ID_KEYS: ReadonlySet<string> = new Set(
+    [...RESERVED_SYSTEM_AGENT_IDS].map(normalizeSystemAgentIdentity).filter(Boolean),
+);
+
+const RESERVED_SYSTEM_AGENT_NAME_KEYS: ReadonlySet<string> = new Set(
+    [...RESERVED_SYSTEM_AGENT_NAMES].map(normalizeSystemAgentIdentity).filter(Boolean),
+);
+
+export function isReservedSystemAgentId(agentId: string | null | undefined): boolean {
+    if (typeof agentId !== "string") return false;
+    const key = normalizeSystemAgentIdentity(agentId);
+    return key.length > 0 && RESERVED_SYSTEM_AGENT_ID_KEYS.has(key);
+}
+
+export function isReservedSystemAgentName(agentName: string | null | undefined): boolean {
+    if (typeof agentName !== "string") return false;
+    const key = normalizeSystemAgentIdentity(agentName);
+    return key.length > 0 && RESERVED_SYSTEM_AGENT_NAME_KEYS.has(key);
+}
 
 export interface SystemAgentSessionPlan {
     agent: AgentConfig & { id: string };
@@ -106,15 +145,35 @@ export function loadSystemAgentConfigs(opts: {
     disableManagementAgents?: boolean;
     systemAgents?: AgentConfig[];
 } = {}): AgentConfig[] {
-    const agents: AgentConfig[] = [];
+    const byId = new Map<string, AgentConfig>();
     if (!opts.disableManagementAgents) {
         const sdkPluginsDir = path.resolve(__sdkDir, "..", "plugins");
-        agents.push(...loadSystemAgentsFromPluginDir(path.join(sdkPluginsDir, "mgmt"), "management"));
+        for (const agent of loadSystemAgentsFromPluginDir(path.join(sdkPluginsDir, "mgmt"), "management")) {
+            if (agent.id) byId.set(agent.id, agent);
+        }
     }
+    const registerLaterTier = (agent: AgentConfig, source: string): void => {
+        if (!agent.id) return;
+        if (isReservedSystemAgentId(agent.id)) {
+            console.warn(
+                `[PilotSwarm] System agent id "${agent.id}" is reserved for the SDK management tier; ignoring definition from ${source}.`,
+            );
+            return;
+        }
+        if (isReservedSystemAgentName(agent.name)) {
+            console.warn(
+                `[PilotSwarm] System agent name "${agent.name}" is reserved for the SDK management tier; ignoring definition from ${source}.`,
+            );
+            return;
+        }
+        byId.set(agent.id, agent);
+    };
     for (const pluginDir of opts.pluginDirs ?? []) {
         const absDir = path.resolve(pluginDir);
         if (!fs.existsSync(absDir)) continue;
-        agents.push(...loadSystemAgentsFromPluginDir(absDir, "app"));
+        for (const agent of loadSystemAgentsFromPluginDir(absDir, "app")) {
+            registerLaterTier(agent, absDir);
+        }
     }
     for (const agent of opts.systemAgents ?? []) {
         if (!agent.system || !agent.id) continue;
@@ -122,13 +181,9 @@ export function loadSystemAgentConfigs(opts: {
         if (issues.length > 0) {
             throw new Error(`Invalid system agent "${agent.name}": ${issues.map((issue) => issue.message).join("; ")}`);
         }
-        agents.push(agent);
+        registerLaterTier(agent, "systemAgents");
     }
 
-    const byId = new Map<string, AgentConfig>();
-    for (const agent of agents) {
-        if (agent.id) byId.set(agent.id, agent);
-    }
     return [...byId.values()];
 }
 

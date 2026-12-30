@@ -468,6 +468,31 @@ test("/api/v1 errors keep a workspace conflict's etag, a too-large size, and an 
     }
 });
 
+test("SYSTEM_WORKFLOW_LOCKED maps to HTTP 403 on sendMessage and legacy /api/rpc", async () => {
+    const locked = Object.assign(
+        new Error('System workflow is locked; operation "raw_command" is not permitted.'),
+        { code: "SYSTEM_WORKFLOW_LOCKED" },
+    );
+    const { baseUrl, close } = await createHarness({ callImpl: () => { throw locked; } });
+    try {
+        const res = await fetch(`${baseUrl}/api/v1/sessions/wf-1/messages`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ prompt: "hi" }),
+        });
+        assert.equal(res.status, 403, "POST /sessions/:id/messages must return 403 for SYSTEM_WORKFLOW_LOCKED");
+        const body = await res.json();
+        assert.equal(body.ok, false);
+        assert.equal(body.error.code, "SYSTEM_WORKFLOW_LOCKED");
+    } finally {
+        await close();
+    }
+
+    const rpc = createJsonRpcError(locked);
+    assert.equal(rpc.status, 403, "legacy /api/rpc must return 403 for SYSTEM_WORKFLOW_LOCKED");
+    assert.equal(rpc.body.error.code, "SYSTEM_WORKFLOW_LOCKED");
+});
+
 // ── WO-457-IDENTITY-MODEL step A: identity discovery and bind errors on the wire ──
 
 test("identity discovery: private, no-store on success and on failure; the 503 body is fixed, never partial", async () => {
