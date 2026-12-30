@@ -173,7 +173,7 @@ test("SCRIPT-TOOL-ENTRY static: only openIdentityOwnerTokenTool reads a tool's t
     const end = text.indexOf("\n}\n", start);
     assert.ok(text.slice(start, end).includes("(tool as any)?.identityDelegate"), "the one reader is the entry point");
     const scriptTools = fs.readFileSync(path.join(src, "workflow/identity-script-tools.ts"), "utf8");
-    assert.match(scriptTools, /openIdentityOwnerTokenTool\(tool, ctx\.workflowSessionId, \{ sendGate: gate, workflow \}\)/);
+    assert.match(scriptTools, /openIdentityOwnerTokenTool\(tool, ctx\.workflowSessionId, \{ sendGate: gate \}\)/);
     assert.doesNotMatch(scriptTools, /createIdentityTokenBroker|getToken\(|userFetch|identityToolContextStorage|trustedDelegateFor/, "no second token path");
     // The identity tool context (which carries userFetch) is entered only by the delegation factory.
     const runners = [];

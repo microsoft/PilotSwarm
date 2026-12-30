@@ -1493,18 +1493,6 @@ export function isBuiltinToolDefinition(tool: unknown): boolean {
     return Boolean(tool && typeof tool === "object" && (tool as Record<symbol, unknown>)[BUILTIN_TOOL_ORIGIN] === true);
 }
 
-/**
- * 3a-2 (O1a): the reviewed default scope of a built-in, installed by identity-tool-policy (which holds the reviewed
- * tables): "all" (every configured identity) or "limited" (the registry default and every identity on the legacy
- * contract, never a declared identity unless toolScopeOverrides lists it). Not installed: "limited" (fail closed for
- * declared identities; legacy identities keep every built-in as before).
- */
-let builtinDefaultScopeHook: ((name: string) => "all" | "limited") | null = null;
-/** @internal identity-tool-policy installs the reviewed built-in default scopes (O1a). */
-export function installBuiltinDefaultScope(hook: (name: string) => "all" | "limited"): void {
-    builtinDefaultScopeHook = hook;
-}
-
 /** What one validation saw: the names the frozen legacy tool sets are compiled over (3a-2, O3). */
 export interface ValidatedToolInventory {
     readonly builtins: readonly string[];
@@ -1538,23 +1526,14 @@ export function legacyToolSet(identityId: string | null | undefined): LegacyTool
     return (typeof identityId === "string" ? legacyToolSets.get(identityId) : undefined) ?? null;
 }
 
-/** The default visibleTo of a built-in without an override: every identity, or the O1a limited list. */
-function builtinDefaultVisibleTo(name: string, registry: SealedIdentityRegistry): readonly string[] {
-    const ids = [...registry.ids()];
-    if ((builtinDefaultScopeHook?.(name) ?? "limited") === "all") return Object.freeze(ids);
-    const defaultId = registry.defaultIdentity().id;
-    // Legacy identities keep their prior allows (O3); a declared identity other than the default needs an override.
-    return Object.freeze(ids.filter((id) => id === defaultId || registry.get(id)?.sessionContract !== "declared"));
-}
-
 function effectiveDeclaration(binding: string, origin: ToolBindingOrigin, name: string, registry: SealedIdentityRegistry): EffectiveToolIdentityDeclaration | null {
     const defaultId = registry.defaultIdentity().id;
     if (origin === "builtin") {
         if (!builtinToolNames.has(name) && !validatedToolIdentities?.builtins.has(name)) return null;
-        // A built-in takes its reviewed default list (O1a) unless the deployment replaces its whole list by exact name.
+        // A built-in is for every configured identity unless the deployment replaces its whole list by exact name.
         const override = validatedToolIdentities?.overrides.get(name);
         return Object.freeze({
-            binding, origin, name, visibleTo: override ?? builtinDefaultVisibleTo(name, registry), runAs: Object.freeze({ kind: "exact", id: defaultId }),
+            binding, origin, name, visibleTo: override ?? Object.freeze([...registry.ids()]), runAs: Object.freeze({ kind: "exact", id: defaultId }),
             source: override ? "override" : "builtin",
         });
     }

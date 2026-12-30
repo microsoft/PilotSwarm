@@ -43,8 +43,10 @@ A partial, `null`, unknown or malformed block stops startup (`IDENTITY_REGISTRY_
 without the block keeps its earlier access, frozen at seal: an owner-bound identity on the owner-token broker keeps the
 Run-as-me restrictions and its earlier tool refusals by exact name, also when `toolScopeOverrides` lists it; every other
 identity keeps the regular session and its earlier built-ins. For a declared identity no credential class decides a call;
-its rows do, and a stamp-class or denied built-in is listed for it only by `toolScopeOverrides`. Applications that opt in
-should correct their `toolScopeOverrides` and declare the block only when the SDK exports `IDENTITY_POLICY_SESSION_KEYS`.
+its rows do. Every PilotSwarm built-in and every Copilot CLI built-in is visible to every configured identity by default
+and runs as the default identity; `toolScopeOverrides` replaces the whole list of a built-in by exact name, and `[]` turns
+it off. Applications that opt in should set `toolScopeOverrides` for the built-ins an identity must not have, and declare
+the block only when the SDK exports `IDENTITY_POLICY_SESSION_KEYS`.
 
 ### What a session may use is declared by its identity (`policy.features`); `PILOTSWARM_USER_SESSION_*` is retired
 

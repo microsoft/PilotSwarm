@@ -91,6 +91,9 @@ test("11c: PilotSwarm's tools are for every identity until the deployment replac
     for (const tool of ["wait", "spawn_agent", "write_artifact", "read_facts"]) assert.ok(house.includes(tool) && robot.includes(tool), tool);
     assert.deepEqual([house.includes("store_fact"), robot.includes("store_fact")], [false, true], "store_fact is given to Robot only, the default identity is not added");
     assert.ok(!house.includes("web_fetch") && !robot.includes("web_fetch"));
+    const amber = await offered("alice", await create("alice", "amber"));
+    for (const tool of ["wait", "write_artifact", "list_sessions", "send_session_message"]) assert.ok(amber.includes(tool), `${tool} for an identity of the visitor`);
+    assert.ok(!amber.includes("web_fetch") && !amber.includes("store_fact"));
 });
 
 test("11: a declaration that names an unregistered identity stops the worker", async () => {

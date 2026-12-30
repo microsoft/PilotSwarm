@@ -7,7 +7,7 @@
  *   today's restrictions; every other identity the regular session.
  * - Legacy precedence, both directions: a second ambient identity keeps its prior built-in allows (no BC15 loss); a
  *   legacy-restricted identity keeps every prior denial even when toolScopeOverrides lists it, deployment tools included.
- * - O1(a): a declared identity other than the default gets a stamp or denied built-in only by an exact-name override.
+ * - Every built-in is for every configured identity by default; an exact-name override replaces its whole list.
  * - Offer and call agree: what a legacy identity is not offered is refused at call, with today's codes.
  *
  * Run: node --test test/unit/identity-session-contract.test.mjs
@@ -99,17 +99,16 @@ test("legacy precedence: a second ambient identity keeps its prior built-in allo
     }
 });
 
-test("O1(a): a declared identity gets a stamp or denied built-in only by an exact-name override; no class route", () => {
+test("a built-in is for every configured identity by default, and an override replaces its whole list; no class route", () => {
     setup({ overrides: null });
     for (const tool of ["write_artifact", "list_sessions", "publish_agent_package"]) {
-        assert.ok(!toolIdentityDeclaration(`builtin:${tool}`).visibleTo.includes("declared-me"), `${tool}: not by default`);
-        assert.deepEqual(runs(tool, "declared-me"), { ok: false, code: "TOOL_CALLER_DENIED" }, `${tool}: refused by its row`);
+        assert.deepEqual([...toolIdentityDeclaration(`builtin:${tool}`).visibleTo], ["default", "svc", "as-me", "declared-me"], tool);
+        assert.deepEqual(runs(tool, "declared-me"), { ok: true }, tool);
     }
-    assert.ok(toolIdentityDeclaration("builtin:draw_canvas").visibleTo.includes("declared-me"), "an unrestricted built-in: every identity");
     setup();
     assert.deepEqual(runs("write_artifact", "declared-me"), { ok: true }, "the override names it exactly");
     assert.deepEqual(runs("ops_report", "declared-me"), { ok: true }, "a deployment tool: its row decides, not its class");
-    assert.deepEqual(runs("list_sessions", "declared-me"), { ok: false, code: "TOOL_CALLER_DENIED" });
+    assert.deepEqual(runs("list_sessions", "declared-me"), { ok: false, code: "TOOL_CALLER_DENIED" }, "the override leaves it out");
 });
 
 test("offer equals call: a legacy identity is not offered its denied names; a declared identity is offered exactly what it may call", () => {

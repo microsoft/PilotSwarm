@@ -24,7 +24,7 @@
  */
 import { parseCapabilityRef, type CapabilitySource } from "./capability-catalog.js";
 import { COPILOT_NATIVE_TOOL_NAMES, reservedPlatformToolNames } from "./reserved-tool-names.js";
-import { identityRegistry, installBuiltinDefaultScope, installToolInventoryValidated, legacyToolSet, type LegacyToolSet } from "./identity-registry.js";
+import { identityRegistry, installToolInventoryValidated, legacyToolSet, type LegacyToolSet } from "./identity-registry.js";
 
 export type IdentityToolCredentialClass = "delegated" | "tree-local" | "setting" | "inference" | "shell" | "stamp";
 export type IdentityToolPolicyContext = "root" | "sub-agent" | "workflow-agent-step" | "script-step";
@@ -448,10 +448,6 @@ export function identityRouteRefusal(name: unknown, route: IdentityToolRoute): {
             return null;
     }
 }
-
-// 3a-2 (O1a): the reviewed default scope of each built-in. A built-in today's route refuses by policy or as a stamp tool
-// is "limited" (the registry default and legacy identities; a declared identity only by an exact-name override).
-installBuiltinDefaultScope((name) => legacyClassRoute(bareName(name)) === null ? "all" : "limited");
 
 // 3a-2 (O3): at each startup validation, every legacy-restricted identity's frozen exact-name set, compiled once from
 // today's route over the validated inventory (built-ins, deployment tools, package tools) and the CLI built-ins.
