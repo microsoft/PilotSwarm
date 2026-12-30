@@ -117,8 +117,13 @@ export class SandboxSessionFiles {
                 if (!place) return { from: "host" };
                 const { hasFolder, neverStarted, binding } = await this._now(place.folder);
                 if (isFromSandbox ? neverStarted : !hasFolder) return { from: "host" };
-                if (!binding) await (this._turnStart ??= this._session.start({ signal }));
-                const found = await this._look(place, look, { signal, timeoutMs, ...(maxBytes ? { maxBytes } : {}) });
+                const read = () => this._look(place, look, { signal, timeoutMs, ...(maxBytes ? { maxBytes } : {}) });
+                // It can also stop between these two looks: the idle stop ran already when the turn began.
+                let found = binding && await read();
+                if (!found) {
+                    await (this._turnStart ??= this._session.start({ signal }));
+                    found = await read();
+                }
                 return found ? { from: "sandbox", value: found.value } : { from: "nowhere", reason: "it is only in the sandbox, which stopped again" };
             }, { timeoutMs, makeTimeoutError: () => workspaceFileError(C.TIMEOUT, `the sandbox gave no answer within ${TURN_START_TIMEOUT_MS / 1000} seconds`) });
         } catch (error: any) {

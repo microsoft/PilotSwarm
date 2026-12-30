@@ -110,6 +110,9 @@ test("the start of a turn: the sandbox, this host when the sandbox never had the
     }
     const asleep = session({ state: "stopped" });
     assert.deepEqual([await Promise.all([from(asleep), from(asleep)]), asleep.starts.length], [[{ from: "sandbox", value: "text" }, { from: "sandbox", value: "text" }], 1]);
+    const stops = session();
+    stops.onRead = () => { stops.onRead = () => {}; stops.row = { ...stops.row, computeState: "stopped", allocationId: null, podWorkspace: null }; };
+    assert.deepEqual([await from(stops), stops.starts.length], [{ from: "sandbox", value: "text" }, 1], "the idle stop ended during the first look");
     const broken = session({ state: "stopped" });
     broken.onStart = () => { throw new Error("no room"); };
     for (let i = 0; i < 2; i++) assert.match((await from(broken)).reason, /only in the sandbox.*no room/);
