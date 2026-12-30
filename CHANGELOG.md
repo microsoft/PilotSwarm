@@ -81,6 +81,11 @@ Worker, without its own edits. The start of a turn wakes a sandbox that sleeps f
 `set_session_workspace` finds a folder that the agent made in such a clone, also before
 a commit. Before, it knew only the folders of the shared clone.
 
+The repository's own skills, agents and instruction files, such as `AGENTS.md`, come
+from the sandbox too, at the start of each turn. So a skill that the agent just wrote
+counts in the next turn. Before, they came from the clone on the Worker. If the sandbox
+does not start or gives no answer, the turn goes on without them, and says why.
+
 ### A move to another folder of the same clone restarts the sandbox
 
 After such a move, the shell stayed in the old folder until the next restart, although

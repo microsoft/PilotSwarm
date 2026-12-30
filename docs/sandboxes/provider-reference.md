@@ -616,9 +616,7 @@ With `files`, the Workspace tab shows the `ownFolders` of the profile to the own
 
 **Skills and agents loaded by path.** `load_skill` and `load_agent` with a path read the file in the sandbox too, and so does the start of each later turn. So an edit of the agent counts at once. If the sandbox sleeps, the start of the turn wakes it and waits up to 60 seconds. If the file cannot be read there, the turn goes on without it, and `get_session_workspace` gives the reason.
 
-**What still comes from the shared clone.** These parts do not look into the sandbox. They use the clone on the workspace root, without the agent's changes and without its branch:
-
-- the skills, the agents and the `AGENTS.md` of the repository
+**The repository's own skills, agents and instructions.** When the clones of a repository may bring them (`adopt`), the start of each turn reads them from the sandbox as well: `.github/skills`, `.github/agents`, `.github/instructions`, and files such as `AGENTS.md`. PilotSwarm uses your `list`, `stat` and `read`, with at most 8 questions at the same time, and no file above 64 KB. For a session in a folder of the clone, `folder.path` is then the top of the clone. The rules and limits are the same as for a clone on the Worker. Each turn waits for these answers, so fast ones matter: 62 questions of 30 ms each take 0.3 seconds. After 10 seconds, or if the sandbox does not start within 60 seconds, the turn goes on without them, and `get_session_workspace` gives the reason.
 
 **A new folder as the working folder.** `set_session_workspace` asks your `stat` if a folder in the clone exists. When it does, PilotSwarm makes the same folder in the shared clone, empty, so that its checks and your workspace provider find it. Git shows no empty folder. The sandbox then restarts and starts in the new folder. So keep the files on its disk, also those without a commit.
 

@@ -468,8 +468,16 @@ export const MAX_REPO_FOLDER_NAMES = 1_000;
 export const MAX_REPO_SKILL_TREE_ENTRIES = 256;
 /** Max subdirectory depth inside a single skill tree before skipping the skill. */
 export const MAX_REPO_SKILL_TREE_DEPTH = 4;
+/** The most files, and the most bytes of them, that are read from one skill. */
+export const MAX_REPO_SKILL_FILES = 20;
+export const MAX_REPO_SKILL_BYTES = 256 * 1024;
 /** Max total skill text bytes adopted across an entire workspace scan (1 MB). */
 export const MAX_SCAN_SKILL_TOTAL_BYTES = 1024 * 1024;
+export const SKILL_BUDGET_REASON = "total adopted skill text exceeds 1024 KB budget";
+/** The instruction files that a strict scan reads by name, in the attached folder and at the clone root. */
+export const REPO_INSTRUCTION_FILES: readonly string[] = ["AGENTS.md", "CLAUDE.md", "GEMINI.md", ".github/copilot-instructions.md"];
+/** The most files that are read from `.github/instructions`. */
+export const MAX_REPO_INSTRUCTION_FILES = 50;
 
 /**
  * What the check read from the checkout for adoption. Everything comes from
@@ -526,6 +534,7 @@ export function setWorkspaceCheckTestHook(hook: WorkspaceCheckTestHook | null): 
 // The child process. It gets its request in an environment variable, prints
 // one JSON line, and exits. Plain CommonJS so it runs under any node.
 const CONFINED_NOFOLLOW_JS = `
+const SKILL_BUDGET_REASON = ${JSON.stringify(SKILL_BUDGET_REASON)};
 const _O_CLOEXEC = fs.constants.O_CLOEXEC || 0;
 const _O_DIRECTORY = fs.constants.O_DIRECTORY || 0;
 const _O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
@@ -660,11 +669,11 @@ function _readSkillTreeNoFollow(skillsDirFd, skillName, maxFiles, maxFileBytes, 
   }
   try {
     const maxBytes = Math.min(maxSkillBytes, scanBudgetRemaining);
-    if (maxBytes <= 0) return { ok: false, code: "SCAN_BUDGET", reason: "total adopted skill text exceeds 1024 KB budget" };
+    if (maxBytes <= 0) return { ok: false, code: "SCAN_BUDGET", reason: SKILL_BUDGET_REASON };
     const skillMd = _readFileFromDirFdNoFollow(rootFd, "SKILL.md", Math.min(maxFileBytes, maxBytes));
     if (!skillMd.ok) {
       if (skillMd.code === "TOOBIG" && maxBytes < maxFileBytes) {
-        return { ok: false, code: "SCAN_BUDGET", reason: "total adopted skill text exceeds 1024 KB budget" };
+        return { ok: false, code: "SCAN_BUDGET", reason: SKILL_BUDGET_REASON };
       }
       return skillMd;
     }
@@ -725,7 +734,7 @@ function _readSkillTreeNoFollow(skillsDirFd, skillName, maxFiles, maxFileBytes, 
         const left = Math.min(maxFileBytes, maxBytes - totalBytes);
         if (left <= 0) {
           if (totalBytes >= scanBudgetRemaining) {
-            abortFailure = { ok: false, code: "SCAN_BUDGET", reason: "total adopted skill text exceeds 1024 KB budget" };
+            abortFailure = { ok: false, code: "SCAN_BUDGET", reason: SKILL_BUDGET_REASON };
           }
           return;
         }
@@ -734,7 +743,7 @@ function _readSkillTreeNoFollow(skillsDirFd, skillName, maxFiles, maxFileBytes, 
           files.push({ relPath, content: fr.content });
           totalBytes += Buffer.byteLength(fr.content, "utf8");
         } else if (fr.code === "TOOBIG" && left < maxFileBytes && (totalBytes + left) >= scanBudgetRemaining) {
-          abortFailure = { ok: false, code: "SCAN_BUDGET", reason: "total adopted skill text exceeds 1024 KB budget" };
+          abortFailure = { ok: false, code: "SCAN_BUDGET", reason: SKILL_BUDGET_REASON };
           return;
         }
       }
@@ -829,7 +838,7 @@ if (req.collect.instructions) {
       }
     };
     // The files that the CLI reads by itself for a session on the Worker.
-    const files = ["AGENTS.md", "CLAUDE.md", "GEMINI.md", ".github/copilot-instructions.md"];
+    const files = req.instructionFiles;
     for (const name of files) readOne(real, name, name);
     if (clone && clone !== real) {
       const prefix = path.relative(real, clone) + "/";
@@ -842,7 +851,7 @@ if (req.collect.instructions) {
         try { all = _namesUpTo(idirOpen.fd, req.maxNames); }
         catch (e) { repo.skipped.push({ kind: "instruction", file: ".github/instructions", reason: "unreadable (" + (e.code || e.message) + ")" }); }
         if (!all) repo.skipped.push({ kind: "instruction", file: ".github/instructions", reason: "more than " + req.maxNames + " names, so none of them is read" });
-        const names = (all || []).filter((n) => n.endsWith(".instructions.md")).sort().slice(0, 50);
+        const names = (all || []).filter((n) => n.endsWith(".instructions.md")).sort().slice(0, req.maxInstructionFiles);
         for (const name of names) {
           const left = req.maxInstructionText - used;
           const limit = req.collect.instructionText ? Math.min(Math.max(left, 0), 256 * 1024) : 256 * 1024;
@@ -876,7 +885,7 @@ if (req.collect.instructions) {
     if (clone && clone !== real) note(clone, path.relative(real, clone) + "/");
     try {
       const idir = path.join(clone || real, ".github", "instructions");
-      for (const name of fs.readdirSync(idir).filter((n) => n.endsWith(".instructions.md")).sort().slice(0, 50)) {
+      for (const name of fs.readdirSync(idir).filter((n) => n.endsWith(".instructions.md")).sort().slice(0, req.maxInstructionFiles)) {
         try { const s = fs.statSync(path.join(idir, name)); stamp.push([".github/instructions/" + name, s.size, s.mtimeMs]); } catch (e) {}
       }
     } catch (e) {}
@@ -1002,7 +1011,7 @@ if (req.collect.skills && req.collect.strictNoFollow) {
         for (const name of names) {
           const budgetLeft = Math.max(0, maxScanSkillBytes - scanSkillBytesUsed);
           const tree = _readSkillTreeNoFollow(
-            sdir.fd, name, 20, req.maxAgentBytes, 256 * 1024,
+            sdir.fd, name, req.maxSkillFiles, req.maxAgentBytes, req.maxSkillBytes,
             maxSkillTreeEntries, maxSkillTreeDepth, budgetLeft, scanDeadlineMs,
           );
           if (tree.ok) {
@@ -1184,6 +1193,10 @@ function runCheck(state: RootCheckState, req: WorkspacePathCheckRequest, timeout
                             maxAgentOverflow: MAX_REPO_AGENT_OVERFLOW,
                             maxSkillEntries: MAX_REPO_SKILL_ENTRIES,
                             maxNames: MAX_REPO_FOLDER_NAMES,
+                            instructionFiles: REPO_INSTRUCTION_FILES,
+                            maxInstructionFiles: MAX_REPO_INSTRUCTION_FILES,
+                            maxSkillFiles: MAX_REPO_SKILL_FILES,
+                            maxSkillBytes: MAX_REPO_SKILL_BYTES,
                             maxSkillTreeEntries: MAX_REPO_SKILL_TREE_ENTRIES,
                             maxSkillTreeDepth: MAX_REPO_SKILL_TREE_DEPTH,
                             maxScanSkillBytes: MAX_SCAN_SKILL_TOTAL_BYTES,

@@ -42,7 +42,7 @@ import { killListedShells, listedShellTask, type ListedShell, type ProcessIdenti
 import { isPinnedAgentPackageId, pinnedAgentPackageId } from "./agent-package-pins.js";
 import { readWorkflowPackagePins, refuseLostWorkflowTool, retryWorkflowPackageCheck, withoutWorkflowPackageCheck, workflowUnavailableToolMessages, WorkflowPackageCheckError, type WorkflowCapabilitySnapshot, type WorkflowToolLabels } from "./workflow/package-pins.js";
 import { discardLocalDir, removeLocalSessionDir, type SessionStateStore } from "./session-store.js";
-import { callChangesWorkingFolder, sameFolder, sameWorkingFolder, scanSandboxHomeFolder } from "./workspace-check.js";
+import { callChangesWorkingFolder, sameFolder, sameWorkingFolder, scanSandboxHomeFolder, type RepoScan } from "./workspace-check.js";
 import { workspaceReleaseReason, readWorkflowWorkspace, workflowWorkspaceDefaultsSnapshot,
     workflowWorkspaceSnapshot } from "./workspace.js";
 import { attachSessionFolders, foldersOfSession, heldFolderOf, sandboxOfSession } from "./session-folders.js";
@@ -51,6 +51,7 @@ import type { ModelDescriptor, ModelProviderRegistry, ToolCatalogCapability } fr
 import { applyReasoningEffortToProviderConfig, catalogModelNames, providerTypeUsesWorkloadIdentity } from "./model-providers.js";
 import { sessionCanReadWorkerDisk, SKILL_METADATA_FILES, skillsIndexLines } from "./skills.js";
 import { SKILL_FILES_CALL } from "./tools-sandbox-call-end.js";
+import { nothingFromSandbox, scanRepoInSandbox } from "./tools-sandbox-repo-scan.js";
 import { readyNewFolders } from "./tools-sandbox-new-folder.js";
 import { SandboxSessionFiles } from "./tools-sandbox-session-files.js";
 import { copySkillFilesToSandbox, formatSandboxSkillNote } from "./tools-sandbox-skill-files.js";
@@ -1856,6 +1857,15 @@ async function scanFolderOfSandboxProvider(attach: ManagedSessionConfig["workspa
         folder: sandboxHomeFolder(sandbox.providerId), agents: adopt.agents, skills: adopt.skills,
     });
     return { kind: "sandbox", scan, adopt, attachPath: home.path };
+}
+
+/** The skills, agents and instructions of the working folder. `host`: the scan of this Worker counts when the agent has the same folder. */
+async function repoScanOfTurn(files: SandboxSessionFiles, { folder, host, adopt, person }: { folder: string; host: RepoScan; adopt: WorkspaceAdopt; person: string }): Promise<RepoScan> {
+    // Not the clone that `host` found: this Worker saw other files.
+    const checkout = (await files.place(folder))?.folder.clone?.path;
+    const found = await files.atTurnStart(folder, (reader) => scanRepoInSandbox(reader, { folder, checkout, adopt, queue: person }));
+    if (found.from === "host") return host;
+    return found.from === "sandbox" ? found.value : nothingFromSandbox(adopt, found.reason);
 }
 
 /** An optional extra folder that this Worker attached and the pod of the session does not have is missing for the agent. */
@@ -6160,8 +6170,12 @@ export class SessionManager {
             canReadWorkerDisk = false;
             config.canReadWorkerDisk = false;
         }
+        // A clone on the disk of the sandbox has its own skills, agents and instructions. Those of this host never take their place.
+        const workingRepo = workspaceAttach?.repo && workspaceAttach.adopt && sandboxFiles
+            ? await repoScanOfTurn(sandboxFiles, { folder: workspaceAttach.path, host: workspaceAttach.repo, adopt: workspaceAttach.adopt, person: managedBindingView!.ownerId! })
+            : workspaceAttach?.repo;
         const workingManagedInstructions = isManagedSession && workspaceAttach?.adopt?.instructions === true
-            ? (workspaceAttach.repo?.instructionText ?? [])
+            ? (workingRepo?.instructionText ?? [])
             : [];
         const personalInstructionTexts = workspaceAttach?.home?.adopt?.instructions
             ? (workspaceAttach.home.repo?.instructionText ?? [])
@@ -6237,7 +6251,7 @@ export class SessionManager {
             ...("source" in resolvedLoads && resolvedLoads.source ? [resolvedLoads.source] : []),
             {
                 kind: workspaceAttach.homeIsWorkingFolder ? "personal" : "repo",
-                scan: workspaceAttach.repo, adopt: workspaceAttach.adopt, attachPath: workspaceAttach.path,
+                scan: workingRepo, adopt: workspaceAttach.adopt, attachPath: workspaceAttach.path,
             },
             ...(workspaceAttach.home ? [{
                 kind: "personal" as const, scan: workspaceAttach.home.repo, adopt: workspaceAttach.home.adopt, attachPath: workspaceAttach.home.path,

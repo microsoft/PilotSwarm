@@ -81,10 +81,16 @@ export class SandboxFolderReader {
     private readonly _endsAt: number;
     private readonly _maxEntries: number;
 
-    constructor(private readonly _at: SandboxFolder, limits: SandboxFileLimits = {}, private readonly _signal?: AbortSignal) {
+    constructor(private readonly _at: SandboxFolder, limits: SandboxFileLimits = {}, readonly signal?: AbortSignal) {
         this._maxBytes = Math.min(limits.maxBytes ?? DEFAULT_WORKSPACE_FILE_MAX_BYTES, DEFAULT_WORKSPACE_FILE_MAX_BYTES);
         this._endsAt = limits.endsAt ?? Date.now() + (limits.timeoutMs ?? DEFAULT_WORKSPACE_FILE_TIMEOUT_MS);
         this._maxEntries = limits.maxEntries ?? MAX_WORKSPACE_DIR_ENTRIES;
+    }
+
+    /** The same sandbox, but another folder in it. It ends with this reader's signal too. */
+    in(folder: ToolsSandboxOwnFolder, limits: SandboxFileLimits, signal: AbortSignal): SandboxFolderReader {
+        const { files, binding } = this._at;
+        return new SandboxFolderReader({ files, binding, folder }, limits, this.signal ? AbortSignal.any([this.signal, signal]) : signal);
     }
 
     /** One question to the provider, with an end also when it does not listen to the signal. */
@@ -95,7 +101,7 @@ export class SandboxFolderReader {
         if (timeoutMs <= 0) throw tooLate();
         return answerOf(await raceWithTimeoutAndSignal((signal) => ask({ binding, folder, signal }), {
             timeoutMs,
-            ...(this._signal ? { signal: this._signal } : {}),
+            ...(this.signal ? { signal: this.signal } : {}),
             makeTimeoutError: tooLate,
         }));
     }
