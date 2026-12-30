@@ -4325,13 +4325,6 @@ function baseReducer(state, action) {
             return { ...state, identityApprovals: { ...state.identityApprovals, parked: Array.isArray(action.parked) ? action.parked : [] } };
         case "identityApprovals/waiting":
             return { ...state, identityApprovals: { ...state.identityApprovals, waiting: Array.isArray(action.waiting) ? action.waiting : [] } };
-        case "identityToolCalls/patch": {
-            const id = String(action.sessionId ?? "");
-            if (!id) return state;
-            const bySessionId = state.identityToolCalls?.bySessionId ?? {};
-            return { ...state, identityToolCalls: { ...state.identityToolCalls, bySessionId: { ...bySessionId,
-                [id]: { rows: [], loading: false, error: null, fetchedAt: 0, ...bySessionId[id], ...action.patch } } } };
-        }
         case "admin/connectedSessions":
             return { ...state, admin: { ...state.admin, connectedSessions: { ...state.admin?.connectedSessions, ...action.patch } } };
         case "motd/patch":

@@ -421,7 +421,6 @@ test("UF-07 the worker delegation exists only with the flag, a catalog token sto
     const ok = mod.createIdentityUserDelegation({ catalog: wiringCatalog(), env: fullEnv(), log: () => {} });
     assert.ok(ok);
     assert.equal(typeof ok.delegate, "function");
-    assert.equal(ok.audit, null, "the tool-call audit is off unless set");
     const sessions = await loadSessions();
     assert.equal(sessions.trustedIdentityDelegateBinding(ok.delegate), "user-fetch-v1");
     assert.equal(withIdentityRegistry(false, () => mod.createIdentityUserDelegation({ catalog: wiringCatalog(), env: fullEnv() })), null);
@@ -436,10 +435,6 @@ test("UF-07 the worker delegation exists only with the flag, a catalog token sto
         assert.equal(mod.createIdentityUserDelegation({ catalog: wiringCatalog(), env, log: (m) => logs.push(m) }), null, String(resources));
         assert.ok(logs.length > 0 && logs.every((l) => DELEGATION_LOG.test(l)), `${resources}: ${logs.join(" | ")}`);
     }
-    // The tool-call audit is on but this catalog has no audit table.
-    const logs = [];
-    assert.equal(mod.createIdentityUserDelegation({ catalog: wiringCatalog(), env: fullEnv(), toolAudit: "on", log: (m) => logs.push(m) }), null);
-    assert.ok(logs.some((l) => l.includes("IDENTITY_AUDIT_UNAVAILABLE")));
 });
 
 test("UF-08 a refused key provider gives no delegation and logs only the refusal code", async () => {

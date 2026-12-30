@@ -21,8 +21,8 @@ export * from "./steer-hold.js";
 export * from "./motd.js";
 export * from "./random-id.js";
 export * from "./controller.js";
-export { CONNECTED_SESSIONS_TITLE, identityRefusalText, sessionAllowsSharing, sessionSharingState, publicLinkSharingState, sessionOwnedByAnother, SHARED_SIGN_IN_WARNING, sharingDisabledDecision, SHARING_UNKNOWN_TEXT, SHARING_DISABLED_BY_IDENTITY_POLICY, IDENTITY_TOOL_CALLS_TAB, IDENTITY_TOOL_CALLS_TAB_LABEL,
-    identityToolCallsTabVisible, inspectorTabsForSession, pickIdentityToolCallRow, normalizeBindableIdentities, defaultIdentityIdOf,
+export { CONNECTED_SESSIONS_TITLE, identityRefusalText, sessionAllowsSharing, sessionSharingState, publicLinkSharingState, sessionOwnedByAnother, SHARED_SIGN_IN_WARNING, sharingDisabledDecision, SHARING_UNKNOWN_TEXT, SHARING_DISABLED_BY_IDENTITY_POLICY,
+    normalizeBindableIdentities, defaultIdentityIdOf,
     identityOptionsForSelection, sessionBoundToNonDefaultIdentity, defaultBindableIdentityId, sessionIdentityLabel, identityPickerView } from "./identity-ui.js";
 export { CONNECTED_SESSIONS_TEXT, connectedSessionsView } from "./identity-connected-sessions.js";
 export { isThemeLight, isThemeSurfaceLight } from "./themes/helpers.js";

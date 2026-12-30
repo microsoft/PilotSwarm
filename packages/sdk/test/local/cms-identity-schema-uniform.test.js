@@ -273,7 +273,7 @@ describe("one CMS schema for everyone: the identity migrations are inert with th
             expect(await catalog.getSessionIdentity(other)).toBeNull();
 
             const tables = ["identity_token_requests", "identity_token_handoffs", "identity_tokens", "identity_token_waiting",
-                "identity_token_generations", "identity_token_owner_generations", "identity_tool_calls", "identity_eligibility"];
+                "identity_token_generations", "identity_token_owner_generations", "identity_eligibility"];
             for (const table of tables) {
                 const { rows: [{ present }] } = await pool.query(`SELECT to_regclass($1) IS NOT NULL AS present`, [`${S}.${table}`]);
                 expect(present, table).toBe(true);

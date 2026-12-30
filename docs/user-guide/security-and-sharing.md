@@ -152,7 +152,7 @@ share it. An administrator sees it only if you share it with them.
 - A person with **read** access sees the conversation, including what the session read with your sign-in.
 - A person with **write** access can make the session act with your sign-in, also where you already pressed Allow.
   Access says so where you give it. They can also add files, as in any session shared to write. Give write access only to people you would let act for you.
-- New sign-in requests still come to you alone. Your connected sessions, the **Your sign-in** tab, settings, files,
+- New sign-in requests still come to you alone. Your connected sessions, settings, files,
   deletion and sharing stay yours. Public canvas links are not available.
 
 To end this, remove each person's share and set general access to private. Private alone does not remove a person's share. To stop the sign-in itself, open **Connected sessions**.
@@ -268,66 +268,13 @@ existing collaborative stamp, explicitly share/update the session trees that
 should remain collaborative, or leave enforcement disabled while owners make
 that transition.
 
-## Audit of calls made as you
+## Records of calls made as you
 
 In an owner-bound session, a tool that acts as you (one that declares
-`identityCredential: "user"`) sends your delegated token to the service. The deployment decides whether
-PilotSwarm also keeps its own record of each such call, with the worker setting
-`PILOTSWARM_IDENTITY_TOOL_AUDIT`:
-
-| Value | Meaning |
-|---|---|
-| unset or `off` | No internal per-call audit. No row is written for any call: chat, agent step or Workflow script step. The only records are the services' own audit logs (under your name) and the worker's `[identity] ...` log line. |
-| `on` | One row per call in the `identity_tool_calls` table. |
-
-Any other value, a blank one included, stops the worker at startup with
-`IDENTITY_TOOL_AUDIT_INVALID`, naming the setting.
-
-With the audit on, each row names:
-
-- you (provider and subject) and the root of your session tree;
-- the session whose tool ran: your chat session, an agent step's session, or
-  the Workflow's session for a script step;
-- for a Workflow script step, also its run, node execution and step;
-- the tool, the service (the resource key from `PILOTSWARM_IDENTITY_TOKEN_RESOURCES`), the start and end time;
-- the outcome: `attempt` while the call runs, then `ok`, `HTTP_<status>`, an
-  error code, or `IDENTITY_OUTCOME_UNKNOWN` when the request left and no answer
-  came back. A call refused before it is sent gets one row with the refusal's
-  code.
-
-Each row also holds the call's base URL (scheme, host and path, at most 512
-characters). A row never holds a token, a header, the
-query string, the request body or the result. The row is written before the call is sent; if it
-cannot be written, nothing is sent. If the audit is on and the deployment has
-no audit table, calls made as you are refused rather than run unaudited.
-
-Row-level security limits reads to the owner's own rows, and lets a row change
-only from `attempt` to its final outcome, once. The portal's read also names the
-owner in its own query, so a database login that bypasses row security still
-reads only that owner's rows.
-
-### Seeing the calls made as you
-
-In the portal, an owner-bound session's Inspector has an **As you** tab. It lists
-the calls made as you anywhere in that session's tree (the session, its agent
-steps and its Workflow script steps), newest first, at most 200. Each line shows:
-
-- when the call started and ended (in your own time zone; "Running" while it is still out);
-- the tool;
-- the target host only, never the path or query of the address;
-- the service (the resource key);
-- the outcome;
-- the Workflow step, for a script step's call.
-
-It never shows arguments, request or response bodies, tokens, URL paths, call
-ids or owner fields. Only you see the tab: anyone else, admins included, gets
-"not found" for the session, and a session that does not run as you has no such
-list. The tab reads the API operation `listIdentityToolCalls`
-(`GET /api/v1/sessions/:sessionId/identity-tool-calls`), which answers the same
-fields with the same rules.
-
-With `PILOTSWARM_IDENTITY_TOOL_AUDIT` unset or `off`, no row is written, so the
-list stays empty: "No calls made as you in this session yet."
+`identityCredential: "user"`) sends your delegated token to the service. The
+records of such a call are the service's own audit log, under your name, and the
+worker's `[identity] ...` log line, which names the tool, the service, the
+session and the status, never the token, the address or the content.
 
 ## Delegated tools and credentials
 

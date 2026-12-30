@@ -467,29 +467,6 @@ test("R09 a session shows its bound identity read-only: the label from the last 
     assert.equal(typeof controller.setSessionIdentityBinding, "undefined", "the binding has no edit control");
 });
 
-test("R10 the As you tab follows a non-default binding, not the old user mode alone", async () => {
-    const { controller, store } = makeController({
-        listIdentityToolCalls: async () => ({ rows: [] }),
-        sessions: [
-            { sessionId: "nd", title: "Bound", status: "idle", owner: ALICE, identityId: "id-personal", identityMode: "user" },
-            { sessionId: "rb", title: "Robot", status: "idle", owner: ALICE, identityId: "id-team", identityMode: "default" },
-            { sessionId: "df", title: "Default", status: "idle", owner: ALICE, identityId: "id-base" },
-            { sessionId: "lm", title: "Legacy", status: "idle", owner: ALICE, identityId: "@legacy-managed" },
-        ],
-    });
-    await controller.refreshSessions();
-    await controller.refreshBindableIdentities();
-    const state = store.getState();
-    const defaultId = ui.defaultBindableIdentityId(state);
-    assert.equal(defaultId, "id-base");
-    const visible = (id) => ui.identityToolCallsTabVisible(state.sessions.byId[id], controller.transport, defaultId);
-    assert.equal(visible("nd"), true, "uses its owner's sign-in");
-    assert.equal(visible("rb"), false, "another non-default identity makes no sign-in calls");
-    assert.equal(visible("df"), false, "bound to the default identity");
-    assert.equal(visible("lm"), false, "a legacy managed row");
-    assert.equal(ui.identityToolCallsTabVisible({ identityMode: "user" }, controller.transport, defaultId), true, "user mode still counts");
-});
-
 const settle = async (check) => {
     for (let i = 0; i < 100 && !check(); i += 1) await new Promise((resolve) => setImmediate(resolve));
     assert.ok(check(), "settled");
@@ -633,7 +610,4 @@ test("R20 the picker applies each identity's own limits; an identity the row doe
     assert.deepEqual(enabled({ kind: "workflow", runAsMe: { eligible: true, reason: null, identities: {} } }), ["base", "robot", "mine", "other"]);
     assert.deepEqual(enabled({ kind: "agent", runAsMe: off }), ["base"], "an older server's one answer covers them all");
     assert.deepEqual(enabled({ kind: "agent", runAsMe: { ...off, identities: { base: off } } }), ["robot", "mine", "other"], "a default with limits follows them too");
-    const transport = { listIdentityToolCalls: async () => [] };
-    assert.equal(ui.identityToolCallsTabVisible({ identityMode: "default", identityId: "robot" }, transport, "base"), false, "an ordinary identity makes no sign-in calls");
-    assert.equal(ui.identityToolCallsTabVisible({ identityMode: "user", identityId: "mine" }, transport, "base"), true);
 });

@@ -37,11 +37,6 @@ import { registerStampTool } from "./identity-tool-policy.js";
 import type { IdentitySecret } from "./identity-secret-redaction.js";
 import { identityBaseUrl } from "./identity-base-url.js";
 import type { IdentitySendGate } from "./identity-sessions.js";
-import {
-    IDENTITY_AUDIT_UNAVAILABLE, createIdentityToolAudit, identityAuditWho, identityToolAuditFromEnv, identityToolOutcome,
-    type IdentityToolAudit, type IdentityToolAuditMode, type IdentityToolCallStore, type IdentityToolCallTrack,
-    type IdentityToolCallWorkflowContext,
-} from "./identity-tool-audit.js";
 
 export const IDENTITY_TOKEN_UNAVAILABLE = "IDENTITY_TOKEN_UNAVAILABLE";
 export const IDENTITY_TOOL_NOT_SUPPORTED = "IDENTITY_TOOL_NOT_SUPPORTED";
@@ -103,7 +98,7 @@ export interface IdentityUserFetchRequest {
     audience: string;
     /** Internal exact target binding. Host relay code sets it to prevent a second audience lookup. */
     resourceKey?: string;
-    /** For the approval card and the audit: a route template, a short target and whether the call only reads. */
+    /** For the approval card: a route template, a short target and whether the call only reads. */
     describe?: IdentityTokenCallDescription & {
         /** The approval text the owner sees, at most 200 characters. */
         action?: string;
@@ -143,7 +138,7 @@ export type IdentityUserFetch = (
     init?: IdentityUserFetchInit,
 ) => Promise<Response>;
 
-/** Options of one token request: the call it is for (approval card and audit only), the caller's abort, deferred approval. */
+/** Options of one token request: the call it is for (approval card only), the caller's abort, deferred approval. */
 export interface IdentityUserGetTokenOptions {
     /** The HTTP method the tool will send with the token (shown on the approval card). */
     method?: string;
@@ -252,8 +247,6 @@ export interface IdentityUserFetchOptions {
     fetch?: typeof fetch;
     timeoutMs?: number;
     log?: (message: string) => void;
-    /** The one writer of identity_tool_calls; null or absent when PILOTSWARM_IDENTITY_TOOL_AUDIT is off. */
-    audit?: IdentityToolAudit | null;
 }
 
 function invocationSessionId(invocation: any): string {
@@ -281,48 +274,6 @@ function linkSendGateStop(gate: IdentitySendGate | null, controller: AbortContro
 function sendGateStopped(gate: IdentitySendGate | null): boolean {
     return gate?.signal?.aborted === true;
 }
-
-/** The Workflow script step's context bound by the host's entry point, or null (a chat or agent-step call). */
-function workflowContextOf(invocation: any): IdentityToolCallWorkflowContext | null {
-    const w = invocation?.identityWorkflow;
-    return w && typeof w === "object" && typeof w.runId === "string" && typeof w.nodeExecutionId === "string"
-        && Number.isInteger(w.step) ? { runId: w.runId, nodeExecutionId: w.nodeExecutionId, step: w.step } : null;
-}
-
-/**
- * One delegated call under the audit. The attempt row is written inside the call, after the identity check and
- * before the token is read (a failed write sends nothing); the row is settled here once the call ends: "ok" for a 2xx
- * answer, HTTP_<status> for another answer, or the error's code. A refusal writes one row with its code.
- */
-async function auditedIdentityCall<T>(
-    audit: IdentityToolAudit | null | undefined, invocation: any, tool: string, resource: string, rawUrl: unknown,
-    resolveIdentity: (sessionId: string) => Promise<IdentityTreeInfo | null>,
-    run: (track: IdentityToolCallTrack | null) => Promise<T>,
-): Promise<T> {
-    if (!audit) return run(null);
-    const sessionId = invocationSessionId(invocation);
-    const track = audit.track({
-        sessionId, tool, resource, baseUrl: identityBaseUrl(rawUrl) || null, workflow: workflowContextOf(invocation),
-        resolveOwner: async () => identityAuditWho(sessionId ? await resolveIdentity(sessionId) : null),
-    });
-    let res: T;
-    try {
-        res = await run(track);
-    } catch (err: any) {
-        await track.finish(identityToolOutcome(err?.code));
-        throw err;
-    }
-    await track.finish(res instanceof Response && !res.ok ? `HTTP_${res.status}` : "ok");
-    return res;
-}
-
-/** The attempt row, before the token is read. */
-async function auditAttempt(track: IdentityToolCallTrack | null, identity: IdentityTreeInfo, fail: () => Error): Promise<void> {
-    if (!track) return;
-    track.identify(identity as any);
-    try { await track.attempt(); } catch { throw fail(); }
-}
-
 
 const TOOL_NAME = /^[A-Za-z0-9_.-]{1,64}$/;
 const METHOD = /^[A-Z]{1,16}$/;
@@ -380,16 +331,16 @@ async function cappedResponse(res: Response, maxBytes: number, abort: () => void
 /**
  * The one user-token call path. Order of checks, each failing closed before anything is sent: the audience is a
  * configured resource, URL (https, no userinfo, no port in the written authority), headers, caller abort, rate,
- * identity tree, audit attempt, token configuration, broker token, deadline, dispatch check, deadline again. Then
- * exactly one request with the bearer token: no retry, no redirect, no other credential. The approval card and the
- * audit row get the call's base URL and the tool's description only: no query, no body.
+ * identity tree, token configuration, broker token, deadline, dispatch check, deadline again. Then
+ * exactly one request with the bearer token: no retry, no redirect, no other credential. The approval card
+ * gets the call's base URL and the tool's description only: no query, no body.
  */
 export function createIdentityUserFetch(options: IdentityUserFetchOptions)
     : (invocation: any) => IdentityToolContext["userFetch"] {
     return createIdentityUserAccess(options).userFetchFor;
 }
 
-/** userFetch and getToken for one invocation, sharing the identity, broker and audit checks. */
+/** userFetch and getToken for one invocation, sharing the identity and broker checks. */
 export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
     userFetchFor: (invocation: any) => IdentityUserFetch;
     getTokenFor: (invocation: any) => IdentityUserGetToken;
@@ -445,7 +396,7 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
             throw new Err(code, `This deployment has no user-token resource for that audience; nothing was sent. ${IDENTITY_NEXT_ENABLE_TOKENS}`);
         }
     };
-    const once = async (invocation: any, track: IdentityToolCallTrack | null, resource: IdentityTokenResource,
+    const once = async (invocation: any, resource: IdentityTokenResource,
         request: IdentityUserFetchRequest, rawUrl: string, init: IdentityUserFetchInit): Promise<Response> => {
         const sessionId = invocationSessionId(invocation);
         const gate = sendGateOf(invocation);
@@ -483,7 +434,6 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
             || !ownerTokenIdentityValid(identity)) {
             throw new Err(IDENTITY_TOKEN_NOT_IDENTITY_TREE, "The owner's token is only used in the owner's own owner-bound session; nothing was sent.");
         }
-        await auditAttempt(track, identity, () => new Err(IDENTITY_AUDIT_UNAVAILABLE, "The call's audit record could not be written; nothing was sent."));
         // The complete token configuration is checked again at every call, before the broker opens anything.
         try { identityTokenConfigFromEnv(env, { providers }); } catch (err: any) {
             const code = typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_KEY_PROVIDER_REFUSED;
@@ -587,7 +537,6 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
         }
         let res: Response;
         if (gate) gate.state = "dispatched";
-        track?.dispatched();
         try {
             const body = init.body ?? undefined;
             res = await fetchImpl(url.toString(), body !== undefined
@@ -598,19 +547,18 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
             throw new Err(IDENTITY_DELEGATED_REQUEST_FAILED, `The ${label} request did not complete.`);
         }
         if (gate) gate.state = "answered";
-        track?.answered();
         // The body is read here under the cap, with the timeout and the caller's abort still in force.
         try {
             res = await cappedResponse(res, maxBytes, () => controller.abort());
         } finally {
             release();
         }
-        // Audit, server side only: which identity answered. No token, URL argument or body.
+        // The operator's log: which identity answered. No token, URL argument or body.
         log(`[identity] ${toolName} identity=user-delegated resource=${resource.key} session=${sessionId.replace(/[^A-Za-z0-9-]/g, "").slice(0, 64)} status=${res.status}`);
         return res;
     };
     /** The token path: the same checks as a send, up to and including the dispatch check, then the bearer token itself. */
-    const tokenOnce = async (invocation: any, track: IdentityToolCallTrack | null, resource: IdentityTokenResource,
+    const tokenOnce = async (invocation: any, resource: IdentityTokenResource,
         request: IdentityUserFetchRequest, opts: IdentityUserGetTokenOptions): Promise<IdentityUserAccessToken> => {
         const sessionId = invocationSessionId(invocation);
         const gate = sendGateOf(invocation);
@@ -631,7 +579,6 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
             || !ownerTokenIdentityValid(identity)) {
             throw new Err(IDENTITY_TOKEN_NOT_IDENTITY_TREE, "The owner's token is only used in the owner's own owner-bound session; nothing was sent.");
         }
-        await auditAttempt(track, identity, () => new Err(IDENTITY_AUDIT_UNAVAILABLE, "The call's audit record could not be written; nothing was sent."));
         try { identityTokenConfigFromEnv(env, { providers }); } catch (err: any) {
             const code = typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_KEY_PROVIDER_REFUSED;
             throw new Err(code, `User tokens are not configured on this worker; nothing was sent. ${IDENTITY_NEXT_ENABLE_TOKENS}`);
@@ -694,9 +641,7 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
             if (sendGateStopped(gate)) throw new Err(IDENTITY_SCRIPT_STOPPED, "The call was stopped; nothing was sent.");
             if (controller.signal.aborted) throw cancelled();
             if (expiresAt <= Date.now()) throw expired(label);
-            track?.dispatched();
-            track?.answered();
-            log(`[identity] ${toolName} identity=user-delegated resource=${resource.key} session=${sessionId.replace(/[^A-Za-z0-9-]/g, "").slice(0, 64)} token=issued`);
+                    log(`[identity] ${toolName} identity=user-delegated resource=${resource.key} session=${sessionId.replace(/[^A-Za-z0-9-]/g, "").slice(0, 64)} token=issued`);
             return { token: bearer, expiresOnTimestamp: expiresAt };
         } finally {
             opts.signal?.removeEventListener("abort", onCallerAbort);
@@ -706,13 +651,11 @@ export function createIdentityUserAccess(options: IdentityUserFetchOptions): {
     return {
         userFetchFor: (invocation: any) => async (request: IdentityUserFetchRequest, rawUrl: string, init: IdentityUserFetchInit = {}) => {
             const resource = resourceFor(request);
-            return auditedIdentityCall(options.audit, invocation, toolNameOf(invocation), resource.key, rawUrl, options.resolveIdentity,
-                (track) => once(invocation, track, resource, request, rawUrl, init));
+            return once(invocation, resource, request, rawUrl, init);
         },
         getTokenFor: (invocation: any) => async (request: IdentityUserFetchRequest, opts: IdentityUserGetTokenOptions = {}) => {
             const resource = resourceFor(request);
-            return auditedIdentityCall(options.audit, invocation, toolNameOf(invocation), resource.key, opts.url ?? "", options.resolveIdentity,
-                (track) => tokenOnce(invocation, track, resource, request, opts));
+            return tokenOnce(invocation, resource, request, opts);
         },
     };
 }
@@ -721,25 +664,18 @@ export interface IdentityTokenToolsCatalog {
     identityTokenStore?(): IdentityTokenStore;
     recordEvents(sessionId: string, events: { eventType: string; data: unknown }[]): Promise<void>;
     getSessionIdentity(sessionId: string): Promise<IdentityTreeInfo | null>;
-    /** Required when PILOTSWARM_IDENTITY_TOOL_AUDIT is on (migration 0127). */
-    identityToolCallStore?(): IdentityToolCallStore;
 }
 
 /** Wraps a tool handler so it runs with the owner's `userFetch`. Created only by createIdentityUserDelegation. */
 export type IdentityToolDelegate = (
     handler: (args: any, invocation: any) => any,
     durableSessionId?: string,
-    /**
-     * sendGate: a Workflow script step's stop signal and send state; workflow: its run, node execution and step for the
-     * audit row. Both are bound only by the host's entry point.
-     */
-    opts?: { sendGate?: IdentitySendGate; workflow?: IdentityToolCallWorkflowContext; toolName?: string },
+    /** sendGate: a Workflow script step's stop signal and send state, bound only by the host's entry point. */
+    opts?: { sendGate?: IdentitySendGate; toolName?: string },
 ) => (args: any, invocation: any) => Promise<any>;
 
 export interface IdentityUserDelegation {
     delegate: IdentityToolDelegate;
-    /** The one writer of identity_tool_calls, or null when the setting is off. */
-    audit?: IdentityToolAudit | null;
 }
 
 /**
@@ -755,14 +691,11 @@ export function createIdentityUserDelegation(options: {
     log?: (message: string) => void;
     fetch?: typeof fetch;
     brokerOptions?: Partial<Pick<IdentityTokenBrokerOptions, "now" | "sleep" | "pollMs" | "approvalTimeoutMs" | "onSignInExpired" | "onApprovalWaiting">>;
-    /** PILOTSWARM_IDENTITY_TOOL_AUDIT as the worker resolved it; read from env when absent (a malformed value throws). */
-    toolAudit?: IdentityToolAuditMode;
     /** A broker in place of the worker's own (for a deployment with its own token endpoint). */
     broker?: IdentityUserFetchOptions["broker"];
 }): IdentityUserDelegation | null {
     const env = options.env ?? process.env;
     const providers = options.providers ?? delegatedCredentialProviders;
-    const auditMode = options.toolAudit ?? identityToolAuditFromEnv(env);
     const catalog = options.catalog;
     if (!identitySessionsEnabled(env) || !catalog || typeof catalog.identityTokenStore !== "function") return null;
     const log = options.log ?? ((message: string) => console.warn(message));
@@ -794,19 +727,8 @@ export function createIdentityUserDelegation(options: {
         recordEvent: (sessionId, event) => catalog.recordEvents(sessionId, [event]),
         env,
     });
-    // One writer for every delegated call; none when the setting is off.
-    let audit: IdentityToolAudit | null = null;
-    if (auditMode === "on") {
-        const store = (catalog as IdentityTokenToolsCatalog).identityToolCallStore?.();
-        if (!store) {
-            log(`[identity] user-token delegation not enabled: ${IDENTITY_AUDIT_UNAVAILABLE} (the tool-call audit is on but this catalog has no audit table).`);
-            return null;
-        }
-        audit = createIdentityToolAudit(store);
-    }
     const { userFetchFor, getTokenFor } = createIdentityUserAccess({
         broker,
-        audit,
         resolveIdentity: (sessionId) => catalog.getSessionIdentity(sessionId),
         env,
         providers,
@@ -815,8 +737,8 @@ export function createIdentityUserDelegation(options: {
     });
     const storage = identityToolContextStorage();
     const delegate: IdentityToolDelegate = (handler, durableSessionId, opts) => async (args, invocation) => {
-        // The gate, the Workflow context and the tool name come only from the host's entry point, never from the invocation.
-        const bound: any = { ...(invocation ?? {}), sendGate: opts?.sendGate, identityWorkflow: opts?.workflow };
+        // The gate and the tool name come only from the host's entry point, never from the invocation.
+        const bound: any = { ...(invocation ?? {}), sendGate: opts?.sendGate };
         if (typeof opts?.toolName === "string") bound.toolName = opts.toolName;
         if (durableSessionId) bound.durableSessionId = durableSessionId;
         // The tree's logical identity, for a tool that selects its credential by identity (getCredential(identity)).
@@ -832,7 +754,7 @@ export function createIdentityUserDelegation(options: {
         return storage.run(context, () => handler(args, { ...(invocation ?? {}), identity }));
     };
     trustIdentityToolDelegate(delegate, IDENTITY_USER_FETCH_BINDING);
-    return { delegate, audit };
+    return { delegate };
 }
 
 /**
@@ -857,7 +779,7 @@ export function attachIdentityToolDelegates(tools: Iterable<Tool<any>>, delegati
         const delegate = delegation?.delegate;
         if (delegate && trustedIdentityDelegateBinding(delegate) === IDENTITY_USER_FETCH_BINDING) {
             const name = t.name;
-            // The tool's own name is bound into every invocation, for the approval card, the audit and the rate limit.
+            // The tool's own name is bound into every invocation, for the approval card and the rate limit.
             const bound: IdentityToolDelegate = (handler, durableSessionId, opts) => delegate(handler, durableSessionId, { ...(opts ?? {}), toolName: name });
             trustIdentityToolDelegate(bound, IDENTITY_USER_FETCH_BINDING);
             t.identityDelegate = bound;

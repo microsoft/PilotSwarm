@@ -5,7 +5,7 @@
  *
  *   - "user":  the tool is offered to Run-as-me sessions in every context (root, sub-agent, Workflow agent step, script
  *              step) and acts as the owner through ctx.userFetch only: the broker is asked for the configured resource,
- *              the token is attached as a bearer header, the card and the audit row show the base URL only, a broker
+ *              the token is attached as a bearer header, the card shows the base URL only, a broker
  *              refusal or an expired token sends nothing, the tool's rate limit is applied, and a stamp credential is
  *              never read. Without a trusted delegate the call is refused with IDENTITY_SESSION_DENIED.
  *   - "stamp": the tool uses the deployment's own credential, so a Run-as-me session refuses it in every context with
@@ -27,7 +27,6 @@ import {
     toolCredentialClass,
 } from "../../dist/identity-tool-policy.js";
 import { createIdentityScriptToolCaller } from "../../dist/workflow/identity-script-tools.js";
-import { createMemoryIdentityToolCallStore } from "../../dist/identity-tool-audit.js";
 import { identityTokenCallContext } from "../../dist/identity-token-broker.js";
 import { foundryBearerTokenProvider } from "../../dist/foundry-credentials.js";
 import { AnthropicWifCredentials } from "../../dist/wif-credentials.js";
@@ -48,7 +47,6 @@ const IDENTITIES = {
 };
 const BASE_ENV = Object.freeze({
     ...fixtureKeyProviderEnv(),
-    PILOTSWARM_IDENTITY_TOOL_AUDIT: "on",
 });
 const CONTEXT_KEY = Symbol.for("pilotswarm.identityToolContext");
 const USER_TOOL = "example_rest";
@@ -72,12 +70,11 @@ function fakeBroker(calls, { brokerError = null, expiresIn = 3_600_000 } = {}) {
     };
 }
 
-function makeCatalog(store) {
+function makeCatalog() {
     return {
         identityTokenStore: () => ({}),
         recordEvents: async () => {},
         getSessionIdentity: async (id) => IDENTITIES[id] ?? null,
-        identityToolCallStore: () => store,
     };
 }
 
@@ -116,25 +113,24 @@ function makeTools(calls) {
 /** One worker assembly; `delegated: false` is a worker without user tokens. */
 function assemble({ delegated = true, brokerError = null, expiresIn } = {}) {
     const calls = { broker: [], fetch: [], stampReads: 0, stampProbe: [], cluster: 0, ran: [] };
-    const store = createMemoryIdentityToolCallStore();
     const fakeFetch = async (url, init) => {
         calls.fetch.push({ url: String(url), authorization: new Headers(init?.headers).get("authorization"), redirect: init?.redirect });
         return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } });
     };
     const delegation = delegated
         ? userFetchModule.createIdentityUserDelegation({
-            catalog: makeCatalog(store), env: BASE_ENV, fetch: fakeFetch, broker: fakeBroker(calls, { brokerError, expiresIn }), log: () => {} })
+            catalog: makeCatalog(), env: BASE_ENV, fetch: fakeFetch, broker: fakeBroker(calls, { brokerError, expiresIn }), log: () => {} })
         : null;
     if (delegated) assert.ok(delegation, "the worker delegation is built");
     const tools = makeTools(calls);
     const attached = userFetchModule.attachIdentityToolDelegates(Object.values(tools), delegation);
     assert.equal(attached, delegated ? 1 : 0, "only the user tool gets a delegate");
-    return { calls, store, tools, delegation };
+    return { calls, tools, delegation };
 }
 
 function invoker(tool, context, delegation) {
     if (context === "script-step") {
-        const call = createIdentityScriptToolCaller({ ownerTool: (n) => (n === tool.name ? tool : null), audit: delegation?.audit ?? null }, {
+        const call = createIdentityScriptToolCaller({ ownerTool: (n) => (n === tool.name ? tool : null) }, {
             catalog: { getSessionIdentity: async (id) => IDENTITIES[id] ?? null }, parentSessionIdOf: async () => ROOT,
             workflowSessionId: SESSION, runId: "run-1", revision: 1, irSha256: "ir-1", nodeExecutionId: "nx-1", step: 1,
             signal: new AbortController().signal,
@@ -174,8 +170,8 @@ function assertNotRun(calls) {
 
 const CASES = [];
 for (const context of IDENTITY_TOOL_CONTEXTS) {
-    CASES.push([`user × ${context}: broker resource, bearer, base-URL card and audit, no stamp`, async () => {
-        const { calls, store, tools, delegation } = assemble();
+    CASES.push([`user × ${context}: broker resource, bearer, base-URL card, no stamp`, async () => {
+        const { calls, tools, delegation } = assemble();
         const out = await run(invoker(tools.user, context, delegation));
         assert.equal(out.status, 200, JSON.stringify(out));
         assert.equal(calls.broker.length, 1);
@@ -189,15 +185,11 @@ for (const context of IDENTITY_TOOL_CONTEXTS) {
         const card = identityTokenCallContext({ displayName: "Example API" }, calls.broker[0].call);
         assert.equal(card.baseUrl, BASE_URL, "the card shows the base URL");
         assert.equal(card.maskedCall, "POST /v1/items/{id}", "the card shows the route template");
-        const rows = store.calls;
-        assert.equal(rows.length, 1, "one audit row");
-        assert.equal(rows[0].baseUrl, BASE_URL, "the audit row shows the base URL");
-        assert.equal(rows[0].outcome, "ok");
-        const shown = JSON.stringify({ card, rows });
-        assert.equal(shown.includes("?"), false, "no query string on the card or the audit row");
+        const shown = JSON.stringify(card);
+        assert.equal(shown.includes("?"), false, "no query string on the card");
         assert.equal(shown.includes("secret-query-text"), false, "no query text");
         assert.equal(shown.includes(BODY_TEXT), false, "no body text");
-        assert.equal(shown.includes(CANARY) || JSON.stringify(out).includes(CANARY), false, "no token in the card, row or result");
+        assert.equal(shown.includes(CANARY) || JSON.stringify(out).includes(CANARY), false, "no token in the card or result");
         assertNoStamp(calls);
     }]);
     for (const code of ["IDENTITY_TOKEN_REVOKED", "IDENTITY_SIGNIN_EXPIRED"]) {
@@ -297,7 +289,7 @@ test("CRED-DECL the attached delegate is trusted, bound to the tool; the handler
     const tools = makeTools(calls);
     const handler = tools.user.handler;
     const delegation = userFetchModule.createIdentityUserDelegation({
-        catalog: makeCatalog(createMemoryIdentityToolCallStore()), env: BASE_ENV, broker: fakeBroker(calls), log: () => {} });
+        catalog: makeCatalog(), env: BASE_ENV, broker: fakeBroker(calls), log: () => {} });
     assert.equal(userFetchModule.attachIdentityToolDelegates([tools.user, tools.stamp, tools.plain], delegation), 1);
     assert.equal(typeof tools.user.identityDelegate, "function");
     assert.notEqual(tools.user.identityDelegate, delegation.delegate, "a per-tool delegate, bound to the tool's name");
@@ -325,7 +317,7 @@ test("CRED-DECL a name with another class never becomes a user tool; a user tool
     const platform = { name: "list_sessions", identityCredential: "user", handler: async () => ({}) };
     const stampLater = { name: STAMP_TOOL, identityCredential: "user", handler: async () => ({}) };
     const delegation = userFetchModule.createIdentityUserDelegation({
-        catalog: makeCatalog(createMemoryIdentityToolCallStore()), env: BASE_ENV,
+        catalog: makeCatalog(), env: BASE_ENV,
         broker: fakeBroker({ broker: [] }), log: () => {} });
     assert.equal(userFetchModule.attachIdentityToolDelegates([canvas, platform, stampLater], delegation), 0);
     for (const t of [canvas, platform, stampLater]) assert.equal(t.identityDelegate, undefined, t.name);
@@ -357,7 +349,7 @@ test("CRED-DECL a name with another class never becomes a user tool; a user tool
 
 test("CRED-DECL a second user tool with the same name in one batch gets nothing", () => {
     const delegation = userFetchModule.createIdentityUserDelegation({
-        catalog: makeCatalog(createMemoryIdentityToolCallStore()), env: BASE_ENV, broker: fakeBroker({ broker: [] }), log: () => {} });
+        catalog: makeCatalog(), env: BASE_ENV, broker: fakeBroker({ broker: [] }), log: () => {} });
     const first = { name: "example_query", identityCredential: "user", handler: async () => ({}) };
     const second = { name: "example_query", identityCredential: "user", handler: async () => ({}), identityDelegate: () => {} };
     assert.equal(userFetchModule.attachIdentityToolDelegates([first, second], delegation), 1);
@@ -402,7 +394,7 @@ test("CRED-NORMAL a regular session is unaffected: every tool runs its own handl
 // ── Delegation preconditions ──
 
 test("CRED-DELEG no delegation without the flag, the catalog token store, a key provider and token resources", () => {
-    const catalog = makeCatalog(createMemoryIdentityToolCallStore());
+    const catalog = makeCatalog();
     const broker = fakeBroker({ broker: [] });
     const make = (over) => userFetchModule.createIdentityUserDelegation({ log: () => {}, broker, catalog, env: BASE_ENV, ...over });
     assert.ok(make({}));
@@ -415,7 +407,6 @@ test("CRED-DELEG no delegation without the flag, the catalog token store, a key 
     const noResources = { ...BASE_ENV };
     delete noResources.PILOTSWARM_IDENTITY_TOKEN_RESOURCES;
     assert.equal(make({ env: noResources }), null, "no token resources");
-    assert.equal(make({ catalog: { ...catalog, identityToolCallStore: undefined } }), null, "audit on without an audit table");
 });
 
 // ── All or nothing: stamp credential sources ──

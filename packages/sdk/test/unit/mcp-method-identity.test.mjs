@@ -29,7 +29,6 @@ import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
 import { withGrant } from "../helpers/mcp-grants.mjs";
 
 const relayModule = await import("../../dist/identity-mcp-relay.js");
-const audit = await import("../../dist/identity-tool-audit.js");
 const userFetch = await import("../../dist/identity-user-fetch.js");
 
 const OWNER = Object.freeze({ provider: "entra", subject: "oid-owner" });
@@ -141,7 +140,6 @@ async function wire(t, { token = GOOD_TOKEN, stored = { mode: "user", identity: 
         identityTokenStore: () => tokens,
         recordEvents: async () => {},
         getSessionIdentity: async (sessionId) => ({ rootSessionId: ROOT, provider: OWNER.provider, subject: OWNER.subject, sessionId, ...storedIdentity.current }),
-        identityToolCallStore: () => audit.createMemoryIdentityToolCallStore(),
     };
     const env = { ...fixtureKeyProviderEnv(), PILOTSWARM_IDENTITY_SESSIONS: "1", PILOTSWARM_IDENTITY_TOKEN_RESOURCES: tokenResources() };
     const fetch = async (input, init) => {

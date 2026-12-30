@@ -973,16 +973,13 @@ export const IDENTITY_UNDELEGATED_TOOL = Symbol.for("pilotswarm.identity.undeleg
  */
 export function openIdentityOwnerTokenTool<T extends { name: string; handler?: (...args: any[]) => any }>(
     tool: T, durableSessionId: string | undefined,
-    opts?: { sendGate?: IdentitySendGate; workflow?: { runId: string; nodeExecutionId: string; step: number } },
+    opts?: { sendGate?: IdentitySendGate },
 ): T {
     const name = safeToolName(tool?.name);
     const delegate = (tool as any)?.identityDelegate;
     if (isIdentityOwnerTokenTool(tool?.name) && trustedDelegateFor(tool, delegate) && typeof tool.handler === "function") {
-        const handler = opts?.sendGate || opts?.workflow
-            ? delegate(tool.handler, durableSessionId, {
-                ...(opts.sendGate ? { sendGate: opts.sendGate } : {}),
-                ...(opts.workflow ? { workflow: opts.workflow } : {}),
-            })
+        const handler = opts?.sendGate
+            ? delegate(tool.handler, durableSessionId, { sendGate: opts.sendGate })
             : delegate(tool.handler, durableSessionId);
         return { ...tool, handler };
     }

@@ -880,8 +880,6 @@ export function createInitialState({ mode = "local", branding = null, docs = nul
         // The identities a new session may bind, as last read from the server (normalized, default first). The
         // picker reads them on every open; bound sessions read their labels from here. error: the last read's failure.
         bindableIdentities: { items: null, error: null, fetchedAt: 0 },
-        // Inspector "As you": per owner-bound session, the calls made as the owner. Display fields only.
-        identityToolCalls: { bySessionId: {} },
         admin: {
             // Whether the Admin Console is taking over the workspace and
             // hiding the session/chat panes. Persisted only in-memory.

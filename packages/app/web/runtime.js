@@ -1,5 +1,4 @@
 import { NodeSdkTransport } from "pilotswarm/host";
-import { identityToolCallView } from "pilotswarm-sdk";
 import { sessionToolsSandboxForViewer, systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, IDENTITY_TOOL_NOT_SUPPORTED, identitySessionsEnabled, assertNoUserSessionSettings, RESTRICTIVE_IDENTITY_FEATURES, registeredIdentityFeatures, ownerBoundIdentitiesFeatures, ownerBoundIdentityIds, canvasScriptIdentityIds, runAsMeEligibilityFromSnapshot, identityAgentLimit, runAsMeCopyKey, WORKFLOWS_NOT_AS_YOU } from "pilotswarm-sdk";
 import { isRestrictedClient, personSignedIn } from "./auth/client-restriction.js";
 import { discoveryContext, identityRegistry, sealIdentityRegistry, legacyIdentityPins, DEFAULT_IDENTITY_MODE, identitySharingFor, sharingRefusalFor, SharingDisabledError, identityBindError, identityCreateRefusal, IDENTITY_BIND_CHECK_UNAVAILABLE } from "pilotswarm-sdk";
@@ -266,8 +265,6 @@ const ENFORCED_NEW_METHODS = new Set(["updateWorkflow", "sendWorkflowInput", "re
     "saveSessionWorkflowDefinition", "startSessionWorkflowDefinition", "deleteSessionWorkflowDefinition",
     // Stage 2.3: a person's Make a copy and newer package version.
     "copySessionWorkflowDefinition", "updateSessionWorkflowPackage",
-    // M5-02: the identity owner's view of the calls made as them.
-    "listIdentityToolCalls",
     // Durable signals & capability webhook endpoints: always enforce session ownership/write access
     // and fleet-wide metrics admin gate regardless of ownership dark-launch mode.
     "raiseSignal", "getSessionSignalState", "createSignalEndpoint", "listSignalEndpoints", "getWebhookMetrics"]);
@@ -1143,34 +1140,6 @@ export class PortalRuntime {
                     });
                 }),
             };
-        } catch (error) {
-            throw this._identityTokenFailure(error);
-        }
-    }
-
-    /**
-     * Identity sessions: the calls made as the owner in one session's tree, as identityToolCallView shows them. The
-     * same checks as a token call: the identity flag, then reachability (anyone but the identity owner, admins
-     * included, gets NOT_FOUND), then a managed session gets NOT_IDENTITY_TREE. The owner is the signed-in principal
-     * and the tree is the session's own root; no parameter names either.
-     */
-    async _identityToolCallsCall(params, owner) {
-        try {
-            if (!identitySessionsEnabled(process.env)) {
-                throw new IdentitySessionError("disabled", "IDENTITY_SESSIONS_DISABLED", 403);
-            }
-            const sessionId = String(params?.sessionId ?? "").trim();
-            if (!sessionId || !owner) throw notFoundError();
-            const snapshot = await this._assertIdentityReachable(sessionId, owner);
-            if (!snapshot) throw notFoundError();
-            if (snapshot.identityMode !== "user") {
-                throw new IdentitySessionError("not identity", IDENTITY_TOKEN_NOT_IDENTITY_TREE, 400);
-            }
-            if (!identityOwnedBy(snapshot.identityOwner, owner)) throw notFoundError();
-            const ownerRef = { provider: owner.provider, subject: owner.subject };
-            const rootSessionId = String(snapshot.rootSessionId || sessionId);
-            const rows = await this.transport.listOwnerIdentityToolCalls({ owner: ownerRef, rootSessionId });
-            return { calls: (Array.isArray(rows) ? rows : []).map(identityToolCallView) };
         } catch (error) {
             throw this._identityTokenFailure(error);
         }
@@ -3049,8 +3018,6 @@ export class PortalRuntime {
             case "revokeAllIdentityTokens":
             case "getIdentityTokenRevokeStatus":
                 return this._identityTokenOwnerCall(method, owner, authContext);
-            case "listIdentityToolCalls":
-                return this._identityToolCallsCall(safeParams, owner);
             case "renameSession":
                 // The caller's own view of the agent catalog: another user's
                 // private package must never shape this session's title.

@@ -1,5 +1,5 @@
 /**
- * Migration 0128 — the owner-token broker store and the audit of calls made with an owner's token.
+ * Migration 0128 — the owner-token broker store.
  *
  * Token rows belong to a live owner-bound tree: its root is pinned to the owner-token broker ('owner-token-broker') and
  * carries the owner pair the rows name.
@@ -16,19 +16,13 @@
  * pilotswarm.identity_epoch to this release's value. Soft-deleting an owner-bound root bumps its generation and removes
  * its rows; a hard delete cascades.
  *
- * identity_tool_calls: one audit row per tool call made with an owner's token, written before the call ('attempt') and
- * settled after it. No token, header, argument or result is stored. Forced row security: any login may insert; only the
- * owner named by pilotswarm.identity_audit_owner may read its rows or settle an 'attempt' row; nothing is deleted.
- *
  * Runs on every deployment after 0127. Both providers (postgres, horizondb) run it through CMS_MIGRATIONS.
  */
 const SETTING = "pilotswarm.identity_epoch";
-const OWNER_SETTING = "pilotswarm.identity_audit_owner";
 
 export function identityTokenStoreMigration(schema: string): string {
     const s = `"${schema.replace(/"/g, '""')}"`;
     const fenced = `${schema.replace(/"/g, '""').replace(/'/g, "''")}`;
-    const owner = `(owner_provider || chr(1) || owner_subject) = current_setting('${OWNER_SETTING}', true)`;
     // Token rows are served only to connections that carry this release's epoch.
     const value = "'1'";
     const fencedTables = ["identity_token_requests", "identity_token_handoffs", "identity_tokens", "identity_token_waiting"];
@@ -40,7 +34,7 @@ CREATE POLICY identity_token_release_fence ON ${s}.${table} FOR ALL
     USING (current_setting('${SETTING}', true) = ${value})
     WITH CHECK (current_setting('${SETTING}', true) = ${value});`).join("\n");
     return `
--- 1. The owner-token broker store.
+-- The owner-token broker store.
 CREATE TABLE IF NOT EXISTS ${s}.identity_token_requests (
     request_id       TEXT PRIMARY KEY,
     session_id       TEXT NOT NULL REFERENCES ${s}.sessions(session_id) ON DELETE CASCADE,
@@ -266,57 +260,5 @@ DROP TRIGGER IF EXISTS cms_identity_token_sweep_fence ON ${s}.identity_token_own
 CREATE TRIGGER cms_identity_token_sweep_fence
     BEFORE INSERT OR UPDATE ON ${s}.identity_token_owner_generations
     FOR EACH ROW EXECUTE FUNCTION ${s}.cms_identity_token_sweep_fence();
-
--- 2. The audit of every tool call made with an owner's token.
-CREATE TABLE IF NOT EXISTS ${s}.identity_tool_calls (
-    call_id              UUID PRIMARY KEY,
-    owner_provider       TEXT,
-    owner_subject        TEXT,
-    root_session_id      TEXT,
-    session_id           TEXT NOT NULL,
-    run_id               TEXT,
-    node_execution_id    TEXT,
-    step                 INTEGER,
-    tool                 TEXT NOT NULL,
-    resource             TEXT NOT NULL,
-    outcome              TEXT NOT NULL DEFAULT 'attempt',
-    started_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
-    ended_at             TIMESTAMPTZ,
-    base_url             TEXT,
-    CONSTRAINT identity_tool_calls_base_url_shape
-        CHECK (base_url IS NULL OR (char_length(base_url) <= 512 AND position('?' in base_url) = 0 AND position('#' in base_url) = 0))
-);
-CREATE INDEX IF NOT EXISTS idx_identity_tool_calls_session ON ${s}.identity_tool_calls (session_id);
-CREATE INDEX IF NOT EXISTS idx_identity_tool_calls_root ON ${s}.identity_tool_calls (root_session_id);
-CREATE INDEX IF NOT EXISTS idx_identity_tool_calls_run ON ${s}.identity_tool_calls (run_id);
-
-ALTER TABLE ${s}.identity_tool_calls ENABLE ROW LEVEL SECURITY;
-ALTER TABLE ${s}.identity_tool_calls FORCE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS identity_tool_calls_insert ON ${s}.identity_tool_calls;
-CREATE POLICY identity_tool_calls_insert ON ${s}.identity_tool_calls FOR INSERT WITH CHECK (true);
-DROP POLICY IF EXISTS identity_tool_calls_owner_read ON ${s}.identity_tool_calls;
-CREATE POLICY identity_tool_calls_owner_read ON ${s}.identity_tool_calls FOR SELECT USING (${owner});
-DROP POLICY IF EXISTS identity_tool_calls_settle ON ${s}.identity_tool_calls;
-CREATE POLICY identity_tool_calls_settle ON ${s}.identity_tool_calls FOR UPDATE
-    USING (outcome = 'attempt' AND ${owner})
-    WITH CHECK (outcome <> 'attempt' AND ended_at IS NOT NULL AND ${owner});
-
-CREATE OR REPLACE FUNCTION ${s}.cms_identity_tool_calls_settle_only()
-RETURNS TRIGGER AS $$
-BEGIN
-    IF (NEW.call_id, NEW.owner_provider, NEW.owner_subject, NEW.root_session_id, NEW.session_id, NEW.run_id,
-        NEW.node_execution_id, NEW.step, NEW.tool, NEW.resource, NEW.started_at, NEW.base_url)
-       IS DISTINCT FROM
-       (OLD.call_id, OLD.owner_provider, OLD.owner_subject, OLD.root_session_id, OLD.session_id, OLD.run_id,
-        OLD.node_execution_id, OLD.step, OLD.tool, OLD.resource, OLD.started_at, OLD.base_url) THEN
-        RAISE EXCEPTION 'identity_tool_calls: only outcome and ended_at change when a call is settled'
-            USING ERRCODE = 'check_violation';
-    END IF;
-    RETURN NEW;
-END;
-$$ LANGUAGE plpgsql;
-DROP TRIGGER IF EXISTS identity_tool_calls_settle_only ON ${s}.identity_tool_calls;
-CREATE TRIGGER identity_tool_calls_settle_only BEFORE UPDATE ON ${s}.identity_tool_calls
-    FOR EACH ROW EXECUTE FUNCTION ${s}.cms_identity_tool_calls_settle_only();
 `;
 }

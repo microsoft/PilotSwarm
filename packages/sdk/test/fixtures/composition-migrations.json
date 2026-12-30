@@ -385,7 +385,7 @@
   },
   {
     "path": "src/migrations/identity-token-store-0128.ts",
-    "blob": "fc7235d818bdd5e51967de13e33613f9848b27d1"
+    "blob": "2c885089a3abe4aece692a57a9b0ff95e240c332"
   },
   {
     "path": "src/migrations/logical-identities-0127.ts",

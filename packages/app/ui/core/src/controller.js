@@ -103,7 +103,6 @@ import { workflowRerunPlanQuery, workflowRerunStartProblems } from "./workflow-r
 import { fromStep, stepBefore } from "./session-steps.js";
 import { getTheme, listThemes } from "./themes/index.js";
 import { identityRefusalText, pickConnectedSessionRow, sessionSharingState, sharingDisabledDecision, SHARING_DISABLED_BY_IDENTITY_POLICY,
-    IDENTITY_TOOL_CALLS_TAB, IDENTITY_TOOL_CALLS_LOAD_FAILED, identityToolCallsTabVisible, pickIdentityToolCallRow,
     normalizeBindableIdentities, identityOptionsForSelection, sessionBoundToNonDefaultIdentity,
     bindableIdentitiesOf, defaultBindableIdentityId, identityPickerView, initialIdentityId } from "./identity-ui.js";
 
@@ -4260,10 +4259,6 @@ export class PilotSwarmUiController {
     }
 
     async ensureInspectorData(targetTab = this.getState().ui.inspectorTab) {
-        if (targetTab === IDENTITY_TOOL_CALLS_TAB) {
-            await this.refreshIdentityToolCalls();
-            return;
-        }
         if (targetTab === "sequence") {
             const activeSessionId = this.getState().sessions.activeSessionId;
             if (!activeSessionId) return;
@@ -5203,20 +5198,6 @@ export class PilotSwarmUiController {
             if (seq !== this._connectedSessionsReadSeq) return;
             this.dispatch({ type: "admin/connectedSessions", patch: { loading: false,
                 error: identityRefusalText(error) ?? "Could not load your connected sessions. Try again." } });
-        }
-    }
-
-    /** Inspector "As you": load the calls made as the owner in an owner-bound session's tree. Display fields only. */
-    async refreshIdentityToolCalls(sessionId = this.getState().sessions.activeSessionId) {
-        const id = String(sessionId ?? "");
-        if (!id || !identityToolCallsTabVisible(this.getState().sessions.byId?.[id], this.transport, this.getState().auth?.principal)) return;
-        this.dispatch({ type: "identityToolCalls/patch", sessionId: id, patch: { loading: true, error: null } });
-        try {
-            const result = await this.transport.listIdentityToolCalls(id);
-            this.dispatch({ type: "identityToolCalls/patch", sessionId: id, patch: { loading: false, error: null, fetchedAt: Date.now(),
-                rows: (Array.isArray(result?.calls) ? result.calls : []).map(pickIdentityToolCallRow) } });
-        } catch {
-            this.dispatch({ type: "identityToolCalls/patch", sessionId: id, patch: { loading: false, error: IDENTITY_TOOL_CALLS_LOAD_FAILED } });
         }
     }
 
@@ -14515,12 +14496,7 @@ export class PilotSwarmUiController {
     }
 
     async selectInspectorTab(inspectorTab) {
-        if (!INSPECTOR_TABS.includes(inspectorTab)) {
-            // "As you" is a tab of an owner-bound session only.
-            const { activeSessionId, byId } = this.getState().sessions;
-            if (inspectorTab !== IDENTITY_TOOL_CALLS_TAB
-                || !identityToolCallsTabVisible(byId?.[activeSessionId], this.transport, this.getState().auth?.principal)) return;
-        }
+        if (!INSPECTOR_TABS.includes(inspectorTab)) return;
         this.dispatch({
             type: "ui/inspectorTab",
             inspectorTab,

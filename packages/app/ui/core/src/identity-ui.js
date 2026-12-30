@@ -246,30 +246,3 @@ export function pickConnectedSessionRow(row) {
     const keep = ["resource", "resourceDisplayName", "credentialBrowser", "sessionId", "sessionShortId", "sessionTitle", "lastApprovedAtUtc", "accessTokenExpiresAtUtc", "lastServedAtUtc"];
     return Object.fromEntries(keep.map((k) => [k, row?.[k] ?? null]));
 }
-
-/** The Inspector tab of an owner-bound session that lists the calls made as its owner; its text and rows are in identity-tool-calls.js. */
-export const IDENTITY_TOOL_CALLS_TAB = "asYou";
-export const IDENTITY_TOOL_CALLS_TAB_LABEL = "Your sign-in";
-export const IDENTITY_TOOL_CALLS_LOAD_FAILED = "Could not load the calls made with your sign-in. Try again.";
-
-/**
- * The sign-in calls tab is offered only for a session that uses its owner's sign-in (the server's user mode, or the legacy
- * user sentinel), only to that owner (`viewer`, when known), and only when the transport can read its calls. Another
- * identity makes no such calls.
- */
-export function identityToolCallsTabVisible(session, transport, viewer = null) {
-    return Boolean(session) && !session.isGroup && !sessionOwnedByAnother(session, viewer) && (session.identityMode === "user" || session.identityId === LEGACY_USER_IDENTITY_ID)
-        && typeof transport?.listIdentityToolCalls === "function";
-}
-
-/** The Inspector tabs for a session: the usual ones, plus "As you" where identityToolCallsTabVisible allows it. */
-export function inspectorTabsForSession(tabs, session, transport, viewer = null) {
-    const base = Array.isArray(tabs) ? [...tabs] : [];
-    return identityToolCallsTabVisible(session, transport, viewer) ? [...base, IDENTITY_TOOL_CALLS_TAB] : base;
-}
-
-/** Keep only the display fields of a call made as the owner in UI state. */
-export function pickIdentityToolCallRow(row) {
-    const keep = ["startedAt", "endedAt", "tool", "host", "resource", "outcome", "step"];
-    return Object.fromEntries(keep.map((k) => [k, row?.[k] ?? null]));
-}

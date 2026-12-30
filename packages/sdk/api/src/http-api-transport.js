@@ -448,11 +448,6 @@ export class HttpApiTransport {
         return this.api.call("listIdentityTokenRequests", {});
     }
 
-    /** Identity sessions: the calls made as the owner in this session's tree (times, tool, host, resource, outcome, step). */
-    async listIdentityToolCalls(sessionId) {
-        return this.api.call("listIdentityToolCalls", { sessionId });
-    }
-
     async getIdentityTokenRevokeStatus() {
         return this.api.call("getIdentityTokenRevokeStatus", {});
     }

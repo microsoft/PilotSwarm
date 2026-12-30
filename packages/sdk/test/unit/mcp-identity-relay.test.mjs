@@ -3,7 +3,7 @@
  *
  * The worker opens one Unix socket per session and server in a 0700 directory and gives the server's process the
  * socket path and a single-use ticket, never a token. The first frame must present the ticket. Each request goes
- * through the session's user fetch (owner token, audit row) and only to a host the credential target names. A
+ * through the session's user fetch (owner token) and only to a host the credential target names. A
  * cluster session's servers are unchanged. Synthetic values only.
  *
  * Run: node --test test/unit/mcp-identity-relay.test.mjs
@@ -27,7 +27,6 @@ useRunAsMeRegistry();
 
 const loadRelay = () => import("../../dist/identity-mcp-relay.js");
 const RELAY_DROPPED_LINE = "[identity] an MCP server was dropped: its credential relay did not open.";
-const loadAudit = () => import("../../dist/identity-tool-audit.js");
 const loadTool = () => import("../../dist/identity-user-fetch.js");
 
 const CANARY = "eyJ0eXAiOiJKV1QifQ.eyJzY3AiOiJyZWxheSJ9.CANARY-relay-canary-sig";
@@ -43,7 +42,6 @@ const tokenResources = (extra = {}) => JSON.stringify({
 const baseEnv = () => ({
     ...fixtureKeyProviderEnv(),
     PILOTSWARM_IDENTITY_SESSIONS: "1",
-    PILOTSWARM_IDENTITY_TOOL_AUDIT: "on",
     PILOTSWARM_IDENTITY_TOKEN_RESOURCES: tokenResources(),
 });
 
@@ -69,15 +67,12 @@ async function warmTokens() {
 /** The real delegation with fakes: the service answers like an MCP server and records what it got. */
 async function wire(t, { tokensOverride = null, envExtra = {} } = {}) {
     const relayModule = await loadRelay();
-    const audit = await loadAudit();
     const tool = await loadTool();
-    const auditStore = audit.createMemoryIdentityToolCallStore();
     const tokens = tokensOverride ?? await warmTokens();
     const catalog = {
         identityTokenStore: () => tokens,
         recordEvents: async () => {},
         getSessionIdentity: async (sessionId) => ({ mode: "user", rootSessionId: ROOT, provider: OWNER.provider, subject: OWNER.subject, sessionId, identity: "user", binding: "owner-token-broker" }),
-        identityToolCallStore: () => auditStore,
     };
     const env = { ...baseEnv(), ...envExtra };
     const sent = [];
@@ -93,7 +88,7 @@ async function wire(t, { tokensOverride = null, envExtra = {} } = {}) {
     const logs = [];
     const relay = relayModule.createIdentityMcpRelayHost({ delegation, env, log: (m) => logs.push(m) });
     t.after(() => { relay.closeAll(); fs.rmSync(relay.dir, { recursive: true, force: true }); });
-    return { relayModule, relay, auditStore, sent, logs };
+    return { relayModule, relay, sent, logs };
 }
 
 /** A line-framed client: send(frame) answers with the next frame. */
@@ -189,8 +184,8 @@ test("a ticket admits one connection; a wrong or missing ticket is refused", { s
     assert.ok(logs.every((m) => !m.includes(ticket)), "no log holds the ticket");
 });
 
-test("a request goes out as the owner, with an audit row, and only to a listed host", { skip: SOCKET_SKIP }, async (t) => {
-    const { relay, sent, auditStore } = await wire(t);
+test("a request goes out as the owner, and only to a listed host", { skip: SOCKET_SKIP }, async (t) => {
+    const { relay, sent } = await wire(t);
     const { socketPath, ticket } = await relay.open({ sessionId: "s1", server: "icm-ro", credentialTarget: FIXTURE_RESOURCE_KEY });
     const c = await connect(socketPath);
     assert.deepEqual(await c.send({ ticket }), { ok: true });
@@ -204,11 +199,6 @@ test("a request goes out as the owner, with an audit row, and only to a listed h
     assert.equal(sent[0].url, MCP_URL);
     assert.equal(sent[0].authorization, `Bearer ${CANARY}`, "the owner's token, not the caller's header");
     assert.ok(!JSON.stringify(answer).includes(CANARY), "the token never reaches the server process");
-
-    const rows = auditStore.calls ?? auditStore.rows ?? [];
-    assert.equal(rows.length, 1, JSON.stringify(rows));
-    assert.equal(rows[0].tool, "mcp.icm-ro");
-    assert.ok(!JSON.stringify(rows).includes(CANARY));
 
     for (const url of ["https://evil.example.test/mcp", `http://${FIXTURE_RESOURCE_HOST}/mcp`]) {
         const refused = await c.send(request(8, url));

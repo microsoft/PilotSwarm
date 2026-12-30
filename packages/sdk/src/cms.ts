@@ -1,6 +1,5 @@
 import { identityParentMissing, identityParentUnavailable } from "./identity-base.js";
 import { isTransientCmsError } from "./cms-retry.js";
-import { createPgIdentityToolCallStore, type IdentityToolCallStore } from "./identity-tool-audit.js";
 import { createPgRunAsMeEligibilityStore, type RunAsMeEligibilityStore } from "./identity-eligibility-store.js";
 import { normalizeCapabilityState, type CapabilityState } from "./capability-catalog.js";
 import type { ExtensionStorage } from "./extension-storage.js";
@@ -2004,8 +2003,6 @@ export interface SessionCatalog {
     getSessionIdentities?(sessionIds: string[], opts?: { includeDeleted?: boolean }): Promise<Map<string, SessionIdentity>>;
     /** Identity sessions (migration 0128): the token approval/handoff/cache store. Optional for other stores. */
     identityTokenStore?(): IdentityTokenStore;
-    /** The audit of every tool call made as the user (migration 0128). */
-    identityToolCallStore?(): IdentityToolCallStore;
     /** The published owner-bound eligibility of named agents (migration 0129). Optional for other stores. */
     runAsMeEligibilityStore?(): RunAsMeEligibilityStore;
     /** S2RT-F3: the parent's running children as the shared budget counts them (child-budget.ts). */
@@ -2833,14 +2830,6 @@ export class PgSessionCatalog implements SessionCatalog, ToolsSandboxCleanupStor
             requireRowSecurity: String(process.env[IDENTITY_TOKEN_LIVE_ENV] ?? "").trim() === "1",
         });
         return this._identityTokenStore;
-    }
-
-    private _identityToolCallStore: IdentityToolCallStore | null = null;
-
-    /** The audit of every tool call made as the user (migration 0128). */
-    identityToolCallStore(): IdentityToolCallStore {
-        this._identityToolCallStore ??= createPgIdentityToolCallStore({ pool: this.pool, schema: this.sql.schema });
-        return this._identityToolCallStore;
     }
 
     private _runAsMeEligibilityStore: RunAsMeEligibilityStore | null = null;

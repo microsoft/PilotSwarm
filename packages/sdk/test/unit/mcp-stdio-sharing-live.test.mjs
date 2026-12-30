@@ -39,7 +39,6 @@ import { ModelProviderRegistry } from "../../dist/model-providers.js";
 import { loadMcpConfig, mcpCredentialTarget, mcpServerIdentities } from "../../dist/mcp-loader.js";
 import { createIdentityMcpRelayHost } from "../../dist/identity-mcp-relay.js";
 import { createIdentityUserDelegation } from "../../dist/identity-user-fetch.js";
-import { createMemoryIdentityToolCallStore } from "../../dist/identity-tool-audit.js";
 import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
 import { createNativeCopilotProvider } from "../helpers/native-copilot-provider.mjs";
 import { createJoinedTestTeardown, shutdownAfterPending } from "../helpers/joined-test-teardown.mjs";
@@ -298,7 +297,6 @@ test("STDIO, live under the real CLI: who gets a server process, a refused calle
             cmsSchema: "cms_stdio_live",
             identityTokenStore: () => tokens,
             recordEvents: async () => {},
-            identityToolCallStore: () => createMemoryIdentityToolCallStore(),
             getSessionIdentity: async (id) => (byId.has(id) ? { rootSessionId: id, sessionId: id, ...byId.get(id).identity } : null),
             getSession: async (id) => (byId.has(id) ? { sessionId: id, owner: byId.get(id).owner, state: "running", status: "running",
                 isSystem: false, parentSessionId: null, rootSessionId: id } : null),

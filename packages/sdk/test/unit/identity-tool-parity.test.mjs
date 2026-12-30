@@ -128,7 +128,7 @@ function ownerDelegation(calls, identityOf) {
             { status: 200, headers: { "content-type": "application/json" } });
     };
     const catalog = { identityTokenStore: () => ({}), recordEvents: async () => {}, getSessionIdentity: async (id) => identityOf(id) };
-    const delegation = userFetch.createIdentityUserDelegation({ catalog, env: { ...fixtureKeyProviderEnv(), [FLAG]: "1" }, toolAudit: "off",
+    const delegation = userFetch.createIdentityUserDelegation({ catalog, env: { ...fixtureKeyProviderEnv(), [FLAG]: "1" },
         broker, fetch: fetchImpl, log: () => {} });
     assert.ok(delegation, "the worker delegation is built");
     return delegation;
@@ -375,7 +375,6 @@ for (const flags of flagSets()) {
         const call = createIdentityScriptToolCaller({
             ownerTool: (name) => { ownerAsked.push(name); return flags.delegatedApp
                 ? { name, handler: async () => { ownerRuns.push(name); return { ok: true }; } } : null; },
-            audit: null,
             ...(flags.canvas ? { canvas: async (name) => { hostCanvas.push(name); return { ok: true }; } } : {}),
         }, {
             catalog: { getSessionIdentity: async () => identity }, parentSessionIdOf: async () => ROOT, workflowSessionId: WORKFLOW,

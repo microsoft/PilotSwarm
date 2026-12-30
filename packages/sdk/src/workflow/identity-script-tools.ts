@@ -6,7 +6,7 @@
  * gets only the result on its fd 4 channel. The token never enters the sandbox. Every call, in this order:
  *   1. route: identityToolRoute(tool, "script-step") decides. A delegated tool needs no declaration in the definition:
  *      like an agent step's call, it is gated by the consent below. A display-only canvas tool (host-canvas) runs host-side through the canvas handlers, which keep it
- *      inside the tree and display-only; it holds no credential, so it writes no audit row. Every other tool is refused
+ *      inside the tree and display-only; it holds no credential. Every other tool is refused
  *      with the policy's coded text (a stamp tool: IDENTITY_USER_AUTH_UNAVAILABLE; a canvas KV, canvas app or facts tool:
  *      its setting's code while the setting is off, IDENTITY_TOOL_DENIED while it is on);
  *   2. identity: the Workflow session and its parent are owner-bound sessions of one identity and one root
@@ -15,10 +15,7 @@
  *   3. consent: the same one approval agent tools use. The token broker serves this tree's cached token for the
  *      service, or asks the owner with the normal Allow prompt (per session tree and service). There is no stored
  *      per-step or per-tool grant;
- *   4. audit (only when PILOTSWARM_IDENTITY_TOOL_AUDIT is on): the delegate's one audit writer records the call
- *      in identity_tool_calls with this run, node execution and step; if the attempt row cannot be written nothing is
- *      sent. A refusal here, after the allowlist check, is recorded by the same writer (best effort);
- *   5. dispatch through the entry point with a send gate: after the token's checks (a tree or owner revoke sends
+ *   4. dispatch through the entry point with a send gate: after the token's checks (a tree or owner revoke sends
  *      nothing) and immediately before sending, the trusted fetch checks the run's stop signal (IDENTITY_SCRIPT_STOPPED).
  *      A request that left but was never answered is IDENTITY_OUTCOME_UNKNOWN, never a definite failure. The script
  *      sees the result, or fixed coded text.
@@ -28,29 +25,22 @@ import { catalogSessionFeatures } from "../identity-features.js";
 import { scriptToolError } from "./script-sandbox.js";
 import { identityRouteRefusal, identityToolRoute, isIdentityFactsOffTool } from "../identity-tool-policy.js";
 import { runInIdentityTree } from "../identity-stamp-guard.js";
-import { IDENTITY_SESSION_DENIED, IDENTITY_UNDELEGATED_TOOL, identityFactsDisabledError, openIdentityOwnerTokenTool, ownerTokenPathPermits, resolveSessionIdentityId, boundSessionIdentity, sessionIsOwnerBound, storedIdentityBinding, type IdentitySendGate, type SessionIdentity } from "../identity-sessions.js";
+import { IDENTITY_SESSION_DENIED, IDENTITY_UNDELEGATED_TOOL, identityFactsDisabledError, openIdentityOwnerTokenTool, ownerTokenPathPermits, resolveSessionIdentityId, sessionIsOwnerBound, storedIdentityBinding, type IdentitySendGate, type SessionIdentity } from "../identity-sessions.js";
 import { evaluateToolIdentity, toolIdentityBinding } from "../tool-identity-check.js";
 import { IDENTITY_SCRIPT_STOPPED } from "../identity-user-fetch.js";
-import {
-    IDENTITY_AUDIT_UNAVAILABLE, IDENTITY_OUTCOME_UNKNOWN, identityToolOutcome, type IdentityToolAudit,
-} from "../identity-tool-audit.js";
 
-export { IDENTITY_AUDIT_UNAVAILABLE, IDENTITY_OUTCOME_UNKNOWN };
+/** The request left the host but no answer came back: the service may have acted on it. */
+export const IDENTITY_OUTCOME_UNKNOWN = "IDENTITY_OUTCOME_UNKNOWN";
 export const IDENTITY_TREE_MISMATCH = "IDENTITY_TREE_MISMATCH";
 
-/**
- * The resource a refused script call names in its audit row. A refusal happens before the tool chooses a token
- * audience, so the row names the tool; a call that is sent records the resource its audience resolves to.
- */
-export function identityScriptToolResource(name: string): string {
-    return name;
+/** The code of a failed call; anything that is not a fixed code is IDENTITY_TOOL_FAILED. */
+function failureCode(value: unknown): string {
+    return typeof value === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(value) ? value : "IDENTITY_TOOL_FAILED";
 }
 
 export interface IdentityScriptToolsDeps {
     /** The worker's registered tool of this name (it carries the trusted identity delegate), or null. */
     ownerTool(name: string): { name: string; handler?: (...args: any[]) => any } | null;
-    /** The delegation's one audit writer, or null when PILOTSWARM_IDENTITY_TOOL_AUDIT is off. */
-    audit?: IdentityToolAudit | null;
     /**
      * Runs a display-only canvas tool (draw/update/read/show_canvas) host-side with the Workflow session as the writer,
      * through the same canvas handlers agent steps use (tree and display-only checks included). Absent: canvas is refused.
@@ -103,14 +93,8 @@ function asAuthority(identity: SessionIdentity) {
 export function createIdentityScriptToolCaller(deps: IdentityScriptToolsDeps, ctx: IdentityScriptCallContext) {
     let bound: Bound | null = null;
     let calls = 0;
-    const workflow = { runId: ctx.runId, nodeExecutionId: ctx.nodeExecutionId, step: ctx.step };
-    const refuse = (who: SessionIdentity | null, name: string, code: string) => deps.audit?.refuse({
-        owner: who?.provider && who?.subject ? { provider: who.provider, subject: who.subject } : null,
-        rootSessionId: who?.rootSessionId ?? null, sessionId: ctx.workflowSessionId, ...workflow,
-        tool: name, resource: identityScriptToolResource(name),
-    }, code);
     /** A display-only canvas call: the Workflow and its parent must be owner-bound sessions of one tree; the canvas
-     * handlers then check the target (own tree, display-only). No credential is used, so no audit row is written. */
+     * handlers then check the target (own tree, display-only). No credential is used. */
     const callCanvas = async (name: string, args: unknown): Promise<unknown> => {
         if (ctx.signal?.aborted) {
             throw scriptToolError(`${IDENTITY_SCRIPT_STOPPED}: tool ${name} was not called because the script run was stopped. Nothing was sent.`);
@@ -150,14 +134,13 @@ export function createIdentityScriptToolCaller(deps: IdentityScriptToolsDeps, ct
             const refused = identityRouteRefusal(name, route)!;
             throw scriptToolError(`${refused.code}: ${refused.message}`);
         }
-        let wf: SessionIdentity | null = null;
         let tool: NonNullable<ReturnType<IdentityScriptToolsDeps["ownerTool"]>>;
         try {
             if (ctx.signal?.aborted) {
                 throw new Refusal(IDENTITY_SCRIPT_STOPPED, `${IDENTITY_SCRIPT_STOPPED}: tool ${name} was not called because the script run was stopped. Nothing was sent.`);
             }
             // Identity, again on every call.
-            wf = await identityOf(ctx.catalog, ctx.workflowSessionId);
+            const wf = await identityOf(ctx.catalog, ctx.workflowSessionId);
             const parentId = await ctx.parentSessionIdOf().catch(() => null);
             const parent = parentId ? await identityOf(ctx.catalog, parentId) : null;
             const mismatch = (why: string) => new Refusal(IDENTITY_TREE_MISMATCH, `${IDENTITY_TREE_MISMATCH}: tool ${name} was not called: ${why}${MISMATCH_TAIL}`);
@@ -182,7 +165,6 @@ export function createIdentityScriptToolCaller(deps: IdentityScriptToolsDeps, ct
             tool = owned;
         } catch (error) {
             const code = error instanceof Refusal ? error.code : IDENTITY_TREE_MISMATCH;
-            await Promise.resolve(refuse(wf && boundSessionIdentity(wf)?.ownerBound === true ? wf : null, name, code)).catch(() => undefined);
             throw scriptToolError(error instanceof Refusal ? error.message : `${code}: tool ${name} was not called${MISMATCH_TAIL}`);
         }
         calls += 1;
@@ -191,26 +173,15 @@ export function createIdentityScriptToolCaller(deps: IdentityScriptToolsDeps, ct
         // trusted fetch checks the stop signal immediately before it sends.
         const gate: IdentitySendGate = { signal: ctx.signal };
         try {
-            // The delegate writes and settles this call's audit row, with the run, node execution and step.
-            let opened: ReturnType<typeof openIdentityOwnerTokenTool>;
-            try {
-                opened = openIdentityOwnerTokenTool(tool, ctx.workflowSessionId, { sendGate: gate, workflow });
-            } catch (error) {
-                // Refused before the trusted delegate (an untrusted delegate): no delegate row exists, so record it here.
-                const code = identityToolOutcome((error as any)?.code);
-                await Promise.resolve(refuse(wf, name, code === "ok" || code === "attempt" ? "IDENTITY_TOOL_FAILED" : code)).catch(() => undefined);
-                throw error;
-            }
+            const opened = openIdentityOwnerTokenTool(tool, ctx.workflowSessionId, { sendGate: gate });
             if ((opened as any)[IDENTITY_UNDELEGATED_TOOL] === true) {
-                // No trusted delegate, so no delegate row: record the refusal here. The handler is not run.
-                await Promise.resolve(refuse(wf, name, IDENTITY_SESSION_DENIED)).catch(() => undefined);
+                // No trusted delegate: the handler is not run.
                 throw scriptToolError(`${IDENTITY_SESSION_DENIED}: tool ${name} failed`);
             }
             const result = await opened.handler!(args ?? {}, {
                 sessionId: ctx.workflowSessionId, toolCallId: `${ctx.nodeExecutionId}/identity/${calls}`, toolName: name });
             if (result && typeof result === "object" && (result as any).resultType === "failure") {
-                outcome = typeof (result as any).code === "string" ? identityToolOutcome((result as any).code) : "IDENTITY_TOOL_FAILED";
-                if (outcome === "ok" || outcome === "attempt") outcome = "IDENTITY_TOOL_FAILED";
+                outcome = failureCode((result as any).code);
             } else {
                 outcome = "ok";
                 if (result && typeof result === "object" && (result as any).resultType === "success" && "textResultForLlm" in (result as any)) {
@@ -219,8 +190,7 @@ export function createIdentityScriptToolCaller(deps: IdentityScriptToolsDeps, ct
                 return result;
             }
         } catch (error) {
-            const code = identityToolOutcome((error as any)?.code);
-            outcome = code === "ok" || code === "attempt" ? "IDENTITY_TOOL_FAILED" : code;
+            outcome = failureCode((error as any)?.code);
         } finally {
             // Sent but never answered is not a definite failure.
             if (gate.state === "dispatched" && outcome !== "ok") outcome = IDENTITY_OUTCOME_UNKNOWN;

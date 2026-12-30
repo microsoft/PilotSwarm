@@ -1,6 +1,5 @@
 import { normalizeSessionSortMode, normalizeSessionUsage } from "../../core/src/session-sort.js";
-import { CONNECTED_SESSIONS_TITLE, sessionSharingState, publicLinkSharingState, SHARED_SIGN_IN_WARNING, SHARING_DISABLED_BY_IDENTITY_POLICY, IDENTITY_TOOL_CALLS_TAB, IDENTITY_TOOL_CALLS_TAB_LABEL,
-    identityToolCallsTabVisible, inspectorTabsForSession } from "../../core/src/identity-ui.js";
+import { CONNECTED_SESSIONS_TITLE, sessionSharingState, publicLinkSharingState, SHARED_SIGN_IN_WARNING, SHARING_DISABLED_BY_IDENTITY_POLICY } from "../../core/src/identity-ui.js";
 import { canvasFramePolicy } from "../../core/src/identity-canvas.js";
 import { normalizeWorkflowLayouts } from "../../core/src/workflow-layouts.js";
 import { workflowSessionDetails, workflowStepLogHistory, workflowStepLogScope, workflowStepParent } from "../../core/src/workflow-view.js";
@@ -8,7 +7,7 @@ import { ChatCallLine } from "./chat-call-line.js";
 import { chatActivityRunHeader } from "../../core/src/chat-activity.js";
 import React from "react";
 import { MotdOverlay } from "./motd-overlay.js";
-import { AdminAddPackageDialog, AdminPackageDetailPane, AdminToolsSandboxesPane, AdminWorkersPane, AgentUsagePane, ClusterSummaryPane, ConnectedSessionsPane, FeatureFlagsPanel, HtmlArtifactSourcePanel, IdentityToolCallsPane, MotdAdminPanel, ProviderDayChart, ProviderSystemSpend, SessionSandboxSection, SandboxTabPanel, WebhookPanel, WorkflowTab, WorkspacePane } from "./lazy-surfaces.js";
+import { AdminAddPackageDialog, AdminPackageDetailPane, AdminToolsSandboxesPane, AdminWorkersPane, AgentUsagePane, ClusterSummaryPane, ConnectedSessionsPane, FeatureFlagsPanel, HtmlArtifactSourcePanel, MotdAdminPanel, ProviderDayChart, ProviderSystemSpend, SessionSandboxSection, SandboxTabPanel, WebhookPanel, WorkflowTab, WorkspacePane } from "./lazy-surfaces.js";
 import { Segmented } from "./segmented.js";
 import { confirmAdminPackageDelete } from "./admin-package-delete.js";
 import { useMobileAdminNavigation, useMobileAdminOverlay } from "./mobile-admin-navigation.js";
@@ -193,7 +192,6 @@ const INSPECTOR_TAB_LABELS = {
     history: "Duroxide Event History",
     files: "Files",
     stats: "Stats",
-    [IDENTITY_TOOL_CALLS_TAB]: IDENTITY_TOOL_CALLS_TAB_LABEL,
 };
 // Glyphs for the icon-only Inspector tab row (labels move into hover/long-press
 // tooltips via IconButton, matching the session toolbar treatment).
@@ -208,7 +206,6 @@ const INSPECTOR_TAB_ICONS = {
     history: DuroxideGlyph,
     files: FilesGlyph,
     stats: StatsGlyph,
-    [IDENTITY_TOOL_CALLS_TAB]: AsYouGlyph,
 };
 
 function cycleTabs(tabs, current, delta) {
@@ -840,19 +837,10 @@ async function saveProfileSettings(controller, settings) {
     finally { if (profileSaveQueues.get(controller) === next) profileSaveQueues.delete(controller); }
 }
 
-// "As you" joins the row only for a session bound to a non-default identity (identity-ui.js).
 function getVisibleInspectorTabs(controller) {
-    const base = supportsArtifactBrowser(controller)
+    return supportsArtifactBrowser(controller)
         ? INSPECTOR_TABS
         : INSPECTOR_TABS.filter((tab) => tab !== "files");
-    const state = controller?.getState?.();
-    const sessions = state?.sessions;
-    return inspectorTabsForSession(base, sessions?.byId?.[sessions?.activeSessionId], controller?.transport, state?.auth?.principal);
-}
-
-function useIdentityToolCallsTabVisible(controller) {
-    return useControllerSelector(controller, (state) =>
-        identityToolCallsTabVisible(state.sessions.byId?.[state.sessions.activeSessionId], controller?.transport, state?.auth?.principal));
 }
 
 function shallowEqualObject(left, right) {
@@ -7770,13 +7758,6 @@ function FilesGlyph() {
 // a cell-signal meter instead: monotonically ascending heights, round caps, and
 // nothing anchoring the bars. So these are solid square-shouldered rects with
 // the middle bar tallest, sitting on a rule.
-// A person: the "As you" tab of an owner-bound session.
-function AsYouGlyph() {
-    return React.createElement(Glyph, null,
-    React.createElement("circle", { cx: "12", cy: "8", r: "3.6" }),
-    React.createElement("path", { d: "M4.5 20.5c0-4.1 3.4-7 7.5-7s7.5 2.9 7.5 7" }));
-}
-
 function StatsGlyph() {
     return React.createElement(Glyph, null,
     React.createElement("rect", { x: "4.2", y: "12", width: "3.6", height: "8", rx: "0.6", fill: "currentColor", stroke: "none" }),
@@ -11033,8 +11014,7 @@ function CanvasPane({ controller, mobile = false, visible = true, focusOnPromote
 const MobileDiagnosticsContext = React.createContext(null);
 
 function InspectorTabs({ activeTab, controller }) {
-    const asYouVisible = useIdentityToolCallsTabVisible(controller);
-    const visibleTabs = React.useMemo(() => getVisibleInspectorTabs(controller), [controller, asYouVisible]);
+    const visibleTabs = React.useMemo(() => getVisibleInspectorTabs(controller), [controller]);
     const phoneDiagnostics = React.useContext(MobileDiagnosticsContext);
     const activityActive = Boolean(phoneDiagnostics?.activityActive);
     // Icon-only tabs: the full label (e.g. "Node Map") lives in the IconButton
@@ -11495,10 +11475,8 @@ function InspectorPane({ controller, mobile = false, panelClassName = "", extraA
             logsTailing: state.logs.tailing,
             filesFullscreen: Boolean(state.files.fullscreen),
             contentWidth: getPortalInspectorContentWidth(paneWidth, inspectorTab, mobile),
-            themeId: state.ui.themeId,
         };
     }, shallowEqualObject);
-    const asYouVisible = useIdentityToolCallsTabVisible(controller);
     const selectorState = React.useMemo(() => ({
         sessions: {
             activeSessionId: viewState.activeSessionId,
@@ -11647,18 +11625,6 @@ function InspectorPane({ controller, mobile = false, panelClassName = "", extraA
 
     if (viewState.inspectorTab === "files" && !inspector.disabled) {
         return React.createElement(FilesPane, { controller, focused: viewState.focused, mobile });
-    }
-    if (viewState.inspectorTab === IDENTITY_TOOL_CALLS_TAB && asYouVisible) {
-        return React.createElement(Panel, {
-            title: IDENTITY_TOOL_CALLS_TAB_LABEL,
-            color: "magenta",
-            focused: viewState.focused,
-            actions: extraActions,
-            theme: getTheme(viewState.themeId),
-            className: panelClassName,
-        },
-        React.createElement(InspectorTabs, { activeTab: IDENTITY_TOOL_CALLS_TAB, controller }),
-        React.createElement(IdentityToolCallsPane, { controller, sessionId: viewState.activeSessionId, mobile }));
     }
 
     const actions = [];
@@ -18230,13 +18196,12 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
         }
     }, [mobile, state.focusRegion, state.requestedFocusRegion]);
 
-    const asYouTabVisible = useIdentityToolCallsTabVisible(controller);
     React.useEffect(() => {
         const visibleTabs = getVisibleInspectorTabs(controller);
         if (!visibleTabs.includes(state.inspectorTab) && visibleTabs.length > 0) {
             controller.selectInspectorTab(visibleTabs[0]).catch(() => {});
         }
-    }, [controller, state.inspectorTab, asYouTabVisible]);
+    }, [controller, state.inspectorTab]);
 
     const layout = React.useMemo(
         () => computeLegacyLayout(gridViewport, state.paneAdjust, effectivePromptRows, state.sessionPaneAdjust, state.activityPaneAdjust),

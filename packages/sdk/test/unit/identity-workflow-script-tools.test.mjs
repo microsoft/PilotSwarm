@@ -11,9 +11,8 @@
  *   no stored per-step or per-tool grant and no grant-only mode.
  * - No declaration: a script calls any brokered tool without listing it in the definition; the Allow prompt is the gate.
    Every other tool is refused with the policy's coded text.
- * - Audit (setting on): the delegate's one writer records an attempt row (with resource, run and step) before
- *   dispatch; if it fails nothing is sent. Refusals after the route check are recorded too. The script sees fixed coded text, never tool or broker text.
- * - Canary: the fake token never reaches the sandbox env, the script's output or errors, the audit or events.
+ * - The script sees fixed coded text, never tool or broker text.
+ * - Canary: the fake token never reaches the sandbox env, the script's output or errors, or events.
  *
  * The "runtime" tests run a real script in the credential-scrubbed sandbox (needs unshare and user namespaces).
  *
@@ -33,7 +32,6 @@ import * as userFetchModule from "../../dist/identity-user-fetch.js";
 import { createIdentityScriptToolCaller } from "../../dist/workflow/identity-script-tools.js";
 import { declareToolIdentity } from "../../dist/identity-registry.js";
 import { SessionManager } from "../../dist/session-manager.js";
-import { createMemoryIdentityToolCallStore } from "../../dist/identity-tool-audit.js";
 import { FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, fixtureKeyProviderEnv, BEARER_CREDENTIAL } from "../support/identity-token-fixture.mjs";
 import { setup as brokerSetup, BROKER_OWNER, BROKER_TREE } from "../support/identity-token-broker-fixture.mjs";
 import { declareRunAsMeToolAccess, useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
@@ -83,19 +81,18 @@ function stubUserTool(calls) {
 }
 
 /** The worker's real delegation (createIdentityUserDelegation) over the given broker, attached to a fresh tool. */
-function delegatedTool({ broker, identities, fetchImpl, store = null, calls = { mi: [] } }) {
-    const catalog = { identityTokenStore: () => ({}), recordEvents: async () => {}, getSessionIdentity: async (id) => identities[id] ?? null,
-        ...(store ? { identityToolCallStore: () => store } : {}) };
-    const delegation = userFetchModule.createIdentityUserDelegation({ catalog, env: ENV, toolAudit: store ? "on" : "off", broker,
+function delegatedTool({ broker, identities, fetchImpl, calls = { mi: [] } }) {
+    const catalog = { identityTokenStore: () => ({}), recordEvents: async () => {}, getSessionIdentity: async (id) => identities[id] ?? null };
+    const delegation = userFetchModule.createIdentityUserDelegation({ catalog, env: ENV, broker,
         ...(fetchImpl ? { fetch: fetchImpl } : {}), log: () => {} });
     assert.ok(delegation, "the worker delegation is built");
     const userTool = stubUserTool(calls);
     assert.equal(userFetchModule.attachIdentityToolDelegates([userTool], delegation), 1);
-    return { userTool, audit: delegation.audit ?? null };
+    return { userTool };
 }
 
 /** A trusted owner delegate over a fake broker that hands out the canary. */
-function ownerSetup(identities, hooks = {}, store = null) {
+function ownerSetup(identities, hooks = {}) {
     const calls = { mi: [], broker: [], fetch: [], seen: [] };
     const broker = {
         async getToken(req) {
@@ -110,21 +107,20 @@ function ownerSetup(identities, hooks = {}, store = null) {
         if (hooks.fetch) return hooks.fetch(url, init);
         return new Response(JSON.stringify({ authenticatedUser: { id: ALICE_ID } }), { status: 200, headers: { "content-type": "application/json" } });
     };
-    const { userTool, audit } = delegatedTool({ broker, identities, fetchImpl, store, calls });
-    return { calls, userTool, audit };
+    const { userTool } = delegatedTool({ broker, identities, fetchImpl, calls });
+    return { calls, userTool };
 }
 
 const catalogOf = (identities) => ({ getSessionIdentity: async (id) => identities[id] ?? null });
 
-function callerFixture({ identities = { [WF]: USER(), [ROOT]: USER() }, parent = ROOT, store,
+function callerFixture({ identities = { [WF]: USER(), [ROOT]: USER() }, parent = ROOT,
     ownerTool, ownerHooks, signal = new AbortController().signal, canvas } = {}) {
-    const st = store ?? createMemoryIdentityToolCallStore();
-    const { calls, userTool, audit } = ownerSetup(identities, ownerHooks, st);
-    const call = createIdentityScriptToolCaller({ ownerTool: ownerTool ?? ((n) => (n === USER_TOOL ? userTool : null)), audit, ...(canvas ? { canvas } : {}) }, {
+    const { calls, userTool } = ownerSetup(identities, ownerHooks);
+    const call = createIdentityScriptToolCaller({ ownerTool: ownerTool ?? ((n) => (n === USER_TOOL ? userTool : null)), ...(canvas ? { canvas } : {}) }, {
         catalog: catalogOf(identities), parentSessionIdOf: async () => parent, workflowSessionId: WF, runId: "run-1", revision: 1,
         irSha256: IR, nodeExecutionId: "nx-1", step: 1, signal,
     });
-    return { call, calls, store: st, identities };
+    return { call, calls, identities };
 }
 
 async function codeOf(promise) {
@@ -203,31 +199,22 @@ test("SCRIPT-TOOL-ENTRY an untrusted delegate is refused (IDENTITY_SESSION_DENIE
     const ran = [];
     const tool = { name: USER_TOOL, identityCredential: "user", handler: async () => { ran.push(1); return "ran"; } };
     tool.identityDelegate = (handler) => handler;
-    const { call, store } = callerFixture({ ownerTool: () => tool });
+    const { call } = callerFixture({ ownerTool: () => tool });
     const err = await codeOf(call(USER_TOOL, { path: "x" }));
     assert.equal(err?.code, "IDENTITY_SESSION_DENIED");
     assert.equal(err.message, `IDENTITY_SESSION_DENIED: tool ${USER_TOOL} failed`, "fixed coded text only");
-    assert.deepEqual(store.calls.map(c => c.outcome), ["IDENTITY_SESSION_DENIED"]);
     assert.deepEqual(ran, []);
 });
 
 // ── Identity ──
 
-test("SCRIPT-TOOL-ID same tree: the call runs as the owner with the token on the host, and is audited", async () => {
-    const { call, calls, store } = callerFixture();
+test("SCRIPT-TOOL-ID same tree: the call runs as the owner with the token on the host", async () => {
+    const { call, calls } = callerFixture();
     const out = await call(USER_TOOL, { path: ME_PATH });
     assert.equal(out.body.authenticatedUser.id, ALICE_ID);
     assert.equal(calls.fetch.length, 1);
     assert.equal(calls.fetch[0].authorization, `Bearer ${CANARY}`, "the host sent the owner's token");
     assert.equal(JSON.stringify(out).includes(CANARY), false, "the result carries no token");
-    assert.deepEqual(store.calls.map(c => [c.owner.subject, c.rootSessionId, c.sessionId, c.runId, c.nodeExecutionId, c.step, c.tool,
-        c.resource, c.outcome]), [["alice", ROOT, WF, "run-1", "nx-1", 1, USER_TOOL, FIXTURE_RESOURCE_KEY, "ok"]]);
-    assert.equal("origin" in store.calls[0], false, "no grant reference in the audit");
-    assert.equal(JSON.stringify(store.calls).includes(CANARY), false);
-    // The base URL is the one argument the audit keeps; no query and no body.
-    assert.equal(store.calls[0].baseUrl, `https://${FIXTURE_RESOURCE_HOST}/${ME_PATH}`);
-    const withoutBase = store.calls.map(({ baseUrl: _b, ...c }) => c);
-    assert.equal(JSON.stringify(withoutBase).includes("profile"), false, "no other argument in the audit");
 });
 
 test("SCRIPT-TOOL-ID cross-tree, other user, managed parent or managed Workflow (mixed mode) fail closed before any send", async () => {
@@ -239,11 +226,10 @@ test("SCRIPT-TOOL-ID cross-tree, other user, managed parent or managed Workflow 
         "unknown parent": { [WF]: USER() },
     };
     for (const [label, identities] of Object.entries(cases)) {
-        const { call, calls, store } = callerFixture({ identities });
+        const { call, calls } = callerFixture({ identities });
         const err = await codeOf(call(USER_TOOL, { path: "x" }));
         assert.equal(err?.code, "IDENTITY_TREE_MISMATCH", label);
         assert.equal(calls.broker.length + calls.fetch.length + calls.mi.length, 0, `${label}: nothing sent`);
-        assert.deepEqual(store.calls.map(c => c.outcome), ["IDENTITY_TREE_MISMATCH"], `${label}: refusal audited, nothing dispatched`);
     }
 });
 
@@ -259,12 +245,11 @@ test("SCRIPT-TOOL-ID an identity change between calls of one script run fails cl
 });
 
 test("SCRIPT-TOOL-ID forged session, run or step ids in the arguments are ignored", async () => {
-    const { call, calls, store } = callerFixture();
+    const { call, calls } = callerFixture();
     await call(USER_TOOL, { path: ME_PATH, sessionId: "victim", workflowSessionId: "victim", runId: "r-x", step: 99,
         durableSessionId: "victim" });
     assert.equal(calls.broker[0].sessionId, WF);
     assert.equal(calls.broker[0].rootSessionId, ROOT);
-    assert.deepEqual([store.calls[0].sessionId, store.calls[0].runId, store.calls[0].step], [WF, "run-1", 1]);
 });
 
 /** A script caller over the real token broker (memory store, fixture key vault): the Allow prompt is the broker's. */
@@ -273,22 +258,21 @@ async function brokerCaller({ onSleep, approvalTimeoutMs } = {}) {
     const who = { provider: BROKER_OWNER.provider, subject: BROKER_OWNER.subject };
     const identities = { [WF]: USER(BROKER_TREE, who), [BROKER_TREE]: USER(BROKER_TREE, who) };
     const fetched = [];
-    const store = createMemoryIdentityToolCallStore();
-    const { userTool, audit } = delegatedTool({ broker: b.broker, identities, store, fetchImpl: async (url, init) => {
+    const { userTool } = delegatedTool({ broker: b.broker, identities, fetchImpl: async (url, init) => {
         fetched.push(new Headers(init?.headers).get("authorization"));
         return new Response(JSON.stringify({ authenticatedUser: { id: ALICE_ID } }), { status: 200, headers: { "content-type": "application/json" } });
     } });
-    const call = createIdentityScriptToolCaller({ ownerTool: (n) => (n === USER_TOOL ? userTool : null), audit }, {
+    const call = createIdentityScriptToolCaller({ ownerTool: (n) => (n === USER_TOOL ? userTool : null) }, {
         catalog: catalogOf(identities), parentSessionIdOf: async () => BROKER_TREE, workflowSessionId: WF, runId: "run-1", revision: 1,
         irSha256: IR, nodeExecutionId: "nx-1", step: 1, signal: new AbortController().signal,
     });
-    return { b, call, fetched, store };
+    return { b, call, fetched };
 }
 
 test("SCRIPT-TOOL-CONSENT an undeclared brokered tool: a stored-token miss raises the normal Allow prompt; after the owner allows it the delegated token is sent", async () => {
     const BEARER = "eyJ0eXAiOiJKV1QiLCJhbGciOiJub25lIn0.eyJzY3AiOiJ2c28uY29kZSJ9.CANARY-wfst-allow";
     let handed = false;
-    const { b, call, fetched, store } = await brokerCaller({ onSleep: async (c, clock) => {
+    const { b, call, fetched } = await brokerCaller({ onSleep: async (c, clock) => {
         if (handed || c.store.requests.size === 0) return;
         handed = true;
         // The fetch checks expiry against the real clock; the broker against its fake one.
@@ -300,7 +284,6 @@ test("SCRIPT-TOOL-CONSENT an undeclared brokered tool: a stored-token miss raise
         "the script's call asks the owner in its own session, as an agent call does");
     assert.equal(JSON.stringify(b.allEvents).includes("CANARY-wfst-allow"), false, "no token in the prompt");
     assert.deepEqual(fetched, [`Bearer ${BEARER}`]);
-    assert.deepEqual(store.calls.map(c => c.outcome), ["ok"]);
     // The approval is per tree and service: the next call reuses it without asking again.
     await call(USER_TOOL, { path: ME_PATH });
     assert.equal(b.allEvents.filter(e => e.sessionId === WF).length, 1);
@@ -309,7 +292,7 @@ test("SCRIPT-TOOL-CONSENT an undeclared brokered tool: a stored-token miss raise
 
 test("SCRIPT-TOOL-CONSENT the owner's deny ends the call with IDENTITY_TOKEN_APPROVAL_DENIED; nothing is sent", async () => {
     let answered = false;
-    const { call, fetched, store } = await brokerCaller({ onSleep: async (c) => {
+    const { call, fetched } = await brokerCaller({ onSleep: async (c) => {
         if (answered || c.store.requests.size === 0) return;
         answered = true;
         const request = [...c.store.requests.values()].at(-1);
@@ -317,7 +300,6 @@ test("SCRIPT-TOOL-CONSENT the owner's deny ends the call with IDENTITY_TOKEN_APP
     } });
     assert.equal((await codeOf(call(USER_TOOL, { path: "x" })))?.code, "IDENTITY_TOKEN_APPROVAL_DENIED");
     assert.deepEqual(fetched, []);
-    assert.deepEqual(store.calls.map(c => c.outcome), ["IDENTITY_TOKEN_APPROVAL_DENIED"]);
 });
 
 test("SCRIPT-TOOL-CONSENT static: no per-step or per-tool grant remains in the SDK, API, portal or host", () => {
@@ -336,10 +318,9 @@ test("SCRIPT-TOOL-CONSENT static: no per-step or per-tool grant remains in the S
 });
 
 test("SCRIPT-TOOL-ALLOW a declared brokered tool runs; a non-brokered tool is refused with coded text and nothing is sent", async () => {
-    const { call, calls, store } = callerFixture();
+    const { call, calls } = callerFixture();
     const out = await call(USER_TOOL, { path: ME_PATH });
     assert.equal(out.status, 200);
-    assert.deepEqual(store.calls.map(c => c.outcome), ["ok"]);
     for (const [tool, code] of [["store_fact", "IDENTITY_FACTS_DISABLED"], ["zz_unclassified_tool", "IDENTITY_USER_AUTH_UNAVAILABLE"]]) {
         const other = callerFixture();
         const refused = await codeOf(other.call(tool, {}));
@@ -358,13 +339,12 @@ test("SCRIPT-TOOL-VISIBLE the tool's current row decides the Workflow's identity
         ]) {
             useRunAsMeRegistry();
             if (row) declareToolIdentity(`tool:${USER_TOOL}`, row);
-            const { call, calls, store } = callerFixture();
+            const { call, calls } = callerFixture();
             const refused = await codeOf(call(USER_TOOL, { path: ME_PATH }));
             assert.equal(refused?.code, code, label);
             assert.match(refused.message, new RegExp(`^${code}: `), label);
             assert.equal(calls.broker.length + calls.fetch.length + calls.mi.length, 0, `${label}: no token read, nothing sent`);
             assert.deepEqual(calls.seen, [], `${label}: the handler never ran`);
-            assert.deepEqual(store.calls.map((c) => c.outcome), [code], `${label}: audited as refused, no call`);
         }
     } finally {
         useRunAsMeRegistry();
@@ -387,42 +367,32 @@ states:
     assert.ok(out.diagnostics.some(d => d.code === "WORKFLOW_FIELD_UNKNOWN" && d.path === "$.scriptTools"), JSON.stringify(out.diagnostics));
 });
 
-// ── Audit ──
+// ── What the script sees ──
 
-test("SCRIPT-TOOL-AUDIT an audit write that fails sends nothing (IDENTITY_AUDIT_UNAVAILABLE)", async () => {
-    const store = createMemoryIdentityToolCallStore();
-    store.recordAttempt = async () => { throw new Error("db down"); };
-    const { call, calls } = callerFixture({ store });
-    assert.equal((await codeOf(call(USER_TOOL, { path: "x" })))?.code, "IDENTITY_AUDIT_UNAVAILABLE");
-    assert.equal(calls.broker.length + calls.fetch.length, 0);
-});
-
-test("SCRIPT-TOOL-AUDIT a failing tool reaches the script as fixed coded text; its text (even a token) does not", async () => {
+test("SCRIPT-TOOL-TEXT a failing tool reaches the script as fixed coded text; its text (even a token) does not", async () => {
     const leaky = { name: USER_TOOL, identityCredential: "user",
         handler: async () => ({ resultType: "failure", code: "EXAMPLE_HTTP_401", textResultForLlm: `denied for Bearer ${CANARY}` }) };
     const { userTool } = ownerSetup({ [WF]: USER(), [ROOT]: USER() });
     leaky.identityDelegate = userTool.identityDelegate;
-    const { call, store } = callerFixture({ ownerTool: () => leaky });
+    const { call } = callerFixture({ ownerTool: () => leaky });
     const err = await codeOf(call(USER_TOOL, { path: "x" }));
     assert.equal(err?.message, `EXAMPLE_HTTP_401: tool ${USER_TOOL} failed`);
-    assert.deepEqual(store.calls, [], "the audit is the delegate's fetch: a tool that sent no request writes no row");
     const thrower = { name: USER_TOOL, identityCredential: "user", handler: async () => { throw new Error(`boom ${CANARY}`); } };
     thrower.identityDelegate = userTool.identityDelegate;
     const second = callerFixture({ ownerTool: () => thrower });
     const err2 = await codeOf(second.call(USER_TOOL, { path: "x" }));
     assert.equal(err2?.message, `IDENTITY_TOOL_FAILED: tool ${USER_TOOL} failed`);
-    assert.equal(JSON.stringify([err, err2, store.calls, second.store.calls]).includes(CANARY), false);
+    assert.equal(JSON.stringify([err, err2]).includes(CANARY), false);
 });
 
 // ── The send boundary (Security review of f05e053e5) ──
 
 test("a tree revoke while the token is read is checked again at the send boundary: nothing is sent", async () => {
     const revoked = () => { throw Object.assign(new Error("revoked"), { code: "IDENTITY_TOKEN_REVOKED" }); };
-    const { call, calls, store } = callerFixture({ ownerHooks: { assertCurrent: revoked } });
+    const { call, calls } = callerFixture({ ownerHooks: { assertCurrent: revoked } });
     assert.equal((await codeOf(call(USER_TOOL, { path: ME_PATH })))?.code, "IDENTITY_TOKEN_REVOKED");
     assert.equal(calls.broker.length, 1);
     assert.equal(calls.fetch.length, 0);
-    assert.deepEqual(store.calls.map(c => c.outcome), ["IDENTITY_TOKEN_REVOKED"]);
 });
 
 test("an interactive:false option is not a mode: the owner-token call is the ordinary interactive one", async () => {
@@ -434,15 +404,13 @@ test("an interactive:false option is not a mode: the owner-token call is the ord
     assert.equal(calls.fetch.length, 1);
 });
 
-test("a transport failure after dispatch is audited as unknown; a pre-send refusal is not", async () => {
-    const { call, calls, store } = callerFixture({ ownerHooks: { fetch: async () => { throw new TypeError("socket hang up"); } } });
+test("a transport failure after dispatch is an unknown outcome; a pre-send refusal is not", async () => {
+    const { call, calls } = callerFixture({ ownerHooks: { fetch: async () => { throw new TypeError("socket hang up"); } } });
     assert.equal((await codeOf(call(USER_TOOL, { path: "x" })))?.code, "IDENTITY_OUTCOME_UNKNOWN");
     assert.equal(calls.fetch.length, 1);
-    assert.deepEqual(store.calls.map(c => c.outcome), ["IDENTITY_OUTCOME_UNKNOWN"]);
     const pre = callerFixture({ ownerHooks: { assertCurrent: () => { throw Object.assign(new Error("revoked"), { code: "IDENTITY_TOKEN_REVOKED" }); } } });
-    await codeOf(pre.call(USER_TOOL, { path: "x" }));
+    assert.equal((await codeOf(pre.call(USER_TOOL, { path: "x" })))?.code, "IDENTITY_TOKEN_REVOKED");
     assert.equal(pre.calls.fetch.length, 0);
-    assert.notEqual(pre.store.calls[0].outcome, "IDENTITY_OUTCOME_UNKNOWN");
 });
 
 test("a stopped script run cannot start an owner request, before or during the token read", async () => {
@@ -455,7 +423,6 @@ test("a stopped script run cannot start an owner request, before or during the t
     const during = callerFixture({ signal: stop.signal, ownerHooks: { onGetToken: async () => { stop.abort(); } } });
     assert.equal((await codeOf(during.call(USER_TOOL, { path: "x" })))?.code, "IDENTITY_SCRIPT_STOPPED");
     assert.equal(during.calls.fetch.length, 0);
-    assert.deepEqual(during.store.calls.map(c => c.outcome), ["IDENTITY_SCRIPT_STOPPED"]);
 });
 
 test("the stop signal holds from the gate to the end of the request: a stop before send sends nothing, a stop during send aborts it", async () => {
@@ -493,7 +460,7 @@ test("the stop signal holds from the gate to the end of the request: a stop befo
     }
 });
 
-test("a stop during an owner request aborts it and is audited as unknown", async () => {
+test("a stop during an owner request aborts it: the outcome is unknown", async () => {
     const stop = new AbortController();
     let fetchSignal;
     const inFlight = callerFixture({ signal: stop.signal, ownerHooks: { fetch: (url, init) => {
@@ -507,7 +474,6 @@ test("a stop during an owner request aborts it and is audited as unknown", async
     assert.equal((await codeOf(inFlight.call(USER_TOOL, { path: "x" })))?.code, "IDENTITY_OUTCOME_UNKNOWN");
     assert.equal(inFlight.calls.fetch.length, 1);
     assert.equal(fetchSignal.aborted, true, "the stop aborts the in-flight request");
-    assert.deepEqual(inFlight.store.calls.map(c => c.outcome), ["IDENTITY_OUTCOME_UNKNOWN"]);
 });
 
 test("static: the runtime hands the run's stop signal to the script caller", () => {
@@ -531,7 +497,7 @@ states:
 const REAL_SKIP = realSandboxSkip();
 
 /** The runScript activity over a fake store (as identity-workflows-isolation.test.mjs), with the script-tool deps. */
-function scriptActivity({ source, identities, store, testRun = false, canvas, catalog: catalogOverride }) {
+function scriptActivity({ source, identities, testRun = false, canvas, catalog: catalogOverride }) {
     const compiled = compileWorkflow(SCRIPT_BASE);
     assert.equal(compiled.valid, true, JSON.stringify(compiled.diagnostics));
     const reached = [];
@@ -556,13 +522,13 @@ function scriptActivity({ source, identities, store, testRun = false, canvas, ca
         if (typeof name === "symbol" || name === "then") return undefined;
         return async () => { reached.push(`store.${String(name)}`); throw new Error(`store.${String(name)} was used`); };
     } });
-    const { calls, userTool, audit } = ownerSetup(identities, {}, store ?? null);
+    const { calls, userTool } = ownerSetup(identities, {});
     const activities = new Map();
     registerWorkflow({ registerActivity: (name, fn) => activities.set(name, fn), registerOrchestrationVersioned: () => {} }, {
         store: proxy, catalog: catalogOverride ?? { getSession: async () => null, getSessionEvents: async () => [], ...catalogOf(identities) }, enabled: () => true,
         resolveToolBinding: async () => { reached.push("resolveToolBinding"); return null; },
         openToolExecutor: async () => { reached.push("openToolExecutor"); throw new Error("openToolExecutor reached"); },
-        identityScriptTools: { ownerTool: (n) => (n === USER_TOOL ? userTool : null), audit, ...(canvas ? { canvas } : {}) },
+        identityScriptTools: { ownerTool: (n) => (n === USER_TOOL ? userTool : null), ...(canvas ? { canvas } : {}) },
         authorizeParentNotification: async () => true, notifyParent: async () => {}, deleteSession: async () => {},
     });
     const handler = activities.get(WORKFLOW_ACTIVITIES.runScript);
@@ -582,9 +548,8 @@ try { out.fd = require("fs").readdirSync("/proc/self/fd").join(","); } catch { o
 await setResult("done", out);`;
 
 test("SCRIPT-TOOL-RUN same tree, no declaration and no grant row: the sandboxed script gets the result; the token stays on the host (canary)", { skip: REAL_SKIP }, async () => {
-    const store = createMemoryIdentityToolCallStore();
     const forged = PROBE.replace(`{ path: "${ME_PATH}" }`, `{ path: "${ME_PATH}", runId: "forged", step: 99, workflowSessionId: "victim" }`);
-    const { runScript, reached, calls, events } = scriptActivity({ source: forged, identities: { [WF]: USER(), [ROOT]: USER() }, store });
+    const { runScript, reached, calls, events } = scriptActivity({ source: forged, identities: { [WF]: USER(), [ROOT]: USER() } });
     const answer = await runScript();
     const text = JSON.stringify(answer);
     const out = succeeded(answer, "same tree");
@@ -594,9 +559,7 @@ test("SCRIPT-TOOL-RUN same tree, no declaration and no grant row: the sandboxed 
     assert.equal(text.includes(CANARY), false, "no token in the script's env, output or result");
     assert.equal(out.env.includes("CANARY"), false);
     assert.equal(JSON.stringify(events).includes(CANARY), false, "no token in events");
-    assert.equal(JSON.stringify(store.calls).includes(CANARY), false, "no token in the audit");
-    assert.deepEqual(store.calls.map(c => [c.outcome, c.runId, c.step, c.sessionId]), [["ok", "run-1", 1, WF]],
-        "host-stamped run, step and session; the fd 4 request's forged ids are ignored");
+    assert.equal(calls.broker[0].sessionId, WF, "the host's session; the forged ids of the fd 4 request are ignored");
     assert.equal(reached.includes("openToolExecutor") || reached.includes("resolveToolBinding"), false, "no as-cluster tool session");
     assert.equal(calls.mi.length, 0);
 });
@@ -607,8 +570,7 @@ test("SCRIPT-TOOL-RUN refusals reach the script as coded errors; nothing is sent
         { label: "mixed mode", identities: { [WF]: USER(), [ROOT]: MANAGED }, code: "IDENTITY_TREE_MISMATCH" },
     ];
     for (const c of cases) {
-        const store = createMemoryIdentityToolCallStore();
-        const { runScript, reached, calls } = scriptActivity({ source: PROBE, identities: c.identities, store });
+        const { runScript, reached, calls } = scriptActivity({ source: PROBE, identities: c.identities });
         const answer = await runScript();
         if (c.label === "mixed mode" && answer?.result?.resultKind === "runtime_error") {
             // A run whose Workflow is in a user tree but whose parent is as-cluster may also be refused before the script.
@@ -649,7 +611,7 @@ test("SCRIPT-01 a script runs only on a trusted identity answer for its session,
             // The run: refused before its tool grant is read, its entry is stored or any process starts.
             if (!runAsMe) {
                 // Without Run-as-me the worker builds no owner delegation at all.
-                assert.equal(userFetchModule.createIdentityUserDelegation({ catalog: catalogOf({}), env: ENV, toolAudit: "off",
+                assert.equal(userFetchModule.createIdentityUserDelegation({ catalog: catalogOf({}), env: ENV,
                     broker: { async getToken() { throw new Error("no token"); }, async assertCurrent() {} }, log: () => {} }), null, label);
             }
             for (const catalog of [noLookup, schemaOnly]) {
@@ -679,15 +641,14 @@ function canvasHook() {
     return { seen, canvas: async (name, args, opts) => { seen.push({ name, args, workflowSessionId: opts.workflowSessionId }); return { updated: true }; } };
 }
 
-test("SCRIPT-CANVAS a script's update_canvas on its parent runs host-side as the Workflow; no broker, no audit row", async () => {
+test("SCRIPT-CANVAS a script's update_canvas on its parent runs host-side as the Workflow; no broker", async () => {
     const hook = canvasHook();
-    const { call, calls, store } = callerFixture({ canvas: hook.canvas });
+    const { call, calls } = callerFixture({ canvas: hook.canvas });
     assert.deepEqual(await call("update_canvas", { session_id: "parent", patch: { n: 1 } }), { updated: true });
     assert.deepEqual(hook.seen, [{ name: "update_canvas", args: { session_id: "parent", patch: { n: 1 } }, workflowSessionId: WF }]);
     for (const name of ["draw_canvas", "read_canvas", "show_canvas"]) await call(name, { session_id: "parent" });
     assert.deepEqual(hook.seen.map(s => s.name), ["update_canvas", "draw_canvas", "read_canvas", "show_canvas"]);
     assert.equal(calls.broker.length + calls.fetch.length + calls.mi.length, 0, "a display-only canvas uses no credential");
-    assert.equal(store.calls.length, 0, "no audit row: the call uses no credential");
 });
 
 test("SCRIPT-CANVAS a Workflow outside its parent's Run-as-me tree, or under a regular parent, never reaches the canvas", async () => {

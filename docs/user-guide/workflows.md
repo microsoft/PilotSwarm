@@ -1156,10 +1156,7 @@ that declares `identityCredential: "user"`) uses your delegated token, the same 
 only approval is the normal Allow prompt for that service and session tree;
 there is no separate approval per step or per tool. If no token is cached, the
 call waits for the prompt. A denied or expired prompt fails the call, and
-there is never a fallback to the deployment's managed identity. When the
-deployment turns on `PILOTSWARM_IDENTITY_TOOL_AUDIT`, each such call is recorded
-in `identity_tool_calls` with the run and step, like every other call made as
-you; see [Audit of calls made as you](security-and-sharing.md#audit-of-calls-made-as-you).
+there is never a fallback to the deployment's managed identity.
 The deployment can turn Workflows off for an owner-bound identity with
 `policy.features.workflows: false` in its registration. Step kinds are limited for every
 identity alike (`PILOTSWARM_WORKFLOW_STEP_KINDS`); a child Workflow you spawn

@@ -167,7 +167,7 @@ test("9: the deployment sets how far sessions that use their owner's sign-in are
     await ok("bob", "GET", `/sessions/${id}`); assert.ok((await listed("bob")).includes(id));
     await offered("bob", id);
     // The rest stays Alice's, and an administrator without a share still sees nothing.
-    for (const [method, route, body] of [["DELETE", ""], ["PUT", "/visibility", { visibility: "shared_read" }], ["GET", "/identity-tool-calls"], ["POST", "/identity-token/revoke", {}]]) await refused("bob", method, `/sessions/${id}${route}`, body);
+    for (const [method, route, body] of [["DELETE", ""], ["PUT", "/visibility", { visibility: "shared_read" }], ["POST", "/identity-token/revoke", {}]]) await refused("bob", method, `/sessions/${id}${route}`, body);
     await refused("ada", "GET", `/sessions/${id}`); assert.ok(!(await listed("ada")).includes(id));
     await refused("alice", "POST", `/management/sessions/${id}/canvas-share-link/reset`, { slot: 1 });
 

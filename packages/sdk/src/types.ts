@@ -2003,12 +2003,6 @@ export interface PilotSwarmWorkerOptions {
      */
     workflowStepKinds?: string | null;
     /**
-     * Whether every tool call made as an owner-bound session's owner is recorded in identity_tool_calls, in the
-     * PILOTSWARM_IDENTITY_TOOL_AUDIT format (`off` or `on`). Overrides that variable; unset is off. A malformed value
-     * stops the worker at start. Off writes no rows; the `[identity] ...` log line is written either way.
-     */
-    identityToolAudit?: string | null;
-    /**
      * @deprecated Retired: what a session may use is declared per identity (registerIdentity policy.features). Any value
      * stops the worker at construction (USER_SESSION_SETTINGS_RETIRED).
      */

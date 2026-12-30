@@ -10,7 +10,6 @@ import { SessionSandboxSection } from "./tools-sandbox-restart.js";
 import { AgentUsagePane, ClusterSummaryPane } from "./usage-summary-panes.js";
 import { ProviderDayChart, ProviderSystemSpend } from "./provider-budget-detail.js";
 import { ConnectedSessionsPane } from "./connected-sessions-pane.js";
-import { IdentityToolCallsPane } from "./identity-tool-calls-pane.js";
 import { HtmlArtifactSourcePanel } from "./html-artifact-source-panel.js";
 import { WebhookPanel } from "./webhook-panel.js";
 
@@ -56,4 +55,4 @@ export class LazySurfaceErrorBoundary extends React.Component {
 
 // Synchronous Node/SSR entry: keeps renderToStaticMarkup unit tests deterministic.
 // Vite browser builds alias this module to ./lazy-surfaces.browser.js.
-export { AdminAddPackageDialog, AdminPackageDetailPane, AdminWorkersPane, WorkflowTab, WorkspacePane, MotdSplash, MotdAdminPanel, FeatureFlagsPanel, ProviderDayChart, ProviderSystemSpend, ConnectedSessionsPane, IdentityToolCallsPane, HtmlArtifactSourcePanel, WebhookPanel, AdminToolsSandboxesPane, SandboxTabPanel, SessionSandboxSection, AgentUsagePane, ClusterSummaryPane };
+export { AdminAddPackageDialog, AdminPackageDetailPane, AdminWorkersPane, WorkflowTab, WorkspacePane, MotdSplash, MotdAdminPanel, FeatureFlagsPanel, ProviderDayChart, ProviderSystemSpend, ConnectedSessionsPane, HtmlArtifactSourcePanel, WebhookPanel, AdminToolsSandboxesPane, SandboxTabPanel, SessionSandboxSection, AgentUsagePane, ClusterSummaryPane };

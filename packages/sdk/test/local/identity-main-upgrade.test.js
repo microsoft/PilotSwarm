@@ -273,14 +273,14 @@ describe("CMS 0127-0129: fresh install", () => {
         const relations = (await q("SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relkind = 'r'")).map((r) => r.relname);
         for (const table of ["identity_main_upgrade", "identity_sharing", "identity_token_requests", "identity_token_handoffs", "identity_tokens",
             "identity_token_generations", "identity_token_owner_generations", "identity_token_waiting",
-            "identity_tool_calls", "identity_eligibility"]) expect(relations).toContain(table);
+            "identity_eligibility"]) expect(relations).toContain(table);
         for (const gone of ["identity_legacy_pins", "identity_runasme_eligibility"]) expect(relations).not.toContain(gone);
 
         const functions = (await q("SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1")).map((r) => r.proname);
         for (const fn of ["cms_identity_sessions_bi", "cms_identity_sessions_bu", "cms_session_incarnation_bu", "cms_workflow_runs_identity_biu",
             "cms_is_identity_session", "cms_identity_session_shares_guard", "cms_identity_session_owners_guard", "cms_identity_canvas_links_guard",
             "cms_identity_sharing_visibility_bu", "cms_identity_main_upgrade_guard", "cms_identity_token_lock_tree", "cms_identity_token_rows_guard",
-            "cms_identity_token_rows_on_delete", "cms_identity_token_sweep_fence", "cms_identity_tool_calls_settle_only"]) expect(functions).toContain(fn);
+            "cms_identity_token_rows_on_delete", "cms_identity_token_sweep_fence"]) expect(functions).toContain(fn);
         for (const gone of ["cms_identity_sessions_name_bi", "cms_identity_sessions_binding_bi", "cms_identity_legacy_pins_guard",
             "cms_identity_bind_context_bi", "cms_identity_sharing_visibility_bi", "cms_workflow_runs_identity_binding_biu"]) expect(functions).not.toContain(gone);
 
@@ -294,7 +294,6 @@ describe("CMS 0127-0129: fresh install", () => {
             "identity_token_requests.cms_identity_token_requests_guard",
             "identity_token_waiting.cms_identity_token_waiting_guard",
             "identity_tokens.cms_identity_tokens_guard",
-            "identity_tool_calls.identity_tool_calls_settle_only",
             "session_owners.cms_identity_session_owners_guard",
             "session_sandbox_bindings.cms_identity_sandbox_guard",
             "session_shares.cms_identity_session_shares_guard",
@@ -892,13 +891,12 @@ describe("CMS 0127: the upgrade and a fresh install widen nothing (Security 03:3
             expect(await accessByRole(mainSchema, migrated)).toEqual(mainAccess);
             expect(await accessByRole(freshSchema, fresh)).toEqual(mainAccess);
 
-            // Nothing registered as an identity grant: no sharing row widens the default, no token, eligibility or tool call row.
+            // Nothing registered as an identity grant: no sharing row widens the default, no token or eligibility row.
             for (const schema of [mainSchema, freshSchema]) {
                 const S = `"${schema}"`;
                 const { rows: [n] } = await getPool().query(`SELECT (SELECT count(*) FROM ${S}.identity_tokens)::int AS tokens,
-                    (SELECT count(*) FROM ${S}.identity_token_requests)::int AS requests, (SELECT count(*) FROM ${S}.identity_eligibility)::int AS eligibility,
-                    (SELECT count(*) FROM ${S}.identity_tool_calls)::int AS calls`);
-                expect(n, schema).toEqual({ tokens: 0, requests: 0, eligibility: 0, calls: 0 });
+                    (SELECT count(*) FROM ${S}.identity_token_requests)::int AS requests, (SELECT count(*) FROM ${S}.identity_eligibility)::int AS eligibility`);
+                expect(n, schema).toEqual({ tokens: 0, requests: 0, eligibility: 0 });
             }
         } finally {
             await upgraded.close();

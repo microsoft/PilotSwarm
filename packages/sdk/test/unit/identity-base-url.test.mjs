@@ -1,5 +1,5 @@
 /**
- * The approval card, the approval record and the tool audit row show the base URL of the call made as the
+ * The approval card and the approval record show the base URL of the call made as the
  * user: scheme, host and path. Never a query string, never a request body. Each path segment is limited to safe
  * characters (the rest percent-encoded) and the URL is capped at 512 characters. The tool's route template stays for
  * matching and grouping. Synthetic values only.
@@ -17,7 +17,6 @@ useRunAsMeRegistry();
 
 const loadBroker = () => import("../../dist/identity-token-broker.js");
 const loadStore = () => import("../../dist/identity-token-store.js");
-const loadAudit = () => import("../../dist/identity-tool-audit.js");
 const loadTool = () => import("../../dist/identity-user-fetch.js");
 
 const QUERY_URL = `https://${FIXTURE_RESOURCE_HOST}/contoso/Database%20Systems/items/query?api-version=7.1`;
@@ -88,7 +87,7 @@ test("the tool's route template is unchanged and still shown as the masked call"
     assert.equal(masked.baseUrl, QUERY_BASE);
 });
 
-// ── The tools: card input, audit row and logs ──
+// ── The tools: card input and logs ──
 
 function tokenStore() {
     const tokens = new Map();
@@ -107,9 +106,7 @@ function tokenStore() {
 }
 
 async function wire() {
-    const audit = await loadAudit();
     const tool = await loadTool();
-    const auditStore = audit.createMemoryIdentityToolCallStore();
     const store = tokenStore();
     const envelope = await sealIdentityToken(createFixtureKeyProvider(), {
         purpose: "cache", rootSessionId: ROOT, resource: FIXTURE_RESOURCE_KEY, ownerProvider: OWNER.provider, ownerSubject: OWNER.subject,
@@ -118,13 +115,11 @@ async function wire() {
     const env = {
         ...fixtureKeyProviderEnv(),
         PILOTSWARM_IDENTITY_SESSIONS: "1",
-        PILOTSWARM_IDENTITY_TOOL_AUDIT: "on",
     };
     const catalog = {
         identityTokenStore: () => store,
         recordEvents: async () => {},
         getSessionIdentity: async (sessionId) => ({ mode: "user", rootSessionId: ROOT, provider: OWNER.provider, subject: OWNER.subject, sessionId, identity: "user", binding: "owner-token-broker" }),
-        identityToolCallStore: () => auditStore,
     };
     const logs = [];
     const fetchImpl = async () => new Response(JSON.stringify({ items: [] }), { status: 200, headers: { "content-type": "application/json" } });
@@ -146,24 +141,21 @@ async function wire() {
         assert.equal(typeof t.identityDelegate, "function", `${t.name} has the user-token delegate`);
         return { handler: (args, invocation) => t.identityDelegate(t.handler, ROOT)(args, invocation) };
     };
-    return { auditStore, logs, rest: wrap(tools[0]), query: wrap(tools[1]) };
+    return { logs, rest: wrap(tools[0]), query: wrap(tools[1]) };
 }
 
 const inv = { sessionId: ROOT, durableSessionId: ROOT, agent: "" };
 
-test("the audit row of two POSTs holds the base URL, no query and no body; no log holds the body", async () => {
+test("the logs of two POSTs hold no query and no body", async () => {
     const w = await wire();
     const r1 = await w.rest.handler({ url: QUERY_URL, method: "POST", body: QUERY_BODY }, inv);
     assert.equal(r1.status, 200, JSON.stringify(r1));
     const r2 = await w.query.handler({}, inv);
     assert.equal(r2.status, 200, JSON.stringify(r2));
-    const rows = w.auditStore.calls;
-    assert.equal(rows.length, 2);
-    assert.equal(rows[0].baseUrl, QUERY_BASE);
-    assert.equal(rows[1].baseUrl, SEARCH_URL);
-    const dump = JSON.stringify([rows, w.logs]);
-    assert.equal(dump.includes(BODY_CANARY), false, "no body in the audit row or the logs");
-    assert.equal(dump.includes("?"), false, "no query in the audit row or the logs");
+    assert.equal(w.logs.filter((line) => line.includes("identity=user-delegated")).length, 2, "one line for each call");
+    const dump = JSON.stringify(w.logs);
+    assert.equal(dump.includes(BODY_CANARY), false, "no body in the logs");
+    assert.equal(dump.includes("?"), false, "no query in the logs");
     assert.equal(dump.includes("api-version"), false);
 });
 

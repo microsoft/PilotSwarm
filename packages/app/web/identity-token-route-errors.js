@@ -1,7 +1,7 @@
 /**
  * The fixed error boundary of the identity token routes
  * (submitIdentityToken, denyIdentityToken, revokeIdentityToken, listIdentityTokens, listIdentityTokenRequests, revokeAllIdentityTokens, getIdentityTokenRevokeStatus)
- * and the owner's call audit view (listIdentityToolCalls) on /api/v1, /api/rpc and runtime.call.
+ * on /api/v1, /api/rpc and runtime.call.
  * Kept apart from runtime.js so both transports apply it without loading the runtime.
  */
 import { identityBindErrorBody } from "./identity-bind-errors.js";
@@ -31,7 +31,6 @@ const IDENTITY_TOKEN_ROUTE_ERRORS = Object.freeze({
     IDENTITY_TOKEN_REVOKE_NOT_MARKED: { status: 409, message: "The revoke was not recorded." },
     IDENTITY_TOKEN_PORTAL_TENANT_MISMATCH: { status: 503, message: "User tokens are not configured." },
     IDENTITY_TOKEN_POLICY_ASYNC: { status: 503, message: "User tokens are not configured." },
-    IDENTITY_AUDIT_UNAVAILABLE: { status: 503, message: "The record of calls made with your sign-in is unavailable." },
     IDENTITY_TOKEN_PORTAL_PROVIDER_NOT_CONFIGURED: {
         status: 503,
         message: "Delegated credentials are not configured for this provider. Contact your administrator.",
@@ -39,7 +38,7 @@ const IDENTITY_TOKEN_ROUTE_ERRORS = Object.freeze({
 });
 
 /** The token route methods. Every failure on them, start-up and authorization included, is mapped. */
-export const IDENTITY_TOKEN_ROUTE_METHODS = Object.freeze(new Set(["submitIdentityToken", "denyIdentityToken", "revokeIdentityToken", "listIdentityTokens", "listIdentityTokenRequests", "revokeAllIdentityTokens", "getIdentityTokenRevokeStatus", "listIdentityToolCalls"]));
+export const IDENTITY_TOKEN_ROUTE_METHODS = Object.freeze(new Set(["submitIdentityToken", "denyIdentityToken", "revokeIdentityToken", "listIdentityTokens", "listIdentityTokenRequests", "revokeAllIdentityTokens", "getIdentityTokenRevokeStatus"]));
 
 /**
  * Map any failure on a token route to its fixed allowlisted code and message. Nothing from the upstream

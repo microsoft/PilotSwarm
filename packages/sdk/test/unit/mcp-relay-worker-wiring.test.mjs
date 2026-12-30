@@ -27,7 +27,6 @@ import { PilotSwarmWorker } from "../../dist/worker.js";
 import { useRunAsMeRegistry } from "../helpers/identity-registry.mjs";
 import { withGrant } from "../helpers/mcp-grants.mjs";
 
-const audit = await import("../../dist/identity-tool-audit.js");
 
 const SOCKET_SKIP = process.platform === "win32" ? "the relay serves owner-only Unix sockets, which Windows does not provide" : false;
 // Every test here is bounded: a host, relay or gate that cannot answer fails the test instead of holding the run open.
@@ -99,7 +98,6 @@ async function sessionDatabase() {
         async takeHandoff() { return null; },
         async getRequest() { return null; },
     };
-    const toolCalls = audit.createMemoryIdentityToolCallStore();
     const catalog = {
         async initialize() {},
         async close() {},
@@ -109,7 +107,6 @@ async function sessionDatabase() {
         async recordEvents() {},
         async workerHeartbeat() {},
         identityTokenStore: () => tokens,
-        identityToolCallStore: () => toolCalls,
         // Every session is a Run-as-me row (identity "user" on its owner-token-broker pin), except one whose identity
         // names nothing registered (left as it was: no pin).
         async getSessionIdentity(sessionId) {
