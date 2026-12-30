@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.29 — 2026-12-30
 
 **Upgrade: stop every process of the old version, deploy, then start the new
 ones. Do not roll.** Stop every worker and every portal, management and MCP
@@ -124,6 +124,12 @@ If the sandbox cannot run scripts, the start of such a Workflow is refused with
 `WORKFLOW_SCRIPTS_NOT_IN_SANDBOX`. A paused Workflow goes on only when its sandbox is
 sure to run its scripts. The next step begins only when the commands of the last one
 have ended.
+
+The idle stop leaves a sandbox alone while a turn of one of its sessions runs, for at
+most one hour after the last activity in the sandbox. So a model that thinks for longer
+than the idle time finds its programs again. After a restart, the notice to the agent no
+longer says that all files outside the mounted folders are gone: a sandbox with a disk of
+its own can keep them (#647).
 
 If a worker restarts during a turn, the turn goes on by itself. The agent first gets
 a list of the sandbox calls that already ran. PilotSwarm sends each command once. A
@@ -282,6 +288,65 @@ orchestration and cannot accept new messages".
 
 The time limit of a turn now counts from the start of the turn, in every session.
 Before, it counted from the start of the model run.
+
+### The Resource Manager no longer deletes chat history (#644)
+
+The Resource Manager had a tool, `purge_old_events`, that deleted session events of all
+sessions, by default those older than 24 hours. These events are the chat history, so
+open sessions lost the start of their chat. The agent's instructions told it to run this
+tool by itself. The tool is gone, and no other tool of the agent deletes only the events
+of a session. Events that an older release deleted do not come back.
+
+The agent also has no automatic cleanup any more: it reports, and a person decides.
+Its instructions now ask for a dry run and a yes before `purge_orphaned_blobs` deletes
+files, and for a yes before `force_terminate_session` deletes a stuck session.
+
+### Orphan cleanup keeps artifacts of live sessions (#627, #633)
+
+`purge_orphaned_blobs` could take an artifact with a name such as `backup.tar.gz` for
+the saved state of a session that no longer exists, and delete it. Now the cleanup and
+`get_storage_stats` sort file names by the same rule: a file below `artifacts/` belongs
+to its session, and a file in an unknown folder is left alone. A pinned artifact is no
+reason for a cleanup.
+
+### Returning phone and Safari users sign in without a tap (#622, #636)
+
+A person who comes back to the portal on a phone or in Safari often had to tap
+**Sign in**, although Microsoft Entra still knew them. Now the portal remembers the user
+name. When the page loads and cannot renew the sign-in quietly, it goes to Entra by
+itself. Entra can still ask for a password or a code. The page does this once and never
+in a loop: if the person comes back without a sign-in, the sign-in page stays. After
+**Sign out**, the page waits for a tap. A person whose sign-in has already expired at the
+time of the upgrade taps **Sign in** one more time. **Sign out** on these browsers also
+removes the other accounts that the portal had kept there. Other desktop browsers do not
+go to Entra by themselves.
+
+One change is for every browser. When a renewal fails because of the network, and Entra
+then asks for a new sign-in, the portal tries the renewal once more before it shows the
+sign-in page.
+
+### "Put them back" waits for the new status (#647)
+
+After a click on **Put them back** in the Workspace tab, the button could stay active
+with the old status for some seconds. A second click then put back the next older saved
+changes too. Now the buttons for a checkout, the return to a branch and the saved changes
+wait for a status from after the action.
+
+A read-only folder in the Workspace tab no longer offers an upload. A file that is
+dropped on a folder inside it does nothing.
+
+### Native Duroxide counters in worker telemetry (#626)
+
+Set `PILOTSWARM_OTEL_DUROXIDE_METRICS=true` on the worker to export the native
+counters of the Duroxide runtime with the worker's OTLP metrics. The default is off, and
+it needs the metrics export of the worker. `docs/developer/deploy/observability.md`
+lists the counters and says what they count.
+
+### `npm ci` needs only the public registry (#647)
+
+181 packages in `package-lock.json` pointed to a mirror, so a machine that reaches only
+`registry.npmjs.org` could not install. Now all 642 downloads name the public registry.
+Versions and checksums are the same.
 
 ### A Back button in the create-session dialog
 
