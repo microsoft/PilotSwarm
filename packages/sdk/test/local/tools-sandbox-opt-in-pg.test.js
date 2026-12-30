@@ -286,6 +286,22 @@ describe("tool sandboxes are off until a person turns them on", () => {
         expect(await kindOf(child.sessionId)).toBe("dedicated");
     });
 
+    it("the deployment default is a sandbox, and the flag is off: every sub-agent of the person gets the Worker", { timeout: TIMEOUT }, async () => {
+        await catalog.setToolsSandboxDefault({ scope: "deployment", selection: DEDICATED });
+        const under = async (parent, nestingLevel) => (await client.createSession({ owner: person, parentSessionId: parent, nestingLevel })).sessionId;
+        const root = (await client.createSession({ owner: person })).sessionId;
+        const child = await under(root, 1);
+        const grandchild = await under(child, 2);
+        for (const id of [root, child, grandchild]) expect(await kindOf(id)).toBe("null");
+        expect(providerCalls, "no provider was asked").toBe(0);
+
+        await setFlag(true, { owner: person });
+        expect(await kindOf(await under(root, 1)), "a tree on the Worker stays there").toBe("null");
+        const next = (await client.createSession({ owner: person })).sessionId;
+        expect(await kindOf(next)).toBe("dedicated");
+        expect(await kindOf(await under(next, 1))).toBe("dedicated");
+    });
+
     it("without an owner the cluster setting decides, and a locked cluster setting beats the personal one", { timeout: TIMEOUT }, async () => {
         await catalog.setToolsSandboxDefault({ scope: "deployment", selection: DEDICATED });
         expect(await refusal(client.createSession({ toolsSandbox: DEDICATED }))).toMatchObject(OFF);

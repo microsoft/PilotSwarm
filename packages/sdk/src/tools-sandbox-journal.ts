@@ -55,7 +55,7 @@ import {
     negotiateToolsSandboxCatalog,
 } from "./tools-sandbox-routing.js";
 import { sandboxToolArguments } from "./tools-sandbox-text-tools.js";
-import { CALL_DID_NOT_START, CALL_GAVE_NO_RESULT, CALL_MAY_STILL_RUN, SKILL_FILES_CALL, entryOf, ordersEnd, wordsWithoutResult, type ReconciledCallEntry } from "./tools-sandbox-call-end.js";
+import { CALL_DID_NOT_START, CALL_GAVE_NO_RESULT, CALL_MAY_STILL_RUN, OTHER_FILES_AFTER_RESTART, SKILL_FILES_CALL, entryOf, ordersEnd, wordsWithoutResult, type ReconciledCallEntry } from "./tools-sandbox-call-end.js";
 import type { PgSessionCatalog, CheckoutWriterLeaseRow } from "./cms.js";
 import { WORKFLOW_SCRIPT_CALL_NAME } from "./reserved-tool-names.js";
 
@@ -1907,7 +1907,7 @@ export class ToolsSandboxDispatcher {
             this._restartTold.set(row.sessionId, { lifetimeId: row.lifetimeId, allocationId });
             return {
                 ...result,
-                sandboxNote: "Sandbox compute restarted after being stopped; mounted workspace folders are preserved, while processes and files outside mounted folders were cleared."
+                sandboxNote: "Sandbox compute restarted after being stopped. Its processes ended. Mounted workspace folders are preserved. " + OTHER_FILES_AFTER_RESTART
                     + newRevisionNote(cached.newRevision),
             };
         }

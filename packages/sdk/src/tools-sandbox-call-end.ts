@@ -21,6 +21,10 @@ export class EndCommands extends DOMException {
 /** By its field, because the reason can come from another copy of this module. */
 export const ordersEnd = (signal: AbortSignal | undefined): boolean => signal?.aborted === true && (signal.reason as Partial<EndCommands> | undefined)?.endsCommands === true;
 
+/** PilotSwarm does not know the disk of a provider. The "sandbox notes" are the text of formatManagedSandboxProfileInstructions. */
+export const OTHER_FILES_AFTER_RESTART =
+    "The sandbox notes in your instructions say if other files stay too. If they say nothing about it, the other files are gone.";
+
 /** In the ID of each call that copies the files of a skill, after the ID of the call that loaded the skill. */
 export const SKILL_FILES_CALL = ":skill-files:";
 

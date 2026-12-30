@@ -182,6 +182,8 @@ A Dedicated sandbox is released when its session has ended for good. A session t
 
 **When a sandbox is idle.** A sandbox is idle when no command runs in it, not even one in the background. A long build therefore keeps it awake, also when the tool call returned early. The idle time starts when PilotSwarm sees that the build has ended, usually some seconds later. A command that somebody stopped no longer counts, because a program that ignores the stop could otherwise keep the pod for ever.
 
+A turn of the agent also keeps the sandbox awake, even while the model thinks and no command runs, but for at most one hour after the last command. The hour is for a turn whose Worker died and that nobody could take over.
+
 The profile sets the idle time. Without one, a pod runs until somebody stops it. The pod of a Dedicated sandbox also stops when its session ends.
 
 **One pod at a time.** A new pod starts only after the provider has confirmed the end of the old one. Otherwise, both could write into the same folders. A command waits up to 45 seconds for this, and then fails with the message that the sandbox is busy.

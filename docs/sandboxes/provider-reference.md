@@ -512,6 +512,7 @@ PilotSwarm believes these calls. When `stop` returns, it frees the clone locks a
 **`stop({ binding })`** ends the compute of one allocation for good. Keep what belongs to the sandbox.
 
 - Return only when the compute and all its processes are gone.
+- **If your platform puts a machine to sleep, close first.** Take no new command, end all processes, and close your channel. Only then order the sleep. On one platform we sent a command and the order to sleep at the same moment, 40 times. 15 commands were answered with success, but after the wake they were gone.
 - The allocation stays closed, so a late `acquire` throws `ALLOCATION_LOST`. Record this also for an `allocationId` that you have never seen. The `stop` can overtake the `acquire`, and a pod that nobody knows would otherwise start.
 - `stop` also comes after a start that you refused, and after a start whose Worker died.
 - A repeated `stop` succeeds.
@@ -541,6 +542,8 @@ A provider can keep something for a sandbox between its starts, for example a di
 - **Never mount a new empty disk without a word.** If the disk is missing or is another one, throw `PROFILE_UNAVAILABLE` and say why. Do the same if a disk with this name but another mark exists at the first start.
 - **`release` comes after the last confirmed `stop`.** It has `sandboxId`, `ownerId`, `providerId`, `profileId`, `profileRevision` and `lifetime`, but no `allocationId`. A late `acquire` can still arrive. Its allocation is closed, so refuse it.
 - **`release` can come more than once,** and also for a sandbox that never started. Succeed if nothing is left to delete. If you throw, it comes again. After 5 minutes, operators see it as late.
+
+**Tell the agent what stays.** After a restart, PilotSwarm tells the agent that other files are gone, if `agentInstructions` say nothing about it. PilotSwarm does not know your disk, so name there what stays, for example: "All files in /work stay when the sandbox stops. Programs end."
 
 If your platform supports fast snapshots, you can snapshot at `stop`, resume only the files at `acquire`, and delete the snapshot at `release`. Never bring old processes back.
 

@@ -1277,6 +1277,8 @@ test("the keyboard never loses the dialog: the list fails, Retry has the focus, 
         await page.locator(".ps-sandbox-line").press("Enter");
         const retry = page.locator(".ps-modal").getByRole("button", { name: "Retry" });
         await expect(retry).toBeFocused();
+        // The text beside it does not press its label into three lines.
+        expect(await retry.evaluate((button) => { const text = document.createRange(); text.selectNodeContents(button); return text.getClientRects().length; })).toBe(1);
         const again = page.waitForResponse(/tools-sandboxes\/profiles/);
         await page.keyboard.press("Enter");
         await again;

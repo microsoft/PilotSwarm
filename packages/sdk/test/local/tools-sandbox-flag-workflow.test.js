@@ -29,9 +29,9 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 /**
  * Run a Workflow of one person. Each agent step makes the calls of `agents[step]`, then finishes. A call is [tool, arguments,
  * what changes before it]. The worker's own tool "note" writes a line, and its tool "change" makes `change` for a script.
- * A sandboxed session has neither of them.
+ * A sandboxed session has neither of them. With `deploymentDefault`, the person never turned the flag on.
  */
-async function runWorkflow({ sandbox = null, states, agents = {}, change }, check) {
+async function runWorkflow({ sandbox = null, deploymentDefault = null, states, agents = {}, change }, check) {
     const env = getEnv();
     const folder = join(env.baseDir, WORKSPACE.folder);
     mkdirSync(folder, { recursive: true });
@@ -103,12 +103,13 @@ async function runWorkflow({ sandbox = null, states, agents = {}, change }, chec
                 return rows.length;
             };
             context = { setFlag, restartSandboxes };
-            await setFlag(true);
+            if (deploymentDefault) await catalog.setToolsSandboxDefault({ scope: "deployment", selection: deploymentDefault });
+            else await setFlag(true);
             const parent = await client.createSession({ owner: OWNER, model: qualifiedModel, workspace: WORKSPACE, agentId: "agent-manager",
                 ...(sandbox ? { toolsSandbox: sandbox } : { toolNames: ["note", "change"] }) });
             expect(await parent.sendAndWait("Get ready.", 60_000)).toBe("ok");
             const binding = await worker.sessionManager.captureWorkflowToolBinding(parent.sessionId);
-            expect(binding.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(sandbox ? ["store_fact", "bash", MANAGE] : ["note", "change", MANAGE]));
+            expect(binding.tools.map(tool => tool.name)).toEqual(expect.arrayContaining([...(sandbox ? ["store_fact", "bash"] : ["note", "change"]), ...(deploymentDefault ? [] : [MANAGE])]));
 
             const workflowSessionId = randomUUID();
             const yaml = JSON.stringify({ apiVersion: "pilotswarm.dev/v1", kind: "Workflow", metadata: { name: "flag", version: "1.0.0" }, initial: Object.keys(states)[0],
@@ -184,6 +185,19 @@ describe("the flag for tool sandboxes and a running Workflow", () => {
             expect(result.answers.filter(answer => /(ask|again)\/(on|off)/.test(answer)), result.seen).toHaveLength(4);
         });
     });
+
+    it("the deployment default is a sandbox, and the person never turned the flag on: the Workflow and its agent steps run on the Worker", { timeout: TIMEOUT }, () => runWorkflow({
+        deploymentDefault: { kind: "dedicated", profileId: "proc-runtime24" },
+        states: { first: script(note("script"), "ask"), ask: agent("done") },
+        agents: { ask: [["note", { text: "agent step" }]] },
+    }, async (result) => {
+        finished(result);
+        expect(result.notes).toEqual(["script", "agent step"]);
+        const { rows } = await result.catalog.pool.query(`SELECT session_id AS id FROM "${getEnv().cmsSchema}".sessions`);
+        // The session of the person, the one of the Workflow, and the one of the agent step.
+        expect(rows.length, result.seen).toBeGreaterThanOrEqual(3);
+        for (const { id } of rows) expect((await result.catalog.requireSessionSandboxBinding(id)).kind, id).toBe("null");
+    }));
 
     const useIt = `await callTool("${MANAGE}", {});`;
     it("a script that itself calls a tool that manages sandboxes pauses when the flag is off, and the parent reads which tool is gone", { timeout: TIMEOUT }, () => runWorkflow({

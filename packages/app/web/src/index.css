@@ -15397,6 +15397,9 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
   align-items: baseline;
   gap: 6px;
 }
+.ps-sandbox-refusal > .ps-mini-button {
+  flex: none;
+}
 .ps-sandbox-refusal__code {
   font-family: var(--ps-mono);
   font-weight: 700;

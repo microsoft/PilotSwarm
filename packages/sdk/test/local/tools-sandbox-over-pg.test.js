@@ -205,6 +205,7 @@ it("a stop and an idle stop say nothing, and the disk stays for the next start. 
         await act("requestToolsSandboxComputeStop", one.sandboxId);
         await pass();
         await one.run();
+        await one.end("idle", "works");
         await pass(x.minutes + 30);
         await pass();
         expect([await stateOf(one.sandboxId), await stateOf(box), await entries(one.sandboxId), await entries(box), x.calls]).toEqual(["stopped", "stopped", [], [], []]);

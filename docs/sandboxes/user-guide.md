@@ -127,7 +127,7 @@ Ask the agent to use another folder. The sandbox then starts again with the new 
 
 The first command that needs the sandbox starts it. This takes between a few seconds and about half a minute, depending on the profile, and some minutes if it needs a new machine.
 
-The sandbox stops when it was idle for as long as its profile allows. A sandbox is idle when no command runs in it, not even one in the background. A long build therefore keeps it awake, also when the tool call returned early. The idle time starts when PilotSwarm sees that the build has ended, usually some seconds later. A command that you stopped does not keep the sandbox awake. The next command starts the sandbox again, and the agent is told that programs and temporary files are gone. A Dedicated sandbox stops for good when its session ends.
+The sandbox stops when it was idle for as long as its profile allows. A sandbox is idle when no command runs in it, not even one in the background. While the agent works on an answer, the sandbox also stays, for at most one hour after the last command. A long build therefore keeps it awake, also when the tool call returned early. The idle time starts when PilotSwarm sees that the build has ended, usually some seconds later. A command that you stopped does not keep the sandbox awake. The next command starts the sandbox again, and the agent is told that programs and temporary files are gone. A Dedicated sandbox stops for good when its session ends.
 
 | | After a stop or restart | After a Dedicated session ends | After you delete a Shared sandbox |
 |---|---|---|---|

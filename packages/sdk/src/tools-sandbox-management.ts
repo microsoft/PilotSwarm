@@ -1786,7 +1786,7 @@ export class ToolsSandboxManagementService {
         const ended = endedCalls.length === 0 ? "" : `This stop ends ${endedCalls.length} command${one ? "" : "s"} that still run${one ? "s" : ""}`
             + `${sessions > 1 ? ` in ${sessions} sessions` : ""}: ${endedCalls.map((call) => `${call.toolName} [${call.callId}]`).join(", ")}. `
             + "Each of them can have run completely, partly or not at all. ";
-        const warning = `${ended}Mounted workspace folders are preserved; all running processes and files outside mounted folders are cleared after compute stops.`;
+        const warning = `${ended}Mounted workspace folders are preserved. All running processes end. Files outside mounted folders are cleared, unless this type of sandbox keeps a disk of its own.`;
         return {
             sandboxId: sandbox.sandboxId,
             state,

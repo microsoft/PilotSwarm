@@ -8759,8 +8759,8 @@ export class PgSessionCatalog implements SessionCatalog, ToolsSandboxCleanupStor
      *   - Trigger (a): a start that did not end within an hour after somebody last asked for it, for every profile. Its
      *     process can be dead, and its pod can run. The time is in the row of the sandbox: PostgreSQL compares it again
      *     when it locks a row that changed, so a start that was asked for again a moment ago goes on;
-     *   - Trigger (b): Profile `idleTimeoutSeconds` elapsed against the DB clock
-     *     (`COALESCE(last_activity_at, updated_at)`).
+     *   - Trigger (b): Profile `idleTimeoutSeconds` elapsed against the DB clock since the last activity, which is the
+     *     later of `last_activity_at` and the end of the last call. A running turn holds this back for one hour from there.
      * The pod of a session that ended stops in `endToolsSandbox`.
      *
      * Uses `FOR UPDATE OF sb SKIP LOCKED` so concurrent workers sweeping at once
@@ -8854,6 +8854,16 @@ export class PgSessionCatalog implements SessionCatalog, ToolsSandboxCleanupStor
                  SELECT sb.*
                    FROM ${s}.tools_sandboxes sb
                   CROSS JOIN ref_time rt
+                  -- The one time of the last activity, for the idle time and for the hour of a turn. A read writes its end only into its own row.
+                  CROSS JOIN LATERAL (
+                    SELECT GREATEST(
+                               COALESCE(sb.last_activity_at, sb.updated_at),
+                               (SELECT MAX(m.updated_at)
+                                  FROM ${s}.managed_tool_calls m
+                                 WHERE m.sandbox_id = sb.sandbox_id
+                                   AND NOT (m.role = 'control' AND m.execution_class = 'read'))
+                           ) AS ts
+                  ) active
                   WHERE sb.provider_id = ANY($1::text[])
                     AND sb.compute_state IN ('starting', 'running')
                     AND sb.allocation_id IS NOT NULL
@@ -8880,6 +8890,15 @@ export class PgSessionCatalog implements SessionCatalog, ToolsSandboxCleanupStor
                            AND cu.scope <> 'session'
                            AND cu.status IN ('pending', 'in_progress')
                     )
+                    -- A model can think for longer than the idle time between two commands of its turn. A turn whose Worker died for
+                    -- good keeps its mark, so a turn holds the stop back for one hour at most.
+                    AND (active.ts <= rt.ts - interval '1 hour' OR NOT EXISTS (
+                        SELECT 1
+                          FROM ${s}.session_sandbox_bindings b
+                          JOIN ${s}.sessions t ON t.session_id = b.session_id AND t.lifetime_id = b.lifetime_id
+                         WHERE b.sandbox_id = sb.sandbox_id AND b.membership_state = 'active'
+                           AND t.active_turn_index IS NOT NULL AND t.deleted_at IS NULL
+                    ))
                     AND (sb.compute_state = 'running' OR sb.last_activity_at <= rt.ts - interval '1 hour')
                     AND (sb.compute_state = 'starting' OR EXISTS (
                             SELECT 1
@@ -8888,16 +8907,7 @@ export class PgSessionCatalog implements SessionCatalog, ToolsSandboxCleanupStor
                              WHERE t.provider_id = sb.provider_id
                                AND t.profile_id = sb.profile_id
                                AND t.idle_timeout_seconds >= 60
-                               AND GREATEST(
-                                       COALESCE(sb.last_activity_at, sb.updated_at),
-                                       COALESCE(
-                                           (SELECT MAX(m.updated_at)
-                                              FROM ${s}.managed_tool_calls m
-                                             WHERE m.sandbox_id = sb.sandbox_id
-                                               AND NOT (m.role = 'control' AND m.execution_class = 'read')),
-                                           COALESCE(sb.last_activity_at, sb.updated_at)
-                                       )
-                                   ) + (t.idle_timeout_seconds * interval '1 second') <= rt.ts
+                               AND active.ts + (t.idle_timeout_seconds * interval '1 second') <= rt.ts
                     ))
                   ORDER BY COALESCE(sb.last_activity_at, sb.updated_at) ASC, sb.sandbox_id ASC
                   LIMIT $3
