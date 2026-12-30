@@ -1,5 +1,5 @@
 /**
- * A child is never created under a parent whose row cannot be read or is not there (Andrew, 2026-12-18: a session with
+ * A child is never created under a parent whose row cannot be read or is not there (a session with
  * a parent id is never a root, and there is never a default). On the real PgSessionCatalog:
  *
  * - SDK create: PilotSwarmClient.createSession({ parentSessionId }) whose parent identity read throws is refused

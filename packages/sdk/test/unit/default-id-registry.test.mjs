@@ -40,7 +40,7 @@ const {
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SRC = path.resolve(HERE, "../../src");
 const APP = path.resolve(HERE, "../../../app");
-const ANDREW = Object.freeze({ provider: "entra:tenant-a", subject: "andrew" });
+const PERSON = Object.freeze({ provider: "entra:tenant-a", subject: "person" });
 const REST = Object.freeze({ surface: "rest", route: "generic" });
 const LIST = Object.freeze({ surface: "rest", route: "discovery" });
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
@@ -77,13 +77,13 @@ test("DID-01 no deployment registration: the sealed registry is exactly { defaul
     assert.deepEqual(reg.ids(), ["default"], "PilotSwarm registers no user identity itself");
     assert.equal(reg.defaultIdentity().id, "default");
     assert.equal(reg.defaultIdentity().providerKind, "ambient");
-    assert.deepEqual(reg.listBindable(ANDREW, LIST).identities.map((row) => row.id), ["default"]);
+    assert.deepEqual(reg.listBindable(PERSON, LIST).identities.map((row) => row.id), ["default"]);
     assert.deepEqual(reg.listBindable(null, LIST).identities.map((row) => row.id), ["default"]);
-    assert.equal(reg.resolveCreate({}, ANDREW, REST).id, "default");
+    assert.equal(reg.resolveCreate({}, PERSON, REST).id, "default");
     for (const id of ["user", "cluster", "me", "other"]) {
-        assert.equal(code(() => reg.resolveCreate({ identityId: id }, ANDREW, REST)), "IDENTITY_NOT_BINDABLE", id);
+        assert.equal(code(() => reg.resolveCreate({ identityId: id }, PERSON, REST)), "IDENTITY_NOT_BINDABLE", id);
     }
-    assert.equal(code(() => reg.resolveCreate({ identityMode: "user" }, ANDREW, REST)), "IDENTITY_NOT_BINDABLE");
+    assert.equal(code(() => reg.resolveCreate({ identityMode: "user" }, PERSON, REST)), "IDENTITY_NOT_BINDABLE");
     assert.equal(sdk.identitySessionsEnabled({}), false);
 });
 
@@ -114,9 +114,9 @@ test("DID-03 a deployment that registers user (owner-token broker) enables Run-a
     assert.equal(user.ownerBound, true);
     assert.equal(user.sharing, "private");
     assert.equal(reg.interactionMode, "rule");
-    assert.deepEqual(reg.listBindable(ANDREW, LIST).identities.map((row) => row.id), ["default", "user"]);
+    assert.deepEqual(reg.listBindable(PERSON, LIST).identities.map((row) => row.id), ["default", "user"]);
     assert.deepEqual(reg.listBindable(null, LIST).identities.map((row) => row.id), ["default"], "only a signed-in person binds user");
-    assert.equal(reg.resolveCreate({ identityId: "user" }, ANDREW, REST).id, "user");
+    assert.equal(reg.resolveCreate({ identityId: "user" }, PERSON, REST).id, "user");
     assert.equal(reg.projectedMode("user"), "user");
     assert.equal(reg.projectedMode("default"), "default");
     assert.equal(sdk.identitySessionsEnabled({}), true);
@@ -147,13 +147,13 @@ test("DID-04 PILOTSWARM_IDENTITY_SESSIONS is ignored: unset, 1, 0, true or garba
         assert.deepEqual(reg.ids(), ["default"], `${FLAG}=${value}`);
         assert.equal(sdk.identitySessionsEnabled(process.env), false, `${FLAG}=${value}: { default }`);
         assert.equal(sdk.identitySessionsEnabled({ [FLAG]: "1" }), false, `${FLAG}=1 passed in: { default }`);
-        assert.equal(code(() => reg.resolveCreate({ identityId: "user" }, ANDREW, REST)), "IDENTITY_NOT_BINDABLE");
+        assert.equal(code(() => reg.resolveCreate({ identityId: "user" }, PERSON, REST)), "IDENTITY_NOT_BINDABLE");
         fresh();
         registerUser();
         const withUser = sealIdentityRegistry();
         assert.deepEqual(withUser.ids(), ["default", "user"], `${FLAG}=${value}`);
         assert.equal(sdk.identitySessionsEnabled({ [FLAG]: "0" }), true, `${FLAG}=0 passed in: { default, user }`);
-        assert.equal(withUser.resolveCreate({ identityId: "user" }, ANDREW, REST).id, "user");
+        assert.equal(withUser.resolveCreate({ identityId: "user" }, PERSON, REST).id, "user");
     }
     fresh();
 });
@@ -276,18 +276,18 @@ test("DID-08 SDK createSession and createSessionForAgent refuse identityMode man
     const calls = spiedDeployment();
     for (const extra of [{}, { identityId: "cluster" }, { parentSessionId: "p1" }]) {
         const { catalog, touched } = touchCatalog();
-        const failed = await refusal(() => client(catalog).createSession({ owner: ANDREW, identityMode: "managed", ...extra }));
+        const failed = await refusal(() => client(catalog).createSession({ owner: PERSON, identityMode: "managed", ...extra }));
         assert.deepEqual(failed, { code: "IDENTITY_SELECTOR_INVALID", status: 400 }, JSON.stringify(extra));
         assert.deepEqual(touched, [], "no catalog read, row or queue");
         assert.deepEqual(calls, [], "no bind rule or provider lookup");
     }
     const { catalog, touched } = touchCatalog();
-    const agent = await refusal(() => client(catalog).createSessionForAgent("analyst", { owner: ANDREW, identityMode: "managed" }));
+    const agent = await refusal(() => client(catalog).createSessionForAgent("analyst", { owner: PERSON, identityMode: "managed" }));
     assert.deepEqual(agent, { code: "IDENTITY_SELECTOR_INVALID", status: 400 });
     assert.deepEqual(touched, []);
     assert.deepEqual(calls, []);
     const reg = registryModule.identityRegistry();
-    assert.equal(code(() => reg.resolveCreate({ identityMode: "managed" }, ANDREW, REST)), "IDENTITY_SELECTOR_INVALID");
+    assert.equal(code(() => reg.resolveCreate({ identityMode: "managed" }, PERSON, REST)), "IDENTITY_SELECTOR_INVALID");
     assert.deepEqual(calls, [], "the registry refuses the old mode before any bind rule");
 });
 
@@ -299,14 +299,14 @@ test("DID-09 an omitted mode still means default; identityMode default is accept
         identitySchemaAvailable: () => true,
         ...NO_SANDBOX,
         async createSession(id, opts) { writes.push(opts); },
-        async getSession(id) { return { sessionId: id, sessionKind: "agent", parentSessionId: null, state: "pending", isSystem: false, owner: ANDREW, identityMode: "default" }; },
+        async getSession(id) { return { sessionId: id, sessionKind: "agent", parentSessionId: null, state: "pending", isSystem: false, owner: PERSON, identityMode: "default" }; },
         async getSessionCreationConfig() { return null; },
         async getSessionIdentity(id) { return { mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" }; },
         async updateSession() {},
         async recordEvents() {},
     };
-    await client(catalog).createSession({ owner: ANDREW });
-    await client(catalog).createSession({ owner: ANDREW, identity: "default" }); // START-ID: identityMode is retired; the literal name
+    await client(catalog).createSession({ owner: PERSON });
+    await client(catalog).createSession({ owner: PERSON, identity: "default" }); // START-ID: identityMode is retired; the literal name
     assert.equal(writes.length, 2);
     for (const opts of writes) {
         assert.equal(opts.identityId, "default");
@@ -318,8 +318,8 @@ test("DID-09 an omitted mode still means default; identityMode default is accept
     declareNoInteractionPolicy();
     const reg = sealIdentityRegistry();
     assert.deepEqual(reg.ids().sort(), ["cluster", "me"]);
-    assert.equal(reg.resolveCreate({ identityId: "me" }, ANDREW, REST).id, "me");
-    assert.equal(reg.resolveCreate({ identityMode: "default" }, ANDREW, REST).id, "cluster");
+    assert.equal(reg.resolveCreate({ identityId: "me" }, PERSON, REST).id, "me");
+    assert.equal(reg.resolveCreate({ identityMode: "default" }, PERSON, REST).id, "cluster");
 });
 
 test("DID-10 step-kind env: a 'managed=' entry is refused at startup; 'default=' is the regular sessions' entry", async () => {
@@ -512,13 +512,13 @@ test("DID-15 configureDefaultIdentity({ label }) labels the implicit default in 
     const reg = sealIdentityRegistry();
     assert.equal(reg.get("default").label, "As Cluster", "the label is trimmed");
     assert.equal(reg.defaultIdentity().label, "As Cluster");
-    for (const principal of [ANDREW, null]) {
+    for (const principal of [PERSON, null]) {
         assert.deepEqual(reg.listBindable(principal, LIST).identities, [{ id: "default", label: "As Cluster", default: true }]);
     }
     // A deployment that registers user also registers its default, with its own label; user keeps its own label.
     fresh();
     registerUser({ defaultLabel: "As Cluster" });
-    const both = sealIdentityRegistry().listBindable(ANDREW, LIST).identities.map((row) => [row.id, row.label]);
+    const both = sealIdentityRegistry().listBindable(PERSON, LIST).identities.map((row) => [row.id, row.label]);
     assert.deepEqual(both, [["default", "As Cluster"], ["user", "Run as me"]]);
     // Without it PilotSwarm keeps the neutral label.
     fresh();
@@ -575,13 +575,13 @@ test("DID-18 changing only the default label changes no bind or visibility decis
         const reg = sealIdentityRegistry({ env: {}, settings: { interaction: "same-owner" } });
         const out = { ids: reg.ids(), implicit: reg.implicit, interactionMode: reg.interactionMode, default: reg.defaultIdentity().id };
         out.rows = [];
-        for (const principal of [ANDREW, null]) {
+        for (const principal of [PERSON, null]) {
             for (const ctx of [LIST, RESTRICTED]) {
                 out.rows.push(reg.listBindable(principal, ctx).identities.map(({ label: _label, ...row }) => row));
             }
         }
         out.creates = [];
-        for (const principal of [ANDREW, null]) {
+        for (const principal of [PERSON, null]) {
             for (const ctx of [REST, RESTRICTED_REST]) {
                 for (const selection of selections) {
                     let result;
@@ -594,7 +594,7 @@ test("DID-18 changing only the default label changes no bind or visibility decis
         out.interactions = [];
         for (const kind of ["see", "send", "spawn"]) {
             for (const [a, b] of [["default", "default"], ["default", "user"], ["user", "default"]]) {
-                out.interactions.push(reg.interaction(party(a, ANDREW), party(b, ANDREW), kind).allow);
+                out.interactions.push(reg.interaction(party(a, PERSON), party(b, PERSON), kind).allow);
             }
         }
         out.projected = reg.ids().map((id) => reg.projectedMode(id));

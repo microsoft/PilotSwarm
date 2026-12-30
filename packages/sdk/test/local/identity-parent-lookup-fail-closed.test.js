@@ -1,12 +1,10 @@
 /**
- * A session that has a parent id is never a root (Andrew, 2026-12-18: "we cannot tolerate this sort of binding to wrong
- * logical identity"). On the real SessionManager and the real PgSessionCatalog, with only the Copilot client faked and
+ * A session that has a parent id is never a root: it must not be bound to the wrong logical identity. On the real SessionManager and the real PgSessionCatalog, with only the Copilot client faked and
  * the catalog's reads wrapped so chosen ids throw (or read as missing):
  *
  * - The session's own row cannot be read: refused (IDENTITY_LOOKUP_UNAVAILABLE).
  * - Its parent row cannot be read (owned or ownerless child): refused (IDENTITY_PARENT_UNAVAILABLE).
- * - Its parent row is not there: refused (PARENT_DELETED). This was a "runs as before" control; Andrew's instruction
- *   made it a refusal.
+ * - Its parent row is not there: refused (PARENT_DELETED). It does not run as a root.
  * - Each refusal: the client is never created or opened (no model provider call, no token), no event, no Copilot key
  *   read, no warm session. The catalog's error text is not in the message.
  * - A child of an As Me root never resolves to default: refused when its parent read fails, when its own stored
@@ -195,7 +193,7 @@ for (const runAsMe of [false, true]) {
             await turn(t, t.ownChild, { throwing: new Set([t.root]) }, "IDENTITY_PARENT_UNAVAILABLE", t.root);
         });
 
-        it("refuses a sub-agent whose parent row is not there (was: runs as before; changed by Andrew's instruction)", { timeout: TIMEOUT }, async () => {
+        it("refuses a sub-agent whose parent row is not there (it does not run as a root)", { timeout: TIMEOUT }, async () => {
             const t = await tree();
             const ownerless = await turn(t, t.ownerlessChild, { missing: new Set([t.systemRoot]) }, "PARENT_DELETED", t.systemRoot);
             expect(ownerless.retryable ?? false).toBe(false);

@@ -13,7 +13,7 @@
  *     system ancestor, or depth exhaustion → null → child stays ownerless;
  *   - a row that names a parent is never a root: a lookup that throws refuses
  *     (IDENTITY_PARENT_UNAVAILABLE) and a row that is not there refuses
- *     (PARENT_DELETED). There is never a default (Andrew, 2026-12-18).
+ *     (PARENT_DELETED). There is never a default.
  *
  * Run: npx vitest run test/local/spawn-owner-resolution.test.js
  */

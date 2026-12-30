@@ -17,7 +17,7 @@ import {
     resetIdentityRegistryForTests, ambientProvider, ownerTokenBrokerProvider,
 } from "../../dist/identity-registry.js";
 
-const ANDREW = Object.freeze({ provider: "entra:tenant-a", subject: "andrew" });
+const PERSON = Object.freeze({ provider: "entra:tenant-a", subject: "person" });
 const party = (identity, root, principal) => ({ identity, rootSessionId: root, principal });
 // The retired setting appearing in the environment after the seal (before the seal it stops startup: USER_SESSION_SETTINGS_RETIRED).
 const liveSetting = (value) => { process.env.PILOTSWARM_USER_SESSION_INTERACTION = value; };
@@ -28,7 +28,7 @@ const code = (fn) => { try { fn(); } catch (error) { return error.code; } return
 function decisions(reg) {
     const managed = party("default", "m1", null);
     const otherManaged = party("default", "m2", null);
-    const userTree = party("user", "u1", ANDREW);
+    const userTree = party("user", "u1", PERSON);
     return {
         mode: reg.interactionMode,
         fingerprint: reg.fingerprint,
