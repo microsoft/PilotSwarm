@@ -1313,6 +1313,8 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
             authorizedRoots: string[];
             mountRoots?: Record<string, string>;
             resolveCheckoutForPath: (resolvedPath: string) => string | null;
+            /** The files that only the sandbox has. Absent: this host has them all. */
+            sandboxFiles?: import("./tools-sandbox-session-files.js").SandboxSessionFiles;
             writerLeases: import("./tools-sandbox-journal.js").ToolsSandboxWriterLeaseStore;
             journal?: import("./tools-sandbox-journal.js").ManagedToolCallJournalStore;
             authority?: import("./tools-sandbox-journal.js").ToolsSandboxAuthorityStore;

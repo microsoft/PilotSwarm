@@ -124,11 +124,18 @@ export class SandboxFolderReader {
         };
     }
 
-    async read(path: string) {
+    /** The content of a file, with all checks of an answer. */
+    async bytes(value: unknown): Promise<{ bytes: Uint8Array; modifiedAt: unknown }> {
+        const path = checkPath(value);
         if (!path) throw PROBLEMS.not_a_file();
         const { bytes, modifiedAt } = await this._ask((at) => this._at.files.read({ ...at, path, maxBytes: this._maxBytes }));
         if (!(bytes instanceof Uint8Array)) throw PROBLEMS.not_supported();
         if (bytes.length > this._maxBytes) throw PROBLEMS.too_large();
+        return { bytes, modifiedAt };
+    }
+
+    async read(path: string) {
+        const { bytes, modifiedAt } = await this.bytes(path);
         return {
             ok: true, contentBase64: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64"), size: bytes.length,
             mtimeMs: count(modifiedAt), etag: tagOf(bytes.length, count(modifiedAt)), readOnly: true,

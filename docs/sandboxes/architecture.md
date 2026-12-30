@@ -386,7 +386,7 @@ flowchart TB
 
 **Tools in the pod.** The image of the pod contains the program that runs the tools, and the provider says which tools it has. A session gets a tool only if its settings allow it and the image has it. If a tool is missing, the agent is told, and the tool never runs on the Worker instead.
 
-**Tools on the Worker.** Facts, artifacts, canvas, timers, sub-agents and Workflows belong to PilotSwarm itself. They need the database, so they stay on the Worker. To publish a file from the sandbox, the agent writes it into a mounted folder and gives its path to `write_artifact`.
+**Tools on the Worker.** Facts, artifacts, canvas, timers, sub-agents and Workflows belong to PilotSwarm itself. They need the database, so they stay on the Worker. To publish a file from the sandbox, the agent gives its path to `write_artifact`. In a mounted folder, the Worker reads the file itself. If the folder is only in the sandbox, the Worker asks the provider for the file, and wakes a sandbox that sleeps. This needs a provider with [`files`](./provider-reference.md#7a-files-the-own-folders-of-a-sandbox). `read_artifact` cannot write a file into such a folder, and says so.
 
 **Why these tools need no sandbox.** PilotSwarm does not trust the model more here. A shell command can do anything, so the wall must stand around it. A PilotSwarm tool can do only a few fixed things, and its own code checks what the session may do. The tool takes the session from the running turn, and never from what the model writes. Suppose that Bob's agent was misled and tries to reach Alice:
 

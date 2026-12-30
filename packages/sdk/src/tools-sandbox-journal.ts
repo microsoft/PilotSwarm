@@ -261,6 +261,8 @@ export interface ToolsSandboxAuthoritySandboxRow {
     readonly workspaceRevision: string | null;
     /** The folders that the pod of now has, as its start wrote them down. */
     readonly podWorkspace?: ToolsSandboxWorkspace | null;
+    /** The same of its last start, also when it does not run any more. Null: it never started with folders. */
+    readonly lastPodWorkspace?: ToolsSandboxWorkspace | null;
     readonly computeState: ToolsSandboxComputeState;
     readonly allocationId: string | null;
     readonly lastStoppedAt?: Date | null;
@@ -2950,6 +2952,9 @@ export class ToolsSandboxDispatcher {
         readonly catalog: ToolsSandboxCatalog;
         /** Null: the session has no folder. */
         readonly workspace: ToolsSandboxWorkspace | null;
+        readonly definitions?: ToolsSandboxTurnDefinitions;
+        readonly workflowStep?: WorkflowStepOfCall;
+        readonly signal?: AbortSignal;
     }): Promise<void> {
         await this._acquireChannel(input);
     }

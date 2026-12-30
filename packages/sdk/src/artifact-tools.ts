@@ -60,6 +60,7 @@ import {
     writeManagedFile,
     type ManagedRootMatch,
 } from "./managed-file-write.js";
+import { readArtifactInSandbox, type SandboxSessionFiles } from "./tools-sandbox-session-files.js";
 import { WORKSPACE_FILE_ERROR_CODES } from "./workspace-files.js";
 import {
     translateWindowsSandboxPathForWorker,
@@ -696,6 +697,25 @@ export function createArtifactTools(opts: {
                         if (process.platform !== "linux") return toolError("WORKSPACE_UNSUPPORTED", SANDBOXED_SESSION_HOST_MESSAGE);
                         // Managed session: open-time per-component O_NOFOLLOW confinement
                         // (or control-channel readFile when files live only in the sandbox).
+                        const sandboxFiles = sandboxArtifacts.sandboxFiles as SandboxSessionFiles | undefined;
+                        const inSandbox = await sandboxFiles?.place(params.fromFile);
+                        if (sandboxFiles && inSandbox) {
+                            const filename = artifactDestinationName(params.filename, inSandbox.file);
+                            if (isOwnerOnlyArtifact(filename)) return ownerOnlyRefusal(filename);
+                            const body = await readArtifactInSandbox(sandboxFiles, inSandbox, { signal: context?.turnSignal, workflowStep: context?.workflowStep });
+                            // Through a file, so that its type and its size are handled as for each other file.
+                            const folder = fs.mkdtempSync(path.join(os.tmpdir(), "ps-artifact-"));
+                            let metadata;
+                            try {
+                                fs.writeFileSync(path.join(folder, "file"), body, { flag: "wx", mode: 0o600 });
+                                context?.turnSignal?.throwIfAborted();
+                                metadata = await blobStore.uploadArtifactFromFile(sessionId, filename, path.join(folder, "file"), contentType, { pinned, sourceDetail: filename });
+                            } finally {
+                                fs.rmSync(folder, { recursive: true, force: true });
+                            }
+                            await announceArtifactChange(catalog, sessionId, metadata.filename, metadata.sha256);
+                            return JSON.stringify({ success: true, sessionId, ...metadata, artifactLink: artifactUri(sessionId, metadata.filename) });
+                        }
                         if (typeof sandboxArtifacts.readFile === "function") {
                             const filename = artifactDestinationName(params.filename, String(params.fromFile));
                             if (isOwnerOnlyArtifact(filename)) return ownerOnlyRefusal(filename);
@@ -986,6 +1006,11 @@ export function createArtifactTools(opts: {
                         // 4. Write atomically through /proc/self/fd O_NOFOLLOW (or control-channel writeFile).
                         // 5. Release leases on confirmed completion WITHOUT swallowing release errors;
                         //    a write that may still run keeps its lease until it is older than a write can take.
+                        if (await sandboxArtifacts.sandboxFiles?.place(params.toFile)) {
+                            return toolError(WORKSPACE_FILE_ERROR_CODES.READ_ONLY,
+                                "This folder is only in the sandbox, and this tool cannot write there. Nothing was written. Use a folder that is not only in the sandbox, or read a "
+                                + "text without toFile and write it with your shell tool.");
+                        }
                         const roots = normalizeAuthorizedRoots(sandboxArtifacts);
                         if (roots.length === 0) return toolError("PATH_OUTSIDE_WORKDIR", NO_FOLDER_FOR_FILES);
                         let candidateToFile = params.toFile;

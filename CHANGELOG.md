@@ -68,6 +68,10 @@ When the session is over, its sandbox does not start again. The tab and the canv
 apps then say so, and tell the person to look for the commits in the shared clone. They
 do not show the older files of the portal host.
 
+`write_artifact` with `fromFile` now reads a file that is only in the sandbox from
+there, and wakes the sandbox if it sleeps. Before, it took the file of the same name
+on the Worker, or found none. `read_artifact` with `toFile` refuses such a folder.
+
 ## 0.8.29 — 2026-12-30
 
 **Upgrade: stop every process of the old version, deploy, then start the new

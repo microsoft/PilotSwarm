@@ -51,6 +51,7 @@ import type { ModelDescriptor, ModelProviderRegistry, ToolCatalogCapability } fr
 import { applyReasoningEffortToProviderConfig, catalogModelNames, providerTypeUsesWorkloadIdentity } from "./model-providers.js";
 import { sessionCanReadWorkerDisk, SKILL_METADATA_FILES, skillsIndexLines } from "./skills.js";
 import { SKILL_FILES_CALL } from "./tools-sandbox-call-end.js";
+import { SandboxSessionFiles } from "./tools-sandbox-session-files.js";
 import { copySkillFilesToSandbox, formatSandboxSkillNote } from "./tools-sandbox-skill-files.js";
 import { createFactTools } from "./facts-tools.js";
 import { createToolFactsAccessor } from "./tool-facts-accessor.js";
@@ -5867,6 +5868,29 @@ export class SessionManager {
             }
         }
 
+        /** Where this session's files are that only its sandbox has. Null: this host has them all, or the provider hands over none. */
+        const sandboxFiles = (() => {
+            const provider = managedBindingView && this.toolsSandboxRuntime?.providers.get(managedBindingView.providerId!);
+            if (!provider?.files || !managedBindingView || !managedRoutingTable || !managedSandboxCatalog || !this.toolsSandboxDispatcher) return null;
+            const { files } = provider, { sandboxId, profileId } = managedBindingView, dispatcher = this.toolsSandboxDispatcher, catalog = managedSandboxCatalog, definitions = managedDefinitions;
+            // Of this opening: the session can have moved since the one before.
+            const home = attachedHome(workspaceAttach)?.path, lifetimeId = managedLifetimeId!, workspace = managedSandboxWorkspace ?? null;
+            const folderOf = (one: { root: string; path: string }, name: string, mountedAs: string) =>
+                ({ name, mountedAs, path: path.resolve(one.path), inSandbox: one.path !== home && files.workspaceRoots?.includes(one.root) === true });
+            return new SandboxSessionFiles({
+                sessionId, lifetimeId, sandboxId: sandboxId!, sandboxOs: managedRoutingTable.sandboxOs, profileId: profileId!, workspace,
+                provider: { listProfiles: () => provider.listProfiles(), files }, authority: this.toolsSandboxRuntime!.authority,
+                folders: workspaceAttach ? [
+                    folderOf(workspaceAttach, "working", workspaceAttach.workingFolderName ?? workspace?.workingDirectory?.folder ?? (workspaceAttach.homeIsWorkingFolder ? "home" : "work")),
+                    ...(workspaceAttach.extras ?? []).map((extra) => folderOf(extra, extra.name, extra.name)),
+                ] : [],
+                start: ({ signal, workflowStep }) => dispatcher.startSandbox({
+                    sessionId, expected: { lifetimeId, sandboxId: sandboxId! }, role: "agent", catalog, workspace,
+                    ...(definitions ? { definitions } : {}), ...(workflowStep ? { workflowStep: { nodeExecutionId: workflowStep } } : {}), ...(signal ? { signal } : {}),
+                }),
+            });
+        })();
+
         const wrapManagedTool = (tool: any): any => {
             if (!managedRoutingTable || !managedSandboxCatalog || !this.toolsSandboxDispatcher) return tool;
             const route = managedRoutingTable.routeFor(tool.name);
@@ -6630,6 +6654,7 @@ export class SessionManager {
                         }
                         return null;
                     },
+                    ...(sandboxFiles ? { sandboxFiles } : {}),
                     writerLeases: this.toolsSandboxRuntime.writerLeases,
                     journal: this.toolsSandboxRuntime.journal,
                     authority: this.toolsSandboxRuntime.authority,

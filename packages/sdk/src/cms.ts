@@ -1477,6 +1477,8 @@ export interface ToolsSandboxRow {
     workspaceSpec: Record<string, unknown> | null;
     /** The folders that the pod of now has, as its start wrote them down. Null without a pod. */
     podWorkspace?: ToolsSandboxWorkspace | null;
+    /** The same of its last start, also when it does not run any more. */
+    lastPodWorkspace?: ToolsSandboxWorkspace | null;
     /** Random opaque reservation key minted in the reservation tx; never log or expose in receipts. */
     reservationKey: string | null;
     computeState: ToolsSandboxComputeState;
@@ -12232,6 +12234,7 @@ function rowToToolsSandboxRow(row: any): ToolsSandboxRow {
         workspaceRevision: row.workspace_revision ?? null,
         workspaceSpec: row.workspace_spec ?? null,
         podWorkspace: ["starting", "running"].includes(row.compute_state) && row.allocation_id && row.workspace_spec?._pod?.allocationId === row.allocation_id ? row.workspace_spec._pod.workspace : null,
+        lastPodWorkspace: row.workspace_spec?._pod?.workspace ?? null,
         reservationKey: row.reservation_key ?? null,
         computeState: row.compute_state as ToolsSandboxComputeState,
         allocationId: row.allocation_id ?? null,

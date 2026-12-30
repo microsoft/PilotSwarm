@@ -7063,6 +7063,8 @@ export class ManagedSession {
         // handle outlives changes of them, and its tools must see the record
         // this turn runs with (section 4.10).
         this.config.workspace = config.workspace;
+        // And where the tools for artifacts find these folders, here and in the sandbox: as one, so that no part is of an earlier turn.
+        if (this.config.toolsSandboxManaged && config.toolsSandboxManaged) this.config.toolsSandboxManaged.artifacts = config.toolsSandboxManaged.artifacts;
         if (config.workspaceAdoption !== undefined) this.config.workspaceAdoption = config.workspaceAdoption;
         if (Object.prototype.hasOwnProperty.call(config, "reasoningEffort")) this.config.reasoningEffort = config.reasoningEffort;
         if (Object.prototype.hasOwnProperty.call(config, "contextTier")) this.config.contextTier = config.contextTier;
