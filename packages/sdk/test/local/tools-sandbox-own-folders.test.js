@@ -374,6 +374,37 @@ describe("The folders that are only in a sandbox", () => {
             expect([...new Set(places.map(({ path: at }) => at))].sort()).toEqual([usual, `${usual}/docs`]);
         }, ["git"], "/docs"));
 
+        it("the session is over: the tab says so and where its commits are, and the old files of this host do not show", TIMEOUT, () => withClone(async ({ sessionId, working, tab, ask, sleep, stack, s, usual }) => {
+            await sleep(sessionId);
+            await stack.sqlPool.query(`UPDATE ${s}.tools_sandboxes SET over_at = now()`);
+            const sentence = "The session is over, so its sandbox does not start again and its files do not show here. Look for its commits in the shared clone.";
+            const { asleep, ...folder } = await working();
+            expect(folder).toMatchObject({ inSandbox: true, readOnly: true, available: false, unavailable: sentence });
+            expect(asleep, "no button that wakes it").toBeUndefined();
+            for (const call of [{ op: "list" }, { op: "read", path: "README.md" }, { op: "git", what: "log" }]) await expect(ask(call), call.op).rejects.toMatchObject({ code: "WORKSPACE_FILES_FOLDER_UNKNOWN", message: sentence });
+            expect((await tab(sessionId)).folders.filter((one) => one.available).map((one) => one.name), "the home and the shared folder are still there").toContain("home");
+            // Weeks later, the clone can be gone too.
+            fs.rmSync(usual, { recursive: true, force: true });
+            for (const one of (await tab(sessionId)).folders.filter(({ root }) => root === "git")) expect(one).toMatchObject({ available: false, unavailable: sentence });
+        }));
+
+        it("an ended session of a provider that mounts the clone itself keeps its files", TIMEOUT, () => withClone(async ({ sessionId, working, ask, sleep, stack, s }) => {
+            await sleep(sessionId);
+            await stack.sqlPool.query(`UPDATE ${s}.tools_sandboxes SET over_at = now()`);
+            expect(await working()).toMatchObject({ available: true });
+            expect((await ask({ op: "list" })).entries.map(({ name }) => name)).toContain("README.md");
+        }, []));
+
+        it("a look that was allowed for an earlier session with the same ID gets nothing", TIMEOUT, () => withClone(async ({ sessionId, again, lifetime, allowedFor, mgmt, open }) => {
+            const old = await lifetime(sessionId);
+            await again(sessionId);
+            for (const look of [() => mgmt.sessionWorkspaceFiles(sessionId, { op: "list", folder: "working" }), () => mgmt.sessionWorkspaceFiles(sessionId, { op: "git", what: "log", folder: "working" })]) {
+                await expect(allowedFor(sessionId, old, look)).rejects.toMatchObject({ code: "WORKSPACE_FILES_BUSY" });
+            }
+            const worker = await open(null);
+            await expect(allowedFor(worker, old, () => mgmt.sessionWorkspaceFiles(worker, { op: "list", folder: "working" })), "also when the new session has no sandbox").rejects.toMatchObject({ code: "WORKSPACE_FILES_BUSY" });
+        }));
+
         it("another root, and a provider without the field: the folder is served from here, as before", TIMEOUT, () => withClone(async ({ working, ask, places }) => {
             const one = await working();
             expect([one.inSandbox, one.available]).toEqual([undefined, true]);
@@ -461,6 +492,26 @@ describe("The folders that are only in a sandbox", () => {
                 fs.rmSync(path.join(disk, "docs"), { recursive: true });
                 fs.writeFileSync(path.join(disk, "docs"), "a file now\n");
                 await expect(app(run(null, "part"))).rejects.toMatchObject({ code: "CANVAS_WS_PARAM_INVALID" });
+                expect(ran).toEqual([]);
+            }));
+
+            it("the folders changed while the sandbox starts: a command says what to do, and does not only name the start", TIMEOUT, () => withApp(async ({ app, ran, sessionId, stack, s, mgmt }) => {
+                const { revision, workspace } = await mgmt.getSessionWorkspace(sessionId);
+                await stack.call("setSessionWorkspace", { sessionId, expectedRevision: revision, workspace: { root: workspace.root, folder: workspace.folder, extra: { more: { root: "shared" } } } });
+                await stack.sqlPool.query(`UPDATE ${s}.tools_sandboxes SET compute_state = 'starting'`);
+                ran.length = 0;
+                expect(await app({ op: "run", command: "part" })).toMatchObject({ computeStopped: true, reason: expect.stringMatching(/^The sandbox still has the old folders\./) });
+                expect(ran).toEqual([]);
+            }));
+
+            it("the session is over: the app gets the same sentence, nothing runs, and no old file goes out", TIMEOUT, () => withApp(async ({ app, ran, sleep, sessionId, stack, s }) => {
+                await sleep(sessionId);
+                await stack.sqlPool.query(`UPDATE ${s}.tools_sandboxes SET over_at = now()`);
+                ran.length = 0;
+                expect((await app({ op: "info" })).folders.find(({ name }) => name === "work")).toMatchObject({ available: false, unavailable: expect.stringMatching(/^The session is over, .*shared clone/) });
+                for (const call of [{ op: "list", path: "work" }, { op: "read", path: "work/README.md" }]) await expect(app(call), call.op).rejects.toMatchObject({ message: expect.stringMatching(/^The session is over,/) });
+                const command = await app({ op: "run", command: "part" });
+                expect(command.reason).toMatch(/^The session is over, .*shared clone/);
                 expect(ran).toEqual([]);
             }));
 

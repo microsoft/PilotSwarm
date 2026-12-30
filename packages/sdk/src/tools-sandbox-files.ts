@@ -22,6 +22,8 @@ const SEARCHED_AT_ONCE = 8;
 
 export const SANDBOX_ASLEEP_MESSAGE = "The sandbox sleeps. Its files are kept, and you see them again when it runs.";
 export const SANDBOX_STARTING_MESSAGE = "The sandbox is starting.";
+/** For a folder whose files are only in the sandbox (ToolsSandboxFiles.workspaceRoots). */
+export const SANDBOX_SESSION_OVER_MESSAGE = "The session is over, so its sandbox does not start again and its files do not show here. Look for its commits in the shared clone.";
 
 export const ownFolderId = (name: string): string => `sandbox:${name}`;
 

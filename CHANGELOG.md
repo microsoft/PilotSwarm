@@ -64,6 +64,10 @@ as far as its manifest allows. It cannot change files there or download a whole
 folder. While the sandbox sleeps, the app gets an answer that says so, and nothing
 wakes it.
 
+When the session is over, its sandbox does not start again. The tab and the canvas
+apps then say so, and tell the person to look for the commits in the shared clone. They
+do not show the older files of the portal host.
+
 ## 0.8.29 — 2026-12-30
 
 **Upgrade: stop every process of the old version, deploy, then start the new
