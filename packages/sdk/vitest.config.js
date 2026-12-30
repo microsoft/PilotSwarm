@@ -37,7 +37,7 @@ export default defineConfig({
             // low-throughput against isolated schemas, so small pools are ample and
             // keep worst-case demand (≈ forks × workers × pool) well under the
             // server limit. Override by exporting these before running if needed.
-            DUROXIDE_PG_POOL_MAX: process.env.DUROXIDE_PG_POOL_MAX || "6",
+            DUROXIDE_PG_POOL_MAX: process.env.DUROXIDE_PG_POOL_MAX || "3",
             PILOTSWARM_CMS_PG_POOL_MAX: process.env.PILOTSWARM_CMS_PG_POOL_MAX || "2",
             PILOTSWARM_FACTS_PG_POOL_MAX: process.env.PILOTSWARM_FACTS_PG_POOL_MAX || "2",
             // Workflow test mode is hidden unless PILOTSWARM_WORKFLOW_TEST_MODE=on (Workflow Simplified, spec 16). Its code
