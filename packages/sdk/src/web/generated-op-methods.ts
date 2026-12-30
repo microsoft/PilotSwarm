@@ -420,7 +420,7 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * Create a session. Owner is the authenticated principal; visibility defaults to the deployment default. workspace { root, folder? } sets its working folder. Omit identity here: this route requests the configured default. To name an identity, use createSessionWithIdentity (identity on this route is 400 IDENTITY_SELECTOR_INVALID); identityId is deprecated.
+     * Create a session. Owner is the authenticated principal; visibility defaults to the deployment default. workspace { root, folder? } sets its working folder. toolsSandbox selects Worker (null), Dedicated (profileId), or Shared (sandboxId); an owner-bound identity takes none. Omit identity here: this route requests the configured default. To name an identity, use createSessionWithIdentity (identity on this route is 400 IDENTITY_SELECTOR_INVALID); identityId is deprecated.
      * @remarks `POST /sessions` — access: `session:create`
      */
     createSession(params: {

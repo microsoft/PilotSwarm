@@ -67,7 +67,7 @@ const ALICE = { provider: P, subject: "alice" };
 const BOB = { provider: P, subject: "bob" };
 const CAROL = { provider: P, subject: "carol" };
 const VIEWERS = [ALICE, BOB, CAROL];
-const NEW_HISTORY = [["0126", "reader_floor"], ["0127", "logical_identities"], ["0128", "identity_token_store"], ["0129", "identity_eligibility"], ["0130", "identity_sharing_levels"]];
+const NEW_HISTORY = [["0126", "reader_floor"], ["0127", "logical_identities"], ["0128", "identity_token_store"], ["0129", "identity_eligibility"], ["0130", "identity_sharing_levels"], ["0131", "identity_sandbox_guard"]];
 const FLOOR = ["0126", "reader_floor"];
 
 const tag = () => randomUUID().replace(/-/g, "").slice(0, 10);

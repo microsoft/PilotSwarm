@@ -142,6 +142,9 @@ describe("store initializer: a new store only", () => {
         const result = await initializeNewStore(destinations(s));
         expect(result).toMatchObject({ target: STORE_TRANSITION_TARGET, state: "done" });
         expect(await history(s.cms)).toEqual(CMS_MIGRATIONS(s.cms).map((m) => m.version));
+        // A build that knows no sandbox bindings or no stored identities refuses the store.
+        expect((await getPool().query(`SELECT version, min_compatible_version AS min FROM "${s.cms}".schema_migrations WHERE min_compatible_version IS NOT NULL ORDER BY 1`)).rows)
+            .toEqual([{ version: "0115", min: "0115" }, { version: "0127", min: "0127" }]);
         expect(await history(s.facts)).toEqual(FACTS_MIGRATIONS(s.facts).map((m) => m.version));
         expect((await getPool().query(`SELECT version::int AS v, name FROM "${s.queue}"._duroxide_migrations ORDER BY 1`)).rows.map((r) => [r.v, r.name]))
             .toEqual(DUROXIDE_QUEUE_HISTORY.map(([v, n]) => [v, n]));
@@ -235,15 +238,15 @@ describe("explicit migration of an existing store", () => {
         const run = { ...destinations(s), approvedRoles: ["postgres"], checks: [liveExclusionCheck({ sampleGapMs: 10 })] };
         expect((await caught(() => runtimeOpens(s)))?.code).toBe("STORE_MIGRATION_PENDING");
         const dry = await migrateStore({ ...run, dryRun: true });
-        expect(dry).toMatchObject({ state: "dry-run", pending: { cms: ["0126", "0127", "0128", "0129", "0130"], facts: [], queue: [] } });
+        expect(dry).toMatchObject({ state: "dry-run", pending: { cms: ["0126", "0127", "0128", "0129", "0130", "0131"], facts: [], queue: [] } });
         expect(await hasTable(s.cms, "store_transition")).toBe(false);
         const result = await migrateStore(run);
-        expect(result).toMatchObject({ state: "done", applied: { cms: ["0126", "0127", "0128", "0129", "0130"], facts: [], queue: [] } });
+        expect(result).toMatchObject({ state: "done", applied: { cms: ["0126", "0127", "0128", "0129", "0130", "0131"], facts: [], queue: [] } });
         const [record] = await transitions(s.cms);
         expect(record).toMatchObject({ target: "store-generation-2", kind: "migrate", state: "done", approved_roles: ["postgres"] });
         expect(record.token).toBe("1");
         expect(states(record)).toEqual(["open", "blocked", "drained", "migrating", "verifying", "done"]);
-        expect(record.evidence[0]).toMatchObject({ state: "open", resume: false, token: "1", pending: { cms: ["0126", "0127", "0128", "0129", "0130"] } });
+        expect(record.evidence[0]).toMatchObject({ state: "open", resume: false, token: "1", pending: { cms: ["0126", "0127", "0128", "0129", "0130", "0131"] } });
         for (const phase of ["blocked", "drained"]) {
             expect(record.evidence.find((e) => e.state === phase).checks.map((c) => [c.destination.kind, c.phase, c.ok])).toEqual([["cms", phase, true], ["facts", phase, true], ["queue", phase, true]]);
         }
@@ -374,7 +377,7 @@ describe("the transition is closed until done, and a lost lock or stale holder w
                 expect(error?.code, at).toBe("STORE_TRANSITION_LOCK_LOST");
                 const [record] = await transitions(s.cms);
                 expect(record, at).toMatchObject({ state: at, token: "5" });
-                expect((await history(s.cms)).at(-1), at).toBe(at === "verifying" ? "0130" : "0125");
+                expect((await history(s.cms)).at(-1), at).toBe(at === "verifying" ? "0131" : "0125");
                 expect((await caught(() => runtimeOpens(s)))?.code, at).toBe("STORE_TRANSITION_INCOMPLETE");
                 h.lost = false;
                 const fenced = await caught(() => migrateStore({ ...run, lease: h.lease(5) }));

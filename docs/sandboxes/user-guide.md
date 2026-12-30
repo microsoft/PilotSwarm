@@ -232,6 +232,7 @@ If Git complains about `index.lock`, a stop interrupted a Git command. Make sure
 
 ## Version 1 limits
 
+- A session on an identity that acts as you (an owner-bound identity) cannot have a sandbox. A sandbox runs with the identity of its provider, not as you. Your default sandbox does not apply to such a session, and an explicit choice is refused with `IDENTITY_SANDBOX_NOT_SUPPORTED`.
 - A sandbox whose machine was lost can still show **running** until the next command.
 - A canvas page that keeps asking the sandbox for data also keeps it awake, so the idle time never runs out.
 - A message that you send in the last moment of a session can get lost. The session then shows **running** for about ten minutes. Send the message to a new session.

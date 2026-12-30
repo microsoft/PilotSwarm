@@ -19,6 +19,15 @@ canvas links, sign-in approvals and the owner's call history are unchanged.
 CMS migration 0130 records the level and updates the database guards. An older
 build refuses a database that has this migration.
 
+### An owner-bound session has no tool sandbox
+
+A tool sandbox runs with the identity its provider gives it, never as the
+session's owner. So a session on an owner-bound identity runs its commands on
+the worker: an explicit sandbox is refused (`IDENTITY_SANDBOX_NOT_SUPPORTED`,
+400), and a personal or deployment default does not apply. CMS migration 0131
+makes the database refuse such a binding too. Sessions on other identities use
+sandboxes as before.
+
 ### MCP can choose the identity of a Workflow's session
 
 `create_session_for_workflow` takes `identity`, with the same checks and
@@ -277,13 +286,13 @@ a transcript to any model (before, a deployment that also set `PILOTSWARM_REGEN_
 process). Each regeneration activity now carries the mode of the request the session orchestration accepted
 (`requestedMode`), and only an explicit `"llm"` may use a model: a regeneration requested as deterministic
 (`distillMode: "deterministic"`) sends nothing to any model, and so does unmarked input (a session still on an
-orchestration handler from before this release, 1.0.82–1.0.89): its spawn is refused (`fallback: "unmarked"`) and its
+orchestration handler from before this release, 1.0.82–1.0.90): its spawn is refused (`fallback: "unmarked"`) and its
 in-process distill returns the deterministic package. Such a session distills with a model again after its next
 continue-as-new onto the current handler.
 
-**Upgrade:** session orchestration 1.0.91. 1.0.89 (main's signals release) is frozen exactly as deployed
-(`orchestration_1_0_89/`), so a session regenerating on 1.0.89 when the new workers start replays unchanged and
-finishes deterministically; it moves to 1.0.91 at that regeneration's flip or its next turn. No drain step is needed,
+**Upgrade:** session orchestration 1.0.91. 1.0.89 and 1.0.90 are frozen exactly as their releases deployed them
+(`orchestration_1_0_89/`, `orchestration_1_0_90/`), so a session regenerating on one of them when the new workers start
+replays unchanged and finishes deterministically; it moves to 1.0.91 at that regeneration's flip or its next turn. No drain step is needed,
 except in an environment that ran a PR 457 build before this release: drain or reset it first (its 1.0.89 sessions and
 its interim CMS identity migrations are refused; `docs/developer/deploy/aks.md`).
 

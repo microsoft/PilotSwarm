@@ -22,7 +22,7 @@ import { CMS_MIGRATIONS } from "../../dist/cms-migrations.js";
 
 const SCHEMA = "order_check";
 const migrations = CMS_MIGRATIONS(SCHEMA);
-const IDENTITY = ["0126:reader_floor", "0127:logical_identities", "0128:identity_token_store", "0129:identity_eligibility", "0130:identity_sharing_levels"];
+const IDENTITY = ["0126:reader_floor", "0127:logical_identities", "0128:identity_token_store", "0129:identity_eligibility", "0130:identity_sharing_levels", "0131:identity_sandbox_guard"];
 const LAST_CORE_BEFORE_IDENTITY = "0125:extension_storage";
 const label = (m) => `${m.version}:${m.name}`;
 const sqlOf = (m) => (m.sql ?? (m.steps ?? []).join(";\n"));
@@ -98,7 +98,7 @@ test("the identity migrations are one block of consecutive versions directly aft
     versions.forEach((v, i) => { if (i > 0) assert.equal(v, versions[i - 1] + 1, `version ${v} follows ${versions[i - 1]} with no gap`); });
     for (const m of migrations) {
         if (IDENTITY.includes(label(m))) continue;
-        if (m.version > "0125" && m.version < "0130") assert.fail(`core migration ${label(m)} sits inside the identity block`);
+        if (m.version > "0125" && m.version < "0131") assert.fail(`core migration ${label(m)} sits inside the identity block`);
     }
 });
 

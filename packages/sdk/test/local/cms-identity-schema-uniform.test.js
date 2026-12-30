@@ -27,7 +27,7 @@ import { rootBinding } from "../helpers/identity-root-src.js";
 const getEnv = useSuiteEnv(import.meta.url);
 const SEED = 0x63_6d_73;
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
-const IDENTITY_VERSIONS = ["0127", "0128", "0129", "0130"];
+const IDENTITY_VERSIONS = ["0127", "0128", "0129", "0130", "0131"];
 const tag = () => randomUUID().replace(/-/g, "").slice(0, 10);
 const P = "uniform";
 const USERS = {

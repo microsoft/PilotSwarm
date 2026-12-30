@@ -233,6 +233,10 @@ export async function runMigrations(
             if (appliedSet.has(migration.version)) continue;
             await options.beforeEach?.(migration);
             const minCompat = migration.minCompatibleVersion ?? null;
+            const record = () => minCompat !== null
+                ? client.query(`INSERT INTO ${migrationsTable} (version, name, min_compatible_version) VALUES ($1, $2, $3)`,
+                    [migration.version, migration.name, minCompat])
+                : client.query(`INSERT INTO ${migrationsTable} (version, name) VALUES ($1, $2)`, [migration.version, migration.name]);
 
             if (migration.steps) {
                 // Autocommit path: no BEGIN wrapper. On a mid-way failure the
@@ -255,20 +259,16 @@ export async function runMigrations(
                     try {
                         await client.query("BEGIN");
                         await options.inTransaction(client, migration);
-                        await client.query(`INSERT INTO ${migrationsTable} (version, name) VALUES ($1, $2)`, [migration.version, migration.name]);
+                        await record();
                         await client.query("COMMIT");
                     } catch (err) {
                         await rollback();
                         throw err;
                     }
+                    newlyApplied.push(migration.version);
                     continue;
                 }
-                await client.query(
-                    minCompat !== null
-                        ? `INSERT INTO ${migrationsTable} (version, name, min_compatible_version) VALUES ($1, $2, $3)`
-                        : `INSERT INTO ${migrationsTable} (version, name) VALUES ($1, $2)`,
-                    minCompat !== null ? [migration.version, migration.name, minCompat] : [migration.version, migration.name],
-                );
+                await record();
                 newlyApplied.push(migration.version);
                 continue;
             }
@@ -278,12 +278,7 @@ export async function runMigrations(
                     await client.query("BEGIN");
                     await options.inTransaction?.(client, migration);
                     await client.query(migration.sql);
-                    await client.query(
-                        minCompat !== null
-                            ? `INSERT INTO ${migrationsTable} (version, name, min_compatible_version) VALUES ($1, $2, $3)`
-                            : `INSERT INTO ${migrationsTable} (version, name) VALUES ($1, $2)`,
-                        minCompat !== null ? [migration.version, migration.name, minCompat] : [migration.version, migration.name],
-                    );
+                    await record();
                     await client.query("COMMIT");
                     newlyApplied.push(migration.version);
                     break;

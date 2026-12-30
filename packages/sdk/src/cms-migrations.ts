@@ -530,12 +530,15 @@ export function CMS_MIGRATIONS(schema: string, options: CmsMigrationOptions = {}
         "0130": identitySharingLevelsMigration(schema, logicalIdentities),
         "0131": identitySandboxGuardMigration(schema),
     };
-    return [...main, ...IDENTITY_MIGRATIONS.map(([version, name]) => ({ version, name, sql: sql[version] }))];
+    // From 0127 on every session needs a stored identity, which an older build does not write: it refuses the store.
+    return [...main, ...IDENTITY_MIGRATIONS.map(([version, name]) => ({
+        version, name, sql: sql[version], ...(version === "0127" ? { minCompatibleVersion: "0127" } : {}),
+    }))];
 }
 
 /**
  * Mixed history: a recorded version after main's last one whose name is not the registered identity migration of that
- * version (an interim build's 0126-0121, for example). Such a database is refused before any migration runs.
+ * version (from an interim build, for example). Such a database is refused before any migration runs.
  */
 export function mixedIdentityHistory(applied: ReadonlyArray<{ version: string; name: string }>): string[] {
     const expected = new Map(IDENTITY_MIGRATIONS.map(([version, name]) => [version, name]));

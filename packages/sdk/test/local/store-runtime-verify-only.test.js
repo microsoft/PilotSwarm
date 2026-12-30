@@ -105,7 +105,7 @@ describe("runtime start is verify-only: no store is created or migrated by a wor
         const before = await state(cms);
         const error = await caught(() => catalogInit(cms));
         expect(error?.code).toBe("STORE_MIGRATION_PENDING");
-        expect(String(error?.message)).toMatch(new RegExp(`^STORE_MIGRATION_PENDING: the session catalog store ${cms} has pending migrations 0051\\.\\.0130 \\(target store-generation-2\\); this process does not migrate\\. Run the explicit migration\\.$`));
+        expect(String(error?.message)).toMatch(new RegExp(`^STORE_MIGRATION_PENDING: the session catalog store ${cms} has pending migrations 0051\\.\\.0131 \\(target store-generation-2\\); this process does not migrate\\. Run the explicit migration\\.$`));
         expect(await state(cms)).toEqual(before);
 
         const facts = await schemaName();
@@ -122,7 +122,7 @@ describe("runtime start is verify-only: no store is created or migrated by a wor
         await getPool().query(`SELECT "${cms}".cms_create_session($1, NULL, NULL, NULL, FALSE, NULL, NULL, NULL, NULL, 'private')`, ["main-row"]);
         const before = await state(cms);
         const error = await caught(() => catalogInit(cms));
-        expect(String(error?.message)).toMatch(/^STORE_MIGRATION_PENDING: .* has pending migrations 0126\.\.0130 /);
+        expect(String(error?.message)).toMatch(/^STORE_MIGRATION_PENDING: .* has pending migrations 0126\.\.0131 /);
         expect(await state(cms)).toEqual(before);
         expect((await getPool().query(`SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'sessions' AND column_name LIKE 'identity%'`, [cms])).rows).toEqual([]);
     });
