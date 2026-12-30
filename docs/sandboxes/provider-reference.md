@@ -586,13 +586,14 @@ The folders of a session come from a **`WorkspaceProvider`**, which is a second 
 - With `req.root`, ask only the service of this root. Without it, ask every service that you have.
 - If this Worker cannot reach the service, return `WORKSPACE_UNAVAILABLE` with `retryable: true`. Never return `ok`, because nobody would ask again.
 
-**`foldersToShow(req)`** is optional. It names more folders that the portal's Workspace tab shows to the person, beside the folders of the sandbox. Use it when a sandbox keeps its repositories on its own disk, and you have a copy of the saved work on a root of the portal.
+**`foldersToShow(req)`** is optional. It names more folders that the portal's Workspace tab shows to the person, beside the folders of the sandbox. Use it when a sandbox keeps its repositories on its own disk. The saved work must then have a copy on a root of the portal.
 
 - Return `[{ name, root, folder, note?, unavailable? }]`. `note` is a few words for the person, such as "saved by the agent". `unavailable` says why the folder cannot be opened now.
 - The sandbox does not get these folders, and nobody can change them in the tab. The agent and canvas apps do not see them.
 - Git runs on the portal host, also while the sandbox is stopped. "Since main" uses `origin/HEAD` of the repository.
+- Git needs the whole repository inside the folder, with all of its `.git` data. If a part is outside, the tab shows only the files. The repository may borrow objects from another one (`objects/info/alternates`).
 - Return only folders of `req.rootSessionId`. PilotSwarm has checked that the caller can read the files of `req.sessionId`.
-- Answer within 3 seconds. The tab asks again after some seconds. If you fail, it keeps the folders of your last answer.
+- Answer within 3 seconds. The tab asks again after some seconds. If you fail, it keeps the folders of your last answer for about a minute.
 
 **`release(req)`** also comes when a member leaves a Shared sandbox, or when its session is deleted. No Worker holds the folder then, so accept `workerNodeId: ""`, `turnIndex: -1` and `revision: 1`.
 
