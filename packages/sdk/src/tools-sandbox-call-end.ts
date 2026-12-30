@@ -80,7 +80,7 @@ export function wordsWithoutResult(call: { readonly executionClass: ToolsSandbox
 export function wordsWithoutContent({ status, executionClass, outcome }: Pick<ManagedToolCallRecord, "status" | "executionClass" | "outcome">): string {
     const end = (outcome as { readonly end?: string } | null)?.end;
     if (end === "neverStarted") return CALL_DID_NOT_START;
-    if (end === "noResult") return wordsWithoutResult({ executionClass }, "exited");
+    if (end === "noResult") return wordsWithoutResult({ executionClass, cancelRequested: status === "cancelled" }, "exited");
     return `This command ${status === "completed" ? "was completed" : status === "cancelled" ? "was cancelled" : "failed"} before. Its result is no longer kept.`;
 }
 

@@ -22,7 +22,7 @@ a second time. It gets the state of the command and "Its result is no longer kep
 with the code `OUTPUT_EXPIRED`.
 
 When a session is deleted, its rows go as soon as its commands have ended. The rows
-of Git status and other reads of the Workspace tab go after 7 days.
+of Git status and other reads of the Workspace tab go 7 days after their content.
 `PILOTSWARM_TOOLS_SANDBOX_CALL_RETENTION_HOURS` changes the one day. The events of a
 session stay as before.
 

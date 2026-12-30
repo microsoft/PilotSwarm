@@ -1193,6 +1193,11 @@ const notOfNewerTurn = (name: string, number: string): string => `(c.turn_id = $
 const EMPTY_BATCH = 500;
 const EMPTY_LIMIT_MS = 5_000;
 const PORTAL_READ_KEPT_DAYS = 7;
+/**
+ * `told_at` of a row that closes without a new `updated_at`, because its end is no activity of the sandbox. A call without a turn counts
+ * from its end, so it needs the time of today. The row of a deleted session keeps the past, and a call of a turn waits for a saved conversation.
+ */
+const toldAtItsEnd = (row: string): string => `CASE WHEN ${row}.turn_id IS NULL AND ${row}.told_at IS DISTINCT FROM '-infinity' THEN now() ELSE ${row}.told_at END`;
 
 /**
  * `alias`: a row of sessions that is no Workflow. The start of a turn is written for sure, and "running" only if the database takes it
@@ -10350,7 +10355,8 @@ export class PgSessionCatalog implements SessionCatalog, ToolsSandboxCleanupStor
                             outcome = $7::jsonb,
                             exit_code = COALESCE($8, exit_code),
                             output_handle = COALESCE($9, output_handle),
-                            updated_at = CASE WHEN $11::boolean THEN updated_at ELSE now() END
+                            updated_at = CASE WHEN $11::boolean THEN updated_at ELSE now() END,
+                            told_at = CASE WHEN $11::boolean THEN ${toldAtItsEnd("managed_tool_calls")} WHEN turn_id IS NULL AND told_at > '-infinity' THEN NULL ELSE told_at END
                       WHERE sandbox_id = $1 AND lifetime_id = $2 AND role = $3 AND call_id = $4
                         AND (status = 'pending' OR ($5 = 'completed' AND ${closedWithoutProof("managed_tool_calls")})) AND NOT ($10::boolean AND cancel_requested_at IS NOT NULL)
                      RETURNING *
@@ -10423,14 +10429,16 @@ export class PgSessionCatalog implements SessionCatalog, ToolsSandboxCleanupStor
              )
              UPDATE ${s}.managed_tool_calls c
                 SET status = CASE WHEN NOT ended.was_open THEN c.status WHEN c.cancel_requested_at IS NOT NULL THEN 'cancelled' ELSE 'failed' END,
-                    job_tree_state = 'exited',
+                    job_tree_state = 'exited', told_at = ${toldAtItsEnd("c")},
                     outcome = CASE WHEN ended.was_open
-                        THEN jsonb_build_object('end', 'noResult', 'error', CASE WHEN c.execution_class = 'write' THEN $${params.length + 1}::text ELSE $${params.length + 2}::text END)
+                        THEN jsonb_build_object('end', 'noResult', 'error', CASE WHEN c.execution_class = 'write' THEN $${params.length + 1}::text
+                            WHEN c.cancel_requested_at IS NOT NULL THEN $${params.length + 3}::text ELSE $${params.length + 2}::text END)
                         ELSE c.outcome END
                FROM ended
               WHERE c.sandbox_id = ended.sandbox_id AND c.lifetime_id = ended.lifetime_id AND c.role = ended.role AND c.call_id = ended.call_id
              RETURNING c.*, ended.was_open`,
-            [...params, wordsWithoutResult({ executionClass: "write" }, "exited"), wordsWithoutResult({ executionClass: "read" }, "exited")],
+            [...params, wordsWithoutResult({ executionClass: "write" }, "exited"), wordsWithoutResult({ executionClass: "read" }, "exited"),
+                wordsWithoutResult({ executionClass: "read", cancelRequested: true }, "exited")],
         );
         await this._tellEndsOfCalls(client, rows.filter((row: any) => row.was_open).map(rowToManagedToolCallRecord));
     }
@@ -10455,7 +10463,8 @@ export class PgSessionCatalog implements SessionCatalog, ToolsSandboxCleanupStor
      * rows it changed. A row is emptied when all of this is true:
      * - its end and the end of all its processes are proven, so no result can come;
      * - its result is in a saved conversation for `keptSeconds` (told_at). A call without a turn, of a Workflow step or of the portal,
-     *   counts from its end. The delete of its session sets told_at to the past;
+     *   counts from its end: updated_at, or told_at when the row was closed for a machine that is gone. The delete of its session sets
+     *   told_at to the past;
      * - no lock of a clone names it, because the context says which folders the end of the lock frees;
      * - it has no long output that somebody can still read. Only a member of the sandbox can, and only while the same machine lives.
      *
@@ -10464,7 +10473,7 @@ export class PgSessionCatalog implements SessionCatalog, ToolsSandboxCleanupStor
      *
      * Two kinds of emptied rows are deleted:
      * - Those of a deleted session. Nobody can use their keys again: a session that is restored has a new lifetime.
-     * - Reads of the portal, such as Git status, 7 days after their end. The Workspace tab makes thousands of them each day. Each look has a random ID
+     * - Reads of the portal, such as Git status, 7 days after their content went. The Workspace tab makes thousands of them each day. Each look has a random ID
      *   of its own, a client repeats it within seconds, and each request has a time limit. So no key comes back, and nobody holds a late answer.
      *   This is true only for reads of the portal. A change that a person made there, and a command of an agent, stay until their session is deleted.
      */
@@ -10497,7 +10506,7 @@ export class PgSessionCatalog implements SessionCatalog, ToolsSandboxCleanupStor
                    FROM due WHERE ${same}`, [keptSeconds]);
         const deleted = await step(
             `${due("c.content_removed_at IS NOT NULL AND (c.told_at = '-infinity' OR (c.role = 'control' AND c.execution_class = 'read'))",
-            "(CASE WHEN c.told_at = '-infinity' THEN c.told_at ELSE c.updated_at END)", `interval '${PORTAL_READ_KEPT_DAYS} days'`)}
+            "(CASE WHEN c.told_at = '-infinity' THEN c.told_at ELSE c.content_removed_at END)", `interval '${PORTAL_READ_KEPT_DAYS} days'`)}
                  DELETE FROM ${s}.managed_tool_calls c USING due WHERE ${same}`);
         return emptied + deleted;
     }

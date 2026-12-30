@@ -287,7 +287,7 @@ PilotSwarm writes every command and its result to its database. They can contain
 
 A record keeps its content longer while somebody needs it. For example, a message waits a week for its folder. The next model must then still learn what already ran. If a session is never used again, the records of its last failed turn keep their content as long as the session.
 
-A record without its content has about 0.8 KB. With 300 commands a day, one person makes about 90 MB in a year, if no session is deleted. The records of Git status and other reads of the Workspace tab go after 7 days. An open tab makes about 3,000 of them in a day.
+A record without its content has about 0.8 KB. With 300 commands a day, one person makes about 90 MB in a year, if no session is deleted. The records of Git status and other reads of the Workspace tab go 7 days after their content. An open tab makes about 3,000 of them in a day.
 
 To keep the content for another time, set `PILOTSWARM_TOOLS_SANDBOX_CALL_RETENTION_HOURS` on the Workers. The smallest value is 2.
 

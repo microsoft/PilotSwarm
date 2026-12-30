@@ -43,7 +43,7 @@ COMMIT;
 `,
         `
 UPDATE ${s}.managed_tool_calls c SET told_at = '-infinity'
- WHERE c.told_at IS NULL AND NOT EXISTS (SELECT 1 FROM ${s}.sessions t WHERE t.session_id = c.session_id AND t.deleted_at IS NULL);
+ WHERE c.told_at IS NULL AND NOT EXISTS (SELECT 1 FROM ${s}.sessions t WHERE t.session_id = c.session_id AND t.lifetime_id = c.lifetime_id AND t.deleted_at IS NULL);
 `,
         `
 BEGIN;
@@ -70,7 +70,7 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_managed_tool_calls_to_empty
 `,
         `
 CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_managed_tool_calls_to_delete
-    ON ${s}.managed_tool_calls ((CASE WHEN told_at = '-infinity' THEN told_at ELSE updated_at END))
+    ON ${s}.managed_tool_calls ((CASE WHEN told_at = '-infinity' THEN told_at ELSE content_removed_at END))
     WHERE content_removed_at IS NOT NULL AND (told_at = '-infinity' OR (role = 'control' AND execution_class = 'read'));
 `,
     ];

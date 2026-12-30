@@ -231,7 +231,7 @@ One row per tool call in a sandbox, with the key `(sandbox_id, lifetime_id, role
 | `cancel_requested_at` | TIMESTAMPTZ | somebody ordered its end |
 | `outcome` / `exit_code` / `output_handle` | JSONB / INTEGER / TEXT | the result |
 | `job_observed_at` | TIMESTAMPTZ | 0117: when the Cleanup run last asked about it |
-| `told_at` | TIMESTAMPTZ | 0128: since when the result is in a saved conversation. NULL: a next turn can still need the row. `-infinity`: the session is deleted |
+| `told_at` | TIMESTAMPTZ | 0128: since when the result is in a saved conversation. For a call without a turn: its end, if only the release of the machine proves it. NULL: a next turn can still need the row, or the end is in `updated_at`. `-infinity`: the session is deleted |
 | `content_removed_at` | TIMESTAMPTZ | 0128: since when the arguments, the result, the output handle and the pinned context are removed. Key, state, times, exit code and checksums stay |
 | `created_at` / `updated_at` | TIMESTAMPTZ | |
 

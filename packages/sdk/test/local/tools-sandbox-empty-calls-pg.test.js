@@ -11,7 +11,7 @@ import { useSuiteEnv } from "../helpers/local-env.js";
 import { PgSessionCatalog, ToolsSandboxCleanupProcessor, ToolsSandboxDispatcher, ToolsSandboxProviderRegistry, buildToolsSandboxCatalogRef, computeToolsSandboxCatalogDigest,
     computeToolsSandboxInputHash } from "../../dist/index.js";
 import { createCmsCheckoutWriterLeaseStore, createCmsManagedToolCallJournalStore, createCmsToolsSandboxAuthorityStore } from "../../dist/tools-sandbox-journal.js";
-import { CALL_DID_NOT_START, CALL_WAS_CUT, entryOf, recoveredToolEvent, recoveredToolResult } from "../../dist/tools-sandbox-call-end.js";
+import { CALL_DID_NOT_START, CALL_GAVE_NO_RESULT, CALL_WAS_CUT, entryOf, recoveredToolEvent, recoveredToolResult } from "../../dist/tools-sandbox-call-end.js";
 import { describeEarlierCalls } from "../../dist/tools-sandbox-earlier-calls.js";
 import { toolsSandboxEmptyCallsMigration } from "../../dist/migrations/tools-sandbox-empty-calls-0128.js";
 import { resolveToolsSandboxCallRetentionHours } from "../../dist/worker.js";
@@ -23,6 +23,7 @@ const TOOLS = [{ name: "bash", parameters: { type: "object", properties: { comma
 const CATALOG = { ref: buildToolsSandboxCatalogRef("linux", "r1", "v2"), digest: computeToolsSandboxCatalogDigest(TOOLS), tools: TOOLS };
 const PROFILE = { providerId: "boxes", profileId: "linux", profileRevision: "r1" };
 const DAY = 86_400;
+const CANCELLED = "Cancelled before it gave a result.";
 const DONE = "This command was completed before. Its result is no longer kept.";
 
 /** A session with a sandbox in the real store, and a provider that answers as `x.invoke` says. */
@@ -110,6 +111,8 @@ it.each([
     ["control", "failed", "write", { error: "disk full" }, "This command failed before. Its result is no longer kept.", "OUTPUT_EXPIRED"],
     ["agent", "cancelled", "write", { error: "stopped by a person" }, "This command was cancelled before. Its result is no longer kept.", "OUTPUT_EXPIRED"],
     ["agent", "failed", "write", { error: CALL_WAS_CUT, end: "noResult" }, CALL_WAS_CUT, "CALL_OUTCOME_UNKNOWN"],
+    ["control", "cancelled", "read", { error: CANCELLED, end: "noResult" }, CANCELLED, "OUTPUT_EXPIRED"],
+    ["control", "failed", "read", { error: CALL_GAVE_NO_RESULT, end: "noResult" }, CALL_GAVE_NO_RESULT, "OUTPUT_EXPIRED"],
     ["agent", "failed", "write", { error: CALL_DID_NOT_START, end: "neverStarted" }, CALL_DID_NOT_START, "PROVIDER_UNAVAILABLE"],
 ])("the same request a month later, of the %s, %s, a %s: it does nothing a second time, and says how it ended and never a result", TIMEOUT, async (role, status, executionClass, outcome, words, code) => {
     await withStore(async ({ x, session, empty, catalog, query }) => {
@@ -254,7 +257,7 @@ it("a session that was deleted and restored with the same ID: the save of an old
     });
 });
 
-it("a read of the portal gives the same answer for one day, then says that it is no longer kept, and its row goes 7 days after its end. A change by a person and a command stay", TIMEOUT, async () => {
+it("a read of the portal gives the same answer for one day, then says that it is no longer kept, and its row goes 7 days after that. A change by a person and a command stay", TIMEOUT, async () => {
     await withStore(async ({ x, session, empty }) => {
         const one = await session(), read = () => one.run({ role: "control", callId: "portal:status", executionClass: "read" });
         for (let time = 0; time < 2; time += 1) expect(await read()).toMatchObject({ result: "output of portal:status", exitCode: 0 });
@@ -266,6 +269,8 @@ it("a read of the portal gives the same answer for one day, then says that it is
         expect([await empty(), await one.full(), await rows()]).toEqual([3, [], all]);
         await expect(read()).rejects.toMatchObject({ code: "OUTPUT_EXPIRED", message: DONE });
         await one.set("updated_at = now() - interval '400 days', told_at = told_at - interval '400 days'");
+        expect(await empty()).toBe(0);
+        await one.set("content_removed_at = now() - interval '7 days'");
         expect([await empty(), await rows()]).toEqual([1, ["portal:put-back", "t:0.1:command"]]);
         expect([await empty(), x.sent.filter((id) => id === "portal:status").length]).toEqual([0, 1]);
     });
@@ -311,15 +316,49 @@ it("a read of the portal that its machine took with it goes with its session", T
     });
 });
 
+it("a call without a turn whose machine was away for longer than a week: its day begins when its end is proven, and the same request does nothing a second time", TIMEOUT, async () => {
+    await withStore(async ({ x, session, catalog, pass, empty }) => {
+        for (const cancelled of [false, true]) {
+            const one = await session(), read = () => one.run({ role: "control", callId: "portal:look", executionClass: "read" });
+            await read();
+            await one.run({ role: "control", callId: "step:script" });
+            await one.set(`status = 'pending', job_tree_state = 'running', outcome = NULL, updated_at = now() - interval '9 days', cancel_requested_at = ${cancelled ? "now() - interval '9 days'" : "NULL"}`);
+            const { version, ownerId } = await catalog.getToolsSandbox(one.sandboxId);
+            await catalog.requestToolsSandboxComputeStop({ sandboxId: one.sandboxId, expectedVersion: version, ownerId });
+            x.lookup = async () => { throw new Error("the machine is away"); };
+            for (let round = 0; round < 3; round += 1) await pass();
+            const rows = await one.rows(), status = cancelled ? "cancelled" : "failed";
+            expect(rows.map((row) => [row.status, row.job_tree_state, row.content_removed_at])).toEqual([[status, "exited", null], [status, "exited", null]]);
+            // The idle stop reads `updated_at`, so the release did not touch it.
+            expect(rows.every((row) => Date.now() - row.updated_at > 8 * DAY * 1_000)).toBe(true);
+            expect([await empty(), (await one.full()).length]).toEqual([0, 2]);
+            const sent = x.sent.length, words = cancelled ? CANCELLED : CALL_GAVE_NO_RESULT;
+            await expect(read()).rejects.toMatchObject({ message: words });
+            // A day later both lose their content, and the look goes a week after that. Its words stay the same.
+            await one.set("told_at = told_at - interval '25 hours'");
+            expect([await empty(), (await one.full()).length, (await one.rows()).length]).toEqual([2, 0, 2]);
+            await expect(read()).rejects.toMatchObject({ message: words });
+            await one.set("content_removed_at = now() - interval '167 hours'");
+            expect(await empty()).toBe(0);
+            await one.set("content_removed_at = now() - interval '169 hours'");
+            expect([await empty(), (await one.rows()).map((row) => row.call_id)]).toEqual([1, ["step:script"]]);
+            expect(x.sent.length).toBe(sent);
+        }
+    });
+});
+
 it("the update marks the rows of sessions that are deleted already, and can run again", TIMEOUT, async () => {
     await withStore(async ({ session, catalog, empty, query }) => {
-        const [gone, purged, here] = [await session(), await session(), await session()];
-        for (const one of [gone, purged, here]) await one.run();
-        await catalog.softDeleteSession(gone.id);
+        const [gone, purged, here, old] = [await session(), await session(), await session(), await session()];
+        for (const one of [gone, purged, here, old]) await one.run();
+        for (const { id } of [gone, old]) await catalog.softDeleteSession(id);
         await query("DELETE FROM $S.sessions WHERE session_id = $1", [purged.id]);
+        // Made again with the same ID before the update. The commands of its first life belong to a deleted session.
+        const again = await session({ id: old.id });
+        await again.run({ callId: "t:0.1:again" });
         await query("UPDATE $S.managed_tool_calls SET told_at = NULL");
         for (let time = 0; time < 2; time += 1) for (const step of toolsSandboxEmptyCallsMigration(getEnv().cmsSchema)) await catalog.pool.query(step);
-        expect([await empty(), await gone.rows(), await purged.rows(), (await here.full()).length]).toEqual([4, [], [], 1]);
+        expect([await empty(), await gone.rows(), await purged.rows(), (await here.full()).length, await again.full(), (await again.rows()).length]).toEqual([6, [], [], 1, ["t:0.1:again"], 1]);
     });
 });
 
@@ -354,7 +393,7 @@ it("each pass finds a few rows among many through its indexes, by their time, an
         await query(`UPDATE $S.managed_tool_calls SET role = 'control', execution_class = 'read', turn_id = NULL, told_at = NULL, updated_at = now() WHERE call_id LIKE 'copy:%' AND substr(call_id, 6)::int <= 10000`);
         // 10,000 emptied commands that stay, 5,000 emptied reads of this week, and one of last week.
         await query("UPDATE $S.managed_tool_calls SET content_removed_at = now() WHERE call_id LIKE 'copy:%' AND (substr(call_id, 6)::int <= 5000 OR substr(call_id, 6)::int > 30000)");
-        await query("UPDATE $S.managed_tool_calls SET updated_at = now() - interval '8 days' WHERE call_id = 'copy:1'");
+        await query("UPDATE $S.managed_tool_calls SET content_removed_at = now() - interval '8 days' WHERE call_id = 'copy:1'");
         await query("ANALYZE $S.managed_tool_calls");
         const asked = [];
         const connect = catalog.pool.connect.bind(catalog.pool);
@@ -376,7 +415,7 @@ it("each pass finds a few rows among many through its indexes, by their time, an
             const [scan, ...others] = nodes.filter((node) => node["Relation Name"] === "managed_tool_calls" && /Scan/.test(node["Node Type"]) && node["Index Name"] !== "managed_tool_calls_pkey");
             expect([scan["Index Name"], others]).toEqual([names[at], []]);
             // The time is the condition of the index, not a filter over all of its rows.
-            expect(scan["Index Cond"]).toMatch(/updated_at.*<= \(?now\(\)/s);
+            expect(scan["Index Cond"]).toMatch(/(updated_at|content_removed_at).*<= \(?now\(\)/s);
         }
     });
 });
