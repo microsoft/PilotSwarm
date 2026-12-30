@@ -1,6 +1,6 @@
 import { foldersOfPod, onlyOptionalFoldersDiffer, sandboxFoldersRevision, startedWithoutFolders } from "./tools-sandbox-workspace.js";
 import { CapabilityCatalog, capabilityHash, ownedAndStaticCapabilityInventory, withWorkflowsOn, capabilityOwnership, visibleCapabilitySource, parseCapabilityRef, resolveCapabilitySource, workspaceCapabilityHits, type CapabilitySelection, type CapabilitySource, type CapabilityState } from "./capability-catalog.js";
-import { identityRegistry, isBuiltinToolDefinition, packageToolOrigin, mcpCanonicalServerId as mcpCanonicalServerIdFor, mcpDeclaredToolNames, mcpPublishedBinding, mcpStdioRunAsConflict, mcpTransportBindingOf } from "./identity-registry.js";
+import { declareBuiltinToolIdentities, identityRegistry, isBuiltinToolDefinition, packageToolOrigin, mcpCanonicalServerId as mcpCanonicalServerIdFor, mcpDeclaredToolNames, mcpPublishedBinding, mcpStdioRunAsConflict, mcpTransportBindingOf } from "./identity-registry.js";
 import { boundSessionIdentity, resolveSessionIdentityId, storedIdentityBinding } from "./identity-sessions.js";
 import { listLogicalIdentities, LogicalIdentityCatalogError, LOGICAL_IDENTITY_BINDING_UNRESOLVED, LOGICAL_IDENTITY_OWNER_UNKNOWN, type LogicalIdentityCatalog, type LogicalIdentityPickerContext } from "./logical-identity-catalog.js";
 import { cliBuiltinIdentityBinding, defaultOnlyCallerIdentity, evaluateToolIdentity, mcpPreCallDecision, mcpToolIdentityDecision, TOOL_CALLER_DENIED, toolIdentityBinding, toolIdentityHookDecision, markSessionToolOrigin, type McpSessionServers, type SessionToolBindingView } from "./tool-identity-check.js";
@@ -220,7 +220,7 @@ import { approvePermissionForSession, mcpPermissionMethod } from "./permissions.
 import { workflowTestPermission } from "./workflow/test-agent-tools.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker, type SnapshotProbe } from "./snapshot-protocol.js";
-import { DEFAULT_IDENTITY_MODE, IDENTITY_SESSIONS_DISABLED, IDENTITY_SESSION_DENIED, runAsMeRegistered, type SessionIdentityMode, identitySessionBasePrompt, identitySessionToolDeclarations, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsDisabledReason, IDENTITY_LOOKUP_UNAVAILABLE, identityTreeSettingFlags, identityLineageLookupRefusal, identityParentMissing, identityParentUnavailable, parentReadWithin, PARENT_READ_TIMEOUT_MS } from "./identity-sessions.js";
+import { DEFAULT_IDENTITY_MODE, IDENTITY_SESSIONS_DISABLED, IDENTITY_SESSION_DENIED, runAsMeRegistered, type SessionIdentityMode, identitySessionBasePrompt, identitySessionToolDeclarations, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, ownerBoundSandboxRefusal, identitySessionsDisabledReason, IDENTITY_LOOKUP_UNAVAILABLE, identityTreeSettingFlags, identityLineageLookupRefusal, identityParentMissing, identityParentUnavailable, parentReadWithin, PARENT_READ_TIMEOUT_MS } from "./identity-sessions.js";
 import { isTransientCmsError } from "./cms-retry.js";
 import { runAsMeBlockerSummary, type RunAsMeEligibility } from "./identity-eligibility.js";
 import { catalogSessionFeatures } from "./identity-features.js";
@@ -6193,12 +6193,12 @@ export class SessionManager {
                 workspaceProvider: this.workspaceProvider,
                 adminRegistry: this.adminContributionRegistry,
             });
-            toolsSandboxTools = createToolsSandboxTools({
+            toolsSandboxTools = declareBuiltinToolIdentities(createToolsSandboxTools({
                 service: sbService,
                 resolveCaller: () => this._resolveToolsSandboxCaller(sessionId, { allowAdmin: allowAdminTools }),
                 hasOtherWriter: () => this.sessionCatalog!.hasOtherWriter(sessionId),
                 includeAdmin: allowAdminTools,
-            });
+            }));
         }
         // Handler refresh alone cannot change the CLI's tool declarations.
         // Role transitions must recreate the warm SDK handle at the next turn.
@@ -7039,7 +7039,7 @@ export class SessionManager {
                 const dispatcher = this.toolsSandboxDispatcher!;
                 const catalog = managedSandboxCatalog!;
                 const workspace = managedSandboxWorkspace;
-                return [
+                return declareBuiltinToolIdentities([
                     {
                         name: MANAGED_SANDBOX_READ_OUTPUT_TOOL,
                         description: "Read one page of the full output of a prior tool call, by its outputHandle. The page is plain text; its last line starts with [sandbox] and gives nextOffset and endReached.",
@@ -7095,7 +7095,7 @@ export class SessionManager {
                             return JSON.stringify(outcome);
                         },
                     },
-                ];
+                ]);
             })()
             : [];
 

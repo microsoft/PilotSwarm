@@ -47,6 +47,7 @@ import {
     IDENTITY_SESSION_DENIED,
     IDENTITY_SESSIONS_DISABLED,
     IdentitySessionError,
+    ownerBoundSandboxRefusal,
     applyIdentitySharing,
     identitySharingFor,
     sharingRefusalFor,
@@ -2057,8 +2058,6 @@ export interface SessionCatalog {
     updateSession(sessionId: string, updates: SessionRowUpdates): Promise<void>;
     /** Write a summary only to a live, non-system, unlocked row. False means no change; errors propagate. */
     updateSessionTitleIfUnlocked(sessionId: string, title: string): Promise<boolean>;
-    /** Whether a session row exists, a deleted one included. Absent: an older catalog, whose callers assume it does. */
-    hasSessionRow?(sessionId: string): Promise<boolean>;
     /** Make a system session whose parent row never existed a root. A live or deleted parent, or another session, is left alone. */
     detachSystemSessionFromAbsentParent?(sessionId: string): Promise<void>;
     /** Publish the in-flight turn index (stop-turn targeting). */
@@ -4378,11 +4377,6 @@ export class PgSessionCatalog implements SessionCatalog, ToolsSandboxCleanupStor
             `${endCalls}SELECT ${this.sql.fn.updateSession}($1, $2)`,
             [sessionId, JSON.stringify(jsonUpdates), ...(turn ? [turn.name, turn.number] : [])],
         );
-    }
-
-    async hasSessionRow(sessionId: string): Promise<boolean> {
-        const { rows } = await this.pool.query(`SELECT 1 FROM "${this.sql.schema}".sessions WHERE session_id = $1`, [sessionId]);
-        return rows.length > 0;
     }
 
     async detachSystemSessionFromAbsentParent(sessionId: string): Promise<void> {

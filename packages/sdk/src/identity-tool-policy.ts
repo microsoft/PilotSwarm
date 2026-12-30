@@ -7,7 +7,7 @@
  *        delegated:  through the token broker, as the signed-in user;
  *        tree-local: its normal handler (it holds no stamp credential and stays inside the session tree);
  *        setting:    its normal handler, only when the session's identity declares the feature for it
- *                    (canvasKv, canvasApps, facts in policy.features; see SETTING_TOOL_FLAG). Off: refused with
+ *                    (canvasKv, canvasApps, facts in policy.features; see settingToolFlag()). Off: refused with
  *                    IDENTITY_TOOL_NOT_SUPPORTED (canvas) or IDENTITY_FACTS_DISABLED (facts). It holds no stamp credential,
  *                    but its data is shared beyond the tree, so the deployment decides. A script step never runs one (it has
  *                    no session);
@@ -76,7 +76,7 @@ export const IDENTITY_POLICY_CODES = Object.freeze({
  * Policy denials: tools that are not yet safe in an owner-bound session even though they hold no stamp credential, whatever
  * the deployment's settings. Not offered in any context; a call anyway refuses with IDENTITY_TOOL_NOT_SUPPORTED. Exit
  * criterion for removal: the tool keeps its state and its audience inside the signed-in user's own tree. Canvas KV,
- * canvas apps and facts are not here: they are deployment settings (class "setting", SETTING_TOOL_FLAG).
+ * canvas apps and facts are not here: they are deployment settings (class "setting", settingToolFlag()).
  */
 export const IDENTITY_DENIED_TOOLS: Readonly<Record<string, string>> = Object.freeze({
     publish_agent_package: "PilotSwarm package publishing shares content outside the tree",
@@ -136,7 +136,10 @@ export function isIdentityFactsOffTool(name: unknown): boolean {
  * group is the named facts tools plus every platform facts_* and graph_* tool; an application tool with such a prefix is
  * not a platform tool, so it gets no class here (stamp, fail closed) and is still refused while facts are off.
  */
-const SETTING_TOOL_FLAG: ReadonlyMap<string, "canvasKv" | "canvasApps" | "facts"> = new Map([
+// This and stampTools are built on first use: reserved-tool-names.ts reaches this module through its own imports, so its
+// names are not ready while the modules load.
+let settingToolFlags: ReadonlyMap<string, "canvasKv" | "canvasApps" | "facts"> | null = null;
+const settingToolFlag = (): ReadonlyMap<string, "canvasKv" | "canvasApps" | "facts"> => settingToolFlags ??= new Map([
     ...CANVAS_KV_TOOLS.map(name => [name, "canvasKv"] as const),
     ...CANVAS_APP_TOOLS.map(name => [name, "canvasApps"] as const),
     ...[...FACTS_GROUP_TOOLS, ...[...reservedPlatformToolNames()].filter(name => name.startsWith("facts_") || name.startsWith("graph_"))]
@@ -174,7 +177,8 @@ const registeredStampTools = new Set<string>();
  * Tools that use a stamp credential or reach shared or cross-tree data. Explicit so that the class coverage test can
  * tell a classified tool from a forgotten one; every other platform and CLI tool name is stamp too.
  */
-const STAMP_TOOLS: ReadonlySet<string> = new Set([
+let stampToolSet: ReadonlySet<string> | null = null;
+const stampTools = (): ReadonlySet<string> => stampToolSet ??= new Set([
     // shared or cross-tree data
     "list_sessions", "send_session_message", "reply_session_message", "write_artifact", "read_artifact", "show_artifact", "list_artifacts",
     // capability and workspace services (stamp credentials)
@@ -186,7 +190,7 @@ const STAMP_TOOLS: ReadonlySet<string> = new Set([
     // CLI built-ins other than the shell and file tools
     ...COPILOT_NATIVE_TOOL_NAMES.filter(name => !SHELL_TOOLS.has(name)),
     // the rest of the platform namespace (facts and fleet stats, read_session_*, providers, features, motd, packages)
-    ...[...reservedPlatformToolNames()].filter(name => !TREE_LOCAL_TOOLS.has(name) && !SETTING_TOOL_FLAG.has(name) && !INFERENCE_TOOLS.has(name)),
+    ...[...reservedPlatformToolNames()].filter(name => !TREE_LOCAL_TOOLS.has(name) && !settingToolFlag().has(name) && !INFERENCE_TOOLS.has(name)),
 ]);
 
 function bareName(name: unknown): string {
@@ -199,10 +203,10 @@ export function explicitToolCredentialClass(name: unknown): IdentityToolCredenti
     if (!tool) return null;
     if (registeredDelegatedTools.has(tool)) return "delegated";
     if (TREE_LOCAL_TOOLS.has(tool)) return "tree-local";
-    if (SETTING_TOOL_FLAG.has(tool)) return "setting";
+    if (settingToolFlag().has(tool)) return "setting";
     if (INFERENCE_TOOLS.has(tool)) return "inference";
     if (SHELL_TOOLS.has(tool)) return "shell";
-    if (STAMP_TOOLS.has(tool) || registeredStampTools.has(tool) || Object.hasOwn(IDENTITY_DENIED_TOOLS, tool)) return "stamp";
+    if (stampTools().has(tool) || registeredStampTools.has(tool) || Object.hasOwn(IDENTITY_DENIED_TOOLS, tool)) return "stamp";
     return null;
 }
 
@@ -453,8 +457,8 @@ installBuiltinDefaultScope((name) => legacyClassRoute(bareName(name)) === null ?
 // today's route over the validated inventory (built-ins, deployment tools, package tools) and the CLI built-ins.
 installToolInventoryValidated((inventory, legacyRestrictedIds) => {
     const names = new Set<string>([...inventory.builtins, ...inventory.tools, ...COPILOT_NATIVE_TOOL_NAMES,
-        ...Object.values(inventory.packageTools).flat(), ...TREE_LOCAL_TOOLS, ...SETTING_TOOL_FLAG.keys(),
-        ...INFERENCE_TOOLS, ...SHELL_TOOLS, ...STAMP_TOOLS, ...registeredStampTools, ...Object.keys(IDENTITY_DENIED_TOOLS)]);
+        ...Object.values(inventory.packageTools).flat(), ...TREE_LOCAL_TOOLS, ...settingToolFlag().keys(),
+        ...INFERENCE_TOOLS, ...SHELL_TOOLS, ...stampTools(), ...registeredStampTools, ...Object.keys(IDENTITY_DENIED_TOOLS)]);
     const allowed = new Set<string>();
     const denied = new Set<string>();
     for (const name of names) {

@@ -14,6 +14,7 @@
  * error codes — never UUIDs, session/run/sandbox/worker ids, or actor names.
  */
 
+import { declareBuiltinToolIdentities } from "./identity-registry.js";
 import { defineTool } from "@github/copilot-sdk";
 import type { Tool } from "@github/copilot-sdk";
 import { systemAgentUUID, systemChildAgentUUID } from "./agent-loader.js";
@@ -1153,7 +1154,11 @@ export function createToolsSandboxCleanupEnsureTool(deps: ToolsSandboxCleanupEns
 }
 
 /** The tools of the Sandbox Manager. */
-export function createToolsSandboxCleanupManagerTools(
+export function createToolsSandboxCleanupManagerTools(...args: Parameters<typeof createToolsSandboxCleanupManagerToolsUnscoped>): Tool<any>[] {
+    return declareBuiltinToolIdentities(createToolsSandboxCleanupManagerToolsUnscoped(...args));
+}
+
+function createToolsSandboxCleanupManagerToolsUnscoped(
     options: ToolsSandboxCleanupManagerToolsOptions,
 ): Tool<any>[] {
     const workflowHost = resolveEnsureWorkflowHost(options);

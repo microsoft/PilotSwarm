@@ -1644,8 +1644,8 @@ export async function startSessionWorkflowDefinition(host: WorkflowHost, request
         if (host.scripts === false) {
             requireWorkflowScripts(host, prepared.targetIr, "start");
         }
-        const { toolsSandboxKind: parentToolsSandboxKind } = await requireWorkflowStepKinds(host, prepared.targetIr, request.parentSessionId ?? request.ownerSessionId, "start");
-        await requireWorkflowStartLimits(host, parentSessionId, request.nestingLevel ?? null);
+        await requireWorkflowStepKinds(host, prepared.targetIr, request.parentSessionId ?? request.ownerSessionId, "start");
+        const { toolsSandboxKind: parentToolsSandboxKind } = await requireWorkflowStartLimits(host, parentSessionId, request.nestingLevel ?? null);
         const resolvedGrant = await resolveRerunToolBinding(host, request, rf.workflowId, prepared.targetIr, definition.name);
         const binding = resolvedGrant.binding;
         const resolvedWorkspace = !resolvedGrant.sourceWorkspace && request.resolveWorkspace
