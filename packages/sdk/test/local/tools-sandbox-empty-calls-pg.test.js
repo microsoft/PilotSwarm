@@ -228,7 +228,7 @@ it("the end of a good turn counts for its commands and for all before, not for w
             await one.run({ callId, turn, turnName });
         await one.run({ role: "control", callId: "portal:commit" });
         await one.set("job_tree_state = 'running'", "t:0.2:background");
-        const told = async () => (await query("SELECT call_id FROM $S.managed_tool_calls WHERE session_id = $1 AND told_at IS NOT NULL ORDER BY 1", [one.id])).map((row) => row.call_id);
+        const told = async () => (await query("SELECT call_id FROM $S.managed_tool_calls WHERE session_id = $1 AND told_at IS NOT NULL", [one.id])).map((row) => row.call_id).sort();
         expect(await catalog.markToolsSandboxCallsTold(one.id, one.lifetimeId, "0.2-second", "0.2")).toBe(2);
         // The other attempt of turn 2 has the same number and another name. The next good turn counts for it.
         expect(await told()).toEqual(["t:0.1:failed", "t:0.2:good"]);
