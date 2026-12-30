@@ -1861,9 +1861,11 @@ async function scanFolderOfSandboxProvider(attach: ManagedSessionConfig["workspa
 
 /** The skills, agents and instructions of the working folder. `host`: the scan of this Worker counts when the agent has the same folder. */
 async function repoScanOfTurn(files: SandboxSessionFiles, { folder, host, adopt, person }: { folder: string; host: RepoScan; adopt: WorkspaceAdopt; person: string }): Promise<RepoScan> {
-    // Not the clone that `host` found: this Worker saw other files.
-    const checkout = (await files.place(folder))?.folder.clone?.path;
-    const found = await files.atTurnStart(folder, (reader) => scanRepoInSandbox(reader, { folder, checkout, adopt, queue: person }));
+    const found = await files.atTurnStart(folder, async (reader) => {
+        // Not the clone that `host` found: this Worker saw other files.
+        const checkout = (await files.place(folder))?.folder.clone?.path;
+        return await scanRepoInSandbox(reader, { folder, checkout, adopt, queue: person });
+    });
     if (found.from === "host") return host;
     return found.from === "sandbox" ? found.value : nothingFromSandbox(adopt, found.reason);
 }
