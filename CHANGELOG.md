@@ -293,6 +293,14 @@ You can also select Geist Mono in Appearance on desktop and phone.
 Workspace Dark remains the default and replaces the retired SpongeBob
 theme in saved profiles. Other saved theme and font choices still apply.
 
+### The direct client no longer misses an answer
+
+`sendAndWait` and `wait` of the SDK's direct client no longer miss an answer that
+the client saw while the session still worked. Before, the call timed out when
+a session wrote its last answer at the moment when the client asked for it.
+This also corrects the MCP tool that sends a message and waits, when the MCP
+server uses the database directly.
+
 ## 0.8.28 — 2026-12-27
 
 **Upgrade: stop every worker, deploy, then start them. Do not roll the
