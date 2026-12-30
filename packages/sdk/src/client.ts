@@ -205,10 +205,6 @@ export class PilotSwarmClient {
     private lastSeenStatusVersion = new Map<string, number>();
     private lastSeenIteration = new Map<string, number>();
     private lastSeenResponseVersion = new Map<string, number>();
-    /** A completed answer that a wait has seen, but not returned, because the session still worked. It is returned when the session is idle. */
-    private unreturnedResponseVersion = new Map<string, number>();
-    /** Counts the prompts of this client, so that a wait of an earlier prompt leaves no answer behind for the next one. */
-    private sentPrompts = new Map<string, number>();
     private activeWaitControllers = new Set<AbortController>();
     private activeWaitPromises = new Set<Promise<unknown>>();
     private started = false;
@@ -1061,7 +1057,6 @@ export class PilotSwarmClient {
                 }
                 if (cs.responseVersion != null) {
                     this.lastSeenResponseVersion.set(orchestrationId, cs.responseVersion);
-                    this.unreturnedResponseVersion.delete(orchestrationId);
                 }
             }
         } catch {
@@ -1129,9 +1124,6 @@ export class PilotSwarmClient {
             orchestrationId,
             Number(customStatus?.responseVersion) || 0,
         );
-        // An answer from before this prompt must not be returned for it.
-        this.unreturnedResponseVersion.delete(orchestrationId);
-        this.sentPrompts.set(orchestrationId, (this.sentPrompts.get(orchestrationId) ?? 0) + 1);
     }
 
     async listSessions(): Promise<PilotSwarmSessionInfo[]> {
@@ -2259,8 +2251,6 @@ export class PilotSwarmClient {
             let lastSeenVersion = this.lastSeenStatusVersion.get(orchestrationId) ?? 0;
             let lastSeenIteration = this.lastSeenIteration.get(orchestrationId) ?? -1;
             let lastSeenResponseVersion = this.lastSeenResponseVersion.get(orchestrationId) ?? 0;
-            let unreturnedResponseVersion = this.unreturnedResponseVersion.get(orchestrationId) ?? 0;
-            const sentPrompts = this.sentPrompts.get(orchestrationId);
 
             while (Date.now() < deadline) {
                 throwIfAborted(signal, `PilotSwarmClient wait aborted (${orchestrationId})`);
@@ -2321,7 +2311,6 @@ export class PilotSwarmClient {
                         this.lastSeenStatusVersion.set(orchestrationId, lastSeenVersion);
                         this.lastSeenIteration.set(orchestrationId, lastSeenIteration);
                         this.lastSeenResponseVersion.set(orchestrationId, lastSeenResponseVersion);
-                        this.unreturnedResponseVersion.delete(orchestrationId);
                         throw new Error(String(customStatus.error ?? "Model provider authentication failed"));
                     }
 
@@ -2334,7 +2323,6 @@ export class PilotSwarmClient {
                                 if (onIntermediateContent) onIntermediateContent(result.content);
                                 this.lastSeenStatusVersion.set(orchestrationId, lastSeenVersion);
                                 this.lastSeenIteration.set(orchestrationId, lastSeenIteration);
-                                this.unreturnedResponseVersion.delete(orchestrationId);
                                 return result.content;
                             }
                             if (onIntermediateContent) onIntermediateContent(result.content);
@@ -2362,31 +2350,22 @@ export class PilotSwarmClient {
                         }
                     }
 
-                    const isDone = customStatus.status === "idle" || customStatus.status === "completed";
-                    const isNew = customStatus.responseVersion > lastSeenResponseVersion;
-                    // The latest answer can be newer than the status that we hold. So an answer that was seen while the session
-                    // still worked is not new when the session gets idle, and it is not returned yet.
-                    const isUnreturned = isDone && unreturnedResponseVersion > 0 && customStatus.responseVersion >= unreturnedResponseVersion;
-                    if (customStatus.responseVersion && (isNew || isUnreturned)) {
+                    if (customStatus.responseVersion && customStatus.responseVersion > lastSeenResponseVersion) {
                         const response = await this._getLatestResponse(orchestrationId);
-                        const version = response?.version ?? customStatus.responseVersion;
-                        // The caller got this text or this question before.
-                        const isRepeated = !isNew && version <= lastSeenResponseVersion;
-                        lastSeenResponseVersion = Math.max(lastSeenResponseVersion, version);
-                        // Only an answer of the turn that the status names is remembered and returned later. The turn of this prompt can
-                        // be stopped or refused, and then the answer of the turn before is still the latest one.
-                        const isOfThisTurn = response?.iteration === customStatus.iteration;
-                        if (response) unreturnedResponseVersion = response.type === "completed" && isOfThisTurn ? version : 0;
+                        lastSeenResponseVersion = Math.max(
+                            lastSeenResponseVersion,
+                            response?.version ?? customStatus.responseVersion,
+                        );
 
                         if (response?.type === "completed" && response.content) {
-                            if (onIntermediateContent && !isRepeated) onIntermediateContent(response.content);
-                            if (isDone && (isNew || isOfThisTurn)) {
+                            if (customStatus.status === "idle" || customStatus.status === "completed") {
+                                if (onIntermediateContent) onIntermediateContent(response.content);
                                 this.lastSeenStatusVersion.set(orchestrationId, lastSeenVersion);
                                 this.lastSeenIteration.set(orchestrationId, lastSeenIteration);
                                 this.lastSeenResponseVersion.set(orchestrationId, lastSeenResponseVersion);
-                                this.unreturnedResponseVersion.delete(orchestrationId);
                                 return response.content;
                             }
+                            if (onIntermediateContent) onIntermediateContent(response.content);
                         }
 
                         if (response?.type === "error" && response.content) {
@@ -2433,9 +2412,6 @@ export class PilotSwarmClient {
 
             throwIfAborted(signal, `PilotSwarmClient wait aborted (${orchestrationId})`);
             this.lastSeenResponseVersion.set(orchestrationId, lastSeenResponseVersion);
-            if (this.sentPrompts.get(orchestrationId) === sentPrompts) {
-                this.unreturnedResponseVersion.set(orchestrationId, unreturnedResponseVersion);
-            }
             throw new Error(`Timeout waiting for response (${timeout}ms)`);
         })();
 
