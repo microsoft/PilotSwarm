@@ -205,12 +205,13 @@ describe("Final-review R2 N1: managed-parent Worker downgrade backstop and lifet
         expect(resolved2.toolsSandbox).toEqual({ kind: "dedicated", profileId: "p-n1" });
     });
 
-    it("N1 positive control: root Worker session and child of Worker parent still receive Worker bindings at main's exact statement count (15)", { timeout: TIMEOUT }, async () => {
+    it("N1 positive control: root Worker session and child of Worker parent still receive Worker bindings with three statements for the identity of a root and none for a child", { timeout: TIMEOUT }, async () => {
         probe.reset();
         const root = await client.createSession({ owner: ANA });
         const rootSql = probe.snapshot();
         expect(root.toolsSandbox?.kind).toBe("null");
-        expect(rootSql.length).toBe(15);
+        // The settings of the identity trigger, their reset, and the check of a row that was there before.
+        expect(rootSql.length).toBe(18);
 
         probe.reset();
         const child = await client.createSession({ parentSessionId: root.sessionId });

@@ -1440,12 +1440,10 @@ it.each([["a cut", new DOMException("The turn was cut.", "AbortError")], ["a Sto
     });
 });
 
-it.each([["dedicated", "turn-7"], ["null", undefined], ["that nobody could read", "turn-7"]])("the end of a turn names it in the sandbox from its input: a session of the kind %s", async (toolsSandboxKind, sandboxTurnId) => {
+it.each([["dedicated", "turn-7"], ["null", undefined]])("the end of a turn names it in the sandbox from its input: a session of the kind %s", async (toolsSandboxKind, sandboxTurnId) => {
     const extras = {
-        getSession: vi.fn(async sessionId => {
-            if (toolsSandboxKind === "that nobody could read") throw new Error("The read failed.");
-            return { sessionId, toolsSandboxKind };
-        }),
+        // A session that nobody could read starts no turn: its identity is not known (tools-sandbox-fix3b-delta5.test.mjs).
+        getSession: vi.fn(async sessionId => ({ sessionId, toolsSandboxKind })),
         turnStart: vi.fn(async () => ({ controls: [], stopped: false })),
         completeTurnWriteback: vi.fn(async () => true),
         turnEnd: vi.fn(async () => ({ stopped: false, late: [], replaced: [] })),

@@ -77,7 +77,11 @@ export async function installDefaultIdentity(pool, schema) {
 }
 
 for (const [Catalog, registry] of [[PgSessionCatalog, { identityRegistry, rootIdentityBinding }], [BuiltPgSessionCatalog, builtRegistry]]) {
-    const { initialize, createSession } = Catalog.prototype;
+    const { initialize, createSession, createWorkflowSession } = Catalog.prototype;
+    const defaultBinding = () => {
+        const identityId = registry.identityRegistry().defaultIdentity().id;
+        return { identityId, identityPin: registry.rootIdentityBinding(identityId)?.identityPin ?? null };
+    };
     Catalog.prototype.initialize = async function initializeStoreOfTest() {
         if (testStoresReady(this.sql.schema)) await testStoresReady(this.sql.schema);
         else await dropEmptySchema(this.pool.options.connectionString, this.sql.schema);
@@ -99,8 +103,10 @@ for (const [Catalog, registry] of [[PgSessionCatalog, { identityRegistry, rootId
     };
     Catalog.prototype.createSession = function createSessionOfTest(sessionId, opts) {
         if (opts?.parentSessionId || opts?.identityId != null) return createSession.call(this, sessionId, opts);
-        const id = registry.identityRegistry().defaultIdentity().id;
-        return createSession.call(this, sessionId, { ...opts, identityId: id, identityPin: registry.rootIdentityBinding(id)?.identityPin ?? null });
+        return createSession.call(this, sessionId, { ...opts, ...defaultBinding() });
+    };
+    Catalog.prototype.createWorkflowSession = function createWorkflowSessionOfTest(sessionId, opts) {
+        return createWorkflowSession.call(this, sessionId, opts.parentSessionId || opts.identity ? opts : { ...opts, identity: defaultBinding() });
     };
 }
 for (const Runtime of [PilotSwarmWorker, PilotSwarmClient, PilotSwarmManagementClient,

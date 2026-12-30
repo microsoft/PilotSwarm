@@ -2772,6 +2772,12 @@ function sqlForSchema(schema: string) {
     };
 }
 
+/** Settings for this transaction only, all in one statement. */
+async function setTransactionSettings(client: { query: (sql: string, params: string[]) => Promise<unknown> }, settings: ReadonlyArray<readonly [string, string]>): Promise<void> {
+    if (settings.length === 0) return;
+    await client.query(`SELECT ${settings.map((_, i) => `set_config($${2 * i + 1}, $${2 * i + 2}, true)`).join(", ")}`, settings.flat());
+}
+
 /**
  * PgSessionCatalog — PostgreSQL implementation of SessionCatalog.
  *
@@ -3273,8 +3279,11 @@ export class PgSessionCatalog implements SessionCatalog, ToolsSandboxCleanupStor
             if (opts.expectedParent && opts.parentSessionId) await this.requireSpawnBindingLocked(client, opts.parentSessionId, opts.expectedParent);
             // The root's name and pin from its boundary, read by the 0127 trigger for exactly this id. A child
             // inherits; a child that names a pair is compared with its parent's in the trigger.
-            if (rootName) await client.query("SELECT set_config($1, $2, true)", [IDENTITY_NAME_GUC, `${rootName}\x1f${sessionId}`]);
-            if (rootKey) await client.query("SELECT set_config($1, $2, true)", [IDENTITY_BINDING_GUC, `${sessionId}\x1f${rootKey}`]);
+            const rootSettings: Array<[string, string]> = [
+                ...(rootName ? [[IDENTITY_NAME_GUC, `${rootName}\x1f${sessionId}`] as [string, string]] : []),
+                ...(rootKey ? [[IDENTITY_BINDING_GUC, `${sessionId}\x1f${rootKey}`] as [string, string]] : []),
+            ];
+            await setTransactionSettings(client, rootSettings);
             const s = `"${this.sql.schema}"`;
             // Fold parent sandbox binding read into the claim CTE so Workflow children
             // under a Worker parent execute ZERO extra SQL queries against main while failing
@@ -3303,8 +3312,7 @@ export class PgSessionCatalog implements SessionCatalog, ToolsSandboxCleanupStor
                      ON psb.sandbox_id = pb.sandbox_id`,
                 [sessionId, opts.parentSessionId, JSON.stringify(opts.creationConfig)],
             );
-            if (rootName) await client.query("SELECT set_config($1, '', true)", [IDENTITY_NAME_GUC]);
-            if (rootKey) await client.query("SELECT set_config($1, '', true)", [IDENTITY_BINDING_GUC]);
+            await setTransactionSettings(client, rootSettings.map(([name]) => [name, ""]));
             const claimRow = rows[0];
             if (claimRow?.created !== true) {
                 await client.query("ROLLBACK");
@@ -3724,24 +3732,15 @@ export class PgSessionCatalog implements SessionCatalog, ToolsSandboxCleanupStor
                 );
             }
             const baseArgs = [sessionId, opts?.model ?? null, opts?.reasoningEffort ?? null, opts?.parentSessionId ?? null, opts?.isSystem ?? false, opts?.agentId ?? null, opts?.splash ?? null, null];
-            if (identityOwner) {
-                // Read by the 0127 BEFORE INSERT trigger; transaction-local and cleared right after the create proc.
-                await client.query("SELECT set_config($1, $2, true)",
-                    [IDENTITY_REQUEST_GUC, identityRequestValue(identityOwner.provider, identityOwner.subject, sessionId)]);
-            }
-            if (writeName) {
-                // Read by the 0127 BEFORE INSERT trigger for exactly this session id; transaction-local, cleared below.
-                await client.query("SELECT set_config($1, $2, true)", [IDENTITY_NAME_GUC, `${writeName}\x1f${sessionId}`]);
-            }
-            if (bindContext) {
-                // Read by the 0127 BEFORE INSERT trigger for exactly this root; transaction-local, cleared below.
-                await client.query("SELECT set_config($1, $2, true)", [IDENTITY_BIND_CONTEXT_GUC, `${sessionId}\x1f${JSON.stringify(bindContext)}`]);
-            }
-            // Requirement 2: a root is pinned to the provider binding of its identity as the sealed registry has it now.
-            // Read by the 0127 BEFORE INSERT trigger for exactly this root; transaction-local, cleared below. A child
-            // inherits its parent's key in the trigger.
-            const bindingKey = identityPin;
-            if (bindingKey) await client.query("SELECT set_config($1, $2, true)", [IDENTITY_BINDING_GUC, `${sessionId}\x1f${bindingKey}`]);
+            // Read by the 0127 BEFORE INSERT trigger for exactly this session id; transaction-local, cleared right after the
+            // create. A root is pinned to the provider binding of its identity as the sealed registry has it now (requirement
+            // 2); a child inherits its parent's in the trigger.
+            const identitySettings: Array<[string, string]> = [];
+            if (identityOwner) identitySettings.push([IDENTITY_REQUEST_GUC, identityRequestValue(identityOwner.provider, identityOwner.subject, sessionId)]);
+            if (writeName) identitySettings.push([IDENTITY_NAME_GUC, `${writeName}\x1f${sessionId}`]);
+            if (bindContext) identitySettings.push([IDENTITY_BIND_CONTEXT_GUC, `${sessionId}\x1f${JSON.stringify(bindContext)}`]);
+            if (identityPin) identitySettings.push([IDENTITY_BINDING_GUC, `${sessionId}\x1f${identityPin}`]);
+            await setTransactionSettings(client, identitySettings);
             const fnArgs = useVisibilityCreate
                 ? [...baseArgs, opts?.splashMobile ?? null, identityOwner ? "private" : (opts?.visibility ?? null)]
                 : useSplashMobileCreate
@@ -3819,17 +3818,14 @@ export class PgSessionCatalog implements SessionCatalog, ToolsSandboxCleanupStor
             // its unique key) is left as it was by the create procedure's conflict path (it updates only a deleted row). Read
             // the stored row again, now locked FOR UPDATE, before the creation-config and model-column writes below.
             if (opts?.workflowStep && opts.parentSessionId) await this.requireWorkflowStepRowLocked(client, sessionId, opts.parentSessionId);
-            if (bindContext) await client.query("SELECT set_config($1, '', true)", [IDENTITY_BIND_CONTEXT_GUC]);
-            if (bindingKey) await client.query("SELECT set_config($1, '', true)", [IDENTITY_BINDING_GUC]);
+            await setTransactionSettings(client, identitySettings.map(([name]) => [name, ""]));
             if (writeName) {
-                await client.query("SELECT set_config($1, '', true)", [IDENTITY_NAME_GUC]);
                 // An existing row with this id keeps its identity: a retry of the same binding is accepted, any other refused.
                 const { rows } = await client.query(
                     `SELECT identity FROM "${this.sql.schema}".sessions WHERE session_id = $1 FOR UPDATE`, [sessionId]);
                 if (rows[0] && rows[0].identity !== writeName) throw identityBindError(IDENTITY_BINDING_IMMUTABLE);
             }
             if (identityOwner) {
-                await client.query("SELECT set_config($1, '', true)", [IDENTITY_REQUEST_GUC]);
                 // An existing row with this id (live or revived) keeps its identity: only the same owner's identity
                 // session is accepted (an idempotent retry); a managed row is never converted.
                 const { rows } = await client.query(

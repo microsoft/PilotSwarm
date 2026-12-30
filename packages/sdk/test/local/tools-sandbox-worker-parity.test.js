@@ -505,7 +505,9 @@ describe("Job 13a: Worker-only deployment declaration parity with main (real PG1
             const userDeclsWithProv = normalizeDeclarations(withProv.offeredConfigs.at(-1).tools);
             await withProv.manager.getOrCreate("sess-admin", { toolNames: [], agentIdentity: "agent-manager" }, { turnIndex: 0 });
             const adminDeclsWithProv = normalizeDeclarations(withProv.offeredConfigs.at(-1).tools);
-            expect(sha256Json(adminDeclsWithProv)).toBe(EXPECTED_42E17A5D5_ADMIN_DECLS_SHA256);
+            // Newer than that commit: the tool that lists identities.
+            expect(adminDeclsWithProv.some((t) => t.name === "list_logical_identities")).toBe(true);
+            expect(sha256Json(adminDeclsWithProv.filter((t) => t.name !== "list_logical_identities"))).toBe(EXPECTED_42E17A5D5_ADMIN_DECLS_SHA256);
             const casWithProv = adminDeclsWithProv.find((t) => t.name === "create_agent_session");
             expect(casWithProv.parameters.properties.toolsSandbox).toEqual(TOOLS_SANDBOX_SELECTION_SCHEMA);
 

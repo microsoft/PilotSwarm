@@ -1710,7 +1710,8 @@ describe("T24: ToolsSandbox Cleanup policy matrix, ingress, guard, cascade, and 
         }, dir);
         manager.workflowScriptsEnabled = true;
         manager.setSessionCatalog({
-            getSession: async (id) => (id === row.sessionId ? row : null),
+            // The parent is there too: a session with a parent that is not runs nothing.
+            getSession: async (id) => (id === row.sessionId ? row : id === ROOT_SESSION_ID ? { sessionId: id, isSystem: true, owner: null, parentSessionId: null } : null),
             getUserRole: async () => ({ role: "user", seenAt: new Date() }),
             recordEvents: async () => {},
             getSessionCapabilities: async () => structuredClone(capState),

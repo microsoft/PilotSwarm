@@ -20,6 +20,10 @@ import {
     startScenarioStack,
     untilPort,
 } from "../helpers/tools-sandbox-scenario-harness.mjs";
+import { declareTestTools } from "../helpers/identity-registry.mjs";
+
+// Every deployment tool has an identity row.
+declareTestTools("read_http_probe");
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 300_000;

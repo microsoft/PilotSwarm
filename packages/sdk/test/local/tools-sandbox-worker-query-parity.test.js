@@ -254,7 +254,7 @@ describe("M1: Worker-path zero extra SQL queries against main (real PG16)", () =
         await env?.cleanup?.();
     });
 
-    it("M1 path 1: root Worker create matches main query count (15: 4 model-resolve + 8 tx + 3 post-create, 0 defaults/binding extra queries)", { timeout: TIMEOUT }, async () => {
+    it("M1 path 1: root Worker create has main's 15 queries (4 model-resolve + 8 tx + 3 post-create) and 3 for its identity, 0 for defaults or bindings", { timeout: TIMEOUT }, async () => {
         clientProbe.reset();
         rootSession = await client.createSession({ owner: ANA });
         const rootSql = clientProbe.snapshot();
@@ -265,11 +265,11 @@ describe("M1: Worker-path zero extra SQL queries against main (real PG16)", () =
         expect(rootSql.some((s) => s.includes("cms_record_events"))).toBe(true);
         expect(rootSql.filter((s) => s.includes("tools_sandbox_defaults") && !s.includes("cms_create_session"))).toEqual([]);
         expect(rootSql.filter((s) => s.includes("INSERT INTO") && s.includes("session_sandbox_bindings"))).toEqual([]);
-        expect(rootSql.length).toBe(15);
+        expect(rootSql.length).toBe(18); // main, and 3 for the identity of a root: its settings, their reset, the check of a row that was there
         expect(rootSession.toolsSandbox?.kind).toBe("null");
     });
 
-    it("M1 path 2: explicit sessionId (brand-new + restored Worker after default change) matches main query count (15 each) and fresh default applies immediately", { timeout: TIMEOUT }, async () => {
+    it("M1 path 2: explicit sessionId (brand-new + restored Worker after default change) has the same query count as path 1 and fresh default applies immediately", { timeout: TIMEOUT }, async () => {
         const explicitId = `exp-${randomUUID().slice(0, 12)}`;
         clientProbe.reset();
         const explicitSession = await client.createSession({ sessionId: explicitId, owner: ANA });
@@ -298,8 +298,8 @@ describe("M1: Worker-path zero extra SQL queries against main (real PG16)", () =
             expect(defaultDedicated.toolsSandbox?.selection).toEqual({ kind: "dedicated", profileId: "p-m1" });
             await mgmt.deleteSession(defaultDedicated.sessionId, "cleanup dedicated");
 
-            expect(explicitSql.length).toBe(15);
-            expect(restoreSql.length).toBe(15);
+            expect(explicitSql.length).toBe(18);
+            expect(restoreSql.length).toBe(18);
         } finally {
             await mgmt.setToolsSandboxDefault(ADMIN_CALLER, {
                 scope: "deployment",
@@ -308,7 +308,7 @@ describe("M1: Worker-path zero extra SQL queries against main (real PG16)", () =
         }
     });
 
-    it("M1 path 3: child spawn (direct + cold system child + cold SessionManager.resolveChildToolsSandboxForSpawn) matches main query count (15) and returns {kind:'null'} on stored null", { timeout: TIMEOUT }, async () => {
+    it("M1 path 3: child spawn (direct + cold system child + cold SessionManager.resolveChildToolsSandboxForSpawn) has main's 15 queries and 2 for its identity, and returns {kind:'null'} on stored null", { timeout: TIMEOUT }, async () => {
         if (!rootSession) rootSession = await client.createSession({ owner: ANA });
         clientProbe.reset();
         childSession = await client.createSession({ parentSessionId: rootSession.sessionId });
@@ -325,7 +325,7 @@ describe("M1: Worker-path zero extra SQL queries against main (real PG16)", () =
         });
         console.log(`M1_PATH_3B_COLD_RESOLVE result=${JSON.stringify(resolvedCold)}`);
         expect(resolvedCold).toEqual({ toolsSandbox: { kind: "null" } });
-        expect(childSql.length).toBe(15);
+        expect(childSql.length).toBe(17); // main, and 2 reads of the identity that a child inherits
 
         // Cold system child spawn shape (session-proxy.ts deferColdSystemParentCheck):
         // 0 extra queries under a Worker parent, and refuses FORBIDDEN under a Dedicated parent.
@@ -336,7 +336,7 @@ describe("M1: Worker-path zero extra SQL queries against main (real PG16)", () =
         });
         const sysChildSql = clientProbe.snapshot();
         console.log(`M1_PATH_3C_COLD_SYS_CHILD count=${sysChildSql.length}`);
-        expect(sysChildSql.length).toBe(15);
+        expect(sysChildSql.length).toBe(17);
         expect(sysChild.toolsSandbox?.kind).toBe("null");
         await mgmt.deleteSession(sysChild.sessionId, "cleanup sys child");
 
@@ -377,7 +377,7 @@ describe("M1: Worker-path zero extra SQL queries against main (real PG16)", () =
         }
     });
 
-    it("M1 path 5: deleteSession on a pending Worker session matches main query count (5) with 0 discarded binding reads", { timeout: TIMEOUT }, async () => {
+    it("M1 path 5: deleteSession on a pending Worker session has main's 5 queries and 1 for its identity, with 0 discarded binding reads", { timeout: TIMEOUT }, async () => {
         const target = childSession ?? await client.createSession({ owner: ANA });
         mgmtProbe.reset();
         await mgmt.deleteSession(target.sessionId, "m1 delete count");
@@ -386,10 +386,10 @@ describe("M1: Worker-path zero extra SQL queries against main (real PG16)", () =
         expect(delSql.some((s) => s.includes("cms_soft_delete_session"))).toBe(true);
         expect(delSql.some((s) => s.includes("cms_get_descendant_session_ids") || s.includes("parent_session_id"))).toBe(true);
         expect(delSql.filter((s) => s.includes("FROM") && s.includes("session_sandbox_bindings") && !s.includes("sessions"))).toEqual([]);
-        expect(delSql.length).toBe(5);
+        expect(delSql.length).toBe(6); // main, and the identity check of who may delete
     });
 
-    it("M1 path 6: cold share-write (setSessionVisibility shared_write + grantSessionShare write) matches main query count (1 each) and still refuses Shared sandboxes", { timeout: TIMEOUT }, async () => {
+    it("M1 path 6: cold share-write (setSessionVisibility shared_write + grantSessionShare write) has main's query and 1 for its identity each, and still refuses Shared sandboxes", { timeout: TIMEOUT }, async () => {
         if (!rootSession) rootSession = await client.createSession({ owner: ANA });
         const coldMgmt = new PilotSwarmManagementClient({
             store: env.store,
@@ -440,8 +440,8 @@ describe("M1: Worker-path zero extra SQL queries against main (real PG16)", () =
             ).rejects.toSatisfy((e) => isToolsSandboxError(e) && e.code === "FORBIDDEN");
             await coldMgmt.deleteSession(sharedSess.sessionId, "cleanup shared");
 
-            expect(visSql.length).toBe(1);
-            expect(shareSql.length).toBe(1);
+            expect(visSql.length).toBe(2); // main, and the sharing level of the identity
+            expect(shareSql.length).toBe(2);
         } finally {
             coldProbe.restore();
             await coldMgmt.stop();
