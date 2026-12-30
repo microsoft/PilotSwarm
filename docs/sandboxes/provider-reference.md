@@ -591,7 +591,7 @@ The folders of a session come from a **`WorkspaceProvider`**, which is a second 
 - Return `[{ name, root, folder, note?, unavailable? }]`. `note` is a few words for the person, such as "saved by the agent". `unavailable` says why the folder cannot be opened now.
 - The sandbox does not get these folders, and nobody can change them in the tab. The agent and canvas apps do not see them.
 - Git runs on the portal host, also while the sandbox is stopped. "Since main" uses `origin/HEAD` of the repository.
-- Git needs the whole repository inside the folder, with all of its `.git` data. If a part is outside, the tab shows only the files. The repository may borrow objects from another one (`objects/info/alternates`). The agent must not be able to write into this `.git` folder, or into a repository from which it borrows objects, because Git on the portal host follows what is written there.
+- Git needs the whole repository inside the folder, with all of its `.git` data. If a part is outside, the tab shows only the files. The repository may borrow objects from another one (`objects/info/alternates`). The agent must not be able to write into this `.git` folder, or into a repository from which it borrows objects. Git on the portal host follows what is written there.
 - Return only folders of `req.rootSessionId`. PilotSwarm has checked that the caller can read the files of `req.sessionId`.
 - Answer within 3 seconds. The tab asks again after some seconds. If you fail, it keeps the folders of your last answer for about a minute.
 
