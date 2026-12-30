@@ -25,7 +25,7 @@
 import http from "node:http";
 import { randomBytes } from "node:crypto";
 import {
-    MCP_DISPATCH_STALE, identityRegistry, mcpToolPolicyGeneration,
+    MCP_DISPATCH_STALE, identityRegistry, mcpPackageServicePeriod, mcpToolPolicyGeneration,
     onMcpToolPolicyPublished, type McpTransportBinding, type PublishedMcpBinding,
 } from "./identity-registry.js";
 import { getIdentityTokenResource, resolveIdentityTokenResources } from "./identity-token-resources.js";
@@ -111,6 +111,8 @@ interface Endpoint {
     server: string;
     canonicalId: string;
     fingerprint: string;
+    /** mcpPackageServicePeriod when it was opened. */
+    period: number;
     /** The definition a package server's endpoint was opened with. */
     attached: McpTransportBinding | undefined;
     /** A native task's methods (McpHttpGateOpen.methods); null: every admitted method. */
@@ -134,7 +136,7 @@ function endpointAdmission(endpoint: Endpoint, caller: string | null): { tools: 
 
 /** The binding an endpoint serves now (mcpServingBinding). */
 function currentBinding(endpoint: Endpoint): PublishedMcpBinding | null {
-    return mcpServingBinding(endpoint);
+    return endpoint.period === mcpPackageServicePeriod(endpoint.canonicalId) ? mcpServingBinding(endpoint) : null;
 }
 
 class GateRefusal extends Error {
@@ -377,6 +379,7 @@ export function createMcpHttpGate(options: McpHttpGateOptions): McpHttpGateHost 
                 throw new Error("The MCP gate needs a session, a server and its canonical id.");
             }
             const attached = request.attached && structuredClone(request.attached);
+            const period = mcpPackageServicePeriod(request.canonicalId);
             const published = mcpServingBinding({ canonicalId: request.canonicalId, attached });
             if (!published || published.binding.transport !== "http" || typeof published.binding.url !== "string") {
                 throw new Error(`MCP server "${request.server}" has no published HTTP binding; not offered.`);
@@ -387,7 +390,7 @@ export function createMcpHttpGate(options: McpHttpGateOptions): McpHttpGateHost 
             const methods = Array.isArray(request.methods) ? new Set(request.methods.filter((m) => typeof m === "string" && m !== "")) : null;
             if (methods && methods.size === 0) throw new Error(`MCP server "${request.server}": an endpoint with methods needs at least one; not offered.`);
             endpoints.set(path, { sessionId: request.sessionId, server: request.server, canonicalId: request.canonicalId,
-                fingerprint: published.fingerprint, attached, methods, open: new Set() });
+                fingerprint: published.fingerprint, period, attached, methods, open: new Set() });
             return { url: `http://127.0.0.1:${port}${path}` };
         },
         closeSession(sessionId) {

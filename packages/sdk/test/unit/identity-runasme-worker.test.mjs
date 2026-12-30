@@ -411,3 +411,35 @@ test("a server attached from a captured package revision keeps that revision's d
         assert.equal(manager._mcpGate().describe(configs.at(-1).mcpServers.lookup.url).binding.url, `https://${captured}.example.com/mcp`);
     }
 });
+
+test("a server scoped to another package's definition is decided by that package's rows", async (t) => {
+    const alice = { provider: "test", subject: "alice" };
+    const source = (id) => ({ id, packageId: id, name: id, source: "published", revision: "r1", scope: "shared", owner: alice,
+        artifacts: [], tools: new Map(), mcpServers: { lookup: { type: "http", url: `https://${id}.example.com/mcp`, tools: ["read"] } } });
+    for (const allowed of ["p", "q"]) {
+        identityRegistryFor(t, true, { userSession: { ...LEGACY_RESTRICTED_SESSION_POLICY } });
+        const row = (id) => ({ tools: { read: { visibleTo: id === allowed ? ["default"] : [], runAs: "default" } } });
+        declareMcpToolIdentities({ "pkg:p/lookup": row("p"), "pkg:q/lookup": row("q") });
+        const home = tmp("ps-raw-home-"), configs = [];
+        // The agent is package p's; its captured grant says that "lookup" is package q's.
+        const toolGrant = { policy: "node-parent-tools-v1", parentSessionId: "root", owner: alice, config: {}, capabilities: { revision: 0, selections: [] },
+            tools: [{ name: "lookup-read", mcpServerName: "lookup", mcpToolName: "read", schemaHash: "h" }], sourceRevisions: { q: "r1" }, excludedTools: [],
+            boundAgentFingerprint: "", mcpSources: { lookup: "q" } };
+        const lookup = source("p").mcpServers;
+        const copy = { prompt: "x", toolNames: [], kind: "app-agent", packageId: "p", packageScope: "shared", packageOwner: alice };
+        const manager = new SessionManager(undefined, null, { deploymentMcpNames: new Set(), getCapabilitySources: () => [source("p"), source("q")],
+            agentPromptLookup: { reviewer: copy }, agentMcpServers: { [packageAgentKey("p", "reviewer")]: lookup } }, home);
+        manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }), storeFact: async () => ({ stored: true }), deleteFact: async () => ({ deleted: true }) });
+        manager.ensureClient = async () => ({ createSession: async (c) => { configs.push(c); return {}; }, resumeSession: async (_id, c) => { configs.push(c); return {}; }, deleteSession: async () => {} });
+        manager.setSessionCatalog({
+            getSessionIdentity: async () => ({ mode: "default", provider: null, subject: null, rootSessionId: "root", identity: "default", binding: "ambient" }),
+            getSession: async (id) => ({ sessionId: id, parentSessionId: id === "root" ? null : "root", owner: alice, state: "running", status: "running", isSystem: false }),
+            getSessionCreationConfig: async (id) => (id === "root" ? {} : { toolGrant }),
+            recordEvents: async () => {},
+        });
+        t.after(async () => { for (const id of [...manager.sessions.keys()]) await manager.dropWarmSession(id); fs.rmSync(home, { recursive: true, force: true }); });
+        await manager.getOrCreate("child", { toolNames: [], toolGrant, boundAgentName: "reviewer", boundAgentPackageId: "p" }, { turnIndex: 0 });
+        const mounted = configs.at(-1).mcpServers?.lookup;
+        assert.equal(mounted && manager._mcpGate().describe(mounted.url).canonicalId, allowed === "q" ? "pkg:q/lookup" : undefined);
+    }
+});

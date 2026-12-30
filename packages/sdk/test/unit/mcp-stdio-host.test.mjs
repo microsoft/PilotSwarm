@@ -311,3 +311,25 @@ test("a shim killed by a signal settles its waiting and later requests (exit tra
     const later = await settled(call(client, "read_note"));
     assert.match(later?.error?.message ?? String(later), /^SHIM_EXITED: .*SIGKILL/, "a later request settles at once");
 });
+
+test("a package that leaves ends its hosts and tickets for good, also when it comes back", BOUNDED, async (t) => {
+    const f = fixture(t);
+    const own = catalog(f.logFile).notes, id = "pkg:kit/notes";
+    const policy = { rows: { ...rows(), [id]: { tools: { read_note: { runAs: "default" } } } }, catalog: { ...catalog(f.logFile), [id]: own } };
+    registry.setMcpPackagesInService(["kit"]);
+    registry.publishMcpToolPolicy(policy);
+    const issue = () => f.reg.issue({ sessionId: "s1", server: "notes", canonicalId: id, attached: own });
+    const start = async (launch) => { const client = shim(t, launch); await client.request("initialize", INIT); return client; };
+    const first = await start(issue()), pid = pidOf(await call(first, "read_note"));
+    assert.ok(pid > 0);
+    const unused = issue();
+    registry.setMcpPackagesInService([]);
+    registry.setMcpPackagesInService(["kit"]);
+    registry.publishMcpToolPolicy(policy);
+    await until(() => !alive(pid), "the process is reaped");
+    for (const attempt of [() => call(first, "read_note"), async () => call(await start(unused), "read_note")]) {
+        assert.equal((await attempt().catch(() => null))?.result, undefined);
+    }
+    assert.equal(f.spawned.length, 1, "nothing was started for them");
+    assert.notEqual(pidOf(await call(await start(issue()), "read_note")), pid, "a session composed again gets a new host");
+});

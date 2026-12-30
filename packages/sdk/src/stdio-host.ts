@@ -40,7 +40,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import {
-    MCP_DISPATCH_STALE, identityRegistry, mcpDeclaredToolNames, mcpStdioHostExecutor, mcpToolPolicyGeneration,
+    MCP_DISPATCH_STALE, identityRegistry, mcpDeclaredToolNames, mcpPackageServicePeriod, mcpStdioHostExecutor, mcpToolPolicyGeneration,
     onMcpToolPolicyPublished, type McpTransportBinding, type PublishedMcpBinding,
 } from "./identity-registry.js";
 import { mcpToolIdentityDecision, TOOL_CALLER_DENIED } from "./tool-identity-check.js";
@@ -191,6 +191,8 @@ interface Ticket {
     expiresAt: number;
     request: StdioHostIssueRequest;
     epoch: number;
+    /** mcpPackageServicePeriod when the ticket was issued. */
+    period: number;
 }
 
 interface Client {
@@ -237,6 +239,8 @@ interface Host {
     key: string;
     request: StdioHostIssueRequest;
     epoch: number;
+    /** mcpPackageServicePeriod when the ticket was issued. */
+    period: number;
     identityId: string;
     owner: string | null;
     state: "open" | "closing" | "closed";
@@ -527,7 +531,18 @@ export function createStdioHostRegistry(options: StdioHostRegistryOptions): Stdi
             void reap(old);
         }
     };
-    const unsubscribe = onMcpToolPolicyPublished(() => { for (const host of [...hosts.values()]) rebind(host); });
+    const unsubscribe = onMcpToolPolicyPublished(() => {
+        // A package that left service: its tickets and hosts end for good, also when it comes back (perhaps another owner's).
+        const ended = (of: { request: StdioHostIssueRequest; period: number }) => of.period !== mcpPackageServicePeriod(of.request.canonicalId);
+        for (let i = tickets.length - 1; i >= 0; i--) if (ended(tickets[i]!)) tickets.splice(i, 1);
+        for (const host of [...hosts.values()]) {
+            rebind(host);
+            if (host.state === "open" && ended(host)) {
+                hosts.delete(host.key);
+                void closeHosts([host]);
+            }
+        }
+    });
 
     const acquire = async (ticket: Ticket): Promise<Host> => {
         const request = ticket.request;
@@ -538,6 +553,7 @@ export function createStdioHostRegistry(options: StdioHostRegistryOptions): Stdi
         try { owner = options.sessionOwner ? (await options.sessionOwner(request.sessionId)) ?? null : null; } catch { owner = null; }
         if (!caller) throw new HostError(TOOL_CALLER_DENIED, "The session's identity could not be established; no host is bound.");
         if (ticket.epoch !== epochOf(request.sessionId)) throw new HostError(STDIO_HOST_TICKET_STALE, "The session ended while the ticket was claimed.");
+        if (ticket.period !== mcpPackageServicePeriod(request.canonicalId)) throw new HostError(STDIO_HOST_TICKET_STALE, "The server's package left service.");
         const key = stdioHostKey(request);
         let host = hosts.get(key);
         if (host) {
@@ -547,7 +563,7 @@ export function createStdioHostRegistry(options: StdioHostRegistryOptions): Stdi
         }
         // Bound, not started: the process starts on the first authorized call.
         host = {
-            key, request, epoch: ticket.epoch, identityId: caller, owner, state: "open", bound: currentBound(request, caller),
+            key, request, epoch: ticket.epoch, period: ticket.period, identityId: caller, owner, state: "open", bound: currentBound(request, caller),
             hostGeneration: 1, current: null, clients: new Map(), clientInitialize: null, initializeResult: undefined,
         };
         hosts.set(key, host);
@@ -765,12 +781,7 @@ export function createStdioHostRegistry(options: StdioHostRegistryOptions): Stdi
         netServer.unref();
     };
 
-    const closeSession = async (sessionId: string) => {
-        // Fence first: stale every ticket and block every acquire of this session, then kill.
-        epochs.set(sessionId, epochOf(sessionId) + 1);
-        for (let i = tickets.length - 1; i >= 0; i--) if (tickets[i]!.request.sessionId === sessionId) tickets.splice(i, 1);
-        const own = [...hosts.values()].filter((host) => host.request.sessionId === sessionId);
-        endMcpCallGrants((grant) => grant.sessionId === sessionId, "teardown");
+    const closeHosts = async (own: Host[]) => {
         const reaps: Promise<void>[] = [];
         for (const host of own) {
             host.state = "closing";
@@ -785,6 +796,14 @@ export function createStdioHostRegistry(options: StdioHostRegistryOptions): Stdi
         }
     };
 
+    const closeSession = async (sessionId: string) => {
+        // Fence first: stale every ticket and block every acquire of this session, then kill.
+        epochs.set(sessionId, epochOf(sessionId) + 1);
+        for (let i = tickets.length - 1; i >= 0; i--) if (tickets[i]!.request.sessionId === sessionId) tickets.splice(i, 1);
+        endMcpCallGrants((grant) => grant.sessionId === sessionId, "teardown");
+        await closeHosts([...hosts.values()].filter((host) => host.request.sessionId === sessionId));
+    };
+
     return {
         dir,
         issue(request) {
@@ -793,7 +812,7 @@ export function createStdioHostRegistry(options: StdioHostRegistryOptions): Stdi
             }
             ensureListening();
             const value = randomBytes(32).toString("base64url");
-            tickets.push({ value: Buffer.from(value), expiresAt: now() + TICKET_TTL_MS, request: structuredClone(request), epoch: epochOf(request.sessionId) });
+            tickets.push({ value: Buffer.from(value), expiresAt: now() + TICKET_TTL_MS, request: structuredClone(request), epoch: epochOf(request.sessionId), period: mcpPackageServicePeriod(request.canonicalId) });
             return { command: process.execPath, args: [stdioHostShimPath()], env: { [STDIO_HOST_SOCKET_ENV]: socketPath, [STDIO_HOST_TICKET_ENV]: value } };
         },
         closeSession,

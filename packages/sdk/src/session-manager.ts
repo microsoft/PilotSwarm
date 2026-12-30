@@ -6282,8 +6282,12 @@ export class SessionManager {
             packageId: boundAgentCopy.packageId,
             packageScope: boundAgentCopy.packageScope,
         } : null;
+        // The package a server's definition comes from: the bound agent's own, or the attached one's (two may share a name).
+        const mcpServerPackages = new Map<string, string>(boundAgentCopy?.packageId
+            ? [...agentOwnMcpNames].map(name => [name, boundAgentCopy!.packageId!] as const) : []);
         for (const [server, sourceId] of Object.entries(agentBinding?.mcpSources ?? {})) {
-            const pinned = getSources().find(source => source.id === sourceId)?.mcpServers[server];
+            const pinnedSource = getSources().find(source => source.id === sourceId);
+            const pinned = pinnedSource?.mcpServers[server];
             if (!pinned) {
                 delete effectiveMcpServers[server];
                 continue;
@@ -6294,6 +6298,9 @@ export class SessionManager {
                 continue;
             }
             effectiveMcpServers[server] = { ...serverConfig };
+            // Its rows are its source's, whichever package the bound agent is from.
+            if (pinnedSource!.source !== "static" && pinnedSource!.packageId) mcpServerPackages.set(server, pinnedSource!.packageId);
+            else mcpServerPackages.delete(server);
         }
         // A session keeps only the servers whose identityContexts list its exact bound identity (mcpServerCaller below).
         // An identity session gets no capability attachment.
@@ -6350,9 +6357,6 @@ export class SessionManager {
             ? identityDiscoverySources(getSources(), capabilityToolVisible) : getSources();
         const identityDroppedMcpServers = new Set<string>();
         const mcpCanonicalIds = new Map<string, string | null>();
-        // The package a server's definition comes from: the bound agent's own, or the attached one's (two may share a name).
-        const mcpServerPackages = new Map<string, string>(boundAgentCopy?.packageId
-            ? [...agentOwnMcpNames].map(name => [name, boundAgentCopy!.packageId!] as const) : []);
         const canonicalMcpServerId = (server: string): string | null => {
             if (mcpCanonicalIds.has(server)) return mcpCanonicalIds.get(server)!;
             let id: string | null;

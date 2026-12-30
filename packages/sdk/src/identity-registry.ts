@@ -1783,6 +1783,8 @@ let mcpPublishedBindings: ReadonlyMap<string, PublishedMcpBinding> = new Map();
 let mcpPublishedMembers: ReadonlyMap<string, readonly string[]> | null = null;
 /** The packages in service (setMcpPackagesInService); null when the worker never said. */
 let mcpPublishedPackages: ReadonlySet<string> | null = null;
+/** How often each package left service. */
+const mcpPackageDepartures = new Map<string, number>();
 /** Moves on every change of the MCP rows or the published bindings; never moves back. */
 let mcpPolicyGeneration = 0;
 const mcpPolicyListeners = new Set<(generation: number) => void>();
@@ -2098,7 +2100,18 @@ export function mcpServerMembers(server: string): readonly string[] | null {
 export function setMcpPackagesInService(packageIds: Iterable<string>): void {
     const previous = mcpPublishedPackages;
     mcpPublishedPackages = new Set(packageIds);
-    if (previous && [...previous].some((id) => !mcpPublishedPackages!.has(id))) bumpMcpPolicy();
+    const left = [...previous ?? []].filter((id) => !mcpPublishedPackages!.has(id));
+    for (const id of left) mcpPackageDepartures.set(id, (mcpPackageDepartures.get(id) ?? 0) + 1);
+    if (left.length) bumpMcpPolicy();
+}
+
+/**
+ * The service period of a server's package: it moves each time the package leaves. An endpoint, host or ticket of an earlier
+ * period stays ended when the package comes back, perhaps with another owner.
+ */
+export function mcpPackageServicePeriod(server: string): number {
+    const packageId = /^pkg:([^/]+)\//.exec(server)?.[1];
+    return packageId === undefined ? 0 : mcpPackageDepartures.get(packageId) ?? 0;
 }
 
 /** Whether the package of a "pkg:<packageId>/<name>" server is in service (any other server: yes; never said: yes). */
@@ -2221,6 +2234,7 @@ export function resetIdentityRegistryForTests(): void {
     mcpPublishedBindings = new Map();
     mcpPublishedMembers = null;
     mcpPublishedPackages = null;
+    mcpPackageDepartures.clear();
     bumpMcpPolicy();
     builtinToolNames.clear();
     validatedToolIdentities = null;

@@ -569,4 +569,8 @@ test("a package server is served the definition its session was composed with, u
     await rpc(own.url, callTool("read", 5)).catch(() => null);
     assert.equal(f.up.seen.length, sent, "nothing is sent");
     for (const v of [1, null]) await assert.rejects(() => open(v), /no published HTTP binding/);
+    registry.setMcpPackagesInService(["kit"]);
+    const later = await open(1);
+    assert.equal(f.gate.describe(own.url), null, "it stays ended when the package comes back");
+    assert.match(text(await rpc(later.url, callTool("read", 6))), /v=1/);
 });
