@@ -38,53 +38,32 @@ not end says "Interrupted".
 The portal starts with less code. The first time you open the page, you can see
 "Loading providers & budgets…" for a moment.
 
-### The Workspace tab can show the disk of a sandbox
+### Files that are only in the sandbox
 
-A profile names the
-folders in `ownFolders`, and a provider with the new optional `files` reads
-them. The owner sees them read-only, with the changes and the history of a
-clone. A look records no call, keeps no sandbox awake and never starts one.
-`restartToolsSandbox` takes `onlyIfStopped: true` to wake a sandbox without a
-restart. A provider without `files` changes nothing. An older PilotSwarm
-refuses a profile with `ownFolders`.
+A provider can keep files on the disk of its sandbox. With the new optional `files`, it
+lets PilotSwarm read them there. It names them in two ways:
 
-### The Workspace tab shows a clone whose files are in the sandbox
+- **Folders of the sandbox itself, such as `/work`:** the profile lists them in `ownFolders`.
+  An older PilotSwarm refuses such a profile.
+- **The clone of a session, at its usual path:** the provider names the workspace root in
+  `files.workspaceRoots`. An older PilotSwarm ignores this, and uses the clone on its own
+  host.
 
-A provider can keep the files of a session's clone on the disk of the sandbox.
-It now names such workspace roots in the new optional `files.workspaceRoots`.
-The Workspace tab then reads the session's own folder in the sandbox: its files,
-changes and history, read-only and for the owner only. This folder opens first,
-also while the sandbox sleeps. The folder of the same name on the portal host no
-longer shows, because the agent does not work there. A provider without the field
-changes nothing. An older PilotSwarm ignores the field and shows the folder of the
-portal host.
+Without `files`, nothing changes. Before, all these parts used the clone on the host of
+PilotSwarm, without the work of the agent, or found no file:
 
-A canvas app lists and reads files in this folder too, and runs its commands there,
-as far as its manifest allows. It cannot change files there or download a whole
-folder. While the sandbox sleeps, the app gets an answer that says so, and nothing
-wakes it.
+| Part | Now, for files that are only in the sandbox |
+|---|---|
+| Workspace tab | The owner sees files, changes and history, read-only. A look never starts a sandbox and keeps none awake. When it sleeps, the tab has a button to wake it. When the session is over, the tab says so |
+| Canvas apps | They list and read files of the clone and run their commands there, as far as the manifest allows. They cannot change files or download a whole folder |
+| `write_artifact` with `fromFile` | Reads the file there, and wakes a sandbox that sleeps |
+| `read_artifact` with `toFile` | Writes the file there with the shell tool of the agent, up to 2 MB |
+| `load_skill` and `load_agent` with a path | Read the file of the clone there, and again at the start of each later turn |
+| The repository's skills, agents and instructions | Are read there at the start of each turn. If the sandbox gives no answer, the turn goes on without them and says why |
+| `set_session_workspace` | Finds a folder that the agent made in the clone, also before a commit |
 
-When the session is over, its sandbox does not start again. The tab and the canvas
-apps then say so, and tell the person to look for the commits in the shared clone. They
-do not show the older files of the portal host.
-
-`write_artifact` with `fromFile` now reads a file that is only in the sandbox from
-there, and wakes the sandbox if it sleeps. Before, it took the file of the same name
-on the Worker, or found none. `read_artifact` with `toFile` writes there with the
-shell tool of the agent, up to 2 MB. Before, it wrote on the Worker, where the agent
-never saw the file.
-
-`load_skill` and `load_agent` with a path read a file that is only in the sandbox from
-there, and each later turn reads it again. Before, the agent got the version on the
-Worker, without its own edits. The start of a turn wakes a sandbox that sleeps for this.
-
-`set_session_workspace` finds a folder that the agent made in such a clone, also before
-a commit. Before, it knew only the folders of the shared clone.
-
-The repository's own skills, agents and instruction files, such as `AGENTS.md`, come
-from the sandbox too, at the start of each turn. So a skill that the agent just wrote
-counts in the next turn. Before, they came from the clone on the Worker. If the sandbox
-does not start or gives no answer, the turn goes on without them, and says why.
+At the start of a turn, a sandbox that sleeps wakes for skills, agents and instructions.
+`restartToolsSandbox` takes `onlyIfStopped: true` to wake a sandbox without a restart.
 
 ### A move to another folder of the same clone restarts the sandbox
 
