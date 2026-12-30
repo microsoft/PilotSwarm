@@ -38,6 +38,16 @@ not end says "Interrupted".
 The portal starts with less code. The first time you open the page, you can see
 "Loading providers & budgets…" for a moment.
 
+### The Workspace tab can show the disk of a sandbox
+
+A profile names the
+folders in `ownFolders`, and a provider with the new optional `files` reads
+them. The owner sees them read-only, with the changes and the history of a
+clone. A look records no call, keeps no sandbox awake and never starts one.
+`restartToolsSandbox` takes `onlyIfStopped: true` to wake a sandbox without a
+restart. A provider without `files` changes nothing. An older PilotSwarm
+refuses a profile with `ownFolders`.
+
 ## 0.8.29 — 2026-12-30
 
 **Upgrade: stop every process of the old version, deploy, then start the new

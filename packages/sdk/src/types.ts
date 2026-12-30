@@ -864,6 +864,8 @@ export interface SessionWorkspaceSandboxProjection {
     } | null;
     /** Folders that only the tab shows (WorkspaceProvider.foldersToShow). The sandbox does not have them. */
     shown?: WorkspaceFolderToShow[];
+    /** Folders that are only in the sandbox (ToolsSandboxProfile.ownFolders). The tab reads them from there. */
+    own?: Array<{ name: string; path: string; note: string; instance: string; unavailable?: string; asleep?: true }>;
     /** Optional folders of the session that the sandbox runs without, because they are away, refused, or came back after its start. */
     missing?: Array<{ name: string; root: string; folder?: string; home?: true }>;
     status: "none" | "ready" | "unavailable";

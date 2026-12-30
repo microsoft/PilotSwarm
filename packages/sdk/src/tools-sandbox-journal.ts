@@ -1043,6 +1043,8 @@ export class ToolsSandboxDispatcher {
         ownLeaseEpoch?: number;
         /** Takes the channel from another worker only while this holds. */
         workflowStep?: WorkflowStepOfCall;
+        /** The session and the sandbox that the caller may start. What follows takes its lock for exactly this lifetime. */
+        expected?: { readonly lifetimeId: string; readonly sandboxId: string };
         signal?: AbortSignal;
     }): Promise<{ row: ToolsSandboxAuthorityBindingRow; cached: CachedChannelHandle }> {
         const acquireIntent: ToolsSandboxAcquireIntent = opts.intent ?? "invoke";
@@ -1063,6 +1065,9 @@ export class ToolsSandboxDispatcher {
                 retryable: false,
                 message: `Session "${opts.sessionId}" membership is ${row.membershipState}.`,
             });
+        }
+        if (opts.expected && (opts.expected.lifetimeId !== row.lifetimeId || opts.expected.sandboxId !== row.sandboxId)) {
+            throw new ToolsSandboxError({ code: "SANDBOX_DETACHED", retryable: false, message: "The session changed meanwhile. Its sandbox was not started." });
         }
 
         const cacheKey = this._channelCacheKey(row.sessionId, row.lifetimeId, opts.role);
@@ -2940,6 +2945,7 @@ export class ToolsSandboxDispatcher {
     /** Starts the sandbox of a session, or joins a start that somebody else made. It runs no command. */
     async startSandbox(input: {
         readonly sessionId: string;
+        readonly expected?: { readonly lifetimeId: string; readonly sandboxId: string };
         readonly role: ToolsSandboxMemberRole;
         readonly catalog: ToolsSandboxCatalog;
         /** Null: the session has no folder. */

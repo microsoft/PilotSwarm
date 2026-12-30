@@ -31,7 +31,10 @@ export const MAX_WORKSPACE_DIR_ENTRIES = 5_000;
 const FILE_CALL_LANES = {
     whole: { max: 2, running: 0, waiting: [] as Array<() => void> },
     light: { max: 6, running: 0, waiting: [] as Array<() => void> },
+    /** A look into a sandbox that carries no whole file. Its own lane, so that a slow sandbox does not hold the folders of all people. */
+    sandbox: { max: 6, running: 0, waiting: [] as Array<() => void> },
 };
+export const SANDBOX_LOOK_OP = "sandbox-look";
 const WHOLE_FILE_OPS = new Set(["read", "write", "zip", "move"]);
 /** How long a call waits for its turn before it fails busy: a hung mount must not hold everyone's calls. */
 export const DEFAULT_FILE_CALL_WAIT_MS = 10_000;
@@ -73,6 +76,8 @@ export const WORKSPACE_FILE_ERROR_CODES = {
     TIMEOUT: "WORKSPACE_FILES_TIMEOUT",
     BUSY: "WORKSPACE_FILES_BUSY",
     IO: "WORKSPACE_FILES_IO",
+    /** The folder is in a sandbox that does not run now. Looking does not start it. */
+    ASLEEP: "WORKSPACE_FILES_ASLEEP",
 } as const;
 
 const C = WORKSPACE_FILE_ERROR_CODES;
@@ -87,6 +92,7 @@ export function workspaceFileErrorStatus(code: string): number {
         case C.EXISTS:
         case C.NOT_EMPTY:
         case C.NOT_OPENED:
+        case C.ASLEEP:
             return 409;
         case C.READ_ONLY:
             return 403;
@@ -324,6 +330,12 @@ export interface WorkspaceFileFolder {
     missing?: true;
     /** Only the tab shows this folder (WorkspaceProvider.foldersToShow). The sandbox does not have it, and Git runs on the portal host. */
     shown?: true;
+    /** The folder is only in the sandbox (ToolsSandboxProfile.ownFolders). `base` is its path there. */
+    inSandbox?: true;
+    /** For a folder in a sandbox: another text means another session or another sandbox. It stays the same over a sleep. */
+    instance?: string;
+    /** The sandbox of this folder does not run now. */
+    asleep?: true;
     /** Whether a shown folder has Git. For every other folder, the one answer for the whole session counts. */
     git?: boolean;
     /** A few words about a shown folder, for the person. */
@@ -451,6 +463,26 @@ export function workspaceFileFolders(view: SessionWorkspaceView | null | undefin
             ...(unavailable ? { unavailable } : {}),
         });
     }
+    // Not `add`: this process serves no root for them, and asks the sandbox.
+    for (const { name, path, note, instance, unavailable, asleep } of view?.sandboxProjection?.own ?? []) {
+        folders.push({
+            id: `sandbox:${name}`,
+            name,
+            role: "extra",
+            home: false,
+            root: "",
+            folder: "",
+            opened: !unavailable,
+            available: !unavailable,
+            readOnly: true,
+            inSandbox: true,
+            base: path,
+            note,
+            instance,
+            ...(unavailable ? { unavailable } : {}),
+            ...(asleep ? { asleep } : {}),
+        });
+    }
     return folders;
 }
 
@@ -472,7 +504,8 @@ export function checkWorkspaceFilePath(value: unknown): string {
 /** The absolute folder a folder id names, on this process's mount. */
 export function resolveWorkspaceFileFolder(folders: WorkspaceFileFolder[], folderId: unknown, config: WorkspaceFilesConfig): { folder: WorkspaceFileFolder; base: string; rootPath: string } {
     const folder = folders.find((candidate) => candidate.id === folderId);
-    if (!folder) throw fileError(C.FOLDER_UNKNOWN, `the session has no folder "${String(folderId)}"`);
+    // A folder in the sandbox has no place on this process's mount.
+    if (!folder || folder.inSandbox) throw fileError(C.FOLDER_UNKNOWN, `the session has no folder "${String(folderId)}"`);
     if (folder.opened === false) throw fileError(C.NOT_OPENED, `the session's worker has not opened "${folder.name}" yet`);
     const root = config.roots.find((candidate) => candidate.name === folder.root);
     if (!root) throw fileError(C.ROOT_UNAVAILABLE, `this portal does not serve the root "${folder.root}"`);
@@ -1886,7 +1919,7 @@ export const FILES_SCRIPT = process.platform === "linux" ? CONFINED_FILES_SCRIPT
  * than `waitMs` fails with WORKSPACE_FILES_BUSY. Exported for tests.
  */
 export async function acquireFileCallSlot(op: string, waitMs = DEFAULT_FILE_CALL_WAIT_MS): Promise<() => void> {
-    const lane = WHOLE_FILE_OPS.has(op) ? FILE_CALL_LANES.whole : FILE_CALL_LANES.light;
+    const lane = FILE_CALL_LANES[WHOLE_FILE_OPS.has(op) ? "whole" : op === SANDBOX_LOOK_OP ? "sandbox" : "light"];
     if (lane.running < lane.max) lane.running++;
     else {
         await new Promise<void>((resolve, reject) => {
