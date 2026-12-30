@@ -1062,6 +1062,43 @@ test("on a phone, a long note stays inside the button of its folder", async ({ b
     }
 });
 
+for (const width of [360, 390]) for (const state of ["a branch", "a detached commit", "a stopped sandbox"]) test(`on a phone of ${width} px, every button of the toolbar is there beside ${state}`, async ({ browser }, testInfo) => {
+    const context = await browser.newContext({ viewport: { width, height: 800 }, isMobile: true, hasTouch: true });
+    const page = await context.newPage();
+    try {
+        const folder = new Folder({ "a.txt": "a\n" }), list = folder.handle.bind(folder), stopped = state === "a stopped sandbox";
+        const at = state === "a branch" ? { branch: "topic/a-long-name-of-a-branch", previousBranch: null } : { branch: null, previousBranch: "release/2026-12" };
+        folder.handle = (call) => (call.op !== "git" ? list(call) : { status: 200, body: { ok: true, result: call.what === "repos" ? { top: !stopped, repos: [], truncated: false }
+            : { repo: true, available: true, head: "b".repeat(40), ...at, upstream: null, ahead: 0, behind: 0, stash: null, since: null, state: null, files: [], truncated: false } } });
+        await routeWorkspace(page, folder);
+        await page.route(`**/management/sessions/${sessionId}/workspace/folders`, (route) => route.fulfill({ json: { ok: true, result: { enabled: true, git: true, ...(stopped ? { computeState: "stopped" } : {}), maxBytes: 20 * 1024 * 1024, folders: [FOLDERS[0]] } } }));
+        await page.goto(`http://127.0.0.1:${stub.port}/?session=${sessionId}`);
+        await page.getByRole("button", { name: "Show canvas" }).click();
+        await page.getByRole("tab", { name: "The session's folders and files" }).click();
+        const bar = page.locator(".ps-ws-toolbar");
+        await expect(bar.locator(stopped ? ".ps-ws-no-git" : "button.ps-ws-branch")).toBeVisible();
+        await page.screenshot({ path: testInfo.outputPath("toolbar.png") });
+        // By name, so a button that is not there any more fails too.
+        const names = ["Upload files", "New file", "New folder", "Select several", "Download the folder as .zip", "Refresh", ...(at.branch || stopped ? [] : ["Return to release/2026-12"])];
+        const parts = [...names.map((name) => [name, bar.getByRole("button", { name, exact: true })]),
+            ...(stopped ? ["Compute stopped", "No git"].map((name) => [name, bar.getByText(name, { exact: true })]) : [["the branch", bar.locator("button.ps-ws-branch")]])];
+        const box = await bar.boundingBox();
+        for (const [name, part] of [["the toolbar", bar], ...parts]) {
+            await expect(part, name).toBeVisible();
+            const one = await part.boundingBox();
+            expect(one.width * one.height, name).toBeGreaterThan(0);
+            expect(one.x, name).toBeGreaterThanOrEqual(Math.max(0, box.x) - 1);
+            expect(one.x + one.width, name).toBeLessThanOrEqual(Math.min(width, box.x + box.width) + 1);
+            if (part !== bar) expect(await part.evaluate((node) => { const r = node.getBoundingClientRect(); return node.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); }), `nothing lies over ${name}`).toBe(true);
+        }
+        const path = await bar.locator(".ps-ws-folder-path").boundingBox();
+        expect(path === null || path.width >= 28, "the path has room for 4 letters, or it is not there").toBe(true);
+        if (stopped) expect(await bar.locator(".ps-ws-no-git").evaluate((node) => node.scrollWidth <= node.clientWidth), "the short label stays whole").toBe(true);
+    } finally {
+        await context.close();
+    }
+});
+
 test("a folder on a root this portal does not serve gets the regular check, not the 2 s one", async ({ page }) => {
     await routeWorkspace(page, new Folder({}), { folders: [{ ...FOLDERS[0], opened: true, available: false }] });
     let reads = 0;
@@ -1502,12 +1539,13 @@ test("a Windows folder shows and copies its Windows path, without Git; a Linux f
             await page.goto(`http://127.0.0.1:${stub.port}/?session=${sessionId}`);
             await page.getByRole("button", { name: "Show canvas" }).click();
             await page.getByRole("tab", { name: phone ? "The session's folders and files" : "Workspace" }).click();
-            await expect(page.locator(".ps-ws-folder-path")).toBeVisible();
+            await expect(page.locator(".ps-ws-toolbar")).toBeVisible();
             return folder;
         };
         try {
             const folder = await open(windows, false);
             const path = page.locator(".ps-ws-folder-path");
+            await expect(path).toBeVisible();
             await expect(path).toHaveText(windowsPath);
             await expect(path).toHaveAttribute("title", windowsPath);
             expect(await path.evaluate((node) => node.scrollWidth <= node.clientWidth), "the whole path is in view").toBe(true);
