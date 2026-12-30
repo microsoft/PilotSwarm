@@ -610,6 +610,8 @@ The folders of a session come from a **`WorkspaceProvider`**, which is a second 
 
 With `files`, the Workspace tab shows the `ownFolders` of the profile to the owner of the sandbox, read-only. Without it, the tab shows none of them. Nobody else sees them: no reader of the chat, no administrator and no canvas app. In a Shared sandbox the folder belongs to all sessions in it, and the tab says so.
 
+**A clone on the disk of the sandbox.** Your provider can keep the files of a session's clone on its own disk and show them to the agent at the usual path. Then set `files.workspaceRoots`, for example `["git"]`, with the names of at most 4 workspace roots. It counts for all your profiles. The tab then shows the session's folder as usual, but its files and its Git come from the sandbox, read-only. For such a folder, `folder.path` is the usual path, and `folder.name` is `working` or the name of the extra folder. The folder of the same name on the portal host never shows, also when your provider does not answer, because the agent does not work there. The folder of a session can also be a folder inside the clone.
+
 | Call | Answer |
 |---|---|
 | `list({ binding, folder, path, signal })` | `{ entries: [{ name, kind, size, modifiedAt }] }`, without what is deeper |

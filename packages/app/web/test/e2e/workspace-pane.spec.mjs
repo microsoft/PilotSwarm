@@ -1569,7 +1569,7 @@ test.describe("the folder on the disk of the sandbox", () => {
     const NOTE = "in the sandbox, read-only";
     const ASLEEP = "The sandbox sleeps. Its files are all there.";
     /** A session whose sandbox has a folder of its own. `box.state`: running, stopped or starting. */
-    async function openWork(page, { phone = false, state = "running", note = NOTE } = {}) {
+    async function openWork(page, { phone = false, state = "running", note = NOTE, clone = false } = {}) {
         const work = new Folder({ "site/login.txt": "fixed\n", "site/logo.png": "", "notes.md": "# Notes\n" });
         work.nodes.set("site/logo.png", { kind: "file", bytes: DOT_PNG });
         const list = work.handle.bind(work);
@@ -1591,10 +1591,13 @@ test.describe("the folder on the disk of the sandbox", () => {
             if (call.op === "read" && answer.body.ok) answer.body.result.readOnly = true;
             return answer;
         };
-        await routeWorkspace(page, new Folder({ "mine.txt": "mine\n" }), { others: { "sandbox:work": work } });
-        const folder = () => ({ id: "sandbox:work", name: "work", role: "extra", home: false, root: "", folder: "", readOnly: true, inSandbox: true, git: true, base: "/work", note, instance: box.instance,
+        await routeWorkspace(page, new Folder({ "mine.txt": "mine\n" }), { others: { "sandbox:work": work, ...(clone ? { working: work } : {}) } });
+        // `clone`: the session's own folder, with its files in the sandbox. Then nothing else stands beside it but the home.
+        const place = clone ? { id: "working", name: "site-clone", role: "working", root: "git", folder: "sessions/t/site-clone", base: "/ws/git/sessions/t/site-clone" }
+            : { id: "sandbox:work", name: "work", role: "extra", root: "", folder: "", base: "/work" };
+        const folder = () => ({ ...place, home: false, readOnly: true, inSandbox: true, git: true, note, instance: box.instance,
             ...(box.state === "running" ? { opened: true, available: true } : { opened: false, available: false, ...(box.state === "stopped" ? { asleep: true, unavailable: ASLEEP } : { unavailable: "The sandbox is starting." }) }) });
-        box.folders = () => ({ ok: true, result: { enabled: true, git: true, computeState: box.state, maxBytes: 20 * 1024 * 1024, folders: [FOLDERS[0], ...(box.gone ? [] : [folder()])] } });
+        box.folders = () => ({ ok: true, result: { enabled: true, git: true, computeState: box.state, maxBytes: 20 * 1024 * 1024, folders: clone ? [folder(), { ...FOLDERS[0], id: "extra:home", name: "home", role: "extra", home: true }] : [FOLDERS[0], ...(box.gone ? [] : [folder()])] } });
         await page.route(`**/management/sessions/${sessionId}/workspace/folders`, (route) => route.fulfill({ json: box.folders() }));
         await page.route(/\/api\/v1\/(?:management\/)?sessions(?:\/[^/?]+)?(?:\?|$)/, async (route) => {
             if (route.request().method() !== "GET") return route.fallback();
@@ -1609,7 +1612,7 @@ test.describe("the folder on the disk of the sandbox", () => {
         await page.goto(`http://127.0.0.1:${stub.port}/?session=${sessionId}`);
         await page.getByRole("button", { name: "Show canvas" }).click();
         await page.getByRole("tab", { name: phone ? "The session's folders and files" : "Workspace" }).click();
-        box.chip = page.getByRole("tab", { name: /^work/ });
+        box.chip = page.getByRole("tab", { name: clone ? /^site-clone/ : /^work/ });
         await expect(box.chip).toContainText(note);
         return box;
     }
@@ -1999,6 +2002,32 @@ test.describe("the folder on the disk of the sandbox", () => {
         await page.getByRole("button", { name: "Refresh", exact: true }).click();
         await expect.poll(() => all).toBe(10);
         expect(most).toBe(4);
+    });
+
+    for (const phone of [false, true]) test(`the session's own clone is in the sandbox${phone ? ", on a phone" : ""}: it opens first, also asleep, at its usual path`, async ({ browser }, testInfo) => {
+        const context = await browser.newContext(phone ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } : { viewport: { width: 1366, height: 800 } });
+        const page = await context.newPage();
+        try {
+            const box = await openWork(page, { phone, clone: true, state: "stopped", note: "the agent works here, read-only" }), tree = page.getByRole("tree", { name: "Files in site-clone" });
+            await expect(box.chip).toHaveAttribute("aria-selected", "true");
+            await expect(box.chip).toHaveText("site-clonethe agent works here, read-only");
+            await expect(page.locator(".ps-ws-chip")).toHaveCount(2);
+            await expect(tree).toContainText(ASLEEP);
+            await page.screenshot({ path: testInfo.outputPath("clone-asleep.png") });
+            expect(box.asked(), "a look asks nothing while it sleeps").toBe(0);
+            box.wake = async (route) => { box.state = "running"; await route.fulfill({ json: { ok: true, result: { state: "running" } } }); };
+            await page.getByRole("button", { name: "Wake the sandbox" }).click();
+            await expect(tree.getByRole("treeitem").filter({ hasText: "notes.md" })).toBeVisible({ timeout: 10_000 });
+            await expect(page.locator(".ps-ws-folder-path")).toHaveAttribute("title", /\/ws\/git\/sessions\/t\/site-clone/);
+            expect(box.work.calls.every((call) => call.folder === "working"), "the server gets its own name of the folder").toBe(true);
+            await tree.getByRole("treeitem").filter({ hasText: "site" }).first().click();
+            await page.getByRole("tab", { name: /^History/ }).click();
+            await expect(page.getByText("Fix the login", { exact: true })).toBeVisible();
+            for (const name of ["Upload files", "New file", "Select several"]) await expect(page.getByRole("button", { name, exact: true }), name).toHaveCount(0);
+            await page.screenshot({ path: testInfo.outputPath("clone-awake.png") });
+        } finally {
+            await context.close();
+        }
     });
 
     test("a Shared sandbox says who else uses the folder", async ({ page }) => {

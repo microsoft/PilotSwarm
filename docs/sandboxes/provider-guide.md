@@ -832,6 +832,8 @@ files: {
 },
 ```
 
+If the clone of the session itself is on your disk, at its usual path, add `workspaceRoots: ["git"]` to `files`, with the name of the root of the clones. Then the tab shows the session's own folder from the sandbox, and no second one beside it.
+
 PilotSwarm checks who asks, the path, the size and the time. Three rules are yours, because only you can keep them:
 
 - **A look never starts a sandbox.** If it does not run, say `not_running`. The tab then has a button that starts it.

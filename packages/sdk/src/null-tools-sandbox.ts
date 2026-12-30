@@ -259,7 +259,7 @@ function wrapProviderWithProbeDeadlines(
                 // These calls wait for `init` too.
                 const files = Object.fromEntries((["list", "stat", "read", "git"] as const).filter((name) => typeof val[name] === "function")
                     .map((name) => [name, async (at: any) => { if (init.needed) await init.ready(); return await val[name](at); }]));
-                return files;
+                return { ...files, ...(val.workspaceRoots ? { workspaceRoots: val.workspaceRoots } : {}) };
             }
             if (typeof val !== "function") return val;
             if (!init.needed || !CALLS_AFTER_INIT.has(prop)) return val.bind(rawTarget);
@@ -599,6 +599,14 @@ export class ToolsSandboxProviderRegistry implements ToolsSandboxProviderRegistr
                 code: "INVALID_INPUT",
                 retryable: false,
                 message: `The files of ToolsSandboxProvider "${provider.id}" need list(), stat() and read().`,
+            });
+        }
+        const roots = files?.workspaceRoots;
+        if (roots !== undefined && (!Array.isArray(roots) || roots.length > 4 || !roots.every((name) => typeof name === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)))) {
+            throw new ToolsSandboxError({
+                code: "INVALID_INPUT",
+                retryable: false,
+                message: `files.workspaceRoots of ToolsSandboxProvider "${provider.id}" must be the names of at most 4 workspace roots.`,
             });
         }
         this._providers.set(

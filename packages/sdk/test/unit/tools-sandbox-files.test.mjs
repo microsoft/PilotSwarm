@@ -113,6 +113,9 @@ test("the calls of a provider wait for its start, and half a set of calls is ref
     await registry.startProviders(() => ({}));
     await registry.get("p").files.list({});
     assert.deepEqual([steps, registry.get("p").files.git], [["init", "list mine"], undefined]);
+    const rootsOf = (workspaceRoots) => { const one = new ToolsSandboxProviderRegistry(); one.register(provider(Object.assign(new Files(), { workspaceRoots }))); return one.get("p").files.workspaceRoots; };
+    assert.deepEqual([rootsOf(["git"]), rootsOf(undefined)], [["git"], undefined]);
+    for (const wrong of ["git", ["a/b"], [""], [null], ["a", "b", "c", "d", "e"]]) assert.throws(() => rootsOf(wrong), /workspaceRoots/, JSON.stringify(wrong));
 });
 
 const ANA = { provider: "test", subject: "ana", isAdmin: false, adminScope: "unrestricted", roles: ["user"] };

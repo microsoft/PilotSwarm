@@ -48,6 +48,17 @@ clone. A look records no call, keeps no sandbox awake and never starts one.
 restart. A provider without `files` changes nothing. An older PilotSwarm
 refuses a profile with `ownFolders`.
 
+### The Workspace tab shows a clone whose files are in the sandbox
+
+A provider can keep the files of a session's clone on the disk of the sandbox.
+It now names such workspace roots in the new optional `files.workspaceRoots`.
+The Workspace tab then reads the session's own folder in the sandbox: its files,
+changes and history, read-only and for the owner only. This folder opens first,
+also while the sandbox sleeps. The folder of the same name on the portal host no
+longer shows, because the agent does not work there. A provider without the field
+changes nothing. An older PilotSwarm ignores the field and shows the folder of the
+portal host.
+
 ## 0.8.29 — 2026-12-30
 
 **Upgrade: stop every process of the old version, deploy, then start the new

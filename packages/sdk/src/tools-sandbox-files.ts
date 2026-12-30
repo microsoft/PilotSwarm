@@ -29,6 +29,8 @@ export interface SandboxFolder {
     readonly files: ToolsSandboxFiles;
     readonly binding: ToolsSandboxBinding;
     readonly folder: ToolsSandboxOwnFolder;
+    /** The clone that `folder` is in, when it is not the top of it. Only its `.git` is looked for there. */
+    readonly checkout?: ToolsSandboxOwnFolder;
 }
 
 export interface SandboxFileLimits {
@@ -132,18 +134,23 @@ export class SandboxFolderReader {
     }
 
     private async _isRepository(path: string): Promise<boolean> {
-        try {
-            return ["dir", "file"].includes((await this.stat(path ? `${path}/.git` : ".git")).kind);
-        } catch (error: any) {
-            if ([C.NOT_FOUND, C.NOT_A_FOLDER, C.OUTSIDE].includes(error?.code)) return false;
-            throw error;
-        }
+        const has = async (look: () => Promise<{ kind: unknown }>) => {
+            try {
+                return ["file", "folder"].includes(String((await look()).kind));
+            } catch (error: any) {
+                if ([C.NOT_FOUND, C.NOT_A_FOLDER, C.OUTSIDE].includes(error?.code)) return false;
+                throw error;
+            }
+        };
+        const { files, checkout } = this._at;
+        if (await has(() => this._ask((at) => files.stat({ ...at, path: path ? `${path}/.git` : ".git" })))) return true;
+        return path === "" && checkout !== undefined && await has(() => this._ask((at) => files.stat({ ...at, folder: checkout, path: ".git" })));
     }
 
     /** The repositories: the folder itself, or else the folders directly inside it. One list, and one call for each of these. */
     async repos(): Promise<{ top: boolean; repos: string[]; truncated: boolean }> {
         const entries = await this._entries("");
-        if (entries.some(({ name, kind }) => name === ".git" && (kind === "dir" || kind === "file"))) return { top: true, repos: [], truncated: false };
+        if (entries.some(({ name, kind }) => name === ".git" && (kind === "dir" || kind === "file")) || (this._at.checkout && await this._isRepository(""))) return { top: true, repos: [], truncated: false };
         const folders = entries.filter(({ kind, name }) => kind === "dir" && name !== "node_modules").map(({ name }) => name);
         const searched = folders.slice(0, MAX_SEARCHED_FOLDERS), found: string[] = [];
         for (let from = 0; from < searched.length; from += SEARCHED_AT_ONCE) {

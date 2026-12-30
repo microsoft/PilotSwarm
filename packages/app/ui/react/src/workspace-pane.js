@@ -1064,7 +1064,8 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
                 const successor = current && result.folders.find((f) => f.inSandbox && idOnServer(f.id) === idOnServer(current));
                 if (successor) return successor.id;
                 const remembered = saved?.folderId ? result.folders.find((f) => f.id === saved.folderId && f.available) : null;
-                return remembered?.id ?? (result.folders.find((f) => f.available) ?? result.folders[0])?.id ?? null;
+                // The folder where the agent works comes first, also while its sandbox sleeps.
+                return remembered?.id ?? (result.folders.find((f) => f.available || (f.role === "working" && f.inSandbox)) ?? result.folders[0])?.id ?? null;
             });
             return result;
         } catch (error) {
@@ -3152,7 +3153,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
             },
             h(Icon, { d: folderIcon(f), size: 13 }),
             h("span", null, f.name),
-            f.role === "working" ? h("span", { className: "ps-ws-chip-note" }, "working folder") : f.home ? h("span", { className: "ps-ws-chip-note" }, "your folder")
+            f.role === "working" ? h("span", { className: "ps-ws-chip-note" }, f.inSandbox ? f.note : "working folder") : f.home ? h("span", { className: "ps-ws-chip-note" }, "your folder")
                 : f.note ? h("span", { className: "ps-ws-chip-note" }, f.note) : null))),
         folder ? h("div", { className: "ps-ws-toolbar" },
             h("span", { className: `ps-ws-folder-path${folder.displayPath ? " is-windows" : ""}`, title: placeOf(folder) }, placeOf(folder)),

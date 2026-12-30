@@ -200,6 +200,12 @@ export interface ToolsSandboxGitAnswer {
  * because only it can see one.
  */
 export interface ToolsSandboxFiles {
+    /**
+     * Optional. Names of workspace roots, at most 4. The files of a session's folders on these roots are in the sandbox, at the same
+     * path as without a sandbox, for example the files of a Git clone on its own disk. The Workspace tab then reads them here, and
+     * never the folder of the same name on the portal host. It counts for each profile, and PilotSwarm reads it when it registers the provider.
+     */
+    readonly workspaceRoots?: readonly string[];
     list(at: ToolsSandboxFilePlace): Promise<{ readonly entries: readonly (ToolsSandboxFileEntry & { readonly name: string })[] } | ToolsSandboxFileProblem>;
     stat(at: ToolsSandboxFilePlace): Promise<ToolsSandboxFileEntry | ToolsSandboxFileProblem>;
     read(at: ToolsSandboxFilePlace & { readonly maxBytes: number }): Promise<{ readonly bytes: Uint8Array; readonly modifiedAt: number } | ToolsSandboxFileProblem>;

@@ -330,7 +330,7 @@ export interface WorkspaceFileFolder {
     missing?: true;
     /** Only the tab shows this folder (WorkspaceProvider.foldersToShow). The sandbox does not have it, and Git runs on the portal host. */
     shown?: true;
-    /** The folder is only in the sandbox (ToolsSandboxProfile.ownFolders). `base` is its path there. */
+    /** The files are only in the sandbox (ToolsSandboxProfile.ownFolders and ToolsSandboxFiles.workspaceRoots). `base` is the path there. */
     inSandbox?: true;
     /** For a folder in a sandbox: another text means another session or another sandbox. It stays the same over a sleep. */
     instance?: string;
@@ -462,6 +462,20 @@ export function workspaceFileFolders(view: SessionWorkspaceView | null | undefin
             ...(note ? { note } : {}),
             ...(unavailable ? { unavailable } : {}),
         });
+    }
+    const inside = view?.sandboxProjection?.filesInSandbox;
+    if (inside) {
+        for (const [index, folder] of folders.entries()) {
+            const base = folder.role === "working" ? source?.path : extraPaths[folder.name];
+            if (folder.shown || folder.home || folder.missing || !base || !inside.roots.includes(folder.root)) continue;
+            const { id, name, role, home, root, folder: at } = folder;
+            const { note, instance, unavailable, asleep } = inside;
+            folders[index] = {
+                id, name, role, home, root, folder: at, opened: !unavailable, available: !unavailable, readOnly: true, inSandbox: true, base, note, instance,
+                ...(unavailable ? { unavailable } : {}),
+                ...(asleep ? { asleep } : {}),
+            };
+        }
     }
     // Not `add`: this process serves no root for them, and asks the sandbox.
     for (const { name, path, note, instance, unavailable, asleep } of view?.sandboxProjection?.own ?? []) {

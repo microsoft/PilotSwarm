@@ -48,7 +48,7 @@ function filesOf(asked, state) {
 async function withStack(body) {
     const stack = await startScenarioStack(getEnv(), { respond });
     const { mgmt } = stack.portal.transport, { provider } = stack, s = `"${getEnv().cmsSchema}"`;
-    const work = path.join(stack.gitRoot, "only-in-the-sandbox"), asked = [], state = { fails: null };
+    const work = path.join(stack.gitRoot, "only-in-the-sandbox"), asked = [], places = [], state = { fails: null };
     clone(path.join(work, "app"));
     fs.symlinkSync("/etc/hostname", path.join(work, "out"));
     const listProfiles = provider.listProfiles.bind(provider);
@@ -56,7 +56,7 @@ async function withStack(body) {
     provider.files = filesOf(asked, state);
     const box = async (sessionId) => (await stack.sqlPool.query(`SELECT t.*, (SELECT count(*)::int FROM ${s}.managed_tool_calls) AS calls FROM ${s}.tools_sandboxes t JOIN ${s}.session_sandbox_bindings b USING (sandbox_id) WHERE b.session_id = $1`, [sessionId])).rows[0];
     const x = {
-        stack, asked, state, mgmt, work, box, s,
+        stack, asked, places, state, mgmt, work, box, s,
         open: async (toolsSandbox = DEDICATED) => {
             const { sessionId } = await stack.call("createSession", { model: FIXTURE_QUALIFIED_MODEL, ...(toolsSandbox ? { toolsSandbox } : {}) });
             await stack.call("sendMessage", { sessionId, prompt: "Work." });
@@ -270,4 +270,108 @@ describe("The folders that are only in a sandbox", () => {
         expect(await x.own(sessionId)).toBeUndefined();
         await expect(x.look(sessionId, { op: "list" })).rejects.toMatchObject({ code: "WORKSPACE_FILES_FOLDER_UNKNOWN" });
     }));
+
+    describe("a clone whose files are on the disk of the sandbox", () => {
+        /** The session is in the clone "app". In the sandbox, the same path shows other files: those of its own disk. */
+        const withClone = (body, workspaceRoots = ["git"], below = "") => withStack(async (x) => {
+            const { stack } = x, { provider } = stack, sessionId = crypto.randomUUID(), { workspace } = await stack.createRepoClone(sessionId);
+            const usual = path.join(stack.gitRoot, workspace.folder), disk = path.join(stack.gitRoot, "disk-of-the-sandbox");
+            execFileSync("git", ["worktree", "add", "-q", "-b", "agent", disk], { cwd: usual });
+            fs.writeFileSync(path.join(disk, "notes.txt"), "only in the sandbox\n");
+            for (const at of [usual, disk]) fs.mkdirSync(path.join(at, "docs"), { recursive: true });
+            fs.writeFileSync(path.join(disk, "docs/guide.txt"), "guide\n");
+            execFileSync("git", ["add", "notes.txt", "docs"], { cwd: disk });
+            execFileSync("git", ["-c", "user.name=Ana", "-c", "user.email=ana@example.com", "commit", "-qm", "Notes of the agent"], { cwd: disk });
+            fs.writeFileSync(path.join(disk, "open.txt"), "no commit yet\n");
+            const listProfiles = provider.listProfiles.bind(provider);
+            provider.listProfiles = async () => (await listProfiles()).map(({ ownFolders, ...one }) => one);
+            for (const [name, ask] of Object.entries(provider.files)) provider.files[name] = (place) => { x.places.push(place.folder); return ask(place.folder.path.startsWith(usual) ? { ...place, folder: { ...place.folder, path: disk + place.folder.path.slice(usual.length) } } : place); };
+            provider.files.workspaceRoots = workspaceRoots;
+            await stack.portal.transport.client.createSession({ model: FIXTURE_QUALIFIED_MODEL, owner: stack.auth.principal, workspace: { schema: 1, ...workspace, folder: workspace.folder + below }, sessionId, toolsSandbox: DEDICATED });
+            await stack.call("sendMessage", { sessionId, prompt: "Work." });
+            await stack.waitForTurn(sessionId, 0, 60_000);
+            const working = async () => (await x.tab(sessionId)).folders.find((one) => one.id === "working");
+            await body({ ...x, sessionId, folder: workspace.folder, usual, disk, working, ask: (call) => x.look(sessionId, { folder: "working", ...call }) });
+        });
+
+        it("the working folder shows the files, the changes and the history of the sandbox", TIMEOUT, () => withClone(async ({ sessionId, folder, usual, working, ask, places, box, tab, stack }) => {
+            const before = await box(sessionId), starts = stack.provider.observedAcquires.length;
+            expect(await working()).toEqual({
+                id: "working", name: path.basename(folder), role: "working", home: false, root: "git", folder, opened: true, available: true, readOnly: true, inSandbox: true,
+                git: true, base: usual, note: "the agent works here, read-only", instance: expect.stringMatching(/^[0-9a-f]{16}$/),
+            });
+            const { folders } = await tab(sessionId);
+            expect(folders.filter((one) => one.inSandbox).map((one) => one.id), "no second folder for the same clone, and the home stays").toEqual(["working"]);
+            expect(folders.some((one) => one.home && one.available)).toBe(true);
+            expect((await ask({ op: "list" })).entries.map((one) => one.name)).toEqual(expect.arrayContaining([".git", "notes.txt", "open.txt"]));
+            expect(Buffer.from((await ask({ op: "read", path: "notes.txt" })).contentBase64, "base64").toString()).toBe("only in the sandbox\n");
+            expect(await ask({ op: "git", what: "repos" })).toEqual({ top: true, repos: [], truncated: false });
+            expect(await ask({ op: "git", what: "status" })).toMatchObject({ available: true, branch: "agent", files: [{ path: "open.txt" }] });
+            expect((await ask({ op: "git", what: "log" })).commits[0].subject).toBe("Notes of the agent");
+            expect(execFileSync("git", ["log", "-1", "--format=%s", "agent"], { cwd: usual }).toString().trim(), "the commit is in the clone at once").toBe("Notes of the agent");
+            expect(places.every(({ name, path: at }) => name === "working" && at === usual), "the provider gets the usual path").toBe(true);
+            const after = await box(sessionId);
+            expect([after.calls, after.last_activity_at, after.version, stack.provider.observedAcquires.length]).toEqual([before.calls, before.last_activity_at, before.version, starts]);
+        }));
+
+        it("nobody changes it there: no write, no move into it, no checkout", TIMEOUT, () => withClone(async ({ sessionId, ask, look, usual, disk }) => {
+            for (const change of [{ op: "write", path: "a.txt", contentBase64: "" }, { op: "mkdir", path: "a" }, { op: "delete", path: "notes.txt" }, { op: "git", what: "checkout", branch: "main" }, { op: "git", what: "restore" }]) {
+                await expect(ask(change), JSON.stringify(change)).rejects.toMatchObject({ code: "WORKSPACE_FILES_READ_ONLY" });
+            }
+            const home = (await look(sessionId, { op: "list", folder: "extra:home" }).catch(() => null)) ? "extra:home" : "working";
+            await expect(look(sessionId, { op: "move", folder: home, path: "README.txt", toFolder: "working", toPath: "README.txt" })).rejects.toMatchObject({ code: expect.stringMatching(/READ_ONLY|FOLDER_UNKNOWN/) });
+            expect([fs.existsSync(path.join(usual, "a.txt")), fs.existsSync(path.join(disk, "notes.txt"))]).toEqual([false, true]);
+        }));
+
+        it("asleep, it says so and wakes nothing", TIMEOUT, () => withClone(async ({ sessionId, working, ask, sleep, places, stack }) => {
+            const awake = await working();
+            await sleep(sessionId);
+            const starts = stack.provider.observedAcquires.length;
+            places.length = 0;
+            expect(await working()).toMatchObject({ available: false, opened: false, asleep: true, unavailable: expect.stringMatching(/sleeps/), base: awake.base, instance: awake.instance });
+            for (const op of ["list", "stat", "read"]) await expect(ask({ op, path: "notes.txt" })).rejects.toMatchObject({ code: "WORKSPACE_FILES_ASLEEP" });
+            expect(await ask({ op: "git", what: "log" })).toMatchObject({ repo: true, computeStopped: true, available: false });
+            expect([places, stack.provider.observedAcquires.length]).toEqual([[], starts]);
+        }));
+
+        it("the session is another one before the answer: no file of this host goes out", TIMEOUT, () => withClone(async ({ sessionId, ask, tab, again, mgmt }) => {
+            const { _ownFoldersOf: profile, _sandboxToLookInto: binding } = mgmt;
+            // Before the first look at the sandbox, and between the two.
+            for (const [name, isFirst] of [["_sandboxToLookInto", true], ["_ownFoldersOf", false]]) for (const look of [() => tab(sessionId), () => ask({ op: "list" }), () => ask({ op: "read", path: "README.md" }), () => ask({ op: "git", what: "log" })]) {
+                let isOver = false;
+                const go = async () => { if (!isOver) { isOver = true; await again(sessionId); } };
+                Object.assign(mgmt, { _ownFoldersOf: profile, _sandboxToLookInto: binding });
+                const real = mgmt[name];
+                mgmt[name] = async function (...args) { if (isFirst) await go(); const answer = await real.apply(this, args); await go(); return answer; };
+                const answer = await look().catch((error) => error);
+                expect(isOver).toBe(true);
+                if (answer.folders) expect(answer.folders.find(({ id }) => id === "working")).toMatchObject({ available: false, inSandbox: true, readOnly: true, unavailable: expect.stringMatching(/changes now/) });
+                else expect(answer.code).toMatch(/FOLDER_UNKNOWN|NOT_OPENED|BUSY/);
+            }
+        }));
+
+        it("a session that stands in a folder of the clone has its files, changes and history too", TIMEOUT, () => withClone(async ({ ask, usual, working, places }) => {
+            expect(await working()).toMatchObject({ inSandbox: true, base: `${usual}/docs` });
+            expect((await ask({ op: "list" })).entries.map(({ name }) => name)).toEqual(["guide.txt"]);
+            expect(await ask({ op: "git", what: "repos" })).toEqual({ top: true, repos: [], truncated: false });
+            expect((await ask({ op: "git", what: "log" })).commits[0].subject).toBe("Notes of the agent");
+            expect(await ask({ op: "git", what: "status" })).toMatchObject({ available: true, branch: "agent" });
+            expect([...new Set(places.map(({ path: at }) => at))].sort()).toEqual([usual, `${usual}/docs`]);
+        }, ["git"], "/docs"));
+
+        it("another root, and a provider without the field: the folder is served from here, as before", TIMEOUT, () => withClone(async ({ working, ask, places }) => {
+            const one = await working();
+            expect([one.inSandbox, one.available]).toEqual([undefined, true]);
+            expect((await ask({ op: "list" })).entries.map(({ name }) => name)).not.toContain("notes.txt");
+            expect(places).toEqual([]);
+        }, ["shared"]));
+
+        it("a provider that says nothing about its profiles any more: the folder of this host never takes its place", TIMEOUT, () => withClone(async ({ working, ask, stack, mgmt }) => {
+            stack.provider.listProfiles = async () => { throw new Error("no answer"); };
+            mgmt._ownFolders.clear();
+            expect(await working()).toMatchObject({ inSandbox: true, readOnly: true });
+            expect((await ask({ op: "list" })).entries.map(({ name }) => name)).toContain("notes.txt");
+            await expect(ask({ op: "write", path: "a.txt", contentBase64: "" })).rejects.toMatchObject({ code: "WORKSPACE_FILES_READ_ONLY" });
+        }));
+    });
 });
