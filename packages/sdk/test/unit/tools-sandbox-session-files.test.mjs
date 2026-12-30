@@ -1,9 +1,13 @@
 /** Which files are only in the sandbox, and what happens when it sleeps or is another one. The provider and the store are stand-ins. */
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test as nodeTest } from "node:test";
 import { createArtifactTools } from "../../dist/artifact-tools.js";
 import { loadsFromSandbox, readLoadFiles } from "../../dist/workspace-loads.js";
 import { SandboxSessionFiles, readArtifactInSandbox } from "../../dist/tools-sandbox-session-files.js";
+
+// A Worker with sandboxes runs on Linux: on Windows, path.resolve puts a drive before each of these paths. And a promise that never
+// comes fails after 20 seconds, also when a case has stopped the clock.
+const test = (name, run) => nodeTest(name, { timeout: 20_000, skip: process.platform === "win32" && "sandboxes need a Linux Worker" }, run);
 
 const FOLDERS = [{ name: "working", mountedAs: "work", path: "/ws/git/app", inSandbox: true }, { name: "deep", mountedAs: "deep", path: "/ws/git/app/mounted", inSandbox: false }, { name: "home", mountedAs: "home", path: "/ws/home/ana", inSandbox: false }];
 const pod = (...names) => ({ folders: names.map((name) => ({ name, sourceRef: `git/${name}` })) });
