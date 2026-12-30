@@ -165,6 +165,7 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
             const { model, agent, system_message, title, prompt, reasoning_effort, context_tier, group_id, splash, workspace_root, workspace_folder, toolsSandbox } = args as {
                 model?: string; agent?: string; system_message?: string; title?: string; prompt?: string; reasoning_effort?: string;
                 context_tier?: string; group_id?: string; splash?: string; workspace_root?: string; workspace_folder?: string;
+                toolsSandbox?: any;
             };
             try {
                 const selected = await readIdentityForCreate(ctx, args);
