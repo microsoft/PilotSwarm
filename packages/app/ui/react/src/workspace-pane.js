@@ -838,8 +838,10 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
             }
         } catch (error) {
             if (error?.code === CODES.ASLEEP || (isLive && error?.code === CODES.FOLDER_UNKNOWN)) readFolders.current?.({ quiet: true });
-            throw isLive ? Object.assign(error, { fromSandbox: true }) : error;
+            throw isLive ? Object.assign(error, { fromSandbox: true, isStale: !liveFolders.current.includes(request.folder) }) : error;
         }
+        // The folder went away while the answer was on its way.
+        if (isLive && !liveFolders.current.includes(request.folder)) throw Object.assign(new Error("This folder is not there any more."), { isStale: true });
         if (["write", "mkdir", "move", "delete"].includes(request?.op)) setWrites((count) => count + 1);
         if (["write", "mkdir", "move", "delete"].includes(request?.op)
             || (request?.op === "git" && (request.what === "checkout" || request.what === "restore"))) announceWorkspaceChange(sessionId, "pane");
@@ -887,6 +889,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
             const result = await call({ op: "git", folder: fid, what: "repos" });
             setGitRepos((latest) => ({ ...latest, [fid]: { top: result.top === true, repos: Array.isArray(result.repos) ? result.repos : [] } }));
         } catch (error) {
+            if (error?.isStale) return;
             setGitRepos((latest) => ({ ...latest, [fid]: liveFolders.current.includes(fid) ? { top: false, repos: [], ...latest[fid], error } : { top: false, repos: [], failed: true } }));
         }
     }, [call]);
@@ -1042,10 +1045,16 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
     }, [folderId, folderPlace, closeDiff]);
 
     // The session's folders: at first sight of the session, then on each poll.
+    // Two questions can be on their way, and the older answer can come last. It counts no more then, also if it is an error.
+    const foldersAsked = React.useRef(0);
+    const foldersAnswered = React.useRef(0);
     const loadFolders = React.useCallback(async ({ quiet = false } = {}) => {
         if (!supported || !sessionId) return null;
+        const ask = foldersAsked.current += 1;
         try {
             const answer = await transport.listSessionWorkspaceFolders(sessionId);
+            if (ask < foldersAnswered.current) return null;
+            foldersAnswered.current = ask;
             const result = { ...answer, folders: answer.folders.map(withInstance) };
             const saved = restoring.current?.sessionId === sessionId ? restoring.current.view : null;
             setInfo(result);
@@ -1059,6 +1068,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
             });
             return result;
         } catch (error) {
+            if (ask < foldersAnswered.current) return null;
             if (!quiet) setInfoError(error);
             else if ([403, 404].includes(Number(error?.status)) && liveFolders.current.length > 0) {
                 // The person may not see the sandbox any more: everything goes, and the reason shows.
@@ -1092,6 +1102,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
             setDirs((previous) => ({ ...previous, [key]: { entries: result.entries, truncated: result.truncated, readOnly: result.readOnly, loading: false } }));
             return result;
         } catch (error) {
+            if (error?.isStale) return null;
             setDirs((previous) => ({ ...previous, [key]: { ...(previous[key] || {}), loading: false, error } }));
             return null;
         }
@@ -1104,6 +1115,8 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
         const view = readWorkspaceView(sessionId);
         restoring.current = { sessionId, view };
         restoredFor.current = null;
+        // No answer from before counts for this session.
+        foldersAnswered.current = foldersAsked.current + 1;
         positions.current = { ...(view?.positions ?? {}) };
         setInfo(null);
         setDirs({});
@@ -1214,6 +1227,10 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
         restoredFor.current = sessionId;
     }, [info, sessionId, folderId, loadDir, openFile]);
 
+    // The tab shows again: the access to the sandbox can have ended meanwhile.
+    React.useEffect(() => {
+        if (visible && liveFolders.current.length > 0) loadFolders({ quiet: true });
+    }, [visible, loadFolders]);
     // The folder on the disk of a sandbox went away, or it is the one of another sandbox now: nothing of the old one stays.
     const liveBefore = React.useRef([]);
     React.useEffect(() => {
@@ -2070,6 +2087,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
                 return { folderId: fid, head, loading: false, more: Boolean(result.more), commits: [...kept, ...(result.commits ?? []).filter((c) => !seen.has(c.sha))] };
             });
         } catch (error) {
+            if (error?.isStale) return;
             put((latest) => ({ ...(latest || { folderId: fid, commits: null }), head, loading: false, error }));
         }
     }, [call]);

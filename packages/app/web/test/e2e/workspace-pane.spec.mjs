@@ -1580,7 +1580,7 @@ test.describe("the folder on the disk of the sandbox", () => {
             if (problem) { work.calls.push(call); return problem.result ? { status: 200, body: { ok: true, result: problem.result } } : { status: 503, body: { ok: false, error: problem } }; }
             if (call.op === "git") {
                 work.calls.push(call);
-                const commits = [{ sha: "b".repeat(40), short: "bbbbbbb", author: "Ana", email: "ana@example.com", time: 1_790_000_000, parents: [], refs: [], subject: "Fix the login" }, { sha: "a".repeat(40), short: "aaaaaaa", author: "Ana", email: "ana@example.com", time: 1_780_000_000, parents: [], refs: [], subject: "Start" }];
+                const commits = [{ sha: "b".repeat(40), short: "bbbbbbb", author: "Ana", email: "ana@example.com", time: 1_790_000_000, parents: [], refs: [], subject: box.log ?? "Fix the login" }, { sha: "a".repeat(40), short: "aaaaaaa", author: "Ana", email: "ana@example.com", time: 1_780_000_000, parents: [], refs: [], subject: "Start" }];
                 const result = call.what === "repos" ? { top: false, repos: ["site", "docs"].filter((name) => work.nodes.has(name)), truncated: false } : call.what === "log" ? { repo: true, available: true, commits, more: false }
                     : call.what === "show" ? { repo: true, available: true, commit: { ...commits.find((one) => one.sha === call.sha), body: "" }, base: null, files: [], truncated: false }
                     : { repo: true, available: true, head: "b".repeat(40), branch: null, previousBranch: "main", upstream: null, ahead: 0, behind: 0, stash: { message: "x" }, since: null, state: null, files: [], truncated: false };
@@ -1594,7 +1594,8 @@ test.describe("the folder on the disk of the sandbox", () => {
         await routeWorkspace(page, new Folder({ "mine.txt": "mine\n" }), { others: { "sandbox:work": work } });
         const folder = () => ({ id: "sandbox:work", name: "work", role: "extra", home: false, root: "", folder: "", readOnly: true, inSandbox: true, git: true, base: "/work", note, instance: box.instance,
             ...(box.state === "running" ? { opened: true, available: true } : { opened: false, available: false, ...(box.state === "stopped" ? { asleep: true, unavailable: ASLEEP } : { unavailable: "The sandbox is starting." }) }) });
-        await page.route(`**/management/sessions/${sessionId}/workspace/folders`, (route) => route.fulfill({ json: { ok: true, result: { enabled: true, git: true, computeState: box.state, maxBytes: 20 * 1024 * 1024, folders: [FOLDERS[0], ...(box.gone ? [] : [folder()])] } } }));
+        box.folders = () => ({ ok: true, result: { enabled: true, git: true, computeState: box.state, maxBytes: 20 * 1024 * 1024, folders: [FOLDERS[0], ...(box.gone ? [] : [folder()])] } });
+        await page.route(`**/management/sessions/${sessionId}/workspace/folders`, (route) => route.fulfill({ json: box.folders() }));
         await page.route(/\/api\/v1\/(?:management\/)?sessions(?:\/[^/?]+)?(?:\?|$)/, async (route) => {
             if (route.request().method() !== "GET") return route.fallback();
             const response = await route.fetch(), body = await response.json();
@@ -1864,11 +1865,60 @@ test.describe("the folder on the disk of the sandbox", () => {
         await expect.poll(() => typeof late).toBe("function");
         change(box);
         await expect(page.getByRole("tab", { name: chosen })).toHaveAttribute("aria-selected", "true", { timeout: 15_000 });
-        await expect(viewer).not.toContainText("# Notes", { timeout: 10_000 });
+        await expect(viewer).not.toContainText("# Notes", { timeout: 15_000 });
         late();
         await page.waitForTimeout(400);
         await expect(viewer).not.toContainText("# Notes");
         await expect(page.getByRole("treeitem").filter({ hasText: "notes.md" })).toHaveCount(0);
+    });
+
+    for (const [what, change] of [["another sandbox", (box) => { box.instance = "b2"; box.log = "The work of the other one"; }], ["no folder", (box) => { box.gone = true; }]]) test(`${what}: Changes, History and an open commit of the old one go`, async ({ page }) => {
+        const box = await openWork(page), pane = page.locator(".ps-ws-main");
+        await box.chip.click();
+        await page.getByRole("tab", { name: /^History/ }).click();
+        await page.getByText("Fix the login", { exact: true }).click();
+        await expect(page.getByRole("button", { name: "Show in Changes" })).toBeVisible();
+        change(box);
+        await expect(pane).not.toContainText("Fix the login", { timeout: 15_000 });
+        await expect(page.getByRole("button", { name: "Show in Changes" })).toHaveCount(0);
+        if (box.gone) await expect(page.getByRole("tab", { name: /^app/ })).toHaveAttribute("aria-selected", "true");
+        else await expect(pane).toContainText(box.log);
+    });
+
+    for (const [what, status] of [["the older list", 200], ["an older error", 403]]) test(`two lists of folders cross: ${what} comes last and changes nothing`, async ({ page }) => {
+        await page.clock.install();
+        const box = await openWork(page), viewer = page.locator(".ps-ws-viewer"), refresh = page.getByRole("button", { name: "Refresh", exact: true });
+        await box.chip.click();
+        await fileRow(page, "notes.md").click();
+        await expect(viewer).toContainText("# Notes");
+        let late;
+        await page.route("**/workspace/folders", async (route) => {
+            if (late) return route.fallback();
+            const old = box.folders();
+            await new Promise((resolve) => { late = resolve; });
+            return route.fulfill(status === 200 ? { json: old } : { status, json: { ok: false, error: { code: "FORBIDDEN", message: "no" } } });
+        });
+        await refresh.click();
+        await expect.poll(() => typeof late).toBe("function");
+        box.instance = "b2";
+        box.work.nodes.get("notes.md").bytes = Buffer.from("# Of the new sandbox\n");
+        // The first question waits, so the next one comes from an answer that says: this folder is unknown.
+        box.problems.read = { code: "WORKSPACE_FILES_FOLDER_UNKNOWN", message: "the session has no such folder" };
+        await fileRow(page, "notes.md").click();
+        await expect(viewer).toContainText("Pick a file to open it.");
+        delete box.problems.read;
+        await fileRow(page, "notes.md").click();
+        await expect(viewer).toContainText("# Of the new sandbox");
+        await page.waitForTimeout(700);
+        const asked = box.asked(), answered = page.waitForResponse("**/workspace/folders");
+        late();
+        await answered;
+        await page.waitForTimeout(700);
+        // The refresh that waited goes on, and reads the open file. A way to the old folder and back would also ask for lists and Git.
+        expect(box.work.calls.slice(asked).map(({ op, path }) => `${op} ${path}`), "only the open file").toEqual(["read notes.md"]);
+        await expect(viewer).toContainText("# Of the new sandbox");
+        await expect(box.chip).toHaveAttribute("aria-selected", "true");
+        await expect(page.getByText("Only the session's owner can see its folders.")).toHaveCount(0);
     });
 
     test("asleep and awake again is the same folder: the open file stays", async ({ page }) => {
