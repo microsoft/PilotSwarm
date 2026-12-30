@@ -875,6 +875,7 @@ states:
             expect(inUse.error.message).toContain(wf1.workflowId);
             expect(inUse.error.message).toMatch(/stop or cancel/i);
             expect(inUse.error.message).toMatch(/ask the person/i);
+            expect(inUse.error.message).not.toMatch(/ first[, ]/);
             // Person-facing deleteSessionWorkflowDefinition keeps the store wording without the agent-only caveat.
             const personInUse = await refused(deleteSessionWorkflowDefinition(host, {
                 ownerSessionId: session, definitionId: liveDef.definitionId, actor: PERSON, operationId: "person-inuse-1",
@@ -1082,6 +1083,7 @@ states:
             expect(toolRefused.error.message).toMatch(/stop or cancel/i);
             expect(toolRefused.error.message).toMatch(/wait for .* to end/i);
             expect(toolRefused.error.message).toMatch(/ask the person/i);
+            expect(toolRefused.error.message).not.toMatch(/ first[, ]/);
 
             // Person / Portal management client delete also gets 409 DEFINITION_IN_USE without the agent-only caveat.
             let mgmtErr = null;
