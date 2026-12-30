@@ -78,6 +78,13 @@ never saw the file.
 there, and each later turn reads it again. Before, the agent got the version on the
 Worker, without its own edits. The start of a turn wakes a sandbox that sleeps for this.
 
+### A move to another folder of the same clone restarts the sandbox
+
+After such a move, the shell stayed in the old folder until the next restart, although
+the agent was told that the sandbox restarts. Now a Dedicated sandbox restarts, as the
+tool says, and starts in the new folder. A sandbox that runs below the top of a clone
+during the upgrade restarts once, at its next command.
+
 ## 0.8.29 — 2026-12-30
 
 **Upgrade: stop every process of the old version, deploy, then start the new

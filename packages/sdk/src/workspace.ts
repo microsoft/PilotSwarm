@@ -1003,7 +1003,7 @@ export function combineWorkspaceProviders(providers: WorkspaceProvider[], limits
 
                     if (folders.length === 0) return { ok: true, workspace: null, folderSpecs: [] };
                     const transientEntryPatterns = mergeTransientPatterns(...transientLists);
-                    const revision = computeToolsSandboxWorkspaceRevision({ folders, asked: askedFolders(specs) });
+                    const revision = computeToolsSandboxWorkspaceRevision({ folders, asked: askedFolders(specs), ...(workingDirectory?.relativePath ? { start: workingDirectory.relativePath } : {}) });
                     const refSeed = `${req.target.sandboxId}:${req.target.rootSessionId}:${folders.map((f) => `${f.name}=${f.sourceRef}`).join(",")}`;
                     const workspaceRef = primaryWorkspaceRef ?? `wsref-ded-${crypto.createHash("sha256").update(refSeed, "utf8").digest("hex").slice(0, 24)}`;
                     return {

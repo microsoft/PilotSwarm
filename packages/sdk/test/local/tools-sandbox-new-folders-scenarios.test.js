@@ -86,6 +86,48 @@ describe("A sandboxed session moves to another folder", () => {
         });
     });
 
+    it("a move to another folder of the same clone restarts the pod there, too", { timeout: TIMEOUT }, async () => {
+        let clone;
+        const move = (below) => () => ({ name: "set_session_workspace", args: { ...clone.workspace, folder: `${clone.workspace.folder}/${below}` } });
+        await withStack({
+            where: [bash("pwd; echo ran >> ../count.txt")],
+            sub: [move("sub")],
+            busy: [bash("sleep 600", { mode: "async", shellId: "job1" }), move("other"), { name: "stop_bash", args: { shellId: "job1" } }],
+        }, async ({ stack, run, create, sandboxOf, revisionOf, heard }) => {
+            const sessionId = await create();
+            clone = await stack.createRepoClone(sessionId, "app");
+            for (const name of ["sub", "other"]) fs.mkdirSync(path.join(clone.path, name));
+            const set = async (below) => stack.call("setSessionWorkspace", { sessionId, expectedRevision: await revisionOf(sessionId), workspace: { ...clone.workspace, folder: clone.workspace.folder + below } });
+            const where = async () => [await run(sessionId, "where"), (await sandboxOf(sessionId)).allocation_id];
+            await run(sessionId, "where");
+            await set("");
+            const top = (await where())[1], topRevision = (await sandboxOf(sessionId)).workspace_revision;
+
+            await run(sessionId, "sub");
+            expect(heard.at(-1)).toContain("The sandbox then restarts");
+            const [said, sub] = await where();
+            expect(said).toContain(`${clone.path}/sub`);
+            expect(sub).not.toBe(top);
+
+            await run(sessionId, "busy");
+            expect(heard.at(-2)).toContain("WORKSPACE_BUSY");
+
+            await set("/other");
+            await set("/sub");
+            expect(await where(), "back before the restart: the pod goes on").toEqual([expect.stringContaining(`${clone.path}/sub`), sub]);
+
+            // The upgrade: a new Worker, and a pod that 0.8.29 started in this folder, with the revision of the top.
+            await stack.worker.sessionManager.toolsSandboxDispatcher.notifyDehydrated(sessionId);
+            await stack.sqlPool.query(`UPDATE "${getEnv().cmsSchema}".tools_sandboxes SET workspace_revision = $2 WHERE allocation_id = $1`, [sub, topRevision]);
+            fs.rmSync(path.join(clone.path, "count.txt"));
+            const [after, next] = await where();
+            expect(after).toContain(`${clone.path}/sub`);
+            expect(next).not.toBe(sub);
+            expect(fs.readFileSync(path.join(clone.path, "count.txt"), "utf8"), "the command ran once").toBe("ran\n");
+            expect((await where())[1], "and only one restart").toBe(next);
+        });
+    });
+
     it("a person changes the folder: refused while a background command runs, else the next command runs there", { timeout: TIMEOUT }, async () => {
         await withStack({
             start: [bash("sleep 600", { mode: "async", shellId: "job1" })],
