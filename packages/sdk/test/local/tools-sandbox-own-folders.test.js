@@ -373,5 +373,161 @@ describe("The folders that are only in a sandbox", () => {
             expect((await ask({ op: "list" })).entries.map(({ name }) => name)).toContain("notes.txt");
             await expect(ask({ op: "write", path: "a.txt", contentBase64: "" })).rejects.toMatchObject({ code: "WORKSPACE_FILES_READ_ONLY" });
         }));
+
+        describe("for a canvas app", () => {
+            const FILES = { read: ["work/notes.txt", "work/docs/**", "work/*.md", "home/**"], write: ["work/new/**", "work/docs/**", "home/**"], commands: {
+                history: { in: "work", run: ["git", "log", "--format=%s", "-n", "5", "--", "{path}"], params: { path: { type: "path" } } },
+                part: { in: "work/docs", run: ["git", "log", "--format=%s", "-n", "5"] },
+                gone: { in: "work/no-such-folder", run: ["git", "log", "-n", "1"] },
+            } };
+            const withApp = (body, { declared = FILES, roots, below } = {}) => withClone(async (x) => {
+                const { stack, sessionId, usual, disk, mgmt } = x, { provider } = stack, ran = [];
+                await mgmt._catalog.recordEvents(sessionId, [{ eventType: "session.canvas_updated", data: { slot: 1, rev: 1, workspace: declared } }]);
+                // The stand-in runs a command in the folder of this machine. Here the files are on the disk of the sandbox.
+                const acquire = provider.acquire.bind(provider);
+                provider.acquire = async (request) => {
+                    const handle = await acquire(request), invoke = handle.sandbox.invoke.bind(handle.sandbox);
+                    handle.sandbox.invoke = async (call, signal) => {
+                        if (call.name !== "canvas_command") return await invoke(call, signal);
+                        ran.push(call.arguments);
+                        const { status, stdout, stderr } = spawnSync(call.arguments.program, call.arguments.args, { cwd: path.join(disk, call.arguments.directory.relativePath ?? ""), encoding: "utf8" });
+                        return { callId: call.callId ?? call.ref.callId, ref: call.ref, result: { exitCode: status, stdout, stderr, truncated: false, durationMs: 1 }, exitCode: status, jobTreeState: "exited" };
+                    };
+                    return handle;
+                };
+                await body({ ...x, usual, ran, app: (call, auth) => stack.call("canvasWorkspace", { sessionId, slot: 1, call: { operationId: crypto.randomUUID(), ...call } }, auth) });
+            }, roots, below);
+            const run = (path, command = "history") => ({ op: "run", command, ...(path ? { params: { path } } : {}) });
+
+            it("it lists and reads the files of the sandbox, in the same form as before, and a look records nothing", TIMEOUT, () => withApp(async ({ app, disk, box, sessionId, stack }) => {
+                fs.symlinkSync("notes.txt", path.join(disk, "docs/link.txt"));
+                const before = await box(sessionId), starts = stack.provider.observedAcquires.length;
+                const { folders, commandsEnabled } = await app({ op: "info" });
+                expect(folders.find(({ name }) => name === "work")).toEqual({ name: "work", role: "working", home: false, available: true, readOnly: true, inSandbox: true });
+                expect(commandsEnabled).toBe(true);
+                const top = await app({ op: "list", path: "work" });
+                expect(top).toMatchObject({ path: "work", truncated: false });
+                expect(top.entries.filter(({ name }) => !name.endsWith(".md")).map(({ path: at, kind, readOnly }) => [at, kind, readOnly]), "not .git and not open.txt, which the manifest does not name").toEqual([["work/docs", "dir", true], ["work/notes.txt", "file", true]]);
+                expect((await app({ op: "list", path: "work/docs" })).entries.map(({ path: at }) => at), "no link").toEqual(["work/docs/guide.txt"]);
+                expect(await app({ op: "stat", path: "work/docs" })).toMatchObject({ path: "work/docs", kind: "dir", readOnly: true });
+                const read = await app({ op: "read", path: "work/docs/guide.txt" });
+                expect([read.path, read.readOnly, Buffer.from(read.contentBase64, "base64").toString()]).toEqual(["work/docs/guide.txt", true, "guide\n"]);
+                await expect(app({ op: "read", path: "work/docs/link.txt" })).rejects.toMatchObject({ code: "WORKSPACE_FILES_OUTSIDE" });
+                const after = await box(sessionId);
+                expect([after.calls, after.last_activity_at, after.version, stack.provider.observedAcquires.length]).toEqual([before.calls, before.last_activity_at, before.version, starts]);
+            }));
+
+            it("the manifest still decides, and a refusal does not say whether the path is there", TIMEOUT, () => withApp(async ({ app, asked, ran, stack }) => {
+                asked.length = 0;
+                for (const op of ["read", "stat"]) for (const name of ["open.txt", "never-there.txt"]) await expect(app({ op, path: `work/${name}` }), `${op} ${name}`).rejects.toMatchObject({ code: "CANVAS_WS_DENIED", message: expect.stringContaining(`work/${name}`) });
+                for (const name of ["open.txt", "never-there.txt", "src"]) await expect(app(run(`work/${name}`))).rejects.toMatchObject({ code: "CANVAS_WS_DENIED" });
+                await expect(app({ op: "list", path: "work/src" })).rejects.toMatchObject({ code: "CANVAS_WS_DENIED" });
+                expect(asked.filter(([, at]) => at !== ""), "nobody asked the sandbox about these paths").toEqual([]);
+                // What the app may read can be missing, and then it gets that answer.
+                await expect(app({ op: "read", path: "work/missing.md" })).rejects.toMatchObject({ code: "WORKSPACE_FILES_NOT_FOUND" });
+                await expect(app({ op: "list", path: "work/docs/none" })).rejects.toMatchObject({ code: "WORKSPACE_FILES_NOT_FOUND" });
+                await expect(app({ op: "info" }, stack.bobAuth)).rejects.toThrow();
+                expect(ran).toEqual([]);
+            }));
+
+            it("a command runs in the sandbox, after a look at its folder and its paths there", TIMEOUT, () => withApp(async ({ app, ran }) => {
+                expect(await app(run("work/notes.txt"))).toMatchObject({ exitCode: 0, stdout: "Notes of the agent\n" });
+                expect((await app(run("work/docs"))).stdout, "a folder that is only in the sandbox").toBe("Notes of the agent\n");
+                expect((await app(run(null, "part"))).stdout).toContain("Notes of the agent\n");
+                expect(ran.map(({ directory, args }) => [directory.relativePath, args.at(-1)])).toEqual([["", "notes.txt"], ["", "docs"], ["docs", "5"]]);
+                await expect(app(run(null, "gone"))).rejects.toMatchObject({ code: "WORKSPACE_FILES_NOT_FOUND" });
+                expect(ran.length).toBe(3);
+            }));
+
+            it("a file at the place of a folder, or a folder at the place of a file, is what it is in the sandbox", TIMEOUT, () => withApp(async ({ app, disk, usual, ran }) => {
+                fs.mkdirSync(path.join(disk, "a.md"));
+                fs.writeFileSync(path.join(usual, "a.md"), "a file on this host\n");
+                await expect(app(run("work/a.md")), "the app may not read all of this folder").rejects.toMatchObject({ code: "CANVAS_WS_DENIED" });
+                fs.rmSync(path.join(disk, "docs"), { recursive: true });
+                fs.writeFileSync(path.join(disk, "docs"), "a file now\n");
+                await expect(app(run(null, "part"))).rejects.toMatchObject({ code: "CANVAS_WS_PARAM_INVALID" });
+                expect(ran).toEqual([]);
+            }));
+
+            it("asleep: files say so, a command gets the same answer as ever, and nothing wakes", TIMEOUT, () => withApp(async ({ app, sleep, sessionId, asked, stack, ran, box, s }) => {
+                await sleep(sessionId);
+                const starts = stack.provider.observedAcquires.length;
+                asked.length = 0;
+                const info = await app({ op: "info" });
+                expect(info).toMatchObject({ computeState: "stopped", computeStopped: true });
+                expect(info.folders.find(({ name }) => name === "work")).toMatchObject({ available: false, readOnly: true, inSandbox: true, asleep: true, unavailable: expect.stringMatching(/sleeps/) });
+                for (const op of ["list", "stat", "read"]) await expect(app({ op, path: op === "list" ? "work" : "work/notes.txt" })).rejects.toMatchObject({ code: "WORKSPACE_FILES_ASLEEP", message: expect.stringMatching(/sleeps/) });
+                for (const call of [run("work/notes.txt"), run("work/docs"), run(null, "part"), run(null, "gone")]) expect(await app(call)).toMatchObject({ computeStopped: true, available: false, reason: expect.any(String) });
+                await expect(app(run("work/open.txt")), "the manifest decides also now").rejects.toMatchObject({ code: "CANVAS_WS_DENIED" });
+                await stack.sqlPool.query(`UPDATE ${s}.tools_sandboxes SET compute_state = 'starting' WHERE sandbox_id = $1`, [(await box(sessionId)).sandbox_id]);
+                await expect(app({ op: "read", path: "work/notes.txt" })).rejects.toMatchObject({ message: expect.stringMatching(/starting/) });
+                expect([asked, ran, stack.provider.observedAcquires.length]).toEqual([[], [], starts]);
+            }));
+
+            it("no change and no download of a folder, with one sentence for all", TIMEOUT, () => withApp(async ({ app, disk, usual, asked }) => {
+                const home = (await app({ op: "info" })).folders.find(({ name }) => name === "home");
+                asked.length = 0;
+                const before = [disk, usual].map((at) => fs.readdirSync(at));
+                for (const call of [
+                    { op: "write", path: "work/new/a.txt", contentBase64: "" }, { op: "write", path: "work/docs/guide.txt", contentBase64: "" }, { op: "mkdir", path: "work/new" }, { op: "delete", path: "work/docs/guide.txt" }, { op: "delete", path: "work/docs", recursive: true },
+                    { op: "move", path: "work/docs/guide.txt", toPath: "work/new/guide.txt" }, { op: "zip", path: "work/docs" }, ...(home ? [{ op: "move", path: "home/a.txt", toPath: "work/new/a.txt" }, { op: "move", path: "work/docs/guide.txt", toPath: "home/guide.txt" }] : []),
+                ]) {
+                    await expect(app(call), JSON.stringify(call)).rejects.toMatchObject({ code: call.op === "zip" ? "WORKSPACE_FILES_DISABLED" : "WORKSPACE_FILES_READ_ONLY", message: expect.stringMatching(/are in the sandbox.*can list and read them.*cannot change them/) });
+                }
+                expect([[disk, usual].map((at) => fs.readdirSync(at)), asked]).toEqual([before, []]);
+            }));
+
+            it("an own folder of the profile stays hidden, and a clone on another root is served from here as before", TIMEOUT, async () => {
+                await withApp(async ({ app, stack, work, mgmt, usual }) => {
+                    const { provider } = stack, listProfiles = provider.listProfiles.bind(provider);
+                    provider.listProfiles = async () => (await listProfiles()).map((one) => ({ ...one, ownFolders: [{ name: "disk", path: work }] }));
+                    mgmt._ownFolders.clear();
+                    expect((await app({ op: "info" })).folders.map(({ name }) => name)).not.toContain("disk");
+                    for (const op of ["list", "stat", "read"]) await expect(app({ op, path: "disk/app/login.txt" })).rejects.toMatchObject({ code: "CANVAS_WS_FOLDER_UNKNOWN" });
+                    expect((await app({ op: "info" })).folders.find(({ name }) => name === "work")).toEqual({ name: "work", role: "working", home: false, available: true });
+                    fs.writeFileSync(path.join(usual, "docs/here.txt"), "of this host\n");
+                    expect((await app({ op: "list", path: "work/docs" })).entries.map(({ name }) => name)).toEqual(["here.txt"]);
+                    await app({ op: "write", path: "work/docs/new.txt", contentBase64: Buffer.from("new\n").toString("base64") });
+                    expect(fs.readFileSync(path.join(usual, "docs/new.txt"), "utf8")).toBe("new\n");
+                }, { roots: ["shared"], declared: { ...FILES, read: [...FILES.read, "disk/**"] } });
+            });
+
+            it("the session or its sandbox changes during a look: nothing of the old one goes out, and no command runs", TIMEOUT, () => withApp(async ({ app, late, again, sessionId, ran }) => {
+                for (const [name, call] of [["list", { op: "list", path: "work" }], ["stat", { op: "stat", path: "work/notes.txt" }], ["read", { op: "read", path: "work/notes.txt" }], ["stat", run("work/notes.txt")]]) {
+                    late(name, () => again(sessionId));
+                    const error = await app(call).then((answer) => ({ answer }), (thrown) => thrown);
+                    expect(error, JSON.stringify(call)).toMatchObject({ code: "WORKSPACE_FILES_FOLDER_UNKNOWN", message: "the session has no folder \"work\"" });
+                }
+                expect(ran).toEqual([]);
+            }));
+
+            it("the session is another one before the answer: no file of this host goes out, and nothing runs here", TIMEOUT, () => withApp(async ({ app, again, sessionId, mgmt, ran, usual }) => {
+                fs.writeFileSync(path.join(usual, "notes.txt"), "a file of this host\n");
+                const real = mgmt._sandboxToLookInto;
+                for (const call of [{ op: "info" }, { op: "list", path: "work" }, { op: "stat", path: "work/notes.txt" }, { op: "read", path: "work/notes.txt" }, run("work/notes.txt")]) {
+                    let isOver = false;
+                    mgmt._sandboxToLookInto = async function (...args) { if (!isOver) { isOver = true; await again(sessionId); } return await real.apply(this, args); };
+                    const answer = await app(call).catch((error) => error);
+                    expect(isOver).toBe(true);
+                    if (call.op === "info") expect(answer.folders.find(({ name }) => name === "work")).toMatchObject({ available: false, readOnly: true, inSandbox: true, unavailable: expect.stringMatching(/changes now/) });
+                    else expect(answer.code, JSON.stringify(call)).toMatch(/FOLDER_UNKNOWN|BUSY/);
+                }
+                expect(ran).toEqual([]);
+            }));
+
+            it("an own folder of the profile with the name \"work\" does not take the place of the clone", TIMEOUT, () => withApp(async ({ app, stack, work, mgmt }) => {
+                const { provider } = stack, listProfiles = provider.listProfiles.bind(provider);
+                provider.listProfiles = async () => (await listProfiles()).map((one) => ({ ...one, ownFolders: [{ name: "work", path: work }] }));
+                mgmt._ownFolders.clear();
+                expect((await app({ op: "info" })).folders.filter(({ name }) => name === "work")).toMatchObject([{ role: "working", inSandbox: true }]);
+                expect((await app({ op: "list", path: "work/docs" })).entries.map(({ name }) => name)).toEqual(["guide.txt"]);
+            }));
+
+            it("a session that stands in a folder of its clone: \"work\" is this folder", TIMEOUT, () => withApp(async ({ app, ran }) => {
+                expect((await app({ op: "list", path: "work" })).entries.map(({ path: at }) => at)).toEqual(["work/guide.txt"]);
+                expect((await app(run("work/guide.txt"))).stdout).toBe("Notes of the agent\n");
+                expect(ran[0].directory.relativePath).toBe("docs");
+            }, { below: "/docs", declared: { ...FILES, read: ["work/**"] } }));
+        });
     });
 });

@@ -5634,8 +5634,8 @@ export class PilotSwarmManagementClient {
             checkSandbox: op !== "info" && op !== "watch",
             requireWritable: isCanvasMutating,
         });
-        // A canvas app gets the folders of the session, not those that only the tab shows.
-        const folders = workspaceFileFolders(workspaceView, config).filter((folder) => !folder.shown && !folder.inSandbox);
+        // A canvas app gets the folders of the session, also when their files are in the sandbox, not those that only the tab shows.
+        const folders = workspaceFileFolders(workspaceView, config).filter((folder) => !folder.shown && !folder.id.startsWith(ownFolderId("")));
         const byName = new Map(folders.map((folder) => [canvasFolderName(folder), folder]));
         const commands = this.config.canvasCommands ?? null;
 
@@ -5652,6 +5652,7 @@ export class PilotSwarmManagementClient {
                         home: folder.home,
                         available: folder.available,
                         ...folderAccessOf(folder),
+                        ...(folder.inSandbox ? { inSandbox: true, ...(folder.unavailable ? { unavailable: folder.unavailable } : {}), ...(folder.asleep ? { asleep: true } : {}) } : {}),
                     })),
                 read: declaration.read,
                 write: declaration.write,
@@ -5687,13 +5688,16 @@ export class PilotSwarmManagementClient {
             const where = splitCanvasPath(value);
             const folder = byName.get(where.folder);
             if (!folder) throw canvasWsError(X.FOLDER_UNKNOWN, `the session has no folder "${where.folder}" ("work" is the working folder)`);
-            const resolved = resolveWorkspaceFileFolder(folders, folder.id, config);
-            return { ...where, canvasPath: where.path ? `${where.folder}/${where.path}` : where.folder, folder, base: resolved.base, rootPath: resolved.rootPath };
+            const inSandbox = placeInSandbox(folders, folder.id);
+            const { base, rootPath } = inSandbox ? { base: inSandbox.path, rootPath: inSandbox.path } : resolveWorkspaceFileFolder(folders, folder.id, config);
+            return { ...where, canvasPath: where.path ? `${where.folder}/${where.path}` : where.folder, folder, base, rootPath, inSandbox };
         };
         const deny = (target: string, what: string) => canvasWsError(X.DENIED, `this canvas app may not ${what} ${target}`);
         // Every file call for a canvas refuses a path through a link: the
         // app's paths are checked as written, so the path must be the place.
         const fileCall = (request: Record<string, unknown>) => runWorkspaceFileCall({ ...request, noLinks: true }, config);
+        const lookAt = (where: ReturnType<typeof locate>, request: Record<string, unknown>) => (where.inSandbox
+            ? this._lookIntoSandbox(sessionId, { op: request.op, path: request.path, folder: canvasFolderName(where.folder) }, config, options?.signal, where.inSandbox) : fileCall(request));
 
         if (op === "run") {
             const name = String(call.command ?? "");
@@ -5704,7 +5708,10 @@ export class PilotSwarmManagementClient {
             // The command's folder: a session folder, or a folder inside one,
             // inside it on disk too (a link out of it is refused).
             const home = locate(command.in);
-            const place = await fileCall({ op: "stat", base: home.base, rootPath: home.rootPath, path: checkWorkspaceFilePath(home.path) });
+            const isStopped = isManaged && (effectiveComputeState === "stopped" || effectiveComputeState === "stopping");
+            // Nobody can look into a sandbox that sleeps. The answer below says so, and nothing runs.
+            const canLook = !(home.inSandbox && isStopped);
+            const place = canLook ? await lookAt(home, { op: "stat", base: home.base, rootPath: home.rootPath, path: checkWorkspaceFilePath(home.path) }) : { kind: "dir" };
             if (place.kind !== "dir") throw canvasWsError(X.PARAM_INVALID, `the command's folder ${command.in} is not a folder`);
             const inside = (rel: string) => home.path === "" || rel === home.path || rel.startsWith(`${home.path}/`);
             const checked = checkCanvasCommandParams(command, call.params);
@@ -5723,9 +5730,10 @@ export class PilotSwarmManagementClient {
                 const fileReadable = canvasPathAllowed(declaration, where.canvasPath, "read");
                 const treeReadable = canvasTreeReadable(declaration, where.canvasPath);
                 if (!fileReadable && !treeReadable) throw deny(where.canvasPath, "read");
+                if (!canLook) continue;
                 let kind: string | null = null;
                 try {
-                    kind = (await fileCall({ op: "stat", base: where.base, rootPath: where.rootPath, path: checkWorkspaceFilePath(where.path) })).kind;
+                    kind = (await lookAt(where, { op: "stat", base: where.base, rootPath: where.rootPath, path: checkWorkspaceFilePath(where.path) })).kind;
                 } catch (error: any) {
                     if (error?.code !== W.NOT_FOUND) throw error;
                 }
@@ -5743,7 +5751,7 @@ export class PilotSwarmManagementClient {
                 // answer { computeStopped: true } without acquiring so compute starts only on
                 // the session's next tool call or an explicit person Git write. (Lost is handled
                 // above before commandsUnavailable.)
-                if (effectiveComputeState === "stopped" || effectiveComputeState === "stopping") {
+                if (isStopped) {
                     return {
                         computeStopped: true,
                         available: false,
@@ -5810,6 +5818,10 @@ export class PilotSwarmManagementClient {
 
         const target = locate(call.path);
         let toTarget: ReturnType<typeof locate> | null = null;
+        if (!["list", "stat", "read"].includes(op) && (target.inSandbox || (op === "move" && locate(call.toPath).inSandbox))) {
+            throw workspaceFileError(op === "zip" ? W.DISABLED : W.READ_ONLY,
+                "the files of this folder are in the sandbox. A canvas app can list and read them and run its commands there, but it cannot change them or download a whole folder");
+        }
         const request: Record<string, unknown> = {
             op,
             base: target.base,
@@ -5820,7 +5832,7 @@ export class PilotSwarmManagementClient {
         switch (op) {
             case "list": {
                 if (!canvasDirListable(declaration, target.canvasPath)) throw deny(target.canvasPath, "list");
-                const listed = await fileCall(request);
+                const listed = await lookAt(target, request);
                 showWritableSubfolder(listed, target.folder, String(request.path));
                 const entries = (listed.entries ?? []).filter((entry: any) => {
                     if (entry.kind === "link") return false;
@@ -5842,7 +5854,7 @@ export class PilotSwarmManagementClient {
                 if (!fileReadable && !canvasDirListable(declaration, target.canvasPath)) throw deny(target.canvasPath, "read");
                 let stat: Record<string, any>;
                 try {
-                    stat = await fileCall(request);
+                    stat = await lookAt(target, request);
                 } catch (error: any) {
                     if (!fileReadable && error?.code === W.NOT_FOUND) throw deny(target.canvasPath, "read");
                     throw error;
@@ -5852,7 +5864,7 @@ export class PilotSwarmManagementClient {
             }
             case "read": {
                 if (!canvasPathAllowed(declaration, target.canvasPath, "read")) throw deny(target.canvasPath, "read");
-                const read = await fileCall(request);
+                const read = await lookAt(target, request);
                 return { path: target.canvasPath, ...read, readOnly: request.readOnly === true || read.readOnly === true || !canvasPathAllowed(declaration, target.canvasPath, "write") };
             }
             case "zip":

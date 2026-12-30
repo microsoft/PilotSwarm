@@ -59,6 +59,11 @@ longer shows, because the agent does not work there. A provider without the fiel
 changes nothing. An older PilotSwarm ignores the field and shows the folder of the
 portal host.
 
+A canvas app lists and reads files in this folder too, and runs its commands there,
+as far as its manifest allows. It cannot change files there or download a whole
+folder. While the sandbox sleeps, the app gets an answer that says so, and nothing
+wakes it.
+
 ## 0.8.29 — 2026-12-30
 
 **Upgrade: stop every process of the old version, deploy, then start the new
