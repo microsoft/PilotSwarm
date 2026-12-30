@@ -31,8 +31,7 @@ const STOPPED_POLL_MS = 60_000;
 // In a sandbox, each Git question is a few commands that the server writes down, so the timer asks less often. What the person
 // does here and the end of a turn ask at once.
 const SANDBOX_GIT_POLL_MS = 60_000;
-// A folder on the disk of the sandbox: each list and read is a call into the sandbox.
-const SANDBOX_FILES_POLL_MS = 15_000;
+const NO_GIT_ANSWER = "Git gave no answer. Press Refresh to ask again.";
 // A sandbox that starts: how often the tab looks if it runs, and how long it goes on.
 const WAKING_POLL_MS = 2_000;
 const WAKING_LIMIT_MS = 180_000;
@@ -814,11 +813,18 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
     const [writes, setWrites] = React.useState(0);
     // Reads the folders again: set below.
     const readFolders = React.useRef(null);
+    // The folders on the disk of the sandbox, and when the tab asked for the one shown last.
+    const liveFolders = React.useRef([]);
+    const liveAskedAt = React.useRef(0);
     const call = React.useCallback(async (request) => {
         let result;
         try {
             // In a sandbox, Git runs as a command and needs an ID. A request that is sent again keeps it, so a checkout runs once.
             result = await transport.sessionWorkspaceFiles(sessionId, request?.op === "git" ? { ...request, operationId: randomUuid() } : request);
+            // Git in the sandbox can say "no answer" inside its answer. That is an error, and not an empty list.
+            if (request?.op === "git" && liveFolders.current.includes(request.folder) && (result?.available === false || result?.unavailable === true)) {
+                throw Object.assign(new Error(result.reason || NO_GIT_ANSWER), { code: result.computeStopped || result.unavailable ? CODES.ASLEEP : undefined });
+            }
         } catch (error) {
             if (error?.code === CODES.ASLEEP) readFolders.current?.({ quiet: true });
             throw error;
@@ -861,14 +867,16 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
     // inside it that hold .git (a clone in the person's own folder):
     // { [folderId]: { top, repos } }. And the one git shows, per folder.
     const [gitRepos, setGitRepos] = React.useState({});
+    const gitReposRef = React.useRef(gitRepos);
+    gitReposRef.current = gitRepos;
     const [gitRepoOf, setGitRepoOf] = React.useState({});
     const gitRepoRef = React.useRef(null);
     const loadGitRepos = React.useCallback(async (fid) => {
         try {
             const result = await call({ op: "git", folder: fid, what: "repos" });
             setGitRepos((latest) => ({ ...latest, [fid]: { top: result.top === true, repos: Array.isArray(result.repos) ? result.repos : [] } }));
-        } catch {
-            setGitRepos((latest) => ({ ...latest, [fid]: { top: false, repos: [], failed: true } }));
+        } catch (error) {
+            setGitRepos((latest) => ({ ...latest, [fid]: liveFolders.current.includes(fid) ? { top: false, repos: [], ...latest[fid], error } : { top: false, repos: [], failed: true } }));
         }
     }, [call]);
     const loadGitStatus = React.useCallback(async (fid, since, repo = "") => {
@@ -985,6 +993,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
     // A folder on the disk of the sandbox. It is live and read-only, and it can be read only while the sandbox runs.
     const inSandbox = Boolean(folder?.inSandbox);
     const onlyLook = onlyShown || inSandbox;
+    liveFolders.current = folders.filter((f) => f.inSandbox).map((f) => f.id);
     // Its sandbox does not run. A question gets no answer, and must not wake it.
     const noAnswer = inSandbox && !folder.available;
     gitOnRef.current = gitOn;
@@ -1111,7 +1120,10 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
         closeDiff();
         setCompare(null);
         setDialog(null);
-        setFile({ folderId: fid, path, name, kind: "loading" });
+        // The sandbox can give no answer: a file that is open stays until its new content is there.
+        const shown = fileRef.current;
+        const stays = liveFolders.current.includes(fid) && shown?.folderId === fid && shown.path === path && !["loading", "error"].includes(shown.kind);
+        if (!stays) setFile({ folderId: fid, path, name, kind: "loading" });
         try {
             const result = await call({ op: "read", folder: fid, path });
             if (token !== openToken.current) return;
@@ -1144,9 +1156,10 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
             if (token !== openToken.current) return;
             if (remembered && error?.code === CODES.NOT_FOUND) setFile(null);
             else if (error?.code === CODES.TOO_LARGE) setFile({ folderId: fid, path, name, kind: "toolarge", size: error.size });
+            else if (stays) fail(error);
             else setFile({ folderId: fid, path, name, kind: "error", error });
         }
-    }, [call, sessionId, closeDiff]);
+    }, [call, sessionId, closeDiff, fail]);
 
     // An image's object URL lives exactly as long as it is the one shown.
     const fileUrl = file?.url;
@@ -1385,6 +1398,10 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
         // A sandbox that does not run has no answer, and a question must not wake it.
         const latest = answer?.folders.find((f) => f.id === folderId);
         if (latest?.inSandbox && !latest.available) return;
+        if (latest?.inSandbox) {
+            liveAskedAt.current = Date.now();
+            if (gitReposRef.current[folderId]?.error) loadGitRepos(folderId);
+        }
         const keys = [dirKey(folderId, ""), ...[...expanded].filter((key) => key.startsWith(`${folderId}\u0000`))];
         const now = Date.now();
         const stoppedRecheckDue = gitComputeStoppedRef.current
@@ -1402,7 +1419,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
                 ? loadGitStatus(folderId, gitSinceRef.current, gitRepoRef.current)
                 : null,
         ]);
-    }, [loadFolders, folderId, expanded, loadDir, loadGitStatus]);
+    }, [loadFolders, folderId, expanded, loadDir, loadGitStatus, loadGitRepos]);
 
     const downloadEntry = React.useCallback(async (fid, path, isDir) => {
         try {
@@ -1715,17 +1732,13 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
 
     // ── Checking for changes: new folders, changed listings, the open file changed on disk ──
     // `timed`: nobody did anything, only time passed or a tool call of the agent ended.
-    // `ended`: a tool call of the agent ended.
-    const sandboxAskedAt = React.useRef(0);
-    const checkOnce = React.useCallback(async ({ timed, ended }) => {
-        if (inSandbox) {
-            if (timed && !ended && Date.now() - sandboxAskedAt.current < SANDBOX_FILES_POLL_MS) {
-                await loadFolders({ quiet: true });
-                return;
-            }
-            sandboxAskedAt.current = Date.now();
+    const checkOnce = React.useCallback(async ({ timed }) => {
+        // Each question about this folder is a call into the sandbox: Git and the files share one minute.
+        if (inSandbox && timed && Date.now() - liveAskedAt.current < SANDBOX_GIT_POLL_MS) {
+            await loadFolders({ quiet: true });
+            return;
         }
-        const skipGit = timed && isSandboxed && !onlyShown && Date.now() - gitAskedAtRef.current < SANDBOX_GIT_POLL_MS;
+        const skipGit = timed && isSandboxed && !onlyLook && Date.now() - gitAskedAtRef.current < SANDBOX_GIT_POLL_MS;
         await refresh({ skipGit });
         const shownDiff = skipGit ? null : diffRef.current;
         const live = (side) => side?.rev === "WORKTREE" || side?.rev === "INDEX";
@@ -1753,7 +1766,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
         } catch {
             // Gone or unreadable: the next open shows why.
         }
-    }, [refresh, loadFolders, call, say, openFile, openDiff, isSandboxed, onlyShown, inSandbox, noAnswer]);
+    }, [refresh, loadFolders, call, say, openFile, openDiff, isSandboxed, onlyLook, inSandbox, noAnswer]);
     // One check at a time: on a folder that hangs, checks would pile up.
     const checking = React.useRef(false);
     // In a sandbox, the next check can be a minute away: what happens during a check is asked right after it.
@@ -1761,14 +1774,14 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
     // The check that waits is for the folder shown then, not for the one shown when the first check began.
     const latestCheck = React.useRef(checkOnce);
     latestCheck.current = checkOnce;
-    const checkNow = React.useCallback(async ({ timed = false, ended = false } = {}) => {
+    const checkNow = React.useCallback(async ({ timed = false } = {}) => {
         if (checking.current) {
             if (isSandboxed && !timed) askAgain.current = true;
             return;
         }
         checking.current = true;
         try {
-            await checkOnce({ timed, ended });
+            await checkOnce({ timed });
             while (askAgain.current) {
                 askAgain.current = false;
                 await latestCheck.current({ timed: false });
@@ -1843,6 +1856,16 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
         }, WAKING_POLL_MS);
         return () => clearInterval(timer);
     }, [visible, isStarting, isWaking, waking, loadFolders]);
+    // A person goes to this folder: its list from before can be old.
+    const folderBefore = React.useRef(null);
+    React.useEffect(() => {
+        const isOther = folderBefore.current !== folderId;
+        folderBefore.current = folderId;
+        if (!isOther || !inSandbox || noAnswer) return;
+        if (dirsRef.current[dirKey(folderId, "")]?.entries) checkNow();
+        else liveAskedAt.current = Date.now();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [folderId]);
     // It runs again: what was read before the sleep can be old.
     const hadNoAnswer = React.useRef(false);
     React.useEffect(() => {
@@ -1878,7 +1901,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
         lastFinished.current = finishedCalls;
         gitComputeStoppedRef.current = false;
         if (!visible || !supported || infoError) return undefined;
-        const timer = setTimeout(() => { checkNow({ timed: true, ended: true }); }, 400);
+        const timer = setTimeout(() => { checkNow({ timed: true }); }, 400);
         return () => clearTimeout(timer);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [finishedCalls, visible, supported, infoError]);
@@ -1918,6 +1941,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
     }, [visible, gitOn, folderId, gitRepos, loadGitRepos]);
     const gitHere = gitStatus?.folderId === folderId && gitStatus.repo === gitRepo ? gitStatus : null;
     const gitResult = gitHere?.result ?? null;
+    const gitProblem = inSandbox && gitOn ? gitHere?.error ?? reposHere?.error ?? null : null;
     gitComputeStoppedRef.current = Boolean(gitResult?.computeStopped === true);
     // While a repository's status loads (another repository was picked), the
     // git tabs stay: hiding them moved the tree under the pointer, and the
@@ -1998,9 +2022,10 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
     React.useEffect(() => {
         if (!visible || gitTab !== "history" || !gitKey) return;
         const shown = gitLogsRef.current[gitKey];
-        if (shown && (shown.loading || (shown.commits && shown.head === gitHead))) return;
+        if (shown && (shown.loading || (shown.commits && !shown.error && shown.head === gitHead))) return;
         loadGitLog(folderId, gitRepo, gitHead);
-    }, [visible, gitTab, gitKey, gitHead, loadGitLog]);
+        // In the sandbox: after an error, the next answer about the status asks again.
+    }, [visible, gitTab, gitKey, gitHead, loadGitLog, inSandbox ? gitHere?.ask : null]);
     // Older commits load by themselves when the end of the list scrolls into view.
     const loadOlder = React.useRef(null);
     loadOlder.current = () => {
@@ -2293,6 +2318,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
             rows.push(h("div", { key: "__error", className: `ps-ws-row is-error${gone ? " is-gone" : ""}`, style: { paddingLeft: 8 + depth * 14 } }, text));
             return rows;
         }
+        if (state.error && liveFolders.current.includes(fid)) rows.push(h("div", { key: "__error", className: "ps-ws-row is-error", style: { paddingLeft: 8 + depth * 14 } }, workspaceErrorText(state.error)));
         if (state.entries.length === 0) rows.push(h("div", { key: "__empty", className: "ps-ws-row is-muted", style: { paddingLeft: 22 + depth * 14 } }, "Empty"));
         for (const entry of state.entries) {
             const entryPath = joinPath(path, entry.name);
@@ -2651,7 +2677,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
             stopped ? h("div", { className: "ps-ws-git-note", role: "status" },
                 `${stopped === "merge" ? "A merge" : "A rebase"} stopped: ${conflicts.length === 1 ? "1 file has a conflict" : `${conflicts.length} files have conflicts`}.`) : null,
             gitResult?.sinceError ? h("div", { className: "ps-ws-row is-error" }, gitResult.sinceError) : null,
-            gitHere?.error ? h("div", { className: "ps-ws-row is-error" }, workspaceErrorText(gitHere.error)) : null,
+            gitHere?.error && !inSandbox ? h("div", { className: "ps-ws-row is-error" }, workspaceErrorText(gitHere.error)) : null,
             h("div", { className: "ps-ws-git-list", "aria-label": "Changed files", onKeyDown: onGitListKeys },
                 !gitResult ? h("div", { className: "ps-ws-row is-muted" }, "Loading the changes…") : null,
                 gitResult && files.length === 0 && !gitResult?.sinceError
@@ -3147,6 +3173,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
         // The reason is the tooltip of "Git off". A finger gets no tooltip, so on a touch screen it is text.
         folder && gitOn && gitResult?.repo && gitResult.available === false && gitResult.computeStopped !== true && gitResult.reason
             ? h("div", { className: "ps-ws-git-off-reason" }, gitResult.reason) : null,
+        gitProblem ? h("div", { className: "ps-ws-git-problem", role: "status" }, gitProblem.message === NO_GIT_ANSWER ? NO_GIT_ANSWER : `Git: ${workspaceErrorText(gitProblem)}`) : null,
         h("div", {
             className: "ps-ws-main",
             ref: mainRef,

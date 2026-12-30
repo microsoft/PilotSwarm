@@ -11760,6 +11760,7 @@ textarea.ps-link-input {
 }
 .ps-ws-git-off-reason { display: none; padding: 4px 12px; border-bottom: 1px solid var(--ps-border); color: var(--ps-muted); font-size: 11.5px; line-height: 1.4; }
 @media (max-width: 720px), (pointer: coarse) { .ps-ws-git-off-reason { display: block; } }
+.ps-ws-git-problem { padding: 4px 12px; border-bottom: 1px solid var(--ps-border); color: var(--ps-code-invalid, var(--ps-foreground)); font-size: 11.5px; line-height: 1.4; }
 .ps-ws-spacer { flex: 1; }
 .ps-ws-busy { color: var(--ps-muted); font-size: 11.5px; margin-right: 4px; }
 .ps-ws-pill {
