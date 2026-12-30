@@ -905,7 +905,7 @@ export class PilotSwarmWorker {
                     ? identityMcpRelaySendFor(this._identityUserDelegation) : null,
                 runAsMeAgentEligibility: (agent: { name: string; packageId?: string | null; identityId?: string | null }) => this.runAsMeAgentEligibility(agent),
                 deploymentMcpNames: this._deploymentMcpNames,
-                mcpCanonicalServerId: (name: string, sources?: readonly CapabilitySource[]) => this.mcpCanonicalServerId(name, sources),
+                mcpCanonicalServerId: (name: string, sources?: readonly CapabilitySource[], packageId?: string | null) => this.mcpCanonicalServerId(name, sources, packageId),
                 provider: options.provider,
                 modelProviders: this._modelProviders ?? undefined,
                 turnTimeoutMs: this.config.turnTimeoutMs,
@@ -3332,16 +3332,41 @@ export class PilotSwarmWorker {
      * The trusted canonical id of a server a session may hold: a deployment server's own name, a package server's
      * "pkg:<packageId>/<name>" (from the loaded catalog, else the published capability source that defines it), or null
      * (no row can be declared for it, or its rows failed validation after a catalog change): such a server is offered no
-     * methods.
+     * methods. `packageId`: the package whose definition the session holds; two packages may export one name, so the name
+     * alone does not say which. A pinned revision's servers follow its package's rows.
      */
-    mcpCanonicalServerId(name: string, sources?: readonly CapabilitySource[]): string | null {
-        let id = this._mcpCanonicalIds.get(name) ?? null;
+    mcpCanonicalServerId(name: string, sources?: readonly CapabilitySource[], packageId?: string | null): string | null {
+        let id = packageId && !this._deploymentMcpNames.has(name) ? mcpCanonicalServerId(name, this._pinnedPackageOrigin(packageId) ?? packageId)
+            : this._mcpCanonicalIds.get(name) ?? null;
         if (id === null && !this._deploymentMcpNames.has(name)) {
             const source = (sources ?? this._getCapabilitySources()).find((candidate) => candidate.source !== "static" && candidate.packageId
                 && Object.hasOwn(candidate.mcpServers ?? {}, name));
             id = source?.packageId ? mcpCanonicalServerId(name, source.packageId) : null;
         }
         return id !== null && !this._mcpUnpublishedServers.has(id) ? id : null;
+    }
+
+    /** The package a pinned revision belongs to; null for any other package id. */
+    private _pinnedPackageOrigin(packageId: string): string | null {
+        for (const provenance of this._packageDirOwners.values()) {
+            if (provenance.packageId === packageId) return provenance.pinnedOf ?? null;
+        }
+        return null;
+    }
+
+    /** Every loaded server by canonical id: the deployment's, and each active package's own definition. */
+    private _mcpCatalogServers(): Array<{ id: string; name: string; cfg: any; deployment: boolean }> {
+        const out: Array<{ id: string; name: string; cfg: any; deployment: boolean }> = [];
+        for (const [name, cfg] of Object.entries(this._loadedMcpServers)) {
+            if (this._deploymentMcpNames.has(name)) out.push({ id: mcpCanonicalServerId(name, null), name, cfg, deployment: true });
+        }
+        for (const [packageId, servers] of this._agentPackageMcpServersByPackage) {
+            if (this._pinnedPackageOrigin(packageId) !== null) continue;
+            for (const [name, cfg] of Object.entries(servers)) {
+                if (!this._deploymentMcpNames.has(name)) out.push({ id: mcpCanonicalServerId(name, packageId), name, cfg, deployment: false });
+            }
+        }
+        return out;
     }
 
     /**
@@ -3354,20 +3379,18 @@ export class PilotSwarmWorker {
     private _publishMcpPolicy(phase: "startup" | "refresh"): void {
         const catalog: Record<string, McpTransportBinding> = {};
         const failed: string[] = [];
-        for (const [name, cfg] of Object.entries(this._loadedMcpServers)) {
-            const id = this._mcpCanonicalIds.get(name);
-            if (!id) continue;
-            try { catalog[id] = mcpTransportBindingOf(cfg, this._mcpCredentialTargets.get(name)); }
+        const servers = this._mcpCatalogServers();
+        for (const { id, name, cfg, deployment } of servers) {
+            try { catalog[id] = mcpTransportBindingOf(cfg, deployment ? this._mcpCredentialTargets.get(name) : undefined); }
             catch (error) { failed.push(`${id}: ${(error as Error).message}`); }
         }
         // Every catalog server's membership is published with it: a deployment server's identityContexts, a package
         // server's the default identity. Every call checks it again (mcpToolIdentityDecision).
         const defaultId = identityRegistry().defaultIdentity().id;
         const members: Record<string, string[]> = {};
-        for (const [name] of Object.entries(this._loadedMcpServers)) {
-            const id = this._mcpCanonicalIds.get(name);
-            if (!id || !catalog[id]) continue;
-            members[id] = [...(this._deploymentMcpNames.has(name) ? this._mcpIdentityContexts.get(name) ?? [defaultId] : [defaultId])];
+        for (const { id, name, deployment } of servers) {
+            if (!catalog[id]) continue;
+            members[id] = [...(deployment ? this._mcpIdentityContexts.get(name) ?? [defaultId] : [defaultId])];
         }
         try {
             if (failed.length) throw new Error(`MCP catalog definitions are invalid: ${failed.join(" ")}`);
@@ -3377,9 +3400,7 @@ export class PilotSwarmWorker {
             if (phase === "startup") throw error;
             console.error("[PilotSwarmWorker] MCP policy not published after a catalog change; the last valid one keeps serving.");
             this._mcpUnpublishedServers.clear();
-            for (const [name] of Object.entries(this._loadedMcpServers)) {
-                const id = this._mcpCanonicalIds.get(name);
-                if (!id) continue;
+            for (const { id } of servers) {
                 const binding = catalog[id];
                 if (!binding || mcpPublishedBinding(id)?.fingerprint !== mcpTransportBindingFingerprint(binding)) this._mcpUnpublishedServers.add(id);
             }

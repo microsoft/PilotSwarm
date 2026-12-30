@@ -17,7 +17,9 @@
 import { IDENTITY_DENIED_TOOLS, identityToolRoute, type IdentityToolFlags, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
 import { createHash } from "node:crypto";
 import { mcpAllowlistAdmits, type McpAllowlistAgent } from "./mcp-loader.js";
-import { identityRegistry, mcpCanonicalServerId, mcpDeclaredToolNames, mcpServerServes, mcpToolIdentityDeclaration, toolIdentityDeclaration } from "./identity-registry.js";
+import { mcpExecutorRoute } from "./mcp-dispatch.js";
+import { mcpToolIdentityDecision } from "./tool-identity-check.js";
+import { identityRegistry, mcpCanonicalServerId, mcpDeclaredToolNames, mcpPublishedBinding, mcpServerServes, toolIdentityDeclaration } from "./identity-registry.js";
 
 export interface RunAsMeAgentDef extends McpAllowlistAgent {
     /** The agent's declared tools; absent or null means none declared. */
@@ -131,12 +133,17 @@ function rowAdmits(name: string, agent: RunAsMeAgentDef, id: string): boolean | 
 
 /**
  * Whether a server serves this registered identity with at least one of the methods it offers (its declared methods, within
- * the configured ones). A server that offers none is off for every identity alike, so it says nothing about this one.
+ * the configured ones) that it admits and can run: an HTTP server also needs a credential route for the identity the method
+ * runs as, as the dispatch gate does. A server that offers none is off for every identity alike, so it says nothing about this one.
  */
 function serverAdmits(server: string, id: string, configured?: readonly string[]): boolean {
+    const binding = mcpPublishedBinding(server)?.binding;
     const any = !configured || configured.includes("*");
     const methods = mcpDeclaredToolNames(server).filter((tool) => any || configured.includes(tool));
-    return mcpServerServes(server, id) && (methods.length === 0 || methods.some((tool) => mcpToolIdentityDeclaration(server, tool)?.visibleTo.includes(id)));
+    return mcpServerServes(server, id) && (methods.length === 0 || methods.some((tool) => {
+        const decision = mcpToolIdentityDecision({ server, tool, callerIdentityId: id });
+        return decision.ok && (binding?.transport !== "http" || mcpExecutorRoute(binding, decision.runAsIdentityId, server).kind !== "refused");
+    }));
 }
 
 /** Today's answer: the identity tool route, the rows of the tools and the deployment MCP catalog. */

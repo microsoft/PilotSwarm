@@ -278,8 +278,9 @@ session and the status, never the token, the address or the content.
 
 ## Delegated tools and credentials
 
-An owner-bound tree never mixes identities. Every outbound authenticated call uses
-your token, through the token broker. A deployment tool that would use the
+An owner-bound tree never mixes identities. A tool that runs as you uses your token,
+through the token broker; the deployment decides, for each tool, which identity it
+runs as and who may call it. A deployment tool that would use the
 deployment's own credential is refused with `IDENTITY_USER_AUTH_UNAVAILABLE`,
 unless the identity is on the declared contract and the deployment lists it for
 that tool. Tree-local tools (canvas, tree facts,

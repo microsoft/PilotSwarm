@@ -95,6 +95,8 @@ export function nextCapabilityState(state: CapabilityState, sourceId: string, ar
 export function bindCapabilities(sources: CapabilitySource[], owner: FeatureOwner | null, selections: CapabilitySelection[],
     originalTools: Tool<any>[], originalMcp: Record<string, any>, agent: McpAllowlistAgent | null, strict = false) {
     const tools: Tool<any>[] = []; const mcpServers: Record<string, any> = Object.create(null); const unavailable: string[] = [];
+    /** The package each package server comes from. */
+    const mcpPackages: Record<string, string> = Object.create(null);
     const toolNames = new Set(originalTools.map(t => t.name)); const mcpNames = new Set(Object.keys(originalMcp));
     const bound: Array<{ sourceId: string; revision: string; tools: string[]; mcpServers: string[] }> = [];
     for (const selection of selections) {
@@ -138,11 +140,11 @@ export function bindCapabilities(sources: CapabilitySource[], owner: FeatureOwne
         }
         if (problem) { if (strict) throw new Error(problem); unavailable.push(selection.sourceId); continue; }
         for (const tool of selectedTools) { tools.push(tool); toolNames.add(tool.name); }
-        Object.assign(mcpServers, selectedMcp); Object.keys(selectedMcp).forEach(n => mcpNames.add(n));
+        Object.assign(mcpServers, selectedMcp); Object.keys(selectedMcp).forEach(n => { mcpNames.add(n); if (source.source !== "static" && source.packageId) mcpPackages[n] = source.packageId; });
         bound.push({ sourceId: source.id, revision: source.revision,
             tools: [...selection.tools].sort(), mcpServers: [...selection.mcpServers].sort() });
     }
-    return { tools, mcpServers, unavailable, fingerprint: capabilityHash(bound) };
+    return { tools, mcpServers, mcpPackages, unavailable, fingerprint: capabilityHash(bound) };
 }
 
 /** PilotSwarm built-ins: they run as the default identity, callable from it unless toolScopeOverrides says otherwise (identity-registry.ts). */

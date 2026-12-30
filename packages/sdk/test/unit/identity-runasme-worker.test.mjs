@@ -18,7 +18,7 @@ import path from "node:path";
 import { PilotSwarmWorker } from "../../dist/worker.js";
 import { SessionManager, packageAgentKey } from "../../dist/session-manager.js";
 import { IdentitySessionError, IDENTITY_SESSION_DENIED } from "../../dist/identity-sessions.js";
-import { declareMcpToolIdentities, declareToolIdentity, LEGACY_RESTRICTED_SESSION_POLICY, validateToolIdentityDeclarations } from "../../dist/identity-registry.js";
+import { declareMcpToolIdentities, declareToolIdentity, mcpPublishedBinding, LEGACY_RESTRICTED_SESSION_POLICY, validateToolIdentityDeclarations } from "../../dist/identity-registry.js";
 import { PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../dist/builtin-tool-names.js";
 import { identityAgentLimit } from "../../dist/identity-eligibility.js";
 import { declareTestMcpMethods, declareTestTools, identityRegistryFor } from "../helpers/identity-registry.mjs";
@@ -327,5 +327,44 @@ test("two deployment agents of one name: the list shows the one a bare name star
         assert.equal(identityAgentLimit(worker.runAsMeEligibilitySnapshot(), "deployment:twin", "default") !== null, limited);
         const spawn = (namespace) => manager.assertRunAsMeChildAgent("root", { name: "twin", namespace }).then(() => true, (err) => err.code !== IDENTITY_SESSION_DENIED);
         assert.deepEqual([await spawn("a"), await spawn("b")], [!limited, limited]);
+    }
+});
+
+test("an identity whose calls a server cannot run is not eligible for an agent that names it", (t) => {
+    const worker = workerWithRows(t);
+    const blockers = (identityId) => worker.runAsMeAgentEligibility({ name: "shared", identityId }).blockers.map((b) => b.name);
+    assert.deepEqual([blockers("default"), blockers("user")], [[], []], "a public server runs anyone's call");
+    // The deployment's own header, and no credential target for the user: the dispatch gate refuses the user's calls.
+    worker._loadedMcpServers.wiki.headers = { Authorization: "Bearer example" };
+    worker._publishMcpPolicy("startup");
+    assert.deepEqual([blockers("default"), blockers("user")], [[], ["wiki"]]);
+});
+
+test("two packages export one server name: each agent's server keeps its own definition, rows and answer", async (t) => {
+    const kit = (id) => plugin(id, { mcp: { lookup: { type: "http", url: `https://${id}.example.com/mcp`, tools: ["read"] } },
+        agents: [["reviewer.agent.md", "schemaVersion: 2\nversion: 1.0.0\nname: reviewer\nmcpServers: [lookup]"]] });
+    const dirs = { one: kit("one"), two: kit("two") };
+    for (const allowed of ["one", "two"]) {
+        identityRegistryFor(t, true, { userSession: { ...LEGACY_RESTRICTED_SESSION_POLICY } });
+        const row = (id) => ({ tools: { read: { visibleTo: id === allowed ? ["default"] : [], runAs: "default" } } });
+        declareMcpToolIdentities({ "pkg:one/lookup": row("one"), "pkg:two/lookup": row("two") });
+        const worker = new PilotSwarmWorker({ sessionStateDir: path.join(tmp("ps-raw-state-"), "session-state"), workerNodeId: "test-kits" });
+        worker._packageDirOwners = new Map(Object.entries(dirs).map(([id, dir]) => [path.resolve(dir), { packageId: id, scope: "shared", owner: null }]));
+        worker._resetLoadedPluginState();
+        worker.config.pluginDirs = Object.values(dirs);
+        worker._loadPlugins();
+        worker._publishMcpPolicy("startup");
+        const configs = [];
+        const manager = managerFor(worker, tmp("ps-raw-home-"), configs, []);
+        manager.workerDefaults.mcpCanonicalServerId = (...args) => worker.mcpCanonicalServerId(...args);
+        manager.workerDefaults.runAsMeAgentEligibility = undefined;
+        manager.sessionCatalog.getSessionIdentity = async (id) => ({ mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" });
+        t.after(async () => { for (const id of [...manager.sessions.keys()]) await manager.dropWarmSession(id); });
+        for (const id of ["one", "two"]) {
+            assert.equal(mcpPublishedBinding(`pkg:${id}/lookup`).binding.url, `https://${id}.example.com/mcp`);
+            assert.equal(worker.runAsMeAgentEligibility({ name: "reviewer", packageId: id, identityId: "default" }).eligible, id === allowed);
+            await manager.getOrCreate(`s-${id}`, { toolNames: [], boundAgentName: "reviewer", boundAgentPackageId: id }, { turnIndex: 0 });
+            assert.deepEqual(Object.keys(configs.at(-1).mcpServers ?? {}), id === allowed ? ["lookup"] : [], "the session gets what the answer says");
+        }
     }
 });

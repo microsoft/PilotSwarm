@@ -679,7 +679,7 @@ export interface WorkerDefaults {
     /** Every server name the deployment defines — a package may not redefine one. Held BY REFERENCE. */
     deploymentMcpNames?: Set<string>;
     /** The trusted canonical id of a session's server (deployment "<name>", package "pkg:<packageId>/<name>"); null: no rows. */
-    mcpCanonicalServerId?: (name: string, sources?: readonly CapabilitySource[]) => string | null;
+    mcpCanonicalServerId?: (name: string, sources?: readonly CapabilitySource[], packageId?: string | null) => string | null;
     /**
      * @deprecated Use `modelProviders` instead. Kept for backwards compatibility.
      * Custom LLM provider config (BYOK). Passed to every session.
@@ -6349,16 +6349,20 @@ export class SessionManager {
             ? identityDiscoverySources(getSources(), capabilityToolVisible) : getSources();
         const identityDroppedMcpServers = new Set<string>();
         const mcpCanonicalIds = new Map<string, string | null>();
+        // The package a server's definition comes from: the bound agent's own, or the attached one's (two may share a name).
+        const mcpServerPackages = new Map<string, string>(boundAgentCopy?.packageId
+            ? [...agentOwnMcpNames].map(name => [name, boundAgentCopy!.packageId!] as const) : []);
         const canonicalMcpServerId = (server: string): string | null => {
             if (mcpCanonicalIds.has(server)) return mcpCanonicalIds.get(server)!;
             let id: string | null;
             try {
                 // The sources this session binds from: an attached published package's server is "pkg:<packageId>/<name>".
                 const sources = this.workerDefaults.getCapabilitySources?.() ?? [];
-                if (this.workerDefaults.mcpCanonicalServerId) id = this.workerDefaults.mcpCanonicalServerId(server, sources);
+                if (this.workerDefaults.mcpCanonicalServerId) id = this.workerDefaults.mcpCanonicalServerId(server, sources, mcpServerPackages.get(server));
                 else if (!this.workerDefaults.deploymentMcpNames || this.workerDefaults.deploymentMcpNames.has(server)) id = server;
                 else {
-                    const source = sources.find(candidate => candidate.source !== "static" && candidate.packageId
+                    const from = mcpServerPackages.get(server);
+                    const source = sources.find(candidate => candidate.source !== "static" && candidate.packageId && (!from || candidate.packageId === from)
                         && Object.hasOwn(candidate.mcpServers ?? {}, server));
                     id = source?.packageId ? mcpCanonicalServerIdFor(server, source.packageId) : null;
                 }
@@ -6430,7 +6434,7 @@ export class SessionManager {
         // "user" context (never a cluster-only server or a published package's server), and the selected tools the manifest
         // lets its caller run (ASME-ATTACH). Its Workflow and agent-step bindings attach nothing, as before.
         const identityOwnSelections = identityRestricted && !agentBinding && !workflowBinding;
-        const attached = isServiceSession || isTunerSession || (identityRestricted && !identityOwnSelections) || agentCeiling ? { tools: [], mcpServers: {}, unavailable: [], fingerprint: "" }
+        const attached = isServiceSession || isTunerSession || (identityRestricted && !identityOwnSelections) || agentCeiling ? { tools: [], mcpServers: {}, mcpPackages: {}, unavailable: [], fingerprint: "" }
             : bindCapabilities(getSources(), capabilityOwner,
                 identityOwnSelections ? identityMcpSelections(selections, getSources(), this.workerDefaults.mcpIdentityContexts, mcpServerCaller,
                     (sourceId, name) => capabilityToolDecision(name, getSources().find(source => source.id === sourceId)?.tools.get(name)).ok)
@@ -6511,6 +6515,10 @@ export class SessionManager {
             });
             return wrapped;
         });
+        for (const [server, packageId] of Object.entries(attached.mcpPackages)) {
+            mcpServerPackages.set(server, packageId);
+            mcpCanonicalIds.delete(server);
+        }
         Object.assign(effectiveMcpServers, attached.mcpServers);
         keepContextMcpServers();
         if (agentCeiling) {
@@ -9853,14 +9861,14 @@ export class SessionManager {
      * The refusal for starting `name` in an owner-bound tree, or null when the worker finds that copy eligible. Every path
      * (portal create, named spawn, bind) uses this one check and this one error.
      */
-    private _runAsMeAgentRefusal(name: string, packageId: string | null, identityId: string | null): IdentitySessionError | null {
+    private _runAsMeAgentRefusal(name: string, packageId: string | null, identityId: string | null, shown = name): IdentitySessionError | null {
         const check = this.workerDefaults.runAsMeAgentEligibility;
         const result = check ? check({ name, packageId, ...(identityId ? { identityId } : {}) }) : null;
         if (result?.eligible) return null;
         const why = !check ? "This worker cannot check which agents this identity may use."
-            : !result ? `This worker does not have the agent ${name}.`
+            : !result ? `This worker does not have the agent ${shown}.`
             : runAsMeBlockerSummary(result.blockers);
-        return new IdentitySessionError(`This identity is not available for ${name}. ${why}`, IDENTITY_SESSION_DENIED, 400);
+        return new IdentitySessionError(`This identity is not available for ${shown}. ${why}`, IDENTITY_SESSION_DENIED, 400);
     }
 
     /**
@@ -9868,15 +9876,15 @@ export class SessionManager {
      * session's identity cannot be used by it. An identity whose policy says agents: "eligible" must be found eligible; for
      * any other one only a tool or server that leaves it out refuses. With one identity registered there is nothing to check.
      */
-    private async _agentIdentityRefusal(sessionId: string, policy: IdentitySessionPolicy, name: string, packageId: string | null): Promise<IdentitySessionError | null> {
+    private async _agentIdentityRefusal(sessionId: string, policy: IdentitySessionPolicy, name: string, packageId: string | null, shown = name): Promise<IdentitySessionError | null> {
         const strict = policy.agents === "eligible";
         if (!strict) {
             try { if (identityRegistry().ids().length < 2) return null; } catch { return null; }
         }
         const identityId = await this._boundIdentityId(sessionId);
-        if (strict) return this._runAsMeAgentRefusal(name, packageId, identityId);
+        if (strict) return this._runAsMeAgentRefusal(name, packageId, identityId, shown);
         if (!identityId || this.workerDefaults.runAsMeAgentEligibility?.({ name, packageId, identityId })?.eligible !== false) return null;
-        return this._runAsMeAgentRefusal(name, packageId, identityId);
+        return this._runAsMeAgentRefusal(name, packageId, identityId, shown);
     }
 
     /**
@@ -9898,7 +9906,7 @@ export class SessionManager {
         if (!agent?.name) return;
         const restricted = await this._identityRestrictedSession(parentSessionId);
         const policy = await this._sessionIdentityPolicy(parentSessionId, restricted);
-        const refusal = await this._agentIdentityRefusal(parentSessionId, policy, exactAgentName(agent), agent.packageId ?? null);
+        const refusal = await this._agentIdentityRefusal(parentSessionId, policy, exactAgentName(agent), agent.packageId ?? null, agent.name);
         if (refusal) throw refusal;
     }
 
@@ -9933,7 +9941,7 @@ export class SessionManager {
         const parentRestricted = await this._identityRestrictedSession(parentSessionId);
         const parentSession = await this._sessionIdentityPolicy(parentSessionId, parentRestricted);
         if (agent?.name) {
-            const refusal = await this._agentIdentityRefusal(parentSessionId, parentSession, exactAgentName(agent), agent.packageId ?? null);
+            const refusal = await this._agentIdentityRefusal(parentSessionId, parentSession, exactAgentName(agent), agent.packageId ?? null, agent.name);
             if (refusal) throw refusal;
         }
         if (!parentSession.workflowBinding) {
