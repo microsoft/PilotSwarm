@@ -4,7 +4,7 @@
 // MCP_TOOL_UNDECLARED). These helpers declare the rows a deployment declares, and bind the tools of a stand-in package
 // source the way a worker binds a package it loaded itself.
 import {
-    declareMcpToolIdentities, declareToolIdentity, markPackageTool, sealIdentityRegistry, validateToolIdentityDeclarations,
+    declareMcpToolIdentities, declareToolIdentity, markPackageTool, sealIdentityRegistry, setMcpPackagesInService, validateToolIdentityDeclarations,
 } from "../../src/identity-registry.ts";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../src/builtin-tool-names.ts";
 
@@ -36,7 +36,7 @@ export function bindToolInventory({ tools = [], packageTools = {} } = {}) {
 
 /**
  * Stand-in package sources given to a started worker: mark their tools with the package origin, declare their tool and
- * MCP rows, and bind them together with the worker's own inventory. A package refresh of the worker binds its own
+ * MCP rows, put them in service, and bind them together with the worker's own inventory. A package refresh of the worker binds its own
  * inventory again, so call this again after one.
  */
 export function bindPackageSources(worker, ...sources) {
@@ -48,6 +48,8 @@ export function bindPackageSources(worker, ...sources) {
         declareMcpRows(Object.fromEntries(Object.entries(source.mcpServers)
             .map(([name, server]) => [`pkg:${source.packageId}/${name}`, server.tools])));
         packageTools[source.packageId] = [...source.tools.keys()];
+        worker._packageDirOwners.set(`/stand-in/${source.packageId}`, { packageId: source.packageId, scope: source.scope, owner: source.owner ?? null });
     }
+    setMcpPackagesInService([...worker._packageDirOwners.values()].map((owner) => owner.packageId));
     validateToolIdentityDeclarations({ ...inventory, packageTools });
 }
