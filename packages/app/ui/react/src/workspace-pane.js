@@ -31,6 +31,8 @@ const STOPPED_POLL_MS = 60_000;
 // In a sandbox, each Git question is a few commands that the server writes down, so the timer asks less often. What the person
 // does here and the end of a turn ask at once.
 const SANDBOX_GIT_POLL_MS = 60_000;
+// How many of its folders the tab asks for at the same time.
+const LIVE_LISTS = 4;
 const NO_GIT_ANSWER = "Git gave no answer. Press Refresh to ask again.";
 // A sandbox that starts: how often the tab looks if it runs, and how long it goes on.
 const WAKING_POLL_MS = 2_000;
@@ -43,6 +45,7 @@ const CODES = {
     EXISTS: "WORKSPACE_FILES_EXISTS",
     TOO_LARGE: "WORKSPACE_FILES_TOO_LARGE",
     ASLEEP: "WORKSPACE_FILES_ASLEEP",
+    FOLDER_UNKNOWN: "WORKSPACE_FILES_FOLDER_UNKNOWN",
     NOT_FOUND: "WORKSPACE_FILES_NOT_FOUND",
     NOT_EMPTY: "WORKSPACE_FILES_NOT_EMPTY",
     READ_ONLY: "WORKSPACE_FILES_READ_ONLY",
@@ -164,6 +167,12 @@ export function zipNote(result) {
     return `${count} ${count === 1 ? "file" : "files"}${skipped}`;
 }
 
+/** A folder on the disk of a sandbox, with its `instance` in the ID: the folder of another sandbox is another folder here. */
+const withInstance = (folder) => (folder.inSandbox && folder.instance ? { ...folder, id: `${folder.id}\u0001${folder.instance}` } : folder);
+const idOnServer = (id) => (typeof id === "string" ? id.split("\u0001")[0] : id);
+/** Characters that nobody sees, or that turn the text around, as their code. */
+const visibleName = (name) => name.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
 /** What to tell the person about a failed call. */
 export function workspaceErrorText(error) {
     const code = error?.code;
@@ -180,7 +189,7 @@ export function workspaceErrorText(error) {
         case CODES.ROOT_UNAVAILABLE: return "This portal does not serve this folder.";
         case CODES.TIMEOUT: return "The folder did not answer in time.";
         case CODES.OUTSIDE: return "This points outside the folder, so it cannot be opened here.";
-        case CODES.BUSY: return "The folder is busy. Try again in a moment.";
+        case CODES.BUSY: return error.fromSandbox && error.message ? `${error.message[0].toUpperCase()}${error.message.slice(1).replace(/\.$/, "")}.` : "The folder is busy. Try again in a moment.";
         default: return error?.message || String(error || "Something went wrong.");
     }
 }
@@ -818,16 +827,18 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
     const liveAskedAt = React.useRef(0);
     const call = React.useCallback(async (request) => {
         let result;
+        const isLive = liveFolders.current.includes(request?.folder);
+        const sent = isLive ? { ...request, folder: idOnServer(request.folder) } : request;
         try {
             // In a sandbox, Git runs as a command and needs an ID. A request that is sent again keeps it, so a checkout runs once.
-            result = await transport.sessionWorkspaceFiles(sessionId, request?.op === "git" ? { ...request, operationId: randomUuid() } : request);
+            result = await transport.sessionWorkspaceFiles(sessionId, request?.op === "git" ? { ...sent, operationId: randomUuid() } : sent);
             // Git in the sandbox can say "no answer" inside its answer. That is an error, and not an empty list.
-            if (request?.op === "git" && liveFolders.current.includes(request.folder) && (result?.available === false || result?.unavailable === true)) {
+            if (request?.op === "git" && isLive && (result?.available === false || result?.unavailable === true)) {
                 throw Object.assign(new Error(result.reason || NO_GIT_ANSWER), { code: result.computeStopped || result.unavailable ? CODES.ASLEEP : undefined });
             }
         } catch (error) {
-            if (error?.code === CODES.ASLEEP) readFolders.current?.({ quiet: true });
-            throw error;
+            if (error?.code === CODES.ASLEEP || (isLive && error?.code === CODES.FOLDER_UNKNOWN)) readFolders.current?.({ quiet: true });
+            throw isLive ? Object.assign(error, { fromSandbox: true }) : error;
         }
         if (["write", "mkdir", "move", "delete"].includes(request?.op)) setWrites((count) => count + 1);
         if (["write", "mkdir", "move", "delete"].includes(request?.op)
@@ -1034,18 +1045,26 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
     const loadFolders = React.useCallback(async ({ quiet = false } = {}) => {
         if (!supported || !sessionId) return null;
         try {
-            const result = await transport.listSessionWorkspaceFolders(sessionId);
+            const answer = await transport.listSessionWorkspaceFolders(sessionId);
+            const result = { ...answer, folders: answer.folders.map(withInstance) };
             const saved = restoring.current?.sessionId === sessionId ? restoring.current.view : null;
             setInfo(result);
             setInfoError(null);
             setFolderId((current) => {
                 if (result.folders.some((f) => f.id === current)) return current;
+                const successor = current && result.folders.find((f) => f.inSandbox && idOnServer(f.id) === idOnServer(current));
+                if (successor) return successor.id;
                 const remembered = saved?.folderId ? result.folders.find((f) => f.id === saved.folderId && f.available) : null;
                 return remembered?.id ?? (result.folders.find((f) => f.available) ?? result.folders[0])?.id ?? null;
             });
             return result;
         } catch (error) {
             if (!quiet) setInfoError(error);
+            else if ([403, 404].includes(Number(error?.status)) && liveFolders.current.length > 0) {
+                // The person may not see the sandbox any more: everything goes, and the reason shows.
+                openToken.current += 1;
+                setLoadedSession(null);
+            }
         }
         return null;
     }, [supported, transport, sessionId]);
@@ -1194,6 +1213,34 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
         pendingTreeTop.current = { folderId, top: Number(entry?.treeTop) || 0 };
         restoredFor.current = sessionId;
     }, [info, sessionId, folderId, loadDir, openFile]);
+
+    // The folder on the disk of a sandbox went away, or it is the one of another sandbox now: nothing of the old one stays.
+    const liveBefore = React.useRef([]);
+    React.useEffect(() => {
+        if (!info) return;
+        const lost = liveBefore.current.filter((id) => !info.folders.some((f) => f.id === id));
+        liveBefore.current = liveFolders.current;
+        if (!lost.length) return;
+        const isLost = (key) => lost.some((id) => key === id || key.startsWith(`${id}\u0000`));
+        const keep = (map) => Object.fromEntries(Object.entries(map).filter(([key]) => !isLost(key)));
+        for (const set of [setDirs, setRecent, setGitLogs, setGitCommits, setGitPicks, setGitRepos, setGitRepoOf]) set(keep);
+        setExpanded((previous) => new Set([...previous].filter((key) => !isLost(key))));
+        if (diffRef.current && isLost(diffRef.current.folderId)) closeDiff();
+        if (gitStatus && isLost(gitStatus.folderId)) {
+            setGitSince(null);
+            setGitStatus(null);
+            setGitCompare(null);
+        }
+        if (!fileRef.current || !isLost(fileRef.current.folderId)) return;
+        const entry = readWorkspaceView(sessionId)?.folders?.[folderId];
+        if (typeof entry?.file === "string") openFile(folderId, entry.file, { remembered: true });
+        else {
+            openToken.current += 1;
+            setCompare(null);
+            setFile(null);
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [info]);
 
     // Save the view as it changes (not before the saved one is applied).
     React.useEffect(() => {
@@ -1413,8 +1460,10 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
         if (shouldPollGit && gitComputeStoppedRef.current) {
             lastStoppedGitCheckRef.current = now;
         }
+        const waiting = [...new Set(keys)];
+        const lane = async () => { while (waiting.length) await loadDir(folderId, waiting.shift().slice(folderId.length + 1)); };
         await Promise.all([
-            ...[...new Set(keys)].map((key) => loadDir(folderId, key.slice(folderId.length + 1))),
+            ...Array.from({ length: latest?.inSandbox ? LIVE_LISTS : waiting.length }, lane),
             shouldPollGit
                 ? loadGitStatus(folderId, gitSinceRef.current, gitRepoRef.current)
                 : null,
@@ -1744,10 +1793,16 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
         const live = (side) => side?.rev === "WORKTREE" || side?.rev === "INDEX";
         if (shownDiff && !shownDiff.loading && !shownDiff.error && (live(shownDiff.left) || live(shownDiff.right))) openDiff(shownDiff, { quiet: true });
         const current = fileRef.current;
-        if (!current || current.kind !== "text" || noAnswer) return;
+        // The time of a file in a sandbox has whole seconds only. So after a click or a turn, the file itself is read again.
+        const isReread = inSandbox && !timed;
+        if (!current || noAnswer) return;
+        if (current.kind !== "text") {
+            if (isReread && current.kind !== "loading" && !diffRef.current) openFile(current.folderId, current.path);
+            return;
+        }
         try {
-            const stat = await call({ op: "stat", folder: current.folderId, path: current.path });
-            if (!stat.etag || stat.etag === current.diskEtag) return;
+            const stat = isReread ? null : await call({ op: "stat", folder: current.folderId, path: current.path });
+            if (stat && (!stat.etag || stat.etag === current.diskEtag)) return;
             if (!current.dirty) {
                 const again = await call({ op: "read", folder: current.folderId, path: current.path });
                 const read = readText(bytesFromBase64(again.contentBase64));
@@ -1756,6 +1811,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
                     return;
                 }
                 const text = read.text;
+                if (isReread && text === current.text) return;
                 setFile((latest) => (latest && latest.folderId === current.folderId && latest.path === current.path && !latest.dirty
                     ? { ...latest, text, baseText: text, bom: read.bom, crlf: read.crlf, etag: again.etag, diskEtag: again.etag, docKey: `${latest.docKey}^` }
                     : latest));
@@ -1763,10 +1819,11 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
             } else {
                 setFile((latest) => (latest && latest.folderId === current.folderId && latest.path === current.path ? { ...latest, diskEtag: stat.etag, changedOnDisk: true } : latest));
             }
-        } catch {
+        } catch (error) {
             // Gone or unreadable: the next open shows why.
+            if (isReread && ![CODES.ASLEEP, CODES.NOT_FOUND, CODES.FOLDER_UNKNOWN].includes(error?.code)) fail(error);
         }
-    }, [refresh, loadFolders, call, say, openFile, openDiff, isSandboxed, onlyLook, inSandbox, noAnswer]);
+    }, [refresh, fail, loadFolders, call, say, openFile, openDiff, isSandboxed, onlyLook, inSandbox, noAnswer]);
     // One check at a time: on a folder that hangs, checks would pile up.
     const checking = React.useRef(false);
     // In a sandbox, the next check can be a minute away: what happens during a check is asked right after it.
@@ -2393,7 +2450,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
                 } : undefined,
             }, dir ? (open ? "▾" : "▸") : ""),
             h("span", { className: "ps-ws-row-icon", "aria-hidden": true }, h(Icon, { d: dir ? FOLDER : FILE, size: 13 })),
-            h("span", { className: `ps-ws-row-name${gitLetter ? ` is-git-${gitLetter}` : ""}` }, entry.name),
+            h("span", { className: `ps-ws-row-name${gitLetter ? ` is-git-${gitLetter}` : ""}` }, visibleName(entry.name)),
             hasDraft ? h("span", { className: "ps-ws-draft-dot", title: "Unsaved changes" }) : null,
             agentEditing.has(key)
                 ? h("span", { className: "ps-ws-agent-dot is-live", title: "The agent is editing this" })
@@ -2882,7 +2939,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
         if (file.kind === "error") return h("div", { className: "ps-ws-message is-error" }, workspaceErrorText(file.error));
         if (file.kind === "toolarge") {
             return h("div", { className: "ps-ws-message" },
-                `${file.name} is ${formatBytes(file.size)}. Files over ${formatBytes(info.maxBytes)} cannot be opened or downloaded here.`);
+                !Number.isFinite(file.size) ? `${file.name} is too large to open or download here.` : `${file.name} is ${formatBytes(file.size)}. Files over ${formatBytes(info.maxBytes)} cannot be opened or downloaded here.`);
         }
         if (file.kind === "image") {
             return h("div", { className: "ps-ws-image" },
@@ -3155,8 +3212,9 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
                 "aria-label": "Refresh",
                 onClick: () => {
                     gitComputeStoppedRef.current = false;
-                    if (folderId && gitOn) loadGitRepos(folderId);
-                    refresh({ forceGit: true });
+                    if (folderId && gitOn && !(inSandbox && gitRepos[folderId]?.error)) loadGitRepos(folderId);
+                    if (inSandbox) checkNow();
+                    else refresh({ forceGit: true });
                 },
             }, h(Icon, { d: REFRESH })),
             h("input", {
