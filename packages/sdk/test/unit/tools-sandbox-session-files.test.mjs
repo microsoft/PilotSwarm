@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createArtifactTools } from "../../dist/artifact-tools.js";
+import { loadsFromSandbox, readLoadFiles } from "../../dist/workspace-loads.js";
 import { SandboxSessionFiles, readArtifactInSandbox } from "../../dist/tools-sandbox-session-files.js";
 
 const FOLDERS = [{ name: "working", mountedAs: "work", path: "/ws/git/app", inSandbox: true }, { name: "deep", mountedAs: "deep", path: "/ws/git/app/mounted", inSandbox: false }, { name: "home", mountedAs: "home", path: "/ws/home/ana", inSandbox: false }];
@@ -96,4 +97,79 @@ test("write_artifact names the file after the path in the sandbox, and saves not
     const second = await write().then(JSON.parse, (error) => ({ error }));
     assert.notEqual(second.success, true);
     assert.deepEqual(saved, ["a.txt"]);
+});
+
+test("the start of a turn: the sandbox, this host when the sandbox never had the folder, or nothing with a reason", async () => {
+    const look = async (reader, at) => Buffer.from((await reader.bytes(at)).bytes).toString();
+    const file = "/ws/git/app/a.txt", from = (x) => x.files.atTurnStart(file, look);
+    const running = session();
+    assert.deepEqual([await from(running), running.starts.length], [{ from: "sandbox", value: "text" }, 0]);
+    assert.deepEqual(await running.files.atTurnStart("/ws/home/ana/a.txt", look), { from: "host" });
+    for (const x of [session({ state: "requested", last: null }), session({ state: "stopped", last: pod("deep", "home") }), session({ last: pod("deep", "home") })]) {
+        assert.deepEqual([await from(x), x.starts.length, x.asked], [{ from: "host" }, 0, []]);
+    }
+    const asleep = session({ state: "stopped" });
+    assert.deepEqual([await Promise.all([from(asleep), from(asleep)]), asleep.starts.length], [[{ from: "sandbox", value: "text" }, { from: "sandbox", value: "text" }], 1]);
+    const broken = session({ state: "stopped" });
+    broken.onStart = () => { throw new Error("no room"); };
+    for (let i = 0; i < 2; i++) assert.match((await from(broken)).reason, /only in the sandbox.*no room/);
+    assert.equal(broken.starts.length, 1, "a turn waits for one start only");
+    const silent = session({ listProfiles: async () => { throw new Error("away"); } });
+    assert.deepEqual([await from(silent), await silent.files.atTurnStart("/ws/home/ana/a.txt", look)], [{ from: "sandbox", value: "text" }, { from: "host" }]);
+    const other = session();
+    other.lifetimeId = "life-2";
+    assert.equal((await from(other)).from, "nowhere");
+});
+
+test("a file that was read in the sandbox before comes from this host only when the sandbox never started", async () => {
+    const from = (x) => x.files.atTurnStart("/ws/git/app/a.txt", async (reader, at) => Buffer.from((await reader.bytes(at)).bytes).toString(), { isFromSandbox: true });
+    const never = session({ state: "requested", last: null });
+    assert.deepEqual([await from(never), never.starts.length], [{ from: "host" }, 0]);
+    // The last start had other folders, or none.
+    const without = [{ computeState: "stopped", lastPodWorkspace: pod("deep") }, { computeState: "running", allocationId: "a1", podWorkspace: pod("deep") }, { computeState: "stopped", lastPodWorkspace: null, workspaceRevision: "", lastStoppedAt: new Date() }];
+    for (const change of without) {
+        const x = session({ state: "stopped" });
+        x.row = { ...x.row, ...change };
+        assert.deepEqual([await from(x), x.starts.length], [{ from: "sandbox", value: "text" }, 1]);
+    }
+});
+
+test("a start that takes too long does not hold the turn, and all looks have one limit together", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    const x = session({ state: "stopped" });
+    let started;
+    const waits = new Promise((resolve) => { started = resolve; });
+    x.onStart = () => {};
+    x.files._session.start = () => { started(); return new Promise(() => {}); };
+    const answer = x.files.atTurnStart("/ws/git/app/a.txt", async () => "never");
+    await waits;
+    t.mock.timers.tick(60_000);
+    assert.match((await answer).reason, /no answer within 60 seconds/);
+    const slow = session({ state: "stopped" });
+    slow.files._session.start = () => new Promise((resolve) => setTimeout(() => { slow.onStart(); resolve(); }, 40_000));
+    let isReading;
+    const reads = new Promise((resolve) => { isReading = resolve; });
+    const both = slow.files.atTurnStart("/ws/git/app/a.txt", () => { isReading(); return new Promise(() => {}); });
+    await new Promise(setImmediate);
+    t.mock.timers.tick(40_000);
+    await reads;
+    t.mock.timers.tick(20_000);
+    assert.match((await both).reason, /no answer within 60 seconds/);
+});
+
+test("a skill or an agent by path: the folder, its SKILL.md, and the words of today for what cannot be loaded", async () => {
+    const x = session(), folder = { root: "git", rootPath: "/ws/git", path: "/ws/git/app" };
+    const kinds = { skills: "folder", "skills/SKILL.md": "file", "a.agent.md": "file", "notes.txt": "file", link: "link" };
+    x.files._session.provider.files.stat = async ({ path }) => (kinds[path] ? { kind: kinds[path], size: 4, modifiedAt: 1 } : { problem: "not_found" });
+    x.files._session.provider.files.read = async ({ path, maxBytes }) => {
+        x.asked.push(maxBytes);
+        return kinds[path] === "file" ? (path === "notes.txt" ? { problem: "too_large" } : { bytes: Buffer.from(`text of ${path}`), modifiedAt: 1 }) : { problem: kinds[path] === "link" ? "link" : "not_found" };
+    };
+    const read = async (kind, path) => (await readLoadFiles([{ kind, absolute: `/ws/git/app/${path}`, folder }], { strictNoFollow: true, ...loadsFromSandbox(x.files, {}) }))[0];
+    const skill = { ok: true, realPath: "/ws/git/app/skills/SKILL.md", folder: "/ws/git/app/skills", content: "text of skills/SKILL.md" };
+    assert.deepEqual([await read("skill", "skills"), await read("skill", "skills/SKILL.md")], [skill, skill]);
+    assert.deepEqual(await read("agent", "a.agent.md"), { ok: true, realPath: "/ws/git/app/a.agent.md", content: "text of a.agent.md" });
+    const reasons = [["skill", "gone", "no such file or folder"], ["skill", "notes.txt", "a skill is a folder with a SKILL.md, or that SKILL.md file"], ["agent", "notes.txt", "larger than 64 KB"], ["agent", "link", "traverses a symbolic link"]];
+    for (const [kind, path, reason] of reasons) assert.deepEqual(await read(kind, path), { ok: false, reason });
+    assert.ok(x.asked.every((bytes) => bytes === 64 * 1024));
 });

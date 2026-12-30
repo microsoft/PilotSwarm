@@ -36,7 +36,7 @@ import { LiveTurnCoalescer } from "./live-turn.js";
 import { ShellOutputCoalescer } from "./shell-output-coalescer.js";
 import { STREAMING_EVENT_TYPES, TURN_RESULT_EXCLUDED_EVENT_TYPES } from "./turn-result-events.js";
 import { isRequiredWorkspaceExtra, mergeWorkspaceChange, sameWorkspace, validateManagedWorkspaceExtraNames, validateWorkspaceText } from "./workspace-check.js";
-import { attachedFoldersOf, parseSkillFile, readLoadFiles, resolveLoadPath } from "./workspace-loads.js";
+import { attachedFoldersOf, loadsFromSandbox, parseSkillFile, readLoadFiles, resolveLoadPath } from "./workspace-loads.js";
 import { findOverlappingWorkerRoots } from "./tools-sandbox-windows-path.js";
 import { formatLoadSkillResult, sessionCanReadWorkerDisk, SKILL_FOLDER_CAPABILITY_NOTICE } from "./skills.js";
 import { formatSandboxSkillNote } from "./tools-sandbox-skill-files.js";
@@ -1111,7 +1111,7 @@ export class ManagedSession {
      * named. It must sit in a folder attached for this turn; it is saved
      * relative to its root, so it survives moves.
      */
-    private async loadByPath(kind: "agent" | "skill", input: unknown): Promise<
+    private async loadByPath(kind: "agent" | "skill", input: unknown, caller: { signal?: AbortSignal; workflowStep?: string }): Promise<
         | { ok: true; name: string; absolute: string; description: string; body: string }
         | { ok: false; error: string }> {
         const services = this.config.capabilityServices;
@@ -1130,7 +1130,7 @@ export class ManagedSession {
         const [read] = await readLoadFiles(
             [{ kind, absolute: where.absolute, folder: where.folder }],
             isManaged
-                ? { strictNoFollow: true, windowsCaseCheck: this.config.toolsSandboxManaged?.sandboxOs === "windows" }
+                ? { strictNoFollow: true, windowsCaseCheck: this.config.toolsSandboxManaged?.sandboxOs === "windows", ...loadsFromSandbox(this.config.toolsSandboxManaged?.artifacts?.sandboxFiles, caller) }
                 : undefined,
         );
         if (!read?.ok) return { ok: false, error: `cannot load ${where.absolute}: ${read?.reason ?? "unreadable"}` };
@@ -3510,6 +3510,7 @@ export class ManagedSession {
                 return JSON.stringify(result);
             },
         });
+        const loadCaller = () => ({ ...(turnState.commands ? { signal: turnState.commands.signal } : {}), ...(opts?.workflowStep ? { workflowStep: opts.workflowStep } : {}) });
         const loadSkillTool = defineTool("load_skill", {
             ...(this.config.workspaceTools ? LOAD_SKILL_WITH_PATH_TOOL_SPEC : LOAD_SKILL_TOOL_SPEC),
             handler: async (args: { name?: string; path?: string; unload?: string }, invocation: any) => {
@@ -3519,7 +3520,7 @@ export class ManagedSession {
                         const dropped = await this.unloadByPath("skill", args.unload);
                         return dropped.ok ? `Unloaded skill "${args.unload}". It is no longer offered from the next turn.` : `Error: ${dropped.error}`;
                     }
-                    const loaded = await this.loadByPath("skill", args.path);
+                    const loaded = await this.loadByPath("skill", args.path, loadCaller());
                     if (!loaded.ok) return `Error: ${loaded.error}`;
                     return `[SKILL: ${loaded.name}]\n${loaded.description ? `${loaded.description}\n\n` : ""}${loaded.body}\n\n`
                         + `(Loaded from ${loaded.absolute}. It stays loaded in this session and wins over a repo or personal skill of the same name.)`;
@@ -4810,7 +4811,7 @@ export class ManagedSession {
                             forceContinuePrompt: `The agent "${args.unload}" was unloaded; the task tool no longer offers it. Continue the user's task.` });
                         return `Unloaded agent "${args.unload}".\n${acknowledgeTurnBoundary("load_agent")}`;
                     }
-                    const loaded = await this.loadByPath("agent", args?.path);
+                    const loaded = await this.loadByPath("agent", args?.path, loadCaller());
                     if (!loaded.ok) return `Error: ${loaded.error}`;
                     const native = this.canAdmitNativeTask();
                     turnState.pendingActions.push({ type: "completed", content: `Loaded agent ${loaded.name}.`,

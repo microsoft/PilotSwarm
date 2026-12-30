@@ -6,7 +6,7 @@ import { mcpAllowlistAdmits, type McpAllowlistAgent } from "./mcp-loader.js";
 import { baseAgentInstructions, resolveBaseAgentPolicy } from "./base-agent-policy.js";
 import { NativeTaskAccess, NATIVE_SYNCHRONOUS_TOOLS, NATIVE_TASK_NAMES, type NativeTaskTools } from "./native-task-policy.js";
 import { linkSkillFolders, materializeManagedAdoptionSnapshot, removeManagedAdoptionSnapshot, resolveWorkspaceAdoption, keepOfferedAdoption, RepoAgentAccess, type AdoptionSource, type AdoptionSourceKind } from "./workspace-repo-agents.js";
-import { attachedFoldersOf, parseSkillFile, resolveWorkspaceLoads } from "./workspace-loads.js";
+import { attachedFoldersOf, loadsFromSandbox, parseSkillFile, resolveWorkspaceLoads } from "./workspace-loads.js";
 import { withWorkspaceLoad } from "./capability-catalog.js";
 import { NATIVE_BUILTIN_AGENTS, NATIVE_EXCLUDED_TOOLS, UNADOPTED_RUNTIME_TOOLS, nativeSubagentGuidance, sandboxNativeTaskGuidance, nativeSubagentDefinitions, nativeSubagentHooks, guardNativeExternalTools, limitNativeAgents, nativeWorkflowToolLimit } from "./native-subagents.js";
 import type { FeatureFlagCache } from "./feature-flag-cache.js";
@@ -5884,7 +5884,7 @@ export class SessionManager {
                     folderOf(workspaceAttach, "working", workspaceAttach.workingFolderName ?? workspace?.workingDirectory?.folder ?? (workspaceAttach.homeIsWorkingFolder ? "home" : "work")),
                     ...(workspaceAttach.extras ?? []).map((extra) => folderOf(extra, extra.name, extra.name)),
                 ] : [],
-                start: ({ signal, workflowStep }) => dispatcher.startSandbox({
+                start: ({ signal, workflowStep = options?.workflowAgentTools?.nodeExecutionId }) => dispatcher.startSandbox({
                     sessionId, expected: { lifetimeId, sandboxId: sandboxId! }, role: "agent", catalog, workspace,
                     ...(definitions ? { definitions } : {}), ...(workflowStep ? { workflowStep: { nodeExecutionId: workflowStep } } : {}), ...(signal ? { signal } : {}),
                 }),
@@ -6208,7 +6208,7 @@ export class SessionManager {
         // again this turn from its attached folders. They win every clash.
         const resolvedLoads = workspaceAttach && desiredCapabilities.loads?.length
             ? await resolveWorkspaceLoads(desiredCapabilities.loads, attachedFoldersOf(workspaceAttach),
-                isManagedSession ? { strictNoFollow: true, windowsCaseCheck: managedRoutingTable?.sandboxOs === "windows" } : undefined)
+                isManagedSession ? { strictNoFollow: true, windowsCaseCheck: managedRoutingTable?.sandboxOs === "windows", ...loadsFromSandbox(sandboxFiles) } : undefined)
             : { skipped: [], skillCatalog: [] as Array<{ name: string; description: string; prompt: string }> };
         const loadedSkillDirs = new Map((("source" in resolvedLoads ? resolvedLoads.source?.skillFolders : undefined) ?? []).map((entry) => [entry.name, entry.path]));
         // An attached folder has the same path in the sandbox; Windows puts it on drive C.

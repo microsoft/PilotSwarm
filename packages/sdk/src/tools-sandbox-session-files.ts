@@ -16,6 +16,8 @@ import { DEFAULT_WORKSPACE_FILE_MAX_BYTES, WORKSPACE_FILE_ERROR_CODES as C, work
 const PROFILES_TIMEOUT_MS = 10_000;
 /** A large file over the network. The provider has its own limits, and says "too_large". */
 const READ_TIMEOUT_MS = 120_000;
+/** So long the start of a turn waits for the sandbox: for its start and all looks together. */
+const TURN_START_TIMEOUT_MS = 60_000;
 
 /** A folder of the session. */
 export interface SandboxSessionFolder extends ToolsSandboxOwnFolder {
@@ -36,11 +38,17 @@ export interface SandboxPlace {
 
 type Look<T> = (reader: SandboxFolderReader, path: string) => Promise<T>;
 interface Caller { readonly signal?: AbortSignal; readonly workflowStep?: string }
+interface Limits { readonly maxBytes?: number; readonly timeoutMs?: number }
+
+/** What the start of a turn uses: the files of this host, those of the sandbox, or none, for this reason. */
+export type SandboxTurnStart<T> = { readonly from: "host" } | { readonly from: "sandbox"; readonly value: T } | { readonly from: "nowhere"; readonly reason: string };
 
 export class SandboxSessionFiles {
     private _ownFolders: readonly SandboxSessionFolder[] | undefined;
     /** One question for all who ask at the same time. After an error, the next one asks again. */
     private _asked: Promise<readonly SandboxSessionFolder[]> | undefined;
+    private _turnStart: Promise<void> | undefined;
+    private _turnStartEndsAt: number | undefined;
 
     constructor(private readonly _session: {
         readonly sessionId: string;
@@ -72,14 +80,37 @@ export class SandboxSessionFiles {
     }
 
     /** Looks at a place, and wakes a sandbox that sleeps. */
-    async look<T>(place: SandboxPlace, look: Look<T>, caller: Caller = {}): Promise<T> {
-        let found = await this._look(place, look, caller.signal);
+    async look<T>(place: SandboxPlace, look: Look<T>, caller: Caller & Limits = {}): Promise<T> {
+        let found = await this._look(place, look, caller);
         if (!found) {
-            await this._session.start(caller);
-            found = await this._look(place, look, caller.signal);
+            await this._session.start({ ...(caller.signal ? { signal: caller.signal } : {}), ...(caller.workflowStep ? { workflowStep: caller.workflowStep } : {}) });
+            found = await this._look(place, look, caller);
         }
         if (!found) throw workspaceFileError(C.ASLEEP, `The sandbox stopped again before ${place.file} was read. Try again.`);
         return found.value;
+    }
+
+    /**
+     * The agent's version of a path at the start of a turn. One that sleeps wakes, once in a turn for all who ask, and all of it
+     * together has one limit. A sandbox that has not got this folder yet gets it from this host, so the version of this host counts
+     * then. `isFromSandbox`: the file was read in the sandbox before, so that holds only for a sandbox that never started.
+     */
+    async atTurnStart<T>(candidate: string, look: Look<T>, { maxBytes, isFromSandbox = false }: { readonly maxBytes?: number; readonly isFromSandbox?: boolean } = {}): Promise<SandboxTurnStart<T>> {
+        this._turnStartEndsAt ??= Date.now() + TURN_START_TIMEOUT_MS;
+        const timeoutMs = Math.max(1, this._turnStartEndsAt - Date.now());
+        try {
+            return await raceWithTimeoutAndSignal<SandboxTurnStart<T>>(async (signal) => {
+                const place = await this.place(candidate);
+                if (!place) return { from: "host" };
+                const { hasFolder, neverStarted, binding } = await this._now(place.folder);
+                if (isFromSandbox ? neverStarted : !hasFolder) return { from: "host" };
+                if (!binding) await (this._turnStart ??= this._session.start({ signal }));
+                const found = await this._look(place, look, { signal, timeoutMs, ...(maxBytes ? { maxBytes } : {}) });
+                return found ? { from: "sandbox", value: found.value } : { from: "nowhere", reason: "it is only in the sandbox, which stopped again" };
+            }, { timeoutMs, makeTimeoutError: () => workspaceFileError(C.TIMEOUT, `the sandbox gave no answer within ${TURN_START_TIMEOUT_MS / 1000} seconds`) });
+        } catch (error: any) {
+            return { from: "nowhere", reason: `it is only in the sandbox, and could not be read there: ${error?.message ?? error}` };
+        }
     }
 
     private async _askOwnFolders(): Promise<readonly SandboxSessionFolder[]> {
@@ -114,7 +145,8 @@ export class SandboxSessionFiles {
         const { allocationId, providerId, profileId, profileRevision, ownerId, lifetime } = sandbox;
         const runs = sandbox.computeState === "running" && allocationId !== null;
         const hasFolder = this._hasFolder(folder, sandbox);
-        return { hasFolder, binding: runs && hasFolder ? { sandboxId, allocationId, providerId, profileId, profileRevision, ownerId, lifetime } : null };
+        const neverStarted = allocationId === null && !sandbox.lastPodWorkspace && !sandbox.lastStoppedAt;
+        return { hasFolder, neverStarted, binding: runs && hasFolder ? { sandboxId, allocationId, providerId, profileId, profileRevision, ownerId, lifetime } : null };
     }
 
     /** Whether the sandbox got this folder with its last start. A new folder of the session comes with the next one. */
@@ -131,11 +163,11 @@ export class SandboxSessionFiles {
     }
 
     /** Null: the sandbox does not run, or not with this folder. */
-    private async _look<T>({ folder, path: at }: SandboxPlace, look: Look<T>, signal?: AbortSignal): Promise<{ value: T } | null> {
+    private async _look<T>({ folder, path: at }: SandboxPlace, look: Look<T>, { signal, maxBytes = DEFAULT_WORKSPACE_FILE_MAX_BYTES, timeoutMs = READ_TIMEOUT_MS }: Caller & Limits): Promise<{ value: T } | null> {
         const { binding } = await this._now(folder);
         if (!binding) return null;
         const reader = new SandboxFolderReader({ files: this._session.provider.files, folder: { name: folder.name, path: folder.path }, binding },
-            { maxBytes: DEFAULT_WORKSPACE_FILE_MAX_BYTES, timeoutMs: READ_TIMEOUT_MS }, signal);
+            { maxBytes, timeoutMs }, signal);
         const found = await look(reader, at).then((value) => ({ value }), (error) => ({ error }));
         const now = (await this._now(folder)).binding;
         if (!now) return null;

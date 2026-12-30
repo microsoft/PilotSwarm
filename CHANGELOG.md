@@ -74,6 +74,10 @@ on the Worker, or found none. `read_artifact` with `toFile` writes there with th
 shell tool of the agent, up to 2 MB. Before, it wrote on the Worker, where the agent
 never saw the file.
 
+`load_skill` and `load_agent` with a path read a file that is only in the sandbox from
+there, and each later turn reads it again. Before, the agent got the version on the
+Worker, without its own edits. The start of a turn wakes a sandbox that sleeps for this.
+
 ## 0.8.29 — 2026-12-30
 
 **Upgrade: stop every process of the old version, deploy, then start the new

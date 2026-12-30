@@ -1,5 +1,5 @@
 /**
- * `write_artifact({ fromFile })` and `read_artifact({ toFile })` in a session whose files are on the disk of its sandbox. Real
+ * `write_artifact({ fromFile })`, `read_artifact({ toFile })`, `load_skill({ path })` and `load_agent({ path })` in a session whose files are on the disk of its sandbox. Real
  * sessions: worker, portal runtime and Copilot CLI on PostgreSQL 16, with the model scripted. The provider reads `disk`, and the
  * folder with the same path on this host is another one.
  */
@@ -20,9 +20,10 @@ const DEDICATED = { kind: "dedicated", profileId: "proc-runtime24" };
 /** The agent makes the calls that the message names, one after the other. `inSandbox: false`: the sandbox has the same folder as this host. */
 async function withStack(body, { inSandbox = true, toolsSandbox = DEDICATED, toolCeiling, standsIn } = {}) {
     const calls = new Map(), answers = new Map();
-    const stack = await startScenarioStack(getEnv(), { respond: (_request, { step, lastUserText, toolResults }) => {
+    const stack = await startScenarioStack(getEnv(), { respond: (request, { step, lastUserText, toolResults }) => {
         const name = /RUN (\w+)/.exec(String(lastUserText ?? ""))?.[1], now = calls.get(name)?.[step];
         if (step > 0) answers.get(name)[step - 1] = toolResults[0];
+        else if (answers.has(name)) answers.get(name).request = JSON.stringify(request);
         return now ? { tools: [now] } : { content: "done" };
     } });
     try {
@@ -74,6 +75,8 @@ async function withStack(body, { inSandbox = true, toolsSandbox = DEDICATED, too
         const text = async (filename) => (await stack.worker.artifactStore.downloadArtifact(sessionId, filename)).body.toString();
         await body({
             stack, sessionId, folder: workspace.folder, usual, disk, own, asked, state, run, box, text, s,
+            /** What the model gets at the start of a turn. */
+            start: async () => { await run(); return [...answers.values()].at(-1).request; },
             save: async (file, more = {}) => (await run({ name: "write_artifact", args: { fromFile: file, ...more } }))[0],
             sleep: async () => {
                 const { sandbox_id: sandboxId, version } = await box();
@@ -178,11 +181,61 @@ describe("artifacts from files that are only in the sandbox", () => {
         expect(await save(`${usual}/two/plan.txt`, { filename: "again.txt" })).toMatchObject({ error: "PATH_OUTSIDE_WORKDIR" });
     }, { inSandbox: false, standsIn: "one" }));
 
+    it("a skill and an agent by path are the agent's own version, in the same turn and in each later one", TIMEOUT, () => withStack(async ({ run, start, sleep, box, state, usual, disk, stack }) => {
+        const write = (root, file, text) => { fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true }); fs.writeFileSync(path.join(root, file), text); };
+        const skill = (words) => `---\nname: plan\ndescription: Plans ${words}.\n---\nText ${words}.\n`, agent = (words) => `---\nname: helper\ndescription: Helps ${words}.\n---\nDo it.\n`;
+        for (const [root, words] of [[usual, "OLD-WORDS"], [disk, "FIRST"]]) { write(root, "skills/plan/SKILL.md", skill(words)); write(root, "helper.agent.md", agent(words)); }
+        write(disk, "skills/fresh/SKILL.md", "---\nname: fresh\ndescription: Is new.\n---\nText of a new one.\n");
+        const load = (name, file) => ({ name, args: { path: `${usual}/${file}` } });
+        const [plan, fresh, gone] = await run(load("load_skill", "skills/plan"), load("load_skill", "skills/fresh/SKILL.md"), load("load_skill", "skills/gone"));
+        expect(plan).toMatch(/^\[SKILL: plan\]\nPlans FIRST\.\n\nText FIRST\./);
+        expect(fresh).toContain("Text of a new one.");
+        expect(gone).toMatch(/^Error: cannot load .*no such file or folder/);
+        expect((await run(load("load_agent", "helper.agent.md")))[0]).toMatch(/^Loaded agent "helper"/);
+        const expectWords = (request, words) => { for (const one of [`Plans ${words}.`, `Helps ${words}.`]) expect(request).toContain(one); expect(request).not.toMatch(/OLD-WORDS/); };
+        expectWords(await start(), "FIRST");
+        for (const [file, text] of [["skills/plan/SKILL.md", skill("SECOND")], ["helper.agent.md", agent("SECOND")]]) write(disk, file, text);
+        expectWords(await start(), "SECOND");
+        for (const [file, text] of [["skills/plan/SKILL.md", skill("THIRD")], ["helper.agent.md", agent("THIRD")]]) write(disk, file, text);
+        await sleep();
+        const starts = stack.provider.observedAcquires.length;
+        expectWords(await start(), "THIRD");
+        expect([(await box()).compute_state, stack.provider.observedAcquires.length - starts], "one start for all files").toEqual(["running", 1]);
+        // No answer from the sandbox: without the files, and never the version of this host.
+        state.act = async () => { throw new Error("no answer"); };
+        const without = await start();
+        for (const word of ["OLD-WORDS", "Plans THIRD", "Helps THIRD"]) expect(without).not.toContain(word);
+        const [workspace] = await run({ name: "get_session_workspace", args: {} });
+        expect(JSON.stringify(workspace)).toMatch(/only in the sandbox, and could not be read there/);
+    }));
+
+    it("a saved skill in a clone that the session comes back to: the sandbox starts with the clone of now, and the skill comes from there", TIMEOUT, () => withStack(async ({ run, start, box, usual, disk, folder, stack, sessionId }) => {
+        const skill = (words) => `---\nname: plan\ndescription: Plans ${words}.\n---\nText.\n`;
+        for (const [root, words] of [[usual, "OLD-WORDS"], [disk, "FIRST"]]) { fs.mkdirSync(path.join(root, "plan")); fs.writeFileSync(path.join(root, "plan/SKILL.md"), skill(words)); }
+        expect((await run({ name: "load_skill", args: { path: `${usual}/plan` } }))[0]).toContain("Plans FIRST.");
+        const move = async (to) => stack.call("setSessionWorkspace", { sessionId, expectedRevision: (await stack.call("getSessionWorkspace", { sessionId })).revision, workspace: to });
+        const hasClone = async () => (await box()).workspace_spec._pod.workspace.folders.some((one) => one.name === "work");
+        expect(await hasClone()).toBe(true);
+        // Without a folder of its own, the session stands in the home of the person.
+        await move(null);
+        await run(bash("echo ran"));
+        expect(await hasClone()).toBe(false);
+        await move({ root: "git", folder });
+        fs.writeFileSync(path.join(disk, "plan/SKILL.md"), skill("SECOND"));
+        const request = await start();
+        expect(request).toContain("Plans SECOND.");
+        expect(request).not.toContain("OLD-WORDS");
+        expect(await hasClone(), "the start of the turn gave the sandbox this clone again").toBe(true);
+    }));
+
     for (const [what, options] of [["a folder that the sandbox mounts", { inSandbox: false }], ["a session without a sandbox", { toolsSandbox: null }]]) {
-        it(`${what}: files are read and written here, as before`, TIMEOUT, () => withStack(async ({ run, save, text, usual, asked, sessionId }) => {
+        it(`${what}: files are read and written here, and a skill by path too, as before`, TIMEOUT, () => withStack(async ({ run, save, text, usual, asked, sessionId }) => {
             expect(await save(`${usual}/report.txt`)).toMatchObject({ success: true });
             expect(await text("report.txt")).toBe("old, of this host\n");
             expect((await run({ name: "read_artifact", args: { sessionId, filename: "report.txt", toFile: `${usual}/copy.txt` } }))[0]).toMatchObject({ success: true });
+            fs.mkdirSync(path.join(usual, "plan"));
+            fs.writeFileSync(path.join(usual, "plan/SKILL.md"), "---\nname: plan\ndescription: Plans.\n---\nWords.\n");
+            expect((await run({ name: "load_skill", args: { path: `${usual}/plan` } }))[0]).toMatch(/^\[SKILL: plan\]\nPlans\./);
             expect([fs.readFileSync(path.join(usual, "copy.txt"), "utf8"), asked]).toEqual(["old, of this host\n", []]);
         }, options));
     }

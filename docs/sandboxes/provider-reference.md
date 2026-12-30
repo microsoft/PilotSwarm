@@ -614,9 +614,10 @@ With `files`, the Workspace tab shows the `ownFolders` of the profile to the own
 
 **Artifacts.** The agent's `write_artifact` with `fromFile` reads such a file with your `read` too, in the clone and in the `ownFolders`. It asks for up to 20 MB and waits up to 2 minutes. If your platform can send less, answer `too_large`. PilotSwarm starts a sandbox that sleeps first, and never takes the file of the same name on its own host. For a path outside of the session's folders, PilotSwarm asks `listProfiles` for the `ownFolders`. Without an answer, the tool fails. Never put an own folder inside a folder that you mount: there, the file of the Worker counts. `read_artifact` with `toFile` writes up to 2 MB there, with commands of the agent's shell tool. In a Windows sandbox, or without a shell tool, it refuses.
 
+**Skills and agents loaded by path.** `load_skill` and `load_agent` with a path read the file in the sandbox too, and so does the start of each later turn. So an edit of the agent counts at once. If the sandbox sleeps, the start of the turn wakes it and waits up to 60 seconds. If the file cannot be read there, the turn goes on without it, and `get_session_workspace` gives the reason.
+
 **What still comes from the shared clone.** These parts do not look into the sandbox. They use the clone on the workspace root, without the agent's changes and without its branch:
 
-- `load_skill` and `load_agent` with a path
 - the skills, the agents and the `AGENTS.md` of the repository
 - `set_session_workspace`, which finds only folders that are in the shared clone
 
