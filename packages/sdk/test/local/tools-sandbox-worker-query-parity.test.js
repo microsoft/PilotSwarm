@@ -705,7 +705,9 @@ describe("M1: Worker-path zero extra SQL queries against main (real PG16)", () =
         expect(wfSql.some((s) => s.includes("cms_create_session"))).toBe(true);
         const standaloneBindingReads = wfSql.filter((s) => s.startsWith("SELECT b.*") && s.includes("session_sandbox_bindings"));
         expect(standaloneBindingReads).toEqual([]);
-        expect(wfSql.length).toBe(26);
+        // 26 without identities. A child takes its identity from its parent: four reads before
+        // the transaction and three checks in it.
+        expect(wfSql.length).toBe(33);
         const workerChildRow = await client._catalog.getSession(workerChildId);
         expect(workerChildRow?.toolsSandboxKind).toBe("null");
         await mgmt.deleteSession(workerChildId, "cleanup fi2b worker wf child");

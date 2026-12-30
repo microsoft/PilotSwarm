@@ -622,12 +622,12 @@ describe("ToolsSandbox Unit 5 — Real PG16 Management & Web API Integration", (
                 parentSessionId: "p-stub",
             })).rejects.toSatisfy((e) => isToolsSandboxError(e) && e.code === "SANDBOX_BINDING_MISSING");
 
-            // n14: createWorkflowSession with a missing parent row fails closed with SANDBOX_BINDING_MISSING.
+            // n14: createWorkflowSession with a missing parent row fails closed: the identity of the parent is read first.
             await expect(catalog.createWorkflowSession(`wf-orphan-${randomUUID().slice(0, 8)}`, {
                 parentSessionId: `no-such-parent-${randomUUID().slice(0, 8)}`,
                 owner: ANA_PRINCIPAL,
                 creationConfig: { workflow: { name: "orphan" } },
-            })).rejects.toSatisfy((e) => isToolsSandboxError(e) && e.code === "SANDBOX_BINDING_MISSING");
+            })).rejects.toThrow(/does not exist; no session is created/);
 
             // M2 + n11 + n8: Create an existing session, then forcibly strip its binding row in PG16.
             const brokenId = `broken-${randomUUID().slice(0, 8)}`;

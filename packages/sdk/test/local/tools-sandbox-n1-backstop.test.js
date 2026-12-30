@@ -205,7 +205,7 @@ describe("Final-review R2 N1: managed-parent Worker downgrade backstop and lifet
         expect(resolved2.toolsSandbox).toEqual({ kind: "dedicated", profileId: "p-n1" });
     });
 
-    it("N1 positive control: root Worker session and child of Worker parent still receive Worker bindings with three statements for the identity of a root and none for a child", { timeout: TIMEOUT }, async () => {
+    it("N1 positive control: root Worker session and child of Worker parent still receive Worker bindings with three more statements for the identity of a root and two for a child", { timeout: TIMEOUT }, async () => {
         probe.reset();
         const root = await client.createSession({ owner: ANA });
         const rootSql = probe.snapshot();
@@ -217,6 +217,7 @@ describe("Final-review R2 N1: managed-parent Worker downgrade backstop and lifet
         const child = await client.createSession({ parentSessionId: root.sessionId });
         const childSql = probe.snapshot();
         expect(child.toolsSandbox?.kind).toBe("null");
-        expect(childSql.length).toBe(15);
+        // The identity of the parent, and the check of a row that was there before.
+        expect(childSql.length).toBe(17);
     });
 });
