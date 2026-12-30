@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### The chat says which call runs, and since when
+
+A group of tool calls no longer says "Done" while one of its calls still runs.
+The group and the line above the input now name this call in the agent's words,
+for example "Run all tests", and say how long it runs. After a Stop, a call that did
+not end says "Interrupted".
+
 ## 0.8.29 — 2026-12-30
 
 **Upgrade: stop every process of the old version, deploy, then start the new
