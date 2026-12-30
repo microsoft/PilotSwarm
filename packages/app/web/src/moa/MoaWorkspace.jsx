@@ -303,7 +303,14 @@ function LivePanel({ node, panels, panelKey, mobile = false, visible = true, foc
             await Promise.allSettled([...(child?.outboxFlushPromises?.values() || [])]);
             if (cached.generation !== generation) return;
             handoffPendingOutbox();
+            // A linked panel's prompts live in the parent too: it retries them
+            // while the panel is hidden, not the panel's own timer.
+            const linked = Boolean(offOutbox);
             offOutbox?.(); offOutbox = null;
+            if (linked) {
+                child.clearOutboxDispatchTimer(node.sessionId);
+                parent.maybeFlushQueuedOutbox(node.sessionId);
+            }
             child.detachActiveSession();
         };
         refreshScheduler(async () => {
@@ -335,8 +342,10 @@ function LivePanel({ node, panels, panelKey, mobile = false, visible = true, foc
             offDraft = child.subscribe(s => { if (focusedRef.current && !restoringDraft.has(child)) publishDraft(drafts.current, draftKey, { prompt: s.ui.prompt, attachments: s.ui.promptAttachments || [] }); });
             // Defense in depth: no hidden composer, stale selection or attachment
             // from another session may redirect a send to a different agent.
-            wrappedSchedule = sessionId => { if (!cancelled) cached.scheduleDispatch(sessionId); };
+            wrappedSchedule = (sessionId, delayMs) => { if (!cancelled) cached.scheduleDispatch(sessionId, delayMs); };
             child.scheduleOutboxDispatch = wrappedSchedule;
+            // Hiding the panel dropped its retry timer; a prompt still waiting goes now.
+            child.maybeFlushQueuedOutbox(node.sessionId);
             wrappedSend = async () => {
                 const state = child.getState();
                 if (cancelled || !focusedRef.current || state.ui.modal || state.sessions.activeSessionId !== node.sessionId || child.getPromptAttachments().some(a => a.sessionId && a.sessionId !== node.sessionId)) return;
