@@ -7,7 +7,7 @@ import sys as _sys
 _sys.path.insert(0, _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "..", ".."))
 import tlc_cases   # docs/formal/tlc_cases.py
 
-BATCH = "rs3"
+BATCH = "rs4"
 M = "SessionResurrection"
 
 
@@ -16,13 +16,20 @@ def q(x):
 
 
 def c(new="P2", dlive=False, ylive=False, guard="locked", walk=True, pcheck=True, churn=False, t2="none", absent=False,
-      alock="none", wf=False, wfcheck=True, adopt=False, aparent="X"):
+      alock="none", wf=False, wfcheck=True, adopt=False, aparent="X", sbxfault="none"):
     return dict(NewParent=q(new), DLive=dlive, YLive=ylive, GuardMode=q(guard), WalkDeleted=walk, ParentCheck=pcheck,
                 Churn=churn, T2Target=q(t2), XAbsent=absent, AbsentLock=q(alock),
-                WfCreate=wf, WfCheck=wfcheck, Adopt=adopt, AdoptParent=q(aparent))
+                WfCreate=wf, WfCheck=wfcheck, Adopt=adopt, AdoptParent=q(aparent), SbxFault=q(sbxfault))
 
 
-SAFE = ["Inv_NoStaleSubtree", "Inv_NoCycle"]
+SAFE = [
+    "Inv_NoStaleSubtree",
+    "Inv_NoCycle",
+    "Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+    "Inv_EveryLiveSessionHasLifetimeBinding",
+    "Inv_RestoreNeverDowngradesManagedKind",
+    "Inv_ManagedParentChildNeverDefaultsToNull",
+]
 
 # id, group, constants, invariants, expected, note
 CASES = [
@@ -79,6 +86,27 @@ CASES = [
   "A session created under a parent id with no row (allowed), which is never created: its root is itself, and every rule holds."),
  ("find.fb052-adoption", "finding", c(absent=True, alock="insertFirst", adopt=True), ["Inv_NoStaleSubtree"], "VIOLATION:Inv_NoStaleSubtree",
   "FB-052, with the FB-046 design on: Z is created under X while X has no row (root Z); X is then created, and Z is adopted with a stale root."),
+ # ---- rs4: ToolsSandbox Promise B (sessions.lifetime_id rotation and pinned cleanup) ----
+ ("rs4.sbx-restore-churn", "design", c(new="P1", churn=True), SAFE, "PASS",
+  "Same-parent restoration churn on X rotates sessions.lifetime_id on restore, preserves it on live conflict, and keeps old cleanup pinned to old allocations."),
+ ("fault.rs4-reuse-lifetime", "fault", c(new="P1", sbxfault="reuse-lifetime-on-restore"), ["Inv_RestoreRotatesLifetimeAndIsolatesAllocation"], "VIOLATION:Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+  "Deliberate fault (Promise B): restoring X reuses its revoked lifetime_id and old sandbox binding."),
+ ("fault.rs4-cleanup-by-session", "fault", c(new="P1", sbxfault="cleanup-by-session-id"), ["Inv_RestoreRotatesLifetimeAndIsolatesAllocation"], "VIOLATION:Inv_RestoreRotatesLifetimeAndIsolatesAllocation",
+  "Deliberate fault (Promise B): old cleanup resolves by session_id instead of pinned allocation_id and releases restored X's new allocation."),
+ ("fault.rs4-rotate-on-live-noop", "fault", c(new="P1", churn=True, sbxfault="rotate-on-live-noop"), ["Inv_EveryLiveSessionHasLifetimeBinding"], "VIOLATION:Inv_EveryLiveSessionHasLifetimeBinding",
+  "Deliberate fault (Promise B): cms_create_session on an already-live X rotates lifetime_id, breaking its active binding."),
+ ("find.rs4-b2-old-writer-unbound", "finding", c(new="P1", sbxfault="allow-unbound-old-writer"), ["Inv_EveryLiveSessionHasLifetimeBinding"], "VIOLATION:Inv_EveryLiveSessionHasLifetimeBinding",
+  "Review B2 control: an incompatible old writer restores/creates X without inserting a session_sandbox_bindings row for the rotated lifetime_id."),
+ ("find.rs4-m2-restore-downgrades-null", "finding", c(new="P1", sbxfault="restore-downgrades-to-null"), ["Inv_RestoreNeverDowngradesManagedKind"], "VIOLATION:Inv_RestoreNeverDowngradesManagedKind",
+  "Review M2 control: restoring formerly Dedicated session X without explicit selection silently downgrades its binding to Worker ('null')."),
+ ("wit.rs4-restored-new-alloc-old-cleanup", "witness", c(new="P1"), ["W_NotRestoredWithOldCleanupDone"], "VIOLATION:W_NotRestoredWithOldCleanupDone",
+  "Witness (Promise B + B2/M2): old unbound writer is refused at commit, X is restored keeping Dedicated with a fresh lifetime and allocation, and old lifetime 1's pinned cleanup finishes releasing allocation 1."),
+ ("rs4.b3-managed-parent-child-guard", "design", c(new="P1", wf=True), SAFE, "PASS",
+  "Final Review B3: Workflow child W created under restored Dedicated X inherits Dedicated while an old worker omitting the child binding under X is refused at commit."),
+ ("find.rs4-b3-managed-parent-child-null", "finding", c(new="P1", sbxfault="b3-child-of-managed-defaults-null"), ["Inv_ManagedParentChildNeverDefaultsToNull"], "VIOLATION:Inv_ManagedParentChildNeverDefaultsToNull",
+  "Final Review B3 control: an old worker creates a child under live managed parent X and the trigger defaults the child to Worker ('null') instead of refusing."),
+ ("wit.rs4-b3-managed-child-refused-and-wf-inherited", "witness", c(new="P1", wf=True), ["W_NotManagedChildRefusedAndWfInherited"], "VIOLATION:W_NotManagedChildRefusedAndWfInherited",
+  "Witness (Final Review B3): X restores as Dedicated, old-worker child create under X is refused at commit, and updated Workflow child W inherits Dedicated."),
 ]
 
 

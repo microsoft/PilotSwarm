@@ -105,9 +105,20 @@ CASES.extend([
     ("wit.ch4-moves", "witness", c(admitted=3, latest=4), ["W_NoMove"], [],
      "VIOLATION:W_NoMove", "A frozen 1.3.0 execution can reach the live handler."),
 ])
+for admission in range(6):
+    CASES.append((f"ch5.from-{admission}", "design", c(admitted=admission, carry=True, approval=admission >= 1,
+                  decision=admission >= 2, latest=5), SAFE3 + ["Inv_Refresh"], LIVE, "PASS",
+                  f"An execution admitted at 1.{admission}.0 keeps its features on handoff to 1.5.0."))
+CASES.extend([
+    ("mut.ch5-pinned", "mutant", c(admitted=4, target="pinned", latest=5), ["Inv_Refresh"], [],
+     "VIOLATION:Inv_Refresh", "A frozen 1.4.0 handler that stays pinned never reaches 1.5.0."),
+    ("wit.ch5-moves", "witness", c(admitted=4, latest=5), ["W_NoMove"], [],
+     "VIOLATION:W_NoMove", "A frozen 1.4.0 execution can reach the live handler."),
+])
 
 
 def batch(cid):
+    if "ch5" in cid: return "ch5"
     if "ch4" in cid: return "ch4"
     return "ch3" if "ch3" in cid else "ch2"
 

@@ -45,6 +45,8 @@ import {
     BUDGET_TIMER_WAKE_PROMPT,
     INTERNAL_SYSTEM_TURN_PROMPT,
     MAX_RETRIES,
+    MAX_RETRY_DELAY_SECONDS,
+    EARLIER_TURNS_KEPT,
     SHUTDOWN_POLL_INTERVAL_MS,
     SHUTDOWN_TIMEOUT_MS,
     WORKSPACE_CHANGED_CONTINUE_PROMPT,
@@ -102,6 +104,7 @@ interface RetryContext {
      * as it was. Never set because an attempt returned, and never set for a prompt that is no opening prompt.
      */
     promptRecorded: boolean;
+    turnName: string | null;
 }
 
 function currentModelLabel(runtime: DurableSessionRuntime): string {
@@ -176,7 +179,7 @@ function* handleConnectionClosedRetry(
         }
 
         yield runtime.ctx.scheduleTimer(COPILOT_CONNECTION_CLOSED_RETRY_DELAY_SECONDS * 1000);
-        yield* versionedContinueAsNew(runtime, continueInput(runtime, ownedRetryOverrides(retryContinueOverrides(state, rc), false, rc.promptRecorded)));
+        yield* versionedContinueAsNew(runtime, continueInput(runtime, ownedRetryOverrides(retryContinueOverrides(state, rc), false, rc.promptRecorded, rc.turnName)));
         return;
     }
 
@@ -213,7 +216,7 @@ function* handleConnectionClosedRetry(
         // TLA+: docs/formal/session-consistency/TurnConsistency.tla Ack, RunDead
         yield* versionedContinueAsNew(runtime, continueInput(runtime, {
             // TLA+: docs/formal/session-orchestration/OpeningPrompt.tla Attempt
-            ...ownedRetryOverrides(retryContinueOverrides(state, rc), true, rc.promptRecorded),
+            ...ownedRetryOverrides(retryContinueOverrides(state, rc), true, rc.promptRecorded, rc.turnName),
             retryCount: 0,
             rehydrationMessage: buildLossyHandoffRehydrationMessage(errorMessage),
         }));
@@ -226,13 +229,48 @@ function* handleConnectionClosedRetry(
         retriesExhausted: true,
         lossyHandoff: false,
     });
-    const closed: any = yield runtime.manager.updateCmsState(runtime.input.sessionId, "error", giveUpMessage, null, { closeControls: true });
+    const closed: any = yield runtime.manager.updateCmsState(runtime.input.sessionId, "error", giveUpMessage, null, givesTurnUp(runtime));
     yield* dropConvertedMessages(runtime, closed?.replacedClientMessageIds);
     state.carriedSteers = [];
     state.thrownTurnKey = null;
+    yield* tellParentOfFailure(runtime, giveUpMessage);
     state.retryCount = 0;
     // PR 270: a Workflow agent session's turn that failed for good reports it, before the session idles.
     yield* oweWorkflowTurnFailure(runtime, rc.clientMessageIds, giveUpMessage);
+    yield* scheduleGoesOn(runtime, giveUpMessage);
+}
+
+/**
+ * The write that ends a turn for good. An activity can run twice, and the first one can wake up late, so 1.0.90 says which turn it was:
+ * the commands of a newer one go on. A turn without a name ran no command, or its session has no snapshot store.
+ */
+// TLA+: docs/formal/tools-sandbox/ToolsSandboxCallEnd.tla LateEnd
+function givesTurnUp({ state, turnName }: DurableSessionRuntime): { closeControls: true; endedTurn?: { name: string; number: string } } {
+    return { closeControls: true, ...(turnName ? { endedTurn: { name: turnName, number: `${state.transcriptEpoch}.${state.iteration}` } } : {}) };
+}
+
+/** Issue 614: the last step of every turn that failed for good. A schedule goes on, as after a turn that worked. The error stays visible until a turn works. */
+// TLA+: docs/formal/session-orchestration/TimerHandoff.tla FailPrompt
+function* scheduleGoesOn(runtime: DurableSessionRuntime, cause: string): Generator<any, void, any> {
+    if (!runtime.state.cronSchedule && !runtime.state.cronAtSchedule) return;
+    yield* schedulePostTurnContinuation(runtime);
+    publishStatus(runtime, "error", { error: cause, retriesExhausted: true });
+}
+
+/** One report when a sub-agent begins to fail. Its schedule goes on (issue 614), so the next failures are no news. */
+function* tellParentOfFailure(runtime: DurableSessionRuntime, message: string): Generator<any, void, any> {
+    const { input, options, state } = runtime;
+    if (!options.parentSessionId || state.failureTold) return;
+    try {
+        yield runtime.manager.sendToSession(
+            options.parentSessionId,
+            `[CHILD_UPDATE from=${input.sessionId} type=failed iter=${state.iteration} verdict=failed state=failed]\n${message.slice(0, 2000)}`,
+        );
+        state.reportedFirstCompletionToParent = true;
+        state.failureTold = true;
+    } catch (err: any) {
+        runtime.ctx.traceInfo(`[orch] sendToSession(parent) failure report failed: ${err.message} (non-fatal)`);
+    }
 }
 
 /** 1.0.81: the retried prompt keeps its client message ids, sender and images. */
@@ -242,6 +280,17 @@ function promptEnvelope(rc: RetryContext): Partial<OrchestrationInput> {
         ...(rc.sender ? { sender: rc.sender } : {}),
         ...(rc.attachments?.length ? { attachments: rc.attachments } : {}),
     };
+}
+
+/**
+ * Whether the conversation has the prompt of this attempt, and with it the held prompts, their images and the workspace notes.
+ * Otherwise all of it stays for the next attempt. The turn activity says so (`notRun`, `conversationLost`, 1.0.90). For a session with a
+ * workspace, a result without `workspaceAttached` came before the workspace check (review F1).
+ */
+// TLA+: docs/formal/session-consistency/TurnConsistency.tla Ack
+function modelGotPrompt(state: DurableSessionRuntime["state"], result: TurnResult): boolean {
+    const gateRefused = result.type === "wait" && timerGate(result as any) !== undefined;
+    return !gateRefused && !(result.type === "error" && (result.notRun || result.conversationLost)) && (!state.config.workspace || result.workspaceAttached === true);
 }
 
 // 1.0.83 (ordinary retry ownership; review Q-W2-7): every retry passes these
@@ -304,12 +353,13 @@ export function* projectAuthFailure(
         type: "error",
         content: blockedDetail,
     });
-    const closed: any = yield runtime.manager.updateCmsState(runtime.input.sessionId, "error", blockedDetail, null, { closeControls: true });
+    const closed: any = yield runtime.manager.updateCmsState(runtime.input.sessionId, "error", blockedDetail, null, givesTurnUp(runtime));
     yield* dropConvertedMessages(runtime, closed?.replacedClientMessageIds);
     runtime.state.carriedSteers = [];
     runtime.state.retryCount = 0;
     // PR 270: a Workflow agent session's turn that failed for good reports it, before the session idles.
     yield* oweWorkflowTurnFailure(runtime, clientMessageIds, blockedDetail);
+    yield* scheduleGoesOn(runtime, blockedDetail);
 }
 
 function* projectNonRetryableTurnFailure(
@@ -329,37 +379,35 @@ function* projectNonRetryableTurnFailure(
         type: "error",
         content: errorMessage,
     });
-    const closed: any = yield runtime.manager.updateCmsState(runtime.input.sessionId, "error", errorMessage, null, { closeControls: true });
+    const closed: any = yield runtime.manager.updateCmsState(runtime.input.sessionId, "error", errorMessage, null, givesTurnUp(runtime));
     yield* dropConvertedMessages(runtime, closed?.replacedClientMessageIds);
     runtime.state.carriedSteers = [];
-    if (runtime.options.parentSessionId && !runtime.state.reportedFirstCompletionToParent) {
-        try {
-            yield runtime.manager.sendToSession(
-                runtime.options.parentSessionId,
-                `[CHILD_UPDATE from=${runtime.input.sessionId} type=failed iter=${runtime.state.iteration} verdict=failed state=failed]\n${errorMessage.slice(0, 2000)}`,
-            );
-            runtime.state.reportedFirstCompletionToParent = true;
-        } catch (err: any) {
-            runtime.ctx.traceInfo(`[orch] sendToSession(parent) non-retryable failure failed: ${err.message} (non-fatal)`);
-        }
-    }
+    yield* tellParentOfFailure(runtime, errorMessage);
     runtime.state.retryCount = 0;
     // PR 270: a Workflow agent session's turn that failed for good reports it, before the session idles.
     yield* oweWorkflowTurnFailure(runtime, clientMessageIds, errorMessage);
+    yield* scheduleGoesOn(runtime, errorMessage);
 }
 
+/**
+ * Another attempt of the same turn. The first message of a system agent has no last one: an admin can correct its key or model meanwhile.
+ * `stopped`: somebody stopped this first message. That is no failure, so nobody hears of one, and the message rests for the longest pause.
+ */
 function* handleGenericRetry(
     runtime: DurableSessionRuntime,
     errorMessage: string,
     rc: RetryContext,
+    stopped = false,
 ): Generator<any, void, any> {
-    const { state } = runtime;
+    const { ctx, state } = runtime;
+    const goesOn = state.firstMessageOwed;
+    // TLA+: docs/formal/tools-sandbox/ToolsSandboxCleanupDriver.tla TurnFails, TurnStopped
     // TLA+: docs/formal/session-orchestration/OwnedRetry.tla RetryExhausted
     // TLA+: docs/formal/session-consistency/TurnConsistency.tla FailedAttempt, TurnOver, OrchCms
-    if (state.retryCount >= MAX_RETRIES) {
+    if (goesOn ? state.retryCount === MAX_RETRIES : state.retryCount >= MAX_RETRIES) {
         const exhaustedMessage = `Failed after ${MAX_RETRIES} attempts: ${errorMessage}`;
-        yield* noteIntakeAttempt(runtime, { kind: "failed", cause: "exhausted" });
-        runtime.ctx.traceInfo(`[orch] max retries exhausted, waiting for user input`);
+        if (!goesOn) yield* noteIntakeAttempt(runtime, { kind: "failed", cause: "exhausted" });
+        runtime.ctx.traceInfo(`[orch] max retries exhausted, ${goesOn ? "but a system agent's first message goes on" : "waiting for user input"}`);
         state.blockedError = { message: exhaustedMessage };
         publishStatus(runtime, "error", {
             error: exhaustedMessage,
@@ -378,43 +426,37 @@ function* handleGenericRetry(
             "error",
             exhaustedMessage,
             null,
-            { closeControls: true },
+            goesOn ? { closeControls: false } : givesTurnUp(runtime),
         );
         yield* dropConvertedMessages(runtime, closed?.replacedClientMessageIds);
         yield runtime.manager.recordSessionEvent(runtime.input.sessionId, [{
             eventType: "session.error",
             data: {
                 message: exhaustedMessage,
-                retriesExhausted: true,
+                retriesExhausted: !goesOn,
                 attempts: MAX_RETRIES,
                 phase: rc.phase,
                 ...(rc.clientMessageIds?.length ? { clientMessageIds: rc.clientMessageIds } : {}),
             },
         }]);
-        state.carriedSteers = [];
-        state.thrownTurnKey = null;
-        if (runtime.options.parentSessionId) {
-            try {
-                yield runtime.manager.sendToSession(
-                    runtime.options.parentSessionId,
-                    `[CHILD_UPDATE from=${runtime.input.sessionId} type=failed iter=${state.iteration} verdict=failed state=failed]\n${exhaustedMessage.slice(0, 2000)}`,
-                );
-                state.reportedFirstCompletionToParent = true;
-            } catch (err: any) {
-                runtime.ctx.traceInfo(`[orch] sendToSession(parent) retry exhaustion failed: ${err.message} (non-fatal)`);
-            }
+        yield* tellParentOfFailure(runtime, exhaustedMessage);
+        if (!goesOn) {
+            state.carriedSteers = [];
+            state.thrownTurnKey = null;
+            state.retryCount = 0;
+            // PR 270: a Workflow agent session's turn that failed for good reports it, before the session idles. A retry owes none.
+            yield* oweWorkflowTurnFailure(runtime, rc.clientMessageIds, exhaustedMessage);
+            yield* scheduleGoesOn(runtime, exhaustedMessage);
+            return;
         }
-        state.retryCount = 0;
-        // PR 270: a Workflow agent session's turn that failed for good reports it, before the session idles. A retry owes none.
-        yield* oweWorkflowTurnFailure(runtime, rc.clientMessageIds, exhaustedMessage);
-        return;
     }
 
-    const retryDelay = 15 * Math.pow(2, state.retryCount - 1);
+    const retryDelay = stopped ? MAX_RETRY_DELAY_SECONDS : Math.min(15 * Math.pow(2, state.retryCount - 1), MAX_RETRY_DELAY_SECONDS);
     yield* noteIntakeAttempt(runtime, { kind: "retrying" });
-    publishStatus(runtime, "error", {
-        error: `${errorMessage} (retry ${state.retryCount}/${MAX_RETRIES} in ${retryDelay}s)`,
-    });
+    const nextAtMs = goesOn ? (yield ctx.utcNow()) + retryDelay * 1000 : 0;
+    const message = `${errorMessage} (${goesOn ? `${stopped ? "the first message has not worked yet, and comes again" : `attempt ${state.retryCount} failed, the next one starts`} at ${new Date(nextAtMs).toISOString()}` : `retry ${state.retryCount}/${MAX_RETRIES} in ${retryDelay}s`})`;
+    publishStatus(runtime, "error", { error: message });
+    if (goesOn) yield runtime.manager.updateCmsState(runtime.input.sessionId, "error", message);
     runtime.ctx.traceInfo(`[orch] retrying in ${retryDelay}s${rc.phase === "turn.result.error" ? " after turn error" : ""}`);
 
     if (state.blobEnabled) {
@@ -427,8 +469,10 @@ function* handleGenericRetry(
             retryDelaySeconds: retryDelay,
         });
     }
-    yield runtime.ctx.scheduleTimer(retryDelay * 1000);
-    yield* versionedContinueAsNew(runtime, continueInput(runtime, ownedRetryOverrides(retryContinueOverrides(state, rc), false, rc.promptRecorded)));
+    // Like a gate, this wait lets commands through, and a message starts the next attempt at once.
+    if (goesOn) state.activeTimer = { deadlineMs: nextAtMs, originalDurationMs: retryDelay * 1000, reason: message, type: "wait", gate: "first_message" };
+    else yield ctx.scheduleTimer(retryDelay * 1000);
+    yield* versionedContinueAsNew(runtime, continueInput(runtime, ownedRetryOverrides(retryContinueOverrides(state, rc), false, rc.promptRecorded, rc.turnName)));
 }
 
 // ─── processPrompt: hydrate → runTurn → handleTurnResult ────
@@ -455,6 +499,13 @@ export function* processPrompt(
     runtime.turnsStarted = (runtime.turnsStarted ?? 0) + 1;
     // 1.0.83 (design 5.5): latch, form and bind, and whether this attempt carries the invocation; for decide's dispatch of
     // the owed retry, also that retry's count and thrown-turn key (ordinary retry ownership, review Q-W2-7).
+    // 1.0.90: the next attempt of a turn has its name: its owed retry, or the next try after a gate refused it. Only a retry or a gate
+    // keeps the name, so a turn that worked, was stopped or failed for good leaves it to nobody.
+    // TLA+: docs/formal/tools-sandbox/ToolsSandboxCallEnd.tla Message
+    runtime.turnName = runtime.ownedRetryAttempt?.turnName ?? state.heldTurnName ?? null;
+    state.heldTurnName = undefined;
+    // A state that is made by hand can miss the list.
+    state.earlierTurnNames ??= [];
     const intakePayload = yield* intakeBeforeAttempt(runtime);
     // A provider-budget refusal stashes the whole pending turn contract, not
     // just its text. Any wake or interrupt that finally reaches the model must
@@ -567,7 +618,7 @@ export function* processPrompt(
                         error: giveUpMessage,
                         retriesExhausted: true,
                     });
-                    const closed: any = yield runtime.manager.updateCmsState(runtime.input.sessionId, "error", giveUpMessage, null, { closeControls: true });
+                    const closed: any = yield runtime.manager.updateCmsState(runtime.input.sessionId, "error", giveUpMessage, null, givesTurnUp(runtime));
                     yield* dropConvertedMessages(runtime, closed?.replacedClientMessageIds);
                     state.carriedSteers = [];
                     state.thrownTurnKey = null;
@@ -624,6 +675,11 @@ export function* processPrompt(
         if (reusedTurnKey) ctx.traceInfo(`[orch] retrying a thrown turn with its earlier turnKey ${reusedTurnKey}`);
         // TLA+: docs/formal/session-consistency/TurnConsistency.tla Take, FailedAttempt
         const snapshotTurnKey: string = reusedTurnKey ?? (state.blobEnabled ? yield ctx.newGuid() : "");
+        // 1.0.90: the key of the first attempt is the name of the turn. All its attempts keep it, also after a returned
+        // error, whose retry has a higher index and a new key. A session without a snapshot store has no name.
+        // TLA+: docs/formal/tools-sandbox/ToolsSandboxCallEnd.tla StartModel
+        // A retry without a name starts a new turn, and the key that it sends again is the name of the old one.
+        runtime.turnName ??= (reusedTurnKey ? yield ctx.newGuid() : snapshotTurnKey) || null;
         attemptTurnKey = snapshotTurnKey;
         state.thrownTurnKey = null;
         const heldAttachments = sanitizePromptAttachmentRefs(
@@ -639,6 +695,9 @@ export function* processPrompt(
             ...(requiredTool ? { requiredTool } : {}),
             ...(cycleOrigin ? { cycleOrigin } : {}),
             retryCount: state.retryCount,
+            ...(runtime.turnName ? { turnName: runtime.turnName } : {}),
+            ...(state.earlierTurnNames.some((name) => name !== runtime.turnName)
+                ? { earlierTurnNames: state.earlierTurnNames.filter((name) => name !== runtime.turnName) } : {}),
             ...(clientMessageIds && clientMessageIds.length > 0 ? { clientMessageIds } : {}),
             // Prompts the gate refused earlier, already durably recorded as
             // user.message at stash time. The activity folds them in front of
@@ -722,6 +781,7 @@ export function* processPrompt(
         state.config.turnSystemPrompt = undefined;
         // 1.0.83 (design 5.5): an attempt that threw possibly sent the invocation it carried.
         noteIntakeThrew(runtime);
+        noteTurnRan(runtime);
         // 1.0.81: keep this attempt's key for the retry of the same turn.
         // TLA+: docs/formal/session-consistency/TurnConsistency.tla Thrown, RunDead
         state.thrownTurnKey = attemptTurnKey || null;
@@ -737,7 +797,7 @@ export function* processPrompt(
             throw new Error(fatalError);
         }
 
-        if (isAuthFailureError(errorMsg)) {
+        if (isAuthFailureError(errorMsg) && !state.firstMessageOwed) {
             state.thrownTurnKey = null;
             ctx.traceInfo(`[orch] runTurn FAILED with auth error; not retrying: ${errorMsg}`);
             yield* projectAuthFailure(runtime, errorMsg, clientMessageIds);
@@ -760,9 +820,10 @@ export function* processPrompt(
             bootstrap: promptIsBootstrap,
             // A thrown attempt started its turn or not: the turn index is the same, and turn start decides.
             promptRecorded,
+            turnName: runtime.turnName ?? null,
         };
 
-        if (isCopilotConnectionClosedError(errorMsg)) {
+        if (isCopilotConnectionClosedError(errorMsg) && !state.firstMessageOwed) {
             yield* handleConnectionClosedRetry(runtime, errorMsg, rc);
             return;
         }
@@ -773,6 +834,8 @@ export function* processPrompt(
     state.config.turnSystemPrompt = undefined;
 
     let result: TurnResult = typeof turnResult === "string" ? JSON.parse(turnResult) : turnResult;
+    const { notRun, ranBefore } = result as { notRun?: true; ranBefore?: true };
+    if (!(notRun && !ranBefore) && !(result.type === "wait" && timerGate(result as any))) noteTurnRan(runtime);
     // 1.0.83 (design 5.5): the attempt's dispatch witness, or none.
     yield* noteIntakeResult(runtime, (result as any)?.intakeDispatch);
     // Queued messages that delivered converted steers replaced never run as
@@ -804,6 +867,8 @@ export function* processPrompt(
         && !((result as any)?.type === "wait" && timerGate(result as any) === "workspace")) {
         state.retryCount = 0;
         state.blockedError = undefined;
+        // A Stop is no answer to the first message of a system agent, which sets its timer. Nobody else does.
+        if (!timerGate(result as any) && !(result.type === "stopped" && state.firstMessageOwed)) state.firstMessageOwed = state.failureTold = false;
     }
     // Lifecycle protocol: adopt the version the activity committed. The
     // returned value is authoritative even when it disagrees with the
@@ -853,12 +918,8 @@ export function* processPrompt(
     const gateRefused = result.type === "wait" && timerGate(result as any) !== undefined;
     // TLA+: docs/formal/session-consistency/TurnConsistency.tla Ack
     if (!gateRefused) state.iteration++;
-    // A turn that ran (any result but a gate refusal) delivered the pending
-    // workspace notes; a refused one did not, so they wait for the next. For
-    // a session with a workspace, only a turn that got past the workspace
-    // check delivered them (review F1).
-    if (!gateRefused && (state.workspaceNotice || state.workspaceHeldNote)
-        && (!state.config.workspace || (result as any).workspaceAttached === true)) {
+    // The pending workspace notes go with the prompt.
+    if ((state.workspaceNotice || state.workspaceHeldNote) && modelGotPrompt(state, result)) {
         state.workspaceNotice = undefined;
         state.workspaceHeldNote = undefined;
     }
@@ -1295,6 +1356,17 @@ function holdRefusedTurnNote(runtime: DurableSessionRuntime, sourcePrompt: strin
     }
 }
 
+/** 1.0.90: a turn that a gate refuses keeps its name, also one without a message: the wake-up of a schedule or of a wait. */
+// TLA+: docs/formal/tools-sandbox/ToolsSandboxCallEnd.tla GateRefuses
+function nameHeldTurn(runtime: DurableSessionRuntime): void {
+    runtime.state.heldTurnName = runtime.turnName ?? undefined;
+}
+
+/** 1.0.90: this turn can have run a command. If it fails for good, or its prompts come again, a later turn tells the model about it. */
+function noteTurnRan({ state, turnName }: DurableSessionRuntime): void {
+    if (turnName) state.earlierTurnNames = [...state.earlierTurnNames.filter((name) => name !== turnName), turnName].slice(-EARLIER_TURNS_KEPT);
+}
+
 /**
  * Issue 513 (1.0.88): whether the hold path must leave a refused prompt's record alone. The hold path and turn
  * start are the two steps that record a session's opening prompt (a bootstrap prompt with a sender), and one bit
@@ -1334,6 +1406,7 @@ function* holdForWorkspace(
         heldPromptRecorded(result, isBootstrap, sender, state.retryCount > 0),
     );
     holdRefusedTurnNote(runtime, sourcePrompt);
+    nameHeldTurn(runtime);
 
     const failedOn = typeof wait.workerNodeId === "string" ? wait.workerNodeId : "";
     const code = typeof wait.code === "string" ? wait.code : undefined;
@@ -1439,20 +1512,22 @@ export function* handleTurnResult(
     if (!budgetRefusal) {
         result = yield* synthesizeWaitInterruptReplyIfNeeded(runtime, result);
     }
-    // Any result other than a gate refusal means the turn actually reached
-    // the model, and the activity folded the stashed prompts into it. They
-    // are delivered; holding them longer would replay them twice.
-    //
-    // Session workspaces: for a session with a workspace, only a result the
-    // activity marked `workspaceAttached` got past the workspace check. An
-    // error returned before it (a failed budget query) delivered nothing and
-    // says nothing about the folder (review F1).
-    const pastGates = !budgetRefusal && (!state.config.workspace || result.workspaceAttached === true);
-    if (pastGates && state.budgetStash) {
+    // The activity folded the stashed prompts into the prompt. Once the model
+    // got it, holding them longer would replay them twice.
+    // A completed turn answered the held prompts, also when its answer is that the session can never have the folder.
+    // A system agent's first message stays until it worked: each attempt brings it again.
+    if (result.type === "completed" || (modelGotPrompt(state, result) && !state.firstMessageOwed)) {
         state.budgetStash = null;
     }
+    // A turn that failed for good leaves its name to one more turn, for the list of what already ran: until a conversation has it.
+    // The refusal of a folder is an answer without a model. The conversation of a stopped turn is not saved, so the older names stay; it leaves none itself.
+    // TLA+: docs/formal/tools-sandbox/ToolsSandboxCallEnd.tla NextTurn
+    const own = (name: string): boolean => name === runtime.turnName;
+    if (result.type === "stopped") {
+        if (!state.budgetStash && !state.workspaceHeldNote) state.earlierTurnNames = state.earlierTurnNames.filter((name) => !own(name));
+    } else if (modelGotPrompt(state, result) && !(result.type === "completed" && result.notRun)) state.earlierTurnNames = result.type === "error" ? state.earlierTurnNames.filter(own) : [];
     // Session workspaces: a turn got past the gate, so the workspace is back.
-    if (pastGates && state.config.workspace && state.workspaceStatus?.state === "unavailable") {
+    if (result.workspaceAttached === true && state.workspaceStatus?.state === "unavailable") {
         state.workspaceStatus = { state: "ready" };
         state.workspaceRetry = null;
         yield runtime.manager.recordSessionEvent(runtime.input.sessionId, [{
@@ -1465,6 +1540,13 @@ export function* handleTurnResult(
         // TLA+: docs/formal/session-consistency/TurnConsistency.tla Ack
         case "completed": {
             ctx.traceInfo(`[response] ${result.content}`);
+            if (result.notRun) {
+                // The worker answered before the turn began, so no write of its own ends it, or an earlier attempt of it.
+                // TLA+: docs/formal/tools-sandbox/ToolsSandboxCallEnd.tla RefusedForGood
+                const closed: any = yield runtime.manager.updateCmsState(runtime.input.sessionId, "idle", null, null, givesTurnUp(runtime));
+                yield* dropConvertedMessages(runtime, closed?.replacedClientMessageIds);
+                state.carriedSteers = [];
+            }
             yield* writeLatestResponse(runtime, {
                 iteration: state.iteration,
                 type: "completed",
@@ -1610,6 +1692,7 @@ export function* handleTurnResult(
             if (budgetRefusal) {
                 yield* stashBudgetRefusedPrompt(runtime, sourcePrompt, clientMessageIds, isBootstrap, requiredTool, "budget", sender, attachments,
                     heldPromptRecorded(result, isBootstrap, sender, false));
+                nameHeldTurn(runtime);
             }
 
             ctx.traceInfo(`[orch] durable timer: ${result.seconds}s (${result.reason})`);
@@ -1776,6 +1859,16 @@ export function* handleTurnResult(
                     ...(clientMessageIds && clientMessageIds.length > 0 ? { clientMessageIds } : {}),
                 },
             }]);
+            if (state.firstMessageOwed) {
+                state.retryCount = 1;
+                yield* handleGenericRetry(runtime, (result as any).reason ?? "Stopped by user", {
+                    sourcePrompt, systemOnlyTurn: false, requiredTool, cycleOrigin, clientMessageIds, sender, attachments,
+                    phase: "turn.result.error", bootstrap: isBootstrap === true, promptRecorded: result.promptRecorded === true,
+                    // The Stop ended the commands of that turn, so the next attempt is a turn of its own.
+                    turnName: null,
+                }, true);
+                return;
+            }
             // TLA+: docs/formal/session-consistency/TurnConsistency.tla OrchCms
             yield runtime.manager.updateCmsState(runtime.input.sessionId, "idle");
             yield* schedulePostTurnContinuation(runtime);
@@ -1816,13 +1909,13 @@ export function* handleTurnResult(
             // The throw path short-circuits auth failures to an honest
             // "fix your key" stop; a 401 the activity RETURNED took the
             // generic retry loop instead. Same failure, same answer.
-            if (isAuthFailureError(result.message)) {
+            if (isAuthFailureError(result.message) && !state.firstMessageOwed) {
                 ctx.traceInfo(`[orch] turn returned auth error; not retrying: ${result.message}`);
                 yield* projectAuthFailure(runtime, result.message, clientMessageIds);
                 return;
             }
 
-            if (result.retryable === false) {
+            if (result.retryable === false && !state.firstMessageOwed) {
                 ctx.traceInfo(`[orch] turn returned non-retryable error: ${result.message}`);
                 yield* projectNonRetryableTurnFailure(runtime, result.message, clientMessageIds);
                 return;
@@ -1849,9 +1942,10 @@ export function* handleTurnResult(
                 // retry of any other prompt, a system-only turn's too, keeps the shape it had.
                 // TLA+: docs/formal/session-orchestration/OpeningPrompt.tla Attempt
                 promptRecorded: result.promptRecorded === true,
+                turnName: runtime.turnName ?? null,
             };
 
-            if (isCopilotConnectionClosedError(result.message)) {
+            if (isCopilotConnectionClosedError(result.message) && !state.firstMessageOwed) {
                 yield* handleConnectionClosedRetry(runtime, result.message, rc);
                 return;
             }

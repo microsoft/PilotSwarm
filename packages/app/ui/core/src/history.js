@@ -1669,6 +1669,13 @@ function formatActivity(event) {
             break;
         }
 
+        case "tools_sandbox.profile_repinned": {
+            const { profileId = "sandbox", previousRevision, newRevision } = event.data ?? {};
+            runs = buildLabeledActivityRuns(time, "[sandbox]", "cyan",
+                `takes the new version of ${profileId} (${previousRevision} → ${newRevision})`, "white");
+            break;
+        }
+
         case "session.artifact_presented": {
             const data = (event?.data ?? {}) || {};
             const filename = String(data.filename || "artifact");

@@ -13,7 +13,7 @@ import {
     WORKFLOW_EFFECT_1_2_0_NAME, WORKFLOW_EFFECT_1_2_0_VERSION, workflowEffect_1_2_0,
 } from "./effect_1_2_0/index.js";
 import type { WorkflowHost } from "./service.js";
-import { resolveEffectiveSpawnOwner } from "../cms.js";
+import { resolveEffectiveSpawnOwner, TOOLS_SANDBOX_CLEANUP_SANITIZED_ERROR_CODES } from "../cms.js";
 import { readWorkflowWorkspace } from "../workspace.js";
 import {
     BRANCH_ROUTE,
@@ -32,6 +32,8 @@ import {
     WORKFLOW_FINALIZE_DELAYS_MS,
     WORKFLOW_REQUEST_NAME,
     WORKFLOW_REQUEST_VERSION,
+    WORKFLOW_SANDBOX_SCRIPT_NAME,
+    WORKFLOW_SANDBOX_SCRIPT_VERSION,
     WORKFLOW_SEND_NAME,
     WORKFLOW_SEND_VERSION,
     WORKFLOW_STORE_RETRY_DELAYS_MS,
@@ -53,12 +55,21 @@ export {
     WORKFLOW_CONTROLLER_VERSIONS, workflowControllerFeatures, isWorkflowControllerVersion,
     type WorkflowControllerVersion, type WorkflowControllerFeatures,
 } from "./controller-features.js";
-import { runScriptNode, type RunScriptNodeResult, type ScriptToolCall } from "./runner.js";
+import { runScriptNode, WorkflowExecutionError, type RunScriptNodeRequest, type RunScriptNodeResult, type ScriptToolCall } from "./runner.js";
+import { leftRunningText, runScriptInSandbox, SandboxScriptWait, type WorkflowScriptSandbox } from "./sandbox-runner.js";
+import { ScriptAnswers } from "./script-answers.js";
 import type { DecisionProvider } from "../decision-provider.js";
 import { executeDecisionCall } from "../decision-call.js";
 import type { ProviderStore } from "../provider-store.js";
 import { WORKFLOW_COMMAND_QUEUE, workflowErrorMessage } from "./commands.js";
 import { SESSION_END_REQUESTED_EVENT } from "../session-end-mark.js";
+import {
+    assertSystemWorkflowPolicy,
+    normalizeSystemMarker,
+    type SystemWorkflowPolicyActor,
+    type SystemWorkflowPolicyOperation,
+} from "./system-workflow-policy.js";
+import type { WorkflowParentDeliveryOptions, WorkflowParentDeliveryResult } from "./parent-delivery.js";
 import { WorkflowToolChangedError, admittedWorkflowToolGrant, isWorkflowControlTool, isWorkflowScriptRefusedCanvasTool, validateWorkflowToolArguments,
     workflowChildBinding, workflowScriptCanvasToolMessage, type WorkflowToolBinding, type WorkflowToolChange } from "./tool-policy.js";
 import type { WorkflowToolExecutor } from "./tool-executor.js";
@@ -70,6 +81,11 @@ import { redactErrorThenClip, redactThenClip, redactWorkflowSecrets, workflowOut
 import { workflowErrorWords } from "./error-words.js";
 import { isWorkflowTestBench } from "./test-bench.js";
 import { WORKFLOW_SCRIPTS_DISABLED_MESSAGE } from "./scripts-gate.js";
+import { TOOLS_SANDBOX_CLEANUP_REF, getSystemWorkflowDescriptor, matchesSystemWorkflowPassState } from "./system-workflows.js";
+import { sanitizeToolsSandboxCleanupError } from "../tools-sandbox-cleanup-sanitize.js";
+import { isCallOfWorkflowScript } from "../tools-sandbox-routing.js";
+import type { WorkflowStepOfCall } from "../tools-sandbox-journal.js";
+import { isToolsSandboxError, isToolsSandboxProviderError } from "../tools-sandbox.js";
 import { TYPED_INPUT_REFUSALS } from "./authority.js";
 import {
     MESSAGE_SENT,
@@ -81,6 +97,8 @@ import {
     referencedStateIdsOfNode, SPAWN_STARTED, STATE_EXHAUSTED, WAIT_ELAPSED, WORKFLOW_ENDED_CONTRACT,
     WAIT_MAX_SECONDS,
     STATE_TIMEOUT_MAX_SECONDS,
+    WORKFLOW_MAX_NODE_EXECUTIONS,
+    WORKFLOW_UNLIMITED_NODE_EXECUTIONS,
     workflowClockWaitWords,
     type WorkflowIRClockWait,
     WORKFLOW_PARALLEL_MAX_ITEMS,
@@ -135,16 +153,20 @@ import { workflowAgentChildSessionId, workflowAgentSessionId, workflowAgentSessi
 import { readStoredAgentModels, readStoredDecisionProviderBindings, type WorkflowAgentModelChoice } from "./agent-models.js";
 import {
     ACTIVE_RUN_STATUSES,
+    composeClearedNodeExecutionIds,
+    helperInstanceIdsForPrunableCandidate,
     nodeExecutionIdFor, typedInputRequestSha256, WORKFLOW_INBOX_LIMITS, WORKFLOW_INPUT_TTL_SECONDS,
     WorkflowStoreError,
     type NodeResultInput,
     type ParallelSettled,
+    type PrunableUnlimitedCandidate,
     type RecipientRefusal,
     type SessionProjection,
     type WorkflowNodeExecutionRow,
     type WorkflowOutboxMessage,
     type WorkflowRerunRecapPayload,
     type WorkflowReusedAgentVisit,
+    type WorkflowRunMode,
     type WorkflowRunRow,
     type WorkflowRunStatus,
     type WorkflowSendInputAcceptance,
@@ -205,6 +227,17 @@ export const WORKFLOW_DEFAULT_WAKE_BACKSTOP_MS = 30_000;
 export const WORKFLOW_DEFAULT_LIVENESS_MS = 1_000;
 /** How long an ended script waits for its tool executor's opening before it moves on (E1-R2). */
 export const WORKFLOW_OPENING_WAIT_MS = 10_000;
+/** How long a script step waits for the end of what its script left running in a sandbox. The end itself goes on after that. */
+const SCRIPT_BACKGROUND_END_MS = 90_000;
+/** Newest node-execution rows retained for a live unlimited Workflow run (must be >= 2). */
+export const WORKFLOW_UNLIMITED_RETAINED_EXECUTIONS = 500;
+/** Maximum candidate visits considered per workflow.plan retention pass. */
+export const WORKFLOW_UNLIMITED_PRUNE_BATCH = 200;
+/** Inbox retention horizon (seconds) for unlimited runs, preserving 24h input dedupe receipts. */
+export const WORKFLOW_UNLIMITED_INBOX_RETENTION_SECONDS = 86_400;
+/** Wall-clock time budget (ms) for Phase 1 of unlimited retention inside workflow.plan. */
+export const WORKFLOW_UNLIMITED_PRUNE_PHASE1_BUDGET_MS = 10_000;
+export type PruneCandidateRow = PrunableUnlimitedCandidate;
 /** The closed, non-sensitive purpose recorded for a Workflow Decision inference call. */
 const WORKFLOW_DECISION_PURPOSE = "workflow-decision";
 
@@ -286,9 +319,12 @@ export function workflowRequestClientMessageId(workflowSessionId: string, runId:
 
 // ─── Values exchanged with orchestrations (identifiers and labels only) ──
 
-/** One activity with the workflow-request capability tag; a runtime that cannot express the tag fails closed. */
-function taggedActivity(ctx: OrchestrationContext, name: string, input: unknown): ScheduledTask {
-    const task = ctx.scheduleActivityTyped(name, input) as ScheduledTask & { withTag?: (tag: string) => ScheduledTask };
+/**
+ * One activity with the workflow-request capability tag; a runtime that cannot express the tag fails closed. With
+ * `together`, all activities of that key run on one Worker while it lives.
+ */
+function taggedActivity(ctx: OrchestrationContext, name: string, input: unknown, together?: string): ScheduledTask {
+    const task = (together === undefined ? ctx.scheduleActivityTyped(name, input) : ctx.scheduleActivityOnSessionTyped(name, input, together)) as ScheduledTask & { withTag?: (tag: string) => ScheduledTask };
     if (typeof task.withTag !== "function") throw new Error("Workflow requests require Duroxide activity tag routing support.");
     return task.withTag(WORKFLOW_REQUEST_CAPABILITY);
 }
@@ -341,6 +377,65 @@ function parseEffectInput(value: unknown): EffectInput {
 export { workflowEffect_1_0_0, workflowEffect_1_1_0 };
 export const workflowEffect = workflowEffect_1_0_0;
 export const workflowDecisionEffect = workflowEffect_1_1_0;
+
+/**
+ * A script state of a Workflow whose session has a sandbox (WORKFLOW_SANDBOX_SCRIPT_NAME). The Worker that holds the
+ * Workflow's session runs it, so its scripts share one channel to the sandbox. This decides the place only: it is no lock.
+ * The answer "wait" (the sandbox is full, or another Worker has the channel) asks again after a durable timer, so a waiting
+ * script takes no slot of a Worker. Each wait is longer than the last one, because the engine replays the history for each
+ * new question: an hour is about 120 of them. The activity ends the wait when the state is decided or its time is over.
+ * An answer without an attempt never decides the state, because another Worker can have a newer attempt: it asks again too,
+ * until SCRIPT_NO_ATTEMPT_MS.
+ */
+export function* workflowSandboxScript(ctx: OrchestrationContext, rawInput: unknown): Generator<ScheduledTask, null, unknown> {
+    const input = parseEffectInput(rawInput);
+    const workflowSessionId = text(record(rawInput, "sandbox script input").workflowSessionId, "workflowSessionId");
+    let withoutAttemptMs = 0;
+    for (let waits = 0; ; waits += 1) {
+        let outcome: Record<string, unknown>;
+        try {
+            outcome = record(yield taggedActivity(ctx, WORKFLOW_ACTIVITIES.runScript, { ...input, workflowSessionId }, workflowSessionId), "script answer");
+        } catch (error) {
+            outcome = { kind: "wait", error: workflowErrorMessage(error) };
+        }
+        const withoutAttempt = outcome.kind === "wait" && typeof outcome.attempt !== "number";
+        if (withoutAttempt && withoutAttemptMs >= SCRIPT_NO_ATTEMPT_MS) {
+            outcome = { kind: "result", result: runtimeError("execution_failed", typeof outcome.error === "string" ? outcome.error : "The step could not be read.") };
+        }
+        if (outcome.kind !== "wait") {
+            // Not stored: the result of an attempt that is not the newest one any more.
+            const recorded = yield* storeTagged(ctx, WORKFLOW_ACTIVITIES.recordEffectResult, { ...input, outcome });
+            if (!isJsonObject(recorded) || recorded.old !== true) break;
+        }
+        // Not past the end of its time. After that, only a newer attempt can still ask for one more look.
+        const wait = SCRIPT_WAITS_MS[Math.min(waits, SCRIPT_WAITS_MS.length - 1)];
+        const { remainingMs } = outcome;
+        const timer = typeof remainingMs !== "number" ? wait : remainingMs > 0 ? Math.min(wait, remainingMs) : SCRIPT_WAITS_MS[0];
+        if (withoutAttempt) withoutAttemptMs += timer;
+        yield ctx.scheduleTimer(timer);
+    }
+    yield* storeTagged(ctx, WORKFLOW_ACTIVITIES.wake, input);
+    return null;
+}
+
+/**
+ * What an execution of a script in a sandbox knows: its newest attempt that the database admitted, the end of its time
+ * (epoch ms), and its outcome when its time or a cancellation ended it.
+ */
+interface SandboxScriptExecution { attempt?: number; deadline?: number; stopped?: { kind: "result"; result: NodeResultInput } }
+
+/** The time before a script asks again. The last one repeats. */
+const SCRIPT_WAITS_MS: readonly number[] = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000];
+/**
+ * After so much waiting without an attempt, a failure may decide the state: its time counts from its start and is at most an
+ * hour, so no attempt can still be right. The same time as SCRIPT_LEFTOVER_AFTER in cms.ts.
+ */
+const SCRIPT_NO_ATTEMPT_MS = 70 * 60_000;
+/**
+ * How long after the end of its time an execution may still clean up (up to 90 s). Then it gives its slot back in any case. One
+ * that starts after the end of the time has this long from its own start.
+ */
+const SCRIPT_OVERRUN_MS = 2 * 60_000;
 
 /**
  * The terminal notification of a run that update_workflow recover ended after its controller had ended: the controller's
@@ -449,6 +544,108 @@ export interface WorkflowSessionQueue {
     enqueue(sessionId: string, message: {
         prompt: string; sender: { kind: "system"; display: string }; clientMessageId: string; workflowIntake?: IntakeEnvelope;
     }): Promise<void>;
+}
+
+/** Scoped run-end notice tag sent by marked ToolsSandbox Cleanup runs instead of [WORKFLOW_UPDATE ...]. */
+export const SANDBOX_CLEANUP_RUN_ENDED_TAG = "SANDBOX_CLEANUP_RUN_ENDED" as const;
+
+export const SANDBOX_CLEANUP_RUN_END_OUTCOMES = Object.freeze([
+    "succeeded",
+    "completed",
+    "retired",
+    "failed",
+    "cancelled",
+    "stopped",
+    "timed_out",
+    "OTHER",
+] as const);
+
+export type SandboxCleanupRunEndOutcome = (typeof SANDBOX_CLEANUP_RUN_END_OUTCOMES)[number];
+
+const SANDBOX_CLEANUP_RUN_END_OUTCOME_SET: ReadonlySet<string> = new Set<string>(
+    SANDBOX_CLEANUP_RUN_END_OUTCOMES,
+);
+
+export const SANDBOX_CLEANUP_RUN_END_REASONS = Object.freeze([
+    ...TOOLS_SANDBOX_CLEANUP_SANITIZED_ERROR_CODES,
+    "COMPLETED",
+    "RETIRED",
+    "STOPPED",
+    "CANCELLED",
+    "FAILED",
+    "TIMED_OUT",
+    "EXECUTION_FAILED",
+    "UNAVAILABLE",
+    "DELIVERY_FAILED",
+    "INVALID_INPUT",
+    "INVALID_OUTPUT",
+    "UNSUPPORTED_CONTRACT",
+    "FORBIDDEN",
+    "RECOVERED",
+] as const);
+
+export type SandboxCleanupRunEndReason = (typeof SANDBOX_CLEANUP_RUN_END_REASONS)[number];
+
+const SANDBOX_CLEANUP_RUN_END_REASON_SET: ReadonlySet<string> = new Set<string>(
+    SANDBOX_CLEANUP_RUN_END_REASONS,
+);
+
+export function sanitizeSandboxCleanupRunOutcome(
+    status: string | null | undefined,
+    terminalOutcome: string | null | undefined,
+): SandboxCleanupRunEndOutcome {
+    if (typeof terminalOutcome === "string" && SANDBOX_CLEANUP_RUN_END_OUTCOME_SET.has(terminalOutcome)) {
+        return terminalOutcome as SandboxCleanupRunEndOutcome;
+    }
+    if (typeof status === "string" && SANDBOX_CLEANUP_RUN_END_OUTCOME_SET.has(status)) {
+        return status as SandboxCleanupRunEndOutcome;
+    }
+    return "OTHER";
+}
+
+export function sanitizeSandboxCleanupRunReason(input: {
+    status: string | null | undefined;
+    terminalNodeId?: string | null;
+    errorCode?: unknown;
+}): SandboxCleanupRunEndReason {
+    if (typeof input.errorCode === "string") {
+        const trimmed = input.errorCode.trim();
+        if (SANDBOX_CLEANUP_RUN_END_REASON_SET.has(trimmed)) {
+            return trimmed as SandboxCleanupRunEndReason;
+        }
+        const upper = trimmed.toUpperCase();
+        if (SANDBOX_CLEANUP_RUN_END_REASON_SET.has(upper)) {
+            return upper as SandboxCleanupRunEndReason;
+        }
+        if (trimmed.length > 0) return "OTHER";
+    }
+    if (input.status === "completed") {
+        return input.terminalNodeId === "retired" ? "RETIRED" : "COMPLETED";
+    }
+    if (input.status === "stopped") return "STOPPED";
+    if (input.status === "cancelled") return "CANCELLED";
+    if (input.status === "failed") return "FAILED";
+    return "OTHER";
+}
+
+/**
+ * Format the scoped run-end notice for a marked system Workflow run. Carries only
+ * allowlisted outcome and reason tokens — never run/session ids, actor names, or
+ * [WORKFLOW_UPDATE headers.
+ */
+export function systemWorkflowRunEndNotice(input: {
+    status: string | null | undefined;
+    outcome: string | null | undefined;
+    terminalNodeId?: string | null;
+    errorCode?: unknown;
+}): string {
+    const outcome = sanitizeSandboxCleanupRunOutcome(input.status, input.outcome);
+    const reason = sanitizeSandboxCleanupRunReason({
+        status: input.status,
+        terminalNodeId: input.terminalNodeId,
+        errorCode: input.errorCode,
+    });
+    return `[${SANDBOX_CLEANUP_RUN_ENDED_TAG} outcome=${outcome} reason=${reason}]`;
 }
 
 /** What a run's end says to its parent (the data of workflowParentNotification). */
@@ -572,6 +769,57 @@ export function workflowSendIntakeEnvelope(message: Pick<WorkflowOutboxMessage,
 /** Statuses of a session orchestration that no longer reads its queue (or that has none). */
 const ENDED_SESSION_STATUSES: readonly string[] = ["NotFound", "Completed", "Failed", "Terminated"];
 
+/**
+ * Input delivered to an in-process SDK pass handler registered for a locked system Workflow
+ * (`WorkflowRuntimeDeps.systemWorkflowPassHandlers`).
+ */
+export interface SystemWorkflowPassContext {
+    readonly runId: string;
+    readonly workflowSessionId: string;
+    /** Immutable system Workflow marker from `workflow_runs.system_ref`. */
+    readonly marker: string;
+    /** Pinned version attested on the run (`workflow_runs.system_version`). */
+    readonly version: string | null;
+    /** Pinned YAML SHA-256 attested on the run (`workflow_runs.system_yaml_sha256`). */
+    readonly yamlSha256: string | null;
+    /** Attested manager lifetime id on the run (`workflow_runs.system_manager_lifetime_id`). */
+    readonly managerLifetimeId: string | null;
+    readonly nodeId: string;
+    readonly nodeExecutionId: string;
+    /** 1-based entry attempt admitted by `store.enterScript`. */
+    readonly attempt: number;
+    readonly mode: WorkflowRunMode;
+    readonly runStatus: WorkflowRunStatus;
+    readonly stopping: boolean;
+    readonly enteredAt: Date;
+    /** Visit deadline (`executed.deadlineAt ?? enteredAt + node.timeoutSeconds * 1000`). */
+    readonly deadlineAt: Date;
+    /** Aborted when the activity is cancelled, the node is no longer pending, or the deadline expires. */
+    readonly signal: AbortSignal;
+}
+
+/**
+ * Result returned by an in-process SDK pass handler: either a declared business outcome
+ * (`busy` | `idle` | `retire` for ToolsSandbox cleanup) with a sanitized JSON summary, or a
+ * sanitized runtime error envelope.
+ */
+export type SystemWorkflowPassResult =
+    | {
+        readonly outcome: string;
+        readonly output: JsonValue;
+    }
+    | {
+        readonly error: {
+            readonly code?: RuntimeErrorCode;
+            readonly message: string;
+            readonly details?: JsonValue;
+        };
+    };
+
+export type SystemWorkflowPassHandler = (
+    context: SystemWorkflowPassContext,
+) => Promise<SystemWorkflowPassResult> | SystemWorkflowPassResult;
+
 export interface WorkflowRuntimeDeps {
     store: WorkflowStore;
     /**
@@ -593,15 +841,47 @@ export interface WorkflowRuntimeDeps {
      * `signal` aborts that wait when the script ends first (RT-2, VR-1..3).
      */
     openToolExecutor: (sessionId: string, binding: WorkflowToolBinding, step: number,
-        options?: { signal?: AbortSignal; invocation?: WorkflowScriptInvocation }) => Promise<WorkflowToolExecutor>;
+        options?: { signal?: AbortSignal; invocation?: WorkflowScriptInvocation;
+            /** For a script in a sandbox: checks at a call's turn, and names the channel that its calls must use. */
+            atDoor?: () => Promise<void>; ownLeaseEpoch?: () => number | undefined }) => Promise<WorkflowToolExecutor>;
+    /** The sandbox of a Workflow session, for an execution that saw this attempt of its script step. Absent: this worker runs no scripts in a sandbox. */
+    openScriptSandbox?: (sessionId: string, step: WorkflowStepOfCall) => Promise<WorkflowScriptSandbox>;
+    /**
+     * The activity slots of this worker. Scripts in sandboxes use at most two thirds of them, at least one: a session is bound
+     * to its worker, so the agents there would wait for the scripts. Absent: no limit.
+     */
+    activitySlots?: number;
+    /** SCRIPT_OVERRUN_MS, for tests. */
+    scriptOverrunMs?: number;
+    /** Ends the sandbox calls of a Workflow that `mine` names. Returns those whose end is not proven. */
+    endSandboxCalls?: (sessionId: string, mine: (callId: string) => boolean) => Promise<readonly string[]>;
+    /**
+     * Optional cached per-lifetime ToolsSandbox script capability resolver
+     * (wired by PilotSwarmWorker -> SessionManager.resolveWorkflowScriptSandbox).
+     * Never catches unreadable bindings to null, performs zero extra DB
+     * queries on repeated Worker script states, and reflects real
+     * executorCapabilities.supportsScripts.
+     */
+    resolveScriptToolsSandbox?: (
+        sessionId: string,
+        opts?: { readonly lifetimeId?: string | null },
+    ) => Promise<{
+        kind: "null" | "dedicated" | "shared";
+        supportsScripts: boolean;
+    }>;
     authorizeParentNotification: (sessionId: string, parentSessionId: string) => Promise<boolean>;
     /**
      * Queue a message for the parent session. `{ delivered: false }` says the parent's session had already ended, so
      * nothing was queued (adversarial review WFO-3); with `notStarted: true`, that its session has not started yet (a session
      * made without a first message; deployed check DS-2). Anything else is a delivery.
      */
-    notifyParent: (parentSessionId: string, prompt: string, sender: { kind: "system"; display: string }, clientMessageId?: string)
-        => Promise<void | { delivered: boolean; notStarted?: boolean }>;
+    notifyParent: (
+        parentSessionId: string,
+        prompt: string,
+        sender: { kind: "system"; display: string },
+        clientMessageId?: string,
+        options?: WorkflowParentDeliveryOptions,
+    ) => Promise<void | WorkflowParentDeliveryResult>;
     /** How long the run-end notice waits for the run's deliveries to the parent still in flight (WFO-1); a test sets it. */
     noticeDeliveryWaitMs?: number;
     /** How long a run-end notice attempt waits for the run's notice lock another attempt holds (E3-R1); a test sets it. */
@@ -647,6 +927,17 @@ export interface WorkflowRuntimeDeps {
     livenessIntervalMs?: number;
     /** How often a test run's script waiting for a mocked tool response looks for it (default WORKFLOW_TEST_POLL_MS). */
     testPollMs?: number;
+    /** Optional Duroxide helper instance ID resolver for unlimited retention candidates; defaults to helperInstanceIdsForPrunableCandidate. Return null to fail closed (never clear). */
+    helperInstanceIdsForVisit?: (visit: PruneCandidateRow) => readonly string[] | null | Promise<readonly string[] | null>;
+    /** Optional Phase-1 wall-clock budget (ms) for unlimited retention inside workflow.plan (default WORKFLOW_UNLIMITED_PRUNE_PHASE1_BUDGET_MS). */
+    unlimitedPrunePhase1BudgetMs?: number;
+    /**
+     * In-process SDK pass handlers for locked system Workflows, keyed by immutable
+     * system marker (`workflow_runs.system_ref`, e.g. `pilotswarm/tools-sandbox-cleanup`).
+     * A marked run visiting its descriptor's pass state invokes the registered handler
+     * directly inside `runScript` and never starts a script process.
+     */
+    systemWorkflowPassHandlers?: Readonly<Record<string, SystemWorkflowPassHandler>>;
 }
 
 /**
@@ -1291,14 +1582,14 @@ export async function endWorkflowRunAgents(store: WorkflowStore, client: Workflo
  * When the parent session was deleted, delete its child Workflows; otherwise cancel active child runs.
  */
 export async function endWorkflowRunChildWorkflows(store: WorkflowStore, client: WorkflowAgentEndClient, runId: string,
-    options: { deleteSession?: (sessionId: string) => Promise<void> } = {}): Promise<void> {
+    options: { deleteSession?: (sessionId: string) => Promise<void> } = {}): Promise<WorkflowRunRow | null> {
     const run = await store.readRun(runId);
-    if (!run) return;
+    if (!run) return null;
     const link = await store.readSessionLink(run.workflowSessionId);
     const parentDeleted = link?.deleted === true;
     const children = await store.listChildWorkflows(run.workflowSessionId);
     const bareClaims = parentDeleted ? await store.listBareChildWorkflowClaims(run.workflowSessionId) : [];
-    if (children.length === 0 && bareClaims.length === 0) return;
+    if (children.length === 0 && bareClaims.length === 0) return run;
     const errors: unknown[] = [];
     if (parentDeleted && options.deleteSession) {
         for (const bareId of bareClaims) {
@@ -1359,10 +1650,12 @@ export async function endWorkflowRunChildWorkflows(store: WorkflowStore, client:
     }
     if (errors.length === 1) throw errors[0];
     if (errors.length > 1) throw new Error(errors.map(error => workflowErrorMessage(error)).join(" "));
+    return run;
 }
 
 export async function endWorkflowRunAgentSessions(store: WorkflowStore, client: WorkflowAgentEndClient, runId: string,
-    options: { stopTurn?: WorkflowAgentTurnStop; deleteSession?: (sessionId: string) => Promise<void> } = {}): Promise<void> {
+    options: { stopTurn?: WorkflowAgentTurnStop; deleteSession?: (sessionId: string) => Promise<void> } = {}): Promise<WorkflowRunRow | null> {
+    let run: WorkflowRunRow | null = null;
     // Review G3: the continued sessions and child Workflows are looked at even when a visit's own child could not be ended; then the call fails.
     const errors: unknown[] = [];
     try {
@@ -1376,12 +1669,13 @@ export async function endWorkflowRunAgentSessions(store: WorkflowStore, client: 
         errors.push(error);
     }
     try {
-        await endWorkflowRunChildWorkflows(store, client, runId, options);
+        run = await endWorkflowRunChildWorkflows(store, client, runId, options);
     } catch (error) {
         errors.push(error);
     }
     if (errors.length === 1) throw errors[0];
     if (errors.length > 1) throw new Error(errors.map(error => workflowErrorMessage(error)).join(" "));
+    return run;
 }
 
 /** The child status a continued session's visit end is settled with: no command to the session, which stays open for the next visit. */
@@ -1618,10 +1912,13 @@ export async function endWorkflowContinuedSessions(store: WorkflowStore, client:
     options: { stopTurn?: WorkflowAgentTurnStop } = {}): Promise<void> {
     const run = await store.readRun(runId);
     if (!run || (ACTIVE_RUN_STATUSES.includes(run.status) && !run.stop)) return;
-    const agentSessions = new Set<string>();
-    for (const invocation of await store.listAgentInvocations(runId, 10_000)) {
-        if (workflowAgentSessionContinues(invocation)) agentSessions.add(invocation.childSessionId);
-    }
+    const agentSessions = new Set<string>(
+        typeof store.listContinuedAgentSessionIds === "function"
+            ? await store.listContinuedAgentSessionIds(runId)
+            : (await store.listAgentInvocations(runId, 10_000))
+                .filter(invocation => workflowAgentSessionContinues(invocation))
+                .map(invocation => invocation.childSessionId),
+    );
     const failed: string[] = [];
     for (const childSessionId of agentSessions) {
         try {
@@ -1778,6 +2075,7 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
     runtime.registerOrchestrationVersioned(WORKFLOW_EFFECT_1_0_0_NAME, WORKFLOW_EFFECT_1_0_0_VERSION, workflowEffect_1_0_0);
     runtime.registerOrchestrationVersioned(WORKFLOW_EFFECT_1_1_0_NAME, WORKFLOW_EFFECT_1_1_0_VERSION, workflowEffect_1_1_0);
     runtime.registerOrchestrationVersioned(WORKFLOW_EFFECT_1_2_0_NAME, WORKFLOW_EFFECT_1_2_0_VERSION, workflowEffect_1_2_0);
+    runtime.registerOrchestrationVersioned(WORKFLOW_SANDBOX_SCRIPT_NAME, WORKFLOW_SANDBOX_SCRIPT_VERSION, workflowSandboxScript);
     runtime.registerOrchestrationVersioned(WORKFLOW_NOTIFY_NAME, WORKFLOW_NOTIFY_VERSION, workflowNotify);
     runtime.registerOrchestrationVersioned(WORKFLOW_SEND_NAME, WORKFLOW_SEND_VERSION, workflowSend);
     runtime.registerOrchestrationVersioned(WORKFLOW_REQUEST_NAME, WORKFLOW_REQUEST_VERSION, workflowRequestDelivery);
@@ -1792,6 +2090,14 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         const run = await store.readRun(runId);
         if (!run) throw new WorkflowStoreError("RUN_NOT_FOUND", `Workflow run ${runId} does not exist.`);
         return run;
+    };
+    const readSystemRefOfRun = async (run: WorkflowRunRow): Promise<string | null> => {
+        if (run.systemRef) return run.systemRef;
+        if (run.sessionSystemRef !== undefined) return run.sessionSystemRef;
+        if (store && typeof store === "object" && "readSessionSystemRef" in store && typeof store.readSessionSystemRef === "function") {
+            return store.readSessionSystemRef(run.workflowSessionId);
+        }
+        return null;
     };
     /** The run's pinned definition. */
     const irOf = (run: WorkflowRunRow): Promise<WorkflowIR> => store.readRevisionIr(run.workflowSessionId, run.revision, run.irSha256);
@@ -1853,7 +2159,7 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
     const stopAgentSessionTurn = workflowTurnStopOf(deps.catalog);
     const endAgentChild = (client: WorkflowAgentEndClient, nodeExecutionId: string, options: { afterSpawn?: boolean } = {}) =>
         endWorkflowAgentChild(store, client, nodeExecutionId, { ...options, ...(stopAgentSessionTurn ? { stopTurn: stopAgentSessionTurn } : {}) });
-    const endRunAgents = (client: WorkflowAgentEndClient, runId: string): Promise<void> =>
+    const endRunAgents = (client: WorkflowAgentEndClient, runId: string): Promise<WorkflowRunRow | null> =>
         endWorkflowRunAgentSessions(store, client, runId, {
             ...(stopAgentSessionTurn ? { stopTurn: stopAgentSessionTurn } : {}),
             deleteSession: deps.deleteSession,
@@ -2337,7 +2643,167 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         return { status: begun.run.status, irSha256: run.irSha256, initial: ir.initial, outcome: begun.run.terminalOutcome };
     });
 
-    register("plan", async (_ctx, rawInput) => {
+    const PHASE1_TIMEOUT = Symbol("workflow_unlimited_prune_phase1_timeout");
+    const PRUNE_STATUS_CONCURRENCY = 16;
+    const pruneUnlimitedRun = async (actx: ActivityContext, run: WorkflowRunRow): Promise<void> => {
+        if (WORKFLOW_UNLIMITED_RETAINED_EXECUTIONS < 2) {
+            throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", "Unlimited retention requires WORKFLOW_UNLIMITED_RETAINED_EXECUTIONS >= 2.");
+        }
+        // Unlocked pre-check of Guard H2 before touching Duroxide or scanning candidates.
+        if (!ACTIVE_RUN_STATUSES.includes(run.status)
+            || run.finishedAt !== null
+            || run.stop !== null
+            || run.rerunFrozen
+            || (run.rerunResume !== null && run.rerunResumedAt === null)) {
+            return;
+        }
+        const client = typeof actx?.getClient === "function" ? actx.getClient() : null;
+        if (!client) {
+            actx.traceWarn?.(`[workflow] run=${run.runId} unlimited retention skipped: durable client unavailable.`);
+            return;
+        }
+
+        const phase1BudgetMs = deps.unlimitedPrunePhase1BudgetMs ?? WORKFLOW_UNLIMITED_PRUNE_PHASE1_BUDGET_MS;
+        const phase1Deadline = Date.now() + phase1BudgetMs;
+        const withinPhase1Budget = async <T>(work: () => Promise<T>): Promise<T | typeof PHASE1_TIMEOUT> => {
+            const remaining = phase1Deadline - Date.now();
+            if (remaining <= 0) return PHASE1_TIMEOUT;
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const promise = work();
+            const timeout = new Promise<typeof PHASE1_TIMEOUT>(resolve => {
+                timer = setTimeout(() => resolve(PHASE1_TIMEOUT), remaining);
+            });
+            try {
+                const result = await Promise.race([promise, timeout]);
+                // On timeout the in-flight RPC may still complete later; this is harmless because
+                // deleteInstanceBulk and pruneExecutions are idempotent and terminal-only, and Phase 2 is skipped.
+                if (result === PHASE1_TIMEOUT) void promise.catch(() => undefined);
+                return result;
+            } finally {
+                if (timer !== undefined) clearTimeout(timer);
+            }
+        };
+        const warnPhase1Timeout = () => {
+            actx.traceWarn?.(
+                `[workflow] run=${run.runId} unlimited retention Phase 1 exceeded ${phase1BudgetMs}ms budget; skipping Phase 2.`,
+            );
+        };
+
+        const candidates = await withinPhase1Budget(() => store.listPrunableUnlimitedCandidates(run.runId, {
+            retainedExecutions: WORKFLOW_UNLIMITED_RETAINED_EXECUTIONS,
+            inboxRetentionSeconds: WORKFLOW_UNLIMITED_INBOX_RETENTION_SECONDS,
+            limit: WORKFLOW_UNLIMITED_PRUNE_BATCH,
+        }));
+        if (candidates === PHASE1_TIMEOUT) {
+            warnPhase1Timeout();
+            return;
+        }
+
+        const trimControllerExecutions = async (): Promise<boolean> => {
+            const pruneClient = client as unknown as {
+                pruneExecutions?: (instanceId: string, options?: { keepLast?: number; completedBefore?: number }) => Promise<unknown>;
+            };
+            if (typeof pruneClient.pruneExecutions !== "function") return true;
+            const pruned = await withinPhase1Budget(() => pruneClient.pruneExecutions!(run.controllerInstanceId, { keepLast: 2 }));
+            if (pruned === PHASE1_TIMEOUT) {
+                warnPhase1Timeout();
+                return false;
+            }
+            return true;
+        };
+
+        const customResolver = deps.helperInstanceIdsForVisit;
+        const helpersByCandidate = new Map<string, readonly string[] | null>();
+        const helperIdSet = new Set<string>();
+        for (const candidate of candidates) {
+            if (customResolver) {
+                const resolved = await withinPhase1Budget(() => Promise.resolve(customResolver(candidate)));
+                if (resolved === PHASE1_TIMEOUT) {
+                    warnPhase1Timeout();
+                    return;
+                }
+                helpersByCandidate.set(candidate.nodeExecutionId, resolved);
+                if (resolved !== null) {
+                    for (const id of resolved) helperIdSet.add(id);
+                }
+            } else {
+                const resolved = helperInstanceIdsForPrunableCandidate(candidate);
+                helpersByCandidate.set(candidate.nodeExecutionId, resolved);
+                if (resolved !== null) {
+                    for (const id of resolved) helperIdSet.add(id);
+                }
+            }
+        }
+
+        // Helpers are deleted before the locked Phase-2 check (matching TLA+ PruneDuroxideHelpers -> PruneExecutions -> PruneCommitCms);
+        // readers look up helper status only for pending rows, while candidates here are already completed.
+        const instanceIds = [...helperIdSet];
+        const confirmedNotFound = new Set<string>();
+        if (instanceIds.length > 0) {
+            const bulkClient = client as unknown as {
+                deleteInstanceBulk?: (filter: { instanceIds?: string[] }) => Promise<unknown>;
+                deleteInstance?: (instanceId: string, force?: boolean) => Promise<unknown>;
+                getStatus: (instanceId: string) => Promise<{ status: string }>;
+            };
+            if (typeof bulkClient.deleteInstanceBulk === "function") {
+                const deleted = await withinPhase1Budget(() => bulkClient.deleteInstanceBulk!({ instanceIds }));
+                if (deleted === PHASE1_TIMEOUT) {
+                    warnPhase1Timeout();
+                    return;
+                }
+            } else if (typeof bulkClient.deleteInstance === "function") {
+                for (const id of instanceIds) {
+                    const deleted = await withinPhase1Budget(() => bulkClient.deleteInstance!(id, false).catch(() => undefined));
+                    if (deleted === PHASE1_TIMEOUT) {
+                        warnPhase1Timeout();
+                        return;
+                    }
+                }
+            }
+
+            let cursor = 0;
+            let timedOut = false;
+            const workerCount = Math.min(PRUNE_STATUS_CONCURRENCY, instanceIds.length);
+            await Promise.all(Array.from({ length: workerCount }, async () => {
+                while (!timedOut) {
+                    const index = cursor;
+                    cursor += 1;
+                    if (index >= instanceIds.length) return;
+                    const id = instanceIds[index];
+                    const status = await withinPhase1Budget(() => bulkClient.getStatus(id));
+                    if (status === PHASE1_TIMEOUT) {
+                        timedOut = true;
+                        return;
+                    }
+                    if (status.status === "NotFound") confirmedNotFound.add(id);
+                }
+            }));
+            if (timedOut) {
+                warnPhase1Timeout();
+                return;
+            }
+        }
+
+        if (!await trimControllerExecutions()) return;
+
+        // Route both default and custom helper resolvers through composeClearedNodeExecutionIds
+        // so the fail-closed rule (helper-free rows cleared, helper-backed only when all NotFound, null never cleared) lives in one place.
+        const clearedNodeExecutionIds = composeClearedNodeExecutionIds(
+            candidates,
+            confirmedNotFound,
+            customResolver ? (candidate => helpersByCandidate.get(candidate.nodeExecutionId) ?? null) : undefined,
+        );
+
+        await store.pruneUnlimitedRunHistory(run.runId, {
+            clearedNodeExecutionIds,
+            retainedExecutions: WORKFLOW_UNLIMITED_RETAINED_EXECUTIONS,
+            inboxRetentionSeconds: WORKFLOW_UNLIMITED_INBOX_RETENTION_SECONDS,
+        });
+    };
+
+    // TLA+: docs/formal/workflow/unlimited/WorkflowUnlimitedRetention.tla Plan, PlanLimit, PruneReadCandidates, PruneDuroxideHelpers, PruneExecutions
+    // TLA+: docs/formal/workflow/rerun/WorkflowRerun.tla BeginExec
+    register("plan", async (actx, rawInput) => {
         const input = record(rawInput, "plan input");
         const run = await runOf(text(input.runId, "runId"));
         let pin = text(input.irSha256, "irSha256");
@@ -2346,6 +2812,14 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         }
         if (run.irSha256 !== pin) throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", "Run definition pin changed.");
         const ir = await irOf(run);
+        if (ir.limits.maxNodeExecutions === WORKFLOW_UNLIMITED_NODE_EXECUTIONS && run.mode === "live") {
+            try {
+                await pruneUnlimitedRun(actx, run);
+            } catch (error) {
+                actx.traceWarn?.(`[workflow] run=${run.runId} unlimited retention prune failed: ${workflowErrorMessage(error)}`);
+            }
+        }
+        const sandboxKind = run.systemRef == null && Object.values(ir.nodes).some(node => node.type === "script") ? run.toolsSandboxKind : undefined;
         const nodes: ControllerPlan["nodes"] = {};
         for (const node of Object.values(ir.nodes)) {
             if (node.type === "messaging") {
@@ -2363,16 +2837,20 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         }
         const plan: ControllerPlan = {
             name: ir.name, version: ir.version, initial: ir.initial,
-            maxNodeExecutions: Math.max(1, ir.limits.maxNodeExecutions - (run.rerunUnwalked ?? 0)),
+            maxNodeExecutions: typeof ir.limits.maxNodeExecutions === "number"
+                ? Math.max(1, ir.limits.maxNodeExecutions - (run.rerunUnwalked ?? 0))
+                : run.mode === "live" ? Number.MAX_SAFE_INTEGER : WORKFLOW_MAX_NODE_EXECUTIONS,
             wakeBackstopMs: deps.wakeBackstopMs ?? WORKFLOW_DEFAULT_WAKE_BACKSTOP_MS, catchAll: ir.catchAll, nodes,
             // A test run.
             ...(run.mode === "test" ? { test: true as const, ...(run.testAgentMode === "real" ? { realAgents: true as const } : {}) } : {}),
             // A live run's deadline, as its begin wrote it; a test run's is on its virtual clock.
             ...(run.deadlineAt !== null && run.mode === "live" ? { deadlineMs: run.deadlineAt.getTime() } : {}),
+            ...(sandboxKind === "dedicated" || sandboxKind === "shared" ? { sandboxScripts: true as const } : {}),
         };
         return plan;
     });
 
+    // TLA+: docs/formal/workflow/unlimited/WorkflowRetentionReads.tla Admit, RetryEnter
     const enterNodeActivity = async (actx: ActivityContext, rawInput: unknown, approvalEntry: boolean) => {
         const input = record(rawInput, "enter input");
         const runId = text(input.runId, "runId");
@@ -2390,26 +2868,46 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
             throw new WorkflowStoreError("WORKFLOW_FEATURE_UNSUPPORTED", "This admission activity cannot enter this state at the run's controller version.");
         }
         const nodeExecutionId = nodeExecutionIdFor(runId, scopeId, nodeId, ordinal);
-        // A retry after the admission committed returns that admission: its
-        // input was evaluated with the KV revision it pinned, whatever changed since.
-        const admitted = await store.readNodeExecution(nodeExecutionId);
-        if (admitted) {
-            if (admitted.runId !== runId || admitted.scopeId !== scopeId || admitted.nodeId !== nodeId || admitted.ordinal !== ordinal
-                || admitted.predecessorId !== predecessorId || admitted.arrivalRoute !== arrivalRoute) {
+        // TLA+: docs/formal/workflow/unlimited/WorkflowRetentionReads.tla Lookup
+        const existingAdmissionResponse = async (existing: WorkflowNodeExecutionRow) => {
+            const originalPredecessorId = existing.predecessorId ?? existing.unlinkedPredecessorId ?? null;
+            if (existing.runId !== runId || existing.scopeId !== scopeId || existing.nodeId !== nodeId || existing.ordinal !== ordinal
+                || originalPredecessorId !== predecessorId || existing.arrivalRoute !== arrivalRoute) {
                 if (run.rerunResume && run.rerunResumedAt === null) {
                     const ended = await store.failRerunDiverged(runId, {
                         reason: "pre_cut_coord_mismatch",
                         nodeExecutionId,
-                        expected: { predecessorId: admitted.predecessorId, arrivalRoute: admitted.arrivalRoute },
+                        expected: { predecessorId: originalPredecessorId, arrivalRoute: existing.arrivalRoute },
                         actual: { predecessorId, arrivalRoute },
                     });
                     return { admitted: false, status: ended.status, outcome: ended.terminalOutcome };
                 }
                 throw new WorkflowStoreError("NONDETERMINISTIC_ADMISSION", `Node execution ${nodeExecutionId} was admitted with different coordinates.`);
             }
-            return { admitted: true, nodeExecutionId, state: admitted.state, deadlineMs: admitted.deadlineAt === null ? null : admitted.deadlineAt.getTime(),
-                ...(node.type === "parallel" ? { branches: manifestSize(admitted) } : {}) };
-        }
+            return { admitted: true, nodeExecutionId, state: existing.state, deadlineMs: existing.deadlineAt === null ? null : existing.deadlineAt.getTime(),
+                ...(node.type === "parallel" ? { branches: manifestSize(existing) } : {}) };
+        };
+        const checkStaleFloor = async (targetRun: WorkflowRunRow) => {
+            if (ir.limits.maxNodeExecutions !== WORKFLOW_UNLIMITED_NODE_EXECUTIONS) return null;
+            const floors = targetRun.prunedOrdinalFloors;
+            if (!floors || Object.keys(floors).length === 0) return null;
+            const floorKey = `${scopeId}/${nodeId}`;
+            const floor = Object.hasOwn(floors, floorKey) ? floors[floorKey] : 0;
+            if (ordinal > floor) return null;
+            const checked = await store.checkStalePrunedAdmission(runId, scopeId, nodeId, ordinal, nodeExecutionId);
+            if (checked.stalePruned) {
+                return { admitted: true, nodeExecutionId, state: "completed", deadlineMs: null };
+            }
+            if (checked.node) return existingAdmissionResponse(checked.node);
+            return null;
+        };
+        // A retry after the admission committed returns that admission: its
+        // input was evaluated with the KV revision it pinned, whatever changed since.
+        const admitted = await store.readNodeExecution(nodeExecutionId);
+        if (admitted) return existingAdmissionResponse(admitted);
+        // Short-circuit delayed duplicate admissions of pruned visits before arrival() / readKv().
+        const staleBeforeEval = await checkStaleFloor(run);
+        if (staleBeforeEval) return staleBeforeEval;
         // A run with an accepted stop admits nothing (store.enterNode decides it again under the locks; a stop is never
         // withdrawn, so this early answer only saves the evaluation).
         if (ACTIVE_RUN_STATUSES.includes(run.status) && run.stop !== null) return stoppingRefusal(run);
@@ -2420,10 +2918,38 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         // is ordered before or after it: when the revision this evaluation
         // read changed before the commit, the store refuses the admission and
         // the input is evaluated again with the new revision.
+        let nextRun: WorkflowRunRow | null = null;
         for (let evaluation = 1; ; evaluation += 1) {
-            const current = evaluation === 1 ? run : await runOf(runId);
+            const current = nextRun ?? (evaluation === 1 ? run : await runOf(runId));
+            nextRun = null;
+            if (evaluation > 1) {
+                const staleRetry = await checkStaleFloor(current);
+                if (staleRetry) return staleRetry;
+            }
             const kvRevision = current.kvRevision;
-            const kv = await store.readKv(runId, kvRevision);
+            let kv: JsonValue;
+            try {
+                kv = await store.readKv(runId, kvRevision);
+            } catch (error) {
+                if (ir.limits.maxNodeExecutions === WORKFLOW_UNLIMITED_NODE_EXECUTIONS
+                    && error instanceof WorkflowStoreError
+                    && error.code === "WORKFLOW_STORE_CORRUPT") {
+                    const checked = await store.checkPrunedAdmissionState(runId, scopeId, nodeId, ordinal, nodeExecutionId);
+                    if (checked.node) return existingAdmissionResponse(checked.node);
+                    if (checked.stalePruned) {
+                        return { admitted: true, nodeExecutionId, state: "completed", deadlineMs: null };
+                    }
+                    if (checked.run.kvRevision > kvRevision) {
+                        if (evaluation >= WORKFLOW_ADMISSION_EVALUATIONS) {
+                            throw new WorkflowStoreError("KV_CHANGING", `The run's KV changed during each of ${evaluation} evaluations of state '${nodeId}'; the admission is retried.`);
+                        }
+                        // Prune deletes only kv revisions < run.kv_revision, so the current revision stays readable on retry.
+                        nextRun = checked.run;
+                        continue;
+                    }
+                }
+                throw error;
+            }
 
             let immediate: NodeResultInput | null = null;
             let value: JsonValue = null;
@@ -2439,8 +2965,23 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
                 recipient: string; contract: string; payloadText: string; correlationText: string; timeoutSeconds: number; responseSchema: string;
             } | null = null;
             let agent: AgentSpecInput | null = null;
-            const arrived = arrivalRoute === BRANCH_ROUTE ? branchArrival(ir, nodeId, predecessorId, branch)
-                : await arrival(current, ir, kv, nodeId, predecessorId, arrivalRoute, scopeId);
+            let arrived: { incoming: JsonValue; runtimeError: JsonValue } | { failure: NodeResultInput };
+            if (arrivalRoute === BRANCH_ROUTE) {
+                arrived = branchArrival(ir, nodeId, predecessorId, branch);
+            } else {
+                try {
+                    arrived = await arrival(current, ir, kv, nodeId, predecessorId, arrivalRoute, scopeId);
+                } catch (error) {
+                    if (predecessorId !== null
+                        && ir.limits.maxNodeExecutions === WORKFLOW_UNLIMITED_NODE_EXECUTIONS
+                        && error instanceof WorkflowStoreError
+                        && error.code === "WORKFLOW_STORE_CORRUPT") {
+                        const staleOnRace = await checkStaleFloor(await runOf(runId));
+                        if (staleOnRace) return staleOnRace;
+                    }
+                    throw error;
+                }
+            }
             if ("failure" in arrived) immediate = arrived.failure;
             else {
                 value = arrived.incoming;
@@ -2750,6 +3291,9 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
                 projection: projectionFor(immediate),
             });
             if (result.admitted) {
+                if ("stalePruned" in result) {
+                    return { admitted: true, nodeExecutionId, state: "completed", deadlineMs: null };
+                }
                 if (node.type === "approval" && current.mode === "live" && !immediate && result.node.state === "pending") {
                     await noticeApproval(current, nodeExecutionId, nodeId);
                 }
@@ -2877,8 +3421,8 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         }
         // A branch state its parallel state's join or time limit cancelled is marked, so its controller routes it nowhere
         // (a branch cancelled under failFast is never collected: its controller dropped it first).
-        const collected = rows.map(row => ({ nodeExecutionId: row.nodeExecutionId, outcome: row.outcome, resultKind: row.resultKind,
-            ...(row.winner === BRANCH_CANCEL_WINNERS.join || row.winner === BRANCH_CANCEL_WINNERS.timeout ? { cut: true } : {}) }));
+        const resultOf = (row: WorkflowNodeExecutionRow) => ({ nodeExecutionId: row.nodeExecutionId, outcome: row.outcome, resultKind: row.resultKind,
+            ...(row.winner === BRANCH_CANCEL_WINNERS.join || row.winner === BRANCH_CANCEL_WINNERS.timeout ? { cut: true } : {}) });
         // Also the run's accepted stop, read after the results, so a stop accepted before this read reaches the controller
         // with them (it routes none of them then). A stop is never withdrawn.
         const run = await runOf(runId);
@@ -2895,7 +3439,18 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         if (run.toolPause) await notifyToolPause(run, actx);
         // Older controllers understand only paused. They hand the same pending cursors to the latest controller.
         // TLA+: docs/formal/workflow/orchestration/WfToolReadmission.tla Route, Retry
-        const retryTools = run.status === "running" && !run.stop && rows.some(row => row.winner === "tool_changed");
+        // The next step begins alone: the controller holds a result back while a command of its step is open. A run that is
+        // paused, stops, is past its deadline or ended begins no step.
+        // TLA+: docs/formal/tools-sandbox/ToolsSandboxScript.tla Route
+        const waits = new Map((expired || run.status === "paused" ? [] : await openCommandsOf(run, rows.map(row => row.nodeExecutionId))).map(step => [step.nodeExecutionId, step.tools]));
+        const held = rows.filter(row => waits.has(row.nodeExecutionId));
+        const ready = rows.filter(row => !waits.has(row.nodeExecutionId));
+        if (held.length > 0 && input.tellHeld === true) {
+            await store.recordSessionEvents(run.workflowSessionId, held.map(row => ({ eventType: "workflow.step_waits_for_commands", data: {
+                runId, nodeExecutionId: row.nodeExecutionId, stateId: row.nodeId, step: row.ordinal, tools: waits.get(row.nodeExecutionId)! } })))
+                .catch(error => actx.traceWarn(`[workflow] run=${runId} the wait for commands was not recorded: ${workflowErrorMessage(error)}`));
+        }
+        const retryTools = run.status === "running" && !run.stop && ready.some(row => row.winner === "tool_changed");
         if (retryTools) {
             for (const row of rows) {
                 if (!row.toolNoticeSent && row.toolChange?.pauseId === row.nodeExecutionId) {
@@ -2913,11 +3468,19 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         // And whether it is paused (adversarial review R2-RT-1): its controller then routes none of these results, even when
         // every cursor waits on work and no admission would find the pause. And whether it ended (S7-DX2: an accepted cancel
         // or done, or a deletion, ended it in the store): its controller then routes none of them and does its post-end work.
-        return { collected, stopping: ACTIVE_RUN_STATUSES.includes(run.status) && run.stop !== null ? { deadlineMs: run.stop.deadlineAt.getTime() } : null,
+        return { collected: ready.map(resultOf), ...(held.length > 0 ? { held: held.map(resultOf) } : {}), stopping: ACTIVE_RUN_STATUSES.includes(run.status) && run.stop !== null ? { deadlineMs: run.stop.deadlineAt.getTime() } : null,
             ...(expired ? { expired: true } : {}), ...(run.status === "paused" || retryTools ? { paused: true } : {}),
             ...(retryTools ? { retryTools: run.irSha256 } : {}),
             ...(!ACTIVE_RUN_STATUSES.includes(run.status) ? { ended: true } : {}) };
     });
+
+    /**
+     * The commands in the sandbox that the next step waits for. A run without a sandbox, or one that begins no step any more, asks
+     * nothing. A paused run asks: what is routed now begins its step after the resume.
+     */
+    const openCommandsOf = async (run: WorkflowRunRow, nodeExecutionIds: string[]) =>
+        (run.status === "running" || run.status === "paused") && !run.stop && (run.toolsSandboxKind === "dedicated" || run.toolsSandboxKind === "shared")
+            ? await store.stepsWithOpenCommands(run.runId, run.workflowSessionId, nodeExecutionIds, isCallOfWorkflowScript) : [];
 
     register("finish", async (_ctx, rawInput) => {
         const input = record(rawInput, "finish input");
@@ -2938,6 +3501,8 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         if (typeof input.terminalNodeExecutionId === "string") {
             // Set only while the run's catch-all state has not run.
             const routeOutputErrors = input.routeOutputErrors === true;
+            const routedTo = async (nodeExecutionId: string, code: string) => ({ nodeExecutionId, code,
+                ...((await openCommandsOf(run, [nodeExecutionId])).length > 0 ? { waits: true } : {}) });
             const ir = await irOf(run);
             const executed = await store.readNodeExecution(input.terminalNodeExecutionId);
             if (!executed || executed.runId !== run.runId) throw new WorkflowStoreError("NODE_NOT_FOUND", "Terminal node execution is missing.");
@@ -2952,7 +3517,7 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
                 if (executed.resultKind !== "runtime_error" || executed.outcome === null) {
                     throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `Terminal ${executed.nodeExecutionId} has a business result while its run is active.`);
                 }
-                if (routeOutputErrors) return { runId: run.runId, routed: { nodeExecutionId: executed.nodeExecutionId, code: executed.outcome } };
+                if (routeOutputErrors) return { runId: run.runId, routed: await routedTo(executed.nodeExecutionId, executed.outcome) };
                 status = "failed";
                 errorText = canonicalJson(executed.error);
             } else {
@@ -3008,7 +3573,7 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
                     if (stored.node.resultKind !== "runtime_error" || stored.node.outcome === null) {
                         throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `Terminal ${executed.nodeExecutionId} has a business result while its run is active.`);
                     }
-                    return { runId: run.runId, routed: { nodeExecutionId: executed.nodeExecutionId, code: stored.node.outcome } };
+                    return { runId: run.runId, routed: await routedTo(executed.nodeExecutionId, stored.node.outcome) };
                 }
             }
         } else {
@@ -3096,6 +3661,21 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         const command = text(input.command, "command");
         const reason = textOrNull(input.reason, "reason") ?? (command === "delete" ? "Deleted" : command === "done" ? "Stopped" : "Cancelled");
         const requestedBy = textOrNull(input.requestedBy, "requestedBy");
+        const marker = await readSystemRefOfRun(run);
+        if (marker) {
+            const op: SystemWorkflowPolicyOperation = command === "delete" ? "delete" : command === "done" ? "done" : "cancel";
+            // Defense in depth: after a stored admin cancel (or owner-ended cascade), the run is
+            // already ended in the store — only reconcile the stored end (never finish or delete).
+            if (op === "cancel" && !ACTIVE_RUN_STATUSES.includes(run.status)) {
+                await stopCancelledEffects(actx, run, reason);
+                await retireEndedTests(run);
+                return { runId: run.runId, status: run.status, outcome: run.terminalOutcome, elsewhere: true };
+            }
+            const actor: SystemWorkflowPolicyActor = requestedBy
+                ? { kind: "agent", sessionId: requestedBy }
+                : { kind: "raw_command" };
+            assertSystemWorkflowPolicy({ marker, operation: op, actor });
+        }
         const ended = await store.finishRun({
             runId: run.runId, status: "cancelled", terminalNodeId: null, terminalOutcome: null, outputText: null,
             errorText: envelopeText({ code: "cancelled", message: reason, details: { command, requestedBy } }),
@@ -3241,6 +3821,59 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
                 return null;
             };
             if (!notifyParent) return await skipped("notifications are off");
+            const systemMarker = normalizeSystemMarker(await readSystemRefOfRun(run));
+            if (systemMarker) {
+                const expectedLifetimeId = typeof run.systemManagerLifetimeId === "string" && run.systemManagerLifetimeId.trim().length > 0
+                    ? run.systemManagerLifetimeId.trim()
+                    : null;
+                if (!expectedLifetimeId) return await skipped("manager lifetime mismatch");
+                const freshParent = await deps.catalog.getSession(parentSessionId);
+                if (!freshParent || freshParent.deletedAt
+                    || ["completed", "failed", "cancelled"].includes(freshParent.state ?? "")) {
+                    return await skipped("parent is gone");
+                }
+                if (freshParent.lifetimeId !== expectedLifetimeId) {
+                    return await skipped("manager lifetime mismatch");
+                }
+                if (!await deps.authorizeParentNotification(run.workflowSessionId, parentSessionId)) {
+                    return await skipped("parent is gone");
+                }
+                const failure = run.status === "failed" ? await runFailureOf(run) : null;
+                const terminalErrorCode = isJsonObject(run.terminalError) ? run.terminalError.code : undefined;
+                const notice = systemWorkflowRunEndNotice({
+                    status: run.status,
+                    outcome: run.terminalOutcome,
+                    terminalNodeId: run.terminalNodeId,
+                    errorCode: failure?.code ?? terminalErrorCode,
+                });
+                // Hash the dedup id so neither runId nor workflowSessionId appears anywhere in the enqueued event.
+                const clientMessageId = `sandbox-cleanup-ended:${sha256Hex(`${run.workflowSessionId}:${run.runId}`).slice(0, 24)}`;
+                if (!attempted) {
+                    await store.recordSessionEvents(run.workflowSessionId, [{ eventType: "workflow.parent_notifying",
+                        data: { runId: run.runId, parentSessionId, clientMessageId } }]);
+                }
+                const delivery = (await deps.notifyParent(
+                    parentSessionId,
+                    notice,
+                    workflowRuntimeSender("ended"),
+                    clientMessageId,
+                    {
+                        expectedLifetimeId,
+                        readCurrentLifetimeId: async () => {
+                            const latest = await deps.catalog.getSession(parentSessionId);
+                            if (!latest || latest.deletedAt || ["completed", "failed", "cancelled"].includes(latest.state ?? "")) {
+                                return null;
+                            }
+                            return typeof latest.lifetimeId === "string" && latest.lifetimeId.length > 0 ? latest.lifetimeId : null;
+                        },
+                    },
+                )) as WorkflowParentDeliveryResult | undefined;
+                if (delivery?.delivered === false) {
+                    if (delivery.lifetimeMismatch === true) return await skipped("manager lifetime mismatch");
+                    return await skipped("parent is gone");
+                }
+                return await told();
+            }
             if (parentIsWorkflow) {
                 const spawnExec = run.startOperationId.startsWith("spawn:")
                     ? await store.readNodeExecution(run.startOperationId.slice("spawn:".length))
@@ -3522,15 +4155,198 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         }
     });
 
+    // TLA+: docs/formal/tools-sandbox/ToolsSandboxScript.tla Deliver
+    // The engine can give a step to the same Worker again while its first execution still works, after a lost lease. Two
+    // executions would end each other's script in the sandbox. So the later one takes the answer of the first.
+    const scriptsHere = new Map<string, { readonly answer: Promise<unknown>; readonly contexts: ActivityContext[] }>();
+    const sandboxScriptSlots = deps.activitySlots === undefined ? Infinity : Math.max(1, Math.floor(deps.activitySlots * 2 / 3));
+    let sandboxScriptsRunning = 0;
     register("runScript", async (actx, rawInput) => {
         const input = parseEffectInput(rawInput);
-        const executed = await store.readNodeExecution(input.nodeExecutionId);
+        // A plan from before workflow-sandbox-script starts the old effect, which knows no answer "wait".
+        if (typeof record(rawInput, "script input").workflowSessionId !== "string") return runScript(actx, input);
+        const first = scriptsHere.get(input.nodeExecutionId);
+        if (first) {
+            first.contexts.push(actx);
+            return first.answer;
+        }
+        const contexts = [actx];
+        const seen: SandboxScriptExecution = {};
+        const answer = runScript({
+            isCancelled: () => contexts.every(context => context.isCancelled()),
+            traceWarn: message => actx.traceWarn(message),
+            getClient: () => actx.getClient(),
+        }, input, seen).catch(error => {
+            // The timeout or the cancellation decided the step already. The tools that did not close block their session anyway.
+            if (seen.stopped) {
+                actx.traceWarn(`[workflow] script ${input.nodeExecutionId} was stopped, and its tools did not close: ${workflowErrorMessage(error)}`);
+                return seen.stopped;
+            }
+            // For example, its tools did not close. The result counts only for its own attempt, as each other one.
+            if (seen.attempt === undefined) throw error;
+            return { kind: "result", result: runtimeError("execution_failed", workflowErrorMessage(error)) };
+        }).then(outcome => ({ ...record(outcome, "script outcome"),
+            ...(seen.attempt !== undefined ? { attempt: seen.attempt } : {}),
+            ...(seen.deadline !== undefined ? { remainingMs: Math.max(0, seen.deadline - Date.now()) } : {}),
+        })).finally(() => scriptsHere.delete(input.nodeExecutionId));
+        scriptsHere.set(input.nodeExecutionId, { answer, contexts });
+        return answer;
+    });
+    /** `inSandbox`: the caller knows the answer "wait", and gets the attempt that the outcome belongs to. */
+    const runScript = async (actx: Pick<ActivityContext, "isCancelled" | "traceWarn" | "getClient">, input: EffectInput, inSandbox?: SandboxScriptExecution): Promise<unknown> => {
+        let executed: Awaited<ReturnType<WorkflowStore["readNodeExecution"]>>;
+        try {
+            executed = await store.readNodeExecution(input.nodeExecutionId);
+        } catch (error) {
+            if (!inSandbox) throw error;
+            // Without its attempt, a failure could decide the attempt of another worker.
+            actx.traceWarn(`[workflow] script ${input.nodeExecutionId} asks again: ${workflowErrorMessage(error)}`);
+            return { kind: "wait", error: redactErrorThenClip(workflowErrorMessage(error), 2_000) };
+        }
         if (!executed || executed.runId !== input.runId) throw new WorkflowStoreError("NODE_NOT_FOUND", `Node execution ${input.nodeExecutionId} is missing.`);
         if (executed.state === "completed") return { kind: "completed" };
+        if (inSandbox) inSandbox.attempt = executed.effectAttempts;
         const run = await runOf(executed.runId);
         const ir = await irOf(run);
         const node = nodeOf(ir, executed.nodeId);
         if (node.type !== "script") throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `${executed.nodeId} is not a script state.`);
+        // TLA+: docs/formal/tools-sandbox/ToolsSandboxCleanupPass.tla NativeEntry
+        const systemRef = run.systemRef ?? null;
+        if (systemRef !== null) {
+            const descriptor = getSystemWorkflowDescriptor(systemRef);
+            if (!descriptor || !matchesSystemWorkflowPassState({ marker: systemRef, nodeId: executed.nodeId }, descriptor)) {
+                return {
+                    kind: "result",
+                    result: runtimeError("execution_failed", `${systemRef}: state '${executed.nodeId}' is not a registered SDK pass state.`),
+                };
+            }
+            const handlers = deps.systemWorkflowPassHandlers;
+            const passHandler = handlers && Object.hasOwn(handlers, systemRef) ? handlers[systemRef] : undefined;
+            if (!passHandler) {
+                return {
+                    kind: "result",
+                    result: runtimeError("execution_failed", `${systemRef}: this Worker cannot run the SDK pass`),
+                };
+            }
+            if (actx.isCancelled()) return { kind: "completed" };
+            let attempt = 0;
+            const entered = await store.enterScript(executed.nodeExecutionId, admittedAttempt => {
+                attempt = admittedAttempt;
+                if (inSandbox) inSandbox.attempt = admittedAttempt;
+            });
+            if (!entered.entered) return { kind: "completed" };
+            const deadlineAt = executed.deadlineAt ?? new Date(executed.enteredAt.getTime() + node.timeoutSeconds * 1_000);
+            const stop = new AbortController();
+            let decidedElsewhere = false;
+            let timedOut = false;
+            let checking = false;
+            const liveness = setInterval(() => {
+                if (checking || decidedElsewhere || stop.signal.aborted) return;
+                if (actx.isCancelled()) {
+                    decidedElsewhere = true;
+                    stop.abort(new DOMException("The Workflow SDK pass activity was cancelled.", "AbortError"));
+                    return;
+                }
+                checking = true;
+                store.isNodePending(executed.nodeExecutionId)
+                    .then(pending => {
+                        if (!pending) {
+                            decidedElsewhere = true;
+                            if (!stop.signal.aborted) {
+                                stop.abort(new DOMException("The Workflow SDK pass node is no longer pending.", "AbortError"));
+                            }
+                        }
+                    })
+                    .catch(error => actx.traceWarn(`[workflow] SDK pass liveness check for ${executed.nodeExecutionId} failed: ${workflowErrorMessage(error)}`))
+                    .finally(() => { checking = false; });
+            }, deps.livenessIntervalMs ?? WORKFLOW_DEFAULT_LIVENESS_MS);
+            liveness.unref?.();
+            const remainingMs = deadlineAt.getTime() - Date.now();
+            let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
+            if (remainingMs <= 0) {
+                timedOut = true;
+                stop.abort(new DOMException("The Workflow SDK pass reached its deadline.", "TimeoutError"));
+            } else {
+                deadlineTimer = setTimeout(() => {
+                    timedOut = true;
+                    if (!stop.signal.aborted) {
+                        stop.abort(new DOMException("The Workflow SDK pass reached its deadline.", "TimeoutError"));
+                    }
+                }, remainingMs);
+                deadlineTimer.unref?.();
+            }
+            try {
+                const passOutcome = await passHandler({
+                    runId: run.runId,
+                    workflowSessionId: run.workflowSessionId,
+                    marker: systemRef,
+                    version: run.systemVersion ?? null,
+                    yamlSha256: run.systemYamlSha256 ?? null,
+                    managerLifetimeId: run.systemManagerLifetimeId ?? null,
+                    nodeId: executed.nodeId,
+                    nodeExecutionId: executed.nodeExecutionId,
+                    attempt,
+                    mode: run.mode,
+                    runStatus: run.status,
+                    stopping: run.stop !== null,
+                    enteredAt: executed.enteredAt,
+                    deadlineAt,
+                    signal: stop.signal,
+                });
+                if (decidedElsewhere || actx.isCancelled()) return { kind: "completed" };
+                if (timedOut) {
+                    return {
+                        kind: "result",
+                        result: systemRef === TOOLS_SANDBOX_CLEANUP_REF
+                            ? runtimeError(
+                                "timed_out",
+                                "OPERATION_TIMEOUT: ToolsSandbox cleanup operation timed out.",
+                                { errorCode: "OPERATION_TIMEOUT" },
+                            )
+                            : runtimeError(
+                                "timed_out",
+                                `The SDK pass ran past its ${node.timeoutSeconds}s timeout.`,
+                                { timeoutSeconds: node.timeoutSeconds },
+                            ),
+                    };
+                }
+                return { kind: "result", result: systemPassResult(node, run, ir, passOutcome) };
+            } catch (error) {
+                if (decidedElsewhere || actx.isCancelled()) return { kind: "completed" };
+                if (timedOut) {
+                    return {
+                        kind: "result",
+                        result: systemRef === TOOLS_SANDBOX_CLEANUP_REF
+                            ? runtimeError(
+                                "timed_out",
+                                "OPERATION_TIMEOUT: ToolsSandbox cleanup operation timed out.",
+                                { errorCode: "OPERATION_TIMEOUT" },
+                            )
+                            : runtimeError(
+                                "timed_out",
+                                `The SDK pass ran past its ${node.timeoutSeconds}s timeout.`,
+                                { timeoutSeconds: node.timeoutSeconds },
+                            ),
+                    };
+                }
+                if (systemRef === TOOLS_SANDBOX_CLEANUP_REF) {
+                    const sanitized = sanitizeToolsSandboxCleanupError(error);
+                    return {
+                        kind: "result",
+                        result: runtimeError(
+                            "execution_failed",
+                            `${sanitized.code}: ${sanitized.text}`,
+                            { errorCode: sanitized.code },
+                        ),
+                    };
+                }
+                return { kind: "result", result: runtimeError("execution_failed", workflowErrorMessage(error)) };
+            } finally {
+                clearInterval(liveness);
+                if (deadlineTimer !== null) clearTimeout(deadlineTimer);
+                if (!stop.signal.aborted) stop.abort(new DOMException("The Workflow SDK pass finished.", "AbortError"));
+            }
+        }
         if (!deps.enabled()) return { kind: "result", result: runtimeError("unavailable", WORKFLOW_SCRIPTS_DISABLED_MESSAGE) };
         // Everything the script needs is prepared before its entry, so the
         // entry decision and the process start are one step (store.enterScript).
@@ -3624,7 +4440,17 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
                 actx.traceWarn(`[workflow] ${eventType} for ${executed.nodeExecutionId} was not recorded: ${workflowErrorMessage(error)}`);
             }
         };
+        let scriptToolsSandbox: { kind: "null" | "dedicated" | "shared"; supportsScripts?: boolean } | undefined;
+        /** Only a call in a sandbox needs it. */
+        const sandboxAttempt: { attempt?: number; leaseEpoch?: number } = {};
+        // TLA+: docs/formal/tools-sandbox/ToolsSandboxScript.tla Admit
+        const atDoor = async (): Promise<void> => {
+            const now = await store.readScriptAttempt(executed.nodeExecutionId);
+            if (now.attempt > attempts) superseded = true;
+            if (!now.pending || now.attempt !== sandboxAttempt.attempt) throw new Error("This attempt of the script is over; its tool call did not run.");
+        };
         const runTool = async (call: ScriptToolCall): Promise<unknown> => {
+            if (scriptToolsSandbox) await atDoor();
             // G3: a test run's call is answered by its fixture even where the grant lacks its tool (or there is no grant).
             if (testFixtures !== null) return interceptedToolCall(binding, call, testFixtures);
             if (!binding && call.name !== "child_workflows") throw new Error(NO_TOOL_GRANT_MESSAGE);
@@ -3689,14 +4515,23 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         const callTool = async (call: ScriptToolCall) => {
             if (decidedElsewhere || refusal.pending) throw new Error("This visit has ended.");
             try {
-                return await runTool(call);
+                return await pausing(() => runTool(call));
+            } catch (error) {
+                // Another worker has the channel: the script must not answer this refusal with a result.
+                if (scriptToolsSandbox && isToolsSandboxProviderError(error) && error.code === "STALE_EPOCH") superseded = true;
+                throw error;
+            }
+        };
+        const pausing = async <T>(work: () => Promise<T>): Promise<T> => {
+            try {
+                return await work();
             } catch (error) {
                 if (binding && error instanceof WorkflowToolChangedError && run.mode === "live") {
                     // Release this owner before publishing the pause. A different visit can still hold the share.
                     // TLA+: docs/formal/workflow/orchestration/WfToolReadmission.tla Close, Refuse
                     await tools.executor?.close();
                     try {
-                        if (await store.pauseForToolChange(executed.nodeExecutionId, binding, error.changes)) decidedElsewhere = true;
+                        if (await store.pauseForToolChange(executed.nodeExecutionId, binding, error.changes, undefined, inSandbox?.attempt)) decidedElsewhere = true;
                     } catch (failure) {
                         refusal.pending = error;
                         actx.traceWarn(`Retrying the tool pause for ${executed.nodeExecutionId} at effect recording: ${workflowErrorMessage(failure)}`);
@@ -3709,7 +4544,8 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         const scriptKv = await kvOf(run.runId, executed.kvRevision);
         const scriptBranch = await branchOf(run, executed.scopeId, ir);
         // D1: the agent that started the Workflow, for logging and explicit canvas targets.
-        const parentSessionId = (await store.readDefinition(run.workflowSessionId))?.parentSessionId ?? null;
+        const defRow = await store.readDefinition(run.workflowSessionId);
+        const parentSessionId = defRow?.parentSessionId ?? null;
         const scriptContext = (attempt: number): Record<string, unknown> => ({
             sessionId: run.workflowSessionId, workflowSessionId: run.workflowSessionId, parentSessionId, runId: run.runId, mode: run.mode,
             workflow: ir.name, version: ir.version, node: node.id, nodeExecutionId: executed.nodeExecutionId,
@@ -3720,26 +4556,164 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         // started script through this check. A failed check leaves it running;
         // its result still has to win the node's compare-and-swap.
         let decidedElsewhere = false;
+        /** Another worker has a newer attempt of this script. */
+        let superseded = false;
+        let attempts = executed.effectAttempts;
+        const deadline = inSandbox ? executed.enteredAt.getTime() + node.timeoutSeconds * 1_000 : Infinity;
+        if (inSandbox) inSandbox.deadline = deadline;
+        const countAttempt = (attempt: number) => {
+            attempts = attempt;
+            if (inSandbox) inSandbox.attempt = attempt;
+        };
+        let timeIsOver = false;
+        /** The step got no answer, also some time after the end of its time. */
+        let gaveUp = false;
+        const overrunMs = deps.scriptOverrunMs ?? SCRIPT_OVERRUN_MS;
         let checking = false;
         const liveness = setInterval(() => {
             if (checking || decidedElsewhere) return;
             checking = true;
-            store.isNodePending(executed.nodeExecutionId)
+            (scriptToolsSandbox ? store.readScriptAttempt(executed.nodeExecutionId).then(now => {
+                if (now.attempt > attempts) superseded = true;
+                return now.pending;
+            }) : store.isNodePending(executed.nodeExecutionId))
                 .then(pending => { if (!pending) decidedElsewhere = true; })
                 .catch(error => actx.traceWarn(`[workflow] liveness check for ${executed.nodeExecutionId} failed: ${workflowErrorMessage(error)}`))
                 .finally(() => { checking = false; });
         }, deps.livenessIntervalMs ?? WORKFLOW_DEFAULT_LIVENESS_MS);
         let ran: RunScriptNodeResult;
         try {
+            if (binding?.toolsSandbox && (binding.toolsSandbox.kind === "null" || !deps.resolveScriptToolsSandbox)) {
+                if (binding.toolsSandbox.kind !== "null") {
+                    scriptToolsSandbox = {
+                        kind: binding.toolsSandbox.kind,
+                        supportsScripts: binding.toolsSandbox.supportsScripts === true,
+                    };
+                }
+            } else if (defRow?.toolsSandboxKind === "null") {
+                // Worker Workflow confirmed from the readDefinition query already run above
+                // (0 extra DB queries even on the very first script state on a cold worker).
+            } else if (deps.resolveScriptToolsSandbox) {
+                // Cached per immutable lifetime (0 extra queries on Worker hot paths),
+                // fails closed without catch-to-null, and reflects real supportsManagedScripts.
+                const resolvedSb = await deps.resolveScriptToolsSandbox(
+                    run.workflowSessionId,
+                    defRow?.sessionLifetimeId ? { lifetimeId: defRow.sessionLifetimeId } : undefined,
+                );
+                if (resolvedSb.kind !== "null") {
+                    scriptToolsSandbox = { kind: resolvedSb.kind, supportsScripts: resolvedSb.supportsScripts };
+                }
+            }
+            const { openScriptSandbox } = deps;
+            // TLA+: docs/formal/tools-sandbox/ToolsSandboxScript.tla TimeUp
+            const runManagedScript = async (request: RunScriptNodeRequest): Promise<RunScriptNodeResult> => {
+                // A retry after the end of the time starts no script. It only ends what an earlier attempt left, so it needs no
+                // slot and no tools.
+                const onlyEnds = attempts > 0 && Date.now() >= deadline;
+                if (sandboxScriptsRunning >= sandboxScriptSlots && !onlyEnds) {
+                    throw new SandboxScriptWait(`${sandboxScriptsRunning} scripts run in sandboxes on this worker already.`);
+                }
+                sandboxScriptsRunning += 1;
+                const givesUpAt = Math.max(deadline, Date.now()) + overrunMs;
+                const attempt = sandboxAttempt.attempt = attempts + 1;
+                const late = setTimeout(() => {
+                    timeIsOver = true;
+                    tools.stop.abort();
+                }, Math.max(0, deadline - Date.now()));
+                const limit = new AbortController();
+                let limitTimer: NodeJS.Timeout | undefined;
+                try {
+                    // The tool session of the Workflow has the one list of tools that all calls on its channel use.
+                    // Prepared answers need no tools: none of them reaches a real one.
+                    if (binding && !onlyEnds && testFixtures === null) {
+                        // Not every part of the opening listens to the end of the time.
+                        const over = new Promise<never>((_, reject) => tools.stop.signal.addEventListener("abort",
+                            () => reject(new Error("The time of the step ended while its tools opened.")), { once: true }));
+                        tools.executor = await pausing(() => Promise.race([over, tools.opening = deps.openToolExecutor(run.workflowSessionId, binding, executed.ordinal, {
+                            signal: tools.stop.signal, atDoor, ownLeaseEpoch: () => sandboxAttempt.leaseEpoch,
+                            invocation: { kind: "script", workflowSessionId: run.workflowSessionId, runId: run.runId,
+                                nodeExecutionId: executed.nodeExecutionId, stateId: executed.nodeId, attempt },
+                        })])).catch(error => {
+                            if (attempts > 0 && timeIsOver) return null;
+                            throw error;
+                        });
+                    }
+                    const work = async () => await runScriptInSandbox({
+                        step: { workflowRunId: run.runId, nodeExecutionId: executed.nodeExecutionId }, node: request.node,
+                        env: { PILOTSWARM_WORKFLOW_SESSION_ID: run.workflowSessionId, PILOTSWARM_WORKFLOW_NODE_ID: node.id },
+                        deadline, limit: limit.signal, attemptsBefore: attempts, context: scriptContext(attempt), answers: new ScriptAnswers(request.node, callTool),
+                        sandbox: await openScriptSandbox!(run.workflowSessionId, { nodeExecutionId: executed.nodeExecutionId, attempt: attempts }),
+                        isCurrent: async () => {
+                            const now = await store.readScriptAttempt(executed.nodeExecutionId);
+                            return now.pending && now.attempt === attempts;
+                        },
+                        allow: async () => {
+                            const before = attempts;
+                            // Counted before the commit: after a lost answer of the database, this outcome belongs to the new attempt.
+                            const { entered } = await store.enterScript(executed.nodeExecutionId, countAttempt, { after: before, leaseEpoch: sandboxAttempt.leaseEpoch });
+                            if (!entered) countAttempt(before);
+                            return entered;
+                        },
+                        onChannel: leaseEpoch => { sandboxAttempt.leaseEpoch = leaseEpoch; },
+                        isCancelled: request.isCancelled!, stopTools: request.cancelTools!,
+                        describeCall: callId => tools.executor?.describeSandboxCall?.(callId),
+                    });
+                    // What hangs goes on without a result, and starts nothing: the time of the step is over. The end of the run
+                    // and the observer end what it left.
+                    return await Promise.race([work(), new Promise<never>((_, reject) => {
+                        limitTimer = setTimeout(() => {
+                            timeIsOver = gaveUp = true;
+                            limit.abort();
+                            reject(new Error("The sandbox or the database did not answer."));
+                        }, Math.max(0, givesUpAt - Date.now()));
+                    })]);
+                } finally {
+                    clearTimeout(late);
+                    clearTimeout(limitTimer);
+                    sandboxScriptsRunning -= 1;
+                }
+            };
             ran = await runScriptNode({
                 sessionId: run.workflowSessionId,
                 node: { id: node.id, source: node.source, timeoutSeconds: node.timeoutSeconds },
                 callTool,
-                enter: async start => (await store.enterScript(executed.nodeExecutionId, attempt => start(scriptContext(attempt)))).entered,
+                ...(scriptToolsSandbox ? { toolsSandbox: { ...scriptToolsSandbox, ...(openScriptSandbox && inSandbox ? { runManagedScript } : {}) } } : {}),
+                enter: async start => (await store.enterScript(executed.nodeExecutionId, attempt => {
+                    countAttempt(attempt);
+                    start(scriptContext(attempt));
+                })).entered,
                 cancelTools: async () => { tools.stop.abort(); if (tools.executor) await tools.executor.close(); },
-                isCancelled: () => actx.isCancelled() || decidedElsewhere || Boolean(refusal.pending),
+                isCancelled: () => actx.isCancelled() || decidedElsewhere || superseded || Boolean(refusal.pending),
             });
+            if (inSandbox && (ran.resultSource === "timeout" || ran.resultSource === "cancelled") && !decidedElsewhere && !superseded && !refusal.pending) {
+                inSandbox.stopped = { kind: "result", result: scriptResult(node, run, ir, ran) };
+            }
         } catch (error) {
+            if (inSandbox) {
+                if (decidedElsewhere) return { kind: "completed" };
+                if (refusal.pending) return { kind: "tool_changed", changes: refusal.pending.changes };
+                // The sandbox also answers questions before the script runs. An answer that can be better later does not fail the step.
+                const again = superseded || error instanceof SandboxScriptWait || error instanceof WorkflowPackageCheckError
+                    || (isToolsSandboxProviderError(error) || isToolsSandboxError(error)) && error.retryable;
+                // Its own words, for example about a command that did not end, say more than the end of the time.
+                if (!superseded && (timeIsOver || Date.now() >= deadline) && !(error instanceof WorkflowExecutionError)) {
+                    // A script started, and this execution does not know that its commands ended: the next one looks again.
+                    // TLA+: docs/formal/tools-sandbox/ToolsSandboxScript.tla LateRetry
+                    if (attempts > 0 && again && Date.now() < deadline + overrunMs) {
+                        actx.traceWarn(`[workflow] script ${executed.nodeExecutionId} is over its time and asks again: ${workflowErrorMessage(error)}`);
+                        return { kind: "wait" };
+                    }
+                    if (attempts > 0 && (again || gaveUp)) {
+                        return inSandbox.stopped = { kind: "result", result: runtimeError("execution_failed", `Script state '${node.id}' ran past its ${node.timeoutSeconds}s timeout, `
+                            + `and the sandbox did not prove the end of what it left running: ${workflowErrorMessage(error)}`) };
+                    }
+                    return inSandbox.stopped = { kind: "result", result: runtimeError("timed_out", `The script ran past its ${node.timeoutSeconds}s timeout.`, { timeoutSeconds: node.timeoutSeconds }) };
+                }
+                if (again) {
+                    actx.traceWarn(`[workflow] script ${executed.nodeExecutionId} asks again: ${workflowErrorMessage(error)}`);
+                    return { kind: "wait" };
+                }
+            }
             return { kind: "result", result: runtimeError("execution_failed", workflowErrorMessage(error)) };
         } finally {
             scriptDone = true;
@@ -3750,12 +4724,15 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
             const opened = tools.executor ?? (tools.opening ? await settledWithin(tools.opening, WORKFLOW_OPENING_WAIT_MS) : null);
             if (opened) await opened.close();
         }
+        if (inSandbox && !decidedElsewhere && (superseded || (ran.resultSource === "not_started" && (await store.readScriptAttempt(executed.nodeExecutionId)).pending))) {
+            return { kind: "wait" };
+        }
         // Not started: the node was decided, or its run or session ended, before entry.
         if (ran.resultSource === "not_started" || decidedElsewhere) return { kind: "completed" };
         // Only a host refusal can take this path. The effect records this value durably and retries the write, not the script.
         if (refusal.pending) return { kind: "tool_changed", changes: refusal.pending.changes };
         return { kind: "result", result: scriptResult(node, run, ir, ran) };
-    });
+    };
 
     register("spawnChild", async (actx, rawInput) => {
         const input = parseEffectInput(rawInput);
@@ -3841,7 +4818,7 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
             if (error instanceof WorkflowStoreError) {
                 const code = error.code === "INPUT_INVALID" || error.code === "WORKFLOW_INPUT_INVALID" || error.code === "WORKFLOW_COMMAND_INVALID" || error.code === "AGENT_MODELS_INVALID"
                     ? "invalid_input"
-                    : error.code === "DEFINITION_NOT_FOUND" || error.code === "DEFINITION_DELETED" || error.code === "DEFINITION_INVALID" || error.code === "REVISION_NOT_FOUND" || error.code === "WORKFLOW_DECISION_MODEL_UNAVAILABLE" || error.code === "WORKFLOW_TOOLS_UNAVAILABLE" || error.code === "WORKFLOW_PARENT_CONTEXT_UNAVAILABLE"
+                    : error.code === "DEFINITION_NOT_FOUND" || error.code === "DEFINITION_DELETED" || error.code === "DEFINITION_INVALID" || error.code === "REVISION_NOT_FOUND" || error.code === "WORKFLOW_DECISION_MODEL_UNAVAILABLE" || error.code === "WORKFLOW_TOOLS_UNAVAILABLE" || error.code === "WORKFLOW_PARENT_CONTEXT_UNAVAILABLE" || error.code === "WORKFLOW_SCRIPTS_NOT_IN_SANDBOX"
                         ? "unavailable"
                         : error.code === "CHILD_LIMIT"
                             ? "budget_exceeded"
@@ -3851,6 +4828,10 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
                                     ? "cancelled"
                                     : null;
                 if (code !== null) return { kind: "result", result: runtimeError(code, error.message) };
+            }
+            // The sandbox refuses the child for good, for example its folder. A retry gets the same answer.
+            if ((isToolsSandboxError(error) || isToolsSandboxProviderError(error)) && !error.retryable) {
+                return { kind: "result", result: runtimeError("unavailable", `The child Workflow cannot use the sandbox. ${error.code}: ${error.message}`) };
             }
             throw error;
         }
@@ -3871,12 +4852,16 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
                     isJsonObject(change) && typeof change.tool === "string" && "admitted" in change && "current" in change
                     && (change.kind === "incompatible" || change.kind === "removed" || change.kind === "unknown" || change.kind === "compatible")),
                 "invalid script tool refusal");
-            const won = await store.pauseForToolChange(executed.nodeExecutionId, binding, outcome.changes);
-            return { nodeExecutionId: executed.nodeExecutionId, won, outcome: won ? "tool_changed" : null };
+            const attempt = typeof outcome.attempt === "number" ? outcome.attempt : undefined;
+            const won = await store.pauseForToolChange(executed.nodeExecutionId, binding, outcome.changes, undefined, attempt);
+            const now = won || attempt === undefined ? null : await store.readScriptAttempt(executed.nodeExecutionId);
+            return { nodeExecutionId: executed.nodeExecutionId, won, outcome: won ? "tool_changed" : null,
+                ...(now?.pending && now.attempt !== attempt ? { old: true } : {}) };
         }
         const result = parseEffectOutcome(outcome);
         if (!result) return { nodeExecutionId: executed.nodeExecutionId, won: false, outcome: executed.outcome };
         const run = await runOf(executed.runId);
+        const attempt = typeof outcome.attempt === "number" ? outcome.attempt : undefined;
         const stored = await store.completeNode(executed.nodeExecutionId, result, {
             sessionId: run.workflowSessionId,
             events: [{ eventType: result.resultKind === "business" ? "workflow.state_completed" : "workflow.state_failed", data: {
@@ -3887,8 +4872,9 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
                     : { error: redactErrorThenClip(result.valueText, 2_000), ...errorWordsData(result.valueText) }),
             } }],
             update: { touch: true },
-        });
-        return { nodeExecutionId: stored.node.nodeExecutionId, won: stored.won, outcome: stored.node.outcome };
+        }, ...(attempt === undefined ? [] : [{ attempt }]));
+        return { nodeExecutionId: stored.node.nodeExecutionId, won: stored.won, outcome: stored.node.outcome,
+            ...(attempt !== undefined && !stored.won && stored.node.state === "pending" ? { old: true } : {}) };
     });
 
     /** Record a send state's delivery (store.recordDelivery) with what its recipient accepted. */
@@ -4299,12 +5285,27 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         return { result };
     });
 
+    /**
+     * After a run ended: what its scripts left in the sandbox of the Workflow, for example when their worker stopped before a
+     * cancellation. It fails until the sandbox proves the end of each call, and the controller asks again.
+     */
+    // TLA+: docs/formal/tools-sandbox/ToolsSandboxScript.tla CleanOpen, CleanScripts, CleanCalls, CleanDone
+    const endRunScripts = async ({ runId, workflowSessionId, toolsSandboxKind }: WorkflowRunRow): Promise<void> => {
+        if (!deps.endSandboxCalls || (toolsSandboxKind !== "dedicated" && toolsSandboxKind !== "shared")) return;
+        const steps = await store.listScriptExecutions(runId);
+        if (steps.length === 0) return;
+        const left = await deps.endSandboxCalls(workflowSessionId, callId =>
+            steps.some(nodeExecutionId => isCallOfWorkflowScript(callId, { workflowRunId: runId, nodeExecutionId })));
+        if (left.length > 0) throw new Error(`The sandbox did not prove the end of ${left.length} call${left.length === 1 ? "" : "s"} of the ended run ${runId}.`);
+    };
+
     /** End the children of every decided agent state of a run whose end the controller saw (endRunAgents). */
     runtime.registerActivity(WORKFLOW_ACTIVITIES.endAgents, async (actx, rawInput) => {
         const runId = text(record(rawInput, "end agents input").runId, "runId");
         const client = actx.getClient();
         if (!client) throw new Error("Workflow agent end needs the durable client.");
-        await endRunAgents(client, runId);
+        const run = await endRunAgents(client, runId);
+        if (run) await endRunScripts(run);
         return null;
     });
 
@@ -5213,6 +6214,17 @@ export function workflowApprovalPrompt(message: {
  * result is execution_failed.
  */
 function scriptResult(node: WorkflowIRScript, run: WorkflowRunRow, ir: WorkflowIR, result: RunScriptNodeResult): NodeResultInput {
+    const { leftRunning, cleanUpError, ...own } = result;
+    if (leftRunning || cleanUpError) {
+        const valued = scriptResult(node, run, ir, own);
+        // A result without a fault of its own fails now, because a command that can still change files is no success.
+        if (valued.resultKind === "business") {
+            return runtimeError("execution_failed", cleanUpError ?? `Script state '${node.id}' ended, but the sandbox did not prove the end of what it left running: ${leftRunning}. `
+                + "The step fails, because this can still change files.");
+        }
+        const { code, message, details } = JSON.parse(valued.valueText) as { code: RuntimeErrorCode; message: string; details?: JsonValue };
+        return runtimeError(code, `${message} ${cleanUpError ?? leftRunningText(leftRunning!)}`, details);
+    }
     if (result.resultSource === "cancelled" || result.resultSource === "not_started") return runtimeError("cancelled", "The script was cancelled.");
     if (result.resultSource === "timeout") return runtimeError("timed_out", `The script ran past its ${node.timeoutSeconds}s timeout.`, { timeoutSeconds: node.timeoutSeconds });
     if (result.resultSource === "invalid") {
@@ -5226,6 +6238,56 @@ function scriptResult(node: WorkflowIRScript, run: WorkflowRunRow, ir: WorkflowI
     }
     if (!node.outcomes.includes(result.outcome)) {
         return runtimeError("invalid_output", `The script reported undeclared outcome '${redactThenClip(result.outcome, 100)}' (declared: ${node.outcomes.join(", ")}).`);
+    }
+    let output: JsonValue;
+    try {
+        output = toJsonValue(result.output);
+    } catch (error) {
+        if (error instanceof WorkflowJsonError) return runtimeError("invalid_output", error.message);
+        throw error;
+    }
+    if (node.outputSchema) {
+        const problems = schemaSetFor(run.irSha256, ir.schemaDefs).validate(node.outputSchema, output);
+        if (problems.length) return runtimeError("invalid_output", `Output does not match ${node.outputSchema}.`, problemsJson(problems));
+    }
+    let valueText: string;
+    try { valueText = boundedCanonicalJson(output, `Output of state '${node.id}'`); }
+    catch (error) {
+        if (error instanceof WorkflowJsonError) return runtimeError("invalid_output", error.message);
+        throw error;
+    }
+    return { outcome: result.outcome, resultKind: "business", valueText, winner: "effect" };
+}
+
+function systemPassResult(node: WorkflowIRScript, run: WorkflowRunRow, ir: WorkflowIR, result: SystemWorkflowPassResult): NodeResultInput {
+    if (!result || typeof result !== "object") {
+        return runtimeError("invalid_output", "The SDK pass handler returned an invalid result.");
+    }
+    if ("error" in result) {
+        if (run.systemRef === TOOLS_SANDBOX_CLEANUP_REF) {
+            const rawMessage = typeof result.error.message === "string" ? result.error.message.trim() : "";
+            const detailCode =
+                result.error.details && typeof result.error.details === "object" && !Array.isArray(result.error.details)
+                    ? (result.error.details as Record<string, unknown>).errorCode
+                    : undefined;
+            const sanitized = sanitizeToolsSandboxCleanupError(
+                typeof detailCode === "string" && detailCode.trim().length > 0
+                    ? { code: detailCode, message: rawMessage }
+                    : rawMessage,
+            );
+            const exactAllowlistedCode = (TOOLS_SANDBOX_CLEANUP_SANITIZED_ERROR_CODES as readonly string[]).includes(rawMessage);
+            const expectedStatic = `${sanitized.code}: ${sanitized.text}`;
+            const safeMessage = exactAllowlistedCode || rawMessage === expectedStatic ? rawMessage : expectedStatic;
+            const safeDetails = result.error.details !== undefined ? { errorCode: sanitized.code } : undefined;
+            return runtimeError(result.error.code ?? "execution_failed", safeMessage, safeDetails);
+        }
+        return runtimeError(result.error.code ?? "execution_failed", result.error.message, result.error.details);
+    }
+    if (typeof result.outcome !== "string" || !node.outcomes.includes(result.outcome)) {
+        return runtimeError(
+            "invalid_output",
+            `The SDK pass handler reported undeclared outcome '${redactThenClip(String(result.outcome), 100)}' (declared: ${node.outcomes.join(", ")}).`,
+        );
     }
     let output: JsonValue;
     try {
@@ -5278,6 +6340,8 @@ export {
     WORKFLOW_IDLE_WAITS_PER_EXECUTION,
     WORKFLOW_REQUEST_NAME,
     WORKFLOW_REQUEST_VERSION,
+    WORKFLOW_SANDBOX_SCRIPT_NAME,
+    WORKFLOW_SANDBOX_SCRIPT_VERSION,
     WORKFLOW_SEND_NAME,
     WORKFLOW_SEND_VERSION,
     WORKFLOW_STORE_RETRY_DELAYS_MS,

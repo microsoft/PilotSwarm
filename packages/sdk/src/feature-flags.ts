@@ -47,6 +47,13 @@ export const FEATURE_FLAGS = {
         defaultAllowUserOverride: true,
         requiredCapability: null,
     },
+    "sessions.tools_sandbox": {
+        displayName: "Tool sandboxes",
+        description: "Choose a sandbox for the tools of a new session. While this is off, new sessions run their tools on the Worker and no sandbox choice is shown. Sandboxes that you already have keep working.",
+        defaultEnabled: false,
+        defaultAllowUserOverride: true,
+        requiredCapability: null,
+    },
 } as const satisfies Record<string, FeatureFlagEntry>;
 interface FeatureFlagEntry {
     displayName: string; description: string;
@@ -56,6 +63,8 @@ interface FeatureFlagEntry {
     alwaysOn?: true;
 }
 export type FeatureKey = keyof typeof FEATURE_FLAGS;
+/** The person's opt-in to ToolsSandbox. Off: new sessions use the Worker. */
+export const TOOLS_SANDBOX_FEATURE = "sessions.tools_sandbox" satisfies FeatureKey;
 /** Shown wherever an always-on flag is displayed, and in the FEATURE_ALWAYS_ON refusal. */
 export const FEATURE_ALWAYS_ON_NOTICE = "This switch is now always on and may be removed in a future release.";
 /** True when the registry marks `key` always on (unknown keys are not). */

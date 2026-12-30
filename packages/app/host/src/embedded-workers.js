@@ -7,7 +7,7 @@ import { getPluginDirsFromEnv } from "./plugin-config.js";
  * Start `count` workers in this process. `testOptions` (test-only: the Workflow test environment switch) is passed to
  * each worker as it is; absent, each worker is created exactly as before.
  */
-export async function startEmbeddedWorkers({ count, store, testOptions }) {
+export async function startEmbeddedWorkers({ count, store, testOptions, toolsSandboxProviders, adminContributions, workspaceProvider }) {
     const workers = [];
     if (!count || count <= 0) return workers;
 
@@ -51,6 +51,9 @@ export async function startEmbeddedWorkers({ count, store, testOptions }) {
                 // unless HORIZON_DATABASE_URL is set, so default deployments are
                 // unaffected (plain PgFactStore).
                 ...horizonConfigFromEnv(),
+                ...(Array.isArray(toolsSandboxProviders) && toolsSandboxProviders.length > 0 ? { toolsSandboxProviders } : {}),
+                ...(Array.isArray(adminContributions) && adminContributions.length > 0 ? { adminContributions } : {}),
+                ...(workspaceProvider !== undefined ? { workspaceProvider } : {}),
                 ...(testOptions ? { testOptions } : {}),
             });
 

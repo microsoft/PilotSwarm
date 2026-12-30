@@ -42,7 +42,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -65,6 +66,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -119,7 +122,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -142,6 +146,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -198,7 +204,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -221,6 +228,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -277,7 +286,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -300,6 +310,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -356,7 +368,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -379,6 +392,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -436,7 +451,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -459,6 +475,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -515,7 +533,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -538,6 +557,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -594,7 +615,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -617,6 +639,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -673,7 +697,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -696,6 +721,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -752,7 +779,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -775,6 +803,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -832,7 +862,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -855,6 +886,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -911,7 +944,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -934,6 +968,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -991,7 +1027,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -1014,6 +1051,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -1068,7 +1107,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -1091,6 +1131,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -1146,7 +1188,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -1168,6 +1211,8 @@
     "Inv_MemoryIsDir",
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -1223,10 +1268,267 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_DeletedRowQuiet"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tc.sbx-dedicated-delete",
+  "module": "TurnConsistency",
+  "config": "tc.sbx-dedicated-delete.cfg",
+  "group": "promise",
+  "expected": "PASS",
+  "note": "ToolsSandbox Promise A: a dedicated session under a delete, a Stop, a crash and a failed CMS call; deleted lifetime never accepts a late acquire reply or runs a managed tool, and cleanup retries until permanent provider closure. Left out, each with its own case that shows the violation here: Inv_DeletedRowQuiet (for example F13), Inv_CmsQuietAtEnd (for example F3, F4d), Inv_OrchWriteLands (for example F12).",
+  "budget": {
+   "MaxTurn": 1,
+   "SbxKind": "dedicated",
+   "BDel": 1,
+   "BStop": 1,
+   "BCrash": 1,
+   "BCms": 1
+  },
+  "tlc": {
+   "comment": "tc.sbx-dedicated-delete: expected PASS; promise",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "1",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "1",
+    "BLock": "0",
+    "BCrash": "1",
+    "BRt": "0",
+    "BRefuse": "0",
+    "BSweep": "0",
+    "BStop": "1",
+    "BErr": "0",
+    "BDel": "1",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}",
+    "SbxKind": "\"dedicated\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_SavedTurnKept",
+    "Inv_TurnOnce",
+    "Inv_TurnNotRunOnItself",
+    "Inv_RunSeesSavedTurns",
+    "Inv_StoreClean",
+    "Inv_RunStartsClean",
+    "Inv_NoDeadWarmReuse",
+    "Inv_CmsShowsRunningTurn",
+    "Inv_StopHitsItsPrompt",
+    "Inv_StaleLeavesNewerRow",
+    "Inv_StaleLeavesNewerHead",
+    "Inv_StoppedTurnNotSaved",
+    "Inv_NoStaleStopClose",
+    "Inv_WarmOnlyOnHead",
+    "Inv_MemoryIsDir",
+    "Inv_UnsavedReplyRecorded",
+    "Inv_DeleteClosesControls",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
+    "Inv_FailureStaysVisible"
+   ],
+   "properties": [
+    "Prop_HeadKeepsTurns",
+    "Prop_VersionGrows",
+    "Prop_NoLegacyOverVersioned"
+   ],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tc.sbx-dedicated-delete.breaks.deletedrowquiet",
+  "module": "TurnConsistency",
+  "config": "tc.sbx-dedicated-delete.breaks.deletedrowquiet.cfg",
+  "group": "left-out",
+  "expected": "safety",
+  "note": "The configuration of tc.sbx-dedicated-delete: Inv_DeletedRowQuiet is violated (for example by F13).",
+  "budget": {
+   "MaxTurn": 1,
+   "SbxKind": "dedicated",
+   "BDel": 1,
+   "BStop": 1,
+   "BCrash": 1,
+   "BCms": 1
+  },
+  "tlc": {
+   "comment": "tc.sbx-dedicated-delete.breaks.deletedrowquiet: expected safety; left-out",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "1",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "1",
+    "BLock": "0",
+    "BCrash": "1",
+    "BRt": "0",
+    "BRefuse": "0",
+    "BSweep": "0",
+    "BStop": "1",
+    "BErr": "0",
+    "BDel": "1",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}",
+    "SbxKind": "\"dedicated\""
+   },
+   "invariants": [
+    "Inv_DeletedRowQuiet"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tc.sbx-dedicated-delete.breaks.cmsquietatend",
+  "module": "TurnConsistency",
+  "config": "tc.sbx-dedicated-delete.breaks.cmsquietatend.cfg",
+  "group": "left-out",
+  "expected": "safety",
+  "note": "The configuration of tc.sbx-dedicated-delete: Inv_CmsQuietAtEnd is violated (for example by F3, F4d).",
+  "budget": {
+   "MaxTurn": 1,
+   "SbxKind": "dedicated",
+   "BDel": 1,
+   "BStop": 1,
+   "BCrash": 1,
+   "BCms": 1
+  },
+  "tlc": {
+   "comment": "tc.sbx-dedicated-delete.breaks.cmsquietatend: expected safety; left-out",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "1",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "1",
+    "BLock": "0",
+    "BCrash": "1",
+    "BRt": "0",
+    "BRefuse": "0",
+    "BSweep": "0",
+    "BStop": "1",
+    "BErr": "0",
+    "BDel": "1",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}",
+    "SbxKind": "\"dedicated\""
+   },
+   "invariants": [
+    "Inv_CmsQuietAtEnd"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tc.sbx-dedicated-delete.breaks.orchwritelands",
+  "module": "TurnConsistency",
+  "config": "tc.sbx-dedicated-delete.breaks.orchwritelands.cfg",
+  "group": "left-out",
+  "expected": "safety",
+  "note": "The configuration of tc.sbx-dedicated-delete: Inv_OrchWriteLands is violated (for example by F12).",
+  "budget": {
+   "MaxTurn": 1,
+   "SbxKind": "dedicated",
+   "BDel": 1,
+   "BStop": 1,
+   "BCrash": 1,
+   "BCms": 1
+  },
+  "tlc": {
+   "comment": "tc.sbx-dedicated-delete.breaks.orchwritelands: expected safety; left-out",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "1",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "1",
+    "BLock": "0",
+    "BCrash": "1",
+    "BRt": "0",
+    "BRefuse": "0",
+    "BSweep": "0",
+    "BStop": "1",
+    "BErr": "0",
+    "BDel": "1",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}",
+    "SbxKind": "\"dedicated\""
+   },
+   "invariants": [
+    "Inv_OrchWriteLands"
    ],
    "properties": [],
    "deadlock": true
@@ -1277,7 +1579,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -1300,6 +1603,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -1356,7 +1661,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -1379,6 +1685,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -1436,7 +1744,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -1459,6 +1768,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -1522,7 +1833,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -1543,6 +1855,8 @@
     "Inv_MemoryIsDir",
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -1606,7 +1920,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_DeletedRowQuiet"
@@ -1667,7 +1982,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_StopHitsItsPrompt"
@@ -1727,7 +2043,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -1748,6 +2065,8 @@
     "Inv_MemoryIsDir",
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -1810,7 +2129,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_DeletedRowQuiet"
@@ -1870,7 +2190,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_StopHitsItsPrompt"
@@ -1926,7 +2247,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -1946,6 +2268,8 @@
     "Inv_MemoryIsDir",
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible"
    ],
    "properties": [
@@ -2003,7 +2327,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_CmsQuietAtEnd"
@@ -2059,7 +2384,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_StopHitsItsPrompt"
@@ -2115,7 +2441,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_DeletedRowQuiet"
@@ -2171,7 +2498,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_OrchWriteLands"
@@ -2225,7 +2553,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -2246,6 +2575,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -2302,7 +2633,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_RunSeesSavedTurns"
@@ -2356,7 +2688,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_WarmOnlyOnHead"
@@ -2408,7 +2741,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -2425,6 +2759,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -2479,7 +2815,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_TurnOnce"
@@ -2531,7 +2868,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_TurnNotRunOnItself"
@@ -2583,7 +2921,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_StaleLeavesNewerRow"
@@ -2635,7 +2974,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_StaleLeavesNewerHead"
@@ -2687,7 +3027,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_CmsShowsRunningTurn"
@@ -2739,7 +3080,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_CmsQuietAtEnd"
@@ -2793,7 +3135,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -2806,6 +3149,8 @@
     "Inv_MemoryIsDir",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -2862,7 +3207,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_TurnOnce"
@@ -2916,7 +3262,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_TurnNotRunOnItself"
@@ -2970,7 +3317,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_StaleLeavesNewerRow"
@@ -3024,7 +3372,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_StaleLeavesNewerHead"
@@ -3078,7 +3427,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_CmsShowsRunningTurn"
@@ -3132,7 +3482,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_CmsQuietAtEnd"
@@ -3186,7 +3537,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_SavedTurnKept"
@@ -3240,7 +3592,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_RunSeesSavedTurns"
@@ -3294,7 +3647,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_WarmOnlyOnHead"
@@ -3348,7 +3702,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_UnsavedReplyRecorded"
@@ -3406,7 +3761,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -3423,6 +3779,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_OrchWriteLands"
    ],
    "properties": [
@@ -3482,7 +3840,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_TurnOnce"
@@ -3540,7 +3899,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_TurnNotRunOnItself"
@@ -3598,7 +3958,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_StaleLeavesNewerRow"
@@ -3656,7 +4017,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_StaleLeavesNewerHead"
@@ -3714,7 +4076,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_CmsShowsRunningTurn"
@@ -3772,7 +4135,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_CmsQuietAtEnd"
@@ -3830,7 +4194,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_FailureStaysVisible"
@@ -3886,7 +4251,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [],
    "properties": [
@@ -3940,7 +4306,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [],
    "properties": [
@@ -3993,7 +4360,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [],
    "properties": [
@@ -4047,7 +4415,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_OrchWriteLands"
@@ -4100,7 +4469,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_TurnOnce"
@@ -4156,7 +4526,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"hydrate-key\"}"
+    "Fix": "{\"hydrate-key\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_SavedTurnKept",
@@ -4213,7 +4584,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_SavedTurnKept"
@@ -4267,7 +4639,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_UnsavedReplyRecorded"
@@ -4325,7 +4698,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"first-reset\", \"hydrate-key\"}"
+    "Fix": "{\"first-reset\", \"hydrate-key\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_SavedTurnKept",
@@ -4381,7 +4755,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_CmsQuietAtEnd"
@@ -4437,7 +4812,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"end-state\"}"
+    "Fix": "{\"end-state\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_CmsShowsRunningTurn",
@@ -4492,7 +4868,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_CmsShowsRunningTurn"
@@ -4545,7 +4922,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_StaleLeavesNewerRow"
@@ -4598,7 +4976,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_StaleLeavesNewerHead"
@@ -4656,7 +5035,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"hydrate-key\", \"fence-end\", \"fence-run\"}"
+    "Fix": "{\"hydrate-key\", \"fence-end\", \"fence-run\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_CmsShowsRunningTurn"
@@ -4715,7 +5095,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"hydrate-key\", \"fence-start\", \"fence-run\"}"
+    "Fix": "{\"hydrate-key\", \"fence-start\", \"fence-run\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_CmsShowsRunningTurn"
@@ -4775,7 +5156,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"hydrate-key\", \"fence-start\", \"fence-run\"}"
+    "Fix": "{\"hydrate-key\", \"fence-start\", \"fence-run\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_NoStaleStopClose"
@@ -4837,7 +5219,8 @@
     "F520": "TRUE",
     "OldB": "{\"b\"}",
     "Fault": "\"none\"",
-    "Fix": "{\"hydrate-key\", \"fence-start\", \"fence-end\", \"fence-run\"}"
+    "Fix": "{\"hydrate-key\", \"fence-start\", \"fence-end\", \"fence-run\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_CmsShowsRunningTurn"
@@ -4895,7 +5278,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"hydrate-key\", \"fence-start\", \"fence-end\"}"
+    "Fix": "{\"hydrate-key\", \"fence-start\", \"fence-end\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_CmsQuietAtEnd"
@@ -4954,7 +5338,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
+    "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -4977,6 +5362,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -5041,7 +5428,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
+    "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -5062,6 +5450,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible"
    ],
    "properties": [
@@ -5125,7 +5515,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"hydrate-key\", \"first-reset\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
+    "Fix": "{\"hydrate-key\", \"first-reset\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -5146,6 +5537,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -5204,7 +5597,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [],
    "properties": [
@@ -5260,7 +5654,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_SavedTurnKept"
@@ -5319,7 +5714,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"cond-upload\"}"
+    "Fix": "{\"cond-upload\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_SavedTurnKept",
@@ -5381,7 +5777,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_SavedTurnKept"
@@ -5436,7 +5833,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [],
    "properties": [
@@ -5494,7 +5892,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"cond-upload\"}"
+    "Fix": "{\"cond-upload\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -5517,6 +5916,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -5572,7 +5973,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_WarmOnlyOnHead"
@@ -5625,7 +6027,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_RunSeesSavedTurns"
@@ -5682,7 +6085,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"hydrate-key\"}"
+    "Fix": "{\"hydrate-key\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_TurnOnce"
@@ -5739,7 +6143,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"hydrate-key\"}"
+    "Fix": "{\"hydrate-key\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Path_NoThrownHandoffDuplicate"
@@ -5796,7 +6201,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"hydrate-key\"}"
+    "Fix": "{\"hydrate-key\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_StoppedTurnNotSaved"
@@ -5857,7 +6263,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
+    "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_NoStaleStopClose"
@@ -5918,7 +6325,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
+    "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Path_NoHolderRunsPastStop"
@@ -5972,7 +6380,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Path_NoHolderRunsPastStop"
@@ -6033,7 +6442,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
+    "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_FailureStaysVisible"
@@ -6096,7 +6506,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
+    "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_StaleLeavesNewerRow"
@@ -6158,7 +6569,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
+    "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Path_NoStaleErrorText"
@@ -6216,7 +6628,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"hydrate-key\"}"
+    "Fix": "{\"hydrate-key\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_UnsavedReplyRecorded"
@@ -6270,7 +6683,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Path_NoErrorResetToIdle"
@@ -6325,7 +6739,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Path_NoErrorResetToIdle"
@@ -6379,7 +6794,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_FailureStaysVisible"
@@ -6432,7 +6848,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_CmsShowsRunningTurn"
@@ -6486,7 +6903,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_CmsShowsRunningTurn"
@@ -6541,7 +6959,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_FailureStaysVisible"
@@ -6598,7 +7017,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"read-cond\"}"
+    "Fix": "{\"read-cond\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -6621,6 +7041,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -6676,7 +7098,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_SavedTurnKept"
@@ -6730,7 +7153,8 @@
     "F520": "FALSE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_SavedTurnKept"
@@ -6784,7 +7208,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_SavedTurnKept"
@@ -6839,7 +7264,8 @@
     "F520": "FALSE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_SavedTurnKept"
@@ -6893,7 +7319,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_SavedTurnKept"
@@ -6948,7 +7375,8 @@
     "F520": "FALSE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_SavedTurnKept"
@@ -7000,7 +7428,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_RunSeesSavedTurns"
@@ -7053,7 +7482,8 @@
     "F520": "FALSE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_RunSeesSavedTurns"
@@ -7107,7 +7537,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [],
    "properties": [
@@ -7162,7 +7593,8 @@
     "F520": "FALSE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [],
    "properties": [
@@ -7220,7 +7652,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"hydrate-key\"}"
+    "Fix": "{\"hydrate-key\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Path_NoStaleLossyDelete"
@@ -7279,7 +7712,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"first-reset\", \"hydrate-key\"}"
+    "Fix": "{\"first-reset\", \"hydrate-key\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_SavedTurnKept",
@@ -7337,7 +7771,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [],
    "properties": [
@@ -7393,7 +7828,8 @@
     "F520": "FALSE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [],
    "properties": [
@@ -7450,7 +7886,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"hydrate-key\"}"
+    "Fix": "{\"hydrate-key\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_SavedTurnKept",
@@ -7506,7 +7943,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_DeletedRowQuiet"
@@ -7562,7 +8000,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"del-fence\"}"
+    "Fix": "{\"del-fence\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -7585,6 +8024,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -7640,7 +8081,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_StopHitsItsPrompt"
@@ -7696,7 +8138,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"giveup-index\"}"
+    "Fix": "{\"giveup-index\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -7719,6 +8162,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -7778,7 +8223,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"giveup-index\"}"
+    "Fix": "{\"giveup-index\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -7801,6 +8247,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -7860,7 +8308,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_RunStartsClean"
@@ -7917,7 +8366,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_StoreClean"
@@ -7977,7 +8427,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"legacy-swap\"}"
+    "Fix": "{\"legacy-swap\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_StoreClean",
@@ -8036,7 +8487,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [],
    "properties": [
@@ -8093,7 +8545,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_SavedTurnKept"
@@ -8151,7 +8604,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_NoBlindOverwrite"
@@ -8207,7 +8661,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_NoBlindOverwrite"
@@ -8261,7 +8716,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_WarmOnlyOnHead"
@@ -8315,7 +8771,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_CmsShowsRunningTurn"
@@ -8370,7 +8827,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_StoreClean"
@@ -8425,7 +8883,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_NoDeadWarmReuse"
@@ -8480,7 +8939,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_NoTornThenReuse"
@@ -8535,7 +8995,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_DeleteClosesControls"
@@ -8589,7 +9050,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-adopt\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_TurnOnce"
@@ -8643,7 +9105,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-adopt\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_TurnNotRunOnItself"
@@ -8697,7 +9160,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-adopt\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -8718,6 +9182,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -8774,7 +9240,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-cas\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [],
    "properties": [
@@ -8828,7 +9295,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-cas\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_SavedTurnKept"
@@ -8882,7 +9350,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-cas\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_RunSeesSavedTurns"
@@ -8936,7 +9405,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-cas\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_WarmOnlyOnHead"
@@ -8990,7 +9460,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-cas\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -9010,6 +9481,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -9067,7 +9540,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-store-fence\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [],
    "properties": [
@@ -9123,7 +9597,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-store-fence\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_SavedTurnKept"
@@ -9179,7 +9654,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-store-fence\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_UnsavedReplyRecorded"
@@ -9235,7 +9711,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-store-fence\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [],
    "properties": [
@@ -9291,7 +9768,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-store-fence\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -9312,6 +9790,8 @@
     "Inv_MemoryIsDir",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -9366,7 +9846,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"commit-stopped\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_StoreClean"
@@ -9420,7 +9901,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"commit-stopped\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -9442,6 +9924,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -9498,7 +9982,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-sentinel\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_RunStartsClean"
@@ -9552,7 +10037,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-sentinel\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_StoreClean"
@@ -9606,7 +10092,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-sentinel\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_WarmOnlyOnHead"
@@ -9660,7 +10147,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-sentinel\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -9680,6 +10168,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -9743,7 +10233,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-wb-fence\"",
-    "Fix": "{\"hydrate-key\", \"first-reset\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
+    "Fix": "{\"hydrate-key\", \"first-reset\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_CmsShowsRunningTurn"
@@ -9804,7 +10295,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-wb-fence\"",
-    "Fix": "{\"hydrate-key\", \"first-reset\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
+    "Fix": "{\"hydrate-key\", \"first-reset\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_StaleLeavesNewerRow"
@@ -9865,7 +10357,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-wb-fence\"",
-    "Fix": "{\"hydrate-key\", \"first-reset\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
+    "Fix": "{\"hydrate-key\", \"first-reset\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -9886,6 +10379,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -9941,7 +10436,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"warm-no-compare\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_WarmOnlyOnHead"
@@ -9994,7 +10490,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"warm-no-compare\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_RunSeesSavedTurns"
@@ -10047,7 +10544,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"warm-no-compare\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -10068,6 +10566,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -10123,7 +10623,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-drop-on-hydrate\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_MemoryIsDir"
@@ -10176,7 +10677,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-drop-on-hydrate\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_RunSeesSavedTurns"
@@ -10229,7 +10731,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-drop-on-hydrate\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -10250,6 +10753,8 @@
     "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -10306,7 +10811,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-unpub-record\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_UnsavedReplyRecorded"
@@ -10360,7 +10866,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-unpub-record\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_RunSeesSavedTurns"
@@ -10414,7 +10921,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-unpub-record\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Inv_WarmOnlyOnHead"
@@ -10468,7 +10976,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-unpub-record\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "TypeOK",
@@ -10488,6 +10997,642 @@
     "Inv_MemoryIsDir",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
+    "Inv_DeletedLifetimeNeverRunsAgain",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
+    "Inv_FailureStaysVisible",
+    "Inv_OrchWriteLands"
+   ],
+   "properties": [
+    "Prop_HeadKeepsTurns",
+    "Prop_VersionGrows",
+    "Prop_NoLegacyOverVersioned"
+   ],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "fault.sbx-unfenced-acquire-reply",
+  "module": "TurnConsistency",
+  "config": "fault.sbx-unfenced-acquire-reply.cfg",
+  "group": "fault",
+  "expected": "safety",
+  "note": "Deliberate fault, breaks P8. ToolsSandbox Promise A fault: completeToolsSandboxAcquire accepts a late acquire reply after session delete.",
+  "budget": {
+   "Fault": "sbx-unfenced-acquire-reply",
+   "MaxTurn": 1,
+   "SbxKind": "dedicated",
+   "BDel": 1
+  },
+  "tlc": {
+   "comment": "fault.sbx-unfenced-acquire-reply: expected safety; fault",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "1",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "0",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "1",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"sbx-unfenced-acquire-reply\"",
+    "Fix": "{}",
+    "SbxKind": "\"dedicated\""
+   },
+   "invariants": [
+    "Inv_DeletedLifetimeNeverRunsAgain"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "fault.sbx-unfenced-acquire-reply.breaks.deletedrowquiet",
+  "module": "TurnConsistency",
+  "config": "fault.sbx-unfenced-acquire-reply.breaks.deletedrowquiet.cfg",
+  "group": "fault",
+  "expected": "safety",
+  "note": "The same fault in the same configuration also violates Inv_DeletedRowQuiet.",
+  "budget": {
+   "Fault": "sbx-unfenced-acquire-reply",
+   "MaxTurn": 1,
+   "SbxKind": "dedicated",
+   "BDel": 1
+  },
+  "tlc": {
+   "comment": "fault.sbx-unfenced-acquire-reply.breaks.deletedrowquiet: expected safety; fault",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "1",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "0",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "1",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"sbx-unfenced-acquire-reply\"",
+    "Fix": "{}",
+    "SbxKind": "\"dedicated\""
+   },
+   "invariants": [
+    "Inv_DeletedRowQuiet"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "fault.sbx-unfenced-acquire-reply.breaks.deleteddedicatedcleanuptracksallocation",
+  "module": "TurnConsistency",
+  "config": "fault.sbx-unfenced-acquire-reply.breaks.deleteddedicatedcleanuptracksallocation.cfg",
+  "group": "fault",
+  "expected": "safety",
+  "note": "The same fault in the same configuration also violates Inv_DeletedDedicatedCleanupTracksAllocation.",
+  "budget": {
+   "Fault": "sbx-unfenced-acquire-reply",
+   "MaxTurn": 1,
+   "SbxKind": "dedicated",
+   "BDel": 1
+  },
+  "tlc": {
+   "comment": "fault.sbx-unfenced-acquire-reply.breaks.deleteddedicatedcleanuptracksallocation: expected safety; fault",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "1",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "0",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "1",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"sbx-unfenced-acquire-reply\"",
+    "Fix": "{}",
+    "SbxKind": "\"dedicated\""
+   },
+   "invariants": [
+    "Inv_DeletedDedicatedCleanupTracksAllocation"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "fault.sbx-unfenced-acquire-reply-others",
+  "module": "TurnConsistency",
+  "config": "fault.sbx-unfenced-acquire-reply-others.cfg",
+  "group": "fault",
+  "expected": "PASS",
+  "note": "The same fault: every check passes except Inv_DeletedLifetimeNeverRunsAgain, Inv_DeletedRowQuiet, Inv_DeletedDedicatedCleanupTracksAllocation, which have their own cases.",
+  "budget": {
+   "Fault": "sbx-unfenced-acquire-reply",
+   "MaxTurn": 1,
+   "SbxKind": "dedicated",
+   "BDel": 1
+  },
+  "tlc": {
+   "comment": "fault.sbx-unfenced-acquire-reply-others: expected PASS; fault",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "1",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "0",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "1",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"sbx-unfenced-acquire-reply\"",
+    "Fix": "{}",
+    "SbxKind": "\"dedicated\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_SavedTurnKept",
+    "Inv_TurnOnce",
+    "Inv_TurnNotRunOnItself",
+    "Inv_RunSeesSavedTurns",
+    "Inv_StoreClean",
+    "Inv_RunStartsClean",
+    "Inv_NoDeadWarmReuse",
+    "Inv_CmsShowsRunningTurn",
+    "Inv_CmsQuietAtEnd",
+    "Inv_StopHitsItsPrompt",
+    "Inv_StaleLeavesNewerRow",
+    "Inv_StaleLeavesNewerHead",
+    "Inv_StoppedTurnNotSaved",
+    "Inv_NoStaleStopClose",
+    "Inv_WarmOnlyOnHead",
+    "Inv_MemoryIsDir",
+    "Inv_UnsavedReplyRecorded",
+    "Inv_DeleteClosesControls",
+    "Inv_FailureStaysVisible",
+    "Inv_OrchWriteLands"
+   ],
+   "properties": [
+    "Prop_HeadKeepsTurns",
+    "Prop_VersionGrows",
+    "Prop_NoLegacyOverVersioned"
+   ],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "fault.sbx-tool-after-delete",
+  "module": "TurnConsistency",
+  "config": "fault.sbx-tool-after-delete.cfg",
+  "group": "fault",
+  "expected": "safety",
+  "note": "Deliberate fault, breaks P8. ToolsSandbox Promise A fault: managed tool dispatch skips the active-lifetime check and executes after delete.",
+  "budget": {
+   "Fault": "sbx-tool-after-delete",
+   "MaxTurn": 1,
+   "SbxKind": "dedicated",
+   "BDel": 1
+  },
+  "tlc": {
+   "comment": "fault.sbx-tool-after-delete: expected safety; fault",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "1",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "0",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "1",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"sbx-tool-after-delete\"",
+    "Fix": "{}",
+    "SbxKind": "\"dedicated\""
+   },
+   "invariants": [
+    "Inv_DeletedLifetimeNeverRunsAgain"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "fault.sbx-tool-after-delete.breaks.deletedrowquiet",
+  "module": "TurnConsistency",
+  "config": "fault.sbx-tool-after-delete.breaks.deletedrowquiet.cfg",
+  "group": "fault",
+  "expected": "safety",
+  "note": "The same fault in the same configuration also violates Inv_DeletedRowQuiet.",
+  "budget": {
+   "Fault": "sbx-tool-after-delete",
+   "MaxTurn": 1,
+   "SbxKind": "dedicated",
+   "BDel": 1
+  },
+  "tlc": {
+   "comment": "fault.sbx-tool-after-delete.breaks.deletedrowquiet: expected safety; fault",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "1",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "0",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "1",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"sbx-tool-after-delete\"",
+    "Fix": "{}",
+    "SbxKind": "\"dedicated\""
+   },
+   "invariants": [
+    "Inv_DeletedRowQuiet"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "fault.sbx-tool-after-delete-others",
+  "module": "TurnConsistency",
+  "config": "fault.sbx-tool-after-delete-others.cfg",
+  "group": "fault",
+  "expected": "PASS",
+  "note": "The same fault: every check passes except Inv_DeletedLifetimeNeverRunsAgain, Inv_DeletedRowQuiet, which have their own cases.",
+  "budget": {
+   "Fault": "sbx-tool-after-delete",
+   "MaxTurn": 1,
+   "SbxKind": "dedicated",
+   "BDel": 1
+  },
+  "tlc": {
+   "comment": "fault.sbx-tool-after-delete-others: expected PASS; fault",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "1",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "0",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "1",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"sbx-tool-after-delete\"",
+    "Fix": "{}",
+    "SbxKind": "\"dedicated\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_SavedTurnKept",
+    "Inv_TurnOnce",
+    "Inv_TurnNotRunOnItself",
+    "Inv_RunSeesSavedTurns",
+    "Inv_StoreClean",
+    "Inv_RunStartsClean",
+    "Inv_NoDeadWarmReuse",
+    "Inv_CmsShowsRunningTurn",
+    "Inv_CmsQuietAtEnd",
+    "Inv_StopHitsItsPrompt",
+    "Inv_StaleLeavesNewerRow",
+    "Inv_StaleLeavesNewerHead",
+    "Inv_StoppedTurnNotSaved",
+    "Inv_NoStaleStopClose",
+    "Inv_WarmOnlyOnHead",
+    "Inv_MemoryIsDir",
+    "Inv_UnsavedReplyRecorded",
+    "Inv_DeleteClosesControls",
+    "Inv_DeletedDedicatedCleanupTracksAllocation",
+    "Inv_FailureStaysVisible",
+    "Inv_OrchWriteLands"
+   ],
+   "properties": [
+    "Prop_HeadKeepsTurns",
+    "Prop_VersionGrows",
+    "Prop_NoLegacyOverVersioned"
+   ],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "fault.sbx-unconfirmed-complete",
+  "module": "TurnConsistency",
+  "config": "fault.sbx-unconfirmed-complete.cfg",
+  "group": "fault",
+  "expected": "safety",
+  "note": "Deliberate fault, breaks P8. ToolsSandbox Promise A fault: cleanup marks completed while provider create is still unseen/creating.",
+  "budget": {
+   "Fault": "sbx-unconfirmed-complete",
+   "MaxTurn": 1,
+   "SbxKind": "dedicated",
+   "BDel": 1
+  },
+  "tlc": {
+   "comment": "fault.sbx-unconfirmed-complete: expected safety; fault",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "1",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "0",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "1",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"sbx-unconfirmed-complete\"",
+    "Fix": "{}",
+    "SbxKind": "\"dedicated\""
+   },
+   "invariants": [
+    "Inv_DeletedDedicatedCleanupTracksAllocation"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "fault.sbx-unconfirmed-complete.breaks.deletedrowquiet",
+  "module": "TurnConsistency",
+  "config": "fault.sbx-unconfirmed-complete.breaks.deletedrowquiet.cfg",
+  "group": "fault",
+  "expected": "safety",
+  "note": "The same fault in the same configuration also violates Inv_DeletedRowQuiet.",
+  "budget": {
+   "Fault": "sbx-unconfirmed-complete",
+   "MaxTurn": 1,
+   "SbxKind": "dedicated",
+   "BDel": 1
+  },
+  "tlc": {
+   "comment": "fault.sbx-unconfirmed-complete.breaks.deletedrowquiet: expected safety; fault",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "1",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "0",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "1",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"sbx-unconfirmed-complete\"",
+    "Fix": "{}",
+    "SbxKind": "\"dedicated\""
+   },
+   "invariants": [
+    "Inv_DeletedRowQuiet"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "fault.sbx-unconfirmed-complete-others",
+  "module": "TurnConsistency",
+  "config": "fault.sbx-unconfirmed-complete-others.cfg",
+  "group": "fault",
+  "expected": "PASS",
+  "note": "The same fault: every check passes except Inv_DeletedDedicatedCleanupTracksAllocation, Inv_DeletedRowQuiet, which have their own cases.",
+  "budget": {
+   "Fault": "sbx-unconfirmed-complete",
+   "MaxTurn": 1,
+   "SbxKind": "dedicated",
+   "BDel": 1
+  },
+  "tlc": {
+   "comment": "fault.sbx-unconfirmed-complete-others: expected PASS; fault",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "1",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "0",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "1",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"sbx-unconfirmed-complete\"",
+    "Fix": "{}",
+    "SbxKind": "\"dedicated\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_SavedTurnKept",
+    "Inv_TurnOnce",
+    "Inv_TurnNotRunOnItself",
+    "Inv_RunSeesSavedTurns",
+    "Inv_StoreClean",
+    "Inv_RunStartsClean",
+    "Inv_NoDeadWarmReuse",
+    "Inv_CmsShowsRunningTurn",
+    "Inv_CmsQuietAtEnd",
+    "Inv_StopHitsItsPrompt",
+    "Inv_StaleLeavesNewerRow",
+    "Inv_StaleLeavesNewerHead",
+    "Inv_StoppedTurnNotSaved",
+    "Inv_NoStaleStopClose",
+    "Inv_WarmOnlyOnHead",
+    "Inv_MemoryIsDir",
+    "Inv_UnsavedReplyRecorded",
+    "Inv_DeleteClosesControls",
+    "Inv_DeletedLifetimeNeverRunsAgain",
     "Inv_FailureStaysVisible",
     "Inv_OrchWriteLands"
    ],
@@ -10543,7 +11688,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "W_NoStaleCommit"
@@ -10596,7 +11742,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "W_NoAdoption"
@@ -10648,7 +11795,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "W_NoWarmTurn"
@@ -10705,7 +11853,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "W_NoLegacyHead"
@@ -10758,7 +11907,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "W_NoGiveUp"
@@ -10811,7 +11961,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "W_NoStoppedTurn"
@@ -10865,7 +12016,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "W_NoUnpublishedReply"
@@ -10918,7 +12070,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "W_NoFencedWriteback"
@@ -10972,7 +12125,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "W_NoLossyReplay"
@@ -11026,7 +12180,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "W_NoOpenFail"
@@ -11080,7 +12235,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "W_NoHandoff"
@@ -11134,7 +12290,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "W_NoReturnedHandoff"
@@ -11188,7 +12345,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "W_NoThrownHandoff"
@@ -11243,7 +12401,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "W_NoFatal"
@@ -11297,7 +12456,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "W_NoOrchFailure"
@@ -11352,7 +12512,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "W_NoFatalCommit"
@@ -11405,7 +12566,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "W_NoGuardThrow"
@@ -11460,7 +12622,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "W_NoGuardGiveUp"
@@ -11515,7 +12678,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "Path_NoStaleLossyDelete"
@@ -11572,7 +12736,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"hydrate-key\"}"
+    "Fix": "{\"hydrate-key\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "W_NoRecoveryAdoption"
@@ -11628,7 +12793,8 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"giveup-index\"}"
+    "Fix": "{\"giveup-index\"}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "W_NoLossyReplay"
@@ -11681,10 +12847,66 @@
     "F520": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{}"
+    "Fix": "{}",
+    "SbxKind": "\"null\""
    },
    "invariants": [
     "W_NoFreshByDesign"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.sbx-delete-during-acquire",
+  "module": "TurnConsistency",
+  "config": "wit.sbx-delete-during-acquire.cfg",
+  "group": "witness",
+  "expected": "safety",
+  "note": "ToolsSandbox Promise A witness: delete arrives while acquire is pending, late reply is rejected, unconfirmed release retries, and cleanup finishes after permanent closure.",
+  "budget": {
+   "MaxTurn": 1,
+   "SbxKind": "dedicated",
+   "BDel": 1
+  },
+  "tlc": {
+   "comment": "wit.sbx-delete-during-acquire: expected safety; witness",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "1",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "0",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "1",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}",
+    "SbxKind": "\"dedicated\""
+   },
+   "invariants": [
+    "W_NoSbxDeleteDuringAcquire"
    ],
    "properties": [],
    "deadlock": true

@@ -45,6 +45,15 @@ test("FB-017: concurrent calls refuse with an actionable hint; sequential calls 
     await executor.close();
 });
 
+test("a tool of the Worker is refused at the last moment when a newer attempt of the script has begun meanwhile", async () => {
+    let old = false;
+    const f = fixture({ authorize: async () => { old = true; }, atDoor: async () => { if (old) throw new Error("This attempt of the script is over."); } });
+    const executor = await createWorkflowToolExecutor(f.options);
+    await assert.rejects(executor.call("bash", {}), /attempt of the script is over/);
+    assert.equal(f.calls.length, 0);
+    await executor.close();
+});
+
 for (const name of ["wait", "cron_at", "spawn_agent", "task", "tools/spawn_workflow", "session.create_session", "use_package",
     "workflow_definition", "respond_session_request", "complete_workflow_node", "send_session_message", "reply_session_message"]) {
     test(`workflow control is excluded: ${name}`, () => assert.equal(isWorkflowControlTool(name), true));

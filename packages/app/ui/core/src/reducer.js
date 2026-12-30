@@ -4246,9 +4246,42 @@ function baseReducer(state, action) {
             };
         }
         case "admin/section": {
-            const section = ["providers", "packages", "workers", "features", "appearance", "webhooks", "motd", "ghcp"].includes(action.section) ? action.section : "ghcp";
+            const section = ["providers", "sandboxes", "packages", "workers", "features", "appearance", "webhooks", "motd", "ghcp"].includes(action.section) ? action.section : "ghcp";
             if (section === "motd" && !canReadMotd(state)) return state;
             return { ...state, admin: { ...state.admin, section } };
+        }
+        case "admin/sandboxes/patch": {
+            return {
+                ...state,
+                admin: {
+                    ...state.admin,
+                    sandboxes: {
+                        ...state.admin.sandboxes,
+                        ...(action.patch || {}),
+                    },
+                },
+            };
+        }
+        case "admin/sandboxes/contributionOp": {
+            const opName = String(action.operation || "");
+            if (!opName) return state;
+            const prev = state.admin.sandboxes?.contributionData || {};
+            return {
+                ...state,
+                admin: {
+                    ...state.admin,
+                    sandboxes: {
+                        ...state.admin.sandboxes,
+                        contributionData: {
+                            ...prev,
+                            [opName]: {
+                                ...(prev[opName] || {}),
+                                ...(action.patch || {}),
+                            },
+                        },
+                    },
+                },
+            };
         }
         case "motd/patch":
             return { ...state, motd: { ...state.motd, ...action.patch } };

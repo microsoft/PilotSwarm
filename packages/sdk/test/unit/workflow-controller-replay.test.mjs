@@ -130,7 +130,7 @@ const passoverRecordings = JSON.parse(readFileSync(new URL("../fixtures/workflow
 
 test("pass-over histories pin the unchanged controller version and never start effects on reused/supplied steps", () => {
     assert.equal(passoverRecordings.controllerVersion, "1.3.0");
-    assert.equal(WORKFLOW_CONTROLLER_VERSION, "1.4.0");
+    assert.equal(WORKFLOW_CONTROLLER_VERSION, "1.5.0");
     for (const history of passoverRecordings.histories) {
         replayControllerHistory(handlerOf(WORKFLOW_CONTROLLER_VERSION), history, WORKFLOW_CONTROLLER_VERSION);
     }

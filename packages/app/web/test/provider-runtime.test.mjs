@@ -69,6 +69,7 @@ test("the HTTP Decision catalog route reaches the real Node SDK transport with t
     }];
     const mgmt = {
         listRuntimeDecisionModels: async viewer => { calls.push(viewer); return expected; },
+        getAdminContributionRegistry: () => null,
     };
     const runtime = runtimeForTest();
     runtime.start = async () => {};

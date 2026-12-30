@@ -23,7 +23,7 @@ Start `key` deduplicates. `workspace`: omit/object = record+defaults, `null` = d
 | `outputSchema` | Optional: a `succeeded` terminal's output must match it. |
 | `initial` | The first state; not a terminal. |
 | `initialInput` | Optional JSON template (`inputs`, `kv`); first-state input; default null. |
-| `limits` | Optional `{ maxNodeExecutions?, timeoutSeconds?, onExceeded? }`. `maxNodeExecutions`: 1 to 10,000 per run, default 1,000. `timeoutSeconds`: run deadline, 1 to 2,592,000 seconds from its start. `onExceeded`: `expired` (only policy). |
+| `limits` | Optional `{ maxNodeExecutions?, timeoutSeconds?, onExceeded? }`. `maxNodeExecutions`: `1..10,000` (default `1,000`) or `unlimited` (no `parallel`/`agent`/`spawn`/`approval`/`request`; `workflow-limits`). `timeoutSeconds`: 1 to 2,592,000s from its start. `onExceeded`: `expired`. |
 | `catchAll` | Optional non-initial state for an unrouted runtime error; at most once per run. |
 | `schemas` | Named JSON Schema 2020-12 documents; refer to one as `{ $ref: "#/schemas/Name" }`. |
 | `contracts` | `Name@N: { schema, description?, response?: { schema, description? } }`; requests need `response`. |

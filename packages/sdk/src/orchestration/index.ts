@@ -1,8 +1,10 @@
 /**
- * Durable session orchestration v1.0.89: durable typed signals (`SessionSignalV1`),
- * O(1) KV signal buffering and deduplication, `wait_for_signal` (timed/indefinite
- * with interrupt-and-rearm), and `wait_for_any` (explicit first-winner races).
- * The prior behavior replays in orchestration_1_0_88/.
+ * Durable session orchestration v1.0.90: a turn has one lasting name for all its
+ * attempts, so the next attempt finds the sandbox calls of the earlier ones.
+ * What a turn that did not run was given stays for the next attempt.
+ * The first message of a system agent is tried again until it works.
+ * A schedule goes on after a turn that failed for good (issue 614).
+ * The prior behavior replays in orchestration_1_0_89/.
  *
  * Flat event loop backed by a KV FIFO work buffer:
  *   1. `createRuntime` builds the mutable runtime and runs startup gates.
@@ -30,7 +32,7 @@ import { DURABLE_SESSION_LATEST_VERSION } from "../orchestration-version.js";
 
 export { CURRENT_ORCHESTRATION_VERSION };
 
-export function* durableSessionOrchestration_1_0_89(
+export function* durableSessionOrchestration_1_0_90(
     ctx: any,
     input: OrchestrationInput,
 ): Generator<any, string, any> {

@@ -1,4 +1,5 @@
 import React from "react";
+import { TOOLS_SANDBOX_FEATURE } from "pilotswarm/ui-core";
 
 const h = React.createElement;
 const onOff = enabled => enabled ? "On" : "Off";
@@ -203,7 +204,7 @@ function FeatureFlagRow({ flag, mode, busy, saving, controller, workers, workers
                 h("p", { className: "ps-feature-explanation" }, "Preview stages removal of the cluster override. Save changes to use the code-defined defaults; personal choices are kept.")) : null));
 }
 
-export function FeatureFlagsPanel({ controller, features = {}, isAdmin, workers = [], workersError = null, mobile = false }) {
+export function FeatureFlagsPanel({ controller, features = {}, isAdmin, workers = [], workersError = null, mobile = false, hasSandboxProvider = false }) {
     const mode = features.mode || "mine";
     const [userQuery, setUserQuery] = React.useState(features.userQuery || "");
     const user = features.users?.find(entry => entry.userId === features.userId);
@@ -237,7 +238,8 @@ export function FeatureFlagsPanel({ controller, features = {}, isAdmin, workers 
         isAdmin && workersError ? h("p", { role: "status" }, "Worker reports could not be refreshed. Settings delivery status is unavailable.") : null,
         features.notice ? h("p", { role: "status" }, features.notice) : null,
         features.loading ? h("p", { role: "status" }, "Loading feature settings…") : null,
-        (mode === "mine" || isAdmin ? features.data?.flags || [] : []).map(flag => flag.alwaysOn === true
+        // Without a sandbox provider, "Tool sandboxes" would do nothing.
+        (mode === "mine" || isAdmin ? features.data?.flags || [] : []).filter(flag => hasSandboxProvider || flag.featureKey !== TOOLS_SANDBOX_FEATURE).map(flag => flag.alwaysOn === true
             ? h(AlwaysOnFeatureFlagRow, { key: `${mode}:${features.userId}:${flag.featureKey}`, flag, mobile })
             : h(FeatureFlagRow, { key: `${mode}:${features.userId}:${flag.featureKey}`,
                 flag, mode, busy, saving: features.saving, controller, workers, workersError, isAdmin, userName, mobile })),

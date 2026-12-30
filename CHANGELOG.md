@@ -1,12 +1,367 @@
 # Changelog
 
-## Unreleased
+## 0.8.29 — 2026-12-30
 
-- **Portal appearance:** Choose Graphite (dark) or Clay (light) under Others.
-  Both use Geist Mono by default and show the composer mode when active.
-  You can also select Geist Mono in Appearance on desktop and phone.
-  Workspace Dark remains the default and replaces the retired SpongeBob
-  theme in saved profiles. Other saved theme and font choices still apply.
+**Upgrade: stop every process of the old version, deploy, then start the new
+ones. Do not roll.** Stop every worker and every portal, management and MCP
+process before the first new worker starts. Routing tags do not keep old workers
+away from sandbox turns and Cleanup run steps. Every later deploy that covers
+ToolsSandbox or the Cleanup run is stop-all too.
+
+New sessions start at session orchestration `1.0.90`, and new Workflows at
+Workflow controller `1.5.0`. Session versions `1.0.82`–`1.0.89` and controller
+versions `1.0.0`–`1.4.0` stay registered. These CMS migrations run when the first
+new worker starts. The numbers 0114 and 0116 are not used:
+
+| Migrations | What they add |
+|---|---|
+| 0115, 0117 | Sandbox tables, session bindings and their triggers |
+| 0118 and 0120 | Bookkeeping for Workflow runs without a step limit |
+| 0119, 0121 and 0122 | The Cleanup run's marker, control record and delete guard |
+| 0123 | The feature flag `sessions.tools_sandbox`, off, and a function that reads a flag for one person |
+| 0124 | The entry in the Cleanup queue that tells a provider that a sandbox is released |
+| 0125 | A small private storage for each sandbox provider |
+
+If you come from 0.8.27 or an older release, read the upgrade notes of 0.8.28
+too. Its migrations 0112 and 0113 then run first.
+
+On a large database, 0115 rewrites every `sessions` row once; run
+`VACUUM (ANALYZE)` on `sessions` and `session_sandbox_bindings` afterwards. Every
+worker that runs Workflow steps must register the same sandbox providers and
+workspace-release support. Each provider must reach the same sandboxes from every
+worker, and the portal and management server register the same providers. In every
+deployment, the sandbox and artifact tool names are now reserved, so a package
+that declares one is refused at load. ToolsSandbox needs Linux workers and portal
+hosts. On other hosts, only ordinary Worker sessions keep the earlier realpath
+checks for workspace file calls; an otherwise valid file call of a sandboxed
+session fails with `WORKSPACE_UNSUPPORTED`.
+
+**Rollback:** set every managed profile to `available: false`, drain every
+managed session and let the Workflow runs end first. Do not cancel the Cleanup
+run: a cancel also holds it after the return. Keep migrations 0115 to 0125 in
+place. An older release does not have session orchestration `1.0.90` and Workflow
+controller `1.5.0`. So sessions and Workflow runs at these versions get no answer
+there, also without a sandbox. After about 5 minutes, the older worker marks each
+such Workflow run as failed, for good, also one that only waits. It does the same
+to each such session that something woke. Older sessions and runs move to the new
+versions soon after the upgrade, so this can hit them too. We measured this with
+0.8.27 and 0.8.28. Both start on the migrated database. The operator guide,
+`docs/sandboxes/operator-guide.md`, gives the steps for the upgrade and for
+going back, and says what to prepare before.
+
+### Tools can run in a sandbox
+
+A session's tools can now run in an isolated tool environment, while its
+conversation and model calls stay on the worker. Each session picks its mode
+when it is created: Worker, the default, runs tools on the worker as before.
+A Dedicated sandbox serves one session, and a Shared sandbox serves several
+sessions of one owner. Both work on the same live workspace files that the
+portal shows. When a profile sets an idle timeout, an idle sandbox stops its
+compute, and the next tool call starts it again. In the portal, **Manage session**
+restarts the sandbox of a session. PilotSwarm ships the provider
+interface; a deployment registers its own provider.
+
+The product spec, `docs/sandboxes/product-spec.md`, shows what a person gets, and
+where sandboxes can run: one machine, AKS, AKS with Kata, and AKS with Windows.
+Authors of a provider start with
+`docs/sandboxes/provider-guide.md`.
+
+In the portal, the create-session dialog has a tab **Sandbox**. The default is
+selected already, and the first tab shows which sandbox the session gets.
+
+A sandbox can bring its own agent tools. The provider returns their definitions
+in the new optional field `agentTools`. The model then reads the text and the
+input fields of the sandbox, and only an agent that lists a tool gets it. The
+agent's prompt names the tools and MCP servers that the sandbox does not have. A
+wrong definition affects one tool and never stops a session. Providers can check
+their definitions with `checkToolsSandboxToolOffer`.
+
+A provider can write two short texts for people for each profile: when to choose it
+(`whenToChoose`), and what to expect (`whatToExpect`). A changed text needs no new revision.
+
+Tool sandboxes are off for each person until that person, or an administrator,
+turns on **Tool sandboxes** in Settings → Feature flags. While the flag is off, the
+portal shows no sandbox choice, a new session uses the Worker even when the
+deployment has a sandbox as default, and a request for a sandbox is refused with
+`403 FEATURE_DISABLED`. Sandboxes that exist keep working. The flag shows only when the
+deployment has a sandbox provider.
+
+Each sandbox provider has one folder in a person's home: `.sandbox/<provider>`, for
+example `.sandbox/aks`. A sandbox reads the whole home, but in the home it writes only in
+this folder. It loads the skills and agents of the home, and also those in this folder. So
+an agent can write a skill that later sandboxes of the same provider use. A session on the
+Worker loads nothing below `.sandbox`, and the portal runs no Git there. In the Workspace
+tab, a person can change the files of the whole home, also from a session with a sandbox. A
+move out of `.sandbox` makes a new copy, which the sandbox cannot change any more.
+
+For this, a workspace provider gets the name of the sandbox provider (`providerId`) and
+returns the folder as `writableSubfolder` of the read-only home. The example provider does
+so. A sandbox provider must mount this or refuse it. A workspace provider can mark other
+folders that a sandbox can write with `sandboxWritable`. Stop the running sandboxes before
+you change to such a provider.
+
+When the folders of a session with its own sandbox change, PilotSwarm restarts
+the sandbox with the new folders at the next command. So an agent can make a
+clone and move into it. Running programs and `/tmp` end, and a running background
+command holds the change back with `WORKSPACE_BUSY`. A Shared sandbox keeps its
+folders, and a change there is refused with `WORKSPACE_FORBIDDEN`. A folder with
+`required: false` that is away holds no turn back. The agent and the portal say which
+one is missing, and the next start of the sandbox has it again.
+
+A workspace provider can show more folders in the Workspace tab of a session with a
+sandbox (`foldersToShow`), read-only. Use it when a sandbox keeps its repositories on its
+own disk, and the provider has a copy of the saved work. The sandbox does not get these
+folders. Git in them runs on the portal host, also while the sandbox is stopped.
+
+A tool call in a sandbox may run without output for more than 5 minutes. The
+turn waits for it, as it waits for a quiet shell on the Worker, up to the time
+limit of the whole turn (20 minutes by default). No notification comes when a
+background command in a sandbox ends, and the agent's instructions now say so
+and how to wait for one.
+
+The script steps of a Workflow run in the sandbox of its session, up to 16 at once.
+If the sandbox cannot run scripts, the start of such a Workflow is refused with
+`WORKFLOW_SCRIPTS_NOT_IN_SANDBOX`. A paused Workflow goes on only when its sandbox is
+sure to run its scripts. The next step begins only when the commands of the last one
+have ended.
+
+The idle stop leaves a sandbox alone while a turn of one of its sessions runs, for at
+most one hour after the last activity in the sandbox. So a model that thinks for longer
+than the idle time finds its programs again. After a restart, the notice to the agent no
+longer says that all files outside the mounted folders are gone: a sandbox with a disk of
+its own can keep them (#647).
+
+If a worker restarts during a turn, the turn goes on by itself. The agent first gets
+a list of the sandbox calls that already ran. PilotSwarm sends each command once. A
+message that arrives while the agent waits for a command moves the command to the
+background, if the provider supports this. **Stop**, the time limit of a turn and the
+end of a session also end the commands in the sandbox. The owner or an administrator
+can stop a sandbox at any time, also while a command runs.
+
+A sandbox provider can keep something of its own for a sandbox, for example a disk.
+PilotSwarm tells it when the sandbox is released: when it is deleted, or when its session
+can never run a turn again. A stop or a restart does not count. A provider needs no
+timer in the Workers: the Cleanup run also calls its optional `sweep` about once a
+minute, to look for compute that it lost. A workspace provider with `releaseSandbox` now
+hears of the end of a Dedicated sandbox too, with `lifetime: "dedicated"`.
+
+A session with a sandbox offers the same edit and search tools as a Worker
+session with the same model. Many GPT models so get `apply_patch` and `rg`; a
+profile that lists its tools should list both families. `load_skill` copies all
+files of a skill into the sandbox, where the agent can run them; a skill must
+never hold a secret.
+
+A sandbox can replace or delete a file while the portal reads it from network
+storage. The Workspace pane then shows the new file, or says that it is gone.
+If the file keeps changing, the answer is to try again. Before, the read could
+end in a server error.
+
+In the example repository service (`packages/sdk/examples/repo-workspaces`),
+named sandbox checkouts need a Linux host, a case-sensitive root and the
+service credential. Creating or attaching one on unsupported storage fails
+with `WORKSPACE_UNSUPPORTED`. Workers attach a named checkout at its root only
+(`sandboxes/<id>/<repo>`); subfolders and link paths fail with
+`WORKSPACE_PATH_INVALID`. Releasing a retained checkout deletes it only when
+the service proves two things. All of its work is published, through the
+mirror or a configured sandbox remote. No untracked or hidden files remain
+beyond the configured transient files. Otherwise the checkout is kept as
+preserved work (see `docs/sandboxes/operator-guide.md`).
+
+### A Sandbox Manager keeps sandbox cleanup running
+
+One locked system Workflow, the Cleanup run, stops idle sandboxes and releases
+the sandboxes of sessions that have ended or were deleted. It runs one pass, waits 2 seconds if the
+pass found work or 10 seconds if not, and makes no model calls. A new system
+agent, the Sandbox Manager, owns the run and reports trouble. Workers create it only
+when a managed sandbox provider is registered. Each worker checks every 30 seconds
+that the run works, and starts or repairs it. If management agents are
+off, cleanup stays off and the worker logs an error at startup. Portal
+administrators can pause, resume, stop or cancel the run, and nobody can edit,
+copy or rerun it. After a stop or cancel, no new run starts until an administrator
+restarts the manager.
+
+### Windows sandboxes and owner-bound plain roots
+
+A sandbox provider can now serve a Windows sandbox from a Linux worker and
+portal by declaring `sandboxOs: "windows"` and supplying tool descriptors for
+the PowerShell 7 family (`powershell`, `read_powershell`, `stop_powershell` and
+`list_powershell`) in its executor capabilities. Windows sandbox sessions run
+PowerShell 7 and the file and search tools on live workspace folders, support
+background jobs and turn cancellation, and carry a short Windows prompt note covering paths, exit codes and line
+endings. Worker-side `write_artifact`, `read_artifact`, `load_skill` and
+`load_agent` translate `C:\` and `C:/` paths inside declared workspace roots
+back to Worker paths. Linux sessions keep byte-identical routing, tool
+exclusions, prompt hints and digests.
+
+On a Windows sandbox, `bash` family tools, `write_powershell`, PowerShell calls
+outside an active Windows sandbox binding, PowerShell tools in native
+sub-agents, and conflicting, unclassified, duplicate or oversized tool
+descriptors are refused. A change of `sandboxOs` needs a new session. Changed
+tools need a new revision of the profile, as on Linux. Worker-side path
+translation refuses other drives, UNC and device paths, drive-relative and
+root-relative paths, traversal (`..`), 8.3 short names, Windows reserved names,
+trailing dots or spaces, overlapping or case-colliding mounts, symlinks, and
+ambiguous or mismatched file case on disk.
+
+In the example repository workspace provider and service
+(`packages/sdk/examples/repo-workspaces`), `PS_PLAIN_ROOT_OWNERS` binds a plain
+root to one exact relative folder per authenticated non-system owner across
+Worker attach, sandbox description, portal projection, and reference minting
+and resolution. Owner-bound roots require a root-owned, non-writable
+`.pilotswarm-owner-bound` regular file alongside `.pilotswarm-export`; a
+conforming marker without a map, or a map without a conforming marker, refuses
+all access on that root while unbound roots continue to work. The parent
+folder, sibling folders, symlinks, unmapped users and system sessions are
+refused, and bounded async marker and folder checks keep a hung export from
+stalling other roots.
+
+A new session with a Windows sandbox starts in its owner's Windows folder:
+before any message, without compute and without a model changing folders. The
+Workspace pane and the first command use the same saved folder, and the pane
+shows and copies its Windows path. A workspace provider receives the sandbox
+profile and its operating system in `defaultFolders` (`ctx.target`). In the
+example provider, `PS_WINDOWS_ROOT` names the owner-bound root for these
+sessions. An owner without a mapping is refused, and refusals on owner-bound
+roots name no folder and no owner. The person learns this before choosing: the
+create-session dialog, the Sandboxes pane, the CLI, MCP and the agent tool show a
+Windows profile as unavailable for that person, with the provider's text as the
+reason (`unavailableReason`). While it is selected, **Create Session** is off.
+
+### Workflows can run without a step limit
+
+A Workflow can now set `limits: { maxNodeExecutions: unlimited }`, and its run
+then has no step limit. Such a Workflow may use only `script`, `wait`,
+`decision`, `messaging` (send and receive) and `terminal` states; other states
+fail to compile. A live run keeps its newest 500 step records, each state's
+latest output and 24 hours of received messages. It deletes older step records
+and their events as it runs. After that, a step re-run (`rerun_from` or
+`rerun_plan`) is refused with `RERUN_HISTORY_PRUNED` (Run again still works),
+and the portal shows "Older visits pruned". The default
+limit stays 1,000 steps, and a finite limit stays at most 10,000.
+
+### A schedule goes on after a turn that failed for good
+
+When one wake-up of a `cron` or `cron_at` schedule failed three times, or with a
+sign-in error, the session armed no next wake-up. The schedule stood still until
+somebody wrote a message. Now the next wake-up comes at its normal time, in every
+session. A failed wake-up counts for `max_fires`. The session shows the error
+until a turn works. A sub-agent tells its parent of such an outage once. Fixes
+#614.
+
+### A turn that fails keeps the schedule changes it made
+
+An agent could set or cancel its `cron` or `cron_at` schedule, and then its model
+failed in the same turn. The change was lost, although the tool had confirmed it.
+Now it holds, as an accepted folder change already did. A wake-up of the old
+schedule that still waited in the queue no longer runs under the new one.
+
+### The first message of a system agent is tried again until it works
+
+A system agent sets its timer in its first turn. If that turn failed three
+times, for example because the model was not reachable yet, the agent stayed
+silent until an administrator restarted it. Now the first message of every
+system agent is tried again without an end: after 15 and 30 seconds, 1, 2 and
+4 minutes, then every 5 minutes. The session shows the error and the time of
+the next attempt. The first message of all other sessions keeps its three
+attempts.
+
+The same is true when somebody stops this first turn. Before, the agent then had
+no timer for good. Now its first message comes again 5 minutes after the Stop.
+The Stop of any other turn stays final.
+
+### The old program of a restarted system agent no longer ends the new one
+
+An administrator can restart a system agent. If that happened at the moment
+when a turn of the agent began, or twice before a worker had started the new
+agent, the new one could end as failed. Then it stayed so until the next
+restart. Now a command for the old program does not reach the new one, and the
+restart waits up to 2 seconds for the end of the old program.
+
+### A message to a session that has ended is refused
+
+A completed session that is no sub-agent accepted one more message: the portal
+showed it as running, and nobody ever answered. The SDK, the Web API and the MCP
+server now refuse such a message at once, with the text "is a terminal
+orchestration and cannot accept new messages".
+
+### The time limit of a turn counts from its start
+
+The time limit of a turn now counts from the start of the turn, in every session.
+Before, it counted from the start of the model run.
+
+### The Resource Manager no longer deletes chat history (#644)
+
+The Resource Manager had a tool, `purge_old_events`, that deleted session events of all
+sessions, by default those older than 24 hours. These events are the chat history, so
+open sessions lost the start of their chat. The agent's instructions told it to run this
+tool by itself. The tool is gone, and no other tool of the agent deletes only the events
+of a session. Events that an older release deleted do not come back.
+
+The agent also has no automatic cleanup any more: it reports, and a person decides.
+Its instructions now ask for a dry run and a yes before `purge_orphaned_blobs` deletes
+files, and for a yes before `force_terminate_session` deletes a stuck session.
+
+### Orphan cleanup keeps artifacts of live sessions (#627, #633)
+
+`purge_orphaned_blobs` could take an artifact with a name such as `backup.tar.gz` for
+the saved state of a session that no longer exists, and delete it. Now the cleanup and
+`get_storage_stats` sort file names by the same rule: a file below `artifacts/` belongs
+to its session, and a file in an unknown folder is left alone. A pinned artifact is no
+reason for a cleanup.
+
+### Returning phone and Safari users sign in without a tap (#622, #636)
+
+A person who comes back to the portal on a phone or in Safari often had to tap
+**Sign in**, although Microsoft Entra still knew them. Now the portal remembers the user
+name. When the page loads and cannot renew the sign-in quietly, it goes to Entra by
+itself. Entra can still ask for a password or a code. The page does this once and never
+in a loop: if the person comes back without a sign-in, the sign-in page stays. After
+**Sign out**, the page waits for a tap. A person whose sign-in has already expired at the
+time of the upgrade taps **Sign in** one more time. **Sign out** on these browsers also
+removes the other accounts that the portal had kept there. Other desktop browsers do not
+go to Entra by themselves.
+
+One change is for every browser. When a renewal fails because of the network, and Entra
+then asks for a new sign-in, the portal tries the renewal once more before it shows the
+sign-in page.
+
+### "Put them back" waits for the new status (#647)
+
+After a click on **Put them back** in the Workspace tab, the button could stay active
+with the old status for some seconds. A second click then put back the next older saved
+changes too. Now the buttons for a checkout, the return to a branch and the saved changes
+wait for a status from after the action.
+
+A read-only folder in the Workspace tab no longer offers an upload. A file that is
+dropped on a folder inside it does nothing.
+
+### Native Duroxide counters in worker telemetry (#626)
+
+Set `PILOTSWARM_OTEL_DUROXIDE_METRICS=true` on the worker to export the native
+counters of the Duroxide runtime with the worker's OTLP metrics. The default is off, and
+it needs the metrics export of the worker. `docs/developer/deploy/observability.md`
+lists the counters and says what they count.
+
+### `npm ci` needs only the public registry (#647)
+
+181 packages in `package-lock.json` pointed to a mirror, so a machine that reaches only
+`registry.npmjs.org` could not install. Now all 642 downloads name the public registry.
+Versions and checksums are the same.
+
+### A Back button in the create-session dialog
+
+To change the model or another earlier choice, a person had to cancel the dialog
+and start again. Now each step after the first has **Back**. It opens the step
+before, and every choice stays. The button that opens the next step now says
+**Next**; before, it said "Create Session". **Switch model** has both too.
+
+### Portal appearance: Graphite and Clay
+
+Choose Graphite (dark) or Clay (light) under Others.
+Both use Geist Mono by default and show the composer mode when active.
+You can also select Geist Mono in Appearance on desktop and phone.
+Workspace Dark remains the default and replaces the retired SpongeBob
+theme in saved profiles. Other saved theme and font choices still apply.
 
 ## 0.8.28 — 2026-12-27
 

@@ -26,6 +26,8 @@ def c(
     actor="owner",
     max_visits=2,
     step_limit=5,
+    src_pruned=False,
+    allow_pruned_rerun=False,
     start_vars=False,
     input_hash_mismatch=False,
     allow_deleters=False,
@@ -95,6 +97,8 @@ def c(
         Actor=q(actor),
         MaxVisits=max_visits,
         StepLimit=step_limit,
+        SrcPruned=src_pruned,
+        AllowPrunedRerun=allow_pruned_rerun,
         StartVars=start_vars,
         InputHashMismatch=input_hash_mismatch,
         AllowDeleters=allow_deleters,
@@ -1836,6 +1840,22 @@ def w(module, cid, consts, wit):
     return (module, cid, "witness", "Spec", consts, [wit], [], f"VIOLATION:{wit}", True,
             f"Non-vacuity: {wit} is reached (expected violated).")
 
+
+CASES += [
+    ("rr.unlimited", "design", "Spec", c(mode="continue", step_limit=0, allow_can=True, allow_retry=True),
+     ["TypeOK", "Inv_StepLimit", "Inv_VisitLimit", "Inv_ReusedNeverRuns", "Inv_OrdinalsContinue"], [],
+     "PASS", True, "A full source passes over the copied prefix without a finite budget."),
+    ("rr.pruned", "design", "Spec", c(mode="continue", src_pruned=True),
+     ["TypeOK", "Inv_PrunedRunNeverReruns"], [], "PASS", True, "Refuse before claiming a shell or copying a visit."),
+    ("rr-df-pruned", "fault", "Spec", c(mode="continue", src_pruned=True, allow_pruned_rerun=True),
+     ["Inv_PrunedRunNeverReruns"], [], "VIOLATION:Inv_PrunedRunNeverReruns", True, "Claim despite a pruned source."),
+    ("rr-df-unlimited", "fault", "Spec", c(mode="continue", step_limit=0, plan_budget=False),
+     ["Inv_StepLimit"], [], "VIOLATION:Inv_StepLimit", True, "Replace unlimited with a finite plan budget."),
+    ("wit.rr-pruned", "witness", "Spec", c(mode="continue", src_pruned=True),
+     ["Wit_PrunedRefusal"], [], "VIOLATION:Wit_PrunedRefusal", True, "Reach the pruned-source refusal."),
+    ("wit.rr-unlimited", "witness", "Spec", c(mode="continue", step_limit=0),
+     ["Wit_UnlimitedCut"], [], "VIOLATION:Wit_UnlimitedCut", True, "Pass the reused prefix and resume beyond two visits."),
+]
 
 # (module, id, group, spec, constants, invariants, properties, expected, deadlock, note)
 COMPANION = [

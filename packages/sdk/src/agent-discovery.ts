@@ -153,7 +153,8 @@ export function createAgentDiscoveryTool(opts: {
     /** A published agent's workflow interface from the host's install manifest (listAgentDefinitionsForCaller). */
     getWorkflowInterface?: (agent: any) => unknown;
 }) {
-    return defineTool("ps_list_agents", {
+    // It only reads definitions that this Worker holds, so a session with a sandbox has it too.
+    return Object.assign(defineTool("ps_list_agents", {
         description:
             "Discover the named agent blueprints available to this session: static deployment agents and enabled published agents visible to its owner. " +
             "Entries describe a role's purpose, declared tools, skills and source access. Pass an exact agent_name to spawn_agent to launch that named workflow. " +
@@ -176,5 +177,5 @@ export function createAgentDiscoveryTool(opts: {
             });
             return JSON.stringify({ agents, total: agents.length }, null, 2);
         },
-    });
+    }), { sandboxTrustedControl: true });
 }

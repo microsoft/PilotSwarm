@@ -425,6 +425,7 @@ describe("FU-9: a person's words and a non-person prompt run as two turns", () =
         const [event] = await enqueuedBy(async client => {
             const session = Object.assign(Object.create(PilotSwarmSession.prototype), {
                 sessionId: "this", client: { _workflowStoreOrNull: () => null, _getDuroxideClient: () => client } });
+            session.client._assertSessionNotDetached = async () => {};
             await session.sendEvent("nudge", { prompt: "CLAIMED-SYSTEM", sender: { kind: "system", display: "workflow message" } });
         });
         expect(event.sender).toBeUndefined();
@@ -461,6 +462,7 @@ describe("FU-9: a person's words and a non-person prompt run as two turns", () =
         const [event] = await enqueuedBy(async client => {
             const session = Object.assign(Object.create(PilotSwarmSession.prototype), {
                 sessionId: "this", client: { _workflowStoreOrNull: () => null, _getDuroxideClient: () => client } });
+            session.client._assertSessionNotDetached = async () => {};
             await session.sendEvent("nudge", { prompt: QUOTED, sender: { kind: "system" } });
         });
         expect(event).toEqual({ prompt: QUOTED });

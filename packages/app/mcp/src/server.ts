@@ -14,6 +14,7 @@ import { registerGraphTools } from "./tools/graph.js";
 import { registerTurnControlTools } from "./tools/turn-control.js";
 import { registerWebhookTools } from "./tools/webhooks.js";
 import { registerWorkspaceTools } from "./tools/workspaces.js";
+import { registerToolsSandboxTools, registerAdminContributionTools } from "./tools/tools-sandbox.js";
 import { registerWorkflowTools } from "./tools/workflows.js";
 import { registerArtifactTools } from "./tools/artifacts.js";
 import { registerAgentPackageTools } from "./tools/agent-packages.js";
@@ -87,6 +88,15 @@ export function createMcpServer(ctx: ServerContext): McpServer {
         },
     );
 
+    // Track every built-in tool name registered on this server so host
+    // AdminContribution operations are verified against the live set.
+    const registeredToolNames = new Set<string>();
+    const origRegisterTool = server.registerTool.bind(server);
+    (server as any).registerTool = (name: string, ...rest: any[]) => {
+        registeredToolNames.add(name);
+        return (origRegisterTool as any)(name, ...rest);
+    };
+
     // Tools — unconditional surface
     registerSessionTools(server, ctx);
     registerAgentTools(server, ctx);
@@ -99,6 +109,7 @@ export function createMcpServer(ctx: ServerContext): McpServer {
     registerTurnControlTools(server, ctx);
     registerWebhookTools(server, ctx);
     registerWorkspaceTools(server, ctx);
+    registerToolsSandboxTools(server, ctx);
     registerGroupTools(server, ctx);
     registerObservabilityTools(server, ctx);
     registerDebugTools(server, ctx);
@@ -111,6 +122,10 @@ export function createMcpServer(ctx: ServerContext): McpServer {
     registerArtifactTools(server, ctx);     // iff web mode (ctx.api)
     registerAgentPackageTools(server, ctx); // iff web mode + ctx.agentMgmt != "off"
     registerWorkflowTools(server, ctx);     // read_workflow, and update_workflow unless ctx.workflowCommands is false
+
+    // Host AdminContributions — registered LAST after checking collisions against live MCP tools.
+    registerAdminContributionTools(server, ctx, registeredToolNames);
+    (server as any).registerTool = origRegisterTool;
 
     // Resources
     registerSessionResources(server, ctx);

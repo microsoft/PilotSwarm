@@ -156,7 +156,7 @@ export const WORKFLOW_READ_STATUS: Readonly<Record<string, number>> = Object.fre
  * that does not fit, or a supplied outcome that is not valid, is read as 200 (fits: false; supply.valid: false), never refused.
  */
 export const WORKFLOW_RERUN_READ_STATUS: Readonly<Record<string, number>> = Object.freeze({
-    RERUN_VISIT_NOT_FOUND: 404, RERUN_VISIT_REQUIRED: 400, RERUN_SOURCE_ACTIVE: 409, RERUN_SOURCE_GONE: 409,
+    RERUN_VISIT_NOT_FOUND: 404, RERUN_VISIT_REQUIRED: 400, RERUN_SOURCE_ACTIVE: 409, RERUN_SOURCE_GONE: 409, RERUN_HISTORY_PRUNED: 409,
     RERUN_NOT_A_WORKFLOW: 422, RERUN_VISIT_NOT_ALLOWED: 422, RERUN_SUPPLY_NOT_ALLOWED: 422, DEFINITION_INVALID: 422,
 });
 

@@ -56,6 +56,11 @@ export interface WorkflowToolBinding {
     agentStepBindings?: Record<string, WorkflowAgentStepBinding>;
     /** Runtime-only selector, derived from the stored node execution and checked against its root binding. */
     agentStepStateId?: string;
+    /** Pinned ToolsSandbox summary captured at Start (carries `{ kind: "null", supportsScripts: false }` for Worker sessions so script states and child Workflows need 0 extra DB queries). */
+    toolsSandbox?: {
+        kind: "null" | "dedicated" | "shared";
+        supportsScripts: boolean;
+    };
     /** Spawn-only references to application config on this worker; functions are never persisted. */
     inMemory?: {
         ancestorSessionId: string;

@@ -30,10 +30,10 @@ Every session also gets two default folders (proposal section 4.11):
 | `sandbox-remote.mjs` | the repo pod | A sandbox remote per repo (`remotes/<repo>.git`), served over git smart HTTP by the repo service. Session clones push there, never to the real upstream. Its `pre-receive` hook refuses deletions, pushes to `main`, `master` and `release/*`, and non-fast-forward updates. |
 | `nfs-server.sh` | the repo pod | Starts the node kernel's NFS server for the repo pod's exports (NFS 4.1 and 4.2 only). Needs a privileged container. |
 | `attacher.mjs` | each worker node | The node attacher: mounts each root's NFS export at `/mnt/ps/<root>` on the node, at start and when asked over a unix socket. A root it cannot mount at start (the repo pod may come up later) is retried every 30 s. Worker pods see `/mnt/ps` at `/ws`. It never unmounts. |
-| `provider.mjs` | each worker | The `WorkspaceProvider`s. The repo provider checks the root's `.pilotswarm-export` marker in a child process, then takes a lease on the session clone that holds the folder; it serves session clones and folders inside them only. For a turn, it asks the service to restore a clone that idle cleanup removed, and passes the service's note to PilotSwarm once. The plain-root provider checks the marker and nothing else: no leases. Both ask the attacher to mount a root that is not mounted, and to remount one that answers `ESTALE`. |
+| `provider.mjs` | each worker | The `WorkspaceProvider`s. The repo provider checks the root's `.pilotswarm-export` marker in a child process, then takes a lease on the session clone that holds the folder; it serves session clones and folders inside them only. For a turn, it asks the service to restore a clone that idle cleanup removed, and passes the service's note to PilotSwarm once. The plain-root provider checks the marker and nothing else: no leases. Both ask the attacher to mount a root that is not mounted, and to remount one that answers `ESTALE`. For a sandbox, the repo provider only reads files of the checkout, and never starts git in it: the service checks the commit with a git directory of its own. |
 | `tools.mjs` | each worker | Agent tools: `create_session_clone`, `list_session_clones`, `remove_session_clone`. |
 | `credential-helper.mjs` | each worker | The git credential helper each clone sets after an empty one. It sends the repo service the protocol, host and path git asks about. The service answers only for the remote of a repo it serves; it does not check that the remote is the calling clone's own. |
-| `home-provider.mjs` | each worker | The home root's provider: each person's own folder (below). `defaultFolders` names the person's folder and the default extra folders; `ensureAttached` allows only the session owner's folder, makes it on first use and copies the starter files into it. |
+| `home-provider.mjs` | each worker | The home root's provider: each person's own folder (below). `defaultFolders` names the person's folder and the default extra folders; `ensureAttached` allows only the session owner's folder, makes it on first use and copies the starter files into it. A tool sandbox gets the folder read-only, except `.sandbox/<provider>`, which `describeForSandbox` makes for each sandbox provider. A session on the Worker follows no file below `.sandbox`. |
 | `seed/home/`, `seed/shared/` | each worker, the repo pod | Starter files: a new person's folder gets `seed/home` (an `AGENTS.md`, a `notes` skill, a `summarizer` agent); the repo pod copies `seed/shared` into the shared folder at every start (a `README.md`, a `reviewer` agent, a `share-a-file` skill). |
 | `index.mjs` | each worker | `register(worker)`: the providers (repo roots, plain roots from `PS_PLAIN_ROOTS`, the home root from `PS_HOME_ROOT`) and the tools, loaded through `PILOTSWARM_EXTENSION_MODULES`. |
 | `plugin/` | each worker, the portal | The `repo-coder` agent, loaded through `PLUGIN_DIRS`. The portal lists and starts only agents it loads itself, so it loads this folder too. |
@@ -52,6 +52,7 @@ Every session also gets two default folders (proposal section 4.11):
 /ws/home                  root 0755   the home root, exported over NFS
   .pilotswarm-export      root 0644
   users/                  1000 0755   users/<person>, made by workers on first use
+    <person>/.sandbox/<provider>/     made for the first sandbox of a provider
 /ws/.repo-service/        root        clone records, leases and removal records (not exported)
 /ws/.nfsdcld/             root        the NFS server's client list (not exported)
 ```
@@ -72,6 +73,17 @@ REPO_SERVICE_URL=http://repo-cache:8080     the tools and the credential helper 
 PS_PLAIN_ROOTS=shared=/ws/shared            optional plain roots: folders with no repo service,
                                             such as a shared folder or a log share; each needs
                                             the .pilotswarm-export marker
+PS_PLAIN_ROOT_OWNERS='{"wintrial":{"dev:carol":"carol/trial1","dev:alice":"alice/trial1"}}'
+                                            optional JSON map binding plain roots to exact per-owner
+                                            folders (<provider>:<subject> -> relative folder)
+PS_WINDOWS_ROOT=wintrial                    optional: the owner-bound plain root where a session with a
+                                            Windows sandbox starts, in its owner's PS_PLAIN_ROOT_OWNERS
+                                            folder and with no other folder. Set it on every Worker and
+                                            portal. Without it, such a session needs an explicit workspace.
+                                            A person without a folder in this root sees every Windows
+                                            profile as unavailable, with the reason
+PS_ONE_WRITER_PER_CLONE=1                   optional: only one command or save of a sandbox at a time writes in
+                                            a clone, and the next one gets WORKSPACE_BUSY. Off by default
 PS_HOME_ROOT=home=/ws/home                  optional: the root that holds each person's folder
                                             (users/<person>); needs the .pilotswarm-export marker
 PS_DEFAULT_EXTRAS=shared                    optional, needs PS_HOME_ROOT: plain roots every session
@@ -80,6 +92,17 @@ ATTACHER_SOCKET=/run/pilotswarm-attacher/sock   optional: the node attacher; a r
                                             mounted in this pod is mounted through it on first use
 PLUGIN_DIRS=/app/packages/sdk/examples/repo-workspaces/plugin   the repo-coder agent
 ```
+
+### Owner-bound plain roots (`PS_PLAIN_ROOT_OWNERS` and `.pilotswarm-owner-bound`)
+
+An owner-bound plain root restricts attach, sandbox/portal description, ref minting, and ref resolution to each owner's exact mapped folder:
+
+- **Format:** `PS_PLAIN_ROOT_OWNERS` is a JSON object `{ "<rootName>": { "<provider>:<subject>": "<exact-relative-folder>" } }` (for example `{"wintrial":{"dev:carol":"carol/trial1","dev:alice":"alice/trial1"}}`). Duplicate JSON keys, `system`/`anonymous` providers, overlapping/nested folders, traversal segments, and roots not listed in `PS_PLAIN_ROOTS` (or `TSBX_REPO_EXTRA_ROOTS` on the repo service) are refused. An owner-bound root cannot be listed in `PS_DEFAULT_EXTRAS`.
+- **Root marker (fail-closed across layers):** Place an empty regular file `<root>/.pilotswarm-owner-bound` (`root:root 0644`, never a symlink or group/other-writable) on the actual export next to `.pilotswarm-export`. The Worker (`ensureAttached` / `describeForSandbox`), portal pre-turn-1 projection (`describeForSandbox`), and repo service (`/v1/refs/mint`, and `/v1/refs/resolve` for bound roots or `ownerBound` refs) check it with `lstat` (honored only when owned by `uid 0` and not group- or other-writable; non-conforming markers are ignored with a deduplicated warning on unbound roots and refused on bound roots). On the repo service, at most one async fs operation (marker check or owner-bound folder walk) runs in flight per root with a 5 s marker classification cache so a hung mount never blocks the event loop or starves other roots; entering and leaving the hung state each log once with the start time. Transient lstat errors return `503 WORKSPACE_UNAVAILABLE` for the whole `/v1/refs/mint` or `/v1/refs/resolve` call (so a resolve batch mixing a bound `wintrial` ref with a `shared` ref retries as a whole and the AKS consumer treats it as retryable rather than dropping or hard-failing the folder). If a conforming marker is present without a map for that root (or a map is configured without a conforming marker), **all access on that root is refused** with an error log while other roots (such as `shared`) keep working. The portal file pane itself relies on the Worker's check rather than reading the marker directly, so every Worker, portal, and repo-service pod must run the updated image before exposing an owner-bound root.
+- **Startup outage warning:** A malformed `PS_PLAIN_ROOT_OWNERS` value (such as invalid JSON or duplicate keys) throws during `register()` / `extraRootsFromEnv()` and stops Worker, portal, and repo-service startup. Always validate the JSON before rolling ConfigMaps.
+- **Security boundary (Worker vs sandbox/portal):** On the Worker and portal, `PS_PLAIN_ROOT_OWNERS` is a level-1 path rule (like `home-provider.mjs`), not OS/UID isolation — the Worker mounts the whole root as uid 1000, so unsandboxed Worker `{ kind: "null" }` shells can still read/write sibling folders directly. Strong mutual isolation holds for Windows sandbox pods (separate per-owner SMB shares/mounts) and the portal file pane. Keep trial data disposable; Worker `{ kind: "null" }` attaches remain allowed for mapped owners.
+- **Lexical aliases:** PilotSwarm's `validateWorkspaceText` / `prepareWorkspace` normalizes lexical aliases (`carol/trial1/`, `carol/./trial1`, `alice/../carol/trial1`) before calling `ensureAttached`, so aliases that resolve to the owner's own mapped folder are accepted while any path resolving elsewhere is refused.
+- **Revocation & held-session pane limit:** Removing an owner from `PS_PLAIN_ROOT_OWNERS` immediately invalidates `/v1/refs/resolve` for their old refs and refuses future attaches and describes. Note that a Worker session already holding a previously opened path in the portal file pane keeps that pane view until the turn finishes or its workspace is cleared.
 
 Repo service (`main()` in `repo-service.mjs` has the full list):
 
@@ -96,9 +119,20 @@ REPO_SERVICE_PUBLIC_URL=http://repo-cache:8080   how workers reach this service;
 REPO_SERVICE_CREDENTIAL_HELPER=!node /app/packages/sdk/examples/repo-workspaces/credential-helper.mjs
 REPO_SERVICE_IDLE_CLONE_HOURS=168           remove a clone no session has used for this long
                                             (default 168 = 7 days; 0 = never; the test stamp uses 6)
+TSBX_REPO_EXTRA_ROOTS=home=/ws/home,shared=/ws/shared
+                                            optional comma list of extra non-repo roots (name=/path)
+PS_PLAIN_ROOT_OWNERS='{"wintrial":{"dev:carol":"carol/trial1","dev:alice":"alice/trial1"}}'
+                                            optional JSON map binding extra plain roots to exact per-owner
+                                            folders (requires the root in TSBX_REPO_EXTRA_ROOTS)
 ```
 
-A repo with `remote` instead of `sandbox` uses its real remote, and the
+The named sandbox routes need a service credential. On this service, set
+`REPO_SERVICE_REF_MINT_TOKEN` (for Workers) and `REPO_SERVICE_HOST_TOKEN` (for the
+portal host). `main()` passes them to `createRepoService()` as `refMintToken` and
+`hostToken`. Without either, these routes are off. On each Worker, set
+`REPO_SERVICE_MINT_TOKEN` to the value of `REPO_SERVICE_REF_MINT_TOKEN`; never give
+a Worker the host credential. Add `_FILE` to a name to read a mounted secret. A
+repo with `remote` instead of `sandbox` uses its real remote, and the
 deployment then passes its own token minter (`mintToken`) to
 `createRepoService()`.
 
@@ -154,6 +188,34 @@ What the person's folder gives the session, also while it works in a clone:
 The owner rule: a session may attach only its own person's folder. This is a
 path rule against mistakes, not a wall: every session runs as uid 1000.
 
+### The home folder in a tool sandbox
+
+A sandbox reads the whole home folder of its person, and writes only in the
+folder of its own provider. It also starts there, when the home is its working
+folder:
+
+```text
+/ws/home/users/<person>/                 read-only in every sandbox
+  AGENTS.md, .github/                    the person's own instructions, agents and skills
+  .sandbox/                              read-only
+    aks/                                 a sandbox of the provider "aks" reads and writes here
+    docker/                              a sandbox of the provider "docker" reads and writes here
+```
+
+- **Why read-only:** sessions on the worker follow the files of the home folder
+  with the rights of the worker. A sandbox must not be able to change them.
+- **One folder for each provider.** All sandboxes of one provider share it, and
+  the sandboxes of another provider only read it.
+- `describeForSandbox` makes both folders when they are missing. When one of
+  them is a link or a file, it refuses the home folder, names the path, and says
+  that the person must rename it. A sandbox could write where a link points.
+- **On the worker, nothing below `.sandbox` is followed.** `ensureAttached`
+  answers `sandboxWritable: true` for it, by the real path. The session can
+  still read and write there.
+- Sessions in a sandbox also load the skills and agents in the folder of their
+  provider (`.github/skills`, `.github/agents`). The person can move one that is
+  good to the same place in the home folder. Then all sessions have it.
+
 ## Loading an agent or a skill by path
 
 Any agent or skill file in the session's folders can be loaded without
@@ -204,8 +266,12 @@ at start.
 A clone that no session has used for `REPO_SERVICE_IDLE_CLONE_HOURS` is
 removed. "Used" means a session took or released a lease on it: every turn
 takes one, and a session releases it when it leaves the worker. A clone with
-a live lease entry is never removed. Pushed branches live in the remote, so
-they outlast the clone; uncommitted and unpushed work does not.
+a live lease entry is never removed. Set it longer than the longest command that
+somebody runs in a clone: a running command alone does not keep the clone. Pushed branches live in the remote, so
+they outlast the clone; uncommitted and unpushed work does not. A clone that a
+tool sandbox mounted stays until PilotSwarm gives it back at the end of that
+sandbox. The option `sandboxHasPod` can free it earlier, when the sandbox has no
+pod.
 
 ```text
 Every 1 to 15 minutes (a twelfth of the idle time):
@@ -324,6 +390,12 @@ an entry's age decides. Proposal section 12.2 has the list.
   records, restore and the one-time note (I1 to I8).
 - `test/unit/repo-workspaces-home.test.mjs`: the home provider: folder names,
   first use and starter files, the owner rule, the settings (H1 to H5).
+- `test/unit/tools-sandbox-home-readonly.test.mjs` and
+  `test/local/tools-sandbox-home-readonly.test.js`: the home folder in a tool
+  sandbox, and what a session on the Worker follows there.
+- `test/unit/repo-workspaces-sandbox-git.test.mjs`: no git setting that a sandbox
+  can write starts a program on the Worker or in the service, and no session on
+  the Worker gets a clone that a sandbox used.
 - `test/local/repo-workspaces.test.js`: a real worker, including a git clone
   and a log share mounted at once, and a clone removed while idle and made
   again on the next turn (I9).

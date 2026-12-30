@@ -123,6 +123,12 @@ rr-df-retry-retakes-carried	rr-df-retry-retakes-carried.cfg	WorkflowRerun
 rr-df-receive-skips-wait	rr-df-receive-skips-wait.cfg	WorkflowRerun
 rr-df-receive-skips-wait-elapsed	rr-df-receive-skips-wait-elapsed.cfg	WorkflowRerun
 rr-df-wait-rearms	rr-df-wait-rearms.cfg	WorkflowRerun
+rr.unlimited	rr.unlimited.cfg	WorkflowRerun
+rr.pruned	rr.pruned.cfg	WorkflowRerun
+rr-df-pruned	rr-df-pruned.cfg	WorkflowRerun
+rr-df-unlimited	rr-df-unlimited.cfg	WorkflowRerun
+wit.rr-pruned	wit.rr-pruned.cfg	WorkflowRerun
+wit.rr-unlimited	wit.rr-unlimited.cfg	WorkflowRerun
 rs.design-locks	rs.design-locks.cfg	RerunStartRaces
 rs.design-refusals-crash	rs.design-refusals-crash.cfg	RerunStartRaces
 rs.design-identity	rs.design-identity.cfg	RerunStartRaces

@@ -900,3 +900,9 @@ While a session keeps one SDK version and one model, it changes no step of this 
 Both versions use the same session folder and the same runtime monitor. A version change drops the warm handle.
 The model does not have that rebind: section 10 lists it as a code path that is not modelled.
 `CORRESPONDENCE-6951613a.md` gives the code lines.
+
+## 12. Dedicated ToolsSandbox lifetime and Promise A (2026-12-16)
+
+`SbxKind` (`"null"` by default, preserving all prior cases, or `"dedicated"`) models dedicated sandbox acquire, fenced tool dispatch, soft-delete revocation, and retryable cleanup confirmation (`BeginSandboxAcquire`, `CompleteSandboxAcquire`, `ManagedToolDispatch`, `DispatchSandboxCleanup`, `ConfirmSandboxCleanup`). A `{ kind: "null" }` session skips acquire and enqueues no compute cleanup.
+
+Directed TLC run (OpenJDK 21.0.13, TLC 2.19, `-workers 2 -Xmx2g`): all 23 directed cases matched expectations (`tc.sweep` 39,505 states, `tc.delete` 1,368, `tc.cms-safe` 136,283, `tc.sbx-dedicated-delete` 2,419,891 distinct states in 46 s; three dedicated fault controls `fault.sbx-unfenced-acquire-reply`, `fault.sbx-tool-after-delete`, and `fault.sbx-unconfirmed-complete` plus their `-others` controls; and reachable witness `wit.sbx-delete-during-acquire`). Full correspondence lives in [`../tools-sandbox/CORRESPONDENCE-tools-sandbox.md`](../tools-sandbox/CORRESPONDENCE-tools-sandbox.md).
