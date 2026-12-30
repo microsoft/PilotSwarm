@@ -182,7 +182,44 @@ async function showGitOfTheSandbox({ page, isMobile }) {
     await expect(page.locator(".ps-ws-branch")).toContainText("fix-totals");
 }
 
-const TESTS = [["Git of a repository in the sandbox's folder shows its branch", showGitOfTheSandbox], ["a move that the server refuses says why, and the rows stay", sayWhatStays], ["Git off says why", sayWhyGitIsOff], ["the person changes everything in home, and sees where the agent writes", changeHome], ["the folder that the sandbox has mounted keeps its name and place", keepMounted]];
+/** The timer asks Git once a minute, because each question is a few commands in the sandbox. What the person or the agent did shows at once. */
+async function askGitSparingly({ page, isMobile }) {
+    const repo = ".sandbox/aks/cart", session = { status: "running", toolsSandbox: { kind: "dedicated", profileId: "linux", computeState: "running" } };
+    let asked = 0, files = [];
+    await page.clock.install();
+    await page.route(/\/api\/v1\/(management\/)?sessions(\/[^/]+)?(\?.*)?$/, async (route) => {
+        const response = await route.fetch(), body = await response.json();
+        for (const one of [body.result, ...(body.result?.sessions ?? [])]) if (one?.sessionId === sessionId) Object.assign(one, session);
+        return route.fulfill({ response, json: body });
+    });
+    const { row, open } = await openHome({ page, isMobile, git: (call) => {
+        if (call.what === "repos") return { top: false, repos: [repo], truncated: false };
+        if (call.what === "status") asked += 1;
+        return { repo: true, branch: "fix-totals", head: "a".repeat(40), upstream: null, ahead: 0, behind: 0, since: null, files, state: null, stash: null };
+    } });
+    await open(".sandbox", ".sandbox/aks");
+    await row(repo).click();
+    await expect(page.locator(".ps-ws-branch")).toContainText("fix-totals");
+    await page.clock.fastForward(2_000);
+    const pass = async (seconds) => { for (let i = 0; i < seconds; i += 5) { await page.clock.fastForward(5_000); await page.waitForTimeout(60); } };
+    const atFirst = asked;
+    await pass(45);
+    expect(asked, "nothing in the first 45 seconds").toBe(atFirst);
+    await pass(45);
+    expect(asked, "one question in a minute and a half").toBe(atFirst + 1);
+
+    // The turn ends: the file that the agent changed shows long before the next minute.
+    const changes = page.getByRole("tablist", { name: "What the list shows" }).getByRole("tab", { name: /^Changes/ });
+    await changes.click();
+    await expect.poll(() => asked, "a click asks").toBe(atFirst + 2);
+    files = [{ path: "totals.js", letter: "M", staged: false, unstaged: true, added: 1, removed: 0, staged_counts: null, unstaged_counts: { added: 1, removed: 0 } }];
+    Object.assign(session, { status: "idle", updatedAt: Date.now() });
+    await pass(15);
+    await expect(page.locator(".ps-ws-git-list > .ps-ws-git-row").filter({ hasText: "totals.js" })).toBeVisible();
+    expect(asked).toBe(atFirst + 3);
+}
+
+const TESTS = [["the timer asks Git of a sandbox once a minute, and the end of a turn shows at once", askGitSparingly], ["Git of a repository in the sandbox's folder shows its branch", showGitOfTheSandbox], ["a move that the server refuses says why, and the rows stay", sayWhatStays], ["Git off says why", sayWhyGitIsOff], ["the person changes everything in home, and sees where the agent writes", changeHome], ["the folder that the sandbox has mounted keeps its name and place", keepMounted]];
 for (const [title, run] of TESTS) test(title, run);
 test.describe("phone", () => {
     test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });

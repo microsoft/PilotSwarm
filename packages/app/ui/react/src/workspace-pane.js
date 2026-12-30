@@ -1,6 +1,7 @@
 import React from "react";
 import { useControllerSelector } from "./use-controller-state.js";
 import { randomUuid } from "../../core/src/random-id.js";
+import { selectSessionToolsSandbox } from "../../core/src/selectors.js";
 import {
     WORKSPACE_CHANGED_EVENT,
     announceWorkspaceChange,
@@ -27,6 +28,9 @@ const MARKDOWN_NAME = /\.(md|markdown|mdx)$/i;
 const POLL_MS = 10_000;
 // Slow Git status re-check while paused on stopped compute (server answers without acquire).
 const STOPPED_POLL_MS = 60_000;
+// In a sandbox, each Git question is a few commands that the server writes down, so the timer asks less often. What the person
+// does here and the end of a turn ask at once.
+const SANDBOX_GIT_POLL_MS = 60_000;
 // While a turn runs and no folder is open yet: a session's first turn opens
 // its folders, so look again sooner than the regular poll.
 const OPENING_POLL_MS = 2_000;
@@ -781,6 +785,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
     const finishedCalls = Number(finishedText) || 0;
     const selectRunning = React.useCallback((state) => state.sessions?.byId?.[sessionId]?.status === "running", [sessionId]);
     const turnRunning = useControllerSelector(controller, selectRunning);
+    const isSandboxed = useControllerSelector(controller, (state) => selectSessionToolsSandbox(state, sessionId).kind !== "null");
     const sandboxIsOver = useControllerSelector(controller, (state) => state.sessions.byId[sessionId]?.toolsSandbox?.isOver === true);
     // Files changed on disk by someone else (the agent, a shell, another
     // session) in the last minute, and the ones this pane changed itself.
@@ -797,9 +802,12 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
     }, []);
     const dirsRef = React.useRef({});
 
+    // Counts what this pane wrote: Git shows it at once.
+    const [writes, setWrites] = React.useState(0);
     const call = React.useCallback(async (request) => {
         // In a sandbox, Git runs as a command and needs an ID. A request that is sent again keeps it, so a checkout runs once.
         const result = await transport.sessionWorkspaceFiles(sessionId, request?.op === "git" ? { ...request, operationId: randomUuid() } : request);
+        if (["write", "mkdir", "move", "delete"].includes(request?.op)) setWrites((count) => count + 1);
         if (["write", "mkdir", "move", "delete"].includes(request?.op)
             || (request?.op === "git" && (request.what === "checkout" || request.what === "restore"))) announceWorkspaceChange(sessionId, "pane");
         return result;
@@ -828,6 +836,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
     // pane never wakes stopped compute or polls pointlessly every 10 s.
     const gitComputeStoppedRef = React.useRef(false);
     const lastStoppedGitCheckRef = React.useRef(0);
+    const gitAskedAtRef = React.useRef(0);
     // The repositories in each folder: the folder itself ("") and folders
     // inside it that hold .git (a clone in the person's own folder):
     // { [folderId]: { top, repos } }. And the one git shows, per folder.
@@ -843,6 +852,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
         }
     }, [call]);
     const loadGitStatus = React.useCallback(async (fid, since, repo = "") => {
+        gitAskedAtRef.current = Date.now();
         try {
             const result = await call({ op: "git", folder: fid, what: "status", ...(repo ? { repo } : {}), ...(since ? { since } : {}) });
             setGitStatus({ folderId: fid, repo, since: since ?? null, result });
@@ -1334,7 +1344,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
         });
     }, [loadDir]);
 
-    const refresh = React.useCallback(async ({ forceGit = false } = {}) => {
+    const refresh = React.useCallback(async ({ forceGit = false, skipGit = false } = {}) => {
         await loadFolders({ quiet: true });
         if (!folderId) return;
         const keys = [dirKey(folderId, ""), ...[...expanded].filter((key) => key.startsWith(`${folderId}\u0000`))];
@@ -1343,6 +1353,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
             && (now - lastStoppedGitCheckRef.current >= STOPPED_POLL_MS);
         const shouldPollGit = gitOnRef.current
             && gitRepoRef.current !== null
+            && !skipGit
             && (forceGit || !gitComputeStoppedRef.current || stoppedRecheckDue);
         if (shouldPollGit && gitComputeStoppedRef.current) {
             lastStoppedGitCheckRef.current = now;
@@ -1665,9 +1676,11 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
     }, [dialog, visible]);
 
     // ── Checking for changes: new folders, changed listings, the open file changed on disk ──
-    const checkOnce = React.useCallback(async () => {
-        await refresh();
-        const shownDiff = diffRef.current;
+    // `timed`: nobody did anything, only time passed or a tool call of the agent ended.
+    const checkOnce = React.useCallback(async ({ timed }) => {
+        const skipGit = timed && isSandboxed && Date.now() - gitAskedAtRef.current < SANDBOX_GIT_POLL_MS;
+        await refresh({ skipGit });
+        const shownDiff = skipGit ? null : diffRef.current;
         const live = (side) => side?.rev === "WORKTREE" || side?.rev === "INDEX";
         if (shownDiff && !shownDiff.loading && !shownDiff.error && (live(shownDiff.left) || live(shownDiff.right))) openDiff(shownDiff, { quiet: true });
         const current = fileRef.current;
@@ -1693,24 +1706,48 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
         } catch {
             // Gone or unreadable: the next open shows why.
         }
-    }, [refresh, call, say, openFile, openDiff]);
+    }, [refresh, call, say, openFile, openDiff, isSandboxed]);
     // One check at a time: on a folder that hangs, checks would pile up.
     const checking = React.useRef(false);
-    const checkNow = React.useCallback(async () => {
-        if (checking.current) return;
+    // In a sandbox, the next check can be a minute away: what happens during a check is asked right after it.
+    const askAgain = React.useRef(false);
+    const checkNow = React.useCallback(async ({ timed = false } = {}) => {
+        if (checking.current) {
+            if (isSandboxed && !timed) askAgain.current = true;
+            return;
+        }
         checking.current = true;
         try {
-            await checkOnce();
+            await checkOnce({ timed });
+            while (askAgain.current) {
+                askAgain.current = false;
+                await checkOnce({ timed: false });
+            }
         } finally {
             checking.current = false;
         }
-    }, [checkOnce]);
+    }, [checkOnce, isSandboxed]);
 
     React.useEffect(() => {
         if (!visible || !supported || !sessionId || infoError) return undefined;
-        const timer = setInterval(() => { if (!document.hidden) checkNow(); }, POLL_MS);
+        const timer = setInterval(() => { if (!document.hidden) checkNow({ timed: true }); }, POLL_MS);
         return () => clearInterval(timer);
     }, [visible, supported, sessionId, infoError, checkNow]);
+
+    // In a sandbox: a change made here, another list of the side column, and the return to this browser tab ask at once.
+    const shownSoFar = React.useRef({ writes, sideTab });
+    React.useEffect(() => {
+        const before = shownSoFar.current;
+        shownSoFar.current = { writes, sideTab };
+        if (isSandboxed && visible && (before.writes !== writes || before.sideTab !== sideTab)) checkNow();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [writes, sideTab]);
+    React.useEffect(() => {
+        if (!isSandboxed || !visible) return undefined;
+        const onShown = () => { if (!document.hidden) checkNow(); };
+        document.addEventListener("visibilitychange", onShown);
+        return () => document.removeEventListener("visibilitychange", onShown);
+    }, [isSandboxed, visible, checkNow]);
 
     const retryable = Boolean(infoError) && ![403, 404].includes(Number(infoError?.status)) && infoError?.code !== CODES.DISABLED;
     React.useEffect(() => {
@@ -1754,7 +1791,7 @@ export function WorkspacePane({ controller, sessionId, visible = true }) {
         lastFinished.current = finishedCalls;
         gitComputeStoppedRef.current = false;
         if (!visible || !supported || infoError) return undefined;
-        const timer = setTimeout(() => { checkNow(); }, 400);
+        const timer = setTimeout(() => { checkNow({ timed: true }); }, 400);
         return () => clearTimeout(timer);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [finishedCalls, visible, supported, infoError]);
