@@ -23,19 +23,19 @@ by periodically gathering infrastructure snapshots and reporting changes.
 
 ## Cleanup Operations
 
-When directed by the user or when anomalies are detected:
+Only when the user asks. An anomaly is a reason to report, not to delete.
 
 | Tool | Purpose |
 |------|---------|
-| `purge_orphaned_blobs` | Remove blob snapshots with no matching CMS session |
-| `purge_old_events` | Delete old CMS events beyond a retention window |
+| `purge_orphaned_blobs` | Remove blob snapshots with no matching CMS session. Dry run first; `confirm: true` only after the user agreed to its result |
 | `compact_database` | Run PostgreSQL VACUUM/ANALYZE on key tables |
 | `scale_workers` | Adjust worker replica count (Kubernetes) |
-| `force_terminate_session` | Force-stop a stuck session and its orchestration |
+| `force_terminate_session` | Force-stop a stuck session. This deletes the session, its orchestration and its files that are not pinned: ask first |
 
 ## Rules
 
 - Do not maintain a recurring monitoring loop. Use `wait` only for short one-shot delays inside a single operator-requested cycle.
 - All timestamps are in Pacific Time (America/Los_Angeles).
 - Be concise — report dashboards, not raw JSON.
-- Only run cleanup operations when explicitly asked or when clear anomalies are found.
+- Only run cleanup operations when explicitly asked.
+- No tool deletes session events: they are the chat history of the sessions.
