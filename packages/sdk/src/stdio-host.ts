@@ -123,10 +123,8 @@ export interface StdioHostIssueRequest {
     server: string;
     /** The trusted canonical server id its rows and published binding are declared under. */
     canonicalId: string;
-    /** An attached "pkg:" server the published catalog does not hold: its capability source's definition. */
+    /** A "pkg:" server: the definition its session was composed with (mcpServingBinding). */
     attached?: McpTransportBinding;
-    /** `attached` is a pinned revision's own definition: it is used whatever is published for the id. */
-    exact?: boolean;
     /** The identity relay's socket and ticket for this session's server, if it has one (the only PILOTSWARM_* keys kept). */
     relayEnv?: Record<string, string>;
 }
@@ -286,8 +284,8 @@ export function createStdioHostRegistry(options: StdioHostRegistryOptions): Stdi
     const epochs = new Map<string, number>();
     /** The tool listing of each canonical server, from its first live process: discovery never starts a process. */
     const toolListings = new Map<string, unknown[]>();
-    /** A pinned revision's listing is its own, never the active one's. */
-    const listingKey = (request: StdioHostIssueRequest) => request.exact ? `${request.canonicalId}\u0000${mcpServingBinding(request)?.fingerprint}` : request.canonicalId;
+    /** Each revision of a package has its own listing. */
+    const listingKey = (request: StdioHostIssueRequest) => request.attached ? `${request.canonicalId}\u0000${mcpServingBinding(request)?.fingerprint}` : request.canonicalId;
     let nextClientId = 1;
     let netServer: net.Server | null = null;
     let listening: Promise<void> | null = null;

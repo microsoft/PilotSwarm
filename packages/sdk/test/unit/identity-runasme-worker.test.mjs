@@ -392,7 +392,7 @@ test("a server attached from a captured package revision keeps that revision's d
     const alice = { provider: "test", subject: "alice" };
     const kit = (revision) => ({ id: "kit", packageId: "kit", name: "kit", source: "published", revision, scope: "shared", owner: alice,
         artifacts: [{ kind: "mcp", name: "lookup" }], tools: new Map(), mcpServers: { lookup: { type: "http", url: `https://${revision}.example.com/mcp`, tools: ["read"] } } });
-    publishMcpToolPolicy({ catalog: { "pkg:kit/lookup": { transport: "http", url: "https://v2.example.com/mcp" } }, packages: ["kit"] });
+    publishMcpToolPolicy({ catalog: { "pkg:kit/lookup": { transport: "http", url: "https://v2.example.com/mcp" } } });
     for (const captured of ["v1", "v2"]) {
         const home = tmp("ps-raw-home-"), configs = [];
         const manager = new SessionManager(undefined, null, { deploymentMcpNames: new Set(), getCapabilitySources: () => [kit("v2")] }, home);

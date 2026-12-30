@@ -543,27 +543,30 @@ test("a request that fails inside the gate logs only a fixed line and answers 50
     }
 });
 
-test("a pinned package revision is served its own definition; any other session of the package the published one", async (t) => {
+test("a package server is served the definition its session was composed with, until its package leaves", async (t) => {
     const f = await fixture(t, { rows: { ...ROWS, "pkg:kit/lookup": { tools: { read: { runAs: "default" } } } } });
     const at = (v, headers = {}) => ({ transport: "http", url: `${f.up.url}?v=${v}`, headers });
     const catalog = (v) => ({ ...catalogFor(f.up.url), "pkg:kit/lookup": at(v, { "x-version": String(v) }) });
-    publish({ catalog: catalog(2) });
-    const open = (exact) => f.gate.open({ sessionId: "s1", server: "lookup", canonicalId: "pkg:kit/lookup", attached: at(1), exact });
-    const pinned = await open(true), active = await open(false);
-    assert.match(text(await rpc(pinned.url, callTool("read"))), /v=1/);
-    assert.equal(f.up.seen.at(-1).headers["x-version"], undefined, "none of the active revision's headers");
-    assert.match(text(await rpc(active.url, callTool("read", 2))), /v=2/);
-    publish({ catalog: catalog(3) });
-    assert.match(text(await rpc(pinned.url, callTool("read", 3))), /v=1/, "a republish does not move it");
-    publish({ catalog: catalogFor(f.up.url), packages: ["kit"] });
-    assert.match(text(await rpc(pinned.url, callTool("read", 4))), /v=1/, "nor does an active revision without that server");
-    const sent = f.up.seen.length;
-    publish({ catalog: catalogFor(f.up.url), packages: [] });
-    assert.equal(f.gate.describe(pinned.url), null, "the endpoint ends with its package");
-    await rpc(pinned.url, callTool("read", 5)).catch(() => null);
-    assert.equal(f.up.seen.length, sent, "nothing is sent");
-    await assert.rejects(() => open(true), /no published HTTP binding/);
+    registry.setMcpPackagesInService(["kit"]);
+    publish({ catalog: catalog(1) });
+    const open = (v) => f.gate.open({ sessionId: "s1", server: "lookup", canonicalId: "pkg:kit/lookup", ...(v ? { attached: at(v) } : {}) });
+    const own = await open(1);
+    // Published again, with other headers and another address, then without the server: the open session keeps its own.
+    for (const next of [catalog(2), catalogFor(f.up.url)]) {
+        publish({ catalog: next });
+        assert.match(text(await rpc(own.url, callTool("read"))), /v=1/);
+        assert.equal(f.up.seen.at(-1).headers["x-version"], undefined, "none of the active revision's headers");
+    }
     // A deployment server never takes an attached definition.
-    const plain = await f.gate.open({ sessionId: "s1", server: "wiki", canonicalId: "wiki", attached: at(1), exact: true });
+    const plain = await f.gate.open({ sessionId: "s1", server: "wiki", canonicalId: "wiki", attached: at(1) });
     assert.equal(f.gate.describe(plain.url).binding.url, f.up.url);
+    // The package leaves in a refresh whose catalog cannot be published: its endpoint ends all the same.
+    publish({ catalog: catalog(2) });
+    const sent = f.up.seen.length;
+    registry.setMcpPackagesInService(["other"]);
+    assert.throws(() => publish({ catalog: { ...catalog(2), "pkg:other/bad/name": at(1) } }));
+    assert.equal(f.gate.describe(own.url), null);
+    await rpc(own.url, callTool("read", 5)).catch(() => null);
+    assert.equal(f.up.seen.length, sent, "nothing is sent");
+    for (const v of [1, null]) await assert.rejects(() => open(v), /no published HTTP binding/);
 });

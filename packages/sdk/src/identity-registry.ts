@@ -1781,7 +1781,7 @@ let mcpPublishedBindings: ReadonlyMap<string, PublishedMcpBinding> = new Map();
  * null: the last publication carried no membership (an embedder without a worker), so the server level restricts nothing.
  */
 let mcpPublishedMembers: ReadonlyMap<string, readonly string[]> | null = null;
-/** The packages in service at the last publication; null when it named none. */
+/** The packages in service (setMcpPackagesInService); null when the worker never said. */
 let mcpPublishedPackages: ReadonlySet<string> | null = null;
 /** Moves on every change of the MCP rows or the published bindings; never moves back. */
 let mcpPolicyGeneration = 0;
@@ -2091,7 +2091,17 @@ export function mcpServerMembers(server: string): readonly string[] | null {
     try { return Object.freeze([identityRegistry().defaultIdentity().id]); } catch { return Object.freeze([]); }
 }
 
-/** Whether the package of a "pkg:<packageId>/<name>" server is still in service, as last published (unknown: yes). */
+/**
+ * The packages in service on this worker. A package that left ends its open servers at once, whether or not the catalog that
+ * comes with it can be published.
+ */
+export function setMcpPackagesInService(packageIds: Iterable<string>): void {
+    const previous = mcpPublishedPackages;
+    mcpPublishedPackages = new Set(packageIds);
+    if (previous && [...previous].some((id) => !mcpPublishedPackages!.has(id))) bumpMcpPolicy();
+}
+
+/** Whether the package of a "pkg:<packageId>/<name>" server is in service (any other server: yes; never said: yes). */
 export function mcpPackageInService(server: string): boolean {
     const packageId = /^pkg:([^/]+)\//.exec(server)?.[1];
     return packageId === undefined || mcpPublishedPackages === null || mcpPublishedPackages.has(packageId);
@@ -2119,9 +2129,7 @@ export function onMcpToolPolicyPublished(listener: (generation: number) => void)
  * Omitted parts keep their current value. Answers the new generation.
  */
 export function publishMcpToolPolicy(input: { catalog?: Readonly<Record<string, McpTransportBinding>>; rows?: McpToolIdentityManifest;
-    members?: Readonly<Record<string, readonly string[]>>;
-    /** The packages in service: a pinned revision's server ends when its package is disabled or removed. */
-    packages?: readonly string[] }): number {
+    members?: Readonly<Record<string, readonly string[]>> }): number {
     // The first read seals the registry, as every other read does.
     identityRegistry();
     if (!sealed) throw invalid("an MCP policy is published after sealIdentityRegistry().");
@@ -2170,7 +2178,6 @@ export function publishMcpToolPolicy(input: { catalog?: Readonly<Record<string, 
     }
     mcpPublishedBindings = bindings;
     mcpPublishedMembers = members;
-    if (input.catalog !== undefined) mcpPublishedPackages = input.packages ? new Set(input.packages) : null;
     bumpMcpPolicy();
     return mcpPolicyGeneration;
 }

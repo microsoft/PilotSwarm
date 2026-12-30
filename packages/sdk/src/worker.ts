@@ -1,6 +1,6 @@
 import { STATIC_REGISTERED_TOOLS_SOURCE_ID, capabilityHash, type CapabilitySource } from "./capability-catalog.js";
 import { startToolsSandboxProviders } from "./extension-storage-pg.js";
-import { declaredToolIdentities, identityRegistry, isBuiltinToolDefinition, markPackageTool, mcpCanonicalServerId, packageToolOrigin, mcpPublishedBinding, mcpTransportBindingFingerprint, mcpTransportBindingOf, publishMcpToolPolicy, runAsMeRegistered, sealIdentityRegistry, toolIdentityInventoryReport, validateToolIdentityDeclarations, type McpTransportBinding, type ToolIdentityInventory } from "./identity-registry.js";
+import { declaredToolIdentities, identityRegistry, isBuiltinToolDefinition, markPackageTool, mcpCanonicalServerId, packageToolOrigin, mcpPublishedBinding, mcpTransportBindingFingerprint, mcpTransportBindingOf, publishMcpToolPolicy, runAsMeRegistered, setMcpPackagesInService, sealIdentityRegistry, toolIdentityInventoryReport, validateToolIdentityDeclarations, type McpTransportBinding, type ToolIdentityInventory } from "./identity-registry.js";
 import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "./builtin-tool-names.js";
 import { resolveWorkflowCapabilitySnapshot, type WorkflowToolLabels, type WorkflowCapabilitySnapshot } from "./workflow/package-pins.js";
 import type { WorkflowToolBinding } from "./workflow/tool-policy.js";
@@ -3377,6 +3377,7 @@ export class PilotSwarmWorker {
      * publishes it.
      */
     private _publishMcpPolicy(phase: "startup" | "refresh"): void {
+        setMcpPackagesInService([...this._packageDirOwners.values()].filter((p) => p.pinnedOf === undefined).map((p) => p.packageId));
         const catalog: Record<string, McpTransportBinding> = {};
         const failed: string[] = [];
         const servers = this._mcpCatalogServers();
@@ -3394,7 +3395,7 @@ export class PilotSwarmWorker {
         }
         try {
             if (failed.length) throw new Error(`MCP catalog definitions are invalid: ${failed.join(" ")}`);
-            publishMcpToolPolicy({ catalog, members, packages: [...this._packageDirOwners.values()].filter((p) => p.pinnedOf === undefined).map((p) => p.packageId) });
+            publishMcpToolPolicy({ catalog, members });
             this._mcpUnpublishedServers.clear();
         } catch (error) {
             if (phase === "startup") throw error;

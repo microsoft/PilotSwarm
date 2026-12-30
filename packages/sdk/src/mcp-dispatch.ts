@@ -132,15 +132,16 @@ export function mcpTargetHostAllowed(url: string | undefined, target: string, en
 }
 
 /**
- * The binding a session's server is served with: the published one of its id. A package server that is not published uses the
- * definition it was attached with; a pinned revision's (`exact`) always does, as the published one is the active revision's,
- * and only while its package is in service.
+ * The binding a session's server is served with. A deployment server: the published one. A package server: the definition its
+ * session was composed with (its own revision, which a republish does not change under an open session), else the published
+ * one; either only while the package is in service.
  */
-export function mcpServingBinding(request: { canonicalId: string; attached?: McpTransportBinding; exact?: boolean }): PublishedMcpBinding | null {
-    const attached = request.canonicalId.startsWith("pkg:") ? request.attached : undefined;
-    if (attached && request.exact && !mcpPackageInService(request.canonicalId)) return null;
-    const published = attached && request.exact ? null : mcpPublishedBinding(request.canonicalId);
-    return published ?? (attached ? { binding: attached, fingerprint: mcpTransportBindingFingerprint(attached) } : null);
+export function mcpServingBinding(request: { canonicalId: string; attached?: McpTransportBinding }): PublishedMcpBinding | null {
+    if (!mcpPackageInService(request.canonicalId)) return null;
+    if (request.attached && request.canonicalId.startsWith("pkg:")) {
+        return { binding: request.attached, fingerprint: mcpTransportBindingFingerprint(request.attached) };
+    }
+    return mcpPublishedBinding(request.canonicalId);
 }
 
 /** The refusal text of a decision, prefixed with its code. */

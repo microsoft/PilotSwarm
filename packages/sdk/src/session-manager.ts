@@ -5048,7 +5048,7 @@ export class SessionManager {
      * (fail closed).
      */
     private async _dispatchMcpServers(sessionId: string, servers: Record<string, any>,
-        canonicalOf: (server: string) => string | null, pinned: (server: string) => boolean = () => false): Promise<Record<string, any>> {
+        canonicalOf: (server: string) => string | null): Promise<Record<string, any>> {
         const pending = this.mcpHostTeardowns.get(sessionId);
         if (pending) await pending;
         const out: Record<string, any> = {};
@@ -5071,7 +5071,7 @@ export class SessionManager {
                 }
                 try {
                     const shim = this._stdioHosts().issue({ sessionId, server: name, canonicalId, relayEnv,
-                        ...(canonicalId.startsWith("pkg:") ? { attached: mcpTransportBindingOf({ ...cfg, env: definitionEnv }), exact: pinned(name) } : {}) });
+                        ...(canonicalId.startsWith("pkg:") ? { attached: mcpTransportBindingOf({ ...cfg, env: definitionEnv }) } : {}) });
                     out[name] = { ...(cfg.type ? { type: cfg.type } : {}), command: shim.command, args: shim.args, env: shim.env, ...tools, ...timeout };
                 } catch (error) {
                     console.warn(`[SessionManager] MCP server "${name}" not offered: ${normalizeError(error).message}`);
@@ -5085,7 +5085,7 @@ export class SessionManager {
             }
             try {
                 const { url } = await this._mcpGate().open({ sessionId, server: name, canonicalId,
-                    ...(canonicalId.startsWith("pkg:") ? { attached: mcpTransportBindingOf(cfg), exact: pinned(name) } : {}) });
+                    ...(canonicalId.startsWith("pkg:") ? { attached: mcpTransportBindingOf(cfg) } : {}) });
                 out[name] = { type: "http", url, ...tools, ...timeout };
             } catch (error) {
                 console.warn(`[SessionManager] MCP server "${name}" not offered: ${normalizeError(error).message}`);
@@ -6351,18 +6351,18 @@ export class SessionManager {
         const identityDroppedMcpServers = new Set<string>();
         const mcpCanonicalIds = new Map<string, string | null>();
         // The package a server's definition comes from: the bound agent's own, or the attached one's (two may share a name).
-        const mcpServerPackages = new Map<string, { packageId: string; revision?: string }>(boundAgentCopy?.packageId
-            ? [...agentOwnMcpNames].map(name => [name, { packageId: boundAgentCopy!.packageId! }] as const) : []);
+        const mcpServerPackages = new Map<string, string>(boundAgentCopy?.packageId
+            ? [...agentOwnMcpNames].map(name => [name, boundAgentCopy!.packageId!] as const) : []);
         const canonicalMcpServerId = (server: string): string | null => {
             if (mcpCanonicalIds.has(server)) return mcpCanonicalIds.get(server)!;
             let id: string | null;
             try {
                 // The sources this session binds from: an attached published package's server is "pkg:<packageId>/<name>".
                 const sources = this.workerDefaults.getCapabilitySources?.() ?? [];
-                if (this.workerDefaults.mcpCanonicalServerId) id = this.workerDefaults.mcpCanonicalServerId(server, sources, mcpServerPackages.get(server)?.packageId);
+                if (this.workerDefaults.mcpCanonicalServerId) id = this.workerDefaults.mcpCanonicalServerId(server, sources, mcpServerPackages.get(server));
                 else if (!this.workerDefaults.deploymentMcpNames || this.workerDefaults.deploymentMcpNames.has(server)) id = server;
                 else {
-                    const from = mcpServerPackages.get(server)?.packageId;
+                    const from = mcpServerPackages.get(server);
                     const source = sources.find(candidate => candidate.source !== "static" && candidate.packageId && (!from || candidate.packageId === from)
                         && Object.hasOwn(candidate.mcpServers ?? {}, server));
                     id = source?.packageId ? mcpCanonicalServerIdFor(server, source.packageId) : null;
@@ -6370,16 +6370,6 @@ export class SessionManager {
             } catch { id = null; }
             mcpCanonicalIds.set(server, id);
             return id;
-        };
-        // A pinned revision's server has its package's id and rows, and its own definition (never the active revision's).
-        const pinnedMcpServer = (server: string): boolean => {
-            const from = mcpServerPackages.get(server), id = canonicalMcpServerId(server);
-            if (!from || !id?.startsWith("pkg:")) return false;
-            if (id !== mcpCanonicalServerIdFor(server, from.packageId)) return true;
-            // A Workflow's captured grant names the package and the revision it was granted at.
-            const active = from.revision === undefined ? undefined
-                : (this.workerDefaults.getCapabilitySources?.() ?? []).find(source => source.source === "published" && source.packageId === from.packageId);
-            return active !== undefined && active.revision !== from.revision;
         };
         const mcpOfferedTools = (server: string, definition: { tools?: unknown; command?: unknown } | undefined): string[] => {
             const canonical = canonicalMcpServerId(server);
@@ -7569,7 +7559,7 @@ export class SessionManager {
                 servers = await identityMcpRelayServers(admitted, sessionId, targets, meRelay);
             }
             const definitions = servers;
-            servers = await this._dispatchMcpServers(sessionId, servers, canonicalMcpServerId, pinnedMcpServer);
+            servers = await this._dispatchMcpServers(sessionId, servers, canonicalMcpServerId);
             // A native task's MCP servers, built from the trusted side only: the server's canonical id and its published
             // worker binding, intersected with the servers that dispatched for the parent (only their presence and offered
             // methods are read, never their launch or endpoint) and the task's exact methods. Each HTTP server gets its own
@@ -7586,15 +7576,15 @@ export class SessionManager {
                         const parentEntry = servers[name];
                         const canonicalId = canonicalMcpServerId(name);
                         if (!parentEntry) continue;
-                        const exact = pinnedMcpServer(name) ? { attached: mcpTransportBindingOf(definitions[name] ?? {}), exact: true } : {};
-                        const published = canonicalId ? mcpServingBinding({ canonicalId, ...exact }) : null;
+                        const own = canonicalId?.startsWith("pkg:") ? { attached: mcpTransportBindingOf(definitions[name] ?? {}) } : {};
+                        const published = canonicalId ? mcpServingBinding({ canonicalId, ...own }) : null;
                         if (!canonicalId || !published) continue;
                         if (published.binding.transport !== "http") continue;
                         const parentMethods = Array.isArray(parentEntry.tools) ? parentEntry.tools as string[] : [];
                         const methods = pick.tools.filter((tool: string) => parentMethods.includes(tool));
                         if (methods.length === 0) continue;
                         try {
-                            const { url } = await this._mcpGate().open({ sessionId, server: name, canonicalId, methods, ...exact });
+                            const { url } = await this._mcpGate().open({ sessionId, server: name, canonicalId, methods, ...own });
                             native[name] = { type: "http", url, tools: methods, ...(typeof parentEntry.timeout === "number" ? { timeout: parentEntry.timeout } : {}) };
                         } catch (error) {
                             console.warn(`[SessionManager] MCP server "${name}" not offered to native task ${agent.name}: ${normalizeError(error).message}`);
