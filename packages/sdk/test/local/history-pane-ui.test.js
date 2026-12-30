@@ -9,11 +9,6 @@ import { selectActivityPane, selectChatLines, selectChatPaneChrome, selectFileBr
 import { DEFAULT_THEME_ID, getTheme } from "../../../app/ui/core/src/themes/index.js";
 import { assert, assertEqual, assertIncludes } from "../helpers/assertions.js";
 
-function resolvePaletteColor(color) {
-    const theme = getTheme(DEFAULT_THEME_ID);
-    return theme?.palette?.[color] || color;
-}
-
 function createController(transportOverrides = {}) {
     const transport = {
         start: async () => {},
@@ -731,7 +726,7 @@ describe("history pane UI behavior", () => {
         assertEqual(flattened[userIndex - 1].trim(), "", "speaker changes should still leave a small spacer");
     });
 
-    it("renders user prefixes and body text with the shared yellow tint", () => {
+    it("renders user prefixes and body text with the selected theme's colors", () => {
         const sessionId = "session-12345678";
         const state = createInitialState({ mode: "local" });
         state.sessions.byId[sessionId] = {
@@ -759,10 +754,14 @@ describe("history pane UI behavior", () => {
         const labelRun = userLine.find((run) => String(run?.text || "") === "You: ");
         const bodyRun = userLine.find((run) => String(run?.text || "").includes("Track these flights."));
 
-        assertEqual(labelRun?.color, "userChatLabel", "user label should carry the brighter yellow theme token");
-        assertEqual(bodyRun?.color, "userChat", "user body should carry the shared yellow theme token");
-        assertEqual(resolvePaletteColor(labelRun?.color), "#ffec99", "user label token should resolve to the brighter yellow tint");
-        assertEqual(resolvePaletteColor(bodyRun?.color), "#ffd866", "user body token should resolve to the shared yellow tint");
+        assertEqual(labelRun?.color, "userChatLabel", "user label should carry the label theme token");
+        assertEqual(bodyRun?.color, "userChat", "user body should carry the message theme token");
+        const graphite = getTheme(DEFAULT_THEME_ID).palette;
+        assertEqual(graphite[labelRun.color], "#ffffff", "Graphite uses a white label");
+        assertEqual(graphite[bodyRun.color], "#d4d4d4", "Graphite uses grey message text");
+        const workspace = getTheme("workspace-dark").palette;
+        assertEqual(workspace[labelRun.color], "#ffec99", "Workspace Dark keeps its brighter yellow label");
+        assertEqual(workspace[bodyRun.color], "#ffd866", "Workspace Dark keeps its yellow message text");
     });
 
     it("shows child-session artifacts in the selected session tree and still offers all-sessions scope", async () => {

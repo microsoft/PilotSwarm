@@ -25,10 +25,10 @@ function createController() {
 }
 
 describe("theme picker UI behavior", () => {
-    it("defaults new workspaces to Workspace Dark", () => {
-        assertEqual(DEFAULT_THEME_ID, "workspace-dark", "shared default theme should be Workspace Dark");
+    it("defaults new workspaces to Graphite", () => {
+        assertEqual(DEFAULT_THEME_ID, "graphite", "shared default theme should be Graphite");
         const state = createInitialState({ mode: "local" });
-        assertEqual(state.ui.themeId, "workspace-dark", "new state should inherit the shared default theme");
+        assertEqual(state.ui.themeId, "graphite", "new state should inherit the shared default theme");
     });
 
     it("honors a persisted theme id during initial state creation", () => {
@@ -37,7 +37,7 @@ describe("theme picker UI behavior", () => {
 
         // A persisted id for a theme that no longer ships falls back to the default.
         const stale = createInitialState({ mode: "local", themeId: "noctis-viola" });
-        assertEqual(stale.ui.themeId, "workspace-dark", "removed theme ids fall back to the default theme");
+        assertEqual(stale.ui.themeId, "graphite", "removed theme ids fall back to the default theme");
     });
 
     it("honors persisted pane split adjustments during initial state creation", () => {
@@ -80,6 +80,10 @@ describe("theme picker UI behavior", () => {
         assertEqual(modal.items.length, listThemes().length, "theme picker should list all shared themes");
         assertEqual(modal.items[modal.selectedIndex]?.id, DEFAULT_THEME_ID, "current theme should be preselected");
         assertNotNull(modal.items.find((theme) => theme.id === "noctis-obscuro"), "theme picker should include Noctis Obscuro");
+        assertNotNull(modal.items.find((theme) => theme.id === "workspace-dark"), "Workspace Dark remains selectable");
+        for (const id of ["clay", "graphite"]) {
+            assertEqual(modal.items.find((theme) => theme.id === id)?.group, "Others", `${id} belongs in Others`);
+        }
 
         // Grouped, then alphabetical INSIDE each group — the portal draws a
         // heading wherever the group changes, so a flat alphabetical sort

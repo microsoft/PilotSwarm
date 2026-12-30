@@ -1,9 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { startStubServer } from "./stub-server.mjs";
 
-// The code font is a choice in Settings › Appearance: the theme's default,
-// JetBrains Mono or the system monospace stack. Horizon Dawn's default is
-// JetBrains Mono; every other theme keeps the system stack it always had.
+// A font picked in Settings › Appearance overrides the theme's default.
 test.use({ browserName: process.env.PS_TEST_BROWSER || "chromium" });
 let stub, base;
 test.beforeAll(async () => { stub = await startStubServer(0, { sessionCount: 2, admin: true }); base = `http://127.0.0.1:${stub.port}`; });
@@ -28,6 +26,61 @@ async function withProfile(page, initial) {
 }
 
 const monoOf = (page) => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--ps-mono").trim());
+
+test("Graphite paints before profile loading, then a saved Workspace Dark wins", async ({ page }) => {
+    const saves = await withProfile(page, { themeId: "workspace-dark" });
+    const config = Promise.withResolvers();
+    await page.route("**/api/portal-config", async (route) => {
+        await config.promise;
+        await route.continue();
+    });
+    await page.goto(base, { waitUntil: "domcontentloaded" });
+    const html = page.locator("html");
+    try {
+        await expect(page.locator(".portal-gate")).toBeVisible();
+        await expect(html).toHaveAttribute("data-ps-theme", "graphite");
+        await expect(html).toHaveAttribute("data-ps-mono", "geist");
+        await expect(html).toHaveCSS("background-color", "rgb(24, 24, 24)");
+    } finally {
+        config.resolve();
+    }
+    await expect(html).toHaveAttribute("data-ps-theme", "workspace-dark");
+    await expect(html).toHaveAttribute("data-ps-mono", "system");
+    expect(saves.some((settings) => settings.themeId === "graphite")).toBe(false);
+});
+
+for (const [profile, theme] of [[{}, "graphite"], [{ themeId: "clay" }, "clay"]]) {
+    test(`${theme} uses bundled Geist Mono by default`, async ({ page }) => {
+        await withProfile(page, profile);
+        await page.goto(base);
+        await expect(page.locator(".portal-header")).toBeVisible();
+        await expect(page.locator("html")).toHaveAttribute("data-ps-theme", theme);
+        await expect(page.locator("html")).toHaveAttribute("data-ps-mono", "geist");
+        expect(await monoOf(page)).toMatch(/^"PS Geist Mono"/);
+        const faces = await page.evaluate(async () => {
+            const loaded = await document.fonts.load('600 14px "PS Geist Mono"', "AŁ");
+            return loaded.map((face) => face.status);
+        });
+        expect(faces).toEqual(["loaded", "loaded"]);
+    });
+}
+
+test("a retired theme falls back to Graphite and the next save keeps a valid theme", async ({ page }) => {
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    const saves = await withProfile(page, { themeId: "spongebob" });
+    await page.goto(base);
+    await page.locator('button[aria-label="Admin console"]').click();
+    await page.getByRole("button", { name: "Appearance", exact: true }).click();
+    const group = page.getByRole("group", { name: "Code font" });
+    await expect(page.locator("html")).toHaveAttribute("data-ps-theme", "graphite");
+    await group.getByRole("button", { name: "System" }).click();
+    await expect.poll(() => saves.at(-1)).toMatchObject({ themeId: "graphite", codeFont: "system" });
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("data-ps-mono", "system");
+    await expect(page.locator("html")).toHaveAttribute("data-ps-theme", "graphite");
+    expect(errors).toEqual([]);
+});
 
 test("Horizon Dawn uses JetBrains Mono by default; another theme keeps the system stack", async ({ page }) => {
     await withProfile(page, { themeId: "horizon-dawn" });
@@ -60,6 +113,16 @@ test("Appearance picks the code font, it is saved, and it beats the theme's defa
     const group = page.getByRole("region", { name: "Appearance" }).getByRole("group", { name: "Code font" });
     await expect(group.getByRole("button", { name: "Theme default" })).toHaveAttribute("aria-pressed", "true");
 
+    await group.getByRole("button", { name: "Geist Mono" }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-ps-mono", "geist");
+    await expect.poll(() => saves.at(-1)?.codeFont).toBe("geist");
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("data-ps-theme", "horizon-dawn");
+    await expect(page.locator("html")).toHaveAttribute("data-ps-mono", "geist");
+    await page.locator('button[aria-label="Admin console"]').click();
+    await page.getByRole("button", { name: "Appearance", exact: true }).click();
+    await expect(group.getByRole("button", { name: "Geist Mono" })).toHaveAttribute("aria-pressed", "true");
+
     await group.getByRole("button", { name: "System" }).click();
     await expect(page.locator("html")).toHaveAttribute("data-ps-mono", "system");
     await expect(group.getByRole("button", { name: "System" })).toHaveAttribute("aria-pressed", "true");
@@ -80,6 +143,9 @@ test("on a phone the choice is a native picker in Appearance", async ({ page }) 
     await page.locator(".ps-admin-console.is-mobile").getByRole("button", { name: "Appearance", exact: true }).click();
     const picker = page.getByRole("region", { name: "Appearance" }).getByRole("combobox", { name: "Code font" });
     await expect(picker).toHaveValue("theme");
+    await picker.selectOption({ label: "Geist Mono" });
+    await expect(page.locator("html")).toHaveAttribute("data-ps-mono", "geist");
+    await expect.poll(() => saves.at(-1)?.codeFont).toBe("geist");
     await picker.selectOption("jetbrains");
     await expect(page.locator("html")).toHaveAttribute("data-ps-mono", "jetbrains");
     await expect.poll(() => saves.at(-1)?.codeFont).toBe("jetbrains");

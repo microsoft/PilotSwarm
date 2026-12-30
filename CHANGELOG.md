@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Portal appearance:** Graphite is the new default theme. Clay adds a light
+  alternative. Both appear under Others and use Geist Mono by default. You can
+  also select Geist Mono in Appearance on desktop and phone. Existing theme
+  and font choices still apply, including Workspace Dark. Profiles that used
+  the retired SpongeBob theme now open in Graphite.
+
 ## 0.8.28 — 2026-12-27
 
 **Upgrade: stop every worker, deploy, then start them. Do not roll the

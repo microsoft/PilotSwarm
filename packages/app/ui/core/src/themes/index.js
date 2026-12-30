@@ -18,7 +18,6 @@ import doomTheme from "./doom.js";
 import winampTheme from "./winamp.js";
 import rustTheme from "./rust.js";
 import duroxideTheme from "./duroxide.js";
-import spongebobTheme from "./spongebob.js";
 import hearthTheme from "./hearth.js";
 import horizonDawnTheme from "./horizon-dawn.js";
 import graphiteTheme from "./graphite.js";
@@ -60,7 +59,6 @@ const THEMES = Object.freeze([
     winampTheme,
     rustTheme,
     duroxideTheme,
-    spongebobTheme,
     hearthTheme,
     horizonDawnTheme,
     graphiteTheme,
@@ -69,7 +67,7 @@ const THEMES = Object.freeze([
 
 const THEME_MAP = new Map(THEMES.map((theme) => [theme.id, theme]));
 
-export const DEFAULT_THEME_ID = workspaceDarkTheme.id;
+export const DEFAULT_THEME_ID = graphiteTheme.id;
 
 export { THEME_GROUP_ORDER, contrastRatio } from "./helpers.js";
 export { themeCodeColors, CODE_COLOR_ROLES, CODE_COLOR_MIN_CONTRAST } from "./code-colors.js";

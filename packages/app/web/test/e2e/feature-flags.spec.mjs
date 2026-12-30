@@ -11,7 +11,7 @@ const targetUsers = [
 ];
 
 // Real browser/controller/HTTP transport; mutable policy service and worker wire telemetry.
-async function featurePage(page, { admin = true, themeId = "workspace-dark", cluster = { enabled: false, allowUserOverride: true }, user = null, workers = null, alwaysOn = false } = {}) {
+async function featurePage(page, { admin = true, themeId, cluster = { enabled: false, allowUserOverride: true }, user = null, workers = null, alwaysOn = false } = {}) {
     const stub = await startStubServer(0, { sessionCount: 1, admin, themeId });
     const state = { revision: 1, cluster, preferences: { me: user, 901: user, 902: null }, defaults: { enabled: false, allowUserOverride: false },
         appliedRevision: "1", calls: [], reads: 0, nextError: null, holdMutation: null, workers };
