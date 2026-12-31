@@ -180,6 +180,9 @@ const SESSION_REFRESH_PAGE_LIMIT = 200;
 // A queued outbox item still waiting for its receipt after this long gets one
 // re-read of the session's latest receipts (by exact client message id).
 const OUTBOX_RECHECK_MS = 10_000;
+// After a failed send the next try waits this long, then twice as long each time.
+const OUTBOX_RETRY_FIRST_MS = 1_000;
+const OUTBOX_RETRY_MAX_MS = 30_000;
 const OUTBOX_RECHECK_LIMIT = 50;
 const OUTBOX_RECEIPT_EVENT_TYPES = ["user.message", "system.message", "pending_messages.cancelled"];
 // Pages of 200 events read to reach a receipt or to catch up with a silent
@@ -2006,6 +2009,9 @@ export class PilotSwarmUiController {
         this.sessionHistoryExpansionLoads = new Map();
         this.sessionOrchestrationStatsLoads = new Map();
         this.outboxFlushPromises = new Map();
+        // Sessions whose last send failed, with the wait before the next try.
+        this._outboxRetryDelays = new Map();
+        this._outboxWakes = 0;
         // Per session: the events after `after` may be unread, although a later
         // live event moved the history's cursor on. `failed`: read them soon.
         this._unreadEvents = new Map();
@@ -2814,7 +2820,28 @@ export class PilotSwarmUiController {
         return true;
     }
 
-    scheduleOutboxDispatch(sessionId) {
+    /** Send waiting prompts again as soon as the browser is online or the tab is shown. */
+    watchForOutboxWake() {
+        if (this._outboxWakeHandler || typeof globalThis.addEventListener !== "function") return;
+        this._outboxWakeHandler = (event) => {
+            if (event?.type === "visibilitychange" && globalThis.document?.visibilityState !== "visible") return;
+            this._outboxWakes += 1;
+            for (const sessionId of this._outboxRetryDelays.keys()) {
+                if (this.outboxFlushPromises.has(sessionId)) continue;
+                this.clearOutboxDispatchTimer(sessionId);
+                this.scheduleOutboxDispatch(sessionId);
+            }
+        };
+        globalThis.addEventListener("online", this._outboxWakeHandler);
+        globalThis.document?.addEventListener?.("visibilitychange", this._outboxWakeHandler);
+    }
+
+    clearOutboxDispatchTimer(sessionId) {
+        clearTimeout(this._outboxDispatchTimers?.get(sessionId));
+        this._outboxDispatchTimers?.delete(sessionId);
+    }
+
+    scheduleOutboxDispatch(sessionId, delayMs = 10) {
         if (!sessionId) return;
         if (!this._outboxDispatchTimers) this._outboxDispatchTimers = new Map();
         if (this._outboxDispatchTimers.has(sessionId)) return;
@@ -2824,7 +2851,7 @@ export class PilotSwarmUiController {
         const timer = setTimeout(() => {
             this._outboxDispatchTimers.delete(sessionId);
             this.dispatchPendingOutbox(sessionId).catch(() => {});
-        }, 10);
+        }, delayMs);
         this._outboxDispatchTimers.set(sessionId, timer);
     }
 
@@ -2855,7 +2882,10 @@ export class PilotSwarmUiController {
         const pendingItems = attemptedItem
             ? [attemptedItem]
             : allPendingItems.filter((item) => item?.attempted !== true);
-        if (pendingItems.length === 0) return false;
+        if (pendingItems.length === 0) {
+            this._outboxRetryDelays.delete(sessionId);
+            return false;
+        }
 
         // Merge all current pending items into a single durable envelope.
         // Each contributing client message id is preserved on the merged item
@@ -2889,6 +2919,12 @@ export class PilotSwarmUiController {
         if (promptEdit && pendingIdSet.has(promptEdit.itemId)) {
             this.exitPendingPromptEdit({ restoreDraft: true });
         }
+
+        // What was here when this try started: anything newer, or a wake-up
+        // during the send, makes a failed try go again at once.
+        const knownIds = new Set(this.getSessionOutbox(sessionId).map((item) => item.id));
+        const wakes = this._outboxWakes;
+        let retry = false;
 
         const promise = (async () => {
             await this.transport.sendMessage(sessionId, mergedItem.text, {
@@ -2935,6 +2971,7 @@ export class PilotSwarmUiController {
                 // Transient failure: preserve the exact attempted envelope.
                 // Re-merging it with fresh messages could make server-side
                 // duplicate suppression drop the fresh content too.
+                retry = true;
                 const reverted = items.map((item) => (
                     item.id === mergedItem.id && item.phase === "pending" ? { ...mergedItem, phase: "pending", attempted: true } : item
                 ));
@@ -2947,10 +2984,22 @@ export class PilotSwarmUiController {
             throw error;
         }).finally(() => {
             this.outboxFlushPromises.delete(sessionId);
-            // If new pending items arrived during the in-flight enqueue, dispatch them.
-            if (this.getPendingOutboxItems(sessionId).length > 0) {
-                this.scheduleOutboxDispatch(sessionId);
+            if (this._stopped) return;
+            // A timer armed before or during this send is out of date now.
+            this.clearOutboxDispatchTimer(sessionId);
+            const pending = this.getPendingOutboxItems(sessionId);
+            if (!retry || pending.length === 0) {
+                this._outboxRetryDelays.delete(sessionId);
+                // If new pending items arrived during the in-flight enqueue, dispatch them.
+                if (pending.length > 0) this.scheduleOutboxDispatch(sessionId);
+                return;
             }
+            const last = this._outboxRetryDelays.get(sessionId);
+            const delayMs = last ? Math.min(last * 2, OUTBOX_RETRY_MAX_MS) : OUTBOX_RETRY_FIRST_MS;
+            this._outboxRetryDelays.set(sessionId, delayMs);
+            this.watchForOutboxWake();
+            const atOnce = wakes !== this._outboxWakes || pending.some((item) => !knownIds.has(item.id));
+            this.scheduleOutboxDispatch(sessionId, atOnce ? 10 : delayMs);
         });
 
         this.outboxFlushPromises.set(sessionId, promise);
@@ -3291,6 +3340,14 @@ export class PilotSwarmUiController {
         this._liveTurnIdleTimers?.clear();
         for (const timer of this._outboxRecheckTimers || []) clearTimeout(timer);
         this._outboxRecheckTimers?.clear();
+        for (const timer of this._outboxDispatchTimers?.values() || []) clearTimeout(timer);
+        this._outboxDispatchTimers?.clear();
+        this._outboxRetryDelays.clear();
+        if (this._outboxWakeHandler) {
+            globalThis.removeEventListener("online", this._outboxWakeHandler);
+            globalThis.document?.removeEventListener?.("visibilitychange", this._outboxWakeHandler);
+            this._outboxWakeHandler = null;
+        }
         if (this.catalogTimer) clearInterval(this.catalogTimer);
         this.catalogTimer = null;
         if (this._visibilityChangeHandler && typeof document !== "undefined" && typeof document.removeEventListener === "function") {
