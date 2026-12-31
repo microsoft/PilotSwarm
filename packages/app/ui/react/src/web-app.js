@@ -2293,7 +2293,7 @@ function SystemNoticeLine({ line, theme }) {
 }
 
 
-function ChatActivityRun({ calls }) {
+const ChatActivityRun = React.memo(function ChatActivityRun({ calls }) {
     const latest = calls[calls.length - 1] || {};
     // The header's words (ui/core chat-activity.js): a failed state never sits beside the name of a call that succeeded;
     // a group with a failed call says "N of M failed" and names them. The group itself reads failed only when its latest
@@ -2348,7 +2348,7 @@ function ChatActivityRun({ calls }) {
     }, calls.map((call) => React.createElement(ChatCallLine, { key: call.callKey, line: call }))),
     React.createElement("div", { className: "ps-activity-run-footer" },
         `Showing ${calls.length} ${calls.length === 1 ? "entry" : "entries"} · Scroll for earlier activity`));
-}
+});
 
 /**
  * A canvas action is a button press inside the drawn page, not something the
@@ -4827,16 +4827,49 @@ const AssistantPreviewCard = React.memo(function AssistantPreviewCard({ line, th
     const viewportRef = React.useRef(null);
     const contentRef = React.useRef(null);
     const followRef = React.useRef(true);
-    const snapshotRef = React.useRef(null);
     const expanded = open || line.final;
+    const [renderedSnapshot, setRenderedSnapshot] = React.useState(() => (expanded ? line : null));
+    const latestLineRef = React.useRef(line);
+    latestLineRef.current = line;
+    const liveTimerRef = React.useRef(null);
+    const lastCommitAtRef = React.useRef(0);
     React.useLayoutEffect(() => {
         // A live preview can become a saved update in the same card.
         if (line.text === "Agent update") setOpen(true);
     }, [line.text]);
-    // Keep already-mounted markdown/disclosures when closed, but don't parse
-    // new hidden deltas. Reopening catches up in a single render.
-    if (expanded) snapshotRef.current = line;
-    const snapshot = snapshotRef.current;
+    // Keep already-mounted markdown/disclosures when closed, and coalesce
+    // rapid live-streaming deltas to ~60ms while open so parseMarkdownLines
+    // does not re-parse the full body on every token. Final/non-live states
+    // flush immediately with zero delay.
+    React.useEffect(() => {
+        if (!expanded) return undefined;
+        const now = Date.now();
+        if (line.final || !line.isLive || !renderedSnapshot || now - lastCommitAtRef.current >= 60) {
+            if (liveTimerRef.current) {
+                clearTimeout(liveTimerRef.current);
+                liveTimerRef.current = null;
+            }
+            lastCommitAtRef.current = now;
+            setRenderedSnapshot(line);
+            return undefined;
+        }
+        if (!liveTimerRef.current) {
+            const remaining = Math.max(0, 60 - (now - lastCommitAtRef.current));
+            liveTimerRef.current = setTimeout(() => {
+                liveTimerRef.current = null;
+                lastCommitAtRef.current = Date.now();
+                setRenderedSnapshot(latestLineRef.current);
+            }, remaining);
+        }
+        return undefined;
+    }, [expanded, line]);
+    React.useEffect(() => () => {
+        if (liveTimerRef.current) {
+            clearTimeout(liveTimerRef.current);
+            liveTimerRef.current = null;
+        }
+    }, []);
+    const snapshot = expanded && (line.final || !line.isLive) ? line : renderedSnapshot;
 
     React.useEffect(() => {
         if (line.final || revealed) return undefined;
@@ -4977,6 +5010,87 @@ const TurnControlItem = React.memo(function TurnControlItem({ control, theme }) 
     React.createElement("div", { className: "ps-control-text" }, control.text || ""));
 });
 
+const TranscriptCodeBlock = React.memo(function TranscriptCodeBlock({ block, theme }) {
+    const chatIsDiff = isDiffLanguage(block.language);
+    const chatCodeSection = React.createElement("section", {
+        className: `ps-md-code-block ps-chat-code-block${chatIsDiff ? " is-diff" : ""}`,
+    },
+        React.createElement("div", { className: "ps-md-code-header" }, block.language || "text"),
+        React.createElement("pre", { className: "ps-md-code-pre" },
+            React.createElement("code", null, chatIsDiff
+                ? renderDiffCode(block.content || "", theme)
+                : renderHighlightedCode(block.content || "", block.language, theme))));
+    if (isMermaidLanguage(block.language)) {
+        return React.createElement(MermaidDiagram, {
+            code: block.content || "",
+            theme,
+            fallback: chatCodeSection,
+        });
+    }
+    return chatCodeSection;
+});
+
+const TranscriptTableBlock = React.memo(function TranscriptTableBlock({ block, tableKey, theme }) {
+    const headerRows = block.headerRows || [];
+    const bodyRows = block.bodyRows || [];
+    const columnCount = Math.max(
+        1,
+        ...headerRows.map((row) => row.length),
+        ...bodyRows.map((row) => row.length),
+    );
+    const fitToWidth = columnCount <= 6;
+    // Default: rely on the browser's auto-table-layout under
+    // fit-content for short / uniform tables (best
+    // proportional sizing). When one column has long prose
+    // (Mechanism / Description / Notes), auto-layout squeezes
+    // the rigid columns; computeFitWidthColumnLayout picks a
+    // flex column and assigns explicit widths so the rigid
+    // columns stay at content-fit and the flex column wraps to
+    // absorb the remainder.
+    const layout = fitToWidth
+        ? computeFitWidthColumnLayout([...headerRows, ...bodyRows])
+        : null;
+    const hasFlexColumn = !!layout;
+    const flexIndex = layout ? layout.flexIndex : -1;
+    const cellClass = (cellIndex) => (cellIndex === flexIndex ? "is-flex-column" : null);
+    const columnLabels = buildTableColumnLabels(headerRows, columnCount);
+    const tableClass = `ps-chat-table${fitToWidth ? " is-fit-width" : ""}${hasFlexColumn ? " has-flex-column" : ""}`;
+    const wrapClass = `ps-chat-table-wrap${fitToWidth ? " is-fit-width" : ""}${hasFlexColumn ? " has-flex-column" : ""}`;
+    return React.createElement("div", {
+        className: wrapClass,
+    },
+        React.createElement("table", {
+            className: tableClass,
+            style: layout?.minWidth ? { "--ps-table-min-width": layout.minWidth } : undefined,
+        },
+            layout
+                ? React.createElement("colgroup", null,
+                    layout.widths.map((width, columnIndex) => React.createElement("col", {
+                        key: `col:${columnIndex}`,
+                        className: cellClass(columnIndex) || undefined,
+                        style: { width },
+                    })))
+                : null,
+            headerRows.length > 0
+                ? React.createElement("thead", null,
+                    headerRows.map((row, rowIndex) => React.createElement("tr", { key: `thead:${rowIndex}` },
+                        Array.from({ length: columnCount }, (_, cellIndex) => React.createElement("th", {
+                            key: `th:${rowIndex}:${cellIndex}`,
+                            className: cellClass(cellIndex) || undefined,
+                        },
+                            renderInlineMarkdown(row[cellIndex] || "", theme, `${tableKey}:head:${rowIndex}:${cellIndex}`))))))
+                : null,
+            React.createElement("tbody", null,
+                bodyRows.map((row, rowIndex) => React.createElement("tr", { key: `tbody:${rowIndex}` },
+                    Array.from({ length: columnCount }, (_, cellIndex) => React.createElement("td", {
+                        key: `td:${rowIndex}:${cellIndex}`,
+                        className: cellClass(cellIndex) || undefined,
+                        "data-label": columnLabels[cellIndex] || undefined,
+                    },
+                        React.createElement("span", { className: "ps-table-cell-value" },
+                            renderInlineMarkdown(row[cellIndex] || "", theme, `${tableKey}:${rowIndex}:${cellIndex}`)))))))));
+});
+
 // Renders parsed chat blocks; sentinel card blocks recurse through this list
 // so structured content (box/markdown tables, code fences) inside a card
 // renders exactly the same as it does at top level.
@@ -5036,26 +5150,8 @@ const StructuredBlockList = React.memo(function StructuredBlockList({ blocks, th
             }
 
             if (block.type === "code") {
-                const chatIsDiff = isDiffLanguage(block.language);
                 const codeKey = block.key || `code:${index}`;
-                const chatCodeSection = React.createElement("section", {
-                    key: codeKey,
-                    className: `ps-md-code-block ps-chat-code-block${chatIsDiff ? " is-diff" : ""}`,
-                },
-                    React.createElement("div", { className: "ps-md-code-header" }, block.language || "text"),
-                    React.createElement("pre", { className: "ps-md-code-pre" },
-                        React.createElement("code", null, chatIsDiff
-                            ? renderDiffCode(block.content || "", theme)
-                            : renderHighlightedCode(block.content || "", block.language, theme))));
-                if (isMermaidLanguage(block.language)) {
-                    return React.createElement(MermaidDiagram, {
-                        key: codeKey,
-                        code: block.content || "",
-                        theme,
-                        fallback: chatCodeSection,
-                    });
-                }
-                return chatCodeSection;
+                return React.createElement(TranscriptCodeBlock, { key: codeKey, block, theme });
             }
 
             if (block.type === "card") {
@@ -5079,65 +5175,7 @@ const StructuredBlockList = React.memo(function StructuredBlockList({ blocks, th
 
             if (block.type === "table") {
                 const tableKey = block.key || `table:${index}`;
-                const headerRows = block.headerRows || [];
-                const bodyRows = block.bodyRows || [];
-                const columnCount = Math.max(
-                    1,
-                    ...headerRows.map((row) => row.length),
-                    ...bodyRows.map((row) => row.length),
-                );
-                const fitToWidth = columnCount <= 6;
-                // Default: rely on the browser's auto-table-layout under
-                // fit-content for short / uniform tables (best
-                // proportional sizing). When one column has long prose
-                // (Mechanism / Description / Notes), auto-layout squeezes
-                // the rigid columns; computeFitWidthColumnLayout picks a
-                // flex column and assigns explicit widths so the rigid
-                // columns stay at content-fit and the flex column wraps to
-                // absorb the remainder.
-                const layout = fitToWidth
-                    ? computeFitWidthColumnLayout([...headerRows, ...bodyRows])
-                    : null;
-                const hasFlexColumn = !!layout;
-                const flexIndex = layout ? layout.flexIndex : -1;
-                const cellClass = (cellIndex) => (cellIndex === flexIndex ? "is-flex-column" : null);
-                const columnLabels = buildTableColumnLabels(headerRows, columnCount);
-                const tableClass = `ps-chat-table${fitToWidth ? " is-fit-width" : ""}${hasFlexColumn ? " has-flex-column" : ""}`;
-                const wrapClass = `ps-chat-table-wrap${fitToWidth ? " is-fit-width" : ""}${hasFlexColumn ? " has-flex-column" : ""}`;
-                return React.createElement("div", {
-                    key: tableKey,
-                    className: wrapClass,
-                },
-                    React.createElement("table", {
-                        className: tableClass,
-                        style: layout?.minWidth ? { "--ps-table-min-width": layout.minWidth } : undefined,
-                    },
-                        layout
-                            ? React.createElement("colgroup", null,
-                                layout.widths.map((width, columnIndex) => React.createElement("col", {
-                                    key: `col:${columnIndex}`,
-                                    className: cellClass(columnIndex) || undefined,
-                                    style: { width },
-                                })))
-                            : null,
-                        headerRows.length > 0
-                            ? React.createElement("thead", null,
-                                headerRows.map((row, rowIndex) => React.createElement("tr", { key: `thead:${rowIndex}` },
-                                    Array.from({ length: columnCount }, (_, cellIndex) => React.createElement("th", {
-                                        key: `th:${rowIndex}:${cellIndex}`,
-                                        className: cellClass(cellIndex) || undefined,
-                                    },
-                                        renderInlineMarkdown(row[cellIndex] || "", theme, `${tableKey}:head:${rowIndex}:${cellIndex}`))))))
-                            : null,
-                        React.createElement("tbody", null,
-                            bodyRows.map((row, rowIndex) => React.createElement("tr", { key: `tbody:${rowIndex}` },
-                                Array.from({ length: columnCount }, (_, cellIndex) => React.createElement("td", {
-                                    key: `td:${rowIndex}:${cellIndex}`,
-                                    className: cellClass(cellIndex) || undefined,
-                                    "data-label": columnLabels[cellIndex] || undefined,
-                                },
-                                    React.createElement("span", { className: "ps-table-cell-value" },
-                                        renderInlineMarkdown(row[cellIndex] || "", theme, `${tableKey}:${rowIndex}:${cellIndex}`)))))))));
+                return React.createElement(TranscriptTableBlock, { key: tableKey, block, tableKey, theme });
             }
 
             return React.createElement(Line, { key: block.key || `line:${index}`, line: block.line, theme });

@@ -553,6 +553,24 @@ function getMessageEntry(message, sessionId, buildOptions, contextKey, msgKey) {
 
 const TRANSCRIPT_BLOCKS_MEMO_MAX = 4;
 let transcriptBlocksMemo = [];
+const mergedChatCallGroupMemo = new WeakMap();
+
+function mergeChatCallGroupBlocks(prev, next) {
+    let byNext = mergedChatCallGroupMemo.get(prev);
+    if (byNext) {
+        const cached = byNext.get(next);
+        if (cached) return cached;
+    } else {
+        byNext = new WeakMap();
+        mergedChatCallGroupMemo.set(prev, byNext);
+    }
+    const merged = {
+        ...prev,
+        calls: [...prev.calls, ...next.calls],
+    };
+    byNext.set(next, merged);
+    return merged;
+}
 
 export function selectTranscriptBlocks(state, options = {}) {
     const memoSessionId = state?.sessions?.activeSessionId ?? null;
@@ -642,10 +660,7 @@ export function selectTranscriptBlocks(state, options = {}) {
             // messages so activity runs stay grouped identically to parseStructuredChatBlocks.
             if (block.type === "chatCallGroup" && blocks.length > 0 && blocks[blocks.length - 1].type === "chatCallGroup") {
                 const prev = blocks[blocks.length - 1];
-                blocks[blocks.length - 1] = {
-                    ...prev,
-                    calls: [...prev.calls, ...block.calls],
-                };
+                blocks[blocks.length - 1] = mergeChatCallGroupBlocks(prev, block);
             } else {
                 pushBlock(block);
             }
