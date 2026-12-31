@@ -168,6 +168,7 @@ const TOUCH_TOP_PULL_MAX_PX = 84;
 // restores are suppressed so they don't kill the glide.
 const TOUCH_MOMENTUM_GRACE_MS = 700;
 const PROFILE_SETTINGS_POLL_MS = 60_000;
+const PROFILE_SETTINGS_ERROR_RECHECK_MS = 5_000;
 const REASONING_EFFORT_LABELS = new Set(["low", "medium", "high", "xhigh"]);
 const LEGACY_BROWSER_PREFERENCE_STORAGE_KEYS = [
     "pilotswarm.theme",
@@ -16498,6 +16499,8 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
     // Desktop column, preserved across a phone save. There is no phone slot.
     const profileSettingsSaveTimerRef = React.useRef(null);
     const profileSettingsPollTimerRef = React.useRef(null);
+    const profileSettingsPollFnRef = React.useRef(null);
+    const profileSettingsErrorPollTimerRef = React.useRef(null);
     const profileSettingsPollInFlightRef = React.useRef(false);
     const profileSettingsSaveInFlightRef = React.useRef(0);
     const profileSettingsEditRevisionRef = React.useRef(0);
@@ -16870,6 +16873,7 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
         };
 
         pollProfileSettings().catch(() => {});
+        profileSettingsPollFnRef.current = pollProfileSettings;
         profileSettingsPollTimerRef.current = setInterval(() => {
             if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
             pollProfileSettings().catch(() => {});
@@ -16883,6 +16887,7 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
 
         return () => {
             active = false;
+            profileSettingsPollFnRef.current = null;
             if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onProfileWake);
             if (typeof window !== "undefined") window.removeEventListener("focus", onProfileWake);
             if (profileSettingsSaveTimerRef.current) {
@@ -16892,6 +16897,10 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
             if (profileSettingsPollTimerRef.current) {
                 clearInterval(profileSettingsPollTimerRef.current);
                 profileSettingsPollTimerRef.current = null;
+            }
+            if (profileSettingsErrorPollTimerRef.current) {
+                clearTimeout(profileSettingsErrorPollTimerRef.current);
+                profileSettingsErrorPollTimerRef.current = null;
             }
             profileSettingsPollInFlightRef.current = false;
         };
@@ -16913,10 +16922,24 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
             const moaRevision = controller.getState().ui.moaRevision;
             controller.dispatch({ type: "ui/moaSaveStatus", status: "saving" });
             saveProfileSettings(controller, settings)
-                .then(() => controller.dispatch({ type: "ui/moaSaveStatus", status: "saved", revision: moaRevision }))
+                .then(() => {
+                    if (profileSettingsErrorPollTimerRef.current) {
+                        clearTimeout(profileSettingsErrorPollTimerRef.current);
+                        profileSettingsErrorPollTimerRef.current = null;
+                    }
+                    controller.dispatch({ type: "ui/moaSaveStatus", status: "saved", revision: moaRevision });
+                })
                 .catch(() => {
                     lastProfileSettingsJsonRef.current = null;
                     controller.dispatch({ type: "ui/moaSaveStatus", status: "error" });
+                    if (profileSettingsErrorPollTimerRef.current) {
+                        clearTimeout(profileSettingsErrorPollTimerRef.current);
+                    }
+                    profileSettingsErrorPollTimerRef.current = setTimeout(() => {
+                        profileSettingsErrorPollTimerRef.current = null;
+                        if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+                        profileSettingsPollFnRef.current?.().catch(() => {});
+                    }, PROFILE_SETTINGS_ERROR_RECHECK_MS);
                 })
                 .finally(() => {
                     profileSettingsSaveInFlightRef.current = Math.max(0, profileSettingsSaveInFlightRef.current - 1);
