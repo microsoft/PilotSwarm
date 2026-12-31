@@ -463,6 +463,7 @@ export function createInitialState({ mode = "local", branding = null, docs = nul
             // persisted: it is a place you go, not a layout you keep.
             budgetOpen: false,
             inspectorVisible: true,
+            sessionListVisible: true,
             inspectorTab: INSPECTOR_TABS[0],
             /** Node Map selection: short node label, scopes the Activity pane. */
             nodeMapSelectedNode: null,

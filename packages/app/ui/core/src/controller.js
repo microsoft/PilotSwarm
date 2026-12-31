@@ -3874,7 +3874,9 @@ export class PilotSwarmUiController {
                 for (const sessionId of siblingIds) syncedIds.add(sessionId);
             }
         }
-        await this.syncVisibleSessionDetails(syncedIds, { onlyChangedOrActive: isSteadyPoll }).catch(() => {});
+        if (this.getState().ui.sessionListVisible !== false) {
+            await this.syncVisibleSessionDetails(syncedIds, { onlyChangedOrActive: isSteadyPoll }).catch(() => {});
+        }
         if (this.getState().ui.inspectorVisible !== false) {
             this.ensureInspectorData().catch(() => {});
         }
@@ -7456,9 +7458,7 @@ export class PilotSwarmUiController {
         ]);
         if (this.navigationGeneration !== navigationGeneration
             || this.getState().sessions.activeSessionId !== sessionId) return;
-        // skipInitialSync avoids a duplicate getSessionEvents right after
-        // ensureSessionHistory above already loaded the session's events.
-        this.attachActiveSession(sessionId, { skipInitialSync: true });
+        this.attachActiveSession(sessionId);
         if (this.getState().ui.inspectorVisible !== false) {
             this.ensureInspectorData().catch(() => {});
         }
@@ -9366,7 +9366,7 @@ export class PilotSwarmUiController {
         return this.mergeSessionEvents(sessionId, queued);
     }
 
-    attachActiveSession(sessionId, { skipInitialSync = false } = {}) {
+    attachActiveSession(sessionId) {
         if (this.activeSessionSubscriptionId === sessionId && this.activeSessionUnsub) {
             return;
         }
@@ -9382,9 +9382,9 @@ export class PilotSwarmUiController {
             // After a reconnect: read the events missed during the gap.
             this.syncSessionEvents(sessionId, { maxPages: 5 }).catch(() => {});
         });
-        if (!skipInitialSync) {
-            this.syncSessionEvents(sessionId).catch(() => {});
-        }
+        // Always catch up events written in the snapshot -> subscribe gap
+        // (afterSeq=lastSeq returns [] when no events arrived in between).
+        this.syncSessionEvents(sessionId, { maxPages: 5 }).catch(() => {});
     }
 
     scheduleSessionDetailSync(sessionId, delayMs = 250) {

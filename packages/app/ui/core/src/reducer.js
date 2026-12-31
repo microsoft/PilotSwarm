@@ -184,7 +184,7 @@ function isPinnableSession(session) {
  */
 function computeHasWaitingSession(byId) {
     for (const session of Object.values(byId || {})) {
-        if (session && !session.isSystem && session.status === "input_required") return true;
+        if (session?.pendingQuestion?.question) return true;
     }
     return false;
 }
@@ -2197,6 +2197,18 @@ function baseReducer(state, action) {
                 ui: {
                     ...state.ui,
                     inspectorVisible: next,
+                },
+            };
+        }
+
+        case "ui/sessionListVisible": {
+            const next = action.visible !== false;
+            if (state.ui.sessionListVisible === next) return state;
+            return {
+                ...state,
+                ui: {
+                    ...state.ui,
+                    sessionListVisible: next,
                 },
             };
         }

@@ -17173,6 +17173,18 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
     const [artifactFullScreen, setArtifactFullScreen] = React.useState(false);
     React.useEffect(() => { if (!artifactPaneActive) setArtifactFullScreen(false); }, [artifactPaneActive]);
     const artifactMaximized = artifactPaneActive && artifactFullScreen;
+    const sessionListVisible = mobile
+        ? (mobilePane === "workspace" && mobileSessionsOpen && !state.budgetOpen && !state.adminVisible)
+        : (!zenActive && !canvasMaximized && !artifactMaximized && !filesFullscreenActive && !state.budgetOpen && !state.adminVisible);
+    const prevSessionListVisibleRef = React.useRef(null);
+    React.useLayoutEffect(() => {
+        const prev = prevSessionListVisibleRef.current;
+        prevSessionListVisibleRef.current = sessionListVisible;
+        controller.dispatch({ type: "ui/sessionListVisible", visible: sessionListVisible });
+        if (prev === false && sessionListVisible) {
+            void controller.syncVisibleSessionDetails?.(new Set(), { onlyChangedOrActive: true }).catch(() => {});
+        }
+    }, [controller, sessionListVisible]);
     const toggleArtifactFullScreen = React.useCallback(() => setArtifactFullScreen((on) => !on), []);
     React.useEffect(() => {
         if (suspended || !artifactMaximized) return undefined;
