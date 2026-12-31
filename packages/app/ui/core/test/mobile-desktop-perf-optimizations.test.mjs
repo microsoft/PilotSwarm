@@ -290,20 +290,96 @@ test("R2-B1: hidden session list still hydrates and clears pendingQuestion for i
     assert.equal(detailCalls.includes("s-bg-q"), true, "newly input_required session is hydrated even while list is hidden");
     assert.equal(store.getState().sessions.hasWaitingSession, true, "hasWaitingSession flips true for background question");
 
-    // Background session answers and returns to running: stale pendingQuestion is cleared promptly.
+    // Background session answers and returns to running: server wire detail
+    // omits pendingQuestion (does not send explicit null), and controller clears it.
     detailCalls.length = 0;
     catalog = catalog.map((s) => (s.sessionId === "s-bg-q" ? { ...s, status: "running", updatedAt: 30_000 } : s));
     detailsById["s-bg-q"] = {
         sessionId: "s-bg-q",
         title: "BG Question",
         status: "running",
-        pendingQuestion: null,
         updatedAt: 30_000,
     };
     await controller.refreshSessions({ mode: "full" });
     assert.equal(detailCalls.includes("s-bg-q"), true, "answered background session syncs detail to clear stale pendingQuestion");
     assert.equal(detailCalls.includes("s-bg-run"), false, "unrelated running session still skipped");
-    assert.equal(store.getState().sessions.hasWaitingSession, false, "hasWaitingSession clears once pendingQuestion is gone");
+    assert.equal(store.getState().sessions.hasWaitingSession, false, "hasWaitingSession clears once pendingQuestion is omitted on running detail");
+});
+
+test("F-B1: syncPendingQuestionDetails respects owner filter and bounds getSession fan-out at 400 input_required sessions", async () => {
+    const me = { provider: "entra", subject: "user-me", displayName: "Me" };
+    const other = { provider: "entra", subject: "user-other", displayName: "Other" };
+    const detailCalls = [];
+
+    // Part 1: Another owner's input_required session hidden by Me+System filter must NOT be fetched.
+    const filteredCatalog = [
+        { sessionId: "s-mine", title: "Mine", status: "idle", owner: me, updatedAt: 20_000 },
+        { sessionId: "s-other-q", title: "Other Question", status: "input_required", owner: other, updatedAt: 19_000 },
+    ];
+    const filteredTransport = {
+        async start() {},
+        async stop() {},
+        async listSessions() { return filteredCatalog; },
+        async getSession(id) {
+            detailCalls.push(id);
+            if (id === "s-other-q") {
+                return { ...filteredCatalog[1], pendingQuestion: { question: "Not yours?" } };
+            }
+            return filteredCatalog.find((s) => s.sessionId === id) || null;
+        },
+        async getSessionEvents() { return []; },
+        subscribeSession: () => () => {},
+    };
+
+    const filteredState = createInitialState({
+        mode: "remote",
+        sessionOwnerFilter: { all: false, includeMe: true, includeSystem: true, ownerKeys: [] },
+    });
+    filteredState.auth = { principal: me, authorization: null };
+    const filteredStore = createStore(appReducer, filteredState);
+    const filteredController = new PilotSwarmUiController({ store: filteredStore, transport: filteredTransport });
+    filteredStore.dispatch({ type: "sessions/loaded", sessions: filteredCatalog });
+    filteredStore.dispatch({ type: "sessions/selected", sessionId: "s-mine" });
+    filteredStore.dispatch({ type: "ui/sessionListVisible", visible: false });
+
+    await filteredController.refreshSessions({ mode: "full" });
+    assert.equal(detailCalls.includes("s-other-q"), false, "owner-filtered hidden input_required session must not be fetched");
+    assert.equal(filteredStore.getState().sessions.hasWaitingSession, false, "hidden owner's question must not light waiting dot");
+
+    // Part 2: With 400 input_required sessions and sessionListVisible=false, getSession calls stay strictly bounded.
+    const bulkCalls = [];
+    const now = 50_000;
+    const bulkCatalog = [
+        { sessionId: "s-active", title: "Active", status: "idle", updatedAt: now + 1000 },
+        ...Array.from({ length: 400 }, (_, i) => ({
+            sessionId: `s-ir-${String(i).padStart(3, "0")}`,
+            title: `Waiting ${i}`,
+            status: "input_required",
+            updatedAt: now - i,
+        })),
+    ];
+    const bulkTransport = {
+        async start() {},
+        async stop() {},
+        async listSessions() { return bulkCatalog; },
+        async getSession(id) {
+            bulkCalls.push(id);
+            const row = bulkCatalog.find((s) => s.sessionId === id);
+            return row ? { ...row, pendingQuestion: null } : null;
+        },
+        async getSessionEvents() { return []; },
+        subscribeSession: () => () => {},
+    };
+
+    const bulkStore = createStore(appReducer, createInitialState({ mode: "remote" }));
+    const bulkController = new PilotSwarmUiController({ store: bulkStore, transport: bulkTransport });
+    bulkStore.dispatch({ type: "sessions/loaded", sessions: bulkCatalog });
+    bulkStore.dispatch({ type: "sessions/selected", sessionId: "s-active" });
+    bulkStore.dispatch({ type: "ui/sessionListVisible", visible: false });
+
+    await bulkController.refreshSessions({ mode: "full" });
+    const bgCalls = bulkCalls.filter((id) => id !== "s-active");
+    assert.ok(bgCalls.length > 0 && bgCalls.length <= 10, `expected bounded background getSession calls (1..10), got ${bgCalls.length}`);
 });
 
 test("ApiClient.handleBrowserWake skips reconnect while authPaused (4403 / 401) and resumes after start()", async () => {

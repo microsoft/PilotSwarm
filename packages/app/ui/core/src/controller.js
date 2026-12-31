@@ -697,7 +697,7 @@ function buildSessionMergePatch(previousSession, nextSession) {
     }
 
     if (nextSession.pendingQuestion === undefined && previousSession?.pendingQuestion && nextSession.status !== "input_required"
-        && !isSameOrOlderSessionUpdate(previousSession, nextSession)) {
+        && (!isSameOrOlderSessionUpdate(previousSession, nextSession) || previousSession.status !== "input_required")) {
         // Only a genuinely newer update may clear a pending question. A stale or
         // in-flight detail-sync that raced the input_required_started event (and
         // so still reports the pre-question status with no pendingQuestion) must
@@ -3980,10 +3980,7 @@ export class PilotSwarmUiController {
         }
     }
 
-    async syncVisibleSessionDetails(excludedIds = new Set(), { onlyChangedOrActive = false } = {}) {
-        if (typeof this.transport.getSession !== "function") return;
-
-        const state = this.getState();
+    getVisibleSessionRowsForSync(state) {
         const layout = computeLegacyLayout(
             {
                 width: state.ui.layout.viewportWidth,
@@ -3996,7 +3993,14 @@ export class PilotSwarmUiController {
             state.ui.fullscreenPane,
         );
         const maxRows = this.getSessionListMaxRows(layout);
-        const visibleRows = selectVisibleSessionRows(state, maxRows);
+        return selectVisibleSessionRows(state, maxRows);
+    }
+
+    async syncVisibleSessionDetails(excludedIds = new Set(), { onlyChangedOrActive = false } = {}) {
+        if (typeof this.transport.getSession !== "function") return;
+
+        const state = this.getState();
+        const visibleRows = this.getVisibleSessionRowsForSync(state);
         const sessionIds = [...new Set(
             visibleRows
                 .map((row) => row.sessionId)
@@ -4014,41 +4018,78 @@ export class PilotSwarmUiController {
     /**
      * While the session list itself is hidden (e.g. phone slide-over closed),
      * skip general visible-row detail polling, but still hydrate pendingQuestion
-     * for sessions in input_required (once per status/updatedAt) and clear stale
-     * pendingQuestion entries when a session leaves input_required so the mobile
-     * toolbar waiting dot stays accurate.
+     * for owner-visible rows in input_required (bounded per tick, once per
+     * status/updatedAt) and clear stale pendingQuestion entries when a session
+     * leaves input_required so the mobile toolbar waiting dot stays accurate.
      */
     async syncPendingQuestionDetails(excludedIds = new Set()) {
         if (typeof this.transport.getSession !== "function") return;
-        const byId = this.getState().sessions.byId || {};
+        const state = this.getState();
+        const byId = state.sessions.byId || {};
+        const activeSessionId = state.sessions.activeSessionId || null;
         if (!this._lastQuestionDetailKey) this._lastQuestionDetailKey = new Map();
+
+        const MAX_HYDRATE_PER_TICK = 4;
+        const MAX_CLEAR_PER_TICK = 4;
+        const CONCURRENCY = 3;
+
         const toSync = [];
+        const queuedIds = new Set();
+
+        // Hydrate candidates come strictly from the bounded, owner-filtered
+        // visible session window — never other owners' hidden rows or all 400+
+        // catalog sessions at once.
+        const visibleRows = this.getVisibleSessionRowsForSync(state);
+        let hydrateCount = 0;
+        for (const row of visibleRows) {
+            if (hydrateCount >= MAX_HYDRATE_PER_TICK) break;
+            const sessionId = row?.sessionId;
+            if (!sessionId || isVirtualSessionRowId(sessionId) || sessionId === activeSessionId) continue;
+            if (excludedIds.has(sessionId) || queuedIds.has(sessionId)) continue;
+            const session = byId[sessionId];
+            if (!session || session.isGroup) continue;
+            if (session.status !== "input_required" || session.pendingQuestion?.question) continue;
+            const checkKey = `${session.status}:${sessionUpdatedAtMs(session)}`;
+            if (this._lastQuestionDetailKey.get(sessionId) === checkKey) continue;
+            queuedIds.add(sessionId);
+            toSync.push({ sessionId, checkKey, isInputRequired: true });
+            hydrateCount += 1;
+        }
+
+        // Clear path covers any session in byId that already holds a stale
+        // pendingQuestion after moving off input_required.
+        let clearCount = 0;
         for (const session of Object.values(byId)) {
-            if (!session?.sessionId || session.isGroup || isVirtualSessionRowId(session.sessionId)) continue;
-            if (excludedIds.has(session.sessionId)) continue;
-            const hasQuestion = Boolean(session.pendingQuestion?.question);
-            const updatedAt = sessionUpdatedAtMs(session);
-            const checkKey = `${session.status || ""}:${updatedAt}`;
-            const needsHydrate = session.status === "input_required"
-                && !hasQuestion
-                && this._lastQuestionDetailKey.get(session.sessionId) !== checkKey;
-            const needsClear = hasQuestion && session.status !== "input_required";
-            if (needsHydrate || needsClear) {
-                toSync.push({ sessionId: session.sessionId, checkKey, isInputRequired: session.status === "input_required" });
-            } else if (session.status !== "input_required" && this._lastQuestionDetailKey.has(session.sessionId)) {
-                this._lastQuestionDetailKey.delete(session.sessionId);
+            const sessionId = session?.sessionId;
+            if (!sessionId || session.isGroup || isVirtualSessionRowId(sessionId)) continue;
+            if (session.status !== "input_required" && this._lastQuestionDetailKey.has(sessionId)) {
+                this._lastQuestionDetailKey.delete(sessionId);
+            }
+            if (clearCount >= MAX_CLEAR_PER_TICK) continue;
+            if (excludedIds.has(sessionId) || queuedIds.has(sessionId)) continue;
+            if (session.pendingQuestion?.question && session.status !== "input_required") {
+                queuedIds.add(sessionId);
+                toSync.push({ sessionId, checkKey: "", isInputRequired: false });
+                clearCount += 1;
             }
         }
+
         if (toSync.length === 0) return;
-        await Promise.all(toSync.map(async ({ sessionId, checkKey, isInputRequired }) => {
-            try {
-                await this.syncSessionDetail(sessionId);
-                if (isInputRequired) this._lastQuestionDetailKey.set(sessionId, checkKey);
-                else this._lastQuestionDetailKey.delete(sessionId);
-            } catch {
-                // Retry on next poll if transient.
+
+        let cursor = 0;
+        const worker = async () => {
+            while (cursor < toSync.length) {
+                const item = toSync[cursor++];
+                try {
+                    await this.syncSessionDetail(item.sessionId);
+                    if (item.isInputRequired) this._lastQuestionDetailKey.set(item.sessionId, item.checkKey);
+                    else this._lastQuestionDetailKey.delete(item.sessionId);
+                } catch {
+                    // Retry on next poll if transient.
+                }
             }
-        }));
+        };
+        await Promise.all(Array.from({ length: Math.min(CONCURRENCY, toSync.length) }, () => worker()));
     }
 
     /**
