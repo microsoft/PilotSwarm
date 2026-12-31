@@ -182,19 +182,45 @@ function isPinnableSession(session) {
  * A session that is genuinely present and NOT pinnable (moved into a group or
  * under a parent, or a system row) is a real signal, so that still drops.
  */
+function computeHasWaitingSession(byId) {
+    for (const session of Object.values(byId || {})) {
+        if (session && !session.isSystem && session.status === "input_required") return true;
+    }
+    return false;
+}
+
+function arraysEqualShallow(left, right) {
+    if (left === right) return true;
+    if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i += 1) {
+        if (left[i] !== right[i]) return false;
+    }
+    return true;
+}
+
+function stabilizeCollapsedIds(next, previous) {
+    return previous instanceof Set && setsEqual(next, previous) ? previous : next;
+}
+
 function prunePinnedIds(ids, byId) {
+    if (!Array.isArray(ids)) return [];
     const out = [];
     const seen = new Set();
-    for (const id of ids || []) {
-        if (!id || seen.has(id)) continue;
+    let changed = false;
+    for (const id of ids) {
+        if (!id || seen.has(id)) {
+            changed = true;
+            continue;
+        }
         seen.add(id);
         const session = byId?.[id];
         // Absent from this listing tells us nothing — keep it. A stale id
         // matches no row and hoists nothing; a wrongly dropped one costs the
         // user their pin permanently.
         if (!session || isPinnableSession(session)) out.push(id);
+        else changed = true;
     }
-    return out;
+    return changed ? out : ids;
 }
 
 /**
@@ -1699,15 +1725,21 @@ function baseReducer(state, action) {
                     ...normalizeStoredLayoutAdjustments(settings.layoutAdjustments),
                 }
                 : state.ui.layout;
-            const nextPinnedIds = hasPins
+            const rawNextPinnedIds = hasPins
                 ? (hasLoadedSessions
                     ? prunePinnedIds(normalizeStoredPinnedSessionIds(settings.pinnedSessionIds), state.sessions.byId)
                     : normalizeStoredPinnedSessionIds(settings.pinnedSessionIds))
                 : state.sessions.pinnedIds;
+            const nextPinnedIds = arraysEqualShallow(rawNextPinnedIds, state.sessions.pinnedIds)
+                ? state.sessions.pinnedIds
+                : rawNextPinnedIds;
             const nextCollapsedIds = hasCollapsed
-                ? (hasLoadedSessions
-                    ? pruneCollapsedIds(normalizeStoredCollapsedSessionIds(settings.collapsedSessionIds), state.sessions.byId)
-                    : normalizeStoredCollapsedSessionIds(settings.collapsedSessionIds))
+                ? stabilizeCollapsedIds(
+                    hasLoadedSessions
+                        ? pruneCollapsedIds(normalizeStoredCollapsedSessionIds(settings.collapsedSessionIds), state.sessions.byId)
+                        : normalizeStoredCollapsedSessionIds(settings.collapsedSessionIds),
+                    state.sessions.collapsedIds,
+                )
                 : state.sessions.collapsedIds;
             // Plan 3 (R6): the open Terminated rows, pruned of parents a listing has shown to be gone.
             const nextOpenTerminatedIds = hasOpenTerminated
@@ -2491,6 +2523,7 @@ function baseReducer(state, action) {
                 sessions: {
                     ...state.sessions,
                     byId,
+                    hasWaitingSession: computeHasWaitingSession(byId),
                     selectedIds,
                     openTerminatedIds,
                     flat,
@@ -2535,9 +2568,12 @@ function baseReducer(state, action) {
                     mergedSessions,
                 )
                 : assignInitialSessionOrder(mergedSessions, state.sessions.pinnedIds);
-            const collapsedIds = previousCollapsedIdsExplicit
-                ? cloneCollapsedIds(state.sessions.collapsedIds)
-                : initialCollapsedIds;
+            const collapsedIds = stabilizeCollapsedIds(
+                previousCollapsedIdsExplicit
+                    ? cloneCollapsedIds(state.sessions.collapsedIds)
+                    : initialCollapsedIds,
+                state.sessions.collapsedIds,
+            );
             const flat = buildSessionTree(
                 mergedSessions,
                 collapsedIds,
@@ -2549,6 +2585,7 @@ function baseReducer(state, action) {
             const nextSessions = {
                 ...state.sessions,
                 byId: rowStatusById,
+                hasWaitingSession: computeHasWaitingSession(rowStatusById),
                 collapsedIds,
                 flat,
                 orderById,
@@ -2644,9 +2681,10 @@ function baseReducer(state, action) {
             const openTerminatedIds = deletedIds.length > 0
                 ? pruneOpenTerminatedIds(state.sessions.openTerminatedIds, rowStatusById, { goneIds: deletedIds })
                 : state.sessions.openTerminatedIds;
+            const stableCollapsedIds = stabilizeCollapsedIds(collapsedIds, state.sessions.collapsedIds);
             const flat = buildSessionTree(
                 mergedSessions,
-                collapsedIds,
+                stableCollapsedIds,
                 orderById,
                 survivingPins,
                 state.sessions.manualOrder,
@@ -2713,8 +2751,9 @@ function baseReducer(state, action) {
             const nextSessions = {
                 ...state.sessions,
                 byId: rowStatusById,
+                hasWaitingSession: computeHasWaitingSession(rowStatusById),
                 goneIds: nextGoneIds,
-                collapsedIds,
+                collapsedIds: stableCollapsedIds,
                 collapsedIdsExplicit,
                 openTerminatedIds,
                 pinnedIds: survivingPins,
@@ -2855,12 +2894,14 @@ function baseReducer(state, action) {
             const survivingSelected = normalizeSessionSelection(state.sessions.selectedIds, rowStatusById);
             // Plan 3 (R6): this listing is the whole catalog, so an open Terminated row whose parent it lacks is gone.
             const openTerminatedIds = pruneOpenTerminatedIds(state.sessions.openTerminatedIds, rowStatusById, { listingSeen: true });
-            const flat = buildSessionTree(mergedSessions, collapsedIds, orderById, survivingPins, state.sessions.manualOrder, { openTerminatedIds });
+            const stableCollapsedIds = stabilizeCollapsedIds(collapsedIds, state.sessions.collapsedIds);
+            const flat = buildSessionTree(mergedSessions, stableCollapsedIds, orderById, survivingPins, state.sessions.manualOrder, { openTerminatedIds });
             const nextSessions = {
                 ...state.sessions,
                 byId: rowStatusById,
+                hasWaitingSession: computeHasWaitingSession(rowStatusById),
                 goneIds: (state.sessions.goneIds || []).filter((id) => !action.sessions.some((row) => row.sessionId === id)),
-                collapsedIds,
+                collapsedIds: stableCollapsedIds,
                 collapsedIdsExplicit,
                 openTerminatedIds,
                 listingSeen: true,
@@ -2941,17 +2982,19 @@ function baseReducer(state, action) {
             // created while the app is open — from starting collapsed. The
             // baseline test gets both right.)
             const hadGroupBaseline = state.sessions.groupsListingSeen === true;
-            const nextCollapsedIds = cloneCollapsedIds(state.sessions.collapsedIds);
+            const rawNextCollapsedIds = cloneCollapsedIds(state.sessions.collapsedIds);
             for (const row of groups) {
                 if (!hadGroupBaseline) continue;
-                if (!state.sessions.byId[row.sessionId]) nextCollapsedIds.add(row.sessionId);
+                if (!state.sessions.byId[row.sessionId]) rawNextCollapsedIds.add(row.sessionId);
             }
+            const nextCollapsedIds = stabilizeCollapsedIds(rawNextCollapsedIds, state.sessions.collapsedIds);
             const nextSessions = {
                 ...state.sessions,
                 // sessions/loaded re-seeds folders from this slice, so a kept
                 // row has to live here too or the next session refresh drops it.
                 groupRows: [...groups, ...keptRows],
                 byId,
+                hasWaitingSession: computeHasWaitingSession(byId),
                 pinnedIds: survivingPins,
                 orderById,
                 nextOrderOrdinal,
@@ -3000,6 +3043,7 @@ function baseReducer(state, action) {
             const nextSessions = {
                 ...state.sessions,
                 byId,
+                hasWaitingSession: computeHasWaitingSession(byId),
                 pinnedIds: survivingPins,
                 selectedIds: survivingSelection,
                 selectMode: state.sessions.selectMode && survivingSelection.length > 0,

@@ -599,6 +599,7 @@ export function createInitialState({ mode = "local", branding = null, docs = nul
         },
         sessions: {
             byId: {},
+            hasWaitingSession: false,
             // Folders live in their OWN slice: a session-list refresh rebuilds
             // byId from its payload, so anything that only exists there gets
             // deleted whenever the payload lacks it. Groups are re-seeded from

@@ -12742,8 +12742,7 @@ function Toolbar({ controller, mobile, moa = null, viewNavigation = null, canvas
     const budgetOpen = useControllerSelector(controller, (state) => Boolean(state.ui?.budgetOpen));
     // A session asking a question waits on the user; the phone's list button
     // carries the same corner dot the canvas button uses for unseen changes.
-    const sessionWaiting = useControllerSelector(controller, (state) => Boolean(mobile
-        && Object.values(state.sessions?.byId || {}).some((session) => session?.pendingQuestion?.question)));
+    const sessionWaiting = useControllerSelector(controller, (state) => Boolean(mobile && state.sessions?.hasWaitingSession));
     const canvasView = useControllerSelector(controller, selectCanvasView, shallowEqualObject);
     const diagnosticsOpen = useControllerSelector(controller, (s) => s?.ui?.diagnosticsOpen === true);
     // A Workflow shown in the middle has no full screen: the stored flag reads as off while one is (the Workflow tab has it).
