@@ -462,6 +462,7 @@ export function createInitialState({ mode = "local", branding = null, docs = nul
             // admin console takes — so the two close each other. Never
             // persisted: it is a place you go, not a layout you keep.
             budgetOpen: false,
+            inspectorVisible: true,
             inspectorTab: INSPECTOR_TABS[0],
             /** Node Map selection: short node label, scopes the Activity pane. */
             nodeMapSelectedNode: null,

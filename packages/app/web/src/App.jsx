@@ -524,7 +524,10 @@ function useBuildFreshness() {
     React.useEffect(() => {
         if (BUILD_FILE === "dev" || typeof window === "undefined") return undefined;
         let cancelled = false;
+        let lastCheckedAt = Date.now();
         const check = async () => {
+            if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+            lastCheckedAt = Date.now();
             try {
                 const response = await fetch("/", { cache: "no-store", headers: { accept: "text/html" } });
                 if (!response.ok) return;
@@ -538,9 +541,18 @@ function useBuildFreshness() {
                 if (!cancelled && served.length > 0 && !served.includes(BUILD_FILE)) setStale(true);
             } catch { /* offline or blocked — try again next tick */ }
         };
-        void check();
+        const onVisibilityChange = () => {
+            if (document.visibilityState === "visible" && Date.now() - lastCheckedAt >= 60_000) {
+                void check();
+            }
+        };
         const timer = window.setInterval(check, 60_000);
-        return () => { cancelled = true; window.clearInterval(timer); };
+        if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibilityChange);
+        return () => {
+            cancelled = true;
+            window.clearInterval(timer);
+            if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibilityChange);
+        };
     }, []);
     return stale;
 }

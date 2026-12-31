@@ -167,7 +167,7 @@ const TOUCH_TOP_PULL_MAX_PX = 84;
 // momentum-scrolling (native flick glide), during which programmatic scrollTop
 // restores are suppressed so they don't kill the glide.
 const TOUCH_MOMENTUM_GRACE_MS = 700;
-const PROFILE_SETTINGS_POLL_MS = 5000;
+const PROFILE_SETTINGS_POLL_MS = 60_000;
 const REASONING_EFFORT_LABELS = new Set(["low", "medium", "high", "xhigh"]);
 const LEGACY_BROWSER_PREFERENCE_STORAGE_KEYS = [
     "pilotswarm.theme",
@@ -16871,11 +16871,20 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
 
         pollProfileSettings().catch(() => {});
         profileSettingsPollTimerRef.current = setInterval(() => {
+            if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
             pollProfileSettings().catch(() => {});
         }, PROFILE_SETTINGS_POLL_MS);
+        const onProfileWake = () => {
+            if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+            pollProfileSettings().catch(() => {});
+        };
+        if (typeof document !== "undefined") document.addEventListener("visibilitychange", onProfileWake);
+        if (typeof window !== "undefined") window.addEventListener("focus", onProfileWake);
 
         return () => {
             active = false;
+            if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onProfileWake);
+            if (typeof window !== "undefined") window.removeEventListener("focus", onProfileWake);
             if (profileSettingsSaveTimerRef.current) {
                 clearTimeout(profileSettingsSaveTimerRef.current);
                 profileSettingsSaveTimerRef.current = null;
@@ -17068,6 +17077,19 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
         // Zen is chat + canvas only; diagnostics keeps its stored toggle and
         // returns when zen ends. A Workflow shown in the middle has no zen.
         && !(state.canvasZen && state.canvasOpen && !state.activeSessionIsWorkflow);
+    // Tell the controller whether the Inspector pane is actually visible so
+    // session switches and polls skip orchestration-stats/inspector REST traffic
+    // while Diagnostics is closed, and hydrate on demand when opened.
+    const inspectorVisible = mobile ? (mobilePane === "inspector") : (diagnosticsActive || filesFullscreenActive);
+    const prevInspectorVisibleRef = React.useRef(null);
+    React.useLayoutEffect(() => {
+        const prev = prevInspectorVisibleRef.current;
+        prevInspectorVisibleRef.current = inspectorVisible;
+        controller.dispatch({ type: "ui/inspectorVisible", visible: inspectorVisible });
+        if (prev === false && inspectorVisible) {
+            void controller.ensureInspectorData().catch(() => {});
+        }
+    }, [controller, inspectorVisible]);
     // Whether the right side of the workspace exists at all. Both columns off
     // is the default: sessions and chat, nothing else. An absent column takes
     // no width and grows no resizer — off means gone, not collapsed.

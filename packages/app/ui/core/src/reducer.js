@@ -2189,6 +2189,18 @@ function baseReducer(state, action) {
                 },
             };
 
+        case "ui/inspectorVisible": {
+            const next = action.visible !== false;
+            if (state.ui.inspectorVisible === next) return state;
+            return {
+                ...state,
+                ui: {
+                    ...state.ui,
+                    inspectorVisible: next,
+                },
+            };
+        }
+
         case "ui/followBottom": {
             if (action.pane !== "chat" && action.pane !== "inspector" && action.pane !== "activity") {
                 return state;

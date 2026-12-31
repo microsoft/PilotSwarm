@@ -3480,22 +3480,25 @@ export class PilotSwarmUiController {
 
         if (canDeltaSync) {
             const updatedAfter = Math.max(1, Number(this.catalogHighWaterMs) - 15_000);
-            const deltaGroupRowsPromise = typeof this.transport.listSessionGroups === "function"
-                ? Promise.resolve().then(() => this.transport.listSessionGroups())
+            const deltaRaw = await loadSessionCatalog(this.transport, {
+                includeDeleted: true,
+                updatedAfter,
+            });
+            const deltaSessions = deltaRaw.map(normalizeSessionListRow);
+            if (refreshSeq !== this.sessionRefreshSeq) return;
+            // Skip idle session-group polling on empty delta ticks once folders
+            // have loaded; full ticks (every 6th = 24s) and non-empty deltas
+            // still refresh folders.
+            const shouldFetchDeltaGroups = typeof this.transport.listSessionGroups === "function"
+                && (!this.sessionGroupsLoadedOnce || deltaSessions.length > 0);
+            const pendingGroupRows = shouldFetchDeltaGroups
+                ? await Promise.resolve().then(() => this.transport.listSessionGroups())
                     .then(groups => (Array.isArray(groups) ? groups : []).map(sessionGroupToRow).filter(Boolean))
                     .catch(error => {
                         console.warn(`[PilotSwarmUi] session-group fetch failed, keeping the known folders: ${error?.message || error}`);
                         return null;
                     })
-                : Promise.resolve(null);
-            const [deltaRaw, pendingGroupRows] = await Promise.all([
-                loadSessionCatalog(this.transport, {
-                    includeDeleted: true,
-                    updatedAfter,
-                }),
-                deltaGroupRowsPromise,
-            ]);
-            const deltaSessions = deltaRaw.map(normalizeSessionListRow);
+                : null;
             if (refreshSeq !== this.sessionRefreshSeq) return;
             this.recordCatalogHighWater(deltaSessions);
             const deletedActive = previousActive
@@ -3521,6 +3524,7 @@ export class PilotSwarmUiController {
                     this.dispatch({ type: "sessions/deltaLoaded", sessions: deltaSessions });
                 }
                 if (pendingGroupRows) {
+                    this.sessionGroupsLoadedOnce = true;
                     const nextSessions = Object.values(this.getState().sessions.byId);
                     this.dispatch({ type: "sessions/groupsLoaded", groups: pendingGroupRows, sessions: nextSessions });
                 }
@@ -3581,6 +3585,7 @@ export class PilotSwarmUiController {
                         });
                     }
                     if (pendingGroupRows) {
+                        this.sessionGroupsLoadedOnce = true;
                         this.dispatch({ type: "sessions/groupsLoaded", groups: pendingGroupRows, sessions: seedSessions });
                     }
                     const canvasSeed = [];
@@ -3723,6 +3728,7 @@ export class PilotSwarmUiController {
                 });
             }
             if (pendingGroupRows) {
+                this.sessionGroupsLoadedOnce = true;
                 this.dispatch({ type: "sessions/groupsLoaded", groups: pendingGroupRows, sessions });
             }
             // Canvas summaries ride the list rows (session_canvases join) — seed
@@ -3847,7 +3853,7 @@ export class PilotSwarmUiController {
                 await this.syncSessionDetail(selected).catch(() => {});
             }
             if (!hasLiveSub || !this.isLiveSessionStreamOpen() || this._unreadEvents.get(selected)?.failed) {
-                await this.syncSessionEvents(selected).catch(() => {});
+                await this.syncSessionEvents(selected, { maxPages: 5 }).catch(() => {});
             } else if (this.readsBehindSilentStream(selected)) {
                 const changedAt = sessionUpdatedAtMs(this.getState().sessions.byId[selected]);
                 await this.syncSessionEvents(selected, { maxPages: CATCH_UP_SYNC_PAGES })
@@ -3869,7 +3875,9 @@ export class PilotSwarmUiController {
             }
         }
         await this.syncVisibleSessionDetails(syncedIds, { onlyChangedOrActive: isSteadyPoll }).catch(() => {});
-        this.ensureInspectorData().catch(() => {});
+        if (this.getState().ui.inspectorVisible !== false) {
+            this.ensureInspectorData().catch(() => {});
+        }
         this.evictStaleSessionState();
     }
 
@@ -7441,6 +7449,10 @@ export class PilotSwarmUiController {
             this.detachActiveSession();
             return;
         }
+        // Switch the live WS subscription immediately so live events arrive
+        // without waiting for REST; skipInitialSync avoids a duplicate
+        // getSessionEvents right alongside ensureSessionHistory below.
+        this.attachActiveSession(sessionId, { skipInitialSync: true });
         // Independent reads share one network-latency window. Cached chat stays visible.
         await Promise.all([
             this.ensureSessionHistory(sessionId, { force: true }),
@@ -7448,8 +7460,9 @@ export class PilotSwarmUiController {
         ]);
         if (this.navigationGeneration !== navigationGeneration
             || this.getState().sessions.activeSessionId !== sessionId) return;
-        this.attachActiveSession(sessionId);
-        this.ensureInspectorData().catch(() => {});
+        if (this.getState().ui.inspectorVisible !== false) {
+            this.ensureInspectorData().catch(() => {});
+        }
         // The Workflow badge (O6) counts Workflows waiting for input: their read models say so.
         this.ensureWorkflowChildModels(sessionId);
         // Canvas snapshot rides the selection burst. Invalidate-then-fetch on
@@ -9354,7 +9367,7 @@ export class PilotSwarmUiController {
         return this.mergeSessionEvents(sessionId, queued);
     }
 
-    attachActiveSession(sessionId) {
+    attachActiveSession(sessionId, { skipInitialSync = false } = {}) {
         if (this.activeSessionSubscriptionId === sessionId && this.activeSessionUnsub) {
             return;
         }
@@ -9368,9 +9381,11 @@ export class PilotSwarmUiController {
             this.queueLiveSessionEvent(sessionId, event);
         }, () => {
             // After a reconnect: read the events missed during the gap.
-            this.syncSessionEvents(sessionId).catch(() => {});
+            this.syncSessionEvents(sessionId, { maxPages: 5 }).catch(() => {});
         });
-        this.syncSessionEvents(sessionId).catch(() => {});
+        if (!skipInitialSync) {
+            this.syncSessionEvents(sessionId).catch(() => {});
+        }
     }
 
     scheduleSessionDetailSync(sessionId, delayMs = 250) {

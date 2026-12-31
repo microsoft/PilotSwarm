@@ -83,6 +83,8 @@ export class ApiClient {
         this.resumeSocket = () => this.scheduleReconnect();
         this.stopped = false;
         this.hasConnected = false;
+        this._wakeListenersAttached = false;
+        this._onBrowserWake = () => this.handleBrowserWake();
         this.sessionSubscribers = new Map();
         this.sessionResubscribeHandlers = new Map();
         this.logSubscribers = new Set();
@@ -257,13 +259,58 @@ export class ApiClient {
 
     // ── WebSocket (session events + log tail) ───────────────────────────
 
+    hasActiveSocketSubscriptions() {
+        return this.sessionSubscribers.size > 0
+            || this.logSubscribers.size > 0
+            || this.canvasSubscribers.size > 0
+            || this.liveSubscribers.size > 0;
+    }
+
+    attachBrowserWakeListeners() {
+        if (this._wakeListenersAttached) return;
+        const doc = globalThis.document;
+        const win = globalThis.window;
+        if (!doc?.addEventListener && !win?.addEventListener) return;
+        this._wakeListenersAttached = true;
+        doc?.addEventListener?.("visibilitychange", this._onBrowserWake);
+        win?.addEventListener?.("pageshow", this._onBrowserWake);
+        win?.addEventListener?.("online", this._onBrowserWake);
+    }
+
+    detachBrowserWakeListeners() {
+        if (!this._wakeListenersAttached) return;
+        this._wakeListenersAttached = false;
+        globalThis.document?.removeEventListener?.("visibilitychange", this._onBrowserWake);
+        globalThis.window?.removeEventListener?.("pageshow", this._onBrowserWake);
+        globalThis.window?.removeEventListener?.("online", this._onBrowserWake);
+    }
+
+    handleBrowserWake() {
+        if (this.stopped) return;
+        if (globalThis.document?.visibilityState === "hidden") return;
+        const openState = this.WebSocketImpl?.OPEN ?? 1;
+        const connectingState = this.WebSocketImpl?.CONNECTING ?? 0;
+        const socket = this.socket;
+        const needsReconnect = this.reconnectTimer !== null
+            || (this.hasActiveSocketSubscriptions()
+                && (!socket || (socket.readyState !== openState && socket.readyState !== connectingState)));
+        if (!needsReconnect) return;
+        if (this.reconnectTimer) {
+            clearTimeout(this.reconnectTimer);
+            this.reconnectTimer = null;
+        }
+        void this.ensureSocket().catch(() => {});
+    }
+
     async start() {
         this.stopped = false;
+        this.attachBrowserWakeListeners();
     }
 
     async stop() {
         this.stopped = true;
         this.hasConnected = false;
+        this.detachBrowserWakeListeners();
         if (this.reconnectTimer) {
             clearTimeout(this.reconnectTimer);
             this.reconnectTimer = null;
@@ -288,10 +335,8 @@ export class ApiClient {
 
     scheduleReconnect(forceRefresh = false) {
         if (this.stopped || this.reconnectTimer) return;
-        if (this.sessionSubscribers.size === 0
-            && this.logSubscribers.size === 0
-            && this.canvasSubscribers.size === 0
-            && this.liveSubscribers.size === 0) return;
+        if (!this.hasActiveSocketSubscriptions()) return;
+        this.attachBrowserWakeListeners();
         this.reconnectTimer = setTimeout(() => {
             this.reconnectTimer = null;
             this.ensureSocket(forceRefresh).catch(() => {});
@@ -300,6 +345,7 @@ export class ApiClient {
 
     async ensureSocket(forceRefresh = false) {
         if (this.stopped) return null;
+        this.attachBrowserWakeListeners();
         const WebSocketImpl = this.WebSocketImpl;
         if (!WebSocketImpl) throw new Error("No WebSocket implementation available");
         if (this.socket && this.socket.readyState === WebSocketImpl.OPEN) {
