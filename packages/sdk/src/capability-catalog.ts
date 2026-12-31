@@ -4,6 +4,9 @@ import type { FeatureOwner } from "./feature-flags.js";
 import type { FactStore, EnhancedFactStore, FactRecord } from "./facts-store.js";
 import { SKILL_FOLDER_CAPABILITY_NOTICE } from "./skills.js";
 
+/** Shared capability-source ID for the worker's own deployment-registered tools (`this.toolRegistry`). */
+export const STATIC_REGISTERED_TOOLS_SOURCE_ID = "static:registered-tools" as const;
+
 export type CapabilityKind = "skill" | "agent" | "tool" | "mcp";
 export interface CapabilityArtifact {
     kind: CapabilityKind; name: string; description: string; body?: string;
@@ -172,8 +175,8 @@ export interface WorkspaceCapabilities {
     repo?: string;
     agents: Array<{ name: string; description?: string }>;
     skills: string[];
-    /** Where they came from: the repo (default), the person's own folder (4.11), or loaded by path (4.12). */
-    origin?: "repo" | "personal" | "loaded";
+    /** Where they came from: the repo (default), the person's own folder (4.11), loaded by path (4.12), or the sandbox provider's folder. */
+    origin?: "repo" | "personal" | "loaded" | "sandbox";
 }
 /**
  * Search hits for the working folder's adopted repo agents and skills. The
@@ -188,8 +191,8 @@ export function workspaceCapabilityHits(workspace: WorkspaceCapabilities | undef
     const origin = workspace.origin ?? "repo";
     const repo = workspace.repo ?? "the working folder's repo";
     // Where it came from, as the model reads it (sections 4.6, 4.11, 4.12).
-    const from = origin === "personal" ? "From your own folder" : origin === "loaded" ? "Loaded by path in this session" : `Adopted from ${repo}`;
-    const words = origin === "personal" ? "my own personal folder" : origin === "loaded" ? "loaded file" : `${workspace.repo ?? ""} repo repository`;
+    const from = origin === "personal" ? "From your own folder" : origin === "loaded" ? "Loaded by path in this session" : origin === "sandbox" ? "From your sandbox folder" : `Adopted from ${repo}`;
+    const words = origin === "personal" ? "my own personal folder" : origin === "loaded" ? "loaded file" : origin === "sandbox" ? "my own sandbox folder" : `${workspace.repo ?? ""} repo repository`;
     const hits: any[] = [];
     if (kinds.includes("agent")) {
         for (const agent of workspace.agents) {

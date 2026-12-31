@@ -206,7 +206,7 @@ function buildMarkdownReport(summary) {
         "Suite: packages/sdk local Vitest suite with single-model eval mode enabled",
         "",
         "Notes:",
-        "- The runner forces fixture-selected models with PS_TEST_FORCE_MODEL so TEST_GPT_MODEL / TEST_CLAUDE_MODEL both use the eval target.",
+        "- The runner forces fixture-selected models with PS_TEST_FORCE_MODEL so TEST_GPT_MODEL / TEST_SECOND_MODEL both use the eval target.",
         "- The dedicated multi-model suite model-selection.test.js is skipped during eval mode because it is not meaningful in a single-model sweep.",
         "- Default model selection is isolated per run via a temporary model_providers.json passed through PS_MODEL_PROVIDERS_PATH.",
         "",

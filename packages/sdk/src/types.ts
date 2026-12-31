@@ -7,6 +7,15 @@ import type { ReasoningEffort, ContextTier } from "./model-providers.js";
 import type { EmbeddingEndpointConfig } from "./facts-store.js";
 import type { StorageConfig } from "./storage-config.js";
 import type { ManagementOps } from "./web/generated-op-methods.js";
+import type {
+    ToolsSandboxProvider,
+    WorkspaceSandboxDescribeRequest,
+    WorkspaceSandboxDescribeResult,
+    WorkspaceSandboxReleaseRequest,
+    WorkspaceSandboxReleaseResult,
+    WorkspaceSandboxRetainRequest,
+    WorkspaceSandboxRetainResult,
+} from "./tools-sandbox.js";
 
 type ReadWorkflowParams = Parameters<ManagementOps["readWorkflow"]>[0];
 /**
@@ -176,7 +185,7 @@ export type TurnResult = TurnResultVariant & SnapshotCommitCarrier & WorkspaceAt
     & PromptRecordedCarrier;
 
 type TurnResultVariant =
-    | ({ type: "completed"; content: string; forceContinuePrompt?: string; events?: CapturedEvent[]; cycleReport?: CycleReport } & QueuedTurnActionCarrier)
+    | ({ type: "completed"; content: string; forceContinuePrompt?: string; events?: CapturedEvent[]; cycleReport?: CycleReport; notRun?: true; ranBefore?: true } & QueuedTurnActionCarrier)
     // `budget` marks a wait the PROVIDER BUDGET gate created rather than one
     // the agent asked for. The difference matters exactly once: an
     // interrupted wait is normally re-armed after the turn that interrupted
@@ -206,12 +215,15 @@ type TurnResultVariant =
     | ({ type: "set_workspace"; workspace: SessionWorkspace | null; path?: string | null; extraPaths?: Record<string, string>; events?: CapturedEvent[] } & QueuedTurnActionCarrier)
     | ({ type: "set_workspace_extra"; extra: Record<string, SessionWorkspaceExtra | null>; path?: string | null; extraPaths?: Record<string, string>; events?: CapturedEvent[] } & QueuedTurnActionCarrier)
     | { type: "cancelled" }
-    | { type: "stopped"; reason?: string; events?: CapturedEvent[] }
+    | { type: "stopped"; reason?: string; notRun?: true; ranBefore?: true; events?: CapturedEvent[] }
     // `transportLoss` (issue 329): the turn ended because its Copilot runtime connection was lost (the runtime
     // exited, or the SDK reported the connection gone when the turn's error was raised). Only ManagedSession sets it,
     // from typed evidence; the activity then drops the warm session and does not commit. The orchestration never
     // reads it: the message names the connection as closed, which selects the retry.
-    | { type: "error"; message: string; retryable?: boolean; transportLoss?: true; events?: CapturedEvent[] };
+    // `notRun`: the turn ended before its model ran, for example because its sandbox gave no answer. An error like this saves nothing.
+    // `ranBefore`: this attempt did not run, but an earlier run of the same attempt was lost, and it can have run a command.
+    // `conversationLost`: the model ran, but the conversation that has the prompt is gone.
+    | { type: "error"; message: string; retryable?: boolean; transportLoss?: true; notRun?: true; ranBefore?: true; conversationLost?: true; events?: CapturedEvent[] };
 
 /** A raw event captured from CopilotSession.on() during a turn. */
 export interface CapturedEvent {
@@ -231,6 +243,8 @@ export interface WorkflowScriptInvocation {
     readonly runId: string;
     readonly nodeExecutionId: string;
     readonly stateId: string;
+    /** The attempt of a script in a sandbox session, from 1. The name of each of its sandbox calls holds it. */
+    readonly attempt?: number;
 }
 
 export interface PilotSwarmToolInvocationContext {
@@ -273,6 +287,14 @@ export interface TurnOptions {
     liveTurn?: boolean;
     /** Orchestration turn index for this turn — used by stop-turn targeting. */
     turnIndex?: number;
+    /** The lasting name of the turn, the same for all its attempts. Absent for a turn of an orchestration before 1.0.90. */
+    turnName?: string;
+    /** Turns that failed for good, or that worked on the held prompts of this one. Only for the list of what already ran. */
+    earlierTurnNames?: string[];
+    /** This attempt of the turn (turn control), as its start wrote it down. Absent without turn control. */
+    turnAttempt?: string;
+    /** The Workflow visit (node execution) that this turn works for. After its decision, the turn starts no command in the sandbox. */
+    workflowStep?: string;
     /** Optional Copilot SDK v2 MessageOptions.source override. */
     messageSource?: "user" | "system" | `agent-${string}` | `automation-${string}`;
     /** Optional turn sender metadata used on SDK v2 to derive MessageOptions.source. */
@@ -388,6 +410,7 @@ export interface TurnOptions {
             reasoning_effort?: ReasoningEffort;
             test_of?: string;
             key?: string;
+            toolsSandbox?: import("./tools-sandbox.js").ToolsSandboxSelection;
         }): Promise<string>;
         /**
          * Send a message to a session as its USER. Gated owner-or-admin in the
@@ -601,6 +624,15 @@ export interface WorkspaceDefaultsContext {
     owner: { provider: string; subject: string; email?: string | null; displayName?: string | null } | null;
     /** A platform-managed system session. */
     isSystem: boolean;
+    /**
+     * The sandbox profile the folders are for, read from its provider. Absent
+     * for a Worker session. For `sandboxOs: "windows"`, name only folders a
+     * Windows sandbox can use, and throw to refuse: an error with the code
+     * WORKSPACE_FORBIDDEN is final, any other error can be retried. The
+     * message can be shown to the person: put no path in it. The profile list
+     * asks this too, for each Windows profile; no session has its sessionId.
+     */
+    target?: { providerId: string; profileId: string; profileRevision: string; sandboxOs: "linux" | "windows" };
 }
 
 /** One default folder: a folder of a root, and whether a turn waits for it. */
@@ -654,6 +686,12 @@ export interface WorkspaceAttachRequest {
      * yet. A provider can leave one-time work, such as a notice, to `turn`.
      */
     purpose?: "turn" | "check";
+    /** Optional opaque named-sandbox workspace reference (inherited by WorkspaceReleaseRequest). */
+    workspaceRef?: string;
+    /** Authenticated session owner for managed/named checkout authorization. */
+    owner?: SessionOwnerInfo | null;
+    /** Optional ToolsSandbox selection kind for enforcing uncontrolled Worker exclusion. */
+    toolsSandboxKind?: "null" | "dedicated" | "shared";
 }
 
 export type WorkspaceAttachResult =
@@ -668,6 +706,12 @@ export type WorkspaceAttachResult =
          * the mount enforces it.
          */
         readOnly?: boolean;
+        /**
+         * Tool sandboxes can write this folder, for example the folder `.sandbox` in a person's home. A session on the Worker
+         * then follows no file of it by itself: it adopts nothing, and its CLI reads no instructions, settings or git
+         * repository there. What the agent decides to read or to run is not affected.
+         */
+        sandboxWritable?: boolean;
         /**
          * A note for the model about this folder, for example that it was
          * made again and earlier changes are gone. Only a `turn` attach
@@ -703,7 +747,8 @@ export interface WorkspaceExtraAttach {
  * an empty mount point is not proof of a mount.
  */
 export interface WorkspaceProvider {
-    listRoots(): Promise<WorkspaceRoot[]>;
+    /** `wanted` is the one root that the caller looks for. A provider can ignore it. A combined one uses it to wait for the right provider. */
+    listRoots(wanted?: string): Promise<WorkspaceRoot[]>;
     ensureAttached(req: WorkspaceAttachRequest): Promise<WorkspaceAttachResult>;
     /** Best effort. */
     release?(req: WorkspaceReleaseRequest): Promise<void>;
@@ -713,6 +758,42 @@ export interface WorkspaceProvider {
      * must not touch the mount. Null or omitted: no default folders.
      */
     defaultFolders?(ctx: WorkspaceDefaultsContext): WorkspaceDefaults | null | Promise<WorkspaceDefaults | null>;
+    /** Retain an independent named-sandbox workspace reference. */
+    retainForSandbox?(req: WorkspaceSandboxRetainRequest): Promise<WorkspaceSandboxRetainResult>;
+    /** Describe authorized live folders for a managed ToolsSandbox acquisition. */
+    describeForSandbox?(req: WorkspaceSandboxDescribeRequest): Promise<WorkspaceSandboxDescribeResult>;
+    /** Release an independent named-sandbox workspace hold after compute removal. */
+    releaseSandbox?(req: WorkspaceSandboxReleaseRequest): Promise<WorkspaceSandboxReleaseResult>;
+    /**
+     * More folders for the Workspace tab of a session with a sandbox, for people to look at. For example a
+     * sandbox keeps its repositories on its own disk, and the provider has a copy of the saved branch.
+     * The sandbox does not get these folders, and nobody can change them in the tab. Git in them runs on the
+     * portal host, also while the sandbox is stopped. Must be quick: it is asked while the tab is open.
+     */
+    foldersToShow?(req: WorkspaceFoldersToShowRequest): Promise<WorkspaceFolderToShow[]>;
+}
+
+/** For whom WorkspaceProvider.foldersToShow is asked. */
+export interface WorkspaceFoldersToShowRequest {
+    sessionId: string;
+    rootSessionId: string;
+    owner: { provider: string; subject: string; displayName?: string | null; email?: string | null } | null;
+    /** The provider of the session's sandbox. */
+    providerId: string;
+    signal: AbortSignal;
+}
+
+/** A folder that the Workspace tab shows read-only, beside the folders of the sandbox. */
+export interface WorkspaceFolderToShow {
+    /** Unique in the session: letters, digits, ".", "_" and "-", at most 64 characters. */
+    name: string;
+    root: string;
+    /** Relative to the root, and never the root itself. */
+    folder: string;
+    /** A few words for the person, for example "saved by the agent". */
+    note?: string;
+    /** Why the folder cannot be opened now. The tab shows it in place of the files. */
+    unavailable?: string;
 }
 
 /**
@@ -758,6 +839,51 @@ export interface WorkspaceDefaultsRecord {
     skipped?: Array<{ name: string; reason: string }>;
 }
 
+/** View-only folder entry inside a managed sandbox workspace projection (never written back as a SessionWorkspace record). */
+export interface SessionWorkspaceSandboxFolderView {
+    root: string;
+    folder?: string;
+    required?: boolean;
+    readOnly?: boolean;
+    writableSubfolder?: string;
+}
+
+/** View-only managed sandbox folder projection used exclusively by workspaceFileFolders, the Workspace pane, and file-backed canvases. */
+export interface SessionWorkspaceSandboxProjection {
+    workspace: (Omit<SessionWorkspace, "extra"> & {
+        readOnly?: boolean;
+        writableSubfolder?: string;
+        extra?: Record<string, SessionWorkspaceSandboxFolderView>;
+    }) | null;
+    path: string | null;
+    extraPaths?: Record<string, string>;
+    defaults: {
+        workingFolder: { name?: string; root: string; folder?: string; required?: boolean; readOnly?: boolean; writableSubfolder?: string } | null;
+        extra: Array<{ name: string; root: string; folder?: string; home?: true; required?: boolean; readOnly?: boolean; writableSubfolder?: string }>;
+        skipped?: Array<{ name: string; reason: string }>;
+    } | null;
+    /** Folders that only the tab shows (WorkspaceProvider.foldersToShow). The sandbox does not have them. */
+    shown?: WorkspaceFolderToShow[];
+    /** Folders that are only in the sandbox (ToolsSandboxProfile.ownFolders). The tab reads them from there. */
+    own?: Array<{ name: string; path: string; note: string; instance: string; unavailable?: string; asleep?: true }>;
+    /** The files of the session's folders on these roots are in the sandbox (ToolsSandboxFiles.workspaceRoots). */
+    filesInSandbox?: { roots: readonly string[]; note: string; instance: string; unavailable?: string; asleep?: true };
+    /** Optional folders of the session that the sandbox runs without, because they are away, refused, or came back after its start. */
+    missing?: Array<{ name: string; root: string; folder?: string; home?: true }>;
+    status: "none" | "ready" | "unavailable";
+    lastError: { code: string; message: string; workerNodeId?: string; at?: string } | null;
+    /** Set when the folders are mounted in a Windows sandbox. */
+    sandboxOs?: "windows";
+    /** True when served from last-good fallback after a provider error; reads succeed while writes and commands are refused. */
+    stale?: boolean;
+    /** True when Git and declared canvas commands are unavailable. */
+    commandsUnavailable?: boolean;
+    /** Relative offset of the pane working folder inside the sandbox's mounted working folder (e.g. "packages/web"). */
+    workingRelativePath?: string;
+    /** Live sandbox compute state (view-only, overlaid fresh on cache hits). */
+    computeState?: string;
+}
+
 /** What a session adopted from its checkout (section 4.6): the `session.workspace_adopted` event data, less the revision. */
 export interface WorkspaceAdoptionReport {
     /** The repo's name: its clone folder's name, for example "tfenv". Absent outside a clone. */
@@ -767,11 +893,13 @@ export interface WorkspaceAdoptionReport {
     /** Adopted repo skill names, sorted. */
     skills: string[];
     /** Repo content left out, and why. `source` names where it came from when that is not the repo. */
-    skipped: Array<{ kind: "agent" | "skill"; file: string; name?: string; reason: string; source?: "personal" | "loaded" }>;
+    skipped: Array<{ kind: "agent" | "skill" | "instruction"; file: string; name?: string; reason: string; source?: "personal" | "loaded" | "sandbox" }>;
     /** Section 4.11: agents and skills adopted from the person's own folder, sorted. */
     personal?: { agents: string[]; skills: string[] };
     /** Section 4.12: agents and skills loaded by path (load_agent, load_skill), sorted. */
     loaded?: { agents: string[]; skills: string[] };
+    /** Agents and skills from the folder of the session's sandbox provider in the person's home (".sandbox/aks"), sorted. */
+    sandbox?: { agents: string[]; skills: string[] };
 }
 
 /** One Workflow Start's durable base workspace and deployment-default folders. */
@@ -812,6 +940,14 @@ export interface SessionWorkspaceView {
      * and works in the person's own folder.
      */
     defaults?: WorkspaceDefaultsRecord | null;
+    /**
+     * View-only effective folder projection for managed ToolsSandbox sessions
+     * (Dedicated or Shared). Keeps `workspace` as the session's own durable
+     * record so Set dialogs, MCP `set_session_workspace`, and Workflow starts
+     * never write sandbox-only `readOnly` flags or sandbox checkout paths back
+     * into the session record. Absent for Worker sessions and non-owner reads.
+     */
+    sandboxProjection?: SessionWorkspaceSandboxProjection | null;
 }
 
 /** Error codes PilotSwarm raises for workspaces. Provider codes pass through unchanged. */
@@ -902,6 +1038,11 @@ export interface SerializableSessionConfig {
     workspaceDefaults?: WorkspaceDefaultsRecord | null;
     /** Runtime-only provider defaults resolved for this turn; not persisted as an immutable child selection. */
     resolvedWorkspaceDefaults?: WorkspaceDefaultsRecord | null;
+    /**
+     * Runtime-only: the optional home is the only folder of a session with its own sandbox, and it is away now. The sandbox runs
+     * without folders, or goes on in a pod that has the home since its start (`inPod`).
+     */
+    workspaceHomeAway?: { code: string; message: string; inPod?: true };
     /** Wait threshold in seconds. Waits shorter than this sleep in-process. */
     waitThreshold?: number;
     /** Internal: bound definition lookup key. New static bindings retain namespace:name; published bindings use name plus packageId. */
@@ -960,6 +1101,8 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
     nativeSubagents?: "off" | "sync";
     /** Runtime-only exact native child capability map. */
     nativeTaskAccess?: import("./native-task-policy.js").NativeTaskAccess;
+    /** Runtime-only, for a session with a sandbox: the native tasks that the sandbox admits, with their tools. */
+    sandboxNativeTasks?: ReadonlyMap<string, ReadonlySet<string>>;
     /** Memory-only owner policy; never serialize or reconfigure cleanup mid-turn. */
     nativeFeatureAllowed?: () => boolean;
     /** Internal feature tool declaration fingerprint; never a durable setting. */
@@ -972,6 +1115,8 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
     providerFingerprint?: string;
     /** Internal exact model admitted for this turn; a later CMS change aborts before execution. */
     admittedModel?: string;
+    /** Runtime-only: current catalog lifetime id of this session (`sessions.lifetime_id`). */
+    sessionLifetimeId?: string | null;
     /**
      * Session workspaces: this session gets set_session_workspace and
      * get_session_workspace (it has a workspace, or its agent lists the tool).
@@ -1063,6 +1208,8 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
         /** The affinity key the turn ran under; a release sent under an older key skips a newer attach. */
         affinityKey?: string;
         readOnly?: boolean;
+        /** Tool sandboxes can write the working folder; see WorkspaceAttachResult. */
+        sandboxWritable?: boolean;
         /** The extra folders attached for this turn (section 4.10), sorted by name. */
         extras?: WorkspaceExtraAttach[];
         /** Optional extra folders that could not be attached; the turn runs without them. */
@@ -1078,7 +1225,15 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
         /** The default home folder's required flag, when it is the working folder. */
         homeRequired?: boolean;
         /** Section 4.11: the default home folder as an extra folder, and what it adopts. */
-        home?: { name: string; path: string; adopt: WorkspaceAdopt; repo?: import("./workspace-check.js").RepoScan };
+        home?: { name: string; path: string; adopt: WorkspaceAdopt; repo?: import("./workspace-check.js").RepoScan; strictNoFollow?: boolean };
+        /** True when this attach was prepared with strict symlink-confined O_NOFOLLOW adoption. */
+        strictNoFollow?: boolean;
+        /** True when this attach was projected from a Shared sandbox's pinned folder set via describeWorkspaceForSandbox. */
+        managedSandboxPinned?: boolean;
+        /** Canonical sandbox folder name of the attached working folder (e.g. "work" or "home"). */
+        workingFolderName?: string;
+        /** root-relative folder of the attached working folder (used when releasing Shared sandbox leases). */
+        workingFolder?: string;
     };
     /**
      * Session workspaces: what this handle adopted from the checkout, set by
@@ -1090,7 +1245,92 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
         idempotent?: boolean;
         exposure?: "automatic" | "explicit";
         onlyOverridesBuiltInTool?: boolean;
+        sandboxExecutionClass?: "read" | "write";
     }>;
+    /**
+     * Runtime-only cached immutable ToolsSandbox kind for this session lifetime.
+     * Absent unless resolved; keeps Worker (`{ kind: "null" }`) hot paths free
+     * of extra binding reads.
+     */
+    toolsSandboxKind?: "null" | "dedicated" | "shared";
+    /**
+     * Runtime-only managed ToolsSandbox dispatch context attached by SessionManager
+     * for `{ kind: "dedicated" | "shared" }` sessions. Always absent for `{ kind: "null" }`
+     * so Worker sessions keep their exact direct path with zero overhead.
+     */
+    /** d4m6: Single authoritative managed-session predicate set unconditionally from Boolean(managedRoutingTable). */
+    isManagedToolsSandbox?: boolean;
+    /**
+     * Whether this session is offered ToolsSandbox declarations (owner/admin tools and
+     * `create_agent_session`'s `toolsSandbox` parameter). True ONLY when the worker's provider
+     * registry holds >= 1 managed provider OR this session's own sandbox kind is dedicated/shared.
+     */
+    offerToolsSandboxTools?: boolean;
+    toolsSandboxManaged?: {
+        sessionId: string;
+        bindingKind: "dedicated" | "shared";
+        sandboxId: string;
+        lifetimeId: string;
+        sandboxOs?: "linux" | "windows";
+        transcriptEpoch?: number;
+        routingFingerprint: string;
+        catalog: import("./tools-sandbox.js").ToolsSandboxCatalog;
+        workspace?: import("./tools-sandbox.js").ToolsSandboxWorkspace | null;
+        reconcileBeforeTurn: (signal?: AbortSignal, giveUp?: () => boolean, turnId?: string) => Promise<import("./tools-sandbox-journal.js").ReconcileOutstandingCallsResult>;
+        /** The newest sandbox calls that the attempts of these turns recorded, or all of them with this tool. */
+        callsOfTurns?: (turnIds: readonly string[], toolName?: string) => Promise<import("./tools-sandbox-journal.js").ManagedToolCallsOfTurn>;
+        /**
+         * Ends the calls and the background commands of a turn, in all its attempts: after a Stop, the time limit of the turn or
+         * the report of a Workflow step. Those of other turns go on. `left`: the calls whose end is not proven.
+         *
+         * `mayAct`: this worker still has the session. A turn that knows no channel takes it once.
+         */
+        endCommandsOfTurn?: (turn: { turnId: string; signal?: AbortSignal; mayAct: () => boolean })
+            => Promise<{ left: readonly string[] }>;
+        /**
+         * What a change to these folders meets in the session's own sandbox: the background commands that hold it back, and
+         * whether the sandbox restarts. A change back to the folders that the pod has does neither.
+         */
+        checkNewFolders?: (next: SessionWorkspace | null) => Promise<{ running: string[]; restarts: boolean }>;
+        /**
+         * Copies the folder of a skill from the worker's disk into the sandbox (tools-sandbox-skill-files.ts).
+         * Answers the note for the agent, or null when the skill has no files of its own.
+         */
+        copySkillFiles?: (
+            skill: { name: string; dir: string },
+            invocation: { toolCallId?: string; turnIndex?: number; turnSignal?: AbortSignal; nativeTaskName?: string },
+        ) => Promise<string | null>;
+        /** Whether a sandbox call made with this turn's signal still runs (the inactivity watchdog asks). */
+        hasRunningCall?: (turnSignal: AbortSignal) => boolean;
+        /** The sandbox commands that this turn waits for answer now and go on in the background: a person's message came. */
+        moveWaitingCallsToBackground?: (turnSignal: AbortSignal) => Promise<void>;
+        artifacts?: {
+            bindingKind: "dedicated" | "shared";
+            sandboxOs?: "linux" | "windows";
+            workspace?: import("./tools-sandbox.js").ToolsSandboxWorkspace | null;
+            folderRoots?: Record<string, string>;
+            folderMountRoots?: Record<string, string>;
+            authorizedRoots: string[];
+            mountRoots?: Record<string, string>;
+            resolveCheckoutForPath: (resolvedPath: string) => string | null;
+            /** The files that only the sandbox has. Absent: this host has them all. */
+            sandboxFiles?: import("./tools-sandbox-session-files.js").SandboxSessionFiles;
+            /** Runs the commands that write such a file, with the shell tool of this caller. Null when the caller has none. */
+            shellForFile?: (invocation: { toolCallId?: string; nativeTaskName?: string }) => ((command: string) => Promise<string>) | null;
+            writerLeases: import("./tools-sandbox-journal.js").ToolsSandboxWriterLeaseStore;
+            journal?: import("./tools-sandbox-journal.js").ManagedToolCallJournalStore;
+            authority?: import("./tools-sandbox-journal.js").ToolsSandboxAuthorityStore;
+            holder: {
+                sandboxId: string;
+                sessionId: string;
+                lifetimeId: string;
+                role: "agent" | "control";
+                ownerId?: string;
+                allocationId?: string | null;
+                startId?: string | null;
+            };
+        };
+    };
     hooks?: SessionConfig["hooks"] & Partial<Pick<CopilotV2SessionHooks, "onPostToolUseFailure" | "onSubagentStart" | "onSubagentStop" | "onAgentStop">>;
     /** Explicit per-session Copilot SDK version pin (highest precedence; leave unset to follow env/flag). */
     copilotSdkVersion?: CopilotSdkVersion;
@@ -1481,7 +1721,7 @@ export interface OrchestrationInput {
         originalDurationMs?: number;
         shouldRehydrate?: boolean;
         /** 1.0.80: the gate behind a wait timer, carried so it survives continue-as-new. */
-        gate?: "budget" | "workspace";
+        gate?: "budget" | "workspace" | "first_message";
         waitPlan?: { shouldDehydrate: boolean; resetAffinityOnDehydrate: boolean; preserveAffinityOnHydrate: boolean };
         content?: string;
         question?: string;
@@ -1524,6 +1764,10 @@ export interface OrchestrationInput {
     workspaceNotice?: string;
     /** The notes of turns the workspace check refused, for the next turn that gets past it. */
     workspaceHeldNote?: string;
+    /** 1.0.90: the name of the turn that a gate refused. */
+    heldTurnName?: string;
+    /** 1.0.90: the turns that can have run a command for the held prompts and note. */
+    earlierTurnNames?: string[];
     /** A cleared workspace is still owed a release on the worker that holds the session. */
     workspaceReleasePending?: boolean;
     /** Retry state behind a held workspace wait. */
@@ -1608,6 +1852,9 @@ export interface OrchestrationInput {
      * continueAsNew.
      */
     reportedFirstCompletionToParent?: boolean;
+    /** 1.0.90: a system agent whose first message has not worked yet. */
+    firstMessageOwed?: boolean;
+    failureTold?: true;
     /** Durable queue of additional tool actions emitted in the same LLM turn. */
     pendingToolActions?: TurnAction[];
     /** One already-dequeued inbound message to replay first after continueAsNew. */
@@ -1848,6 +2095,16 @@ export interface PilotSwarmWorkerOptions {
      * by the built-in provider (`path` = root path + folder, adopts nothing).
      */
     workspaceRoots?: WorkspaceRoot[];
+    /**
+     * Optional host-supplied ToolsSandboxProvider implementations to register
+     * at worker startup. Providers can also be registered later with
+     * `worker.registerToolsSandboxProvider()`.
+     */
+    toolsSandboxProviders?: readonly ToolsSandboxProvider[];
+    /** Optional startup-registered host ToolsSandbox extensions (providers + AdminContributions). */
+    hostExtensions?: import("./tools-sandbox.js").ToolsSandboxHostExtensions;
+    /** Optional startup-registered host AdminContribution declarations. */
+    adminContributions?: readonly import("./tools-sandbox.js").AdminContribution[];
 
     /** Optional session state store. When set, enables durable session dehydration without Azure Blob Storage. */
     sessionStore?: SessionStateStore;
@@ -2112,6 +2369,12 @@ export interface PilotSwarmClientOptions {
      * If not provided, trace messages are discarded.
      */
     traceWriter?: (msg: string) => void;
+    /** Optional startup-registered host ToolsSandbox extensions (providers). */
+    hostExtensions?: import("./tools-sandbox.js").ToolsSandboxHostExtensions;
+    /** Optional startup-registered ToolsSandbox providers. */
+    toolsSandboxProviders?: readonly import("./tools-sandbox.js").ToolsSandboxProvider[];
+    /** Optional WorkspaceProvider for resolving and pinning default folders on managed session creation. */
+    workspaceProvider?: WorkspaceProvider;
 
     /**
      * Resolved storage config. Must match the worker. When supplied, this is
@@ -2368,6 +2631,12 @@ export interface TurnEndOptions {
      * too_late, under the session row's lock and in the same transaction as the end. Absent for every other turn.
      */
     visitFence?: { visit: string | null };
+    /** The name of the turn in the sandbox of its session: this write also orders the end of its commands. */
+    sandboxTurnId?: string;
+    /** `epoch.turn` of this turn, as at the start of its call ids. */
+    sandboxTurnNumber?: string;
+    /** This attempt, if it started the turn. Absent for one that only ends a turn that an earlier attempt saved. */
+    attemptId?: string;
 }
 
 /** A prompt record that turn start writes in its own transaction (migration 0083). */

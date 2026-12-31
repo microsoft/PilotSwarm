@@ -6,6 +6,7 @@
  *     AGENTS.md                     their instructions for every session
  *     .github/agents/*.agent.md     their agents (native tasks)
  *     .github/skills/<name>/        their skills
+ *     .sandbox/<provider>/          the one folder that the sandboxes of this provider can write
  *
  * defaultFolders(ctx)   every session gets its person's folder: the working
  *                       folder when its record has none, else extra folder
@@ -17,7 +18,12 @@
  *                       not a security wall; every session is uid 1000); a
  *                       person's folder that does not exist yet is made and
  *                       given the starter files; everything in the person's
- *                       folder is adopted, with no git needed (adopt.folder)
+ *                       folder is adopted, with no git needed (adopt.folder),
+ *                       except below ".sandbox"
+ * describeForSandbox(req)  the home for a sandbox: read-only, with the folder
+ *                       of its provider (req.providerId) writable in it. The
+ *                       folder is made when it is missing, and the sandbox
+ *                       starts there
  *
  * Folder names (personFolderName): a signed-in person by email, lowercased,
  * with other characters as "_" (Ada@Example.com ->
@@ -31,6 +37,7 @@
 import { execFile } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { SANDBOX_HOME_FOLDER, computeToolsSandboxWorkspaceRevision, sandboxHomeFolder, workspacePersonFolderName } from "pilotswarm-sdk";
 import { probeOutOfProcess } from "./provider.mjs";
 import { MARKER_FILE } from "./repo-service.mjs";
 
@@ -40,20 +47,13 @@ export const DEFAULT_HOME_SEED = path.join(HERE, "seed", "home");
 
 const ADOPT_ALL = Object.freeze({ agents: true, skills: true, instructions: true, folder: true });
 
-/** The folder name of a session's person (see the header). */
+/** The folder name of a session's person (delegates to the single SDK canonical helper). */
 export function personFolderName(owner, isSystem) {
-    if (isSystem || !owner || owner.provider === "system") return "_system";
-    if (owner.provider === "anonymous") return "_anon";
-    const email = typeof owner.email === "string" ? owner.email.trim().toLowerCase() : "";
-    const raw = email || `${owner.provider}-${owner.subject}`.toLowerCase();
-    let name = raw.replace(/[^a-z0-9._-]/g, "_").replace(/_+/g, "_").slice(0, 128);
-    // "_..." is reserved (_anon, _system); ".", ".." and hidden names are not folders for people.
-    if (!name || name.startsWith("_") || name.startsWith(".")) name = `u${name}`;
-    return name;
+    return workspacePersonFolderName(owner, Boolean(isSystem));
 }
 
 // Makes <root>/<folder> and copies the starter files into it without
-// replacing anything that is there. Prints {"made":true|false}.
+// replacing anything that is there. Prints {"made":true|false,"kind":"folder"|"link"|"file"}.
 const MAKE_SCRIPT = `
 const fs = require("fs"), path = require("path");
 const [root, folder, seed] = process.argv.slice(1);
@@ -70,16 +70,40 @@ const copy = (from, to) => {
   }
 };
 if (made && seed) copy(seed, target);
-process.stdout.write(JSON.stringify({ made }));
+const stat = fs.lstatSync(target);
+process.stdout.write(JSON.stringify({ made, kind: stat.isDirectory() ? "folder" : stat.isSymbolicLink() ? "link" : "file" }));
 `;
 
 function makePersonFolder(rootPath, folder, seedDir, timeoutMs) {
+    return runInChild(MAKE_SCRIPT, [rootPath, folder, seedDir ?? ""], timeoutMs);
+}
+
+function runInChild(script, args, timeoutMs) {
     return new Promise((resolve) => {
-        execFile(process.execPath, ["-e", MAKE_SCRIPT, rootPath, folder, seedDir ?? ""], { timeout: timeoutMs, killSignal: "SIGKILL" }, (error, stdout) => {
+        execFile(process.execPath, ["-e", script, ...args], { timeout: timeoutMs, killSignal: "SIGKILL" }, (error, stdout) => {
             if (error) return resolve({ ok: false, message: error.killed ? `no answer within ${timeoutMs} ms` : String(error.message ?? error).split("\n")[0] });
             try { resolve({ ok: true, ...JSON.parse(String(stdout || "{}")) }); } catch { resolve({ ok: false, message: "unreadable answer" }); }
         });
     });
+}
+
+// Makes <base>/<part>/<part>... and looks at each part before it goes on: a part that is a link would make the next one
+// somewhere else. Prints {"kind":"folder"}, or the first part that is none: {"kind":"link"|"file","at":".sandbox"}.
+const MAKE_FOLDERS_SCRIPT = `
+const fs = require("fs"), path = require("path");
+const [base, folder] = process.argv.slice(1);
+let at = "", answer = { kind: "folder" };
+for (const part of folder.split("/")) {
+  at = at ? at + "/" + part : part;
+  try { fs.mkdirSync(path.join(base, at)); } catch (e) { if (e.code !== "EEXIST") throw e; }
+  const stat = fs.lstatSync(path.join(base, at));
+  if (!stat.isDirectory()) { answer = { kind: stat.isSymbolicLink() ? "link" : "file", at }; break; }
+}
+process.stdout.write(JSON.stringify(answer));
+`;
+
+function makeSandboxFolder(home, folder, timeoutMs) {
+    return runInChild(MAKE_FOLDERS_SCRIPT, [home, folder], timeoutMs);
 }
 
 /**
@@ -96,6 +120,10 @@ function makePersonFolder(rootPath, folder, seedDir, timeoutMs) {
 export function createHomeProvider(options) {
     const root = { name: options.root.name, path: options.root.path };
     const statTimeoutMs = options.statTimeoutMs ?? 5_000;
+    const serviceTimeoutMs = options.serviceTimeoutMs ?? 10_000;
+    const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+    // Prefer least-privilege mintToken over hostToken for /v1/refs/mint.
+    const mintToken = options.mintToken ?? options.hostToken;
     const seedDir = options.seedDir === undefined ? DEFAULT_HOME_SEED : options.seedDir;
     const defaultExtras = [...new Set(options.defaultExtras ?? [])];
     const fail = (code, message, retryAfterMs) => ({ ok: false, code, message, ...(retryAfterMs ? { retryAfterMs } : {}) });
@@ -166,7 +194,131 @@ export function createHomeProvider(options) {
             if (probe.rel !== mine && !String(probe.rel).startsWith(`${mine}/`)) {
                 return fail("WORKSPACE_PATH_INVALID", `folder "${folder}" resolves outside ${mine}`);
             }
-            return { ok: true, path: folder ? path.join(root.path, folder) : root.path, adopt: { ...ADOPT_ALL } };
+            const at = folder ? path.join(root.path, folder) : root.path;
+            // Sandboxes can write below ".sandbox", so a session on the Worker follows no file there. By the real path: a link
+            // elsewhere in the home can lead there too.
+            const sandboxFolders = `${mine}/${SANDBOX_HOME_FOLDER}`;
+            if (probe.rel === sandboxFolders || String(probe.rel).startsWith(`${sandboxFolders}/`)) return { ok: true, path: at, sandboxWritable: true };
+            return { ok: true, path: at, adopt: { ...ADOPT_ALL } };
+        },
+
+        async describeForSandbox(req) {
+            if (req.signal?.aborted) {
+                return { ok: false, code: "WORKSPACE_UNAVAILABLE", message: "home describe was aborted", retryable: true };
+            }
+            if (!req.owner || !req.owner.provider || !req.owner.subject || req.owner.provider === "system") {
+                return { ok: false, code: "WORKSPACE_FORBIDDEN", message: "authenticated non-system owner is required for home folder", retryable: false };
+            }
+            if (req.target.lifetime !== "dedicated" || !req.target.workspace) {
+                return { ok: false, code: "WORKSPACE_NOT_FOUND", message: "home provider does not hold independent named sandboxes", retryable: false };
+            }
+            if (req.target.workspace.root !== root.name) {
+                return { ok: false, code: "WORKSPACE_NOT_FOUND", message: `root "${req.target.workspace.root}" is not served by this home provider`, retryable: false };
+            }
+            // Each sandbox provider has a folder of its own. Without its name, nobody knows which one may be written.
+            let sandboxFolder;
+            try { sandboxFolder = sandboxHomeFolder(req.providerId); } catch (error) {
+                return { ok: false, code: "WORKSPACE_FORBIDDEN", message: `the home folder needs the name of the sandbox provider (providerId): ${error?.message ?? error}`, retryable: false };
+            }
+            if (options.attach && !(await options.isMounted?.(root))) {
+                try { await options.attach(root); } catch (error) {
+                    return { ok: false, code: "WORKSPACE_UNAVAILABLE", message: `attach of root "${root.name}" failed: ${error?.message ?? error}`, retryable: true, retryAfterMs: 30_000 };
+                }
+            }
+            const person = personFolderName(req.owner, false);
+            const mine = `users/${person}`;
+            const folder = path.posix.normalize(req.target.workspace.folder ?? "");
+            if (folder !== mine && !folder.startsWith(`${mine}/`)) {
+                return { ok: false, code: "WORKSPACE_FORBIDDEN", message: `folder "${folder}" is not this owner's home folder (${mine})`, retryable: false };
+            }
+            let probe = await probeOutOfProcess(root.path, folder, statTimeoutMs);
+            if (probe.marker !== "ok") {
+                return { ok: false, code: "WORKSPACE_UNAVAILABLE", message: `home root "${root.name}" is unavailable (${probe.marker})`, retryable: true, retryAfterMs: 30_000 };
+            }
+            if (probe.folderError && folder === mine) {
+                const made = await makePersonFolder(root.path, mine, seedDir, statTimeoutMs * 2);
+                if (!made.ok) {
+                    return { ok: false, code: "WORKSPACE_UNAVAILABLE", message: `could not create ${mine}: ${made.message}`, retryable: true, retryAfterMs: 30_000 };
+                }
+                probe = await probeOutOfProcess(root.path, folder, statTimeoutMs);
+            }
+            if (probe.marker !== "ok" || probe.folderError) {
+                return { ok: false, code: "WORKSPACE_NOT_FOUND", message: `home folder "${folder}" is not available (${probe.folderError ?? probe.marker})`, retryable: false };
+            }
+            if (probe.hasSymlink) {
+                return { ok: false, code: "WORKSPACE_FORBIDDEN", message: `home folder "${folder}" traverses a symbolic link`, retryable: false };
+            }
+            if (probe.rel !== mine && !String(probe.rel).startsWith(`${mine}/`)) {
+                return { ok: false, code: "WORKSPACE_FORBIDDEN", message: `home folder "${folder}" resolves outside ${mine}`, retryable: false };
+            }
+            const whole = folder === mine;
+            // The sandbox starts in its folder, so the folder must exist before the pod mounts it.
+            const made = await makeSandboxFolder(path.join(root.path, mine), sandboxFolder, statTimeoutMs * 2);
+            if (!made.ok) {
+                return { ok: false, code: "WORKSPACE_UNAVAILABLE", message: `could not make ${mine}/${sandboxFolder}: ${made.message}`, retryable: true, retryAfterMs: 30_000 };
+            }
+            // For good: a sandbox could write where a link points.
+            if (made.kind !== "folder") {
+                return { ok: false, code: "WORKSPACE_FORBIDDEN", message: `${mine}/${made.at} is a ${made.kind}, and a sandbox needs a folder there. Rename the ${made.kind}, and try again.`, retryable: false };
+            }
+            if (!options.serviceUrl) {
+                // Refuse rather than inventing unresolvable per-process random refs.
+                return { ok: false, code: "WORKSPACE_UNAVAILABLE", message: `home root "${root.name}" requires serviceUrl to mint durable resolvable sandbox refs`, retryable: false };
+            }
+            let sourceRef;
+            try {
+                const signal = req.signal
+                    ? AbortSignal.any([req.signal, AbortSignal.timeout(serviceTimeoutMs)])
+                    : AbortSignal.timeout(serviceTimeoutMs);
+                const headers = { "content-type": "application/json" };
+                if (mintToken) headers.authorization = `Bearer ${mintToken}`;
+                const response = await fetchImpl(new URL("/v1/refs/mint", options.serviceUrl), {
+                    method: "POST",
+                    headers,
+                    body: JSON.stringify({
+                        kind: "home",
+                        rootName: root.name,
+                        relativePath: probe.rel,
+                        owner: req.owner,
+                    }),
+                    signal,
+                });
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok || !data?.sourceRef) {
+                    const code = data?.error?.code === "WORKSPACE_FORBIDDEN" ? "WORKSPACE_FORBIDDEN" : "WORKSPACE_UNAVAILABLE";
+                    return { ok: false, code, message: data?.error?.message || `ref mint failed: HTTP ${response.status}`, retryable: code === "WORKSPACE_UNAVAILABLE" };
+                }
+                sourceRef = data.sourceRef;
+            } catch (error) {
+                return { ok: false, code: "WORKSPACE_UNAVAILABLE", message: String(error?.message ?? error), retryable: true };
+            }
+            const folders = [{
+                name: "home",
+                sourceRef,
+                checkoutRef: null,
+                readOnly: true,
+                ...(whole ? { writableSubfolder: sandboxFolder } : {}),
+                required: false,
+            }];
+            const revision = computeToolsSandboxWorkspaceRevision({ folders });
+            const workspaceRef = `wsref-${sourceRef.slice(4)}`;
+            return {
+                ok: true,
+                workspace: {
+                    workspaceRef,
+                    revision,
+                    folders,
+                    workingDirectory: { folder: "home", relativePath: whole ? sandboxFolder : "" },
+                },
+                folderSpecs: [{
+                    name: "home",
+                    root: root.name,
+                    folder: probe.rel,
+                    required: false,
+                    isWorking: true,
+                    home: true,
+                }],
+            };
         },
     };
 }

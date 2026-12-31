@@ -14,14 +14,19 @@
  * Keep this list aligned with the real runtime metadata regression. It covers the
  * default tool-initialization surface and the three 1.0.112 additions that
  * PilotSwarm intentionally excludes until they have an explicit product design.
+ *
+ * The model is scripted: the validator runs in the real Copilot CLI before the
+ * first model request, and the scripted endpoint records the tools of that request.
  */
 
 import { describe, it, beforeAll } from "vitest";
 import { createTestEnv, preflightChecks } from "../helpers/local-env.js";
 import { withClient } from "../helpers/local-workers.js";
 import { assert, assertEqual } from "../helpers/assertions.js";
+import { answersFor, useScriptedModel } from "../helpers/scripted-suite.mjs";
 
 const TIMEOUT = 60_000;
+const model = useScriptedModel(import.meta.url, { respond: answersFor({ "single word: hello": [{ content: "hello" }] }) });
 
 const SDK_BUILT_IN_TOOL_NAMES = [
     "bash",
@@ -103,10 +108,11 @@ describe.concurrent("Tool name collisions with Copilot SDK built-ins", () => {
                     );
 
                     console.log(`  Response: "${response}"`);
-                    assert(
-                        response && !/conflicts with a built-in tool/i.test(response),
-                        "Send must not surface SDK collision error",
-                    );
+                    assertEqual(response, "hello", "Send must not surface SDK collision error");
+                    const [request] = model().sessionRequests("single word: hello");
+                    const offered = new Set(request.body.tools.map((tool) => tool.function.name));
+                    const missing = toolNames.filter((name) => !offered.has(name));
+                    assertEqual(missing.join(", "), "", "the model request carries every worker tool");
                 });
             } finally {
                 await env.cleanup();

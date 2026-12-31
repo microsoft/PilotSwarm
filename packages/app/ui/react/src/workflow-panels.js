@@ -541,6 +541,7 @@ export function WorkflowAgentLog({ log, failed = null, onMore = null, nodeId = n
         log.more && onMore ? h("button", { type: "button", className: "ps-mini-button", "data-action": "older-visits", onClick: onMore }, "Show older visits") : null,
         !log.more && log.partial ? h("p", { className: "ps-wf-muted" }, "Older visits not loaded. ",
             onOlderVisits ? h("button", { type: "button", className: "ps-link-button", "data-action": "older-executions", onClick: onOlderVisits }, "Load older visits") : null)
+            : !log.more && log.pruned ? h("p", { className: "ps-wf-muted" }, "Older visits pruned.")
             : null);
 }
 

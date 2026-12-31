@@ -24,6 +24,7 @@ import { randomUUID, createHash } from "node:crypto";
 import pg from "pg";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { openWorkflowStore } from "../helpers/workflow-request-fixture.js";
+import { WAITS_ON_LOCK_OF_1 } from "../helpers/lock-waits.mjs";
 import { saveSessionWorkflowDefinition, startSessionWorkflowDefinition } from "../../src/workflow/session-definitions.ts";
 import { WORKFLOW_INBOX_LIMITS } from "../../src/workflow/service.ts";
 
@@ -112,9 +113,10 @@ describe("FB-028: a typed input that loses a deadlock is retried, not failed bac
             // barrier either: the suite runs test files concurrently against one database, so another file's lock
             // released it early, the blocker took the parent row first, and acceptInput then waited on the parent
             // with no cycle at all until its 10 s lock_timeout fired. pg_blocking_pids asks the only question that
-            // matters here - is someone waiting for a row MY blocker holds.
+            // matters here - is someone waiting for a row MY blocker holds. (Its raw answer also names another file's CREATE
+            // INDEX CONCURRENTLY, if that started while a statement of the blocker ran: see lock-waits.mjs.)
             const blockedNow = async () => (await pool.query(
-                `SELECT count(*)::int AS n FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))`, [blockerPid]
+                `SELECT count(*)::int AS n FROM pg_stat_activity WHERE ${WAITS_ON_LOCK_OF_1}`, [blockerPid]
             )).rows[0].n;
             const waitingAt = Date.now();
             while (await blockedNow() === 0) {

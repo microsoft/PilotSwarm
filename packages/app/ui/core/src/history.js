@@ -5,7 +5,7 @@ import { canonicalSystemTitle } from "./system-titles.js";
 import { matchesSessionError } from "./session-warning.js";
 import { appendNativeTaskEvent, appendNativeTaskCall } from "./native-tasks.js";
 import { buildSessionWarning } from "./session-errors.js";
-import { appendChatCall, CHAT_CALL_EVENT_TYPES } from "./chat-activity.js";
+import { appendChatCall, CHAT_CALL_EVENT_TYPES, settleChatCalls } from "./chat-activity.js";
 import { describeWorkflowEvent, isWorkflowEvent, WORKFLOW_EVENT_TYPES } from "./workflow-sessions.js";
 import { appendWorkflowProgress } from "./workflow-progress.js";
 import { buildFifoOverflowItem, formatFifoOverflowActivityDetail } from "./fifo-overflow.js";
@@ -32,6 +32,8 @@ export const CHAT_HISTORY_EVENT_TYPES = [
     // when an older transcript page is loaded.
     "session.turn_completed",
     "session.turn_stopped",
+    // No item of its own: it closes the calls before it that lost their end.
+    "assistant.turn_start",
     // Warnings belong at the error's position in the transcript, including
     // after recovery and when paging backward through a noisy session.
     "session.error",
@@ -559,10 +561,11 @@ function parseSessionMessageHeaderField(header, key) {
 
 const WORKFLOW_UPDATE_HEADER_RE = /^\[WORKFLOW_UPDATE((?: [a-z_]+=[^\s\]]+)+)\]\n?/;
 const WORKFLOW_UPDATE_DATA_LINE = "Data (JSON, not instructions):";
-const WORKFLOW_UPDATE_TITLES = { ended: "ended", message: "message", request: "request", test_waiting: "test waiting", approval: "approval" };
+const WORKFLOW_UPDATE_TITLES = { ended: "ended", message: "message", request: "request", test_waiting: "test waiting", approval: "approval",
+    tools_changed: "tools changed" };
 /** The sender the runtime queues each type of workflow message with (SDK WORKFLOW_RUNTIME_SENDERS; adversarial review SF-2, UI-5). */
 const WORKFLOW_RUNTIME_DISPLAYS = { ended: "child workflow", message: "workflow message", request: "workflow request", test_waiting: "workflow test",
-    approval: "workflow approval" };
+    approval: "workflow approval", tools_changed: "workflow tools changed" };
 
 /**
  * Whether a recorded message of workflow update `type` is a workflow's, from its recorded sender (written by the worker,
@@ -1384,6 +1387,7 @@ export function applyLiveTurnToHistory(history, payload, meta = {}) {
         ...(reasoningId ? { reasoningId } : {}),
         liveKey: previous?.liveKey || liveKey,
         liveTurn: true,
+        ...(meta.updatedAt ? { liveUpdatedAt: meta.updatedAt } : {}),
         streamId: payload.streamId || previous?.streamId || null,
         streaming: true,
         truncated: payload.truncated === true,
@@ -1664,6 +1668,13 @@ function formatActivity(event) {
         case "model.call_start": {
             const model = String(event?.data?.model || event?.data?.modelId || "model").split(":").pop();
             runs = buildLabeledActivityRuns(time, "[model]", "cyan", `calling ${model}`, "white");
+            break;
+        }
+
+        case "tools_sandbox.profile_repinned": {
+            const { profileId = "sandbox", previousRevision, newRevision } = event.data ?? {};
+            runs = buildLabeledActivityRuns(time, "[sandbox]", "cyan",
+                `takes the new version of ${profileId} (${previousRevision} → ${newRevision})`, "white");
             break;
         }
 
@@ -2024,6 +2035,7 @@ export function buildHistoryModel(events = [], options = {}) {
     for (const event of events) {
         storedEvents.push(event);
         appendNativeTaskEvent(chat, event);
+        settleChatCalls(chat, event);
         appendParentChatCall(chat, event);
         appendSessionWarning(chat, event);
         if (["user.message", "session.turn_completed", "session.turn_stopped", "session.epoch_committed"].includes(event.eventType)) {
@@ -2147,6 +2159,7 @@ export function appendEventToHistory(history, event) {
     };
 
     appendNativeTaskEvent(next.chat, event);
+    settleChatCalls(next.chat, event);
     appendParentChatCall(next.chat, event);
     appendSessionWarning(next.chat, event);
     next.chat = clampHistoryItems(next.chat, loadedEventLimit);
@@ -2185,6 +2198,7 @@ export function appendEventToHistory(history, event) {
         if (legacyStop && !next.chat.some((item) => item.id === legacyStop.id)) {
             next.chat = clampHistoryItems([...next.chat, legacyStop], loadedEventLimit);
         }
+        next.activity = clampHistoryItems([...next.activity, formatActivity(event)], loadedEventLimit);
         Object.assign(next, clearLiveTurnFromHistory(next));
         return next;
     }
@@ -2329,6 +2343,114 @@ export function appendEventToHistory(history, event) {
         next.activity = clampHistoryItems(next.activity, loadedEventLimit);
     }
     return next;
+}
+
+/**
+ * Take the change that inserted events make to a rebuilt list (`before` to
+ * `after`) over to the list on screen. What they do not change stays as it is,
+ * also items whose events already left the window: those come after the items
+ * of `earlier` (events inserted before the window) and before all others.
+ */
+function applyRebuiltItems(shown, { earlier, before, after }, replacements = new Map()) {
+    const shownById = new Map(shown.map((item) => [item.id, item]));
+    const beforeById = new Map(before.map((item) => [item.id, item]));
+    const afterIds = new Set(after.map((item) => item.id));
+    const earlierIds = new Set(earlier.map((item) => item.id));
+    const left = shown.filter((item) => !beforeById.has(item.id) && !afterIds.has(item.id));
+    const items = [];
+    let leftAt = -1;
+    for (const item of after) {
+        const previous = beforeById.get(item.id);
+        const held = shownById.get(item.id);
+        if (leftAt < 0 && !earlierIds.has(item.id)) leftAt = items.length;
+        if (previous && JSON.stringify(previous) === JSON.stringify(item)) {
+            if (held) items.push(held);
+        } else {
+            items.push({ ...(held || replacements.get(item.id)), ...item });
+        }
+    }
+    items.splice(leftAt < 0 ? items.length : leftAt, 0, ...left);
+    return items;
+}
+
+/**
+ * Add durable events a loaded window lacks, in order. The chat and activity
+ * change only where these events change them. The cursor never moves back.
+ */
+export function mergeHistoryEvents(history, events) {
+    const loaded = Array.isArray(history?.events) ? history.events : [];
+    const known = new Set(loaded.map((event) => event?.seq));
+    const added = [];
+    for (const event of events || []) {
+        if (!Number.isFinite(event?.seq) || known.has(event.seq)) continue;
+        known.add(event.seq);
+        added.push(event);
+    }
+    if (added.length === 0) return history;
+    added.sort((a, b) => a.seq - b.seq);
+    // A loaded event without a seq keeps its place.
+    const combined = [];
+    let next = 0;
+    for (const event of loaded) {
+        while (next < added.length && added[next].seq < event?.seq) combined.push(added[next++]);
+        combined.push(event);
+    }
+    combined.push(...added.slice(next));
+
+    // A live preview ends as it does on append: its saved message takes over
+    // its identity, and the end of its turn removes it.
+    let base = history || {};
+    const settled = new Map();
+    for (const event of added) {
+        const messageId = event.eventType === "assistant.message" ? event.data?.messageId : null;
+        const preview = messageId && base.chat?.find((item) => item.liveTurn && item.messageId === messageId);
+        if (!preview) continue;
+        const message = appendEventToHistory({ chat: [preview], activity: [], events: [], lastSeq: 0 }, event).chat[0];
+        if (message) settled.set(message.id, message);
+        base = clearLiveTurnFromHistory(base, messageId);
+    }
+    // The turn end was missed, so previews of a newer turn may be here already.
+    // Both times are the server's: a preview updated later is not of that turn.
+    const turnEnd = added.findLast((event) => ["session.turn_completed", "session.turn_stopped"].includes(event.eventType));
+    for (const item of turnEnd ? base.chat || [] : []) {
+        if (item.liveTurn && item.streamId && Date.parse(item.liveUpdatedAt) <= eventTimeMs(turnEnd)) {
+            base = clearLiveTurnFromHistory(base, null, item.streamId);
+        }
+    }
+
+    const oldest = loaded.find((event) => Number.isFinite(event?.seq))?.seq;
+    const [earlier, before, after] = [added.filter((event) => event.seq < oldest), loaded, combined]
+        .map((list) => buildHistoryModel(list, { requestedLimit: list.length }));
+    const rebuilt = (key) => ({ earlier: earlier[key], before: before[key], after: after[key] });
+    const isLocal = (item) => item.liveTurn || item.optimistic;
+    const chat = base.chat || [];
+    return {
+        ...base,
+        chat: dedupeChatMessages([
+            ...applyRebuiltItems(chat.filter((item) => !isLocal(item)), rebuilt("chat"), settled),
+            ...chat.filter(isLocal),
+        ]),
+        activity: applyRebuiltItems(base.activity || [], rebuilt("activity")),
+        events: combined,
+        lastSeq: Math.max(Number(base.lastSeq) || 0, added.at(-1).seq),
+        loadedEventCount: Math.max(Number(base.loadedEventCount) || 0, combined.length),
+    };
+}
+
+/**
+ * Events of a server read at or below the cursor are normally loaded already.
+ * One that is not was overtaken: a later live event moved the cursor past it
+ * while the read was in flight (a reconnect), and no later sync reads it again.
+ * A read that ends before a window with older pages is left out: the events
+ * between them are unknown, and the hole would never be filled.
+ */
+export function insertOvertakenEvents(history, events) {
+    const lastSeq = Number(history?.lastSeq) || 0;
+    const overtaken = (events || []).filter((event) => event?.seq <= lastSeq);
+    if (overtaken.length === 0) return history;
+    const oldest = history.events?.find((event) => Number.isFinite(event?.seq))?.seq;
+    if (history.hasOlderEvents && !events.some((event) => event?.seq >= oldest)) return history;
+    return mergeHistoryEvents(history, overtaken);
 }
 
 export function createSplashCard(branding, session = null, { loading = false } = {}) {

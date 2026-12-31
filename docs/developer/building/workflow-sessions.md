@@ -434,8 +434,9 @@ A stop that lets started nodes finish reads **Stopped**; **Cancel now** reads
 
 A session owns named **Workflow Definitions**; each save is a new, immutable
 **revision** (1, 2, 3) that records who saved it (`by the session`, `by <person>`)
-and the revision it was based on. A Workflow runs the revision it
-started with; a later save never changes it. The session changes, starts and deletes its own definitions with its
+and the revision it was based on. A save never changes a running Workflow.
+Only [tool readmission](#tool-changes) can select a compatible revision in place.
+The session changes, starts and deletes its own definitions with its
 `workflow_definition` tool (`delete` refuses package definitions with
 `DEFINITION_LOCKED` and active Workflows — or active Workflows of the session,
 including spawned child Workflows and parallel lanes, whose running revision
@@ -988,7 +989,7 @@ states:
 | Inputs | `inputs.schema` is a JSON Schema 2020-12 document. A start whose inputs do not match is refused. |
 | Size limits | YAML and a state's output at most 256 KiB. Carry at most 64 KiB; the combined `{ carry, result }` at most 256 KiB of canonical UTF-8 JSON. An oversized wrapper fails the receiver with `invalid_input` before input mapping. Store larger data as a fact or artifact and pass its key. The `workflow-limits` skill lists every limit a run meets. |
 | Child results | A child's `WorkflowEnded@1` carries its whole output up to 195,584 bytes (outputs from about 16 KiB up used to arrive as metadata only, `outputTruncated: true`). The received value, passed on as is with a carry of up to 64 KiB, fits the next state's 256 KiB input; the next state's own input mapping and later limits are still checked as usual. A fan-out parent that passes whole outputs on can fail a parallel join (256 KiB, `invalid_output`), a collecting script's output (256 KiB), a `send` (16 KiB, `invalid_input`) or its run output (256 KiB). Keep only what you need from each child; a script reads the whole result with `child_workflows` `read` `full_output: true`. Saving warns `WORKFLOW_ENDED_WHOLE_OUTPUT` (`compiler.ts` `warnWholeChildOutputs`) when a whole output reaches a `send` or `request` message, a branch output joined with others, or (two or more) a root terminal's output with no mapping in between: through waits with no `input:` or carry, and through `${states.<receive>.output}` of a single-contract receive. |
-| Run limits | `limits.maxNodeExecutions` (default 1,000, at most 10,000) bounds the visits of a run, so a loop cannot run forever. `limits.timeoutSeconds` is an optional deadline of up to 30 days. |
+| Run limits | `limits.maxNodeExecutions` (default 1,000, at most 10,000) bounds the visits of a run. A definition may set it to `unlimited` only when it uses `script`, `wait`, `decision`, `messaging` send and receive, and `terminal` states. Such a run deletes older step visits, keeps the newest 500 and keeps its inputs for 24 hours, or longer while the Workflow that sent one does not know that it arrived. `limits.timeoutSeconds` is an optional deadline of up to 30 days. |
 
 The `workflow-reference` skill has every field of every state type. A type
 the compiler does not know is refused with the types it takes and, when one
@@ -1148,8 +1149,8 @@ captured defaults; or pass `"none"` to remove the record and defaults. Real-agen
 test runs use `"none"`. Nodes cannot call `set_session_workspace`. The captured
 workspace stays fixed if the parent navigates to another folder or the
 deployment's default folders change. A terminal or deleted parent,
-revoked capability, changed tool schema or changed package binding stops later
-tool calls. A named parent's agent identity supplies the same authorization
+revoked capability or changed package binding can stop later tool calls.
+See [Tool changes](#tool-changes) for schema changes. A named parent's agent identity supplies the same authorization
 context; the child session remains the source of execution events and facts.
 
 Parent policies and tools that exist only as in-memory callbacks cannot be
@@ -1309,6 +1310,74 @@ start after a catalog/start interruption. A different definition or owner
 conflicts; a completed run does not restart. There is no automatic sweep for
 a pending creation that is never retried.
 
+## Tool changes
+
+Start records each admitted input contract. A tool description, schema title,
+example or comment can change without stopping a run. The run logs the edit
+without notifying the coordinator. Adding an optional property, widening an
+enum or adding another tool to a deployment agent does not stop a call.
+An added tool does not enter the grant automatically.
+
+If a called tool loses a property, requires another property, changes a type
+or narrows an enum, the worker refuses that call with `WORKFLOW_TOOL_CHANGED`.
+Removal of a granted deployment tool also pauses the run. The script or agent
+visit ends as `tool_changed`. Catching the error cannot take a failure route.
+An old grant may have only a full schema hash. The worker still accepts
+the seven known native description changes from 1.0.83 to 1.0.112.
+For other mismatches it reports unknown details rather than guessing the old schema.
+
+The coordinator gets one `tools_changed` notice per pause. It names the run,
+step, changes, removed tools and affected steps. Dynamic calls may have only
+possible matches. For a notice larger than the queue limit, follow its
+`read` arguments with `read_workflow`. The original `execution.toolChange`
+is available by `execution_id` even after readmission. If delivery failed and
+the owner already readmitted the run, the late notice reports that decision.
+
+**A retry starts the interrupted step again. Earlier calls in that step
+can repeat their side effects.** Check those effects before proceeding.
+Finished steps, variables and the pinned workspace stay in place. A retry
+gets a new execution ID but does not spend an extra visit or step.
+
+If another parallel script or agent still holds the old grant, `readmit`
+returns `WORKFLOW_TOOLS_UNAVAILABLE`. Retry the same request after it finishes.
+The run stays paused. Completed siblings do not repeat. If two visits report
+changes during the same pause, one readmission retries both.
+
+A nested Workflow inherits its immediate parent Workflow's grant at Start.
+Readmission refreshes only tools that parent still grants from the same
+provider. It cannot add a tool held by the coordinator alone.
+
+| Decision | Coordinator action |
+|---|---|
+| No change in behavior | Call `update_workflow` with `operation: readmit`, `workflow_id`, a new `operation_id`, `pause_id` and `reason`. |
+| Same behavior, new argument name | Save the edited definition. Include its `revision` in `readmit`. Only the interrupted script or inline prompt and version label may change. |
+| Different outputs, decisions, routes, side effects or destinations | Send `readmit` with `needs_owner: true`, the proposed revision if any and a reason. Explain the change and ask the owner. |
+| Job no longer wanted | Stop the run. |
+
+For `needs_owner`, the owner can reply `approve readmit <pause_id>` in the
+coordinating session. The coordinator then calls `readmit` in that turn.
+Only the owner can request readmission in the portal, and only for
+`tool_changed` or `needs_owner`. Agent-step subtrees still take only human
+pause, stop and cancel. A portal request waits for the coordinator's worker
+to check its current grant. The same owner check applies to an MCP
+`update_workflow` request with `operation: readmit`, `operation_id`,
+`pause_id`, `reason` and an optional `revision`. Requests sent on behalf of
+an agent cannot supply owner consent. `resume` cannot bypass a tool pause.
+
+`read_workflow` shows `run.pauseReason`, `run.toolPause` and `run.toolAudit`.
+Each readmission records who acted, when, why and the per-tool changes.
+If the coordinator cannot take a turn, the pause remains visible. Ending the
+parent still cancels the run. A changed owner cannot readmit it.
+
+Only these two pauses stop the run timeout. Readmission restores the remaining
+duration. Ordinary pauses and timers on already admitted steps keep counting.
+
+**First upgrade:** upgrade all workers serving these runs before changing
+contracts or readmitting. An unmodified worker can still fail the step.
+Older controllers hand off to the new controller at their next continuation.
+Later builds that support this protocol can serve compatible calls together.
+This does not pin worker code or detect changes inside a handler.
+
 ## Re-running from a step
 
 A re-run starts a new Workflow from an ended one (the source). The steps
@@ -1345,7 +1414,8 @@ The surfaces take the same arguments:
   ended (never `supply`). A reused `spawn` whose child was cancelled when the
   source ended moves the cut back to that `spawn` (or its `parallel` step),
   and every step after it runs again.
-- A re-run carries only unread messages. To keep a message a step already
+- A re-run carries only unread messages, and none that is older than 24
+  hours. To keep a message a step already
   received, re-run from the step after it.
 - Answered approvals before the cut are reused only by the owner starting
   directly (`403 RERUN_APPROVAL_REUSED` for an agent session, a call with
@@ -1769,7 +1839,7 @@ poll:
 This is a design principle, not a missing feature.
 
 - A session's parent is set when the session is created. No update changes it (`cms.ts:258-281` has no parent field).
-- A Workflow's definition, inputs, owner, parent and tool grant are fixed at its first Start (see [Starting a workflow](#starting-a-workflow)). The parent is recorded then in the Workflow's definition, in its tool grant and in each agent step's record, and none of these is updated (`workflow/store.ts:2557-2563, 3972-3979`; `workflow/service.ts:810`).
+- Start fixes the inputs, owner and parent. Only [tool readmission](#tool-changes) can replace the effective grant or move the run to a compatible revision.
 - A Workflow's tools are its parent's tools, captured at Start (`session-manager.ts:3862-3896`). Each tool call checks the parent again: a parent that is missing, deleted or ended stops the call (`session-manager.ts:3906-3915`).
 - With the agent tools, the parent session and every session above it in the same owner's tree read and control a Workflow, and its own agent step and that step's sub-agents read it (`workflow/access.ts`; the table in [The model: a Workflow belongs to its session](#the-model-a-workflow-belongs-to-its-session)). `read_workflow` and `update_workflow` refuse every other session. A person can do both, in the portal or through the management API.
 - A start key is scoped to the session that starts, so a new session cannot adopt a Workflow by its key.
@@ -1836,6 +1906,81 @@ started (`WORKFLOW_SCRIPTS_DISABLED`, naming the setting), and the agent's
 guidance says so. A person's save or Start through the portal or MCP is
 refused the same way when that process turns scripts off too; when only the
 workers do, such a run fails at its first script node, with the setting named.
+
+A session with a sandbox adds one more check (`workflow/sandbox-scripts.ts`):
+each new Start of a definition with a script node asks the provider for
+`supportsScripts`, for the version that will run. `false` refuses the Start
+(`WORKFLOW_SCRIPTS_NOT_IN_SANDBOX`, HTTP 422) before anything is written. A
+repeated request is answered from its receipt. If the host has no such provider,
+or the provider does not answer, the script node reports the problem when it runs.
+A paused run needs a sure answer (`resume`, `readmit`): `false` and no answer
+(`WORKFLOW_SANDBOX_UNKNOWN`, HTTP 503) leave it paused. For a readmission that a
+person asks for, the portal refuses only `false`, and the Worker that applies it
+asks again. So a portal without the provider of the sandbox cannot resume such a
+run; the agent of the session can. The answer counts only for the run as it was
+then: if it changed, `resume` asks again, at most three times (`RUN_CHANGED`, HTTP
+409). A repeated `resume` with the same operation ID gets its first answer without
+a question.
+
+The scripts of such a run start as the orchestration `workflow-sandbox-script`,
+not as `workflow-effect`. Its activity uses the Workflow's session as its
+Duroxide session key, so one Worker runs all scripts of that Workflow, also at
+the same time, while it lives. This decides the place only; it is no lock. If
+the same Worker gets a step a second time, that delivery takes the answer of the
+first one. After the answer `{ kind: "wait" }`, the orchestration asks again after
+a durable timer (1, 2, 4, 8, 15, then 30 seconds), so a waiting script takes no
+activity slot.
+
+`workflow/sandbox-runner.ts` runs one attempt: it ends older attempts of the step
+with proof, and takes a place in the sandbox. It looks once more for calls of older
+attempts and ends them. Then the database admits the attempt (`store.enterScript`
+with `after` and `leaseEpoch`), and the script gets answers to its requests. The
+second look finds what a lost Worker wrote before this one had the channel.
+Nothing is resumed. A lost attempt answers `wait`, and the next activity starts
+the next one, at most three for a step. An old attempt starts no tool
+and stores no result (`completeNode` with `attempt`). The database writes a call only
+while the step waits and has this attempt (`workflowStep`). A tool that runs on the
+Worker has no such row: `store.readScriptAttempt` is asked directly before it starts.
+What was admitted before the claim can still have its effect a moment later.
+Each outcome carries its attempt, also a pause after a tool change
+(`pauseForToolChange`) and a failure before the first attempt. The time of the
+step limits everything, also the opening of the tools and the timer after `wait`.
+An answer without an attempt, for example a failed activity, never decides the
+step: the orchestration asks again. After 70 minutes of such waits, no attempt can
+still be right, and the step fails with the last error. An execution gives its
+slot back at the latest two minutes after the end of the time of its step, also if
+the sandbox or the database does not answer.
+
+Only the start of a step and the end of a run may take the sandbox channel of the
+Workflow, and each takes it once. The start takes it only while the step waits and has
+no newer attempt than the one that this execution saw. Its order to end the calls of
+older attempts has the same condition, and never names a newer call. A running script gives its own epoch with each
+tool call, end and read. If the channel has another epoch, also a newer one of
+the same Worker, it gets `STALE_EPOCH`.
+
+A step succeeds only with the proof that nothing of its script is left
+(`endOwn`). After a failure, a timeout or a cancellation, it keeps that result, and an
+error names what is left. The activity `collect` orders the end of all open commands of
+a decided step (`store.stepsWithOpenCommands`), and answers its result as `held` while
+one is open. The controller 1.5.0 holds it only if it leads to another step. If an
+end has a wrong output, that error waits in the same way before the catch-all step. It asks
+again after 1, 2, 4, 8, 16 and then at most 30 seconds.
+
+Who runs the command ends it. If that Worker is gone, the Cleanup Workflow does: a call
+with a result at once, one without a result a minute after the order. A deployment
+without the Cleanup Workflow (`disableManagementAgents`) then holds the run until its
+deadline, a Stop or a cancel. What is left after the run, `endRunScripts` ends, and what
+is older than 70 minutes the Cleanup Workflow ends. The end of an open call of a tool
+server can end the server that parallel scripts share. So it waits for their calls.
+Commands of the shell wait for nobody.
+
+If the sandbox refuses the agent or the child Workflow of a step for good (not
+`retryable`), the step fails at once with `unavailable`.
+
+All of them close a row by one rule (`rowAfter`): while its process runs, the row stays
+open. A write without
+a result becomes `unknown`, also when its process is gone. The model is
+`docs/formal/tools-sandbox/ToolsSandboxScript.tla`.
 
 `cron` and `cron_at` (stage 2.5, PR 235 `4b0ac3ca`): where the workers run
 scripts, `cron` says it wakes the agent only for work that
@@ -2027,6 +2172,12 @@ Each running script state holds one of the worker's activity slots
 (`PILOTSWARM_WORKER_CONCURRENCY`, 2 by default) for as long as its script
 runs, and agent turns use the same slots. Raise the setting, or keep scripts
 short, when workflows run beside busy agents.
+
+Scripts in a sandbox use at most two thirds of the slots of a worker, rounded
+down, and at least one (`activitySlots` of `registerWorkflow`): 8 of 12, 2 of 3,
+1 of 2. A session is bound to its worker, so its agent would otherwise wait until
+the scripts end. The next script gets the answer `wait`, as with a full sandbox,
+and holds no slot. Its wait counts for the time of its step.
 
 Size the slots for parallel states too. Each branch that runs a script holds
 a slot until the script ends. The controller's own steps (collecting results,

@@ -108,7 +108,7 @@ function planFor(query, decision = false) {
  * `rerunDone`: #3 is there from the start. `holdStart`: a promise each Start's answer waits for. `planFault`: a function of a
  * plan read's query giving what its answer waits for (`wait`, a promise) and whether it then fails with 502 (`fail`).
  */
-async function routeRerun(page, { rerunDone = false, decision = false, rerunActive: active = false, rerunPaused = false, rerunFailed = null, tallStart = false } = {}) {
+async function routeRerun(page, { rerunDone = false, decision = false, rerunActive: active = false, rerunPaused = false, rerunFailed = null, tallStart = false, activeForSeconds = 7_380 } = {}) {
     // `rerunPaused`: #3 runs, paused (a person may resume and stop it).
     const rerunActive = active || rerunPaused;
     const revision = (number, actor) => ({ definitionId: "def-pc", revision: number, valid: true, semver: `1.${number - 1}.0`, yamlSha256: `y${number}`,
@@ -230,7 +230,7 @@ async function routeRerun(page, { rerunDone = false, decision = false, rerunActi
                 outcome: "ok", resultKind: "business", reusedFrom: { workflowId: W2, runId: `run-${W2}`, executionId: `nx-${stateId}-1` } }) });
             return [
                 // An active #3 has run for 2 h 03 min (the longest elapsed time a phone's chip shows).
-                { sessionId: W3, seq: 1, eventType: "workflow.started", createdAt: at(rerunActive ? -7_380 : 0, t3), data: { runId: `run-${W3}`, mode: "live", revision: 3,
+                { sessionId: W3, seq: 1, eventType: "workflow.started", createdAt: at(rerunActive ? -activeForSeconds : 0, t3), data: { runId: `run-${W3}`, mode: "live", revision: 3,
                     definitionHash: `h-${W3}`, irSha256: "ir", name: "provision-cluster", version: "1.2.0", initial: "validate", states: STATES } },
                 reused("validate", 2), reused("plan", 3),
                 { sessionId: W3, seq: 4, eventType: "workflow.state_supplied", createdAt: at(1, t3), data: data("provision", { outcome: state.supplied.outcome,
@@ -2594,6 +2594,33 @@ for (const [sizeName, size, touch] of HEADER_SIZES) {
             await context.close();
         });
     }
+}
+
+// A Workflow that started on another day shows its date too ("2026-12-26 23:10:32"): the clock gives way, so the row stays
+// inside the pane, and "Rev 3", the time taken and the buttons stay whole. (The tests above start theirs two hours ago: that
+// is another day only from midnight to about 02:05.)
+for (const [sizeName, size, touch] of HEADER_SIZES.filter(([name]) => ["1440x900", "800x1000"].includes(name))) {
+    test(`header (${sizeName}): the start of a Workflow of another day gives way, and nothing runs sideways`, async ({ browser }) => {
+        const context = await browser.newContext({ viewport: size, hasTouch: touch, isMobile: touch });
+        const page = await context.newPage();
+        await routeRerun(page, { rerunDone: true, rerunActive: true, activeForSeconds: 90_000 });
+        const main = await openWorkflow(page, 3);
+        const bar = main.locator(`.ps-wf-body[data-session-id="${W3}"] > .ps-wf-bar.is-run`);
+        await expect(bar.locator(".ps-wf-bar-clock")).toHaveText(/\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+        await page.waitForTimeout(300);
+        const rows = await headerRows(main);
+        expect(rows, `${sizeName}: the Workflow's header (wide: ${rows.wide.join(", ")})`).toMatchObject({ headOneLine: true, secondOneLine: true, secondUnderHead: true, sideways: false });
+        const parts = await bar.evaluate((row) => {
+            const box = (selector) => { const r = row.querySelector(selector).getBoundingClientRect(); return { left: r.left, right: r.right, width: r.width }; };
+            const [rev, clock, took, actions] = [".ps-wf-bar-rev", ".ps-wf-bar-clock", ".ps-wf-bar-took", ".ps-wf-bar-actions"].map(box);
+            return { inOrder: rev.right <= clock.left + 1 && clock.right <= took.left + 1 && took.right <= actions.left + 1, clock: clock.width > 2,
+                whole: [".ps-wf-bar-rev", ".ps-wf-bar-took"].every((selector) => { const part = row.querySelector(selector); return part.scrollWidth <= part.clientWidth + 1; }),
+                inside: actions.right <= row.getBoundingClientRect().right + 1 };
+        });
+        expect(parts, `${sizeName}: "Rev 3 · clock · time taken" and the buttons`).toEqual({ inOrder: true, clock: true, whole: true, inside: true });
+        await shot(page, `header-another-day-${sizeName}`);
+        await context.close();
+    });
 }
 
 // Owner, 2026-11-30T03:17Z: controls never move between run states: Pause becomes Resume in place, and Re-run (at the

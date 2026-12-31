@@ -5,7 +5,7 @@ surface of a [PilotSwarm](https://github.com/microsoft/PilotSwarm) deployment:
 
 | Bin | What it is |
 |---|---|
-| `pilotswarm` | Headless CLI (`pilotswarm auth login\|status\|logout`, `pilotswarm agents ...`). `pilotswarm-cli` is an alias. |
+| `pilotswarm` | Headless CLI (`pilotswarm auth ...`, `pilotswarm agents ...`, `pilotswarm sandboxes ...`, `pilotswarm sessions ...`, `pilotswarm admin ...`). `pilotswarm-cli` is an alias. |
 | `pilotswarm-web` | The portal server: hosts the browser UI **and** the deployment's Web API (`/api/v1` + `/api/v1/ws`) — the single integration surface every client rides. |
 | `pilotswarm-mcp` | MCP server exposing PilotSwarm sessions/facts/models to Claude Code, Claude Desktop, Copilot CLI, VS Code, Cursor, or any MCP client. |
 
@@ -121,10 +121,26 @@ Access.
 
 ```bash
 pilotswarm-web
-# or manage auth and agent packages via the headless CLI:
+# or manage auth, agent packages, sandboxes, sessions, and host admin extensions via the headless CLI:
 pilotswarm auth status --api-url https://portal.example.com
 pilotswarm agents list --api-url https://portal.example.com
+pilotswarm sandboxes profiles --api-url https://portal.example.com
+pilotswarm sandboxes create --name build-box --profileId p17 --workspace git:cart --idempotencyKey k1
+pilotswarm sandboxes list
+pilotswarm sessions create --toolsSandbox shared:<sandboxId>
+pilotswarm sessions get <sessionId>
+pilotswarm admin list
 ```
+
+Every `pilotswarm sandboxes`, `pilotswarm sessions`, and `pilotswarm admin`
+command accepts `--json` for machine-readable output and prints the exact
+service refusal code on failure. Startup-registered host administrative
+extensions are also runnable as `pilotswarm admin <contribution-id> <operation>`
+(use `--input '<json>'` for fields whose names match global CLI flags).
+Web API mode (`--api-url`) is the standard mode; direct `--store` mode requires
+explicit `PILOTSWARM_CLI_ACTOR_PROVIDER` and `PILOTSWARM_CLI_ACTOR_SUBJECT`
+(plus `PILOTSWARM_CLI_SANDBOX_ADMIN=true` for admin operations) and has no
+host-registered providers unless supplied by the embedding process.
 
 Running `pilotswarm auth login` caches tokens so both `pilotswarm agents` and
 the MCP server work against Entra-protected deployments without further setup.

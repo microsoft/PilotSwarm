@@ -35,7 +35,7 @@ import { assert, assertEqual, assertIncludes } from "../helpers/assertions.js";
 import { createCatalog } from "../helpers/cms-helpers.js";
 import { createAddTool, TEST_GPT_MODEL } from "../helpers/fixtures.js";
 import { DURABLE_SESSION_LATEST_VERSION, DURABLE_SESSION_ORCHESTRATION_NAME } from "../../src/orchestration-registry.ts";
-import { COMPOSITION_TURN_ACTIVITY_NAMES, HANDOFF_ACTIVITY_NAMES, TURN_CONTROL_ACTIVITY_NAMES, WORKFLOW_INTAKE_TURN_ACTIVITY_NAMES } from "../../src/activity-routing.ts";
+import { COMPOSITION_TURN_ACTIVITY_NAMES, HANDOFF_ACTIVITY_NAMES, SIGNALS_TURN_ACTIVITY_NAMES, TURN_CONTROL_ACTIVITY_NAMES, WORKFLOW_INTAKE_TURN_ACTIVITY_NAMES } from "../../src/activity-routing.ts";
 
 const TIMEOUT = 180_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -146,7 +146,7 @@ async function startedInput(client, sessionId) {
  * continue-as-new cannot hide a dispatched turn.
  */
 async function scheduledTurnInputs(client, sessionId) {
-    const activityNames = [TURN_CONTROL_ACTIVITY_NAMES, WORKFLOW_INTAKE_TURN_ACTIVITY_NAMES, COMPOSITION_TURN_ACTIVITY_NAMES]
+    const activityNames = [TURN_CONTROL_ACTIVITY_NAMES, WORKFLOW_INTAKE_TURN_ACTIVITY_NAMES, COMPOSITION_TURN_ACTIVITY_NAMES, SIGNALS_TURN_ACTIVITY_NAMES]
         .flatMap(names => [names.runTurn, names.runTurn2]);
     return (await Promise.all(activityNames.map(name => scheduledActivityInputs(client, sessionId, name)))).flat();
 }

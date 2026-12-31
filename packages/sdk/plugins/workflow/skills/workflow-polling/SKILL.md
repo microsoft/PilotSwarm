@@ -5,7 +5,7 @@ description: "Bounded polling, multi-day observation and uncertain effects: stat
 
 # Bounded observation
 
-Read `workflow-authoring`. No unbounded or exactly-once execution.
+Read `workflow-authoring`. No exactly-once execution.
 
 ## Visit budget
 
@@ -14,7 +14,7 @@ Use per-state `maxVisits: N` (1–10,000; visit N+1 ends at entry with
 `exhausted` out of the loop (it does not bound one wait), and receive
 `wait: { totalSeconds: N }` (route `elapsed` out) for a total receive budget
 from visit 1; they are not interchangeable. `limits.maxNodeExecutions` (1,000;
-max 10,000) is the run safety cap (`limit_exceeded`); reserve exit visits.
+finite max 10,000) is the finite run cap (`limit_exceeded`); reserve exit visits.
 
 Let `B` be the run's visit budget, `R` the visits reserved for setup,
 notifications, errors and the terminal, and `C` the most visits in one
@@ -39,13 +39,14 @@ wall-clock guarantee.
 | 14 days | 1 hour | 337 | 694 |
 | 28 days | 6 hours | 113 | 246 |
 
-- A wait state's `seconds` is 1 to 2,592,000 (30 days) **per visit**, not per
-  run. A literal longer than the run timeout warns. Request, receive, agent
-  and parallel deadlines stay at 24 hours. Calendar `at` names a clock time.
-- `limits.timeoutSeconds` is optional, with a maximum of 2,592,000 seconds
-  (30 days). Omitting it adds no deadline, but the visit limit still applies.
-  Pause does not stop the deadline; expiry fails with `timed_out`.
-- Exit before the cap. More states per round need fewer rounds.
+- Wait `seconds`: 1–2,592,000 (30d) **per visit** (warns over run timeout).
+  Request, receive, agent and parallel deadlines stay 24h; `at` is clock time.
+- `limits.timeoutSeconds` is optional (max 2,592,000s / 30d; pauses don't stop
+  it; expiry fails `timed_out`). Omitting it adds no deadline; visit limit still applies.
+- Exit before finite caps. More states per round need fewer rounds.
+- For serial daemons using only `script`, `wait`, `decision`, `messaging` `send`/
+  `receive` and `terminal`, set `limits.maxNodeExecutions: unlimited`; route loop
+  errors explicitly (`catchAll` runs once; retention rules: `workflow-limits`).
 
 ## Poll without false success
 
@@ -125,11 +126,9 @@ gaps are possible; renewal is not automatic.
 
 ## An external effect can remain unknown
 
-No terminal `unknown` exists. Use `blocked` plus `output.outcome: unknown`, a reason,
-the operation identity and the original error. The UI still says Blocked;
-the output carries the uncertainty. Give the terminal its own
-`outputSchema` when validation matters: root `outputSchema` checks only
-`succeeded`. Null output or a summary alone loses machine-readable detail.
+No terminal `unknown` exists. Use `blocked` with `output.outcome: unknown`, a
+reason, operation id and error (UI shows Blocked). Add a terminal `outputSchema`
+when validation matters (`outputSchema` at root checks only `succeeded`).
 
 For a send, `sent` proves queue acceptance, not processing or success.
 `delivery_failed` can mean the recipient queued it before the reply

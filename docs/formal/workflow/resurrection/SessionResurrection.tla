@@ -52,7 +52,8 @@ CONSTANTS
     WfCreate,      \* rs3: T6 creates the Workflow session W under X
     WfCheck,       \* rs3: T6 locks X FOR SHARE and refuses a deleted X (absent allowed)
     Adopt,         \* rs3: T7 creates Z under AdoptParent, which does not exist
-    AdoptParent    \* rs3: "X" (later created by T1 or T5) or "Q" (never created)
+    AdoptParent,   \* rs3: "X" (later created by T1 or T5) or "Q" (never created)
+    SbxFault       \* rs4 (ToolsSandbox Promise B + review B2/M2)
 
 ASSUME NewParent \in {"P2", "P1", "Y"} /\ GuardMode \in {"locked", "preread", "none"}
 ASSUME {DLive, YLive, WalkDeleted, ParentCheck, Churn} \subseteq BOOLEAN /\ T2Target \in {"none", "Y", "D"}
@@ -60,15 +61,34 @@ ASSUME XAbsent \in BOOLEAN /\ AbsentLock \in {"none", "advisory", "insertFirst"}
 ASSUME XAbsent => (~Churn /\ T2Target = "none" /\ ~DLive /\ ~YLive /\ NewParent = "P2")
 ASSUME {WfCreate, WfCheck, Adopt} \subseteq BOOLEAN /\ AdoptParent \in {"X", "Q"}
 ASSUME (WfCreate => ~XAbsent) /\ (Adopt => XAbsent)
+ASSUME SbxFault \in {
+    "none",
+    "reuse-lifetime-on-restore",
+    "rotate-on-live-noop",
+    "cleanup-by-session-id",
+    "restore-downgrades-to-null",
+    "allow-unbound-old-writer",
+    "b3-child-of-managed-defaults-null"
+}
 
 Nodes == {"P1", "P2", "X", "Y", "D", "W", "Z", "Q"}
+Lifes == 1..5
 Par0 == [n \in Nodes |-> CASE n = "X" -> "P1" [] n = "Y" -> "X" [] n = "D" -> "Y" [] n = "W" -> "X"
                             [] n = "Z" -> AdoptParent [] OTHER -> "none"]
 Procs == {"t1"} \cup (IF Churn THEN {"t3", "t4"} ELSE {}) \cup (IF T2Target # "none" THEN {"t2"} ELSE {})
          \cup (IF XAbsent THEN {"t5"} ELSE {}) \cup (IF WfCreate THEN {"t6"} ELSE {}) \cup (IF Adopt THEN {"t7"} ELSE {})
 
-VARIABLES par, del, root, lk, pc, pre, res, ex, adv, note, wroot, zroot
-vars == <<par, del, root, lk, pc, pre, res, ex, adv, note, wroot, zroot>>
+VARIABLES par, del, root, lk, pc, pre, res, ex, adv, note, wroot, zroot,
+          xlife, nextLife, xPriorKind, xBindLife, xBindKind, yBindKind, wBindKind,
+          oldWriterRefused, oldChildUnderManaged,
+          lifeAlloc, lifeRevoked, cleanupPinned, doneCleanups, releasedAllocs
+sbxVars == <<xlife, nextLife, xPriorKind, xBindLife, xBindKind, yBindKind, wBindKind,
+             oldWriterRefused, oldChildUnderManaged,
+             lifeAlloc, lifeRevoked, cleanupPinned, doneCleanups, releasedAllocs>>
+vars == <<par, del, root, lk, pc, pre, res, ex, adv, note, wroot, zroot,
+          xlife, nextLife, xPriorKind, xBindLife, xBindKind, yBindKind, wBindKind,
+          oldWriterRefused, oldChildUnderManaged,
+          lifeAlloc, lifeRevoked, cleanupPinned, doneCleanups, releasedAllocs>>
 
 Init ==
     /\ par = Par0
@@ -82,6 +102,66 @@ Init ==
     /\ wroot = "none" /\ zroot = "none"
     /\ adv = "none"
     /\ note = "none"
+    /\ xlife = IF XAbsent THEN 0 ELSE 1
+    /\ nextLife = IF XAbsent THEN 1 ELSE 2
+    /\ xPriorKind = IF XAbsent THEN "none" ELSE "dedicated"
+    /\ xBindLife = IF XAbsent THEN 0 ELSE 1
+    /\ xBindKind = IF XAbsent THEN "none" ELSE "dedicated"
+    /\ yBindKind = IF XAbsent THEN "none" ELSE "dedicated"
+    /\ wBindKind = "none"
+    /\ oldWriterRefused = FALSE
+    /\ oldChildUnderManaged = "none"
+    /\ lifeAlloc = [l \in Lifes |-> IF ~XAbsent /\ l = 1 THEN 1 ELSE 0]
+    /\ lifeRevoked = IF XAbsent THEN {} ELSE {1}
+    /\ cleanupPinned = IF XAbsent THEN {} ELSE {<<1, 1>>}
+    /\ doneCleanups = {}
+    /\ releasedAllocs = {}
+
+MintFreshXLife ==
+    /\ xlife' = nextLife
+    /\ nextLife' = nextLife + 1
+    /\ xPriorKind' = "dedicated"
+    /\ xBindLife' = nextLife
+    /\ xBindKind' = "dedicated"
+    /\ lifeAlloc' = [lifeAlloc EXCEPT ![nextLife] = nextLife]
+    /\ UNCHANGED <<yBindKind, wBindKind, oldWriterRefused, oldChildUnderManaged,
+                   lifeRevoked, cleanupPinned, doneCleanups, releasedAllocs>>
+
+RestoreXLife ==
+    IF SbxFault = "reuse-lifetime-on-restore"
+    THEN UNCHANGED sbxVars
+    ELSE IF SbxFault = "restore-downgrades-to-null"
+    THEN /\ xlife' = nextLife
+         /\ nextLife' = nextLife + 1
+         /\ xBindLife' = nextLife
+         /\ xBindKind' = "null"
+         /\ UNCHANGED <<xPriorKind, yBindKind, wBindKind, oldWriterRefused, oldChildUnderManaged,
+                        lifeAlloc, lifeRevoked, cleanupPinned, doneCleanups, releasedAllocs>>
+    ELSE /\ xlife' = nextLife
+         /\ nextLife' = nextLife + 1
+         /\ xBindLife' = nextLife
+         /\ xBindKind' = IF xPriorKind \in {"dedicated", "shared"} THEN xPriorKind ELSE "dedicated"
+         /\ xPriorKind' = IF xPriorKind \in {"dedicated", "shared"} THEN xPriorKind ELSE "dedicated"
+         /\ lifeAlloc' = [lifeAlloc EXCEPT ![nextLife] = nextLife]
+         /\ UNCHANGED <<yBindKind, wBindKind, oldWriterRefused, oldChildUnderManaged,
+                        lifeRevoked, cleanupPinned, doneCleanups, releasedAllocs>>
+
+NoopLiveXLife ==
+    IF SbxFault = "rotate-on-live-noop"
+    THEN /\ xlife' = nextLife
+         /\ nextLife' = nextLife + 1
+         /\ UNCHANGED <<xPriorKind, xBindLife, xBindKind, yBindKind, wBindKind,
+                        oldWriterRefused, oldChildUnderManaged,
+                        lifeAlloc, lifeRevoked, cleanupPinned, doneCleanups, releasedAllocs>>
+    ELSE UNCHANGED sbxVars
+
+RevokeXLife ==
+    /\ lifeRevoked' = lifeRevoked \cup {xlife}
+    /\ cleanupPinned' = IF xlife > 0 /\ lifeAlloc[xlife] > 0
+                        THEN cleanupPinned \cup {<<xlife, lifeAlloc[xlife]>>}
+                        ELSE cleanupPinned
+    /\ UNCHANGED <<xlife, nextLife, xPriorKind, xBindLife, xBindKind, yBindKind, wBindKind,
+                   oldWriterRefused, oldChildUnderManaged, lifeAlloc, doneCleanups, releasedAllocs>>
 
 Conflict(m1, m2) == m1 = "upd" \/ m2 = "upd"
 CanLock(p, n, m) == \A x \in lk[n] : x[1] = p \/ ~Conflict(x[2], m)
@@ -119,30 +199,33 @@ T1LockP ==
 T1LockX ==
     /\ pc["t1"] = "lockX" /\ CanLock("t1", "X", "upd")
     /\ IF ex["X"]
-       THEN Lock("t1", "X", "upd") /\ UNCHANGED <<par, del, root, ex, note>>
+       THEN Lock("t1", "X", "upd") /\ UNCHANGED <<par, del, root, ex, note, sbxVars>>
        ELSE IF AbsentLock = "insertFirst"
        THEN /\ Lock("t1", "X", "upd") /\ ex' = [ex EXCEPT !["X"] = TRUE] /\ del' = [del EXCEPT !["X"] = FALSE]
             /\ par' = [par EXCEPT !["X"] = NewParent] /\ root' = [root EXCEPT !["X"] = root[NewParent]]
             /\ note' = "created"
-       ELSE UNCHANGED <<lk, par, del, root, ex>> /\ note' = "absent"
+            /\ MintFreshXLife
+       ELSE UNCHANGED <<lk, par, del, root, ex, sbxVars>> /\ note' = "absent"
     /\ pc' = [pc EXCEPT !["t1"] = "commit"]
     /\ UNCHANGED <<pre, res, adv>>
 
 T1Commit ==
     /\ pc["t1"] = "commit"
     /\ IF note = "created"
-       THEN Finish("t1", "created") /\ UNCHANGED <<par, del, root, pre, ex>>
+       THEN Finish("t1", "created") /\ UNCHANGED <<par, del, root, pre, ex, sbxVars>>
        ELSE IF ~ex["X"]
        THEN /\ ex' = [ex EXCEPT !["X"] = TRUE] /\ del' = [del EXCEPT !["X"] = FALSE]
             /\ par' = [par EXCEPT !["X"] = NewParent] /\ root' = [root EXCEPT !["X"] = root[NewParent]]
+            /\ MintFreshXLife
             /\ Finish("t1", "created") /\ UNCHANGED pre
        ELSE IF ~del["X"]
-       THEN Finish("t1", "noop") /\ UNCHANGED <<par, del, root, pre, ex>>   \* a live row is never re-parented
+       THEN Finish("t1", "noop") /\ NoopLiveXLife /\ UNCHANGED <<par, del, root, pre, ex>>   \* a live row is never re-parented
        \* A guard decided on a missing row (note = "absent") is not run: the upsert resurrects without it.
        ELSE IF note # "absent" /\ ((GuardMode = "locked" /\ Guard) \/ (GuardMode = "preread" /\ pre))
-       THEN Finish("t1", "refused") /\ UNCHANGED <<par, del, root, pre, ex>>
+       THEN Finish("t1", "refused") /\ UNCHANGED <<par, del, root, pre, ex, sbxVars>>
        ELSE /\ par' = [par EXCEPT !["X"] = NewParent] /\ del' = [del EXCEPT !["X"] = FALSE]
             /\ root' = [root EXCEPT !["X"] = root[NewParent]]
+            /\ RestoreXLife
             /\ Finish("t1", "moved") /\ UNCHANGED <<pre, ex>>
     /\ UNCHANGED note
 
@@ -151,21 +234,22 @@ T3Lock ==
     /\ pc["t3"] = "start" /\ CanLock("t3", "P1", "sh") /\ CanLock("t3", "X", "upd")
     /\ lk' = [lk EXCEPT !["P1"] = @ \cup {<<"t3", "sh">>}, !["X"] = @ \cup {<<"t3", "upd">>}]
     /\ pc' = [pc EXCEPT !["t3"] = "commit"]
-    /\ UNCHANGED <<par, del, root, pre, res, ex, adv, note>>
+    /\ UNCHANGED <<par, del, root, pre, res, ex, adv, note, sbxVars>>
 T3Commit ==
     /\ pc["t3"] = "commit"
     /\ IF del["X"] /\ par["X"] = "P1"
-       THEN /\ del' = [del EXCEPT !["X"] = FALSE] /\ root' = [root EXCEPT !["X"] = root["P1"]] /\ Finish("t3", "moved")
-       ELSE UNCHANGED <<del, root>> /\ Finish("t3", "noop")
+       THEN /\ del' = [del EXCEPT !["X"] = FALSE] /\ root' = [root EXCEPT !["X"] = root["P1"]]
+            /\ RestoreXLife /\ Finish("t3", "moved")
+       ELSE UNCHANGED <<del, root>> /\ NoopLiveXLife /\ Finish("t3", "noop")
     /\ UNCHANGED <<par, pre, ex, note>>
 
 T4Lock ==
     /\ pc["t4"] = "start" /\ pc["t3"] = "done" /\ CanLock("t4", "X", "upd")
     /\ Lock("t4", "X", "upd") /\ pc' = [pc EXCEPT !["t4"] = "commit"]
-    /\ UNCHANGED <<par, del, root, pre, res, ex, adv, note>>
+    /\ UNCHANGED <<par, del, root, pre, res, ex, adv, note, sbxVars>>
 T4Commit ==
     /\ pc["t4"] = "commit"
-    /\ del' = [del EXCEPT !["X"] = TRUE] /\ Finish("t4", "deleted")
+    /\ del' = [del EXCEPT !["X"] = TRUE] /\ RevokeXLife /\ Finish("t4", "deleted")
     /\ UNCHANGED <<par, root, pre, ex, note>>
 
 (* ---------------- T2: resurrect T2Target under its own parent ---------------- *)
@@ -193,9 +277,10 @@ T2Commit ==
 \* Creating X takes X's id lock under "advisory"; a create of an id that exists changes nothing here.
 T5CreateX ==
     /\ pc["t5"] = "start" /\ (AbsentLock = "advisory" => adv = "none") /\ CanLock("t5", "P1", "sh")
-    /\ IF ex["X"] THEN UNCHANGED <<ex, del, par, root>>
+    /\ IF ex["X"] THEN UNCHANGED <<ex, del, par, root>> /\ NoopLiveXLife
        ELSE /\ ex' = [ex EXCEPT !["X"] = TRUE] /\ del' = [del EXCEPT !["X"] = FALSE]
             /\ par' = [par EXCEPT !["X"] = "P1"] /\ root' = [root EXCEPT !["X"] = root["P1"]]
+            /\ MintFreshXLife
     /\ pc' = [pc EXCEPT !["t5"] = "createY"]
     /\ UNCHANGED <<lk, pre, res, adv, note>>
 \* Y under X: the parent X locked FOR SHARE and required live (ParentCheck).
@@ -204,11 +289,16 @@ T5CreateY ==
     /\ IF ex["X"] /\ (~del["X"] \/ ~ParentCheck)
        THEN /\ ex' = [ex EXCEPT !["Y"] = TRUE] /\ del' = [del EXCEPT !["Y"] = FALSE]
             /\ par' = [par EXCEPT !["Y"] = "X"] /\ root' = [root EXCEPT !["Y"] = root["X"]]
-       ELSE UNCHANGED <<ex, del, par, root>>
+            /\ yBindKind' = IF xBindKind \in {"dedicated", "shared"} THEN xBindKind ELSE "null"
+       ELSE UNCHANGED <<ex, del, par, root, yBindKind>>
     /\ pc' = [pc EXCEPT !["t5"] = "deleteX"]
-    /\ UNCHANGED <<lk, pre, res, adv, note>>
+    /\ UNCHANGED <<lk, pre, res, adv, note,
+                   xlife, nextLife, xPriorKind, xBindLife, xBindKind, wBindKind,
+                   oldWriterRefused, oldChildUnderManaged,
+                   lifeAlloc, lifeRevoked, cleanupPinned, doneCleanups, releasedAllocs>>
 T5DeleteX ==
     /\ pc["t5"] = "deleteX" /\ CanLock("t5", "X", "upd")
+    /\ IF ex["X"] /\ ~del["X"] THEN RevokeXLife ELSE UNCHANGED sbxVars
     /\ del' = IF ex["X"] THEN [del EXCEPT !["X"] = TRUE] ELSE del
     /\ pc' = [pc EXCEPT !["t5"] = "done"] /\ res' = [res EXCEPT !["t5"] = "done"]
     /\ UNCHANGED <<par, root, lk, pre, ex, adv, note>>
@@ -228,7 +318,11 @@ T6Insert ==
     /\ pc["t6"] = "insert"
     /\ ex' = [ex EXCEPT !["W"] = TRUE] /\ del' = [del EXCEPT !["W"] = FALSE]
     /\ root' = [root EXCEPT !["W"] = wroot] /\ Finish("t6", "created")
-    /\ UNCHANGED <<par, pre, note, wroot, zroot>>
+    /\ wBindKind' = IF ex["X"] /\ ~del["X"] /\ xBindKind \in {"dedicated", "shared"} THEN xBindKind ELSE "null"
+    /\ UNCHANGED <<par, pre, note, wroot, zroot,
+                   xlife, nextLife, xPriorKind, xBindLife, xBindKind, yBindKind,
+                   oldWriterRefused, oldChildUnderManaged,
+                   lifeAlloc, lifeRevoked, cleanupPinned, doneCleanups, releasedAllocs>>
 
 (* ---------------- T7 (rs3): create Z under a parent with no row ---------------- *)
 T7Read ==
@@ -244,18 +338,81 @@ T7Insert ==
     /\ root' = [root EXCEPT !["Z"] = zroot] /\ Finish("t7", "created")
     /\ UNCHANGED <<par, pre, note, wroot, zroot>>
 
+(* ---------------- Async cleanup & old-writer commit check (rs4, Promise B + B2/M2) ---------------- *)
+ExecPinnedCleanup ==
+    /\ cleanupPinned \ doneCleanups # {}
+    /\ \E pair \in (cleanupPinned \ doneCleanups) :
+         LET targetAlloc ==
+                 IF SbxFault = "cleanup-by-session-id" /\ ex["X"] /\ ~del["X"] /\ xlife > 0 /\ lifeAlloc[xlife] > 0
+                 THEN lifeAlloc[xlife]
+                 ELSE pair[2]
+         IN /\ doneCleanups' = doneCleanups \cup {pair}
+            /\ releasedAllocs' = releasedAllocs \cup {targetAlloc}
+    /\ UNCHANGED <<par, del, root, lk, pc, pre, res, ex, adv, note, wroot, zroot,
+                   xlife, nextLife, xPriorKind, xBindLife, xBindKind, yBindKind, wBindKind,
+                   oldWriterRefused, oldChildUnderManaged, lifeAlloc, lifeRevoked, cleanupPinned>>
+
+\* Review B2: an incompatible old writer calls legacy cms_create_session on X
+\* without inserting a session_sandbox_bindings row for the new lifetime_id.
+\* The DEFERRABLE INITIALLY DEFERRED commit trigger refuses the transaction
+\* unless SbxFault = "allow-unbound-old-writer".
+OldWriterCreateWithoutBinding ==
+    /\ ~oldWriterRefused
+    /\ CanLock("oldw", "X", "upd") /\ CanLock("oldw", "P1", "sh")
+    /\ (~ex["X"] \/ del["X"])
+    /\ nextLife <= 5
+    /\ IF SbxFault = "allow-unbound-old-writer"
+       THEN /\ ex' = [ex EXCEPT !["X"] = TRUE]
+            /\ del' = [del EXCEPT !["X"] = FALSE]
+            /\ par' = [par EXCEPT !["X"] = "P1"]
+            /\ root' = [root EXCEPT !["X"] = root["P1"]]
+            /\ xlife' = nextLife
+            /\ nextLife' = nextLife + 1
+            /\ oldWriterRefused' = TRUE
+            /\ UNCHANGED <<lk, pc, pre, res, adv, note, wroot, zroot,
+                           xPriorKind, xBindLife, xBindKind, yBindKind, wBindKind,
+                           oldChildUnderManaged, lifeAlloc,
+                           lifeRevoked, cleanupPinned, doneCleanups, releasedAllocs>>
+       ELSE /\ oldWriterRefused' = TRUE
+            /\ UNCHANGED <<par, del, root, lk, pc, pre, res, ex, adv, note, wroot, zroot,
+                           xlife, nextLife, xPriorKind, xBindLife, xBindKind, yBindKind, wBindKind,
+                           oldChildUnderManaged, lifeAlloc, lifeRevoked, cleanupPinned, doneCleanups, releasedAllocs>>
+
+\* Final Review B3: in a mixed-version rollout, an old worker calls legacy
+\* cms_create_session or cms_create_workflow_session for a child under live
+\* managed parent X without writing an inherited managed binding.
+\* cms_create_workflow_session skips its 'null' default when v_parent_kind <> 'null',
+\* and trg_tools_sandbox_require_binding refuses COMMIT with 23514 unless
+\* SbxFault = "b3-child-of-managed-defaults-null".
+OldWriterCreateChildUnderManagedParent ==
+    /\ oldChildUnderManaged = "none"
+    /\ CanLock("oldc", "X", "sh")
+    /\ ex["X"] /\ ~del["X"] /\ xBindKind \in {"dedicated", "shared"}
+    /\ oldChildUnderManaged' =
+         IF SbxFault = "b3-child-of-managed-defaults-null"
+         THEN "committed_null"
+         ELSE "refused"
+    /\ UNCHANGED <<par, del, root, lk, pc, pre, res, ex, adv, note, wroot, zroot,
+                   xlife, nextLife, xPriorKind, xBindLife, xBindKind, yBindKind, wBindKind,
+                   oldWriterRefused, lifeAlloc, lifeRevoked, cleanupPinned, doneCleanups, releasedAllocs>>
+
 Step(p) ==
-    CASE p = "t1" -> T1Start \/ T1LockP \/ T1LockX \/ T1Commit
+    CASE p = "t1" -> (T1Start /\ UNCHANGED sbxVars) \/ (T1LockP /\ UNCHANGED sbxVars) \/ T1LockX \/ T1Commit
       [] p = "t3" -> T3Lock \/ T3Commit
       [] p = "t4" -> T4Lock \/ T4Commit
       [] p = "t5" -> T5CreateX \/ T5CreateY \/ T5DeleteX
-      [] p = "t6" -> T6Read \/ T6Insert
-      [] p = "t7" -> T7Read \/ T7Insert
-      [] OTHER -> T2LockP \/ T2LockR \/ T2Commit
+      [] p = "t6" -> (T6Read /\ UNCHANGED sbxVars) \/ T6Insert
+      [] p = "t7" -> (T7Read \/ T7Insert) /\ UNCHANGED sbxVars
+      [] OTHER -> (T2LockP \/ T2LockR \/ T2Commit) /\ UNCHANGED sbxVars
 
-AllDone == \A p \in Procs : pc[p] = "done"
+AllDone == (\A p \in Procs : pc[p] = "done") /\ (cleanupPinned \ doneCleanups = {})
 Frame(p) == IF p \in {"t6", "t7"} THEN TRUE ELSE UNCHANGED <<wroot, zroot>>
-Next == (\E p \in Procs : Step(p) /\ Frame(p)) \/ (AllDone /\ UNCHANGED vars)
+Next ==
+    \/ (\E p \in Procs : Step(p) /\ Frame(p))
+    \/ ExecPinnedCleanup
+    \/ OldWriterCreateWithoutBinding
+    \/ OldWriterCreateChildUnderManagedParent
+    \/ (AllDone /\ UNCHANGED vars)
 Spec == Init /\ [][Next]_vars
 
 (* ---------------- properties ---------------- *)
@@ -270,9 +427,58 @@ Inv_NoCycle == \A n \in Nodes : (ex[n] /\ ~del[n]) => ChainRoot(n, 6) # "cycle"
 (* (authorization and visibility resolve through the stored root).          *)
 Inv_NoStaleSubtree == \A n \in Nodes : (ex[n] /\ ~del[n] /\ ChainRoot(n, 6) # "cycle") => root[n] = ChainRoot(n, 6)
 
+(* ToolsSandbox Promise B: restoring X rotates lifetime_id and binds a      *)
+(* fresh allocation; live conflicts preserve X's active lifetime; and old   *)
+(* cleanup rows stay pinned to old allocations without releasing the new.   *)
+Inv_RestoreRotatesLifetimeAndIsolatesAllocation ==
+    /\ xlife \in 0..5 /\ nextLife \in 1..6
+    /\ (ex["X"] /\ ~del["X"]) =>
+        /\ xlife \in Lifes
+        /\ xlife \notin lifeRevoked
+        /\ (xBindKind = "dedicated" => lifeAlloc[xlife] = xlife)
+        /\ (lifeAlloc[xlife] > 0 => lifeAlloc[xlife] \notin releasedAllocs)
+        /\ \A pair \in cleanupPinned : pair[1] # xlife /\ pair[2] # lifeAlloc[xlife]
+    /\ \A pair \in cleanupPinned :
+        /\ pair[1] \in lifeRevoked
+        /\ pair[2] = lifeAlloc[pair[1]]
+
+(* Review B2: Every live session row has an explicit binding for its exact  *)
+(* current lifetime_id at commit; incompatible old writers are refused.     *)
+Inv_EveryLiveSessionHasLifetimeBinding ==
+    (ex["X"] /\ ~del["X"]) =>
+        /\ xBindLife = xlife
+        /\ xBindKind \in {"null", "dedicated", "shared"}
+
+(* Review M2: Restoring a session whose prior lifetime was Dedicated or     *)
+(* Shared preserves/revalidates that managed kind and never silently        *)
+(* downgrades the restored session to Worker ("null") or unbound.           *)
+Inv_RestoreNeverDowngradesManagedKind ==
+    (ex["X"] /\ ~del["X"] /\ xPriorKind \in {"dedicated", "shared"}) =>
+        xBindKind = xPriorKind
+
+(* Final Review B3: No live child under a managed parent ever commits with  *)
+(* a Worker ("null") binding — old workers omitting the inherited binding   *)
+(* are refused at commit by trg_tools_sandbox_require_binding.              *)
+Inv_ManagedParentChildNeverDefaultsToNull ==
+    /\ oldChildUnderManaged # "committed_null"
+    /\ (ex["Y"] /\ ~del["Y"] /\ ex["X"] /\ ~del["X"] /\ xBindKind \in {"dedicated", "shared"})
+          => yBindKind = xBindKind
+    /\ (ex["W"] /\ ~del["W"] /\ ex["X"] /\ ~del["X"] /\ xBindKind \in {"dedicated", "shared"})
+          => wBindKind = xBindKind
+
 (* Witnesses: each must be violated (the outcome is reachable).            *)
 W_NotMoved == res["t1"] # "moved"
 W_NotRefused == res["t1"] # "refused"
 W_NotCreated == res["t1"] # "created"
 W_WfNotCreated == res["t6"] # "created"
+W_NotRestoredWithOldCleanupDone ==
+    ~(ex["X"] /\ ~del["X"] /\ xlife >= 2 /\ lifeAlloc[xlife] >= 2
+      /\ xBindLife = xlife /\ xBindKind = "dedicated"
+      /\ oldWriterRefused
+      /\ lifeAlloc[xlife] \notin releasedAllocs
+      /\ 1 \in releasedAllocs)
+W_NotManagedChildRefusedAndWfInherited ==
+    ~(ex["X"] /\ ~del["X"] /\ xBindKind = "dedicated"
+      /\ ex["W"] /\ ~del["W"] /\ wBindKind = "dedicated"
+      /\ oldChildUnderManaged = "refused")
 =============================================================================

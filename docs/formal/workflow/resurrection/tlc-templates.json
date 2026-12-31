@@ -15,7 +15,8 @@
       "WfCreate",
       "WfCheck",
       "Adopt",
-      "AdoptParent"
+      "AdoptParent",
+      "SbxFault"
     ],
     "lists": "block",
     "deadlockFirst": false

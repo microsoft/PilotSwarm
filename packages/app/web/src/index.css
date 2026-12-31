@@ -35,6 +35,41 @@
   unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
 }
 
+/* Geist Mono v1.10.0, subset from the two variable webfonts using the
+   same Unicode ranges as JetBrains Mono. SIL OFL 1.1, see THIRD-PARTY-NOTICES. */
+@font-face {
+  font-family: "PS Geist Mono";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("./assets/fonts/geist-mono/geist-mono-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "PS Geist Mono";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("./assets/fonts/geist-mono/geist-mono-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "PS Geist Mono";
+  font-style: italic;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("./assets/fonts/geist-mono/geist-mono-italic-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "PS Geist Mono";
+  font-style: italic;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("./assets/fonts/geist-mono/geist-mono-italic-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
 :root {
   --ps-page-background: #0d1117;
   --ps-page-foreground: #f0f6fc;
@@ -4387,6 +4422,8 @@ button.ps-session-detail-value.ps-session-detail-link:focus-visible { outline: 2
   padding: 16px;
   z-index: 50;
 }
+/* A question that opens from "Manage session" (.ps-share-overlay, 10100). */
+.ps-modal-backdrop.is-over-dialog { z-index: 10110; }
 
 .ps-modal {
   width: min(900px, 100%);
@@ -9185,172 +9222,6 @@ body.ps-dragging-sessions .ps-session-list-button.is-insert-before {
 }
 
 
-/* ═══════════════════════════════════════════════════════════════════════════
-   SPONGEBOB — Bikini Bottom, not a yellow screen.
-   Scoped to [data-ps-theme="spongebob"]. The theme file keeps the ground deep
-   and the yellow rationed; this block spends the yellow in the one place it
-   belongs — the header, rendered as actual SPONGE. The pores are a stack of
-   radial-gradients, which is the only part of this that colours alone cannot
-   express, and it is what stops the theme reading as "blue theme, yellow
-   accent" and makes it read as the character.
-   ═══════════════════════════════════════════════════════════════════════════ */
-:root[data-ps-theme="spongebob"] {
-  --sb-sponge: #ffe01b;
-  /* Deepened from #e8c40f, which was only ~1.1:1 against the sponge and read
-     as a printing artefact rather than as holes. */
-  --sb-pore: #e0b000;
-  --sb-water: #07293c;
-  --sb-water-2: #0e3852;
-  --sb-kelp: #1d6a8c;
-  --sb-tie: #d2232a;
-  /* Rounded and hand-drawn, in that order of preference. Chalkboard ships on
-     macOS, so on this user's machine the first entry actually lands. */
-  --ps-ui-font: "Chalkboard SE", "Comic Sans MS", "Marker Felt", "Bradley Hand",
-    -apple-system, BlinkMacSystemFont, sans-serif;
-}
-
-:root[data-ps-theme="spongebob"] .portal-header,
-:root[data-ps-theme="spongebob"] .ps-panel-title {
-  font-family: var(--ps-ui-font);
-}
-
-/* The header is a slab of sponge: irregular pores over the yellow. The offsets
-   are deliberately non-uniform — evenly spaced holes read as polka dots. */
-:root[data-ps-theme="spongebob"] .portal-header {
-  background:
-    radial-gradient(circle at 8% 62%, var(--sb-pore) 5px, transparent 5.5px),
-    radial-gradient(circle at 17% 28%, var(--sb-pore) 3.5px, transparent 4px),
-    radial-gradient(circle at 29% 74%, var(--sb-pore) 4.5px, transparent 5px),
-    radial-gradient(circle at 41% 34%, var(--sb-pore) 3px, transparent 3.5px),
-    radial-gradient(circle at 53% 70%, var(--sb-pore) 5px, transparent 5.5px),
-    radial-gradient(circle at 64% 26%, var(--sb-pore) 4px, transparent 4.5px),
-    radial-gradient(circle at 77% 66%, var(--sb-pore) 3.5px, transparent 4px),
-    radial-gradient(circle at 88% 32%, var(--sb-pore) 4.5px, transparent 5px),
-    radial-gradient(circle at 96% 72%, var(--sb-pore) 3px, transparent 3.5px),
-    var(--sb-sponge);
-  border-bottom: 3px solid var(--sb-tie);
-  color: #23303a;
-}
-/* Everything in the header is INK on yellow — the theme's own foreground is a
-   sea white and would be invisible up there. */
-:root[data-ps-theme="spongebob"] .portal-header-kicker,
-:root[data-ps-theme="spongebob"] .portal-header-name {
-  color: #1a2630;
-}
-:root[data-ps-theme="spongebob"] .portal-header-email,
-:root[data-ps-theme="spongebob"] .portal-header-status,
-:root[data-ps-theme="spongebob"] .portal-header-identity.is-muted {
-  color: #4a3d10;
-}
-
-:root[data-ps-theme="spongebob"] .portal-logo-frame {
-  background: #1a7fa8;
-  border: 2px solid #23303a;
-  border-radius: 10px;
-  box-shadow: none;
-}
-
-/* Panes are soft-cornered — nothing in this show has a hard edge except the
-   sponge himself. */
-:root[data-ps-theme="spongebob"] .ps-panel {
-  background: var(--sb-water);
-  border: 1px solid var(--sb-kelp);
-  border-radius: 12px;
-}
-:root[data-ps-theme="spongebob"] .ps-panel.is-focused {
-  border-color: var(--sb-sponge);
-}
-:root[data-ps-theme="spongebob"] .ps-panel-header {
-  background: linear-gradient(180deg, #14496b 0%, var(--sb-water-2) 100%);
-  border-bottom: 1px solid var(--sb-kelp);
-  border-radius: 12px 12px 0 0;
-}
-:root[data-ps-theme="spongebob"] .ps-panel-title,
-:root[data-ps-theme="spongebob"] .ps-panel-title * {
-  /* !important for the inline host colour runs, as in every other chrome
-     theme here. */
-  color: var(--sb-sponge) !important;
-}
-
-:root[data-ps-theme="spongebob"] .ps-mini-button,
-:root[data-ps-theme="spongebob"] .ps-toolbar-button,
-:root[data-ps-theme="spongebob"] .ps-icon-button,
-:root[data-ps-theme="spongebob"] .ps-modal-button,
-:root[data-ps-theme="spongebob"] .ps-modal-close,
-:root[data-ps-theme="spongebob"] .ps-send-button,
-:root[data-ps-theme="spongebob"] .ps-artifact-overlay-btn,
-:root[data-ps-theme="spongebob"] .portal-primary-button,
-:root[data-ps-theme="spongebob"] .portal-secondary-button {
-  background: var(--sb-water-2);
-  border: 2px solid var(--sb-sponge);
-  border-radius: 999px;
-  color: var(--sb-sponge);
-}
-:root[data-ps-theme="spongebob"] .ps-mini-button:hover,
-:root[data-ps-theme="spongebob"] .ps-toolbar-button:hover,
-:root[data-ps-theme="spongebob"] .ps-icon-button:hover,
-:root[data-ps-theme="spongebob"] .ps-modal-button:hover,
-:root[data-ps-theme="spongebob"] .ps-send-button:hover,
-:root[data-ps-theme="spongebob"] .portal-primary-button:hover,
-:root[data-ps-theme="spongebob"] .portal-secondary-button:hover {
-  background: var(--sb-sponge);
-  color: var(--sb-water);
-}
-
-/* Selection is the sponge: a filled yellow block, type knocked to the water. */
-:root[data-ps-theme="spongebob"] .ps-list-button.is-selected,
-:root[data-ps-theme="spongebob"] .ps-session-list-button.is-selected {
-  background-color: var(--sb-sponge);
-  border-radius: 8px;
-  box-shadow: none;
-}
-:root[data-ps-theme="spongebob"] .ps-list-button.is-selected,
-:root[data-ps-theme="spongebob"] .ps-list-button.is-selected *,
-:root[data-ps-theme="spongebob"] .ps-session-list-button.is-selected,
-:root[data-ps-theme="spongebob"] .ps-session-list-button.is-selected * {
-  color: var(--sb-water) !important;
-}
-
-/* ── Selected-row marks ───────────────────────────────────────────
-   Inverted, like LCARS was: the bar is BRIGHT here, so the owner disc and the
-   status dot go dark instead of white. The water reads 12.4:1 on the yellow. */
-:root[data-ps-theme="spongebob"] .ps-session-list-button.is-selected .ps-owner-avatar {
-  background-color: var(--ps-owner-fg) !important;
-  color: var(--sb-water) !important;
-  box-shadow: 0 0 0 1.5px var(--sb-water);
-}
-:root[data-ps-theme="spongebob"] .ps-session-list-button.is-selected .ps-session-status-dot {
-  background-color: var(--sb-water) !important;
-}
-:root[data-ps-theme="spongebob"] .ps-session-list-button.is-selected .ps-session-status-dot.is-node {
-  background-color: transparent !important;
-  border-color: var(--sb-water) !important;
-}
-
-:root[data-ps-theme="spongebob"] .ps-input,
-:root[data-ps-theme="spongebob"] .ps-textarea,
-:root[data-ps-theme="spongebob"] .ps-prompt-input {
-  background: #05202f;
-  border: 2px solid var(--sb-kelp);
-  border-radius: 10px;
-  color: var(--sb-sponge);
-}
-:root[data-ps-theme="spongebob"] .ps-input:focus,
-:root[data-ps-theme="spongebob"] .ps-textarea:focus,
-:root[data-ps-theme="spongebob"] .ps-prompt-input:focus {
-  border-color: var(--sb-sponge);
-  outline: none;
-}
-
-:root[data-ps-theme="spongebob"] ::-webkit-scrollbar-thumb {
-  background: var(--sb-sponge);
-  border-radius: 999px;
-}
-:root[data-ps-theme="spongebob"] ::-webkit-scrollbar-track {
-  background: var(--sb-water-2);
-}
-
-
 /* ── Artifact previews: let the browser zoom ────────────────────────────────
    An artifact is CONTENT, not chrome. A chart, a wide table or a fixed-width
    HTML document is routinely unreadable at phone width, and the only remedy
@@ -11825,6 +11696,7 @@ textarea.ps-link-input {
   color: var(--ps-muted);
   line-height: 1.5;
 }
+.ps-ws-wake { margin-top: 12px; }
 .ps-ws-message.is-error { color: var(--ps-code-invalid, var(--ps-foreground)); }
 .ps-ws-chips {
   display: flex;
@@ -11835,16 +11707,20 @@ textarea.ps-link-input {
 }
 .ps-ws-chip {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 10px;
+  gap: 0 6px;
+  min-height: 26px;
+  max-width: 100%;
+  padding: 3px 10px;
   border: 1px solid var(--ps-border);
   border-radius: 13px;
   background: transparent;
   color: var(--ps-foreground);
   font: inherit;
   font-size: 12px;
+  text-align: left;
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
 .ps-ws-chip:hover:not(:disabled) { border-color: var(--ps-accent); }
@@ -11873,11 +11749,25 @@ textarea.ps-link-input {
   overflow: hidden;
   text-overflow: ellipsis;
   min-width: 0;
+  flex-shrink: 1000; /* In a narrow toolbar, the path gives way first, then the labels. The buttons never do. */
 }
+/* On a phone the toolbar's buttons leave no room for a Windows path: it gets its own line.
+   Beside a branch or "Compute stopped", one letter of another path would be left. The button above has the folder's name. */
+@media (max-width: 600px) {
+  .ps-ws-toolbar:has(> .ps-ws-branch, > .ps-ws-compute-stopped) > .ps-ws-folder-path:not(.is-windows) { display: none; }
+  .ps-ws-toolbar:has(> .ps-ws-folder-path.is-windows) { flex-wrap: wrap; }
+  .ps-ws-folder-path.is-windows { flex: 1 0 calc(100% - 48px); max-width: calc(100% - 48px); }
+}
+.ps-ws-git-off-reason { display: none; padding: 4px 12px; border-bottom: 1px solid var(--ps-border); color: var(--ps-muted); font-size: 11.5px; line-height: 1.4; }
+@media (max-width: 720px), (pointer: coarse) { .ps-ws-git-off-reason { display: block; } }
+.ps-ws-git-problem { padding: 4px 12px; border-bottom: 1px solid var(--ps-border); color: var(--ps-code-invalid, var(--ps-foreground)); font-size: 11.5px; line-height: 1.4; }
 .ps-ws-spacer { flex: 1; }
 .ps-ws-busy { color: var(--ps-muted); font-size: 11.5px; margin-right: 4px; }
 .ps-ws-pill {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding: 1px 7px;
   border: 1px solid var(--ps-border);
   border-radius: 10px;
@@ -11885,8 +11775,10 @@ textarea.ps-link-input {
   font-size: 11px;
   white-space: nowrap;
 }
+.ps-ws-pill.ps-ws-no-git { flex: none; }
 .ps-ws-icon-btn {
   display: grid;
+  flex: none;
   place-items: center;
   width: 26px;
   height: 26px;
@@ -12042,6 +11934,8 @@ textarea.ps-link-input {
 .ps-ws-row-name { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .ps-ws-row-badge { color: var(--ps-muted); font-size: 11px; }
 .ps-ws-row-lock { display: grid; place-items: center; color: var(--ps-muted); margin-left: auto; }
+.ps-ws-agent-writes { flex: none; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; background: transparent; color: var(--ps-accent); cursor: pointer; }
+.ps-ws-row:is(.is-selected, .is-picked) .ps-ws-agent-writes { color: inherit; }
 .ps-ws-draft-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--ps-warning); }
 .ps-ws-row-actions {
   display: none;
@@ -12298,7 +12192,7 @@ textarea.ps-link-input {
    one commit. Letter colours are the theme's code colours, which are
    readable on the pane (4.5:1); on a selected row they take its colour. */
 .ps-ws-branch {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
   min-width: 0;
   max-width: 50%;
   display: inline-flex;
@@ -12318,7 +12212,7 @@ textarea.ps-link-input {
 .ps-ws-branch:hover { border-color: var(--ps-accent); }
 .ps-ws-branch.is-loading { color: var(--ps-muted); cursor: default; }
 /* On a commit (detached): the way back to the branch. */
-.ps-ws-btn.ps-ws-git-return { flex: none; height: 22px; margin-left: 6px; padding: 0 8px; font-size: 11.5px; }
+.ps-ws-btn.ps-ws-git-return { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; height: 22px; margin-left: 6px; padding: 0 8px; font-size: 11.5px; }
 .ps-ws-git-note.is-info > .ps-ws-btn { align-self: flex-start; margin-top: 4px; }
 /* A repository inside the folder: its name before the branch, or a picker when there are several. */
 .ps-ws-git-repo-name { flex: 0 1 auto; min-width: 0; margin-left: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--ps-mono); font-size: 11.5px; font-weight: 700; }
@@ -13345,14 +13239,16 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
 .ps-wf-bar.is-run > .ps-wf-bar-actions,
 .ps-wf-bar.is-run > .ps-wf-panes { flex: none; }
 /* "Rev 3" and the time taken never give way; the clock between them does (an ellipsis, then gone in a narrow header). */
-.ps-wf-bar.is-run > .ps-wf-bar-text { display: inline-flex; flex: 0 1 auto; min-width: min-content; white-space: nowrap; }
-.ps-wf-bar.is-run > .ps-wf-bar-text > .ps-wf-bar-rev,
-.ps-wf-bar.is-run > .ps-wf-bar-text > .ps-wf-bar-took { flex: none; }
-.ps-wf-bar.is-run > .ps-wf-bar-text > .ps-wf-bar-clock { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* A grid: its min-content leaves out the clock's column (minmax(0, auto)), also when the clock has a date (a Workflow that
+   started on another day). In a flex box the whole clock counts, and the row grows wider than the pane. */
+.ps-wf-bar.is-run > .ps-wf-bar-text { display: inline-grid; grid-template-columns: auto minmax(0, auto) auto; flex: 0 1 auto; min-width: min-content; white-space: nowrap; }
+.ps-wf-bar.is-run > .ps-wf-bar-text > .ps-wf-bar-rev { grid-area: 1 / 1; }
+.ps-wf-bar.is-run > .ps-wf-bar-text > .ps-wf-bar-clock { grid-area: 1 / 2; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ps-wf-bar.is-run > .ps-wf-bar-text > .ps-wf-bar-took { grid-area: 1 / 3; }
 /* The lineage chips give way before the line's words (an ellipsis; their name keeps the whole text). */
 .ps-wf-bar.is-run > .ps-wf-rerun-chip,
 .ps-wf-bar.is-run > [data-field="spawned-by"] {
-  display: inline-block; flex: 0 100 auto; min-width: 3em; max-width: 32em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start;
+  display: inline-block; flex: 0 10000 auto; min-width: 3em; max-width: 32em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start;
 }
 .ps-wf-bar.is-def-actions > .ps-wf-picker-group { flex: 0 1 auto; min-width: 44px; }
 .ps-wf-bar.is-def-actions > .ps-wf-head-actions { flex: none; }
@@ -14791,11 +14687,442 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   .ps-canvas-pinch-hint { animation: none; }
 }
 
-/* The code font: JetBrains Mono when the person picks it in Appearance, or
-   when the theme names it as its default (data-ps-mono, set from the profile).
-   Last in the file so it outranks a theme's own monospace stack. */
+/* ═══ Graphite ══════════════════════════════════════════════════════════════
+   Scoped to [data-ps-theme="graphite"]. A quiet desktop-app look: neutral
+   greys, soft rounded panes, quiet pane frames with one clear active pane, and
+   the person's own messages in grey bubbles on the right. The whole screen
+   uses the portal font (--ps-mono); the theme's default is Geist Mono.
+   ═══════════════════════════════════════════════════════════════════════════ */
+:root[data-ps-theme="graphite"] {
+  --ps-radius-sm: 10px;
+  color-scheme: dark;
+  scrollbar-color: #3a3a3a transparent;
+}
+:root[data-ps-theme="graphite"] ::selection { background: #3d4a5e; color: #ffffff; }
+
+/* Header: flat, one hairline below. */
+:root[data-ps-theme="graphite"] .portal-header {
+  background: #181818;
+  border-bottom: 1px solid #262626;
+  backdrop-filter: none;
+}
+:root[data-ps-theme="graphite"] .portal-header-kicker {
+  color: #a3a3a3;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+:root[data-ps-theme="graphite"] .portal-header-name { color: #ececec; font-weight: 600; }
+:root[data-ps-theme="graphite"] .portal-header-email { color: #a3a3a3; }
+
+/* Panes: one step lighter than the page, a faint edge, no shadow. */
+:root[data-ps-theme="graphite"] .ps-panel {
+  background: #212121;
+  border: 1px solid #2e2e2e;
+  border-radius: 12px;
+  box-shadow: none;
+}
+/* Each pane carries its own accent inline (Sessions yellow, chat cyan); this
+   theme uses one neutral grey for all of them. !important beats the inline value. */
+:root[data-ps-theme="graphite"] .ps-panel { --ps-panel-accent: #8a8a8a !important; }
+:root[data-ps-theme="graphite"] .ps-panel-header {
+  background: transparent;
+  border-bottom: 1px solid #2a2a2a;
+}
+:root[data-ps-theme="graphite"] :is(.ps-panel-title, .ps-moa-panel-title) {
+  color: #a3a3a3;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+/* Pane titles carry their own colour inline (Sessions yellow); one quiet colour here. */
+:root[data-ps-theme="graphite"] :is(.ps-panel-title, .ps-moa-panel-title) span { color: #a3a3a3 !important; font-weight: 600 !important; }
+:root[data-ps-theme="graphite"] .ps-panel.is-focused {
+  border-color: #4a4a4a;
+  box-shadow: none;
+}
+:root[data-ps-theme="graphite"] .ps-workspace-grid .ps-panel.is-focused {
+  box-shadow: inset 0 0 0 1px #4a4a4a;
+}
+
+/* Toolbar: icon buttons with no frame until hovered. */
+:root[data-ps-theme="graphite"] .ps-toolbar-button {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  box-shadow: none;
+  color: #d4d4d4;
+}
+:root[data-ps-theme="graphite"] .ps-toolbar-button:hover:not(:disabled) {
+  background: #2a2a2a;
+  border-color: #333333;
+  color: #ffffff;
+}
+:root[data-ps-theme="graphite"] .ps-toolbar-button.is-active {
+  background: #303030;
+  border-color: #404040;
+  color: #ffffff;
+  box-shadow: none;
+}
+
+/* Session list: rounded rows, a grey pill for the selected one. */
+:root[data-ps-theme="graphite"] .ps-session-list-button { border-radius: 8px; }
+:root[data-ps-theme="graphite"] .ps-session-pane .ps-session-list-button:hover { background: #262626; }
+:root[data-ps-theme="graphite"] .ps-list-button.is-selected,
+:root[data-ps-theme="graphite"] .ps-session-pane .ps-session-list-button.is-selected {
+  background: #303030;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+/* Transcript: room between lines. */
+:root[data-ps-theme="graphite"] .ps-chat-panel .ps-line {
+  line-height: 1.55;
+}
+/* An answer's timestamp and "Agent:" sit in their own header beside the text.
+   The header gets the text's size and spacing, so both share one baseline. */
+:root[data-ps-theme="graphite"] .ps-chat-panel .ps-assistant-preview > .ps-system-notice-summary {
+  line-height: 1.55;
+}
+:root[data-ps-theme="graphite"] .ps-chat-panel [data-testid="transcript-user-message"] {
+  width: fit-content;
+  max-width: min(85%, 720px);
+  margin: 12px 0 12px auto;
+  padding: 8px 14px;
+  background: #303030;
+  border-radius: 18px;
+}
+/* In the reading column the bubble ends where text and cards end, short of
+   the hairline: the same right edge the column gives tool runs. */
+:root[data-ps-theme="graphite"] .ps-chat-panel.is-reading .ps-scroll-panel > [data-testid="transcript-user-message"] {
+  max-width: min(80%, calc(var(--ps-reading-width, 720px) * 0.8));
+  margin-right: max(var(--ps-reading-edge), calc(100% - var(--ps-reading-pad, 0px) - var(--ps-reading-width, 720px) + var(--ps-reading-edge)));
+}
+:root[data-ps-theme="graphite"] .ps-chat-panel.is-reading.is-reading-center .ps-scroll-panel > [data-testid="transcript-user-message"] {
+  margin-right: calc(max(0px, (100% - min(100%, var(--ps-reading-width, 720px))) / 2) + var(--ps-reading-edge));
+}
+:root[data-ps-theme="graphite"] :is(.ps-activity-run, .ps-chat-call) {
+  background: #171717;
+  border: 1px solid #2c2c2c;
+  border-radius: 10px;
+}
+:root[data-ps-theme="graphite"] :is(.ps-activity-run-summary, .ps-chat-call-summary) {
+  color: #a3a3a3;
+  font-size: 0.86em;
+}
+
+/* Composer: a rounded grey field; Send is a white circle. */
+/* The label keeps its grid column (label | input | actions) but takes no room. */
+:root[data-ps-theme="graphite"] .ps-prompt-label.is-default {
+  width: 0;
+  padding: 0;
+  overflow: hidden;
+  visibility: hidden;
+}
+:root[data-ps-theme="graphite"] .ps-prompt-input {
+  background: #303030;
+  border: 1px solid #3a3a3a;
+  border-radius: 20px;
+  padding: 10px 16px;
+}
+:root[data-ps-theme="graphite"] .ps-prompt-input::placeholder { color: #9b9b9b; }
+:root[data-ps-theme="graphite"] .ps-prompt-input:focus {
+  border-color: #5c5c5c;
+  box-shadow: none;
+}
+:root[data-ps-theme="graphite"] .ps-send-button {
+  min-width: 40px;
+  padding: 0;
+  background: #ececec;
+  border: 0;
+  border-radius: 999px;
+  color: #121212;
+}
+:root[data-ps-theme="graphite"] .ps-send-button:hover:not(:disabled) { background: #ffffff; }
+:root[data-ps-theme="graphite"] :is(.ps-attach-button, .ps-steer-button) {
+  border-radius: 999px;
+}
+
+/* Tables: the base lines are the border colour at 34%, too faint on these panes. */
+:root[data-ps-theme="graphite"] :is(.ps-chat-table-wrap, .ps-md-table-wrap) {
+  border-color: #4d4d4d;
+}
+:root[data-ps-theme="graphite"] :is(.ps-chat-table, .ps-md-table) :is(th, td) {
+  border-right-color: #424242;
+  border-bottom-color: #424242;
+}
+:root[data-ps-theme="graphite"] :is(.ps-chat-table, .ps-md-table) th {
+  background: #272727;
+}
+
+/* Code blocks: the base colour for un-highlighted code is a fixed pale cyan
+   (#9fe3ff), made for dark panes. This theme sets its own, and gives the
+   block its own well. */
+:root[data-ps-theme="graphite"] .ps-md-code-block {
+  background: #181818;
+  border: 1px solid #2e2e2e;
+  border-radius: 10px;
+}
+:root[data-ps-theme="graphite"] .ps-md-code-header {
+  background: #1d1d1d;
+  border-bottom-color: #2e2e2e;
+  color: #a3a3a3;
+  text-transform: none;
+  letter-spacing: 0.02em;
+}
+:root[data-ps-theme="graphite"] .ps-md-code-pre code {
+  color: #e6e6e6;
+}
+:root[data-ps-theme="graphite"] .ps-md-code-inline {
+  background: #2c2c2c;
+  color: #e6e6e6;
+  border-color: #3a3a3a;
+}
+
+/* Master of Agents panes: the active pane must stand out. The base colours it from
+   the selection colour, which in this theme is quiet, so active and resting
+   panes looked alike. Active: accent frame, accent rail, tinted header, full
+   title. Resting: plain header, dimmed title, faint frame. */
+:root[data-ps-theme="graphite"] .ps-moa-workspace {
+  --ps-moa-head: #1d1d1d;
+  --ps-moa-head-rule: #2e2e2e;
+  --ps-moa-active: #8ab4f8;
+  --ps-moa-focus-ring: #8ab4f8;
+}
+:root[data-ps-theme="graphite"] .ps-moa-panel { border-color: #2e2e2e; }
+:root[data-ps-theme="graphite"] .ps-moa-panel > header { box-shadow: none; }
+:root[data-ps-theme="graphite"] .ps-moa-panel > header :is(.ps-moa-panel-title, .ps-moa-panel-title span) { color: #8f8f8f !important; }
+:root[data-ps-theme="graphite"] .ps-moa-panel.is-focused {
+  border-color: #8ab4f8;
+  box-shadow: 0 0 0 1px #8ab4f8;
+}
+:root[data-ps-theme="graphite"] .ps-moa-panel.is-focused > header {
+  background: #24344d;
+  box-shadow: inset 4px 0 0 #8ab4f8, inset 0 -2px 0 #8ab4f8;
+}
+:root[data-ps-theme="graphite"] .ps-moa-panel.is-focused > header :is(.ps-moa-panel-title, .ps-moa-panel-title span) { color: #ffffff !important; }
+
+/* ═══ Clay ══════════════════════════════════════════════════════════════════
+   Scoped to [data-ps-theme="clay"]. A warm, light reading room: ivory panes on
+   a paper page, soft shadows, a terracotta accent, and the person's own
+   messages in beige bubbles on the right. The whole screen uses the portal
+   font (--ps-mono); the theme's default is Geist Mono.
+   ═══════════════════════════════════════════════════════════════════════════ */
+:root[data-ps-theme="clay"] {
+  --ps-radius-sm: 10px;
+  color-scheme: light;
+  scrollbar-color: #d3cfc3 transparent;
+}
+:root[data-ps-theme="clay"] ::selection { background: #f3d9cc; color: #1f1e1d; }
+
+/* Header: paper, one hairline, the brand line in terracotta. */
+:root[data-ps-theme="clay"] .portal-header {
+  background: #efede4;
+  border-bottom: 1px solid #e2dfd5;
+  backdrop-filter: none;
+}
+:root[data-ps-theme="clay"] .portal-header-kicker {
+  color: #8f3f22;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+}
+:root[data-ps-theme="clay"] .portal-header-name { color: #1f1e1d; font-weight: 600; }
+:root[data-ps-theme="clay"] .portal-header-email { color: #66655f; }
+
+/* Panes: ivory cards with a soft shadow. */
+:root[data-ps-theme="clay"] .ps-panel {
+  background: #faf9f5;
+  border: 1px solid #e3e0d6;
+  border-radius: 14px;
+  box-shadow: 0 1px 2px rgba(31, 30, 29, 0.04), 0 6px 20px rgba(31, 30, 29, 0.05);
+}
+/* Each pane carries its own accent inline (Sessions yellow, chat cyan); this
+   theme uses the terracotta accent for all of them. !important beats the inline value. */
+:root[data-ps-theme="clay"] .ps-panel { --ps-panel-accent: #b4532f !important; }
+:root[data-ps-theme="clay"] .ps-panel-header {
+  background: transparent;
+  border-bottom: 1px solid #ebe8de;
+}
+:root[data-ps-theme="clay"] :is(.ps-panel-title, .ps-moa-panel-title) {
+  color: #3d3c38;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+/* Pane titles carry their own colour inline (Sessions yellow); one quiet colour here. */
+:root[data-ps-theme="clay"] :is(.ps-panel-title, .ps-moa-panel-title) span { color: #3d3c38 !important; font-weight: 600 !important; }
+:root[data-ps-theme="clay"] .ps-panel.is-focused {
+  border-color: #d9b5a3;
+  box-shadow: 0 0 0 1px #e7c9ba, 0 6px 20px rgba(31, 30, 29, 0.06);
+}
+:root[data-ps-theme="clay"] .ps-workspace-grid .ps-panel.is-focused {
+  box-shadow: inset 0 0 0 1px #d9b5a3;
+}
+
+/* Toolbar: frameless icon buttons, a beige pill when pressed. */
+:root[data-ps-theme="clay"] .ps-toolbar-button {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  box-shadow: none;
+  color: #3d3c38;
+}
+:root[data-ps-theme="clay"] .ps-toolbar-button:hover:not(:disabled) {
+  background: #e9e5d9;
+  border-color: #dedbd0;
+  color: #1f1e1d;
+}
+:root[data-ps-theme="clay"] .ps-toolbar-button.is-active {
+  background: #e6e1d3;
+  border-color: #d7d2c4;
+  color: #1f1e1d;
+  box-shadow: none;
+}
+
+/* Session list: rounded rows, a beige pill for the selected one. */
+:root[data-ps-theme="clay"] .ps-session-list-button { border-radius: 8px; }
+:root[data-ps-theme="clay"] .ps-session-pane .ps-session-list-button:hover { background: #f1eee6; }
+:root[data-ps-theme="clay"] .ps-list-button.is-selected,
+:root[data-ps-theme="clay"] .ps-session-pane .ps-session-list-button.is-selected {
+  background: #e9e5d9;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+/* Transcript: slightly larger text with book-like spacing. */
+:root[data-ps-theme="clay"] .ps-chat-panel .ps-line {
+  font-size: 1.04em;
+  line-height: 1.6;
+}
+/* An answer's timestamp and "Agent:" sit in their own header beside the text.
+   The header gets the text's size and spacing, so both share one baseline. */
+:root[data-ps-theme="clay"] .ps-chat-panel .ps-assistant-preview > .ps-system-notice-summary {
+  font-size: 1.04em;
+  line-height: 1.6;
+}
+:root[data-ps-theme="clay"] .ps-chat-panel [data-testid="transcript-user-message"] {
+  width: fit-content;
+  max-width: min(85%, 720px);
+  margin: 14px 0 14px auto;
+  padding: 8px 14px;
+  background: #efece3;
+  border-radius: 14px;
+}
+/* In the reading column the bubble ends where text and cards end, short of
+   the hairline: the same right edge the column gives tool runs. */
+:root[data-ps-theme="clay"] .ps-chat-panel.is-reading .ps-scroll-panel > [data-testid="transcript-user-message"] {
+  max-width: min(80%, calc(var(--ps-reading-width, 720px) * 0.8));
+  margin-right: max(var(--ps-reading-edge), calc(100% - var(--ps-reading-pad, 0px) - var(--ps-reading-width, 720px) + var(--ps-reading-edge)));
+}
+:root[data-ps-theme="clay"] .ps-chat-panel.is-reading.is-reading-center .ps-scroll-panel > [data-testid="transcript-user-message"] {
+  margin-right: calc(max(0px, (100% - min(100%, var(--ps-reading-width, 720px))) / 2) + var(--ps-reading-edge));
+}
+:root[data-ps-theme="clay"] .ps-chat-panel [data-testid="transcript-user-message"] .ps-line {
+  font-size: 1em;
+}
+:root[data-ps-theme="clay"] :is(.ps-activity-run, .ps-chat-call) {
+  background: #f4f2eb;
+  border: 1px solid #e3e0d6;
+  border-radius: 10px;
+}
+:root[data-ps-theme="clay"] :is(.ps-activity-run-summary, .ps-chat-call-summary) {
+  color: #57564f;
+  font-size: 0.86em;
+}
+
+/* Composer: a white card with a soft shadow; Send is terracotta. */
+/* The label keeps its grid column (label | input | actions) but takes no room. */
+:root[data-ps-theme="clay"] .ps-prompt-label.is-default {
+  width: 0;
+  padding: 0;
+  overflow: hidden;
+  visibility: hidden;
+}
+:root[data-ps-theme="clay"] .ps-prompt-input {
+  background: #ffffff;
+  border: 1px solid #dcd8cc;
+  border-radius: 16px;
+  padding: 10px 16px;
+  box-shadow: 0 2px 10px rgba(31, 30, 29, 0.05);
+}
+:root[data-ps-theme="clay"] .ps-prompt-input::placeholder { color: #8a8880; }
+:root[data-ps-theme="clay"] .ps-prompt-input:focus {
+  border-color: #d2a590;
+  box-shadow: 0 0 0 3px rgba(180, 83, 47, 0.12), 0 2px 10px rgba(31, 30, 29, 0.05);
+}
+:root[data-ps-theme="clay"] .ps-send-button {
+  min-width: 40px;
+  padding: 0;
+  background: #c6613f;
+  border: 0;
+  border-radius: 10px;
+  color: #ffffff;
+}
+:root[data-ps-theme="clay"] .ps-send-button:hover:not(:disabled) { background: #b4532f; }
+
+/* Tables: the base lines are the border colour at 34%, too faint on these panes. */
+:root[data-ps-theme="clay"] :is(.ps-chat-table-wrap, .ps-md-table-wrap) {
+  border-color: #c7c1b1;
+}
+:root[data-ps-theme="clay"] :is(.ps-chat-table, .ps-md-table) :is(th, td) {
+  border-right-color: #d3cdbe;
+  border-bottom-color: #d3cdbe;
+}
+:root[data-ps-theme="clay"] :is(.ps-chat-table, .ps-md-table) th {
+  background: #f2efe6;
+}
+
+/* Code blocks: the base colour for un-highlighted code is a fixed pale cyan
+   (#9fe3ff), made for dark panes. This theme sets its own, and gives the
+   block its own well. */
+:root[data-ps-theme="clay"] .ps-md-code-block {
+  background: #f4f2eb;
+  border: 1px solid #dedacd;
+  border-radius: 10px;
+}
+:root[data-ps-theme="clay"] .ps-md-code-header {
+  background: #eeebe2;
+  border-bottom-color: #dedacd;
+  color: #57564f;
+  text-transform: none;
+  letter-spacing: 0.02em;
+}
+:root[data-ps-theme="clay"] .ps-md-code-pre code {
+  color: #1f1e1d;
+}
+:root[data-ps-theme="clay"] .ps-md-code-inline {
+  background: #efece3;
+  color: #7a3418;
+  border-color: #e0dccf;
+}
+
+/* Master of Agents panes: the active pane must stand out. The base colours it from
+   the selection colour, which in this theme is quiet, so active and resting
+   panes looked alike. Active: accent frame, accent rail, tinted header, full
+   title. Resting: plain header, dimmed title, faint frame. */
+:root[data-ps-theme="clay"] .ps-moa-workspace {
+  --ps-moa-head: #f1efe8;
+  --ps-moa-head-rule: #e0dccf;
+  --ps-moa-active: #b4532f;
+  --ps-moa-focus-ring: #b4532f;
+}
+:root[data-ps-theme="clay"] .ps-moa-panel { border-color: #e0dccf; }
+:root[data-ps-theme="clay"] .ps-moa-panel > header { box-shadow: none; }
+:root[data-ps-theme="clay"] .ps-moa-panel > header :is(.ps-moa-panel-title, .ps-moa-panel-title span) { color: #8a8880 !important; }
+:root[data-ps-theme="clay"] .ps-moa-panel.is-focused {
+  border-color: #b4532f;
+  box-shadow: 0 0 0 1px #b4532f;
+}
+:root[data-ps-theme="clay"] .ps-moa-panel.is-focused > header {
+  background: #f6e3d9;
+  box-shadow: inset 4px 0 0 #b4532f, inset 0 -2px 0 #b4532f;
+}
+:root[data-ps-theme="clay"] .ps-moa-panel.is-focused > header :is(.ps-moa-panel-title, .ps-moa-panel-title span) { color: #1f1e1d !important; }
+
+/* A bundled code font, picked in Appearance or supplied by the theme.
+   These rules follow the themes so they outrank a theme's own stack. */
 :root[data-ps-mono="jetbrains"] {
   --ps-mono: "PS JetBrains Mono", ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, Liberation Mono, monospace;
+}
+:root[data-ps-mono="geist"] {
+  --ps-mono: "PS Geist Mono", ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, Liberation Mono, monospace;
 }
 
 /* A native picker on the phone's Appearance list; 16 px so iOS does not zoom. */
@@ -14948,6 +15275,593 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 .ps-wf-replay-start { width: 2px; height: 18px; margin-left: 8px; }
 @media (max-width: 600px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
   .ps-wf-replay > .ps-wf-replay-track { flex: 1 1 60px; min-width: 60px; }
+}
+
+/* ── The tab "Sandbox" of the create-session dialog ── */
+.ps-session-tabs { flex: none; display: flex; gap: 4px; margin: 10px 0 12px; border-bottom: 1px solid var(--ps-modal-border); }
+.ps-session-tab {
+  padding: 7px 16px; border: 0; border-bottom: 3px solid transparent; background: none; color: var(--ps-modal-muted);
+  font: inherit; font-weight: 600; cursor: pointer;
+}
+.ps-session-tab.is-active { color: var(--ps-modal-foreground); border-bottom-color: var(--ps-accent); }
+.ps-session-tabpanel { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.ps-sandbox-line {
+  flex: none; display: flex; align-items: center; gap: 10px; width: 100%; margin-bottom: 10px; padding: 9px 12px; text-align: left; cursor: pointer;
+  border: 1px solid var(--ps-accent); border-radius: var(--ps-radius-sm); background: var(--ps-background); color: var(--ps-foreground); font: inherit;
+}
+.ps-sandbox-line small { flex: none; color: var(--ps-muted); }
+.ps-sandbox-line strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ps-sandbox-line__action { flex: none; margin-left: auto; color: var(--ps-accent); font-weight: 600; }
+.ps-sandbox-line.is-warn { border-color: var(--ps-warning); }
+.ps-sandbox-line.is-warn strong { color: var(--ps-warning); white-space: normal; }
+.ps-sandbox-block { margin-right: auto; color: var(--ps-warning); overflow-wrap: anywhere; }
+/* Back is alone on the left. In the first step, Cancel does not stand where Back was. */
+.ps-modal-footer.has-steps { justify-content: flex-end; }
+.ps-modal-footer.has-steps .is-back { margin-right: auto; }
+.ps-session-tabs + .ps-sandbox-refusal { flex: none; margin-bottom: 10px; }
+.ps-sandbox-tab {
+  flex: 1 1 auto; min-height: 0; margin-bottom: 12px; display: grid; gap: 8px 18px;
+  grid-template: minmax(0, 1fr) auto / minmax(0, 1fr) minmax(0, 1.15fr); overflow-wrap: anywhere;
+}
+.ps-sandbox-tab__list,
+.ps-sandbox-tab__details { min-height: 0; overflow-y: auto; }
+.ps-sandbox-tab__group { margin: 10px 0 5px; color: var(--ps-modal-muted); font-size: max(11px, var(--ps-font-size-dense)); font-weight: 700; }
+.ps-sandbox-tab__group:first-child { margin-top: 0; }
+.ps-sandbox-tab__row { display: flex; align-items: center; gap: 9px; margin-bottom: 6px; padding: 7px 10px; }
+.ps-sandbox-tab__dot { flex: none; box-sizing: border-box; width: 12px; height: 12px; border: 2px solid var(--ps-modal-muted); border-radius: 50%; }
+.ps-sandbox-tab__row.is-selected .ps-sandbox-tab__dot { border: 4px solid currentColor; }
+.ps-sandbox-tab__row.is-selected :is(small, .ps-sandbox-badge) { color: inherit; border-color: currentColor; }
+.ps-sandbox-tab__name { flex: 1 1 auto; min-width: 0; }
+.ps-sandbox-tab__name > * { display: block; }
+.ps-sandbox-tab__name small,
+.ps-sandbox-tab__muted,
+.ps-sandbox-tab__hint { color: var(--ps-modal-muted); }
+.ps-sandbox-tab__details h3 { margin: 0 0 2px; font-size: 1.1rem; }
+.ps-sandbox-tab p { margin: 0 0 10px; }
+.ps-sandbox-tab__part { margin: 0 0 12px; padding-left: 11px; border-left: 3px solid var(--ps-modal-border); }
+.ps-sandbox-tab__part.is-provider { border-left-color: var(--ps-accent); }
+.ps-sandbox-tab__part h4 { margin: 0 0 2px; color: var(--ps-modal-muted); font-size: max(11px, var(--ps-font-size-dense)); }
+.ps-sandbox-tab__part ul { margin: 2px 0; padding-left: 17px; }
+.ps-sandbox-tab__facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 12px; margin: 2px 0; }
+.ps-sandbox-tab__facts dt { color: var(--ps-modal-muted); }
+.ps-sandbox-tab__facts dd { margin: 0; }
+.ps-sandbox-tab__notice,
+.ps-sandbox-tab .ps-sandbox-tab__missing { color: var(--ps-warning); }
+.ps-sandbox-tab .ps-sandbox-tab__hint { grid-column: 1 / -1; margin: 0; }
+.ps-sandbox-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; vertical-align: middle; }
+
+/* ── My sandboxes, and declarative host AdminContribution ── */
+.ps-sandbox-name-clamp {
+  display: inline-block;
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ps-sandbox-refusal__title {
+  color: var(--ps-danger);
+}
+.ps-sandbox-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid var(--ps-border);
+  border-radius: var(--ps-radius-sm);
+  background: var(--ps-chrome);
+  color: var(--ps-foreground);
+  font-size: max(11px, var(--ps-font-size-dense));
+}
+.ps-sandbox-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid var(--ps-border);
+  border-radius: var(--ps-radius-sm);
+  font-size: max(11px, var(--ps-font-size-dense));
+  font-weight: 600;
+  white-space: nowrap;
+}
+.ps-sandbox-badge.is-ok {
+  color: var(--ps-success);
+  border-color: var(--ps-success);
+}
+.ps-sandbox-badge.is-warn {
+  color: var(--ps-warning);
+  border-color: var(--ps-warning);
+}
+.ps-sandbox-badge.is-bad {
+  color: var(--ps-danger);
+  border-color: var(--ps-danger);
+}
+.ps-sandbox-badge.is-accent {
+  color: var(--ps-accent);
+  border-color: var(--ps-accent);
+}
+.ps-sandbox-badge.is-muted {
+  color: var(--ps-muted);
+}
+.ps-sandbox-detail__loading,
+.ps-sandbox-detail__empty {
+  font-size: max(11px, var(--ps-font-size-dense));
+  color: var(--ps-muted);
+}
+.ps-sandbox-form__footer {
+  flex: none;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--ps-border);
+  background: var(--ps-modal-background);
+}
+.ps-sandbox-refusal {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--ps-danger);
+  border-radius: var(--ps-radius-sm);
+  background: var(--ps-surface);
+  color: var(--ps-foreground);
+  font-size: max(11px, var(--ps-font-size-dense));
+}
+.ps-sandbox-refusal__body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+}
+.ps-sandbox-refusal > .ps-mini-button {
+  flex: none;
+}
+.ps-sandbox-refusal__code {
+  font-family: var(--ps-mono);
+  font-weight: 700;
+  color: var(--ps-danger);
+}
+.ps-sandbox-refusal__hint {
+  color: var(--ps-muted);
+}
+.ps-sandbox-refusal__close {
+  border: 0;
+  background: transparent;
+  color: var(--ps-muted);
+  cursor: pointer;
+  font-size: 16px;
+  line-height: 1;
+  padding: 2px 6px;
+}
+.ps-admin-sandboxes-root {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 16px;
+  min-width: 0;
+}
+.ps-admin-sandboxes,
+.ps-admin-contribution {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.ps-admin-sandboxes__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ps-admin-sandboxes__header h3 {
+  margin: 0;
+  font-size: 15px;
+  color: var(--ps-foreground);
+}
+.ps-admin-sandboxes__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.ps-sandbox-defaults {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 8px 10px;
+  border: 1px solid var(--ps-border);
+  border-radius: var(--ps-radius-sm);
+  background: var(--ps-surface);
+}
+.ps-sandbox-default-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: max(11px, var(--ps-font-size-base));
+  color: var(--ps-foreground);
+}
+.ps-sandbox-default-control select,
+.ps-sandbox-field input,
+.ps-sandbox-field select {
+  padding: 5px 8px;
+  border: 1px solid var(--ps-border-strong);
+  border-radius: var(--ps-radius-sm);
+  background: var(--ps-background);
+  color: var(--ps-foreground);
+  font-family: var(--ps-ui-font);
+  font-size: max(11px, var(--ps-font-size-base));
+}
+.ps-sandbox-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--ps-border);
+  border-radius: var(--ps-radius-sm);
+  background: var(--ps-surface);
+}
+.ps-admin-sandboxes__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--ps-ui-font);
+  font-size: max(11px, var(--ps-font-size-base));
+}
+.ps-admin-sandboxes__table th,
+.ps-admin-sandboxes__table td {
+  text-align: left;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--ps-border);
+  vertical-align: middle;
+  white-space: nowrap;
+}
+.ps-admin-sandboxes__table th {
+  font-size: max(11px, var(--ps-font-size-dense));
+  color: var(--ps-muted);
+  font-weight: 600;
+  background: var(--ps-chrome);
+}
+.ps-admin-sandboxes__table tbody tr.is-selected {
+  background: var(--ps-selection-background);
+  color: var(--ps-selection-foreground);
+}
+/* `.ps-sandbox-row-actions button` outweighs the hover style of each theme: it is see-through, and the row is a bright fill. */
+.ps-admin-sandboxes__table tbody tr.is-selected .ps-sandbox-row-actions button.ps-mini-button {
+  background: var(--ps-surface);
+  color: var(--ps-foreground);
+  border-color: var(--ps-border-strong);
+}
+.ps-admin-sandboxes__table tbody tr.is-selected .ps-sandbox-row-actions button.ps-mini-button.is-danger {
+  background: var(--ps-surface);
+  color: var(--ps-danger);
+  border-color: var(--ps-danger);
+}
+.ps-admin-sandboxes__table tbody tr.is-selected .ps-sandbox-badge,
+.ps-sandbox-mobile-row.is-selected .ps-sandbox-badge {
+  background: var(--ps-surface);
+  color: var(--ps-foreground);
+  border-color: var(--ps-border-strong);
+}
+.ps-sandbox-row-actions {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+.ps-sandbox-detail__workspace {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.ps-sandbox-subsection {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.ps-sandbox-affected {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--ps-border);
+  border-radius: var(--ps-radius-sm);
+  background: var(--ps-chrome);
+  font-size: max(11px, var(--ps-font-size-dense));
+}
+.ps-sandbox-affected ul {
+  margin: 0;
+  padding-left: 18px;
+}
+.ps-sandbox-mobile-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.ps-sandbox-mobile-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  text-align: left;
+  border: 1px solid var(--ps-border);
+  border-left: 3px solid transparent;
+  border-radius: var(--ps-radius-sm);
+  background: var(--ps-surface);
+  color: var(--ps-foreground);
+  font-family: var(--ps-ui-font);
+  font-size: max(12px, var(--ps-font-size-base));
+  cursor: pointer;
+}
+.ps-sandbox-mobile-row.is-selected {
+  background: var(--ps-selection-background);
+  border-color: var(--ps-border-strong);
+  border-left-color: var(--ps-accent);
+  color: var(--ps-selection-foreground);
+}
+.ps-sandbox-mobile-row__main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.ps-sandbox-mobile-row__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.ps-sandbox-mobile-row__meta {
+  font-size: max(11px, var(--ps-font-size-dense));
+  color: var(--ps-muted);
+  overflow-wrap: anywhere;
+}
+.ps-sandbox-mobile-row.is-selected .ps-sandbox-mobile-row__meta {
+  color: var(--ps-selection-foreground);
+  opacity: 0.85;
+}
+.ps-sandbox-mobile-row__chevron {
+  flex: none;
+  color: var(--ps-muted);
+  font-size: 16px;
+}
+.ps-sandbox-mobile-row.is-selected .ps-sandbox-mobile-row__chevron { color: inherit; }
+.ps-sandbox-mobile-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--ps-border);
+  border-radius: var(--ps-radius-sm);
+  background: var(--ps-surface);
+  color: var(--ps-foreground);
+  min-width: 0;
+}
+.ps-sandbox-mobile-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ps-sandbox-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--ps-border);
+  border-radius: var(--ps-radius-sm);
+  background: var(--ps-surface);
+  color: var(--ps-muted);
+  font-size: max(11px, var(--ps-font-size-base));
+}
+.ps-sandbox-detail {
+  border: 1px solid var(--ps-border-strong);
+  border-radius: var(--ps-radius-md);
+  background: var(--ps-surface);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ps-sandbox-detail__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ps-sandbox-detail__title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ps-sandbox-detail__title h4,
+.ps-sandbox-detail__subhead,
+.ps-admin-contribution__table-block h4 {
+  margin: 0;
+  font-size: max(12px, var(--ps-font-size-base));
+  color: var(--ps-foreground);
+}
+.ps-sandbox-detail__grid {
+  margin: 0;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 14px;
+  font-size: max(11px, var(--ps-font-size-dense));
+}
+.ps-sandbox-detail__grid dt {
+  color: var(--ps-muted);
+  font-weight: 600;
+}
+.ps-sandbox-detail__grid dd {
+  margin: 0;
+  color: var(--ps-foreground);
+}
+.ps-sandbox-detail__footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.ps-sandbox-create-dialog,
+.ps-sandbox-confirm-dialog,
+.ps-admin-contribution-dialog {
+  width: min(520px, calc(100vw - 24px));
+  max-height: min(86dvh, 720px);
+  display: flex;
+  flex-direction: column;
+}
+.ps-sandbox-form,
+.ps-sandbox-confirm-dialog__body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  overflow-y: auto;
+}
+/* The text starts below the title, and the buttons end with the line above them. */
+.ps-sandbox-confirm-dialog.is-restart > :is(.ps-sandbox-confirm-dialog__body, .ps-sandbox-form__footer) {
+  padding-left: 0;
+  padding-right: 0;
+}
+.ps-sandbox-restart-question > * {
+  margin: 0 0 10px;
+}
+.ps-sandbox-restart-question > :last-child {
+  margin-bottom: 0;
+}
+.ps-sandbox-restart-question ul {
+  margin: 4px 0 0;
+  padding-left: 20px;
+}
+.ps-sandbox-form__note {
+  margin: 0;
+  font-size: max(11px, var(--ps-font-size-base));
+  color: var(--ps-muted);
+}
+.ps-sandbox-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ps-sandbox-field label {
+  font-size: max(11px, var(--ps-font-size-dense));
+  font-weight: 600;
+  color: var(--ps-foreground);
+}
+.ps-sandbox-field-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.ps-sandbox-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: max(11px, var(--ps-font-size-dense));
+  color: var(--ps-foreground);
+}
+.ps-sandbox-toggle input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex: none;
+  border: 1px solid var(--ps-border-strong);
+  border-radius: var(--ps-radius-sm);
+  background: var(--ps-background);
+  display: inline-grid;
+  place-content: center;
+  cursor: pointer;
+}
+.ps-sandbox-toggle input[type="checkbox"]:checked {
+  background: var(--ps-accent);
+  border-color: var(--ps-accent);
+}
+.ps-sandbox-toggle input[type="checkbox"]:checked::after {
+  content: "";
+  width: 8px;
+  height: 4px;
+  border-left: 2px solid var(--ps-background);
+  border-bottom: 2px solid var(--ps-background);
+  transform: rotate(-45deg) translate(1px, -1px);
+}
+.ps-sandbox-mobile-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+@media (max-width: 920px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
+  .ps-admin-sandboxes-root {
+    padding: 10px 12px;
+  }
+  .ps-sandbox-field-pair {
+    grid-template-columns: 1fr;
+  }
+  .ps-session-tab { flex: 1; min-height: 44px; }
+  .ps-modal-footer.has-steps { flex-wrap: wrap; gap: 8px; }
+  .ps-modal-footer.has-steps .ps-modal-button { padding-inline: 8px; white-space: nowrap; }
+  .ps-modal-footer .ps-sandbox-block { order: -1; width: 100%; }
+  .ps-sandbox-line { display: grid; grid-template-columns: minmax(0, auto) minmax(max-content, 1fr); min-height: 44px; gap: 4px 10px; }
+  .ps-sandbox-line__action { grid-area: 1 / 2; }
+  .ps-sandbox-line strong { grid-area: 2 / 1; }
+  /* The warning takes the whole second row. A column of max-content would grow with it, and push the action out of the box. */
+  .ps-sandbox-line.is-warn { grid-template-columns: auto minmax(0, 1fr); }
+  .ps-sandbox-line.is-warn strong { grid-column: 1 / -1; }
+  .ps-sandbox-line .ps-sandbox-badge { grid-area: 2 / 2; justify-self: start; }
+  .ps-sandbox-tab { display: flex; flex-direction: column; gap: 0; overflow-y: auto; }
+  .ps-sandbox-tab > *, .ps-sandbox-tab__list > * { flex: none; }
+  .ps-sandbox-tab__list { display: contents; }
+  .ps-sandbox-tab .is-after { order: 2; }
+  .ps-sandbox-tab .ps-sandbox-tab__hint { order: 3; }
+  /* The name keeps more than half of the row. Badges that do not fit beside it go below it. */
+  .ps-sandbox-tab__row { min-height: 44px; flex-wrap: wrap; }
+  .ps-sandbox-tab__name { flex-basis: 55%; }
+  .ps-sandbox-tab__details { order: 1; margin: 6px 0 4px; overflow: visible; }
+  .ps-sandbox-tab__details.is-missing { order: -1; }
+  .ps-sandbox-defaults {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .ps-sandbox-default-control {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+    width: 100%;
+    min-width: 0;
+  }
+  .ps-sandbox-default-control select {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+  .ps-sandbox-form__footer button,
+  .ps-admin-sandboxes__actions button,
+  .ps-sandbox-row-actions button,
+  .ps-sandbox-detail__header button,
+  .ps-sandbox-detail__footer button,
+  .ps-sandbox-mobile-row,
+  .ps-sandbox-mobile-card__actions button,
+  .ps-sandbox-mobile-tabs button,
+  .ps-sandbox-empty button {
+    min-height: 44px;
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+  .ps-sandbox-field input,
+  .ps-sandbox-field select,
+  .ps-sandbox-default-control select {
+    min-height: 44px;
+    font-size: 16px;
+  }
+  .ps-sandbox-create-dialog,
+  .ps-sandbox-confirm-dialog,
+  .ps-admin-contribution-dialog {
+    width: calc(100vw - 16px);
+    max-height: calc(100dvh - 16px);
+  }
 }
 
 /* ── Admin console · Webhooks & Durable Signals ──────────────────────────────

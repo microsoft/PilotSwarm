@@ -39,6 +39,7 @@ import {
     NON_BLOCKING_TIMER_MS,
     PREDISPATCH_CANCEL_SWEEP_MS,
     addCancelledMessageIds,
+    gateHoldsTurn,
     touchRecentClientMessageIds,
     timerGate,
     type ActiveTimer,
@@ -160,8 +161,8 @@ function compactFifo(runtime: DurableSessionRuntime): void {
     ctx.traceInfo(`[fifo] compacted ${before.flat().length} item(s) into ${packed.length} bucket(s) from bucket 0`);
 }
 
-/** Why an item was not stored: over the item cap, or no room even after compaction. */
-export type FifoRefusalReason = "too-large" | "full";
+/** Why an item was not stored: over the item cap, no room even after compaction, or the session was told to end (issue 594). */
+export type FifoRefusalReason = "too-large" | "full" | "session-ending";
 
 /** The form an item is stored in: a timer item too large to queue is stored compact (defect E). */
 function fifoStoredForm(item: any): any {
@@ -289,7 +290,7 @@ function timerItemKind(item: any): string | null {
 }
 
 /** 1.0.82 (R5): running a timer item removes the other queued items of its kind. */
-function removeQueuedTimerItemsOfKind(runtime: DurableSessionRuntime, kind: string): number {
+export function removeQueuedTimerItemsOfKind(runtime: DurableSessionRuntime, kind: string): number {
     const { ctx } = runtime;
     let removed = 0;
     for (let i = 0; i < FIFO_BUCKET_COUNT; i++) {
@@ -333,17 +334,19 @@ function hasFifoItems(runtime: DurableSessionRuntime): boolean {
 /**
  * 1.0.82 (R8, defect E): report items that were not stored, with an error
  * trace and one session.fifo_overflow event naming each item's reason
- * (`too-large` or `full`). Their ids are not marked as seen, so a resend runs.
+ * (`too-large`, `full` or `session-ending`). Their ids are not marked as seen, so a resend runs.
  */
 function* reportUnstoredItems(runtime: DurableSessionRuntime, lostItems: any[], reasons: string[]): Generator<any, void, any> {
     const { ctx } = runtime;
     if (lostItems.length === 0) return;
     const lostIds = lostItems.flatMap((item) => validClientMessageIds(item?.clientMessageIds));
     const tooLarge = reasons.filter((reason) => reason === "too-large").length;
+    const ending = reasons.filter((reason) => reason === "session-ending").length;
     const message = `[fifo] ${lostItems.length} item(s) not stored: ` +
         [
             tooLarge > 0 ? `${tooLarge} over the ${MAX_FIFO_ITEM_BYTES}-byte item limit` : "",
-            tooLarge < lostItems.length ? `${lostItems.length - tooLarge} because the FIFO is full` : "",
+            ending > 0 ? `${ending} because the session is ending` : "",
+            tooLarge + ending < lostItems.length ? `${lostItems.length - tooLarge - ending} because the FIFO is full` : "",
         ].filter(Boolean).join(", ") +
         (lostIds.length > 0 ? ` (clientMessageIds=${lostIds.join(",")})` : "");
     // R8: an item that is really lost is an error, not a warning.
@@ -663,7 +666,8 @@ function intakeDeadlineFirst(runtime: DurableSessionRuntime): boolean {
  */
 function shouldRunQueuedWorkNow(runtime: DurableSessionRuntime, stash: any[]): boolean {
     const { state } = runtime;
-    if (state.pendingShutdown) return false;
+    // What is queued behind a system agent's first message waits for that turn. An arrival has started its next attempt already.
+    if (state.pendingShutdown || gateHoldsTurn(state)) return false;
     const timer = state.activeTimer;
     const digestOpen = Boolean(state.pendingChildDigest && !state.pendingChildDigest.ready);
     if (!timer && !digestOpen) return false;
@@ -833,6 +837,22 @@ export function settleQueuedWorkAfterDecide(runtime: DurableSessionRuntime, turn
     ctx.traceInfo(`[orch] no turn ran for the queued work; the ${released.timer.type} timer is armed again`);
 }
 
+/**
+ * Issue 594: whether decide must run a shutdown's poll before another message is taken: the poll is due, or a model switch
+ * cleared its timer. So neither a stream of messages nor an earlier intake write can hold the deadline back.
+ */
+// TLA+: docs/formal/session-orchestration/OwnedRetry.tla TakesMessage, ShutdownPoll
+function* shutdownPollGoesFirst(runtime: DurableSessionRuntime): Generator<any, boolean, any> {
+    const { state } = runtime;
+    if (!state.pendingShutdown) return false;
+    if (state.activeTimer?.type === "agent-poll") {
+        const now: number = yield runtime.ctx.utcNow();
+        if (now < state.activeTimer.deadlineMs) return false;
+        state.activeTimer = null;
+    }
+    return true;
+}
+
 export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any> {
     const { ctx, state } = runtime;
     const stash: any[] = [];
@@ -861,20 +881,23 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
         // 1.0.82 (issue 192 review F4): lookups put off behind user work that
         // is gone (cancelled in this pass or at dispatch, or refused) are
         // done before this pass can wait for anything, so a digest or an
-        // agent wait sees the real statuses at once.
+        // agent wait sees the real statuses at once. Issue 594: queued work never
+        // runs during a shutdown, so a shutdown does them at once too.
         if ((state.deferredChildProbes?.length ?? 0) > 0
-            && !stash.some(isInteractiveFifoItem) && !fifoHasInteractiveItems(runtime)) {
+            && (state.pendingShutdown || (!stash.some(isInteractiveFifoItem) && !fifoHasInteractiveItems(runtime)))) {
             yield* lookUpDeferredChildStatuses(runtime);
             // The lookups can settle an agent wait that a pending shutdown is
             // waiting on, which ends the session (review F5).
             if (state.orchestrationResult !== null) return;
         }
 
+        if (yield* shutdownPollGoesFirst(runtime)) break;
+
         if (state.legacyPendingMessage !== undefined) {
             msg = state.legacyPendingMessage;
             state.legacyPendingMessage = undefined;
 
-        } else if (state.regen) {
+        } else if (state.regen && !state.pendingShutdown) {
             // Session regeneration: while a pipeline is pending, drain does a
             // SINGLE non-blocking sweep for a pre-empting control cmd
             // (cancel_regen / cancel / delete) and then yields to the run loop
@@ -887,7 +910,7 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
             if (race.index === 1) break;
             msg = typeof race.value === "string" ? JSON.parse(race.value) : race.value;
 
-        } else if (state.ownedRetry !== null && !state.pendingShutdown) {
+        } else if (state.ownedRetry !== null && !state.pendingShutdown && !gateHoldsTurn(state)) {
             // 1.0.83 (ordinary retry ownership; review Q-W2-7): decide sends
             // the owed retry next, so drain never waits for an armed timer or
             // the digest window: it sweeps the queue once, commands first,
@@ -978,7 +1001,9 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
                             continue;
                         }
                     } else {
-                        stash.push({ kind: "timer", timer: { ...candidate.timer }, firedAtMs: now });
+                        // Issue 594: decide runs a shutdown's poll itself, so it is not queued (here and below).
+                        // Nor is the pause of a first message: its attempt is owed, and needs no wake.
+                        if (!state.pendingShutdown && !gateHoldsTurn(state)) stash.push({ kind: "timer", timer: { ...candidate.timer }, firedAtMs: now });
                         state.activeTimer = null;
                         continue;
                     }
@@ -996,7 +1021,7 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
                 if (race.index === 1) {
                     if (candidate.kind === "active" && candidate.timer) {
                         const firedAt: number = yield ctx.utcNow();
-                        stash.push({ kind: "timer", timer: { ...candidate.timer }, firedAtMs: firedAt });
+                        if (!state.pendingShutdown && !gateHoldsTurn(state)) stash.push({ kind: "timer", timer: { ...candidate.timer }, firedAtMs: firedAt });
                         state.activeTimer = null;
                     } else if (state.pendingChildDigest && state.pendingChildDigest.updates.length > 0) {
                         state.pendingChildDigest.ready = true;
@@ -1144,6 +1169,9 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
                 }
                 if (tracked && state.waitingForAgentIds) {
                     yield* maybeResolveAgentWaitCompletion(runtime);
+                    // Issue 594: the last update of a shutdown ends the session; no later command of this pass may run.
+                    // TLA+: docs/formal/session-orchestration/OwnedRetry.tla LastUpdate
+                    if (state.orchestrationResult !== null) return;
                 }
             }
             continue;
@@ -1154,8 +1182,10 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
             // 1.0.82 (defect E): an answer too large to queue is refused
             // before anything changes: the question stays open and its hold
             // timer keeps running.
-            if (isFifoItemTooLarge(answerItem)) {
-                yield* reportUnstoredItems(runtime, [answerItem], ["too-large"]);
+            // Issue 594: a session that was told to end takes no message.
+            if (state.pendingShutdown || isFifoItemTooLarge(answerItem)) {
+                // TLA+: docs/formal/session-orchestration/OwnedRetry.tla MessageDropped
+                yield* reportUnstoredItems(runtime, [answerItem], [state.pendingShutdown ? "session-ending" : "too-large"]);
                 refusedThisPass = true;
                 continue;
             }
@@ -1211,8 +1241,10 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
             // 1.0.82 (defect E): a prompt too large to queue is refused before
             // anything changes: no timer is released, no child digest is
             // taken, and its id is not pending, so a resend that fits runs.
-            if (isFifoItemTooLarge(baseItem)) {
-                yield* reportUnstoredItems(runtime, [baseItem], ["too-large"]);
+            // Issue 594: a session that was told to end takes no message.
+            if (state.pendingShutdown || isFifoItemTooLarge(baseItem)) {
+                // TLA+: docs/formal/session-orchestration/OwnedRetry.tla MessageDropped
+                yield* reportUnstoredItems(runtime, [baseItem], [state.pendingShutdown ? "session-ending" : "too-large"]);
                 refusedThisPass = true;
                 continue;
             }
@@ -1220,6 +1252,7 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
 
             let userPrompt = msg.prompt;
             state.blockedError = undefined;
+            state.failureTold = false;
             // 1.0.82: remember the timer this message releases, so that it is
             // armed again if the message is cancelled before its turn runs
             // (settleQueuedWorkAfterDecide).
@@ -1228,7 +1261,10 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
             const priorInterruptedCron = state.interruptedCronTimer;
             const priorWaitingForAgentIds = state.waitingForAgentIds;
 
-            if (state.activeTimer?.type === "wait") {
+            if (gateHoldsTurn(state)) {
+                // The message goes behind a system agent's first message, whose next attempt starts now.
+                state.activeTimer = null;
+            } else if (state.activeTimer?.type === "wait") {
                 const now: number = yield ctx.utcNow();
                 const remainingMs = Math.max(0, state.activeTimer.deadlineMs - now);
                 const remainingSec = Math.round(remainingMs / 1000);
@@ -1424,6 +1460,8 @@ function* sweepMessagesBeforePromptDispatch(runtime: DurableSessionRuntime): Gen
     const pendingClientMessageIds = new Set<string>();
 
     for (let i = 0; i < MAX_PREDISPATCH_SWEEP; i++) {
+        // The command can come in this sweep.
+        if (yield* shutdownPollGoesFirst(runtime)) break;
         const msgTask = ctx.dequeueEvent("messages");
         const timerTask = ctx.scheduleTimer(PREDISPATCH_CANCEL_SWEEP_MS);
         const race: any = yield ctx.race(msgTask, timerTask);
@@ -1517,6 +1555,9 @@ function* sweepMessagesBeforePromptDispatch(runtime: DurableSessionRuntime): Gen
                 }
                 if (tracked && state.waitingForAgentIds) {
                     yield* maybeResolveAgentWaitCompletion(runtime);
+                    // Issue 594: the last update of a shutdown ends the session; no later command of this pass may run.
+                    // TLA+: docs/formal/session-orchestration/OwnedRetry.tla LastUpdate
+                    if (state.orchestrationResult !== null) return;
                 }
             }
             continue;
@@ -1525,8 +1566,10 @@ function* sweepMessagesBeforePromptDispatch(runtime: DurableSessionRuntime): Gen
         if (msg.answer !== undefined) {
             const answerItem = { kind: "answer", expectedQuestion: msg.expectedQuestion !== undefined ? msg.expectedQuestion : state.pendingInputQuestion ? { question: state.pendingInputQuestion.question, iteration: state.pendingInputQuestion.iteration ?? state.iteration } : null, answer: msg.answer, wasFreeform: msg.wasFreeform, ...(msg.sender && typeof msg.sender === "object" ? { sender: msg.sender } : {}) };
             // 1.0.82 (defect E): refused at arrival, as in drain.
-            if (isFifoItemTooLarge(answerItem)) {
-                yield* reportUnstoredItems(runtime, [answerItem], ["too-large"]);
+            // Issue 594: a session that was told to end takes no message.
+            if (state.pendingShutdown || isFifoItemTooLarge(answerItem)) {
+                // TLA+: docs/formal/session-orchestration/OwnedRetry.tla MessageDropped
+                yield* reportUnstoredItems(runtime, [answerItem], [state.pendingShutdown ? "session-ending" : "too-large"]);
                 continue;
             }
             stash.push(answerItem);
@@ -1557,8 +1600,10 @@ function* sweepMessagesBeforePromptDispatch(runtime: DurableSessionRuntime): Gen
             };
             // 1.0.82 (defect E): refused at arrival, as in drain, so its id is
             // never pending and a resend that fits runs.
-            if (isFifoItemTooLarge(sweepItem)) {
-                yield* reportUnstoredItems(runtime, [sweepItem], ["too-large"]);
+            // Issue 594: a session that was told to end takes no message.
+            if (state.pendingShutdown || isFifoItemTooLarge(sweepItem)) {
+                // TLA+: docs/formal/session-orchestration/OwnedRetry.tla MessageDropped
+                yield* reportUnstoredItems(runtime, [sweepItem], [state.pendingShutdown ? "session-ending" : "too-large"]);
                 continue;
             }
             stash.push(sweepItem);
@@ -1706,6 +1751,13 @@ export function* decide(runtime: DurableSessionRuntime): Generator<any, boolean,
         return true;
     }
 
+    // Issue 594: no turn starts while a shutdown is pending. Only its poll runs, also when no timer is armed for it.
+    // TLA+: docs/formal/session-orchestration/OwnedRetry.tla ShutdownPoll
+    if (state.pendingShutdown) {
+        if (state.activeTimer?.type !== "agent-poll") yield* processTimer(runtime, { kind: "timer", timer: { type: "agent-poll" } });
+        return true;
+    }
+
     // Priority 1: pending tool actions (in-memory, replay carry-forward).
     yield* drainLeadingQueuedScheduleActions(runtime);
     if (state.pendingToolActions.length > 0) {
@@ -1715,17 +1767,21 @@ export function* decide(runtime: DurableSessionRuntime): Generator<any, boolean,
         return true;
     }
 
+    // A system agent's first message waits for its next attempt, and nothing starts before it.
+    if (gateHoldsTurn(state)) return false;
+
     // Priority 2a (1.0.83, ordinary retry ownership; reviews D-W2-1, Q-W2-7):
     // the owed retry of a failed turn goes before any other turn, held by no
-    // agent wait (drain keeps the wait and queues its poll), but not during a
-    // graceful shutdown. Only this dispatch takes the retry's own prompt
+    // agent wait (drain keeps the wait and queues its poll), and never during
+    // a graceful shutdown (above). Only this dispatch takes the retry's own prompt
     // contract, its count and thrown-turn key and the intake's retry marker
     // (intakeBeforeAttempt); the pending prompt and its fields stay the
     // follow-ups', which go after it.
-    const ownedRetry = state.pendingShutdown ? null : state.ownedRetry;
+    const ownedRetry = state.ownedRetry;
     if (ownedRetry !== null) {
         state.ownedRetry = null;
-        runtime.ownedRetryAttempt = { retryCount: ownedRetry.retryCount, thrownTurnKey: ownedRetry.thrownTurnKey };
+        runtime.ownedRetryAttempt = { retryCount: ownedRetry.retryCount, thrownTurnKey: ownedRetry.thrownTurnKey,
+            ...(ownedRetry.turnName ? { turnName: ownedRetry.turnName } : {}) };
         yield* processPrompt(
             runtime,
             ownedRetry.prompt,
@@ -1797,7 +1853,7 @@ export function* decide(runtime: DurableSessionRuntime): Generator<any, boolean,
     }
     if (next?.kind === "prompt" && Array.isArray(next.clientMessageIds) && next.clientMessageIds.length > 0) {
         yield* sweepMessagesBeforePromptDispatch(runtime);
-        if (state.orchestrationResult !== null) return true;
+        if (state.orchestrationResult !== null || state.pendingShutdown) return true;
     }
     const picked = popNextDispatchFifoItem(runtime);
     // The sweep only appends behind the peeked item, and only queue.ts writes

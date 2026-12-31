@@ -29,6 +29,7 @@ states:
 function makeMockMgmt(overrides = {}) {
     const mgmt = Object.create(PilotSwarmManagementClient.prototype);
     mgmt._started = true;
+    mgmt._toolsSandboxService = { assertSessionNotDetached: async () => {} };
     mgmt.config = {
         store: "postgres://unused",
         workflowCommands: {},

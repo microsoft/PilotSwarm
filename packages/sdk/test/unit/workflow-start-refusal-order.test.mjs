@@ -38,6 +38,7 @@ function mockMgmt({ store, sessionId }) {
     const mgmt = Object.assign(Object.create(PilotSwarmManagementClient.prototype), {
         config: { workflowCommands: {} },
         _ensureStarted() {},
+        _toolsSandboxService: { assertSessionNotDetached: async () => {} },
         _catalog: catalog,
         _artifactStore: null,
         _duroxideClient: null,
@@ -100,7 +101,7 @@ test("issue #349: level-3 session with no default-folders record is refused 409 
             readRevision: async () => ({ definitionId: "def-deep", revision: 1, valid: true, irSha256: compiled.irSha256, yaml: WAIT_YAML }),
             newestValidRevision: async () => 1,
             listWorkflows: async () => [],
-            runningChildren: async () => 0,
+            startBudget: async () => ({ running: 0 }),
         },
     };
     const { mgmt, workspaceReads } = mockMgmt({ store, sessionId: "deep-3" });

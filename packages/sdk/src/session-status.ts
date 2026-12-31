@@ -5,6 +5,11 @@ import type {
     SessionStatusSignal,
 } from "./types.js";
 
+/** The program of a session has ended: it takes no message any more, and duroxide drops what is queued to it. */
+export function isEndedOrchestration(status: string | null | undefined): boolean {
+    return status === "Completed" || status === "Failed" || status === "Terminated";
+}
+
 type TerminalSessionLike = {
     sessionKind?: string | null;
     parentSessionId?: string | null;

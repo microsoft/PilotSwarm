@@ -43,7 +43,8 @@ import { parseApprovalCommand } from "./approval.js";
 export const WORKFLOW_HUMAN_BRAKE_OPERATIONS: readonly string[] = ["pause", "stop", "cancel"];
 
 /** A person's operations on every host: the update_workflow tool's, without recover (the agent's path). */
-export const WORKFLOW_HUMAN_OPERATIONS: readonly string[] = [...UPDATE_WORKFLOW_OPERATIONS.definition, ...UPDATE_WORKFLOW_OPERATIONS.run, ...UPDATE_WORKFLOW_OPERATIONS.approval];
+export const WORKFLOW_HUMAN_OPERATIONS: readonly string[] = [...UPDATE_WORKFLOW_OPERATIONS.definition, ...UPDATE_WORKFLOW_OPERATIONS.run,
+    ...UPDATE_WORKFLOW_OPERATIONS.approval, ...UPDATE_WORKFLOW_OPERATIONS.readmission];
 
 /** A person's further operations: stop and the test operations. */
 export const WORKFLOW_HUMAN_MILESTONE_OPERATIONS: readonly string[] = [...UPDATE_WORKFLOW_OPERATIONS.milestone];
@@ -141,7 +142,7 @@ export function workflowCapabilities(options: {
  */
 export async function workflowCommandsForPerson(
     store: Pick<WorkflowStore, "readWorkflowLineage" | "readRun" | "readRevision"> & Partial<Pick<WorkflowStore, "readDefinition">>, workflowSessionId: string,
-    options: { runId: string | null; draftRevision?: number | null; published?: boolean; testMode?: boolean }): Promise<{ [key: string]: JsonValue }> {
+    options: { runId: string | null; draftRevision?: number | null; published?: boolean; testMode?: boolean; callerIsOwner?: boolean }): Promise<{ [key: string]: JsonValue }> {
     // The test operations only while workflow test mode is on (spec 16): off, a screen offers no test control and no test run.
     const testMode = resolveWorkflowTestMode(options.testMode);
     const offered = [...WORKFLOW_HUMAN_OPERATIONS, ...workflowHumanMilestoneOperations(testMode)];
@@ -154,6 +155,9 @@ export async function workflowCommandsForPerson(
     // of-06: only a draft is tested. A published workflow offers no new test; the answers and clock of a test run that
     // began while it was a draft stay offered, so that run can finish.
     const operations = (root ? WORKFLOW_HUMAN_BRAKE_OPERATIONS.filter(operation => offered.includes(operation)) : offered)
+        .filter(operation => operation !== "readmit" || (options.callerIsOwner && run?.workflowSessionId === workflowSessionId
+            && run.mode === "live" && run.status === "paused" && !run.stop && Boolean(run.toolPause)))
+        .filter(operation => operation !== "resume" || !run?.toolPause)
         .filter(operation => !(options.published === true && operation === "test"))
         .filter(operation => !(pinned && (UPDATE_WORKFLOW_OPERATIONS.definition as readonly string[]).includes(operation)));
     const shown = run !== null && run.workflowSessionId === workflowSessionId ? run : null;
@@ -186,6 +190,7 @@ const INVALID = new Set(["WORKFLOW_COMMAND_INVALID", "WORKFLOW_YAML_INVALID", "W
     // Phase 3 I7: re-run arguments that cannot go together, and an auto-pick that needs a named visit.
     "RERUN_ARGUMENT_REFUSED", "RERUN_VISIT_REQUIRED"]);
 const UNPROCESSABLE = new Set(["WORKFLOW_INPUT_INVALID", "DEFINITION_INVALID", "TEST_RESPONSE_INVALID", "RESPONSE_INVALID", "KV_LIMIT", "WORKFLOW_SCRIPTS_DISABLED",
+    "WORKFLOW_SCRIPTS_NOT_IN_SANDBOX",
     // Stage 2.3: a package definition this host cannot run, and A2.
     "PACKAGE_WORKFLOW_UNSUPPORTED", "AGENT_HAS_WORKFLOWS",
     // OF-S2-7: a model the starter cannot use.
@@ -201,18 +206,18 @@ const LIMITED = new Set(["OPERATION_LIMIT", "TEST_INTERCEPTION_LIMIT", "INBOX_FU
  * The HTTP status of a refused workflow command: 404 for what does not exist,
  * 403 forbidden, 400 an invalid command, 422 a value its contract refuses, 429
  * a limit, 500 a corrupt store, 503 a store not available now, and 409 for a command that conflicts with the
- * workflow's current state (a revision, hash, operation id, run or answer; a re-run's source still active or cleaned up,
- * RERUN_SOURCE_ACTIVE and RERUN_SOURCE_GONE, and a tool grant a Start cannot hand over, WORKFLOW_TOOLS_UNAVAILABLE).
+ * workflow's current state (a revision, hash, operation id, run or answer; a re-run's source still active, cleaned up, or pruned,
+ * RERUN_SOURCE_ACTIVE, RERUN_SOURCE_GONE and RERUN_HISTORY_PRUNED, and a tool grant a Start cannot hand over, WORKFLOW_TOOLS_UNAVAILABLE).
  */
 export function workflowCommandStatus(code: string): number {
     if (NOT_FOUND.has(code)) return 404;
     if (code === "FORBIDDEN" || code === "WORKFLOW_HUMAN_INPUT_DENIED" || code === WORKFLOW_DEFINITION_TOOLS_REFUSED
-        || code === "RERUN_APPROVAL_REUSED") return 403;
+        || code === "RERUN_APPROVAL_REUSED" || code === "SYSTEM_WORKFLOW_LOCKED") return 403;
     if (INVALID.has(code)) return 400;
     if (UNPROCESSABLE.has(code)) return 422;
     if (LIMITED.has(code)) return 429;
     if (code === "WORKFLOW_STORE_CORRUPT") return 500;
-    if (code === "WORKFLOW_STORE_UNAVAILABLE" || code === "WORKFLOW_DECISION_CAPABILITY_UNREADABLE"
+    if (code === "WORKFLOW_STORE_UNAVAILABLE" || code === "WORKFLOW_SANDBOX_UNKNOWN" || code === "WORKFLOW_DECISION_CAPABILITY_UNREADABLE"
         || code === "PACKAGE_UNAVAILABLE" || code === "PACKAGE_WORKFLOWS_UNAVAILABLE") return 503;
     return 409;
 }
@@ -274,6 +279,10 @@ export async function updateWorkflowForPerson(command: unknown,
         if (lineage?.agentRoot) throw workflowHumanInputError(workflowSessionId, "workflow", lineage);
     }
     if (absent) throw absent;
+    if (args.operation === "readmit" && (actor.kind !== "user" || context.originatingSessionId != null || args.needs_owner !== undefined
+        || row.owner?.provider !== actor.provider || row.owner?.subject !== actor.subject)) {
+        throw new WorkflowStoreError("FORBIDDEN", "Only the owner can request readmission in person.");
+    }
     if (args.operation === "approval_respond") {
         // Parsed first, so a malformed answer is WORKFLOW_COMMAND_INVALID on every surface. A caller-supplied originating
         // session is not verified here: only the agent's update_workflow records viaSessionId.

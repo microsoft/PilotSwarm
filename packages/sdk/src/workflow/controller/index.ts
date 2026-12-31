@@ -27,10 +27,13 @@ import {
     WORKFLOW_DECISION_EFFECT_VERSION,
     WORKFLOW_SPAWN_EFFECT_VERSION,
     WORKFLOW_FINALIZE_DELAYS_MS,
+    WORKFLOW_HELD_LOOKS_TOLD,
     WORKFLOW_IDLE_WAITS_PER_EXECUTION,
     WORKFLOW_REQUEST_CAPABILITY,
     WORKFLOW_REQUEST_NAME,
     WORKFLOW_REQUEST_VERSION,
+    WORKFLOW_SANDBOX_SCRIPT_NAME,
+    WORKFLOW_SANDBOX_SCRIPT_VERSION,
     WORKFLOW_SEND_NAME,
     WORKFLOW_SEND_VERSION,
     WORKFLOW_STORE_RETRY_DELAYS_MS,
@@ -169,7 +172,7 @@ function* failRun(ctx: OrchestrationContext, runId: string, message: string): Ge
 }
 
 /** The controller orchestration (WORKFLOW_CONTROLLER_VERSION): controlRun, and a fault ends its run visibly (failRun). */
-export function* workflowController_1_3_0(ctx: OrchestrationContext, rawInput: unknown): Generator<ScheduledTask, ControllerResult | null, unknown> {
+export function* workflowController_1_5_0(ctx: OrchestrationContext, rawInput: unknown): Generator<ScheduledTask, ControllerResult | null, unknown> {
     let input: ControllerInput;
     try {
         input = parseControllerInput(rawInput);
@@ -303,6 +306,10 @@ function* controlRun(ctx: OrchestrationContext, input: ControllerInput): Generat
     // The agent states whose child this execution ended while the run was paused (RT-6 verification; not carried by
     // continue-as-new: ending a child again is a no-op).
     const pausedEnded = new Set<string>();
+    // Results that wait for the commands of their step: whose child and branches this execution ended, and how often it looked.
+    // Not carried by continue-as-new: to end them again is a no-op.
+    const heldEnded = new Set<string>();
+    let heldLooks = 0;
     // When the waiting requests' responders were last observed (once per backstop period; not carried by continue-as-new).
     let observedAtMs: number | null = null;
     // When the owed stops and ends of cut branches were last tried (J1d; once per backstop period; not carried by
@@ -329,6 +336,7 @@ function* controlRun(ctx: OrchestrationContext, input: ControllerInput): Generat
     // S7-DX2: a lifecycle command is store state, not a queued message, so continue-as-new may drop unread wakes.
     // FB-064: every continue-as-new moves the run to the latest controller, as the session orchestration does. Duroxide does
     // not replay the target, and every version reads this ControllerInput (it only gains optional fields).
+    // TLA+: docs/formal/workflow/handoff/ControllerHandoff.tla CAN
     const continueAsNew = function* (): Generator<ScheduledTask, null, unknown> {
         yield ctx.continueAsNewVersioned({ v: 1, workflowSessionId: input.workflowSessionId, runId: input.runId, state } satisfies ControllerInput,
             WORKFLOW_CONTROLLER_LATEST_VERSION);
@@ -512,8 +520,8 @@ function* controlRun(ctx: OrchestrationContext, input: ControllerInput): Generat
         yield* endBranch(cursor, first ? "not_started" : "cancelled", nodeExecutionId, false);
     };
     /**
-     * One pass of the paused collector (1a; nothing is admitted and no result is routed until the resume). The
-     * deadlines keep running (adversarial review RT-6 and its verification): the run's (D03), and each pending state's own.
+     * One pass of the paused collector (1a; nothing is admitted and no result is routed until the resume).
+     * Pending state deadlines keep running. The store freezes the run deadline only for a tool pause.
      * A pending state past its deadline is elapsed now (the store's clock decides); a parallel state whose time limit
      * passed is asked for its join (askTimedJoins). An agent state decided while paused (its typed completion, or its
      * deadline) is collected now and its child is ended now; its result is routed after the resume, as any other. Until its
@@ -523,6 +531,7 @@ function* controlRun(ctx: OrchestrationContext, input: ControllerInput): Generat
      * on work and no admission is tried: `seen` is what it collected, which this pass takes instead of collecting again.
      * Returns the controller's result when the run ended (or its controller continued as new), else null.
      */
+    // TLA+: docs/formal/workflow/orchestration/WfPaused.tla PausedCollect, PausedDeadlines
     const pausedPass = function* (seen: CollectedResult[] | null): Generator<ScheduledTask, { result: ControllerResult | null } | null, unknown> {
         publishStatus(ctx, input, plan, state, "waiting");
         // J1d: the owed stops and ends of cut branches are tried again while paused too, at the top of each pass (J1e).
@@ -698,6 +707,12 @@ function* controlRun(ctx: OrchestrationContext, input: ControllerInput): Generat
                     return yield* reportEnded(ctx, input.runId, finished.result);
                 }
                 expect(catchAll !== null && finished.nodeExecutionId === entered.nodeExecutionId, "finish routed an output error the controller did not offer");
+                // A command of the step before this end still runs. The error waits as a held result, and then takes the same route.
+                if (finished.waits) {
+                    cursor.pending = entered.nodeExecutionId;
+                    cursor.deadlineMs = null;
+                    continue;
+                }
                 state.catchAllEntered = true;
                 cursor.nodeId = catchAll;
                 cursor.predecessorId = entered.nodeExecutionId;
@@ -784,6 +799,13 @@ function* controlRun(ctx: OrchestrationContext, input: ControllerInput): Generat
                     yield* persistentlyTagged(ctx, R.intercept, { runId: input.runId, nodeExecutionId: entered.nodeExecutionId });
                     continue;
                 }
+                if (node.type === "script" && plan.sandboxScripts === true) {
+                    yield ctx.startOrchestrationVersioned(WORKFLOW_SANDBOX_SCRIPT_NAME, WORKFLOW_SANDBOX_SCRIPT_VERSION,
+                        workflowEffectInstanceId(entered.nodeExecutionId),
+                        { runId: input.runId, nodeExecutionId: entered.nodeExecutionId, controllerInstanceId: ctx.instanceId,
+                            workflowSessionId: input.workflowSessionId });
+                    continue;
+                }
                 // Script starts keep the exact input from earlier controller histories.
                 const effectVersion = node.type === "decision" ? WORKFLOW_DECISION_EFFECT_VERSION
                     : node.type === "spawn" ? WORKFLOW_SPAWN_EFFECT_VERSION
@@ -836,7 +858,8 @@ function* controlRun(ctx: OrchestrationContext, input: ControllerInput): Generat
             }
         }
         const pendingIds = state.cursors.flatMap(cursor => cursor.pending === null ? [] : [cursor.pending]);
-        const collection = parseCollectedWithStop(yield* storeTagged(ctx, R.collect, { runId: input.runId, nodeExecutionIds: pendingIds }));
+        const collection = parseCollectedWithStop(yield* storeTagged(ctx, R.collect, { runId: input.runId, nodeExecutionIds: pendingIds,
+            ...(heldLooks === WORKFLOW_HELD_LOOKS_TOLD ? { tellHeld: true } : {}) }));
         // S7-DX2: a run that another transaction ended (an accepted cancel or done, a deletion) routes none of its results.
         if (collection.ended) return yield* endedElsewhere(ctx, input.runId);
         // A run past its deadline (read after the results): the store ends it before any of them is routed.
@@ -844,7 +867,31 @@ function* controlRun(ctx: OrchestrationContext, input: ControllerInput): Generat
             const expired = yield* expireRun();
             if (expired !== null) return expired;
         }
-        const collected = collection.collected;
+        // A held result waits only when it can lead to a next step, also the next branch of its parallel state. The end of the run
+        // and the join of the branches have their own clean-up. An end whose output is wrong comes here itself (`finished.waits`).
+        const beginsStep = (result: CollectedResult): boolean => {
+            const owner = state.cursors.find(item => item.pending === result.nodeExecutionId);
+            if (owner === undefined || result.cut === true) return false;
+            if (result.resultKind === "runtime_error" && result.outcome === "tool_changed") return true;
+            const { next } = plan.nodes[owner.nodeId];
+            const route = selectRoute(next, result);
+            const target = route !== null ? next[route] : owner.scopeId === ROOT_SCOPE && result.resultKind === "runtime_error" && !state.catchAllEntered ? plan.catchAll : null;
+            if (target !== null && plan.nodes[target]?.type !== "terminal") return true;
+            if (owner.scopeId === ROOT_SCOPE) return false;
+            const parallel = parallelOf(owner);
+            // An error that no route takes ends all branches of a state that fails fast.
+            return !parallel.cancelled && parallel.nextIndex < parallel.total && (target !== null || plan.nodes[parallel.nodeId]?.parallel?.failFast !== true);
+        };
+        const held = collection.held.filter(beginsStep);
+        const collected = [...collection.collected, ...collection.held.filter(result => !held.includes(result))];
+        // What is left of a held step ends as for a collected one: its child, its branches. It has no deadline any more.
+        heldLooks = held.length > 0 ? heldLooks + 1 : 0;
+        const endsNow = [...collected, ...held.filter(result => !heldEnded.has(result.nodeExecutionId))];
+        for (const result of held) {
+            heldEnded.add(result.nodeExecutionId);
+            const owner = state.cursors.find(item => item.pending === result.nodeExecutionId);
+            if (owner !== undefined) owner.deadlineMs = null;
+        }
         if (stopping === null) stopping = collection.stopping;
         // Review R2-RT-1: a paused run, read with these results (after them), routes none of them, whether or not an
         // admission found the pause (when every cursor waits on work, none is tried): no branch ends, no failFast cancels,
@@ -856,7 +903,7 @@ function* controlRun(ctx: OrchestrationContext, input: ControllerInput): Generat
         // anything else), before the result goes anywhere.
         // A child that could not be ended now is ended when the run ends (afterEnd); its result is routed either way. While
         // paused, the paused collector ends it, and tries a failed end again until it is recorded.
-        for (const result of pausedNow ? [] : collected) {
+        for (const result of pausedNow ? [] : endsNow) {
             const owner = state.cursors.find(item => item.pending === result.nodeExecutionId);
             // A test run's mocked agents have no child to end; a real-agent test run's children are ended as a live run's are.
             if (owner !== undefined && plan.nodes[owner.nodeId]?.type === "agent" && (plan.test !== true || plan.realAgents === true)) {
@@ -872,7 +919,7 @@ function* controlRun(ctx: OrchestrationContext, input: ControllerInput): Generat
         // and no result of theirs is routed. Only its time limit decides a state so (timed_out, or blocked); a join, and a
         // time limit this controller elapsed, remove the state's branches first (askJoin).
         dropped.clear();
-        for (const result of collected) {
+        for (const result of endsNow) {
             const parallel = (state.parallels ?? []).find(item => item.nodeExecutionId === result.nodeExecutionId);
             if (parallel === undefined) continue;
             yield* cutBranches(parallel, result.outcome === PARALLEL_JOINED ? "join" : "timeout");
@@ -909,6 +956,20 @@ function* controlRun(ctx: OrchestrationContext, input: ControllerInput): Generat
                 stopping = { deadlineMs: read + finished.remainingMs };
             }
         } else if (collected.length > 0) {
+            // TLA+: docs/formal/workflow/orchestration/WfToolReadmission.tla Retry
+            // Preserve the predecessor and ordinal counters. Other results stay in the store for the refreshed plan.
+            if (collection.retryTools) {
+                for (const result of collected) {
+                    if (result.resultKind !== "runtime_error" || result.outcome !== "tool_changed") continue;
+                    const cursor = state.cursors.find(item => item.pending === result.nodeExecutionId);
+                    if (!cursor) continue; // A parallel deadline cut this branch.
+                    cursor.pending = null;
+                    cursor.deadlineMs = null;
+                    state.steps--;
+                }
+                state.irSha256 = collection.retryTools;
+                return yield* continueAsNew();
+            }
             for (const result of collected) {
                 const owner = state.cursors.find(item => item.pending === result.nodeExecutionId);
                 // A branch a cancellation dropped in this pass: its result goes nowhere (the join, or the time limit's report, says so).
@@ -985,7 +1046,9 @@ function* controlRun(ctx: OrchestrationContext, input: ControllerInput): Generat
             deadlines.push(runDeadlineMs);
         }
         const nearest = now === null || deadlines.length === 0 ? null : Math.min(...deadlines) - now;
-        const timerMs = nearest === null ? plan.wakeBackstopMs : Math.max(1, Math.min(plan.wakeBackstopMs, nearest));
+        // Nobody wakes the controller when a command ends, and most end within seconds: 1 s, 2 s, 4 s and so on.
+        const backstopMs = heldLooks > 0 ? Math.min(plan.wakeBackstopMs, 1_000 * 2 ** Math.min(heldLooks - 1, 5)) : plan.wakeBackstopMs;
+        const timerMs = nearest === null ? backstopMs : Math.max(1, Math.min(backstopMs, nearest));
         const raced = parseRace(yield ctx.race(ctx.dequeueEvent(WORKFLOW_COMMAND_QUEUE), ctx.scheduleTimer(timerMs)));
         // A command is applied first, so a continue-as-new never drops one it dequeued. Any other wait, the timer or a wake
         // (a hint: the next pass collects what it was for, from the store), is an idle wait, as the paused pass counts it, so

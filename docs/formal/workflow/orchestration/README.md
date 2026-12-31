@@ -1,4 +1,10 @@
-# Workflow orchestration models (controller 1.9.0)
+# Workflow orchestration models
+
+Batch `tools` adds `WfToolReadmission` and a directed `WfPaused` case for controller 1.4.0.
+The [correspondence](CORRESPONDENCE-tools.md) maps the new behavior to storage, notification and retry.
+The remaining sections describe the historical cases at their original commits.
+
+## Original packet (controller 1.9.0)
 
 Nine TLA+ modules model how workflow executes a graph and how its runs
 talk to the parent agent and to agent-state children, as the code in
@@ -480,3 +486,7 @@ PASS); other codes are setup or model errors. Every settings file states
 `CHECK_DEADLOCK TRUE`: a stuck state that is not a final state is reported.
 Case ids are lowercase (`^[a-z0-9.-]+$`). A TLC pass is a bounded check, not a
 proof.
+
+### Component model tool-readmission cases (`batch = "tools"`)
+
+Twenty directed cases extend `WfGraph` (13 cases: monotone ordinals, step refund, no failure route, pause-before-limit admission order, frozen tool-pause deadline with `not_due` wake, stop guard before readmission, and a six-step parallel branch retry completion witness) and `WfExecShare` (7 cases: replacement-share drain wait, liveness resolution `Prop_DrainingServed`, peer re-read/join, cancellation, failed teardown, and shutdown wake with non-vacuity witnesses). `WfAgent` is unchanged. See `CORRESPONDENCE-tools.md`.

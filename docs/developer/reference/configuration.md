@@ -323,6 +323,8 @@ Duroxide runtime concurrency, and process-wide worker limits.
   Sets the wall-clock cap for one Copilot turn across the worker deployment.
   Default: `1200000` (20 minutes). Set `0` to disable the cap. An explicit
   `PilotSwarmWorker({ turnTimeoutMs })` option takes precedence over the env var.
+  The time counts from the start of the turn, for every session. Before
+  ToolsSandbox, it counted from the model run.
 - `PILOTSWARM_COPILOT_SDK_V2`
   Forces the Copilot SDK for every session on the worker. Unset or empty
   (default): the `copilot.sdk_v2` feature flag decides for each session owner

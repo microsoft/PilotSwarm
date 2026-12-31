@@ -12,10 +12,16 @@
  * Every turn the file is read again, so edits take effect. A loaded agent or
  * skill wins over the repo's and the person's own of the same name.
  */
+import { isBelowSandboxHomeFolder } from "./tools-sandbox.js";
 import path from "node:path";
 import type { WorkspaceLoad } from "./capability-catalog.js";
-import { readWorkspaceFiles, type WorkspaceFileResult } from "./workspace-check.js";
+import { MAX_LOAD_FILE_BYTES, readWorkspaceFiles, type WorkspaceFileResult } from "./workspace-check.js";
+import type { SandboxFolderReader } from "./tools-sandbox-files.js";
+import type { SandboxSessionFiles } from "./tools-sandbox-session-files.js";
+import { WORKSPACE_FILE_ERROR_CODES as C } from "./workspace-files.js";
 import { parseRepoAgentFile, type AdoptionSource } from "./workspace-repo-agents.js";
+import { frontmatterFields } from "./skills.js";
+import { translateWindowsSandboxPathForWorker } from "./tools-sandbox-windows-path.js";
 
 /** A folder this turn attached: where its root is, and where the folder is. */
 export interface AttachedFolder { root: string; rootPath: string; path: string }
@@ -41,11 +47,24 @@ const within = (child: string, parent: string) => child === parent || child.star
  * folder. It must be inside an attached folder (the deepest one that holds
  * it wins). The load keeps the path relative to that folder's root.
  */
-export function resolveLoadPath(input: unknown, folders: AttachedFolder[]):
-    { ok: true; folder: AttachedFolder; absolute: string; rootRelative: string } | { ok: false; reason: string } {
+export function resolveLoadPath(
+    input: unknown,
+    folders: AttachedFolder[],
+    opts?: { readonly sandboxOs?: "linux" | "windows" },
+): { ok: true; folder: AttachedFolder; absolute: string; rootRelative: string } | { ok: false; reason: string } {
     if (typeof input !== "string" || !input.trim() || input.includes("\0")) return { ok: false, reason: "path is required" };
     if (folders.length === 0) return { ok: false, reason: "this session has no attached folders in this turn" };
-    const absolute = path.isAbsolute(input) ? path.normalize(input) : path.resolve(folders[0].path, input);
+    let candidate = input;
+    if (opts?.sandboxOs === "windows") {
+        const translated = translateWindowsSandboxPathForWorker(
+            candidate,
+            folders.map((f) => path.normalize(f.path)),
+            { allowTrailingSeparator: true },
+        );
+        if (!translated.ok) return { ok: false, reason: translated.error };
+        candidate = translated.workerPath;
+    }
+    const absolute = path.isAbsolute(candidate) ? path.normalize(candidate) : path.resolve(folders[0].path, candidate);
     const folder = folders
         .filter((candidate) => within(absolute, path.normalize(candidate.path)))
         .sort((a, b) => b.path.length - a.path.length)[0];
@@ -66,10 +85,7 @@ export function parseSkillFile(folderName: string, content: string): { ok: true;
     if (/^---[ \t]*$/.test(lines[0] ?? "")) {
         const close = lines.findIndex((line, index) => index > 0 && /^---[ \t]*$/.test(line));
         if (close < 0) return { ok: false, reason: "the frontmatter has no closing ---" };
-        for (const line of lines.slice(1, close)) {
-            const pair = /^([A-Za-z][\w-]*)\s*:\s*(.*)$/.exec(line);
-            if (pair) meta[pair[1]] = pair[2].trim().replace(/^(["'])(.*)\1$/, "$2");
-        }
+        meta = frontmatterFields(lines.slice(1, close).join("\n"), { topLevelOnly: true });
         body = lines.slice(close + 1).join("\n");
     }
     const name = meta.name || folderName;
@@ -78,13 +94,73 @@ export function parseSkillFile(folderName: string, content: string): { ok: true;
     return { ok: true, name, description: meta.description ?? "", body: body.trim() };
 }
 
+export interface LoadReadOptions {
+    timeoutMs?: number;
+    strictNoFollow?: boolean;
+    windowsCaseCheck?: boolean;
+    /** Null: this host has the file too, or the sandbox does not have it yet. */
+    readInSandbox?: (request: { kind: "agent" | "skill"; absolute: string }) => Promise<WorkspaceFileResult | null>;
+}
+
+/**
+ * Reads a file that is only in the sandbox of the session. With a `caller` in the middle of a turn, else at its start. The rules
+ * and the words are those of readWorkspaceFiles.
+ */
+export function loadsFromSandbox(files: SandboxSessionFiles | null | undefined, caller?: { readonly signal?: AbortSignal; readonly workflowStep?: string }): Pick<LoadReadOptions, "readInSandbox"> {
+    if (!files) return {};
+    const limits = { maxBytes: MAX_LOAD_FILE_BYTES };
+    return { readInSandbox: async ({ kind, absolute }) => {
+        const look = (reader: SandboxFolderReader, at: string) => readLoadInSandbox(reader, at, kind, absolute).catch((error) => {
+            const said: Record<string, string> = {
+                [C.NOT_FOUND]: "no such file or folder", [C.NOT_A_FOLDER]: "no such file or folder", [C.NOT_A_FILE]: "not a regular file",
+                [C.OUTSIDE]: "traverses a symbolic link", [C.TOO_LARGE]: `larger than ${MAX_LOAD_FILE_BYTES / 1024} KB`,
+            };
+            if (typeof said[error?.code] !== "string") throw error;
+            return { ok: false as const, reason: said[error.code] };
+        });
+        if (!caller) {
+            const now = await files.atTurnStart(absolute, look, { ...limits, isFromSandbox: true });
+            return now.from === "host" ? null : now.from === "sandbox" ? now.value : { ok: false, reason: now.reason };
+        }
+        try {
+            const place = await files.place(absolute);
+            return place && await files.look(place, look, { ...caller, ...limits });
+        } catch (error: any) {
+            if (caller.signal?.aborted) throw error;
+            return { ok: false, reason: error?.message ?? String(error) };
+        }
+    } };
+}
+
+async function readLoadInSandbox(reader: SandboxFolderReader, at: string, kind: "agent" | "skill", absolute: string): Promise<WorkspaceFileResult> {
+    const text = async (file: string) => Buffer.from((await reader.bytes(file)).bytes).toString("utf8");
+    if (!at) return { ok: false, reason: "it resolves outside the folder it is in" };
+    if (kind === "agent") return { ok: true, realPath: absolute, content: await text(at) };
+    if ((await reader.stat(at)).kind === "dir") return { ok: true, realPath: path.join(absolute, "SKILL.md"), folder: absolute, content: await text(`${at}/SKILL.md`) };
+    if (path.posix.basename(at) !== "SKILL.md") return { ok: false, reason: "a skill is a folder with a SKILL.md, or that SKILL.md file" };
+    return { ok: true, realPath: absolute, folder: path.dirname(absolute), content: await text(at) };
+}
+
 /** Read the files behind loads (tools and the per-turn setup share this). */
 export async function readLoadFiles(
     requests: Array<{ kind: "agent" | "skill"; absolute: string; folder: AttachedFolder }>,
-    timeoutMs?: number,
+    timeoutMsOrOpts?: number | LoadReadOptions,
 ): Promise<WorkspaceFileResult[]> {
-    return readWorkspaceFiles(requests.map((request) => ({ kind: request.kind, path: request.absolute, within: request.folder.path })),
-        timeoutMs !== undefined ? { timeoutMs } : {});
+    const { readInSandbox, ...opts }: LoadReadOptions = typeof timeoutMsOrOpts === "number" ? { timeoutMs: timeoutMsOrOpts } : (timeoutMsOrOpts ?? {});
+    if (readInSandbox) {
+        const found = await Promise.all(requests.map(readInSandbox));
+        const here = await readLoadFiles(requests.filter((_request, index) => !found[index]), opts);
+        return found.map((one) => one ?? here.shift()!);
+    }
+    const results = await readWorkspaceFiles(requests.map((request) => ({ kind: request.kind, path: request.absolute, within: request.folder.path, rootPath: request.folder.rootPath })), opts);
+    // A session with a sandbox reads strictly, and may load what sandboxes wrote. A session on the Worker follows none of it.
+    if (opts.strictNoFollow) return results;
+    return results.map((result, index) => {
+        const { absolute } = requests[index];
+        if (![absolute, ...(result.ok ? [result.realPath, result.folder ?? ""] : [])].some(isBelowSandboxHomeFolder)) return result;
+        return { ok: false, reason: `${absolute} is in a folder that tool sandboxes can write, so a session on the Worker does not load it. `
+            + "Your user can move it to .github/skills or .github/agents in their home." };
+    });
 }
 
 export interface ResolvedLoads {
@@ -101,7 +177,7 @@ export interface ResolvedLoads {
  * load whose folder is not attached, or whose file is gone or changed its
  * name, is left out with the reason.
  */
-export async function resolveWorkspaceLoads(loads: WorkspaceLoad[], folders: AttachedFolder[], timeoutMs?: number): Promise<ResolvedLoads> {
+export async function resolveWorkspaceLoads(loads: WorkspaceLoad[], folders: AttachedFolder[], timeoutMsOrOpts?: number | LoadReadOptions): Promise<ResolvedLoads> {
     const skipped: ResolvedLoads["skipped"] = [];
     const wanted: Array<{ load: WorkspaceLoad; absolute: string; folder: AttachedFolder }> = [];
     for (const load of loads) {
@@ -115,9 +191,9 @@ export async function resolveWorkspaceLoads(loads: WorkspaceLoad[], folders: Att
         }
         wanted.push({ load, absolute: path.join(folder.rootPath, load.path), folder });
     }
-    const results = await readLoadFiles(wanted.map((w) => ({ kind: w.load.kind, absolute: w.absolute, folder: w.folder })), timeoutMs);
+    const results = await readLoadFiles(wanted.map((w) => ({ kind: w.load.kind, absolute: w.absolute, folder: w.folder })), timeoutMsOrOpts);
     const agents: Array<{ file: string; content: string }> = [];
-    const skillFolders: Array<{ name: string; path: string }> = [];
+    const skillFolders: Array<{ name: string; path: string; files?: Array<{ relPath: string; content: string }> }> = [];
     const skillCatalog: ResolvedLoads["skillCatalog"] = [];
     wanted.forEach((w, index) => {
         const file = `${w.load.root}:${w.load.path}`;
@@ -141,7 +217,8 @@ export async function resolveWorkspaceLoads(loads: WorkspaceLoad[], folders: Att
                     reason: parsed.ok ? `the file now names skill "${parsed.name}"; load it again` : parsed.reason });
                 return;
             }
-            skillFolders.push({ name: parsed.name, path: result.folder! });
+            const strict = typeof timeoutMsOrOpts === "object" && timeoutMsOrOpts?.strictNoFollow === true;
+            skillFolders.push({ name: parsed.name, path: result.folder!, ...(strict ? { files: [{ relPath: "SKILL.md", content: result.content }] } : {}) });
             skillCatalog.push({ name: parsed.name, description: parsed.description, prompt: parsed.body });
         }
     });

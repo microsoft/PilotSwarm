@@ -1,6 +1,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
+import { placePass } from "./test/helpers/place/plugin.mjs";
 import { runtimeProviderFromEnv, vitestTimeouts } from "./test/helpers/time-scale.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -10,8 +11,13 @@ const maxWorkers = Number.isInteger(configuredWorkers) && configuredWorkers > 0 
 const { testTimeout, hookTimeout } = vitestTimeouts(runtimeProviderFromEnv());
 const testModelProvidersPath = path.join(__dirname, "test/fixtures/model-providers.test.json");
 
+// PS_TEST_PLACE: every session that names no place runs its tools in a sandbox.
+const { plugins, setupFiles } = placePass();
+
 export default defineConfig({
+    plugins,
     test: {
+        setupFiles,
         include: ["test/local/**/*.test.js"],
         pool: "forks",
         maxWorkers,
@@ -31,7 +37,7 @@ export default defineConfig({
             // low-throughput against isolated schemas, so small pools are ample and
             // keep worst-case demand (≈ forks × workers × pool) well under the
             // server limit. Override by exporting these before running if needed.
-            DUROXIDE_PG_POOL_MAX: process.env.DUROXIDE_PG_POOL_MAX || "6",
+            DUROXIDE_PG_POOL_MAX: process.env.DUROXIDE_PG_POOL_MAX || "3",
             PILOTSWARM_CMS_PG_POOL_MAX: process.env.PILOTSWARM_CMS_PG_POOL_MAX || "2",
             PILOTSWARM_FACTS_PG_POOL_MAX: process.env.PILOTSWARM_FACTS_PG_POOL_MAX || "2",
             // Workflow test mode is hidden unless PILOTSWARM_WORKFLOW_TEST_MODE=on (Workflow Simplified, spec 16). Its code
