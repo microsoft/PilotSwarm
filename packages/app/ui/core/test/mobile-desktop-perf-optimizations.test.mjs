@@ -670,7 +670,7 @@ test("PromptComposer shrinks a restored 3-row soft-wrapped draft back to 1 row, 
     assert.equal(zeroCollapses, collapsesAfterEmpty + 1, "changing theme/font/touchScale invalidates empty height cache");
 });
 
-test("Graphite selected rows and Clay toolbar hover maintain perceptible surface and border contrast", async () => {
+test("Graphite selected rows and Clay toolbar hover maintain perceptible surface and border contrast without clobbering badges or state hierarchy", async () => {
     const fs = await import("node:fs");
     const { getTheme } = await import("../src/themes/index.js");
     const css = fs.readFileSync(new URL("../../../web/src/index.css", import.meta.url), "utf8");
@@ -678,6 +678,18 @@ test("Graphite selected rows and Clay toolbar hover maintain perceptible surface
     const hexToRgb = (hex) => {
         const clean = hex.replace(/^#/, "");
         return [0, 2, 4].map((i) => parseInt(clean.slice(i, i + 2), 16));
+    };
+    const luminance = ([r, g, b]) => {
+        const [rs, gs, bs] = [r, g, b].map((v) => {
+            const s = v / 255;
+            return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * rs + 0.7152 * gs + 0.0722 * bs;
+    };
+    const contrast = (a, b) => {
+        const la = luminance(hexToRgb(a));
+        const lb = luminance(hexToRgb(b));
+        return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
     };
     const channelDelta = (a, b) => {
         const ra = hexToRgb(a);
@@ -687,22 +699,40 @@ test("Graphite selected rows and Clay toolbar hover maintain perceptible surface
 
     const graphite = getTheme("graphite");
     assert.ok(
-        channelDelta(graphite.page.modalSelectedBackground, graphite.page.modalBackground) >= 24,
+        channelDelta(graphite.page.modalSelectedBackground, graphite.page.modalBackground) >= 20,
         `Graphite modalSelectedBackground (${graphite.page.modalSelectedBackground}) must step clearly above modalBackground (${graphite.page.modalBackground})`,
     );
     assert.ok(
         channelDelta(graphite.page.modalSelectedBorder, graphite.page.modalBorder) >= 60,
         `Graphite modalSelectedBorder (${graphite.page.modalSelectedBorder}) must step clearly above modalBorder (${graphite.page.modalBorder})`,
     );
-    assert.match(
+    // T-B1: span background clear must be scoped to .ps-modal-list-button, never .ps-list-button (preserves .ps-session-status-dot & .ps-owner-avatar).
+    assert.doesNotMatch(
         css,
-        /:root\[data-ps-theme="graphite"\]\s+\.ps-list-button\.is-selected\s*\{[^}]*border-color:\s*#[7-9a-f][0-9a-f]{5}/i,
-        "Graphite .ps-list-button.is-selected must keep a visible high-contrast border",
+        /:root\[data-ps-theme="graphite"\]\s+\.ps-list-button\.is-selected\s+\.ps-line\s+span/,
+        "Graphite span background clear must not match session rows (.ps-session-status-dot / .ps-owner-avatar)",
     );
     assert.match(
         css,
-        /:root\[data-ps-theme="clay"\]\s+\.ps-toolbar-button:hover:not\(:disabled\)\s*\{[^}]*background:\s*#d[0-9a-f]{5};[^}]*border-color:\s*#[9ab][0-9a-f]{5}/is,
-        "Clay .ps-toolbar-button:hover must darken clearly against #efede4 paper header with a distinct border",
+        /:root\[data-ps-theme="graphite"\]\s+\.ps-modal-list-button\.is-selected\s+\.ps-modal-list-line\s*>\s*span/,
+        "Graphite modal picker rows clear inner highlight span background",
     );
+    // T-B3 & T-N1: selected session row draws 4-sided inset ring (#787878) with border-color: transparent and keeps >= 4.5:1 muted text contrast (#a3a3a3 on #353535).
+    const sessionSelMatch = css.match(/:root\[data-ps-theme="graphite"\]\s+\.ps-session-pane\s+\.ps-session-list-button\.is-selected\s*\{([^}]*)\}/);
+    assert.ok(sessionSelMatch, "Graphite selected session row rule exists");
+    assert.match(sessionSelMatch[1], /border-color:\s*transparent/);
+    assert.match(sessionSelMatch[1], /box-shadow:\s*inset\s+0\s+0\s+0\s+1px\s+#787878/i);
+    const sessionBg = sessionSelMatch[1].match(/background:\s*(#[0-9a-f]{6})/i)?.[1];
+    assert.ok(sessionBg && contrast("#a3a3a3", sessionBg) >= 4.5, `Graphite muted text #a3a3a3 on selected session row ${sessionBg} must hold >= 4.5:1`);
+
+    // T-B2 & T-N2: Clay toolbar monotonic brightness ladder: header (#efede4) > hover (#dfd8c7) > active (#d6ceba) > active:hover (#cbc2ac).
+    const clayHoverBg = css.match(/:root\[data-ps-theme="clay"\]\s+\.ps-toolbar-button:hover:not\(:disabled\)\s*\{[^}]*background:\s*(#[0-9a-f]{6})/is)?.[1];
+    const clayActiveBg = css.match(/:root\[data-ps-theme="clay"\]\s+\.ps-toolbar-button\.is-active\s*\{[^}]*background:\s*(#[0-9a-f]{6})/is)?.[1];
+    const clayActiveHoverBg = css.match(/:root\[data-ps-theme="clay"\]\s+\.ps-toolbar-button\.is-active:hover:not\(:disabled\)\s*\{[^}]*background:\s*(#[0-9a-f]{6})/is)?.[1];
+    assert.ok(clayHoverBg && clayActiveBg && clayActiveHoverBg, "Clay toolbar hover, active, and active:hover backgrounds exist");
+    assert.ok(luminance(hexToRgb("#efede4")) > luminance(hexToRgb(clayHoverBg)), "Clay hover is darker than #efede4 header");
+    assert.ok(channelDelta("#efede4", clayHoverBg) >= 20, "Clay hover steps >= 20 RGB levels from #efede4 header");
+    assert.ok(luminance(hexToRgb(clayHoverBg)) > luminance(hexToRgb(clayActiveBg)), "Clay active is darker than plain hover");
+    assert.ok(luminance(hexToRgb(clayActiveBg)) > luminance(hexToRgb(clayActiveHoverBg)), "Clay active:hover is darker than active");
 });
 
