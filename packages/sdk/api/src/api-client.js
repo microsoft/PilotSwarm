@@ -80,7 +80,11 @@ export class ApiClient {
         this.socket = null;
         this.socketOpenPromise = null;
         this.reconnectTimer = null;
-        this.resumeSocket = () => this.scheduleReconnect();
+        this.authPaused = false;
+        this.resumeSocket = () => {
+            this.authPaused = false;
+            this.scheduleReconnect();
+        };
         this.stopped = false;
         this.hasConnected = false;
         this._wakeListenersAttached = false;
@@ -286,7 +290,7 @@ export class ApiClient {
     }
 
     handleBrowserWake() {
-        if (this.stopped) return;
+        if (this.stopped || this.authPaused) return;
         if (globalThis.document?.visibilityState === "hidden") return;
         const openState = this.WebSocketImpl?.OPEN ?? 1;
         const connectingState = this.WebSocketImpl?.CONNECTING ?? 0;
@@ -304,6 +308,7 @@ export class ApiClient {
 
     async start() {
         this.stopped = false;
+        this.authPaused = false;
         this.attachBrowserWakeListeners();
     }
 
@@ -360,6 +365,7 @@ export class ApiClient {
             try {
                 token = await this.requestToken(forceRefresh);
                 if (this.socketOpenPromise !== opening) return null;
+                this.authPaused = false;
                 const socketUrl = toWebSocketUrl(this.apiUrl);
                 socket = token
                     // A subprotocol value must be an RFC 6455 token: no ":"
@@ -373,8 +379,12 @@ export class ApiClient {
                 if (this.socketOpenPromise !== opening) return null;
                 // No close event will fire. Pause on an exhausted renewal,
                 // but keep ordinary network failures on the reconnect path.
-                if (error.status === 401) this.onUnauthorized(this.resumeSocket);
-                else this.scheduleReconnect(forceRefresh && error.code === "SIGN_IN_NETWORK");
+                if (error.status === 401) {
+                    this.authPaused = true;
+                    this.onUnauthorized(this.resumeSocket);
+                } else {
+                    this.scheduleReconnect(forceRefresh && error.code === "SIGN_IN_NETWORK");
+                }
                 throw error;
             }
             this.socket = socket;
@@ -468,10 +478,14 @@ export class ApiClient {
                 }
                 this.liveValues.clear();
                 if (event.code === 4401) {
-                    if (!recovery) this.onUnauthorized(this.resumeSocket);
+                    if (!recovery) {
+                        this.authPaused = true;
+                        this.onUnauthorized(this.resumeSocket);
+                    }
                     return;
                 }
                 if (event.code === 4403) {
+                    this.authPaused = true;
                     this.onForbidden(event.reason || "Forbidden");
                     return;
                 }
