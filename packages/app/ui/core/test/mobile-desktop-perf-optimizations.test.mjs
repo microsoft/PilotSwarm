@@ -291,19 +291,62 @@ test("R2-B1: hidden session list still hydrates and clears pendingQuestion for i
     assert.equal(store.getState().sessions.hasWaitingSession, true, "hasWaitingSession flips true for background question");
 
     // Background session answers and returns to running: server wire detail
-    // omits pendingQuestion (does not send explicit null), and controller clears it.
+    // omits pendingQuestion and advances updatedAt/statusVersion, so base
+    // buildSessionMergePatch clears the stale pendingQuestion naturally.
     detailCalls.length = 0;
     catalog = catalog.map((s) => (s.sessionId === "s-bg-q" ? { ...s, status: "running", updatedAt: 30_000 } : s));
     detailsById["s-bg-q"] = {
         sessionId: "s-bg-q",
         title: "BG Question",
         status: "running",
-        updatedAt: 30_000,
+        statusVersion: 2,
+        updatedAt: 31_000,
     };
     await controller.refreshSessions({ mode: "full" });
     assert.equal(detailCalls.includes("s-bg-q"), true, "answered background session syncs detail to clear stale pendingQuestion");
     assert.equal(detailCalls.includes("s-bg-run"), false, "unrelated running session still skipped");
-    assert.equal(store.getState().sessions.hasWaitingSession, false, "hasWaitingSession clears once pendingQuestion is omitted on running detail");
+    assert.equal(store.getState().sessions.hasWaitingSession, false, "hasWaitingSession clears once newer running detail omits pendingQuestion");
+});
+
+test("S-B1: stale running list row + stale detail read without pendingQuestion must not wipe a live question", async () => {
+    const T0 = 1_700_000_000_000;
+    const question = { question: "Confirm production cutover?" };
+    const transport = {
+        async start() {},
+        async stop() {},
+        async getSession(id) {
+            // Stale pre-question detail fetch: older updatedAt/statusVersion and no pendingQuestion.
+            return { sessionId: id, title: "Prod", status: "running", statusVersion: 1, updatedAt: T0 + 1_000 };
+        },
+        async getSessionEvents() { return []; },
+        subscribeSession: () => () => {},
+    };
+
+    const store = createStore(appReducer, createInitialState({ mode: "remote" }));
+    const controller = new PilotSwarmUiController({ store, transport });
+    // Live question arrives at statusVersion 2, T0 + 5_000.
+    store.dispatch({
+        type: "sessions/loaded",
+        sessions: [{
+            sessionId: "s-q",
+            title: "Prod",
+            status: "input_required",
+            statusVersion: 2,
+            updatedAt: T0 + 5_000,
+            pendingQuestion: question,
+        }],
+    });
+    assert.equal(store.getState().sessions.hasWaitingSession, true);
+
+    // Even if a transient running row lands (without clearing pendingQuestion), a stale
+    // detail fetch at older updatedAt/statusVersion omitting pendingQuestion must NOT wipe it.
+    store.dispatch({
+        type: "sessions/merged",
+        session: { sessionId: "s-q", status: "running", statusVersion: 2, updatedAt: T0 + 5_000 },
+    });
+    await controller.syncSessionDetail("s-q");
+    assert.deepEqual(store.getState().sessions.byId["s-q"].pendingQuestion, question, "stale detail read must preserve live pendingQuestion");
+    assert.equal(store.getState().sessions.hasWaitingSession, true, "waiting dot stays lit across stale detail read");
 });
 
 test("F-B1: syncPendingQuestionDetails respects owner filter and bounds getSession fan-out at 400 input_required sessions", async () => {

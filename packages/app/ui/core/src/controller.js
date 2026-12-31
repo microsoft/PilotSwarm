@@ -697,7 +697,7 @@ function buildSessionMergePatch(previousSession, nextSession) {
     }
 
     if (nextSession.pendingQuestion === undefined && previousSession?.pendingQuestion && nextSession.status !== "input_required"
-        && (!isSameOrOlderSessionUpdate(previousSession, nextSession) || previousSession.status !== "input_required")) {
+        && !isSameOrOlderSessionUpdate(previousSession, nextSession)) {
         // Only a genuinely newer update may clear a pending question. A stale or
         // in-flight detail-sync that raced the input_required_started event (and
         // so still reports the pre-question status with no pendingQuestion) must
