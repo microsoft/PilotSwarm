@@ -263,6 +263,22 @@ describe("ManagedSession recovery on failed-empty model steps (issue #383)", () 
         ]);
     });
 
+    it("T4c: keeps the accepted schedule changes in the error, in their order, and none that was refused", async () => {
+        const calls = [["cron", { seconds: 5, reason: "too short" }], ["cron", { seconds: 60, reason: "look" }], ["cron_at", { action: "cancel" }], ["cron_at", { minute: 0, tz: "UTC", reason: "hourly" }]];
+        const fake = new FakeCopilotSession([
+            async (session) => {
+                for (const [name, args] of calls) await session.invokeRegisteredTool(name, args, `c-${name}`);
+                session.emit("session.error", { message: "the model is away", errorType: "provider" });
+                session.emit("session.idle", {});
+            },
+        ]);
+
+        const result = await new ManagedSession("t4c", fake, {}).runTurn("look every hour");
+
+        expect(result.type).toBe("error");
+        expect(result.queuedActions.map(({ type, action }) => [type, action])).toEqual([["cron", "set"], ["cron_at", "cancel"], ["cron", "cancel"], ["cron_at", "set"]]);
+    });
+
     it("T4b: never returns completed when a text-tool-call correction run ends failed-empty", async () => {
         const fake = new FakeCopilotSession([
             (session) => {

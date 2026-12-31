@@ -17,7 +17,7 @@ import { preflightChecks, useSuiteEnv } from "../helpers/local-env.js";
 import { withClient } from "../helpers/local-workers.js";
 import { assertEqual, assertNotNull } from "../helpers/assertions.js";
 import { createCatalog } from "../helpers/cms-helpers.js";
-import { TEST_CLAUDE_MODEL, TEST_GPT_MODEL } from "../helpers/fixtures.js";
+import { TEST_GPT_MODEL, TEST_SECOND_MODEL } from "../helpers/fixtures.js";
 
 const TIMEOUT = 180_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -39,9 +39,9 @@ describeCatalogTruth("catalog model is the source of truth", () => {
                 // Simulate the incident class: the CMS row's model changes
                 // WITHOUT the set_model command reaching the runtime (a
                 // create path that only wrote the row, an out-of-band edit,
-                // a stale snapshot). The row now says Claude while the
-                // runtime config still says GPT.
-                const exactCatalogModel = worker.modelProviders?.normalize(TEST_CLAUDE_MODEL);
+                // a stale snapshot). The row now names the second model while
+                // the runtime config still names the first.
+                const exactCatalogModel = worker.modelProviders?.normalize(TEST_SECOND_MODEL);
                 assertNotNull(exactCatalogModel, "target model resolves to an exact provider:model reference");
                 await catalog.updateSession(session.sessionId, { model: exactCatalogModel });
 

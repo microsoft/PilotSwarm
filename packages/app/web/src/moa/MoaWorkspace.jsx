@@ -7,6 +7,7 @@ import "./moa.css";
 import { panelRects, clockwisePanels, canSwipeFrom } from "./geometry.js";
 import { paneLayout, boxStyle, emptySessionPanes, MOA_PANE_GAP_PX } from "./pane-layout.js";
 import { usePaneDrag } from "./use-pane-drag.js";
+import { linkSessionOutbox } from "./session-outbox-link.js";
 import { clearSessionPanes, draftListeners, restoringDraft, createRefreshScheduler, sameDraft, publishDraft, restoreDraft, useMoa } from "./use-moa.js";
 
 export { useMoa };
@@ -31,38 +32,6 @@ function restoreOutbox(store, key, controller) {
     retainedOutboxes.get(store).delete(key);
     controller.setSessionOutboxItems(key, [...new Map([...controller.getSessionOutbox(key), ...items].map(item => [item.id, item])).values()]);
     controller.maybeFlushQueuedOutbox(key);
-}
-
-// Each panel has its own controller, but queued prompts belong to the session.
-// Mirror the parent controller's outbox so the main chat and every panel show
-// the same envelopes (and therefore preserve their deduplication IDs).
-function linkSessionOutbox(parent, child, sessionId) {
-    const setChildItems = child.setSessionOutboxItems.bind(child);
-    let parentItems = parent.getState().outbox?.bySessionId?.[sessionId] || null;
-    setChildItems(sessionId, parentItems || []);
-    const unsubscribe = parent.subscribe(() => {
-        const current = parent.getState().outbox?.bySessionId?.[sessionId] || null;
-        if (current === parentItems) return;
-        parentItems = current;
-        setChildItems(sessionId, current || []);
-    });
-    const mirroredSet = (targetSessionId, items) => {
-        if (targetSessionId === sessionId) parent.setSessionOutboxItems(sessionId, items);
-        else setChildItems(targetSessionId, items);
-    };
-    child.setSessionOutboxItems = mirroredSet;
-    // The panel loaded its history before it held these items: a receipt in
-    // that history must still clear the parent's queued item.
-    for (const event of child.getState().history.bySessionId.get(sessionId)?.events || []) {
-        child.reconcileOutboxAgainstEvent(sessionId, event, { exact: true });
-    }
-    let linked = true;
-    return () => {
-        if (!linked) return;
-        linked = false;
-        unsubscribe();
-        if (child.setSessionOutboxItems === mirroredSet) child.setSessionOutboxItems = setChildItems;
-    };
 }
 
 // One icon treatment for MoA actions; names remain available to keyboard and
@@ -449,7 +418,7 @@ function LivePanel({ node, panels, panelKey, mobile = false, visible = true, foc
         <div ref={ref} className="ps-moa-live">
             {ready ? <ControllerContext.Provider value={ready}>{node.type === "chat" ? <ChatPane controller={ready} mobile={mobile} fullWidth showComposer={false} activityInHeader onWorkflowOpenSide={onWorkflowSide ? request => onWorkflowSide(ready, request) : null} /> : <PinnedCanvas controller={ready} node={node} onPanelKey={onPanelKey} />}</ControllerContext.Provider> : error ? <div className="ps-moa-empty" role="status"><p>{error}</p><IconButton label="Retry" icon="retry" onClick={() => setRetry(n => n + 1)} /></div> : <div className="ps-moa-empty" role="status">Connecting…</div>}
         </div>
-        {ready && mobile && mobileStatusHost && createPortal(<SessionHeaderStatus controller={ready} />, mobileStatusHost)}
+        {ready && mobile && mobileStatusHost && createPortal(<SessionHeaderStatus controller={ready} mobile />, mobileStatusHost)}
         {ready && visible && <ModalLayer controller={ready} />}
         {ready && visible && perChat && node.type === "chat" && <footer hidden={!focused || actionsOpen} className="ps-moa-pane-composer" aria-label="Session composer" data-session-id={node.sessionId}>
             <ControllerContext.Provider value={ready}><SessionComposer controller={ready} mobile={mobile} compact autoFocus={focused && !actionsOpen ? canFocusPaneComposer : false} onReadOnlyFocus={focusReadOnlyPanel} /></ControllerContext.Provider>
@@ -885,7 +854,7 @@ export function MobileZen({ controller, onClose, drafts, createTransport }) {
             <IconButton label="Exit mobile zen" icon="restore" disabled={loading} onClick={() => { drafts.current.set(active, { prompt: state.ui.prompt, attachments: state.ui.promptAttachments || [] }); onClose(); }} />
             <div className="ps-mobile-session-heading has-selector">
             <span className="ps-mobile-session-name">{state.sessions.byId[active]?.title || active || "Select session"}<span className="ps-mobile-select-chevron" aria-hidden="true">⌄</span></span>
-            <SessionHeaderStatus controller={controller} />
+            <SessionHeaderStatus controller={controller} mobile />
             <button className="ps-mobile-session-trigger" aria-label="Select session" aria-haspopup="dialog" disabled={loading} onClick={() => setPicker(true)} />
             </div>
         </header>

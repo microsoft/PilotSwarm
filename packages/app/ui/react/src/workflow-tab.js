@@ -1450,6 +1450,7 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     const controls = runControls?.controls ?? [];
     const has = operation => controls.find(control => control.operation === operation) ?? null;
     const pause = has("pause"), resume = has("resume"), stop = has("stop"), cancel = has("cancel");
+    const toolPause = readModel?.run?.status === "paused" && !readModel.run.stop ? readModel.run.toolPause : null;
     const panel = WORKFLOW_RUN_PANELS.includes(tab.runPanel) ? tab.runPanel : null;
     // OF-S2-1: full screen and zen on a desktop put the panel beside the graph.
     const side = workflowPanelIsSide(displayMode, mobile);
@@ -1576,6 +1577,16 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
             compact ? h(PanesButton, { open: Boolean(panel), panes: runPanels.length === 3 ? "Node, Log, Variables" : "Node, Log",
                 buttonRef: panesRef, controls: sheetId,
                 onOpen: () => onPanel(panel ? null : (runPanels.includes(tab.runPanelLast) ? tab.runPanelLast : "node")) }) : null),
+        toolPause ? h("div", { className: "ps-wf-failure" },
+            h("p", { className: "ps-wf-line", role: "status" },
+                `${toolPause.reason === "needs_owner" ? "Owner approval needed" : "Tools changed"} at ${toolPause.stateId}: `,
+                toolPause.tools.map(change => `${change.tool} (${change.kind})`).join(", "), ". ",
+                toolPause.proposal ? `${toolPause.proposal} ` : "", "Retrying repeats earlier calls in this step."),
+            readModel.personCommands?.operations?.includes("readmit") && readModel.personCommands?.viewer?.allowed !== false
+                ? h("button", { type: "button", className: "ps-mini-button", "data-operation": "readmit", disabled: runControls?.busy,
+                    onClick: () => controller.sendWorkflowRunCommand(sessionId, { operation: "readmit", runId: readModel.run.runId,
+                        pauseId: toolPause.pauseId, reason: "Owner approved the tool change and retry in the portal." }) },
+                toolPause.ownerRequest ? "Request readmission again" : "Readmit…") : null) : null,
         // Failure first, in plain words; the error as it arrived is folded under it (coordinator 2026-11-06).
         failure ? h("div", { ref: failureRef, className: `ps-wf-failure${phone && failureOpen ? " is-open" : ""}`,
             style: failureMax !== null ? { maxHeight: `${failureMax}px` } : undefined },

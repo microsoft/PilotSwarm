@@ -85,7 +85,9 @@ describe("FB-028: three ordinary sessions can form a lock cycle with no hand-ove
             const w2 = settle(t2.query(`SELECT 1 FROM ${sessions} WHERE session_id = $1 FOR SHARE`, [X]), "T2-enter");
             const w3 = settle(t3.query(`SELECT 1 FROM ${sessions} WHERE session_id = $1 FOR SHARE`, [A]), "T3-acceptInput");
 
-            const first = await Promise.race([w1, w2, w3]);
+            // The abort frees a lock, so a query that waited for it can report its success before the abort arrives here.
+            const failed = outcome => outcome.code === null ? new Promise(() => {}) : outcome;
+            const first = await Promise.race([w1, w2, w3].map(outcome => outcome.then(failed)));
             expect(first.code, `the cycle is broken by a deadlock abort, not by a lock timeout or by waiting (${JSON.stringify(first)})`)
                 .toBe("40P01");
 

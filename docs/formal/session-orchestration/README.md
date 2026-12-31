@@ -6,7 +6,21 @@ the turn loop and its queue, the commit of a turn across retries, the timers
 delivery of child updates, and the identity of delivered prompts. A TLC pass is
 a bounded check, not a proof. A FAIL is a model counterexample.
 
-## Status: 1.0.88 is the latest version; 1.0.87 is frozen
+## Status: 1.0.90 is the latest version; 1.0.89 is frozen
+
+1.0.89 is frozen in `orchestration_1_0_89/`; 1.0.90 is the live `orchestration/`.
+It gives a turn one lasting name for all its attempts, and keeps what a turn that
+did not run was given. The models of the end of a sandbox call are in
+[`tools-sandbox`](../tools-sandbox/README.md).
+
+## Earlier status: 1.0.89 is the latest version; 1.0.88 is frozen
+
+1.0.88 is frozen in `orchestration_1_0_88/`; 1.0.89 is the live `orchestration/`,
+and no release holds it yet. `CORRESPONDENCE-issue594-es1.md` records batch `es1`
+(issue #594), an in-place change of 1.0.89: a session that was told to end always
+ends, in `OwnedRetry.tla`. The sections below describe the earlier lines.
+
+## Earlier status: 1.0.88 is the latest version; 1.0.87 is frozen
 
 1.0.87 is frozen in `orchestration_1_0_87/`; 1.0.88 is the live
 `orchestration/`. `CORRESPONDENCE-latest-1088.md` records the `ex1` changes to
@@ -75,6 +89,8 @@ continue-as-new. Models and batches below name the paths of the commit they were
 | Batch 3 audit fixes (2026-12-13, `ea435651`: finding 1 of the audit of the batch 3 pull request) | The new `OpeningPrompt` models the attempts of a session's opening prompt (issue #513): 12 cases. The transcript rule of the batch head before the fix breaks `RepeatRecorded` on two traces and `AtMostOnce` on one. The known limit for a later attempt that 1.0.87 or older built is two expected violations. Every case of the folder ran again: 363 of 363 as expected, 0 PARTIAL, 0 VOID. They are 143 PASS, 210 expected safety violations and 10 expected liveness violations. TLC 2.19, two workers, 2,400 s per case, the longest case 614 s. The run included 12 `TimerInterrupt` cases that the batch no longer holds |
 | Batch 3 delta review (2026-12-13, `3bb8fae3`: rulings R1 to R3 of the review of the audit-fix delta) | `OpeningPrompt` (issue #513) gets the paths that the review named. An attempt can return an error before its turn start. A gate (workspace or budget) can refuse a first or a later attempt, and the hold path then writes the record or leaves it. The new promise `Delivered` says: exactly one record once an attempt completed or a gate held the prompt. Mode `returned` is the head `1dd04397`: it breaks `Delivered` and `AtMostOnce` in four comparison cases. TLC found one more trace on the first form of the fix: a record, a throw, then an error before turn start. The fix covers it. 13 more cases, 25 in the model. Every case of the folder ran again: 379 of 379 as expected, 0 PARTIAL, 0 VOID. They are 144 PASS, 225 expected safety violations and 10 expected liveness violations. TLC 2.19, two workers, 2,400 s per case, the longest case 598 s. The run included 15 `TimerInterrupt` cases that the batch no longer holds |
 | Batch 3 without issue #517 (2026-12-13, `45a8509b`: the owner dropped the change for issue #517) | An interrupted wait always resumes, by design. `TimerInterrupt` is the model of main again, with its 5 cases. The 15 cases of the dropped rule are removed. Every case of the folder ran again: 364 of 364 as expected, 0 PARTIAL, 0 VOID. They are 143 PASS, 211 expected safety violations and 10 expected liveness violations. TLC 2.19, two workers, 2,400 s per case, the longest case 599 s |
+| Batch es1 (2026-12-24, issue #594, on main `30def7c3`) | `OwnedRetry` gets the end of a session that was told to end: a dropped message, the poll with and without its timer, the deadline, a last child update, any number of messages and model switches, a second failed turn, and the two start states that 1.0.88 hands over. 24 new cases. Every `OwnedRetry` case ran: 59 of 59 as expected (17 PASS, 34 expected safety and 8 expected liveness violations). The code before the fix loses the session on the issue's sequence |
+| Batch sc1 (2026-12-26, 1.0.90 in place, issue #614) | `TimerHandoff` gets a turn that failed for good (`FailPrompt`): a `cron` or `cron_at` schedule goes on, at its normal time or after the rest of its interval. The code before the fix (`fault.failed-turn-ends-schedule`) arms no timer. The 3 cases of the module ran: 3 of 3 as expected. An agent's one-time `wait` that such a turn interrupted does not go on by itself; that is as before. |
 
 1.0.83 (`src/orchestration/`, the durable Workflow intake) is the latest
 version: new sessions start at it, and every continue-as-new targets it. 1.0.82
@@ -102,7 +118,7 @@ by `RehydrationNotice` and `SnapshotWarmDrop`, bound to `e76a6133`
 | `TurnLoop.tla` | The turn loop: a FIFO of mixed inputs (user, session, agent, answer, kickoff), batching and arrival order, the bootstrap boundary, cancellation tombstones, the queue capacity, timer accounting; finite-input progress | 5 (3 + 2 deliberate faults) |
 | `TurnCommit.tla` | One turn across a crash and a retry: the snapshot key, a model call at most once, adoption of a saved result | 3 (1 hold, 1 fault, 1 limit) |
 | `TimerGeneration.tla` | A due timer that waits behind a prompt, when the prompt's turn replaces or cancels the schedule: the old fire and the new schedule | 7 (including 2 comparisons) |
-| `TimerHandoff.tla` | Release of an active timer for queued work and its restore when no turn runs (wait, cron, cron_at, budget and workspace gates) | 2 (1 hold, 1 fault) |
+| `TimerHandoff.tla` | Release of an active timer for queued work and its restore when no turn runs (wait, cron, cron_at, budget and workspace gates). Issue #614: a schedule goes on after a turn that failed for good | 3 (1 hold, 2 faults) |
 | `TimerInterrupt.tla` | A prompt that interrupts a wait or a cron or cron_at timer: the remaining time, `Math.round` to seconds, the release rule, a handling delay | 5 (including 3 comparisons) |
 | `OpeningPrompt.tla` | Issue #513: the attempts of a session's opening prompt. An attempt can throw or return an error, before or after turn start. A gate can refuse it, and it can end in a lossy handoff. The model has two record steps: turn start's rule for a record without ids, and the hold path. It also has the bit `promptRecorded`, the session row's highest started turn, and a later repeat of the same text. Modes: `fix` (1.0.88), `returned` (the head `1dd04397`), `transcript` (the batch head before the first fix) and `first_only` (a later attempt that 1.0.87 or older built) | 25 (including 11 comparisons, 5 faults, 8 witnesses) |
 | `TimerStarvation.tla` | People run before timers: progress with finite input, with gaps and with a continuous backlog | 4 (including 1 comparison) |
@@ -110,7 +126,7 @@ by `RehydrationNotice` and `SnapshotWarmDrop`, bound to `e76a6133`
 | `DeliveryIdentity.tla` | Client message ids and the 20-id recent window: duplicates, recency refresh, eviction, a session retry | 5 |
 | `RehydrationNotice.tla` | The rehydration notice of a lossy hand-off: taken by a `shouldRehydrate` timer or an interrupting prompt, given back when its prompt is not queued in the same drain pass, carried across continue-as-new; a compact timer item keeps `shouldRehydrate`; in 1.0.83 a given-up hydration records an intake attempt and sends nothing | 11 (including 2 cases for the late-cancel fix) |
 | `SnapshotWarmDrop.tla` | One turn's snapshot step: after a model run aborted following an unsettled turn-control failure, the warm session is dropped before the snapshot commit; a failed drop fails the attempt, which saves nothing and is retried | 7 |
-| `OwnedRetry.tla` | 1.0.83–1.0.88: owned retry dispatch and thrown-key isolation, Workflow terminal failure reporting (`tf1`), and 1.0.88 retry exhaustion persistence (`ex1`: `blockedError`, durable `session.error`, parent failure notice, client status read, and later-success recovery) | 35 (including 14 faults, 2 comparisons, and 6 witnesses) |
+| `OwnedRetry.tla` | 1.0.83–1.0.88: owned retry dispatch and thrown-key isolation, Workflow terminal failure reporting (`tf1`), and 1.0.88 retry exhaustion persistence (`ex1`: `blockedError`, durable `session.error`, parent failure notice, client status read, and later-success recovery); 1.0.89 the end of a session that was told to end (`es1`, issue #594) | 59 (including 23 faults, 9 comparisons, and 9 witnesses) |
 | `IntakeDrain.tla` | 1.0.83: no continue-as-new while an intake write is due; one intake call per wake; the arrival flag is carried; a refused continue-as-new at the history cap fails the execution; no continue-as-new to an older version; 1.0.83 turns only on workers with the intake routing | 15 (including 5 faults, 1 comparison; 3 with 1.0.83 as the latest version) |
 | `CarriedGiveBack.tla` | 1.0.83: a queued prompt that took the child digest and the rehydration notice carries them as markers; a cancel that drops it at dispatch, or in the same drain pass, gives them back: child entries merged by observation time and rank, nothing a later queued prompt carries, the notice only once; a `set_model` in the pre-dispatch sweep keeps the prompt queued | 33 (including 5 faults, 10 references to earlier code, 3 design limits) |
 | `VersionHandoff.tla` | A live 1.0.82 session continues as new into 1.0.83: the KV FIFO prompt (no give-back markers), the pending prompt (plain, a returned error's retry, a thrown turn's retry with its key, a lossy hand-off with its notice), unread queue messages (prompts and a `set_model`; duroxide carries at most 100), the child digest, the notice and the cron schedule; an in-flight 1.0.82 history replays on its recorded version | 19 (including 6 faults, 3 design limits) |
@@ -136,8 +152,8 @@ implementation is in `packages/sdk/src/orchestration/` and is selected by
 |---|---|
 | `TurnLoop` | `queue.ts`: FIFO (`appendToFifo` 169, `popNextDispatchFifoItem` 234), `drain` 653-1156, `sweepMessagesBeforePromptDispatch` 1157-1297, `decide` 1387-1552; `turn.ts` `processPrompt` 357-769 |
 | `TurnCommit` | `turn.ts`: `handleGenericRetry` 304-356 (`retryCount`, `thrownTurnKey`), the turn key and the snapshot 504-570 |
-| `TimerGeneration` | `queue.ts` `nextTimerCandidate` 433-474, `releaseTimerForQueuedWork` 529-580; `turn.ts` `processTimer` 1648; `lifecycle.ts` timer state (`activeTimer` 713, 1146-1167) |
-| `TimerHandoff` | `queue.ts` `releaseTimerForQueuedWork` 529-580 and `settleQueuedWorkAfterDecide` 618-652 (the restore of `interruptedWaitTimer` at 641) |
+| `TimerGeneration` | `queue.ts` `nextTimerCandidate` 433-474, `releaseTimerForQueuedWork` 529-580; `turn.ts` `processTimer` 1648; `lifecycle.ts` timer state (`activeTimer` 713, 1146-1167). `CheckGeneration`: `lifecycle.ts` `endOldSchedule` |
+| `TimerHandoff` | `queue.ts` `releaseTimerForQueuedWork` 529-580 and `settleQueuedWorkAfterDecide` 618-652 (the restore of `interruptedWaitTimer` at 641). `FailPrompt`: `turn.ts` `scheduleGoesOn` |
 | `TimerInterrupt` | `queue.ts` 975-1060 (a prompt interrupts a wait, cron or cron_at timer; `interruptedWaitTimer`, `Math.round`); `lifecycle.ts` 1146-1167 |
 | `OpeningPrompt` | `turn.ts` `retryContinueOverrides`, the turn input of `processPrompt`, the retry context of a returned error in `handleTurnResult`, the lossy handoff in `handleConnectionClosedRetry`, and the hold path (`heldPromptRecorded`, `holdForWorkspace`, the budget hold, the record in `stashBudgetRefusedPrompt`); `state.ts` `OwnedRetry.promptRecorded`; `session-proxy.ts` `recordsPrompt` in the prompt record step of `runTurn`, and `withOpeningRecord`; migration 0109, `cms_turn_start` |
 | `TimerStarvation` | `queue.ts` `shouldRunQueuedWorkNow` 503-528 and `decide` 1387-1552 (people before timers) |
@@ -156,7 +172,7 @@ N02, N04-N07 and N10):
 
 | Module | Code |
 |---|---|
-| `OwnedRetry` | `orchestration_1_0_83/state.ts` 255-410 (`ownedRetry`), 759-761; `queue.ts` 620-629, 749-760 (`releaseTimerForOwnedRetry`), 1495-1517 (`decide`); `turn.ts` 159, 194, 364, 549-553; `lifecycle.ts` 733-740 |
+| `OwnedRetry` | `orchestration_1_0_83/state.ts` 255-410 (`ownedRetry`), 759-761; `queue.ts` 620-629, 749-760 (`releaseTimerForOwnedRetry`), 1495-1517 (`decide`); `turn.ts` 159, 194, 364, 549-553; `lifecycle.ts` 733-740; for `es1`, the live `orchestration/` as `CORRESPONDENCE-issue594-es1.md` lists it |
 | `IntakeDrain` | `orchestration_1_0_83/queue.ts` 482-520, 797-812; `runtime.ts` 253-278, 303; `lifecycle.ts` 724-776; `intake-state.ts` 534-545; `intake-wiring.ts` 326, 584; `state.ts` 804; `orchestration-version.ts` 15, 33; `activity-routing.ts` 10-22, 93-128; `session-proxy.ts` 5778 |
 | `WorkerShutdown` | `worker.ts` 1307-1404 (`gracefulShutdown`; `bounded` 1317-1338 starts every step and races it against the time left; workspace release 1374, release sweep 1394, stop 1403). Updated to `bb162ed8` in batch ws2 (`CORRESPONDENCE-bb162ed8-ws2.md`). At `3766b346` the same steps are at 1263-1360 (`bounded` 1273-1293, release sweep 1349-1358, stop 1359). The worker never asks the Copilot CLI to close a session (the close of DRR-3 `4d564f47`, DRR-3b `3432b239`, DR2-006 and D3-002 is reverted to main's behaviour by `d002b3ad`), so the release sweep is `sweepIdleSessions(1)` again, as at `bb162ed8`: it deletes the local copy of a committed session and uploads, then deletes, an unmarked legacy one (it now also forgets the session's in-memory turn state, which is not modelled). So the model's sweep and its `closeCut` limit (a legacy upload cut by the worker's `stop()`) are unchanged |
 
@@ -205,7 +221,7 @@ and mode `"pass2"` to `07da727c`, the second pass, whose own binding is `CORRESP
 
 ## 3. Case taxonomy and expected results
 
-`cases.tsv` lists all 364 cases with their module; `cases.json` gives each case
+`cases.tsv` lists all 389 cases with their module; `cases.json` gives each case
 its `mode`, expected result, `meaning`, constants, invariants and properties.
 `expected` is `PASS`, or `safety` or `liveness` when a violation is expected.
 
@@ -219,6 +235,10 @@ its `mode`, expected result, `meaning`, constants, invariants and properties.
 
 Case ids are `<group>.<name>` with the groups `loop`, `turn`, `timer`,
 `progress`, `delivery`, `child`, `fault` and `comparison`.
+
+The 24 cases of batch es1 are `or.end-*` holds, `comparison.or-594-*` cases of the code before issue #594 (meaning
+`code-before-594`) that must fail on the promise each names, `fault.*` cases that remove one part of the fix, and
+`wit.*` witnesses.
 
 The 16 cases of `RehydrationNotice` and `SnapshotWarmDrop` (batch so2) use the same modes: `reviewed` holds and
 witnesses, `comparison` cases for earlier code (1.0.82 without the intake record; main before the warm-session drop)

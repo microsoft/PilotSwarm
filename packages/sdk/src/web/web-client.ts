@@ -60,6 +60,7 @@ export class WebPilotSwarmClient {
         reasoningEffort?: string;
         contextTier?: string;
         groupId?: string | null;
+        toolsSandbox?: import("../tools-sandbox.js").ToolsSandboxSelection;
         onUserInputRequest?: UserInputHandler;
     } & Record<string, unknown>): Promise<WebPilotSwarmSession> {
         for (const key of ["sessionId", "parentSessionId", "agentId", "toolNames", "nestingLevel"]) {
@@ -73,8 +74,9 @@ export class WebPilotSwarmClient {
             contextTier: config?.contextTier,
             groupId: config?.groupId,
             ...(config?.workspace != null ? { workspace: config.workspace } : {}),
+            ...(config?.toolsSandbox !== undefined ? { toolsSandbox: config.toolsSandbox } : {}),
         });
-        return new WebPilotSwarmSession(view.sessionId, this._api, config?.onUserInputRequest);
+        return new WebPilotSwarmSession(view.sessionId, this._api, config?.onUserInputRequest, view.toolsSandbox ?? null);
     }
 
     async createSessionForAgent(agentName: string, opts?: {
@@ -88,6 +90,8 @@ export class WebPilotSwarmClient {
         groupId?: string | null;
         /** Session workspaces: the working folder, { root, folder? }. */
         workspace?: { root: string; folder?: string } | null;
+        /** Optional ToolsSandbox placement selection. */
+        toolsSandbox?: import("../tools-sandbox.js").ToolsSandboxSelection;
         onUserInputRequest?: UserInputHandler;
     }): Promise<WebPilotSwarmSession> {
         const view = await this._api.call("createSessionForAgent", {
@@ -101,14 +105,15 @@ export class WebPilotSwarmClient {
             initialPrompt: opts?.initialPrompt,
             groupId: opts?.groupId,
             ...(opts?.workspace != null ? { workspace: opts.workspace } : {}),
+            ...(opts?.toolsSandbox !== undefined ? { toolsSandbox: opts.toolsSandbox } : {}),
         });
-        return new WebPilotSwarmSession(view.sessionId, this._api, opts?.onUserInputRequest);
+        return new WebPilotSwarmSession(view.sessionId, this._api, opts?.onUserInputRequest, view.toolsSandbox ?? null);
     }
 
     async resumeSession(sessionId: string, config?: { onUserInputRequest?: UserInputHandler }): Promise<WebPilotSwarmSession> {
         const view = await this._api.call("getSession", { sessionId });
         if (!view) throw new Error(`Session not found: ${sessionId}`);
-        return new WebPilotSwarmSession(sessionId, this._api, config?.onUserInputRequest);
+        return new WebPilotSwarmSession(sessionId, this._api, config?.onUserInputRequest, view.toolsSandbox ?? null);
     }
 
     async listSessions(): Promise<unknown[]> {
@@ -138,6 +143,7 @@ export class WebPilotSwarmClient {
  */
 export class WebPilotSwarmSession {
     readonly sessionId: string;
+    readonly toolsSandbox: import("../tools-sandbox-management.js").SessionToolsSandboxView | null;
     private api: ApiClient;
     private onUserInput?: UserInputHandler;
     private pendingTurn = false;
@@ -158,8 +164,14 @@ export class WebPilotSwarmSession {
     private liveBuffer: SessionEvent[] = [];
 
     /** @internal */
-    constructor(sessionId: string, api: ApiClient, onUserInput?: UserInputHandler) {
+    constructor(
+        sessionId: string,
+        api: ApiClient,
+        onUserInput?: UserInputHandler,
+        toolsSandbox: import("../tools-sandbox-management.js").SessionToolsSandboxView | null = null,
+    ) {
         this.sessionId = sessionId;
+        this.toolsSandbox = toolsSandbox;
         this.api = api;
         this.onUserInput = onUserInput;
     }

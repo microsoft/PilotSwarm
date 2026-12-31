@@ -206,6 +206,10 @@ Notes:
     scripts/provider-test-coverage.json. A missing optional HDB config means
     baseline only locally; Microsoft's CI wrapper requires live HDB.
 - --horizondb-additive: rerun just that HDB coverage selection after building.
+- The SDK files run in two steps. Files that need no real model run first. The
+    files of packages/sdk/test/real-model-files.json run after them, two at a
+    time, because they share one provider's token limit. A model request that
+    the provider refuses fails its test and is named MODEL REQUEST REFUSED.
 - Default parallelism is eight SDK test files. Override PS_TEST_MAX_WORKERS or
     use --sequential. On HorizonDB runs PS_TEST_MAX_WORKERS is capped at eight;
     PS_TEST_HORIZONDB_MAX_WORKERS lowers that cap, never raises it. Provider phases themselves run one after the other.
@@ -1152,6 +1156,9 @@ trap cleanup_test_state EXIT
 
 # Run
 cd "$SDK_DIR"
+# Two steps in one Vitest run: the files without a real model first, then the files of test/real-model-files.json, a few at
+# a time, because they share one provider's token limit.
+SDK_SUITE_CONFIG=(--config vitest.suite.config.js)
 if [ "$HORIZONDB_ADDITIVE" = "1" ]; then
     # All provider integration tests plus reviewed SDK storage coverage. New
     # SDK files are included by default; exclusions are tracked and checked.
@@ -1160,7 +1167,7 @@ if [ "$HORIZONDB_ADDITIVE" = "1" ]; then
     while IFS= read -r file; do TARGET_FILES+=("$file"); done <<< "$selected"
     echo "🧪 HorizonDB additive SDK coverage: ${#TARGET_FILES[@]} files"
     run_horizon_store_tests
-    run_sdk_vitest_and_summarize "${TARGET_FILES[@]}"
+    run_sdk_vitest_and_summarize "${SDK_SUITE_CONFIG[@]}" "${TARGET_FILES[@]}"
 fi
 TARGET_FILES=()
 HORIZON_TARGET_FILES=()
@@ -1193,7 +1200,7 @@ if [ ${#TARGET_FILES[@]} -gt 0 ]; then
     if [ -n "${PILOTSWARM_TEST_PHASE:-}" ]; then
         echo "🧪 SDK Vitest phase [$PILOTSWARM_TEST_PHASE]: ${PILOTSWARM_TEST_PHASE_LABEL:-provider pass}"
     fi
-    run_sdk_vitest_and_summarize "${TARGET_FILES[@]}"
+    run_sdk_vitest_and_summarize "${SDK_SUITE_CONFIG[@]}" "${TARGET_FILES[@]}"
 elif [ ${#HORIZON_TARGET_FILES[@]} -gt 0 ]; then
     print_run_summary "" 0 ""
     exit 0
@@ -1207,5 +1214,5 @@ else
     if [ -n "${PILOTSWARM_TEST_PHASE:-}" ]; then
         echo "🧪 SDK Vitest phase [$PILOTSWARM_TEST_PHASE]: ${PILOTSWARM_TEST_PHASE_LABEL:-provider pass}"
     fi
-    run_sdk_vitest_and_summarize
+    run_sdk_vitest_and_summarize "${SDK_SUITE_CONFIG[@]}"
 fi

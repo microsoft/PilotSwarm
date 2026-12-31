@@ -6,8 +6,8 @@
 // them is in the bundle, with the license text of the installed package, so the notices name every component whose code
 // ships. Today that is @dagrejs/graphlib, which @dagrejs/dagre's dist bundles (batch 5 notices follow-up).
 //
-// Assets that ship from the source tree rather than from npm (BUNDLED_ASSETS, from 0.8.10: the Sora and JetBrains Mono
-// fonts) are added after them, each with the full license text it requires (the SIL OFL asks for its text to travel
+// Assets that ship from the source tree rather than from npm (BUNDLED_ASSETS) are added after them,
+// each with the full license text it requires (the SIL OFL asks for its text to travel
 // with every copy of the fonts).
 import fs from "node:fs";
 import path from "node:path";
@@ -37,6 +37,12 @@ export const BUNDLED_ASSETS = Object.freeze([
         license: "OFL-1.1",
         source: "https://github.com/JetBrains/JetBrainsMono",
         licenseFile: new URL("./src/assets/fonts/jetbrains-mono/JetBrainsMono-OFL.txt", import.meta.url),
+    }),
+    Object.freeze({
+        name: "Geist Mono",
+        license: "OFL-1.1",
+        source: "https://github.com/vercel/geist-font/releases/tag/v1.10.0",
+        licenseFile: new URL("./src/assets/fonts/geist-mono/GeistMono-OFL.txt", import.meta.url),
     }),
 ]);
 

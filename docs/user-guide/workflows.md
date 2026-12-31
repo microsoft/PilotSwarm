@@ -229,7 +229,9 @@ question.
 
 **Controls in the Workflow's header** (its second row; **Workflows** in the first
 row goes back to the list, and **Run** returns to this Workflow):
-- **Pause** (‖) stops new steps from starting; **Resume** continues. An
+- **Pause** (‖) stops new steps from starting; **Resume** continues. In a
+  sandbox, the answer can be that the sandbox cannot run the scripts now. The
+  Workflow then stays paused. An
   accepted pause shows **Paused**: started work and timers continue. Both
   actions wake the controller without waiting for its collection backstop.
 - **Stop…** (■) asks how to end: let the steps already started finish, or
@@ -368,6 +370,8 @@ graph, timeline and panels:
 - **Parallel scripts need free worker slots.** Each running script holds one
   of a worker's slots (`PILOTSWARM_WORKER_CONCURRENCY`, 2 by default). With
   fewer slots than parallel checks, the checks run in turn, not all at once.
+  Scripts in a sandbox use at most two thirds of the slots. See
+  [Tools sandbox](../sandboxes/user-guide.md).
 - **Scripts can run more than once.** If a server restarts while a script
   runs, the script runs again from its start. Ask for scripts that are safe to
   repeat.
@@ -557,7 +561,8 @@ and an agent step sits at its Workflow's level.
 7. **Width is limited too:**
    - at most 100 sub-agents that have not ended (idle ones included) and active Workflows per session;
    - per Workflow: 64 branches in one parallel step with 16 running at once,
-     100 steps, and 1,000 step visits by default (10,000 at most).
+     100 steps, and 1,000 step visits by default (10,000 at most);
+   - `unlimited` step visits instead, on a definition that allows them.
 
    *Why:* depth limits do not stop fan-out. These limits bound cost and load.
 8. **Platform system sessions (and their system children) start again at level 0.**
@@ -677,7 +682,8 @@ twice.
 session's default folders on record, and a turn records them when it begins.
 On a session that has not begun a turn, `startSessionWorkflowDefinition` is
 refused with `400 WORKFLOW_COMMAND_INVALID` and starts nothing. Send the
-session one message, then start. Passing `workspace: "none"` also works: that
+session one message, then start. Passing `workspace: "none"` also works (not in
+a Shared sandbox): that
 Workflow then gets no workspace and no default folders. A Workflow that the
 session's agent starts is not affected.
 
@@ -688,6 +694,8 @@ progress as events, which `getSessionEvents` reads:
 
 - start and progress: `workflow.started`, `workflow.state_started`,
   `workflow.state_completed` and `workflow.state_failed`;
+- in a sandbox: `workflow.step_waits_for_commands`. The step has its result, and
+  the next one waits until the commands of the step have ended;
 - controls: `workflow.paused`, `workflow.resumed`, `workflow.vars_set`,
   `workflow.stop_requested` and `workflow.cancel_requested`;
 - the end: `workflow.completed`, `workflow.failed`, `workflow.cancelled` or
@@ -812,9 +820,12 @@ Operators can change these:
 | The worker option `agentPackages` | Installs agent packages. Package Workflows need it; it is off unless the host sets it. |
 | `PILOTSWARM_WORKFLOW_TEST_MODE` | Extra test controls for developers. Leave it unset. |
 
-Fixed limits: 100 states and 256 KB of YAML per definition, at most 10,000
-step visits per run, and a run deadline of at most 30 days. A definition sets
-its own lower limits under `limits:`.
+Fixed limits: 100 states and 256 KB of YAML per definition, and a run deadline
+of at most 30 days. `limits.maxNodeExecutions` is 1,000 by default and at most
+10,000. A definition may set it to `unlimited` only when it uses `script`,
+`wait`, `decision`, `messaging` send and receive, and `terminal` states. Such a
+run deletes older step visits, keeps the newest 500 and keeps its inputs for 24
+hours. A definition sets its own lower limits under `limits:`.
 
 # Part 3: Reference for agents
 
@@ -889,7 +900,10 @@ Errors to fix and retry: `DEFINITION_INVALID` (the revision cannot start),
 `REVISION_REQUIRED` (the name exists: read it first), `REVISION_STALE`
 (someone saved since you read), `DEFINITION_LOCKED` (a package definition),
 `DEFINITION_IN_USE` (an active Workflow runs the definition or names it in a `spawn` state; ask the person — they stop or cancel it first, or wait for it to end),
-`WORKFLOW_SCRIPTS_DISABLED` (this deployment runs no scripts) and
+`WORKFLOW_SCRIPTS_DISABLED` (this deployment runs no scripts),
+`WORKFLOW_SCRIPTS_NOT_IN_SANDBOX` (the session has a sandbox that runs no scripts; use a session with its tools on the Worker),
+`WORKFLOW_SANDBOX_UNKNOWN` (a paused Workflow: its sandbox gives no answer now; try again later),
+`RUN_CHANGED` (the run changed while its sandbox was asked; send `resume` again) and
 `CHILD_LIMIT` (the session already has 100 sub-agents that have not ended and active Workflows).
 Copying a package definition is a person's action. Deleting one of this
 session's own definitions works from `workflow_definition` `delete` or from the
@@ -1126,6 +1140,12 @@ use when the Workflow started, except the controls: scheduling, sub-agents,
 sessions, messages to other sessions, and every Workflow tool but
 `child_workflows`, which reaches only its own child Workflows. A script never
 gets more access than its session had.
+
+In a session with a sandbox, the script runs in the sandbox. It has at most
+256 MB for JavaScript there; on the Worker, PilotSwarm sets no such limit. A
+script that needs more fails with an error that names the limit. Work on large
+data with a shell tool instead. See [Tools sandbox](../sandboxes/user-guide.md) for the
+other differences.
 
 ### Package tools for Agent Smith
 

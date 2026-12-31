@@ -1,0 +1,1410 @@
+{
+  "about": "Messages between the Worker and the pod for scripts in a sandbox. script-messages.md explains them.",
+  "prelude": "import { readFileSync } from \"node:fs\";\nconst [token, ...rest] = readFileSync(0, \"utf8\").split(\"\\n\");\nconst context = JSON.parse(rest.join(\"\\n\"));\nconst post = async (route, body, auth = token) => {\n    const response = await fetch(process.env.PILOTSWARM_WORKFLOW_ENDPOINT + route, { method: \"POST\", headers: { authorization: \"Bearer \" + auth }, body: JSON.stringify(body) });\n    return { status: response.status, ...(await response.json()) };\n};\n",
+  "examples": [
+    {
+      "name": "One tool call, the result, and the end",
+      "steps": [
+        {
+          "worker": "call a",
+          "message": {
+            "op": "invoke",
+            "member": "$member",
+            "startId": "$startId",
+            "call": {
+              "callId": "$callId:a",
+              "name": "workflow_script",
+              "arguments": {},
+              "executionClass": "read",
+              "ref": "$ref:a"
+            }
+          }
+        },
+        {
+          "worker": "1",
+          "message": {
+            "op": "exchange",
+            "member": "$member",
+            "startId": "$startId",
+            "ref": "$ref:a"
+          }
+        },
+        {
+          "pod": "1",
+          "value": {
+            "state": "reserved"
+          }
+        },
+        {
+          "worker": "2",
+          "message": {
+            "op": "exchange",
+            "member": "$member",
+            "startId": "$startId",
+            "ref": "$ref:a",
+            "start": {
+              "code": {
+                "$base64": "$preludeconst out = await post(\"/tool\", { name: \"bash\", arguments: { command: context.command } });\nawait post(\"/result\", { outcome: \"success\", output: out.result });\nconsole.log(\"done\");\n"
+              },
+              "stdin": {
+                "$base64": "{\"command\":\"npm test\"}"
+              },
+              "env": {
+                "PILOTSWARM_WORKFLOW_NODE_ID": "check"
+              }
+            },
+            "waitMs": 10000
+          }
+        },
+        {
+          "pod": "2",
+          "value": {
+            "state": "running",
+            "request": {
+              "id": 1,
+              "route": "/tool",
+              "body": {
+                "$base64": "{\"name\":\"bash\",\"arguments\":{\"command\":\"npm test\"}}"
+              }
+            }
+          }
+        },
+        {
+          "worker": "3",
+          "message": {
+            "op": "exchange",
+            "member": "$member",
+            "startId": "$startId",
+            "ref": "$ref:a",
+            "answer": {
+              "id": 1,
+              "status": 200,
+              "body": {
+                "$base64": "{\"ok\":true,\"result\":\"all green\"}"
+              }
+            },
+            "waitMs": 10000
+          }
+        },
+        {
+          "pod": "3",
+          "value": {
+            "state": "running",
+            "request": {
+              "id": 2,
+              "route": "/result",
+              "body": {
+                "$base64": "{\"outcome\":\"success\",\"output\":\"all green\"}"
+              }
+            }
+          }
+        },
+        {
+          "worker": "4",
+          "message": {
+            "op": "exchange",
+            "member": "$member",
+            "startId": "$startId",
+            "ref": "$ref:a",
+            "answer": {
+              "id": 2,
+              "status": 200,
+              "body": {
+                "$base64": "{\"ok\":true,\"result\":null}"
+              }
+            },
+            "waitMs": 10000
+          }
+        },
+        {
+          "pod": "4",
+          "value": {
+            "state": "ended"
+          }
+        },
+        {
+          "pod": "call a",
+          "result": {
+            "ended": "exit",
+            "exitCode": 0,
+            "stdoutTail": "done\n",
+            "stderrTail": "",
+            "stderrCut": false,
+            "failurePipe": ""
+          }
+        }
+      ]
+    },
+    {
+      "name": "The answer of a quick tool does not wait: a new exchange ends the waiting one",
+      "steps": [
+        {
+          "worker": "call a",
+          "message": {
+            "op": "invoke",
+            "member": "$member",
+            "startId": "$startId",
+            "call": {
+              "callId": "$callId:a",
+              "name": "workflow_script",
+              "arguments": {},
+              "executionClass": "read",
+              "ref": "$ref:a"
+            }
+          }
+        },
+        {
+          "worker": "1",
+          "message": {
+            "op": "exchange",
+            "member": "$member",
+            "startId": "$startId",
+            "ref": "$ref:a",
+            "start": {
+              "code": {
+                "$base64": "$preludeconst out = await post(\"/tool\", { name: \"view\" });\nconsole.log(out.result);\n"
+              },
+              "stdin": {
+                "$base64": "{}"
+              },
+              "env": {}
+            },
+            "waitMs": 10000
+          }
+        },
+        {
+          "pod": "1",
+          "value": {
+            "state": "running",
+            "request": {
+              "id": 1,
+              "route": "/tool",
+              "body": {
+                "$base64": "{\"name\":\"view\"}"
+              }
+            }
+          }
+        },
+        {
+          "worker": "2",
+          "message": {
+            "op": "exchange",
+            "member": "$member",
+            "startId": "$startId",
+            "ref": "$ref:a",
+            "waitMs": 10000
+          }
+        },
+        {
+          "worker": "3",
+          "message": {
+            "op": "exchange",
+            "member": "$member",
+            "startId": "$startId",
+            "ref": "$ref:a",
+            "answer": {
+              "id": 1,
+              "status": 200,
+              "body": {
+                "$base64": "{\"ok\":true,\"result\":\"text\"}"
+              }
+            },
+            "waitMs": 10000
+          }
+        },
+        {
+          "pod": "2",
+          "value": {
+            "state": "running"
+          }
+        },
+        {
+          "pod": "3",
+          "value": {
+            "state": "ended"
+          }
+        },
+        {
+          "pod": "call a",
+          "result": {
+            "ended": "exit",
+            "exitCode": 0,
+            "stdoutTail": "text\n",
+            "stderrTail": "",
+            "stderrCut": false,
+            "failurePipe": ""
+          }
+        }
+      ]
+    },
+    {
+      "name": "Two requests at the same time, answered in the other order",
+      "steps": [
+        {
+          "worker": "call a",
+          "message": {
+            "op": "invoke",
+            "member": "$member",
+            "startId": "$startId",
+            "call": {
+              "callId": "$callId:a",
+              "name": "workflow_script",
+              "arguments": {},
+              "executionClass": "read",
+              "ref": "$ref:a"
+            }
+          }
+        },
+        {
+          "worker": "1",
+          "message": {
+            "op": "exchange",
+            "member": "$member",
+            "startId": "$startId",
+            "ref": "$ref:a",
+            "start": {
+              "code": {
+                "$base64": "$preludeconst first = post(\"/tool\", { name: \"one\" });\nawait new Promise((resolve) => setTimeout(resolve, 200));\nconst second = post(\"/tool\", { name: \"two\" });\nconsole.log((await second).result, (await first).result);\n"
+              },
+              "stdin": {
+                "$base64": "{}"
+              },
+              "env": {}
+            },
+            "waitMs": 10000
+          }
+        },
+        {
+          "pod": "1",
+          "value": {
+            "state": "running",
+            "request": {
+              "id": 1,
+              "route": "/tool",
+              "body": {
+                "$base64": "{\"name\":\"one\"}"
+              }
+            }
+          }
+        },
+        {
+          "worker": "2",
+          "message": {
+            "op": "exchange",
+            "member": "$member",
+            "startId": "$startId",
+            "ref": "$ref:a",
+            "waitMs": 10000
+          }
+        },
+        {
+          "pod": "2",
+          "value": {
+            "state": "running",
+            "request": {
+              "id": 2,
+              "route": "/tool",
+              "body": {
+                "$base64": "{\"name\":\"two\"}"
+              }
+            }
+          }
+        },
+        {
+          "worker": "3",
+          "message": {
+            "op": "exchange",
+            "member": "$member",
+            "startId": "$startId",
+            "ref": "$ref:a",
+            "answer": {
+              "id": 2,
+              "status": 200,
+              "body": {
+                "$base64": "{\"ok\":true,\"result\":2}"
+              }
+            },
+            "waitMs": 0
+          }
+        },
+        {
+          "pod": "3",
+          "value": {
+            "state": "running"
+          }
+        },
+        {
+          "worker": "4",
+          "message": {
+            "op": "exchange",
+            "member": "$member",
+            "startId": "$startId",
+            "ref": "$ref:a",
+            "answer": {
+              "id": 1,
+              "status": 200,
+              "body": {
+                "$base64": "{\"ok\":true,\"result\":1}"
+              }
+            },
+            "waitMs": 10000
+          }
+        },
+        {
+          "pod": "4",
+          "value": {
+            "state": "ended"
+          }
+        },
+        {
+          "pod": "call a",
+          "result": {
+            "ended": "exit",
+            "exitCode": 0,
+            "stdoutTail": "2 1\n",
+            "stderrTail": "",
+            "stderrCut": false,
+            "failurePipe": ""
+          }
+        }
+      ]
+    },
+    {
+      "name": "The pod is full: the seventeenth script does not start, and nothing of it is left",
+      "steps": [
+        {
+          "worker": "call a",
+          "message": {
+            "op": "invoke",
+            "member": "$member",
+            "startId": "$startId",
+            "call": {
+              "callId": "$callId:a",
+              "name": "workflow_script",
+              "arguments": {},
+              "executionClass": "read",
+              "ref": "$ref:a"
+            }
+          }
+        },
+        {
+          "worker": "call b",
+          "message": {
+            "op": "invoke",
+            "member": "$member",
+            "startId": "$startId",
+            "call": {
+              "callId": "$callId:b",
+              "name": "workflow_script",
+              "arguments": {},
+              "executionClass": "read",
+              "ref": "$ref:b"
+            }
+          }
+        },
+        {
+          "worker": "call c",
+          "message": {
+            "op": "invoke",
+            "member": "$member",
+            "startId": "$startId",
+            "call": {
+              "callId": "$callId:c",
+              "name": "workflow_script",
+              "arguments": {},
+              "executionClass": "read",
+              "ref": "$ref:c"
+            }
+          }
+        },
+        {
+          "worker": "call d",
+          "message": {
+            "op": "invoke",
+            "member": "$member",
+            "startId": "$startId",
+            "call": {
+              "callId": "$callId:d",
+              "name": "workflow_script",
+              "arguments": {},
+              "executionClass": "read",
+              "ref": "$ref:d"
+            }
+          }
+        },
+        {
+          "worker": "call e",
+          "message": {
+            "op": "invoke",
+            "member": "$member",
+            "startId": "$startId",
+            "call": {
+              "callId": "$callId:e",
+              "name": "workflow_script",
+              "arguments": {},
+              "executionClass": "read",
+              "ref": "$ref:e"
+            }
+          }
+        },
+        {
+          "worker": "call f",
+          "message": {
+            "op": "invoke",
+            "member": "$member",
+            "startId": "$startId",
+            "call": {
+              "callId": "$callId:f",
+              "name": "workflow_script",
+              "arguments": {},
+              "executionClass": "read",
+              "ref": "$ref:f"
+            }
+          }
+        },
+        {
+          "worker": "call g",
+          "message": {
+            "op": "invoke",
+            "member": "$member",
+            "startId": "$startId",
+            "call": {
+              "callId": "$callId:g",
+              "name": "workflow_script",
+              "arguments": {},
+              "executionClass": "read",
+              "ref": "$ref:g"
+            }
+          }
+        },
+        {
+          "worker": "call h",
+          "message": {
+            "op": "invoke",
+            "member": "$member",
+            "startId": "$startId",
+            "call": {
+              "callId": "$callId:h",
+              "name": "workflow_script",
+              "arguments": {},
+              "executionClass": "read",
+              "ref": "$ref:h"
+            }
+          }
+        },
+        {
+          "worker": "call i",
+          "message": {
+            "op": "invoke",
+            "member": "$member",
+            "startId": "$startId",
+            "call": {
+              "callId": "$callId:i",
+              "name": "workflow_script",
+              "arguments": {},
+              "executionClass": "read",
+              "ref": "$ref:i"
+            }
+          }
+        },
+        {
+          "worker": "call j",
+          "message": {
+            "op": "invoke",
+            "member": "$member",
+            "startId": "$startId",
+            "call": {
+              "callId": "$callId:j",
+              "name": "workflow_script",
+              "arguments": {},
+              "executionClass": "read",
+              "ref": "$ref:j"
+            }
+          }
+        },
+        {
+          "worker": "call k",
+          "message": {
+            "op": "invoke",
+            "member": "$member",
+            "startId": "$startId",
+            "call": {
+              "callId": "$callId:k",
+              "name": "workflow_script",
+              "arguments": {},
+              "executionClass": "read",
+              "ref": "$ref:k"
+            }
+          }
+        },
+        {
+          "worker": "call l",
+          "message": {
+            "op": "invoke",
+            "member": "$member",
+            "startId": "$startId",
+            "call": {
+              "callId": "$callId:l",
+              "name": "workflow_script",
+              "arguments": {},
+              "executionClass": "read",
+              "ref": "$ref:l"
+            }
+          }
+        },
+        {
+          "worker": "call m",
+          "message": {
+            "op": "invoke",
+            "member": "$member",
+            "startId": "$startId",
+            "call": {
+              "callId": "$callId:m",
+              "name": "workflow_script",
+              "arguments": {},
+              "executionClass": "read",
+              "ref": "$ref:m"
+            }
+          }
+        },
+        {
+          "worker": "call n",
+          "message": {
+            "op": "invoke",
+            "member": "$member",
+            "startId": "$startId",
+            "call": {
+              "callId": "$callId:n",
+              "name": "workflow_script",
+              "arguments": {},
+              "executionClass": "read",
+              "ref": "$ref:n"
+            }
+          }
+        },
+        {
+          "worker": "call o",
+          "message": {
+            "op": "invoke",
+            "member": "$member",
+            "startId": "$startId",
+            "call": {
+              "callId": "$callId:o",
+              "name": "workflow_script",
+              "arguments": {},
+              "executionClass": "read",
+              "ref": "$ref:o"
+            }
+          }
+        },
+        {
+          "worker": "call p",
+          "message": {
+            "op": "invoke",
+            "member": "$member",
+            "startId": "$startId",
+            "call": {
+              "callId": "$callId:p",
+              "name": "workflow_script",
+              "arguments": {},
+              "executionClass": "read",
+              "ref": "$ref:p"
+            }
+          }
+        },
+        {
+          "worker": "1",
+          "message": {
+            "op": "exchange",
+            "member": "$member",
+            "startId": "$startId",
+            "ref": "$ref:p"
+          }
+        },
+        {
+          "pod": "1",
+          "value": {
+            "state": "reserved"
+          }
+        },
+        {
+          "worker": "call q",
+          "message": {
+            "op": "invoke",
+            "member": "$member",
+            "startId": "$startId",
+            "call": {
+              "callId": "$callId:q",
+              "name": "workflow_script",
+              "arguments": {},
+              "executionClass": "read",
+              "ref": "$ref:q"
+            }
+          }
+        },
+        {
+          "pod": "call q",
+          "error": {
+            "code": "SANDBOX_BUSY",
+            "retryable": true
+          }
+        },
+        {
+          "worker": "2",
+          "message": {
+            "op": "exchange",
+            "member": "$member",
+            "startId": "$startId",
+            "ref": "$ref:q"
+          }
+        },
+        {
+          "pod": "2",
+          "value": {
+            "state": "unknown"
+          }
+        },
+        {
+          "worker": "3",
+          "message": {
+            "op": "cancel",
+            "member": "$member",
+            "startId": "$startId",
+            "ref": "$ref:a"
+          }
+        },
+        {
+          "pod": "3",
+          "value": {
+            "cancelled": true
+          }
+        },
+        {
+          "pod": "call a",
+          "result": {
+            "ended": "cancel",
+            "exitCode": null,
+            "stdoutTail": "",
+            "stderrTail": "",
+            "stderrCut": false,
+            "failurePipe": ""
+          }
+        },
+        {
+          "worker": "call r",
+          "message": {
+            "op": "invoke",
+            "member": "$member",
+            "startId": "$startId",
+            "call": {
+              "callId": "$callId:r",
+              "name": "workflow_script",
+              "arguments": {},
+              "executionClass": "read",
+              "ref": "$ref:r"
+            }
+          }
+        },
+        {
+          "worker": "4",
+          "message": {
+            "op": "exchange",
+            "member": "$member",
+            "startId": "$startId",
+            "ref": "$ref:r"
+          }
+        },
+        {
+          "pod": "4",
+          "value": {
+            "state": "reserved"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A script that fails by itself",
+      "steps": [
+        {
+          "worker": "call a",
+          "message": {
+            "op": "invoke",
+            "member": "$member",
+            "startId": "$startId",
+            "call": {
+              "callId": "$callId:a",
+              "name": "workflow_script",
+              "arguments": {},
+              "executionClass": "read",
+              "ref": "$ref:a"
+            }
+          }
+        },
+        {
+          "worker": "1",
+          "message": {
+            "op": "exchange",
+            "member": "$member",
+            "startId": "$startId",
+            "ref": "$ref:a",
+            "start": {
+              "code": {
+                "$base64": "$preludeconsole.error(\"no license\");\nprocess.exitCode = 3;\n"
+              },
+              "stdin": {
+                "$base64": "{}"
+              },
+              "env": {}
+            },
+            "waitMs": 10000
+          }
+        },
+        {
+          "pod": "1",
+          "value": {
+            "state": "ended"
+          }
+        },
+        {
+          "pod": "call a",
+          "result": {
+            "ended": "exit",
+            "exitCode": 3,
+            "stdoutTail": "",
+            "stderrTail": "no license\n",
+            "stderrCut": false,
+            "failurePipe": ""
+          }
+        }
+      ]
+    },
+    {
+      "name": "A cancel while the script waits for its tool",
+      "steps": [
+        {
+          "worker": "call a",
+          "message": {
+            "op": "invoke",
+            "member": "$member",
+            "startId": "$startId",
+            "call": {
+              "callId": "$callId:a",
+              "name": "workflow_script",
+              "arguments": {},
+              "executionClass": "read",
+              "ref": "$ref:a"
+            }
+          }
+        },
+        {
+          "worker": "1",
+          "message": {
+            "op": "exchange",
+            "member": "$member",
+            "startId": "$startId",
+            "ref": "$ref:a",
+            "start": {
+              "code": {
+                "$base64": "$preludeawait post(\"/tool\", { name: \"bash\" });\n"
+              },
+              "stdin": {
+                "$base64": "{}"
+              },
+              "env": {}
+            },
+            "waitMs": 10000
+          }
+        },
+        {
+          "pod": "1",
+          "value": {
+            "state": "running",
+            "request": {
+              "id": 1,
+              "route": "/tool",
+              "body": {
+                "$base64": "{\"name\":\"bash\"}"
+              }
+            }
+          }
+        },
+        {
+          "worker": "2",
+          "message": {
+            "op": "exchange",
+            "member": "$member",
+            "startId": "$startId",
+            "ref": "$ref:a",
+            "waitMs": 10000
+          }
+        },
+        {
+          "worker": "3",
+          "message": {
+            "op": "cancel",
+            "member": "$member",
+            "startId": "$startId",
+            "ref": "$ref:a"
+          }
+        },
+        {
+          "pod": "3",
+          "value": {
+            "cancelled": true
+          }
+        },
+        {
+          "pod": "2",
+          "value": {
+            "state": "ended"
+          }
+        },
+        {
+          "pod": "call a",
+          "result": {
+            "ended": "cancel",
+            "exitCode": null,
+            "stdoutTail": "",
+            "stderrTail": "",
+            "stderrCut": false,
+            "failurePipe": ""
+          }
+        },
+        {
+          "worker": "4",
+          "message": {
+            "op": "exchange",
+            "member": "$member",
+            "startId": "$startId",
+            "ref": "$ref:a"
+          }
+        },
+        {
+          "pod": "4",
+          "value": {
+            "state": "ended"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Sixty seconds without an exchange",
+      "steps": [
+        {
+          "worker": "call a",
+          "message": {
+            "op": "invoke",
+            "member": "$member",
+            "startId": "$startId",
+            "call": {
+              "callId": "$callId:a",
+              "name": "workflow_script",
+              "arguments": {},
+              "executionClass": "read",
+              "ref": "$ref:a"
+            }
+          }
+        },
+        {
+          "worker": "1",
+          "message": {
+            "op": "exchange",
+            "member": "$member",
+            "startId": "$startId",
+            "ref": "$ref:a",
+            "start": {
+              "code": {
+                "$base64": "$preludeawait post(\"/tool\", { name: \"bash\" });\n"
+              },
+              "stdin": {
+                "$base64": "{}"
+              },
+              "env": {}
+            },
+            "waitMs": 10000
+          }
+        },
+        {
+          "pod": "1",
+          "value": {
+            "state": "running",
+            "request": {
+              "id": 1,
+              "route": "/tool",
+              "body": {
+                "$base64": "{\"name\":\"bash\"}"
+              }
+            }
+          }
+        },
+        {
+          "silence": true
+        },
+        {
+          "pod": "call a",
+          "result": {
+            "ended": "silence",
+            "exitCode": null,
+            "stdoutTail": "",
+            "stderrTail": "",
+            "stderrCut": false,
+            "failurePipe": ""
+          }
+        }
+      ]
+    },
+    {
+      "name": "Sixty seconds without an exchange before the script starts: the place becomes free",
+      "steps": [
+        {
+          "worker": "call a",
+          "message": {
+            "op": "invoke",
+            "member": "$member",
+            "startId": "$startId",
+            "call": {
+              "callId": "$callId:a",
+              "name": "workflow_script",
+              "arguments": {},
+              "executionClass": "read",
+              "ref": "$ref:a"
+            }
+          }
+        },
+        {
+          "worker": "1",
+          "message": {
+            "op": "exchange",
+            "member": "$member",
+            "startId": "$startId",
+            "ref": "$ref:a"
+          }
+        },
+        {
+          "pod": "1",
+          "value": {
+            "state": "reserved"
+          }
+        },
+        {
+          "silence": true
+        },
+        {
+          "pod": "call a",
+          "result": {
+            "ended": "silence",
+            "exitCode": null,
+            "stdoutTail": "",
+            "stderrTail": "",
+            "stderrCut": false,
+            "failurePipe": ""
+          }
+        }
+      ]
+    },
+    {
+      "name": "A second start is refused, and the script goes on",
+      "steps": [
+        {
+          "worker": "call a",
+          "message": {
+            "op": "invoke",
+            "member": "$member",
+            "startId": "$startId",
+            "call": {
+              "callId": "$callId:a",
+              "name": "workflow_script",
+              "arguments": {},
+              "executionClass": "read",
+              "ref": "$ref:a"
+            }
+          }
+        },
+        {
+          "worker": "1",
+          "message": {
+            "op": "exchange",
+            "member": "$member",
+            "startId": "$startId",
+            "ref": "$ref:a",
+            "start": {
+              "code": {
+                "$base64": "$preludeawait post(\"/tool\", { name: \"bash\" });\n"
+              },
+              "stdin": {
+                "$base64": "{}"
+              },
+              "env": {}
+            },
+            "waitMs": 10000
+          }
+        },
+        {
+          "pod": "1",
+          "value": {
+            "state": "running",
+            "request": {
+              "id": 1,
+              "route": "/tool",
+              "body": {
+                "$base64": "{\"name\":\"bash\"}"
+              }
+            }
+          }
+        },
+        {
+          "worker": "2",
+          "message": {
+            "op": "exchange",
+            "member": "$member",
+            "startId": "$startId",
+            "ref": "$ref:a",
+            "start": {
+              "code": {
+                "$base64": "$prelude"
+              },
+              "stdin": {
+                "$base64": "{}"
+              },
+              "env": {}
+            }
+          }
+        },
+        {
+          "pod": "2",
+          "error": {
+            "code": "CALL_CONFLICT",
+            "retryable": false
+          }
+        },
+        {
+          "worker": "3",
+          "message": {
+            "op": "exchange",
+            "member": "$member",
+            "startId": "$startId",
+            "ref": "$ref:a",
+            "answer": {
+              "id": 1,
+              "status": 200,
+              "body": {
+                "$base64": "{\"ok\":true,\"result\":null}"
+              }
+            },
+            "waitMs": 10000
+          }
+        },
+        {
+          "pod": "3",
+          "value": {
+            "state": "ended"
+          }
+        },
+        {
+          "pod": "call a",
+          "result": {
+            "ended": "exit",
+            "exitCode": 0,
+            "stdoutTail": "",
+            "stderrTail": "",
+            "stderrCut": false,
+            "failurePipe": ""
+          }
+        }
+      ]
+    },
+    {
+      "name": "Wrong fields are refused, and nothing happens",
+      "steps": [
+        {
+          "worker": "call a",
+          "message": {
+            "op": "invoke",
+            "member": "$member",
+            "startId": "$startId",
+            "call": {
+              "callId": "$callId:a",
+              "name": "workflow_script",
+              "arguments": {},
+              "executionClass": "read",
+              "ref": "$ref:a"
+            }
+          }
+        },
+        {
+          "worker": "1",
+          "message": {
+            "op": "exchange",
+            "member": "$member",
+            "startId": "$startId",
+            "ref": "$ref:a",
+            "start": {
+              "code": {
+                "$base64": "$prelude"
+              },
+              "stdin": {
+                "$base64": "{}"
+              },
+              "env": {
+                "NODE_OPTIONS": "--inspect"
+              }
+            }
+          }
+        },
+        {
+          "pod": "1",
+          "error": {
+            "code": "INVALID_INPUT",
+            "retryable": false
+          }
+        },
+        {
+          "worker": "2",
+          "message": {
+            "op": "exchange",
+            "member": "$member",
+            "startId": "$startId",
+            "ref": "$ref:a",
+            "answer": {
+              "id": 1,
+              "status": 200,
+              "body": {
+                "$base64": "{}"
+              }
+            }
+          }
+        },
+        {
+          "pod": "2",
+          "error": {
+            "code": "INVALID_INPUT",
+            "retryable": false
+          }
+        },
+        {
+          "worker": "3",
+          "message": {
+            "op": "exchange",
+            "member": "$member",
+            "startId": "$startId",
+            "ref": "$ref:a",
+            "waitMs": 10001
+          }
+        },
+        {
+          "pod": "3",
+          "error": {
+            "code": "INVALID_INPUT",
+            "retryable": false
+          }
+        },
+        {
+          "worker": "4",
+          "message": {
+            "op": "exchange",
+            "member": "$member",
+            "startId": "$startId",
+            "ref": "$ref:a"
+          }
+        },
+        {
+          "pod": "4",
+          "value": {
+            "state": "reserved"
+          }
+        }
+      ]
+    },
+    {
+      "name": "An exchange before the long call",
+      "steps": [
+        {
+          "worker": "1",
+          "message": {
+            "op": "exchange",
+            "member": "$member",
+            "startId": "$startId",
+            "ref": "$ref:a"
+          }
+        },
+        {
+          "pod": "1",
+          "value": {
+            "state": "unknown"
+          }
+        },
+        {
+          "worker": "call a",
+          "message": {
+            "op": "invoke",
+            "member": "$member",
+            "startId": "$startId",
+            "call": {
+              "callId": "$callId:a",
+              "name": "workflow_script",
+              "arguments": {},
+              "executionClass": "read",
+              "ref": "$ref:a"
+            }
+          }
+        },
+        {
+          "worker": "2",
+          "message": {
+            "op": "exchange",
+            "member": "$member",
+            "startId": "$startId",
+            "ref": "$ref:a"
+          }
+        },
+        {
+          "pod": "2",
+          "value": {
+            "state": "reserved"
+          }
+        }
+      ]
+    },
+    {
+      "name": "A new Worker takes the channel: the old script ends, and the old Worker gets nothing more",
+      "steps": [
+        {
+          "worker": "call a",
+          "message": {
+            "op": "invoke",
+            "member": "$member",
+            "startId": "$startId",
+            "call": {
+              "callId": "$callId:a",
+              "name": "workflow_script",
+              "arguments": {},
+              "executionClass": "read",
+              "ref": "$ref:a"
+            }
+          }
+        },
+        {
+          "worker": "1",
+          "message": {
+            "op": "exchange",
+            "member": "$member",
+            "startId": "$startId",
+            "ref": "$ref:a",
+            "start": {
+              "code": {
+                "$base64": "$preludeawait post(\"/tool\", { name: \"bash\" });\n"
+              },
+              "stdin": {
+                "$base64": "{}"
+              },
+              "env": {}
+            },
+            "waitMs": 10000
+          }
+        },
+        {
+          "pod": "1",
+          "value": {
+            "state": "running",
+            "request": {
+              "id": 1,
+              "route": "/tool",
+              "body": {
+                "$base64": "{\"name\":\"bash\"}"
+              }
+            }
+          }
+        },
+        {
+          "newWorker": true
+        },
+        {
+          "worker": "2",
+          "message": {
+            "op": "exchange",
+            "member": "$member",
+            "startId": "$startId",
+            "ref": "$ref:a",
+            "answer": {
+              "id": 1,
+              "status": 200,
+              "body": {
+                "$base64": "{\"ok\":true,\"result\":null}"
+              }
+            }
+          }
+        },
+        {
+          "pod": "2",
+          "error": {
+            "code": "STALE_EPOCH",
+            "retryable": false
+          }
+        },
+        {
+          "pod": "call a",
+          "error": {
+            "code": "STALE_EPOCH",
+            "retryable": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "The pod itself refuses a wrong token, another route and a body above 1 MiB",
+      "steps": [
+        {
+          "worker": "call a",
+          "message": {
+            "op": "invoke",
+            "member": "$member",
+            "startId": "$startId",
+            "call": {
+              "callId": "$callId:a",
+              "name": "workflow_script",
+              "arguments": {},
+              "executionClass": "read",
+              "ref": "$ref:a"
+            }
+          }
+        },
+        {
+          "worker": "1",
+          "message": {
+            "op": "exchange",
+            "member": "$member",
+            "startId": "$startId",
+            "ref": "$ref:a",
+            "start": {
+              "code": {
+                "$base64": "$preludeconsole.log((await post(\"/tool\", {}, \"wrong\")).status, (await post(\"/other\", {})).status, (await post(\"/tool\", \"x\".repeat(1024 * 1024))).status);\n"
+              },
+              "stdin": {
+                "$base64": "{}"
+              },
+              "env": {}
+            },
+            "waitMs": 10000
+          }
+        },
+        {
+          "pod": "1",
+          "value": {
+            "state": "ended"
+          }
+        },
+        {
+          "pod": "call a",
+          "result": {
+            "ended": "exit",
+            "exitCode": 0,
+            "stdoutTail": "403 404 400\n",
+            "stderrTail": "",
+            "stderrCut": false,
+            "failurePipe": ""
+          }
+        }
+      ]
+    }
+  ]
+}

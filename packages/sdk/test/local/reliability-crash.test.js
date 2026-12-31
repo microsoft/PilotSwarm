@@ -2,7 +2,8 @@
  * Level 11a: Reliability — single crash recovery tests.
  *
  * Covers: orchestration survives worker crash, CMS consistency across crash,
- * tool works on replacement worker.
+ * tool works on replacement worker. The model is scripted: these cases prove
+ * that a session continues on another worker, not what a model answers.
  *
  * Run: npx vitest run test/local/reliability-crash.test.js
  */
@@ -11,10 +12,8 @@ import { describe, it, beforeAll } from "vitest";
 import { createTestEnv, preflightChecks, useSuiteEnv } from "../helpers/local-env.js";
 import { PilotSwarmClient, PilotSwarmWorker } from "../helpers/local-workers.js";
 import {
-    assert,
     assertEqual,
     assertNotNull,
-    assertIncludes,
     assertGreaterOrEqual,
 } from "../helpers/assertions.js";
 import {
@@ -22,9 +21,25 @@ import {
     validateSessionAfterTurn,
 } from "../helpers/cms-helpers.js";
 import { ONEWORD_CONFIG } from "../helpers/fixtures.js";
+import { answersFor, useScriptedModel } from "../helpers/scripted-suite.mjs";
 
 const TIMEOUT = 180_000;
 const getEnv = useSuiteEnv(import.meta.url);
+/** The model calls the tool, then answers with the number that the tool returned. */
+const add = (a, b) => [
+    { tools: [{ name: "reliability_add", args: { a, b } }] },
+    (_body, position) => ({ content: /"result":\s*(\d+)/.exec(position.toolResults.join(""))?.[1] ?? "no tool result" }),
+];
+useScriptedModel(import.meta.url, {
+    respond: answersFor({
+        "What is 2+2?": [{ content: "4" }],
+        "What is 3+3?": [{ content: "6" }],
+        "What is the capital of Germany?": [{ content: "Berlin" }],
+        "What is the capital of Japan?": [{ content: "Tokyo" }],
+        "What is 10 + 20?": add(10, 20),
+        "What is 100 + 200?": add(100, 200),
+    }),
+});
 
 function makeWorker(env, nodeId) {
     return new PilotSwarmWorker({
@@ -85,8 +100,7 @@ async function testOrchestrationSurvivesWorkerCrash(env) {
         const response = await resumed.sendAndWait("What is 3+3?", TIMEOUT);
         console.log(`  Response: "${response?.slice(0, 40)}"`);
 
-        assertNotNull(response, "Response should not be null after crash recovery");
-        assert(response.trim().length > 0, "Response should not be empty");
+        assertEqual(response, "6", "Response after crash recovery");
 
         const v = await validateSessionAfterTurn(env, sessionId, { minIteration: 2 });
         console.log(`  [CMS] state=${v.cmsRow.state}, iter=${v.orchStatus.customStatus?.iteration}`);
@@ -137,7 +151,7 @@ async function testCmsConsistencyAcrossCrash(env) {
         const r2 = await resumed.sendAndWait("What is the capital of Japan?", TIMEOUT);
         console.log(`  Response: "${r2?.slice(0, 80)}"`);
 
-        assertNotNull(r2, "Should get response after crash");
+        assertEqual(r2, "Tokyo", "Should get response after crash");
 
         const v = await validateSessionAfterTurn(env, sessionId, { minIteration: 2 });
         console.log(`  [CMS] post-crash: state=${v.cmsRow.state}, iter=${v.orchStatus.customStatus?.iteration}`);
@@ -191,7 +205,7 @@ async function testToolWorksOnReplacementWorker(env) {
         console.log("  Turn 1: Using tool on Worker A...");
         const r1 = await session.sendAndWait("What is 10 + 20?", TIMEOUT);
         console.log(`  Response: "${r1?.slice(0, 80)}"`);
-        assertIncludes(r1, "30", "Tool should compute 10+20=30 on worker A");
+        assertEqual(r1, "30", "Tool should compute 10+20=30 on worker A");
     } finally {
         await client1.stop();
         await worker1.stop();
@@ -210,7 +224,7 @@ async function testToolWorksOnReplacementWorker(env) {
         console.log("  Turn 2: Using tool on Worker B...");
         const r2 = await resumed.sendAndWait("What is 100 + 200?", TIMEOUT);
         console.log(`  Response: "${r2?.slice(0, 80)}"`);
-        assertIncludes(r2, "300", "Tool should compute 100+200=300 on worker B");
+        assertEqual(r2, "300", "Tool should compute 100+200=300 on worker B");
 
         const v = await validateSessionAfterTurn(env, sessionId, { minIteration: 2 });
         console.log(`  [CMS] state=${v.cmsRow.state}, iter=${v.orchStatus.customStatus?.iteration}`);

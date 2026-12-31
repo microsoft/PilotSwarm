@@ -159,6 +159,8 @@ test("message previews are compact canvas-style disclosures with bounded scrolli
     await summary.press("Enter");
     const viewport = preview.locator(".ps-assistant-preview-viewport");
     await expect(viewport).toBeVisible();
+    // The browser opens the disclosure first, and React renders the text after it. Measure the text, not the empty box.
+    await expect(viewport).toContainText("Preview line 79");
     expect((await viewport.boundingBox()).height).toBeLessThanOrEqual(280);
     expect(await viewport.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true);
     await expect(viewport).toHaveCSS("border-top-width", "0px");

@@ -277,6 +277,7 @@ describe("workflow durable intake: the session queue and the version check (inac
     it("the generic event ingress refuses the reserved workflowIntake field in the text it enqueues, a toJSON's included, and enqueues exactly that text (design 3)", async () => {
         const sent = [];
         const client = { _getDuroxideClient: () => ({ enqueueEvent: async (instanceId, queueName, data) => { sent.push({ instanceId, queueName, data }); } }) };
+        client._assertSessionNotDetached = async () => {};
         const session = new PilotSwarmSession("s1", client);
         const envelope = workflowSendIntakeEnvelope({ exchangeId: `nx-${"a".repeat(40)}`, workflowSessionId: "wf", runId: "run",
             recipientSessionId: "s1", contract: "Note@1", payloadSha256: "b".repeat(64) });

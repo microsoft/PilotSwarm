@@ -118,13 +118,17 @@ rm -f /usr/local/bin/run-ci-runner
 # OS updates. The machine is not rebuilt between jobs, so it patches itself.
 # Three rules keep that away from a running job:
 # 1. The updater never restarts the runner, Docker or containerd. They get
-#    the upgraded libraries at the next reboot.
+#    the upgraded libraries at the next reboot. It also leaves the maintenance
+#    service alone: that one starts the updater.
 install -d -m 0755 /etc/needrestart/conf.d
 cat > /etc/needrestart/conf.d/pilotswarm-ci-runner.conf <<'NEEDRESTART'
-# Written by the runner setup. Restarting one of these cuts a running job.
+# Written by the runner setup. Restarting one of the first three cuts a running
+# job. The maintenance service starts the updater, so the updater must not
+# restart it.
 $nrconf{override_rc}{qr(^pilotswarm-ci-runner\.service$)} = 0;
 $nrconf{override_rc}{qr(^docker\.service$)} = 0;
 $nrconf{override_rc}{qr(^containerd\.service$)} = 0;
+$nrconf{override_rc}{qr(^pilotswarm-ci-runner-maintenance\.service$)} = 0;
 NEEDRESTART
 chmod 0644 /etc/needrestart/conf.d/pilotswarm-ci-runner.conf
 # 2. The daily update is skipped while a job runs. The maintenance timer
@@ -134,12 +138,16 @@ install -d -m 0755 /etc/systemd/system/apt-daily-upgrade.service.d
 cat > /etc/systemd/system/apt-daily-upgrade.service.d/pilotswarm-ci-runner.conf <<'DROPIN'
 [Service]
 # Written by the runner setup. A non-zero exit skips this run; it is not a failure.
-ExecCondition=/bin/sh -c '! /usr/bin/pgrep -u runner -f "Runner\.Worker" >/dev/null'
+# systemd reads the two backslashes as one, so pgrep looks for a real dot.
+ExecCondition=/bin/sh -c '! /usr/bin/pgrep -u runner -f "Runner\\.Worker" >/dev/null'
 DROPIN
-# 3. A reboot that the updates need happens only while the runner is idle.
+# 3. A reboot that the updates need happens only while the runner is idle. An
+#    update that is started while the maintenance service runs begins after it
+#    ("Before="), so none can begin between its check and its reboot.
 cat > /etc/systemd/system/pilotswarm-ci-runner-maintenance.service <<MAINTENANCE_UNIT
 [Unit]
 Description=OS updates and pending reboots for the runner machine, only while it is idle
+Before=apt-daily-upgrade.service
 [Service]
 Type=oneshot
 ExecStart=$HOOKS/maintenance.sh

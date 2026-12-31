@@ -88,7 +88,8 @@ single short conversation.
 
 1. Click **New** (top-left of the Sessions pane).
 2. The agent picker dialog opens. Pick the default agent (or just hit
-   Enter).
+   Enter). To change an earlier choice, such as the model, click **Back**:
+   your other choices stay.
 3. The session appears in the list and is automatically selected.
 4. Click into the prompt box at the bottom. Type
    `What's the weather in NYC?` and click **Send** (or press `Enter`).

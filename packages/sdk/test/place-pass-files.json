@@ -1,0 +1,109 @@
+{
+  "description": "What the place pass does with some files (test/helpers/place/plugin.mjs). ownPlace: tests of tool sandboxes, which choose their places themselves; left out. continuedSandboxes: a test uses the sandbox of an earlier test, so no sandbox is removed before the end of the file (the report of the pass says continued: true). owners: the owner of the sessions that a file creates without one, where its files on disk need a certain name. sharedFolder: files whose commands use files of the test; their sessions without a folder start in the temporary folder of the test, which the sandbox then sees too. workerOnly: tests of something that only a Worker does, with the reason; skipped. The key is a file, the value a reason for the whole file, or the start of each test's name with its reason.",
+  "ownPlace": [
+    "test/local/**/tools-sandbox*.test.js",
+    "test/local/sandbox-manager-gating.test.js"
+  ],
+  "continuedSandboxes": [],
+  "owners": {
+    "test/local/workspace-defaults.test.js": "_anon"
+  },
+  "sharedFolder": [
+    "test/local/turn-control.test.js",
+    "test/local/runtime-paths-real-model.test.js",
+    "test/local/copilot-runtime-idle-stop.test.js",
+    "test/local/workflow-agent-e2e.test.js",
+    "test/local/workflow-agent-memory-worker.test.js"
+  ],
+  "workerOnly": {
+    "test/local/workflow-tool-package-pins.test.js": "A package installed later, or an MCP server of the test, is only on the Worker. A sandbox has the tools and MCP servers of its image. This is the decided rule.",
+    "test/local/capability-tool-registry-reload.test.js": "A package installed later, or an MCP server of the test, is only on the Worker. A sandbox has the tools and MCP servers of its image. This is the decided rule.",
+    "test/local/workflow-sean-scenario.test.js": "A package installed later, or an MCP server of the test, is only on the Worker. A sandbox has the tools and MCP servers of its image. This is the decided rule.",
+    "test/local/tool-composition-workflow-sets.test.js": {
+      "'parent unload'": "A package installed later, or an MCP server of the test, is only on the Worker. A sandbox has the tools and MCP servers of its image. This is the decided rule.",
+      "'temporary registry'": "A package installed later, or an MCP server of the test, is only on the Worker. A sandbox has the tools and MCP servers of its image. This is the decided rule.",
+      "'deployment tool'": "A package installed later, or an MCP server of the test, is only on the Worker. A sandbox has the tools and MCP servers of its image. This is the decided rule."
+    },
+    "test/local/mcp-subagent-calls.test.js": "A package installed later, or an MCP server of the test, is only on the Worker. A sandbox has the tools and MCP servers of its image. This is the decided rule.",
+    "test/local/scripted-harness.test.js": {
+      "activates restricted MCP on a namespaced root": "A package installed later, or an MCP server of the test, is only on the Worker. A sandbox has the tools and MCP servers of its image. This is the decided rule."
+    },
+    "test/local/tool-composition-worker-spawn.test.js": "A package installed later, or an MCP server of the test, is only on the Worker. A sandbox has the tools and MCP servers of its image. This is the decided rule.",
+    "test/local/workflow-agent-required-tools-worker.test.js": "A package installed later, or an MCP server of the test, is only on the Worker. A sandbox has the tools and MCP servers of its image. This is the decided rule.",
+    "test/local/workflow-release-features-real-model.test.js": {
+      "Sean: a named agent receives": "A package installed later, or an MCP server of the test, is only on the Worker. A sandbox has the tools and MCP servers of its image. This is the decided rule.",
+      "Sean: without a grant the tool is absent": "A package installed later, or an MCP server of the test, is only on the Worker. A sandbox has the tools and MCP servers of its image. This is the decided rule.",
+      "an early completion is refused": "A package installed later, or an MCP server of the test, is only on the Worker. A sandbox has the tools and MCP servers of its image. This is the decided rule."
+    },
+    "test/local/copilot-runtime-idle-stop.test.js": {
+      "an eviction ends the shell": "The commands of a sandbox session do not end with the Worker's Copilot process or when a Worker lets the session go. They run on in the sandbox.",
+      "a dehydrate ends the shell": "The commands of a sandbox session do not end with the Worker's Copilot process or when a Worker lets the session go. They run on in the sandbox.",
+      "a worker shutdown ends the shell": "The commands of a sandbox session do not end with the Worker's Copilot process or when a Worker lets the session go. They run on in the sandbox.",
+      "a runtime that is killed takes the shell": "The commands of a sandbox session do not end with the Worker's Copilot process or when a Worker lets the session go. They run on in the sandbox.",
+      "a runtime killed mid-turn takes": "The commands of a sandbox session do not end with the Worker's Copilot process or when a Worker lets the session go. They run on in the sandbox."
+    },
+    "test/local/workspace-turn.test.js": {
+      "the hold-window release cancels a detached shell": "The commands of a sandbox session do not end with the Worker's Copilot process or when a Worker lets the session go. They run on in the sandbox.",
+      "a set during a running turn waits for it, then the next turn resumes": "A running sandbox cannot get another folder. The change waits for its background commands and restarts it, so the new folder comes with the next turn.",
+      "after a clear, turns run in the default folder": "A running sandbox cannot get another folder. The change waits for its background commands and restarts it, so the new folder comes with the next turn.",
+      "an external set moves the next turn into the folder with the changed-cwd note": "Without a folder, a Worker session works in the Worker's own folder. A sandbox session gets an empty folder of its own.",
+      "a workspace session in a git clone runs no repo hook": "Without a folder, a Worker session works in the Worker's own folder. A sandbox session gets an empty folder of its own.",
+      "spawn_agent accepts omitted, object, null and none": "A session with a sandbox of its own saves its default folders when it is created. On the Worker they are looked up at each turn. The rest of this test, after line 644, is therefore not checked in a sandbox."
+    },
+    "test/local/workspace-extras.test.js": {
+      "the agent adds an extra folder and uses it in the same turn": "A running sandbox cannot get another folder. The change waits for its background commands and restarts it, so the new folder comes with the next turn.",
+      "adding an extra folder works while a background shell runs": "A running sandbox cannot get another folder. The change waits for its background commands and restarts it, so the new folder comes with the next turn.",
+      "the tools see the record on a warm handle in later turns": "A running sandbox cannot get another folder. The change waits for its background commands and restarts it, so the new folder comes with the next turn.",
+      "what a check attached, refused or kept": "A running sandbox cannot get another folder. The change waits for its background commands and restarts it, so the new folder comes with the next turn.",
+      "a child spawned after an extra-folder change in the same turn": "A running sandbox cannot get another folder. The change waits for its background commands and restarts it, so the new folder comes with the next turn."
+    },
+    "test/local/workspace-setups.test.js": "Without a folder, a Worker session works in the Worker's own folder. A sandbox session gets an empty folder of its own.",
+    "test/local/turn-control.test.js": {
+      "a Stop after a steer moved a long shell to the background": "On the Worker a turn stays open while a moved command runs, so a Stop can still end it. In a sandbox the turn is over after the answer, and the Stop comes too late.",
+      "a Stop ends the commands the stopped turn started": "On the Worker a turn stays open while a moved command runs, so a Stop can still end it. In a sandbox the turn is over after the answer, and the Stop comes too late."
+    },
+    "test/local/repo-workspaces.test.js": {
+      "a parent and its child on two workers share a checkout": "Two commands that write cannot run in one clone at the same time in sandboxes. The second one gets WORKSPACE_BUSY. On the Worker nothing prevents it.",
+      "the clone is the working folder and the log share an extra folder": "The test starts its repo service without the key that a sandbox needs for a second folder.",
+      "a clone left idle is removed": "The repo service of the example keeps a clone as long as a sandbox uses it. Another repo service can remove it."
+    },
+    "test/local/workspace-defaults.test.js": {
+      "an extra folder inside the person's folder": "A sandbox session cannot use a sub-folder of the home folder. It says so and names the home folder.",
+      "the person's folder cannot attach": "The test wants the error code of its own folder provider. For a sandbox the code is always WORKSPACE_UNAVAILABLE."
+    },
+    "test/local/turn-control-orchestration-live.test.js": {
+      "carry survives a pre-model error": "The test runs the database steps of a turn itself, as a Worker without sandboxes does. The database refuses such a Worker for a sandbox session.",
+      "a returned retryable carried-only error": "The test runs the database steps of a turn itself, as a Worker without sandboxes does. The database refuses such a Worker for a sandbox session.",
+      "the orchestration give-up write": "The test runs the database steps of a turn itself, as a Worker without sandboxes does. The database refuses such a Worker for a sandbox session."
+    },
+    "test/local/workflow-start-tool-grant.test.js": {
+      "the person API captures pre-turn defaults": "The session has a path on the Worker as its folder, and the test wants the Workflow to get it. A sandbox session has folders, never such a path."
+    },
+    "test/local/workflow-package-agent-dependencies.test.js": "The tests use a package tool, which only the Worker has, or a session manager of their own without a sandbox provider.",
+    "test/local/turn-control-multi-worker.test.js": {
+      "L1: attempt A observes cancellation": "In a sandbox the calls of an attempt that lost its Worker really ran, and their files are there. So the next attempt gets a list of them with the start of their results. On the Worker this list does not exist, and the test wants no trace of the first attempt."
+    },
+    "test/local/workspace-loads.test.js": {
+      "load_skill by path": "For a sandbox, load_skill puts one line before the text of the skill: the path of its folder in the sandbox. The test wants the text to come first."
+    },
+    "test/local/capability-published-package-e2e.test.js": "The test replaces the Copilot CLI by a small fake that cannot list its tools. A sandbox session asks for that list.",
+    "test/local/session-policy-behavior.test.js": {
+      "Bundled Generic Crawler Crawls Prompt Data": "The test replaces the Copilot CLI by a small fake that cannot list its tools. A sandbox session asks for that list."
+    },
+    "test/local/load-skill-folder.test.js": "The test replaces the Copilot CLI by a small fake that cannot list its tools. A sandbox session asks for that list.",
+    "test/local/workspace-files.test.js": "The portal of this test reads the disk itself. For a sandbox session the portal needs the folder provider, which the test does not give it.",
+    "test/local/workflow-leak-census.test.js": {
+      "B11: bare claim-shell cleanup": "The test writes a child session with its own SQL and names no place. The database refuses such a child of a sandbox session.",
+      "Control (non-vacuity)": "The test writes a child session with its own SQL and names no place. The database refuses such a child of a sandbox session."
+    },
+    "test/local/contracts.test.js": {
+      "Facts Tools Are Always Available": "The test opens a session that is not in the database. A session without a recorded place does not start when sandboxes are on."
+    },
+    "test/local/tool-name-collisions.test.js": {
+      "session with all worker tools attached": "The test attaches the management tools of the Worker to a normal session and wants all of them. A sandbox session does not get them."
+    },
+    "test/local/workflow-agent-memory-worker.test.js": {
+      "a background shell started in the report's own message ends too": "In a sandbox, a command that is ordered together with the report never starts. The test expects that it starts and is then ended. tools-sandbox-step-report.test.js covers the sandbox."
+    }
+  }
+}

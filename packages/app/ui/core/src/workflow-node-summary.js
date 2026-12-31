@@ -295,7 +295,7 @@ export function workflowNodeSummary(node, { execution = node?.current ?? null, e
                 return { contracts, taken: took };
             })(),
         } : {}),
-        runsTitle: node.partial && node.runs ? "Older visits not loaded" : null,
+        runsTitle: node.runs ? (node.partial ? "Older visits not loaded" : node.pruned ? "Older visits pruned" : null) : null,
         result: workflowNodeResult(node, execution, { ended }), agent, next: workflowNodeNext(node),
         // A chosen item (`ended` given) or a For each step that has no result of its own here says so (review UI-3).
         noResult: noResultText(node, execution, ended),

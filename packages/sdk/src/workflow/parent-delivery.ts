@@ -14,21 +14,52 @@ export interface WorkflowParentQueue {
     enqueueEvent(instanceId: string, queueName: string, data: string): Promise<void>;
 }
 
+/** Optional lifetime fence for marked system Workflow notices. */
+export interface WorkflowParentDeliveryOptions {
+    /** When present, enqueue only if the parent session's live lifetime still matches. */
+    expectedLifetimeId?: string | null;
+    /** Fresh reader for the parent session's current lifetime id, invoked right before enqueue. */
+    readCurrentLifetimeId?: () => Promise<string | null>;
+}
+
+export interface WorkflowParentDeliveryResult {
+    delivered: boolean;
+    notStarted?: boolean;
+    lifetimeMismatch?: boolean;
+}
+
 const ENDED_PARENT_STATUSES = ["Completed", "Failed", "Terminated"];
 
 /**
  * The worker's parent delivery over `client` (the Workflow runtime's notifyParent). Deployed check DS-2: a parent with
  * no session orchestration (a session made without a first message starts its orchestration only with that message) is not
  * delivered to, and says `notStarted`: the caller may keep the message for that session's first turn (a run's end notice
- * keeps it as a session note); an ended one is not delivered to.
+ * keeps it as a session note); an ended one is not delivered to. When `options.expectedLifetimeId` is provided (marked
+ * system Workflow runs), the parent's current lifetime is re-verified immediately before enqueueing and mismatches are
+ * refused without enqueueing.
  */
 export function workflowParentNotifier(client: WorkflowParentQueue) {
-    return async (parentSessionId: string, prompt: string, sender: { kind: "system"; display: string }, clientMessageId?: string)
-        : Promise<{ delivered: boolean; notStarted?: boolean }> => {
+    return async (
+        parentSessionId: string,
+        prompt: string,
+        sender: { kind: "system"; display: string },
+        clientMessageId?: string,
+        options?: WorkflowParentDeliveryOptions,
+    ): Promise<WorkflowParentDeliveryResult> => {
         const instanceId = `session-${parentSessionId}`;
         const status = (await client.getStatus(instanceId)).status;
         if (status === "NotFound") return { delivered: false, notStarted: true };
         if (ENDED_PARENT_STATUSES.includes(status)) return { delivered: false };
+        if (options && options.expectedLifetimeId !== undefined) {
+            const expected = typeof options.expectedLifetimeId === "string" ? options.expectedLifetimeId.trim() : "";
+            if (!expected || typeof options.readCurrentLifetimeId !== "function") {
+                return { delivered: false, lifetimeMismatch: true };
+            }
+            const current = await options.readCurrentLifetimeId();
+            if (current !== expected) {
+                return { delivered: false, lifetimeMismatch: true };
+            }
+        }
         await client.enqueueEvent(
             instanceId,
             "messages",

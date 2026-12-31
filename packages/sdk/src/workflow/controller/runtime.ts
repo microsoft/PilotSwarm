@@ -114,6 +114,14 @@ export const WORKFLOW_AGENT_NAME = "workflow-agent";
 
 export const WORKFLOW_AGENT_VERSION = "1.0.0";
 
+/**
+ * Runs a script state of a Workflow whose session has a sandbox (one per node execution, the effect's instance id), then
+ * records its result and wakes the controller. All scripts of the Workflow go to one Worker.
+ */
+export const WORKFLOW_SANDBOX_SCRIPT_NAME = "workflow-sandbox-script";
+
+export const WORKFLOW_SANDBOX_SCRIPT_VERSION = "1.0.0";
+
 /** Node admissions per controller execution before continue-as-new bounds history. */
 export const WORKFLOW_ADMISSIONS_PER_EXECUTION = 25;
 
@@ -123,6 +131,9 @@ export const WORKFLOW_ADMISSIONS_PER_EXECUTION = 25;
  * the continue-as-new never drops one.
  */
 export const WORKFLOW_IDLE_WAITS_PER_EXECUTION = 50;
+
+/** A person hears of a result that waits for the commands of its step only when that takes this many looks: about 15 seconds. */
+export const WORKFLOW_HELD_LOOKS_TOLD = 4;
 
 /** A command read before an admission waits at most this long when the queue is empty (the session orchestration's idiom). */
 export const WORKFLOW_COMMAND_POLL_MS = 10;
@@ -329,6 +340,8 @@ export interface ControllerPlan {
      * here: its collection and admissions report it.
      */
     deadlineMs?: number;
+    /** The session has a sandbox: its scripts start as WORKFLOW_SANDBOX_SCRIPT_NAME. Absent in every other plan. */
+    sandboxScripts?: true;
 }
 
 export interface ControllerResult {
@@ -515,12 +528,14 @@ export function parsePlan(value: unknown): ControllerPlan {
     expect(plan.realAgents === undefined || (plan.test === true && plan.realAgents === true), "plan real-agent flag is invalid");
     expect(plan.deadlineMs === undefined || (typeof plan.deadlineMs === "number" && Number.isSafeInteger(plan.deadlineMs) && plan.deadlineMs > 0),
         "plan deadline is invalid");
+    expect(plan.sandboxScripts === undefined || plan.sandboxScripts === true, "plan sandbox flag is invalid");
     return {
         name: text(plan.name, "name"), version: text(plan.version, "version"), initial: text(plan.initial, "initial"),
         maxNodeExecutions: plan.maxNodeExecutions, wakeBackstopMs: plan.wakeBackstopMs, catchAll, nodes: parsed,
         ...(plan.test === true ? { test: true as const } : {}),
         ...(plan.realAgents === true ? { realAgents: true as const } : {}),
         ...(typeof plan.deadlineMs === "number" ? { deadlineMs: plan.deadlineMs } : {}),
+        ...(plan.sandboxScripts === true ? { sandboxScripts: true as const } : {}),
     };
 }
 
@@ -589,16 +604,19 @@ export function parseElapse(value: unknown): Array<{ nodeExecutionId: string; re
 /**
  * The collect result: the stored results, and, read after them, the run's accepted stop (its deadline),
  * whether it is past its deadline, and whether it is paused (adversarial review R2-RT-1; a result recorded before that
- * field existed says not paused, as its controller then read it).
+ * field existed says not paused, as its controller then read it). `held`: decided too, but a command of the step is
+ * still open in its sandbox, so the result goes nowhere yet.
  */
-export function parseCollectedWithStop(value: unknown): { collected: CollectedResult[]; stopping: { deadlineMs: number } | null; expired: boolean; paused: boolean;
+export function parseCollectedWithStop(value: unknown): { collected: CollectedResult[]; held: CollectedResult[]; stopping: { deadlineMs: number } | null; expired: boolean; paused: boolean; retryTools?: string;
     ended: boolean } {
     const result = record(value, "collect result");
     expect(result.expired === undefined || result.expired === true, "collect expiry is invalid");
     expect(result.paused === undefined || result.paused === true, "collect pause is invalid");
     expect(result.ended === undefined || result.ended === true, "collect end is invalid");
-    return { collected: parseCollected(result.collected), stopping: parseStopping(result.stopping, "collect stopping"), expired: result.expired === true,
-        paused: result.paused === true, ended: result.ended === true };
+    const retryTools = result.retryTools === undefined ? undefined : text(result.retryTools, "readmitted plan hash");
+    return { collected: parseCollected(result.collected), held: result.held === undefined ? [] : parseCollected(result.held),
+        stopping: parseStopping(result.stopping, "collect stopping"), expired: result.expired === true,
+        ...(retryTools ? { retryTools } : {}), paused: result.paused === true && !retryTools, ended: result.ended === true };
 }
 
 /**
@@ -666,11 +684,11 @@ export function parseEndResult(value: unknown): { result: ControllerResult; else
  * the terminal's output failed its contract and the error goes to the
  * catch-all state instead (only when the controller offered that route).
  */
-export function parseTerminalFinish(value: unknown): { routed: false; result: ControllerResult; elsewhere: boolean } | { routed: true; nodeExecutionId: string; code: string } {
+export function parseTerminalFinish(value: unknown): { routed: false; result: ControllerResult; elsewhere: boolean } | { routed: true; nodeExecutionId: string; code: string; waits: boolean } {
     const finished = record(value, "finish result");
     if (finished.routed === undefined) return { routed: false, ...parseEndResult(value) };
     const routed = record(finished.routed, "finish route");
-    return { routed: true, nodeExecutionId: text(routed.nodeExecutionId, "nodeExecutionId"), code: text(routed.code, "code") };
+    return { routed: true, nodeExecutionId: text(routed.nodeExecutionId, "nodeExecutionId"), code: text(routed.code, "code"), waits: routed.waits === true };
 }
 
 /**

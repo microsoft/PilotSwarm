@@ -167,6 +167,10 @@ function createRestartHarness() {
 
     const mgmt = new PilotSwarmManagementClient({ store: "postgres://unused", systemAgents: [agent] });
     mgmt._started = true;
+    mgmt._toolsSandboxService = {
+        assertSessionNotDetached: async () => {},
+        getSessionToolsSandbox: async () => ({ selection: { kind: "null" }, kind: "null", sandboxId: null, sandboxName: null, profileId: null, profileRevision: null, computeState: null, membershipState: "active" }),
+    };
     mgmt._catalog = catalog;
     mgmt._duroxideClient = duroxide;
     mgmt._factStore = facts;

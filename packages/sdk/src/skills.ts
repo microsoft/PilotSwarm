@@ -25,6 +25,17 @@ export function clipDescription(text: string, max: number): string {
     return `${(at > max / 2 ? cut.slice(0, at) : cut).replace(/[\s,;:—-]+$/, "")}…`;
 }
 
+/** The lines of a skills index that session-manager.ts adds to a prompt, sorted by name. */
+export function skillsIndexLines(skills: readonly { readonly name: string; readonly description?: string }[]): string {
+    return [...skills]
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((s) => {
+            const description = clipDescription(String(s.description || "").replace(/\s+/g, " ").trim(), 240);
+            return `- \`${s.name}\`${description ? ` — ${description}` : ""}`;
+        })
+        .join("\n");
+}
+
 // ─── Types ───────────────────────────────────────────────────────
 
 export interface Skill {
@@ -60,7 +71,13 @@ function parseFrontmatter(content: string): { meta: Record<string, string>; body
         return { meta, body: content };
     }
 
-    const yamlBlock = content.slice(4, endIdx); // skip opening "---\n"
+    const body = content.slice(endIdx + 4).trimStart(); // skip closing "---\n"
+    return { meta: frontmatterFields(content.slice(4, endIdx)), body }; // skip opening "---\n"
+}
+
+/** The `key: value` pairs of a frontmatter block. `topLevelOnly` leaves out the indented keys of a nested mapping. */
+export function frontmatterFields(yamlBlock: string, { topLevelOnly = false } = {}): Record<string, string> {
+    const meta: Record<string, string> = {};
 
     // Block scalars (`|` literal, `>` folded). Without this a
     // `description: |` frontmatter stores the literal "|" and silently drops
@@ -90,6 +107,11 @@ function parseFrontmatter(content: string): { meta: Record<string, string>; body
     };
 
     for (const line of yamlBlock.split("\n")) {
+        if (blockKey && line.startsWith("#")) {
+            // A comment at the start of a line ends the block. An indented # is text.
+            flushBlock();
+            continue;
+        }
         if (blockKey) {
             // A new top-level key ends the block; anything else belongs to it.
             // Blank lines are kept — they are paragraph breaks in a literal
@@ -102,15 +124,16 @@ function parseFrontmatter(content: string): { meta: Record<string, string>; body
             }
         }
 
+        if (topLevelOnly && /^\s/.test(line)) continue;
         const colonIdx = line.indexOf(":");
         if (colonIdx === -1) continue;
         const key = line.slice(0, colonIdx).trim();
         let value = line.slice(colonIdx + 1).trim();
         if (!key) continue;
 
-        if (value === "|" || value === ">") {
+        if (/^[|>][+-]?$/.test(value)) {
             blockKey = key;
-            blockStyle = value;
+            blockStyle = value[0] as "|" | ">";
             blockLines = [];
             continue;
         }
@@ -123,9 +146,7 @@ function parseFrontmatter(content: string): { meta: Record<string, string>; body
         meta[key] = value;
     }
     flushBlock();
-
-    const body = content.slice(endIdx + 4).trimStart(); // skip closing "---\n"
-    return { meta, body };
+    return meta;
 }
 
 // ─── Loader ─────────────────────────────────────────────────────
@@ -208,7 +229,7 @@ export function formatSkillFolderNote(dir: string): string {
         + "Call load_skill again for the current path; do not store it.)";
 }
 
-const SKILL_METADATA_FILES = new Set(["SKILL.md", "tools.json"]);
+export const SKILL_METADATA_FILES: ReadonlySet<string> = new Set(["SKILL.md", "tools.json"]);
 
 export function skillDirHasSupportingFiles(skillDir: string): boolean {
     try {

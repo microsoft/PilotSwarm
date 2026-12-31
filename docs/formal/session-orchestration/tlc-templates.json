@@ -101,7 +101,10 @@
       "Report",
       "AllowLaterSuccess",
       "ExhaustMode",
-      "HasParent"
+      "HasParent",
+      "ShutdownRule",
+      "OtherMayFail",
+      "Start"
     ],
     "lists": "block",
     "deadlockFirst": false
@@ -162,7 +165,8 @@
     "indent": 2,
     "constants": [
       "TimerKinds",
-      "RestoreOnNoTurn"
+      "RestoreOnNoTurn",
+      "FailedTurnRearms"
     ],
     "lists": "block",
     "deadlockFirst": true

@@ -13,7 +13,8 @@ import { createRuntime } from "../../src/orchestration/runtime.ts";
 import { continueInput, versionedContinueAsNew } from "../../src/orchestration/lifecycle.ts";
 import { processPrompt } from "../../src/orchestration/turn.ts";
 import { handleSubAgentAction } from "../../src/orchestration/agents.ts";
-import { TOOL_COMPOSITION_CAPABILITY } from "../../src/activity-routing.ts";
+import { SIGNALS_CAPABILITY } from "../../src/activity-routing.ts";
+import { DURABLE_SESSION_LATEST_VERSION } from "../../src/orchestration-version.ts";
 import { writeTurnSentinel } from "../../src/snapshot-protocol.ts";
 import { createNativeCopilotProvider } from "../helpers/native-copilot-provider.mjs";
 import { copilotRuntimeChildPids } from "../helpers/kill-harness.js";
@@ -21,8 +22,8 @@ import { makeRunTurnHarness } from "../helpers/run-turn-activity-harness.mjs";
 import { makeSessionLayout } from "../helpers/snapshot-conformance.js";
 
 const OWNER = { provider: "test", subject: "composition-rebuild" };
-const context = { traceInfo() {}, isCancelled: () => false, orchestrationVersion: "1.0.84" };
-const versions = { currentVersion: "1.0.84", latestVersion: "1.0.84" };
+const context = { traceInfo() {}, isCancelled: () => false, orchestrationVersion: DURABLE_SESSION_LATEST_VERSION };
+const versions = { currentVersion: DURABLE_SESSION_LATEST_VERSION, latestVersion: DURABLE_SESSION_LATEST_VERSION };
 
 async function withParent(run, { lineage = null, limit = null, row = {}, storeFactory, stateDirName = "sessions" } = {}) {
     const home = mkdtempSync(join(tmpdir(), "ps-composition-rebuild-"));
@@ -149,7 +150,7 @@ function nextParentTurn(manager, catalog, sessionStore) {
     return { ...turn, opening };
 }
 
-describe("1.0.84 composition after rebuilding a session", () => {
+describe("current composition after rebuilding a session", () => {
     it.each([{ isSystem: true }, { owner: null }])("does not open a cold ownerless/system parent: %j", async row => {
         await withParent(async ({ manager, config, handlers, server, ctx }) => {
             const opening = vi.spyOn(manager, "getOrCreate");
@@ -490,7 +491,7 @@ describe("1.0.84 composition after rebuilding a session", () => {
                 workspaceRevision: 3, blobEnabled: true });
             const boundary = versionedContinueAsNew(first, continueInput(first, { needsHydration: true }));
             const continued = boundary.next().value;
-            expect(continued).toMatchObject({ name: "continueAsNew", version: "1.0.84" });
+            expect(continued).toMatchObject({ name: "continueAsNew", version: DURABLE_SESSION_LATEST_VERSION });
             expect(continued.input.config.toolCeiling).toEqual(["allowed_tool"]);
             const resumed = create(ctx, continued.input);
             const prompt = processPrompt(resumed, "Continue with a bounded child.", false);
@@ -498,8 +499,8 @@ describe("1.0.84 composition after rebuilding a session", () => {
             for (let steps = 0; steps < 40 && !next.done; steps++) {
                 const effect = next.value;
                 if (/^runTurn/.test(effect.name)) {
-                    expect(effect.name).toBe("runTurnV6");
-                    expect(effect.tag).toBe(TOOL_COMPOSITION_CAPABILITY);
+                    expect(effect.name).toBe("runTurnV7");
+                    expect(effect.tag).toBe(SIGNALS_CAPABILITY);
                     break;
                 }
                 if (effect.name === "newGuid") next = prompt.next("resumed-affinity");

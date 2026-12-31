@@ -14,6 +14,10 @@ tc.stop-new	tc.stop-new.cfg	TurnConsistency
 tc.error	tc.error.cfg	TurnConsistency
 tc.delete	tc.delete.cfg	TurnConsistency
 tc.delete.breaks.deletedrowquiet	tc.delete.breaks.deletedrowquiet.cfg	TurnConsistency
+tc.sbx-dedicated-delete	tc.sbx-dedicated-delete.cfg	TurnConsistency
+tc.sbx-dedicated-delete.breaks.deletedrowquiet	tc.sbx-dedicated-delete.breaks.deletedrowquiet.cfg	TurnConsistency
+tc.sbx-dedicated-delete.breaks.cmsquietatend	tc.sbx-dedicated-delete.breaks.cmsquietatend.cfg	TurnConsistency
+tc.sbx-dedicated-delete.breaks.orchwritelands	tc.sbx-dedicated-delete.breaks.orchwritelands.cfg	TurnConsistency
 tc.legacy	tc.legacy.cfg	TurnConsistency
 tc.sweep-probe	tc.sweep-probe.cfg	TurnConsistency
 tc.sweep-probe-next	tc.sweep-probe-next.cfg	TurnConsistency
@@ -169,6 +173,16 @@ fault.no-unpub-record	fault.no-unpub-record.cfg	TurnConsistency
 fault.no-unpub-record.breaks.runseessavedturns	fault.no-unpub-record.breaks.runseessavedturns.cfg	TurnConsistency
 fault.no-unpub-record.breaks.warmonlyonhead	fault.no-unpub-record.breaks.warmonlyonhead.cfg	TurnConsistency
 fault.no-unpub-record-others	fault.no-unpub-record-others.cfg	TurnConsistency
+fault.sbx-unfenced-acquire-reply	fault.sbx-unfenced-acquire-reply.cfg	TurnConsistency
+fault.sbx-unfenced-acquire-reply.breaks.deletedrowquiet	fault.sbx-unfenced-acquire-reply.breaks.deletedrowquiet.cfg	TurnConsistency
+fault.sbx-unfenced-acquire-reply.breaks.deleteddedicatedcleanuptracksallocation	fault.sbx-unfenced-acquire-reply.breaks.deleteddedicatedcleanuptracksallocation.cfg	TurnConsistency
+fault.sbx-unfenced-acquire-reply-others	fault.sbx-unfenced-acquire-reply-others.cfg	TurnConsistency
+fault.sbx-tool-after-delete	fault.sbx-tool-after-delete.cfg	TurnConsistency
+fault.sbx-tool-after-delete.breaks.deletedrowquiet	fault.sbx-tool-after-delete.breaks.deletedrowquiet.cfg	TurnConsistency
+fault.sbx-tool-after-delete-others	fault.sbx-tool-after-delete-others.cfg	TurnConsistency
+fault.sbx-unconfirmed-complete	fault.sbx-unconfirmed-complete.cfg	TurnConsistency
+fault.sbx-unconfirmed-complete.breaks.deletedrowquiet	fault.sbx-unconfirmed-complete.breaks.deletedrowquiet.cfg	TurnConsistency
+fault.sbx-unconfirmed-complete-others	fault.sbx-unconfirmed-complete-others.cfg	TurnConsistency
 wit.stale-commit	wit.stale-commit.cfg	TurnConsistency
 wit.adoption	wit.adoption.cfg	TurnConsistency
 wit.warm-turn	wit.warm-turn.cfg	TurnConsistency
@@ -191,3 +205,4 @@ wit.520-stale-lossy-delete	wit.520-stale-lossy-delete.cfg	TurnConsistency
 wit.recovery-adopts	wit.recovery-adopts.cfg	TurnConsistency
 wit.giveup-index-lossy-replay	wit.giveup-index-lossy-replay.cfg	TurnConsistency
 wit.fresh-by-design	wit.fresh-by-design.cfg	TurnConsistency
+wit.sbx-delete-during-acquire	wit.sbx-delete-during-acquire.cfg	TurnConsistency

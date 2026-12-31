@@ -145,6 +145,13 @@ export function registerToolCompositionTurnActivity(runtime: any, name: keyof ty
     runtime.registerActivity(COMPOSITION_TURN_ACTIVITY_NAMES[name], handler);
 }
 
+/**
+ * ToolsSandbox placement & lifetime support (migration 0115): workers declaring
+ * this capability verify sandbox backfill at startup and enforce managed
+ * sandbox bindings on turn start.
+ */
+export const TOOLS_SANDBOX_CAPABILITY = "pilotswarm.tools-sandbox.v1";
+
 /** 1.0.89 turns keep tool composition and intake, and add durable signal control tools. */
 export const SIGNALS_CAPABILITY = "pilotswarm.signals.v1";
 export const SIGNALS_TURN_ACTIVITY_NAMES = {

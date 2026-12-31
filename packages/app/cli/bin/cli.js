@@ -8,6 +8,9 @@ pilotswarm v${PILOTSWARM_CLI_VERSION} — PilotSwarm command-line interface
 USAGE
   pilotswarm auth <login|status|logout> [options]   Manage Web API sign-in
   pilotswarm agents <command> [options]             Manage registry agent packages
+  pilotswarm sandboxes <command> [options]          Manage ToolsSandbox profiles, defaults, and sandboxes
+  pilotswarm sessions <command> [options]           Create and inspect sessions with ToolsSandbox placement
+  pilotswarm admin <command> [options]              Inspect and run host administrative extensions
   pilotswarm --version | -v                         Print version
   pilotswarm --help | -h                            Show this help
 
@@ -15,7 +18,7 @@ OTHER BINARIES
   pilotswarm-web    Start the PilotSwarm Web Portal + Web API server
   pilotswarm-mcp    Start the PilotSwarm MCP server
 
-Run \`pilotswarm auth --help\` or \`pilotswarm agents --help\` for command details.
+Run \`pilotswarm <command> --help\` for command details.
 `.trim();
 
 const argv = process.argv.slice(2);
@@ -36,6 +39,24 @@ if (!cmd || cmd === "--help" || cmd === "-h") {
 } else if (cmd === "agents") {
     const { runAgentsCommand } = await import("../src/agents-cli.js");
     process.exitCode = await runAgentsCommand(argv.slice(1)).catch((error) => {
+        console.error(`[pilotswarm] ${error?.message || error}`);
+        return 1;
+    });
+} else if (cmd === "sandboxes") {
+    const { runSandboxesCommand } = await import("../src/sandboxes-cli.js");
+    process.exitCode = await runSandboxesCommand(argv.slice(1)).catch((error) => {
+        console.error(`[pilotswarm] ${error?.message || error}`);
+        return 1;
+    });
+} else if (cmd === "sessions") {
+    const { runSessionsCommand } = await import("../src/sandboxes-cli.js");
+    process.exitCode = await runSessionsCommand(argv.slice(1)).catch((error) => {
+        console.error(`[pilotswarm] ${error?.message || error}`);
+        return 1;
+    });
+} else if (cmd === "admin") {
+    const { runAdminCommand } = await import("../src/sandboxes-cli.js");
+    process.exitCode = await runAdminCommand(argv.slice(1)).catch((error) => {
         console.error(`[pilotswarm] ${error?.message || error}`);
         return 1;
     });

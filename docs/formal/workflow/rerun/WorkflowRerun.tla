@@ -55,7 +55,9 @@ CONSTANTS
     Generations,         \* 1 or 2 (#1 -> #2 -> #3)
     Actor,               \* "owner" | "agent" | "admin"
     MaxVisits,           \* per-step visit limit for S (1..3)
-    StepLimit,           \* run limits.maxNodeExecutions (2..6)
+    StepLimit,           \* 2..6 finite; 0 models the unlimited variant, not input syntax
+    SrcPruned,           \* frozen source has already lost part of its prefix
+    AllowPrunedRerun,    \* fault: claim an incomplete prefix
     StartVars,           \* TRUE = Start supplied vars (kvRev = cutKvRev + 1, skips same-IR byte check)
     InputHashMismatch,   \* TRUE = evaluated input/carry hash at cut differs from source's recorded hash
     AllowDeleters,       \* enable SweeperDirect & DeleteWorkflow
@@ -129,7 +131,10 @@ ASSUME Target \in {"same", "fix_chosen", "reroute_taken", "reroute_onto_copy", "
 ASSUME Generations \in {1, 2}
 ASSUME Actor \in {"owner", "agent", "admin"}
 ASSUME MaxVisits \in 1..3
-ASSUME StepLimit \in 2..6
+Unlimited == StepLimit = 0
+ASSUME StepLimit \in {0} \cup (2..6)
+ASSUME Unlimited => SourceKind \notin {"parallel","spawn_lane"}
+ASSUME {SrcPruned, AllowPrunedRerun} \subseteq BOOLEAN
 ASSUME SuppliedOutcome \in {"ok", "again", "undeclared"}
 ASSUME {StartVars, InputHashMismatch, AllowDeleters, AllowOwnerEnd, AllowClaimCrash, AllowCtrlCmds,
         AllowRetry, AllowCan, FitCheck, Guard, CheckInputHash, CheckCopyCoord, PlanBudget,
@@ -165,6 +170,8 @@ TNode == <<"T", 1>>
 TopNodes == {SNode(1), SNode(2), SNode(3), ANode, PNode, SPNode, RNode(1), RNode(2), HNode(1), HNode(2), TNode}
 LaneNodes == {LNode, LSPNode}
 AllNodes == TopNodes \cup LaneNodes
+\* MAX_SAFE_INTEGER scaled above every reachable admission in this model.
+PlanCeiling == Cardinality(AllNodes) + 1
 WorkNodes == AllNodes \ {TNode}
 
 DeclaredOutcomes == {"ok", "again"}
@@ -266,6 +273,7 @@ SrcInboxProfiles ==
 Active == {"admitted", "running", "paused"}
 Terminal == {"completed", "failed", "cancelled", "stopped"}
 Refused == {
+    "refused_history_pruned",
     "refused_source_gone",
     "refused_owner_ended",
     "refused_incompatible",
@@ -637,8 +645,8 @@ TypeOK ==
     /\ curRoute \in Routes
     /\ curPending \in TopNodes \cup {NoNode}
     /\ curCaught \in BOOLEAN
-    /\ curSteps \in 0..(StepLimit + 2)
-    /\ planMaxSteps \in 0..(StepLimit + 2)
+    /\ curSteps \in 0..(IF Unlimited THEN Cardinality(AllNodes) ELSE StepLimit + 2)
+    /\ planMaxSteps \in 0..(IF Unlimited THEN PlanCeiling ELSE StepLimit + 2)
     /\ actRes \in {"none", "pending", "completed", "paused", "notAdmitted", "nothing", "ended"} \cup Outcomes
     /\ retriedInPassOver \in BOOLEAN /\ canInPassOver \in BOOLEAN
     /\ eff \in [WorkNodes -> {"absent", "started", "done"}]
@@ -875,7 +883,10 @@ ClaimRerun ==
     /\ LET isPostSweep == (startPhase # "idle")
            supPin == IF Mode = "supply" THEN [outcome |-> SuppliedOutcome, payloadVer |-> 1] ELSE EmptySuppliedPin
        IN
-       IF ownerLive
+       IF SrcPruned /\ ~AllowPrunedRerun
+         THEN /\ startPhase' = "refused_history_pruned"
+              /\ UNCHANGED <<rerunPin, claimShellState, sessionVersion, sweeperSnapVersion, claimGraceElapsed, freshStartAfterSweep>>
+       ELSE IF ownerLive
          THEN /\ startPhase' = "claimed"
               /\ rerunPin' = [rev |-> latestRev, mode |-> Mode, supplied |-> supPin]
               /\ claimShellState' = "live_unadmitted"
@@ -1334,7 +1345,8 @@ BeginExec ==
     /\ IF runStatus = "admitted"
          THEN /\ runStatus' = "running"
               /\ events' = [events EXCEPT !.started = @ + 1]
-              /\ planMaxSteps' = IF PlanBudget THEN StepLimit - UnwalkedCount ELSE StepLimit
+              /\ planMaxSteps' = IF Unlimited THEN (IF PlanBudget THEN PlanCeiling ELSE 2)
+                                  ELSE IF PlanBudget THEN StepLimit - UnwalkedCount ELSE StepLimit
               /\ pc' = "poll"
          ELSE /\ pc' = "done"
               /\ UNCHANGED <<runStatus, events, planMaxSteps>>
@@ -2003,7 +2015,14 @@ Inv_VisitLimit ==
         /\ (nState[SNode(MaxVisits + 1)] = "completed" => nOutcome[SNode(MaxVisits + 1)] \in {"exhausted", "cancelled"})
 
 Inv_StepLimit ==
-    Cardinality({x \in AllNodes : nState[x] # "absent"}) <= StepLimit
+    IF Unlimited THEN failCode # "limit_exceeded"
+    ELSE Cardinality({x \in AllNodes : nState[x] # "absent"}) <= StepLimit
+
+Inv_PrunedRunNeverReruns ==
+    SrcPruned => claimShellState = "none" /\ rerunPin.rev = 0 /\ runStatus = "none"
+
+Wit_PrunedRefusal == startPhase # "refused_history_pruned"
+Wit_UnlimitedCut == ~(Unlimited /\ resumedAtCut /\ curSteps > 2)
 
 Inv_TotalFromFirstNew ==
     (RNode(2) \in newVisits) => (nDeadline[RNode(2)] = "new")

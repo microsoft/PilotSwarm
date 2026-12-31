@@ -1,4 +1,5 @@
 import { isWorkflowTestBench } from "./workflow/test-bench.js";
+import { startToolsSandboxProviders } from "./extension-storage-pg.js";
 import {
     RESPONSE_LATEST_KEY,
     sanitizePromptAttachmentRefs,
@@ -35,16 +36,33 @@ import type {
     PromptAttachmentRef,
     SessionWorkspace,
 } from "./types.js";
-import { validateWorkspaceText } from "./workspace-check.js";
+import { MANAGED_HOME_SUBFOLDER_MESSAGE, findHomeSubFolder, validateManagedWorkspaceExtraNames, validateWorkspaceText, workspaceFolderRefs } from "./workspace-check.js";
+import { namesNoDefaultFolder, resolveWorkspaceDefaults, sandboxDefaultsRecord, workspaceDefaultsTarget } from "./workspace.js";
+import { lookupManagedHomeFolder, refuseUnusableSandboxFolders, type ManagedHomeLookup } from "./tools-sandbox-workspace.js";
+import {
+    ToolsSandboxError,
+    ToolsSandboxProviderError,
+    applyToolsSandboxFlag,
+    refuseGoneToolsSandboxDefault,
+    buildToolsSandboxProfileSnapshot,
+    isToolsSandboxError,
+    isToolsSandboxProviderError,
+    validateToolsSandboxSelection,
+    type ToolsSandboxSelection,
+} from "./tools-sandbox.js";
+import { ToolsSandboxProviderRegistry } from "./null-tools-sandbox.js";
+import { ToolsSandboxDefaultNotPrepared, savedFolders, tryCanonicalToolsSandboxOwnerId, type PreparedToolsSandboxDefault, type ResolvedToolsSandboxProfileRef } from "./cms.js";
 import type { SessionCatalog, SessionEvent, SessionVisibility, SessionRow } from "./cms.js";
 import type { MessageSender } from "./message-sender.js";
 import { normalizeMessageSender } from "./message-sender.js";
 import { assertWorkflowHumanInputAllowed } from "./workflow/input-policy.js";
+import { assertGuardedSessionEventAllowed, enqueueGuardedSessionEvent } from "./workflow/system-workflow-policy.js";
 import type { FactStore } from "./facts-store.js";
 import { resolveStorageConfig } from "./storage-config.js";
 import { getDuroxideStorageProvider, getRuntimeStorageProvider } from "./storage-providers.js";
 import {
     resolvePendingQuestion, resolveStaleRunningRowRecovery, deriveStatusFromCmsAndRuntime, shouldRecordWorkflowControllerFailed, shouldSyncCompletedStatus, shouldSyncFailedStatus,
+    isEndedOrchestration,
 } from "./session-status.js";
 import { assertUnambiguousProvider, isWebOptions, type PilotSwarmWebOptions } from "./web/api-connection.js";
 import { WebPilotSwarmClient } from "./web/web-client.js";
@@ -194,6 +212,24 @@ export class PilotSwarmClient {
     private borrowedStorage = false;
     /** Tracks agentId bound to each session (for policy and title prefixing). */
     private sessionAgentIds = new Map<string, string>();
+    /** Startup-registered ToolsSandbox providers for resolving pinned dedicated profiles. */
+    private _toolsSandboxProviders = new ToolsSandboxProviderRegistry();
+    /**
+     * Bounded cache of immutable Worker (`{ kind: "null" }`) session IDs
+     * so `send()` / `sendEvent()` never issue an extra sandbox-binding DB query
+     * on Worker sessions. A Worker session's kind is immutable for its lifetime
+     * and can never become managed or be detached from a sandbox.
+     */
+    private readonly _knownNullSandboxSessions = new Set<string>();
+
+    private _noteKnownNullSandboxSession(sessionId: string): void {
+        if (!this._knownNullSandboxSessions) return;
+        if (this._knownNullSandboxSessions.size >= 4096) {
+            const oldest = this._knownNullSandboxSessions.values().next().value;
+            if (oldest !== undefined) this._knownNullSandboxSessions.delete(oldest);
+        }
+        this._knownNullSandboxSessions.add(sessionId);
+    }
     /** Effective session policy (set via config from worker). */
     private get _sessionPolicy(): import("./types.js").SessionPolicy | null {
         return this.config.sessionPolicy ?? null;
@@ -215,6 +251,14 @@ export class PilotSwarmClient {
             ...options,
             waitThreshold: options.waitThreshold ?? 30,
         };
+        const sandboxProviders = [
+            ...(options.hostExtensions?.toolsSandboxProviders ?? []),
+            ...(options.toolsSandboxProviders ?? []),
+        ];
+        for (const p of sandboxProviders) {
+            this._toolsSandboxProviders.register(p);
+        }
+        this._toolsSandboxProviders.freeze();
     }
 
     // ─── Session Management ──────────────────────────────────
@@ -248,10 +292,49 @@ export class PilotSwarmClient {
          * and stays deleted; without it a create brings a deleted row back, as before.
          */
         refuseDeleted?: boolean;
+        /** Optional ToolsSandbox placement selection (Worker null, Dedicated profile, or Shared named sandbox). */
+        toolsSandbox?: ToolsSandboxSelection;
     }): Promise<PilotSwarmSession> {
+        return this._createSessionImpl(config);
+    }
+
+    /**
+     * @internal Worker-internal child session creation that passes an inherited
+     * ToolsSandbox placement into the CMS transaction atomically
+     * without altering the stock public `createSession` signature.
+     */
+    async _createSessionWithToolsSandbox(
+        config: Parameters<PilotSwarmClient["createSession"]>[0] & {
+            toolsSandbox?: import("./tools-sandbox.js").ToolsSandboxSelection;
+            resolvedToolsSandboxProfile?: import("./cms.js").ResolvedToolsSandboxProfileRef | null;
+        },
+    ): Promise<PilotSwarmSession> {
+        const { toolsSandbox, resolvedToolsSandboxProfile, ...rest } = config;
+        return this._createSessionImpl(rest, { toolsSandbox, resolvedToolsSandboxProfile });
+    }
+
+    private async _createSessionImpl(
+        config?: Parameters<PilotSwarmClient["createSession"]>[0],
+        sandboxOpts?: {
+            toolsSandbox?: import("./tools-sandbox.js").ToolsSandboxSelection;
+            resolvedToolsSandboxProfile?: import("./cms.js").ResolvedToolsSandboxProfileRef | null;
+        },
+    ): Promise<PilotSwarmSession> {
         // ── Policy enforcement (client-side) ─────────────────
         const policy = this._sessionPolicy;
         const isSubAgent = !!config?.parentSessionId;
+        const requestedToolsSandbox = config?.toolsSandbox;
+
+        if (requestedToolsSandbox !== undefined) {
+            if (isSubAgent) {
+                throw new ToolsSandboxError({
+                    code: "INVALID_INPUT",
+                    retryable: false,
+                    message: "Child sessions inherit their parent's toolsSandbox and cannot specify an override.",
+                });
+            }
+            validateToolsSandboxSelection(requestedToolsSandbox);
+        }
 
         // The "default" agent is a prompt overlay, not a session-level agent.
         // Reject it unconditionally regardless of policy mode.
@@ -336,26 +419,375 @@ export class PilotSwarmClient {
         // JSON round-trip strips undefined fields for clean JSONB.
         // A workflow session's id is refused below, before any local config,
         // event or handle exists for it.
-        const configForRow = fullConfig ?? this.sessionConfigs.get(sessionId);
-        await this._catalog.createSession(sessionId, {
-            ...(config?.childBudget && config.parentSessionId ? { childBudget: config.childBudget } : {}),
-            ...(config?.refuseDeleted ? { refuseDeleted: true } : {}),
-            model: resolvedConfig.model,
-            reasoningEffort: resolvedConfig.reasoningEffort ?? undefined,
-            contextTier: resolvedConfig.contextTier ?? undefined,
-            modelResolutionSource: resolved?.source,
-            parentSessionId: config?.parentSessionId,
-            ...(agentId ? { agentId } : {}),
-            owner: config?.owner ?? null,
-            groupId: config?.groupId ?? null,
-            visibility: config?.visibility ?? null,
-            creationConfig: configForRow
-                ? {
-                    ...JSON.parse(JSON.stringify(projectSerializableSessionConfig(configForRow, this.config.waitThreshold))),
-                    ...(config?.nestingLevel !== undefined ? { bootstrapNestingLevel: config.nestingLevel } : {}),
+        // Resolve effective ToolsSandbox selection once and pin profile revision
+        // before atomic CMS session creation (migration 0115).
+        // When the catalog handles defaults/restore/parent inheritance in-tx
+        // (`handlesToolsSandboxCreateInTx`), skip pre-create round trips on Worker paths
+        // while keeping every fail-closed check (missing methods, detached/missing binding).
+        let effectiveToolsSandbox: ToolsSandboxSelection = { kind: "null" };
+        let resolvedToolsSandboxProfile: ResolvedToolsSandboxProfileRef | null = null;
+        let inheritParentToolsSandbox = false;
+        let resolveToolsSandboxDefaultInTx = false;
+        const resolveDedicatedProfileRef = async (profileId: string): Promise<ResolvedToolsSandboxProfileRef> => {
+            const resolvedProf = await this._toolsSandboxProviders.resolveProfile(profileId);
+            if (!resolvedProf.profile.modes.includes("dedicated")) {
+                throw new ToolsSandboxProviderError({
+                    code: "PROFILE_UNAVAILABLE",
+                    retryable: false,
+                    message: `ToolsSandbox profile "${profileId}" does not support dedicated mode.`,
+                });
+            }
+            const ref = {
+                providerId: resolvedProf.providerId,
+                profileId: resolvedProf.profile.profileId,
+                profileRevision: resolvedProf.profile.revision,
+            };
+            // A Windows session keeps its profile snapshot from its creation:
+            // it names the operating system the saved folder is for.
+            const caps = await this._toolsSandboxProviders.get(ref.providerId)?.getExecutorCapabilities?.(ref);
+            return caps?.sandboxOs === "windows"
+                ? { ...ref, profileSnapshot: buildToolsSandboxProfileSnapshot(resolvedProf.profile, caps) }
+                : ref;
+        };
+        const handlesCreateInTx = (this._catalog as any)?.handlesToolsSandboxCreateInTx === true;
+
+        if (sandboxOpts?.toolsSandbox !== undefined) {
+            effectiveToolsSandbox = validateToolsSandboxSelection(sandboxOpts.toolsSandbox);
+            resolvedToolsSandboxProfile = sandboxOpts.resolvedToolsSandboxProfile ?? null;
+        } else if (isSubAgent && config?.parentSessionId) {
+            // Fail closed with SANDBOX_BINDING_MISSING if catalog lacks sandbox methods
+            // or if the parent binding is absent/unreadable; never quietly place a child on Worker.
+            if (typeof this._catalog.requireSessionSandboxBinding !== "function") {
+                throw new ToolsSandboxError({
+                    code: "SANDBOX_BINDING_MISSING",
+                    retryable: false,
+                    message: `Session catalog cannot verify parent session "${config.parentSessionId}" sandbox binding.`,
+                });
+            }
+            if (handlesCreateInTx) {
+                inheritParentToolsSandbox = true;
+            } else {
+                const parentBinding = await this._catalog.requireSessionSandboxBinding(config.parentSessionId);
+                if (parentBinding.membershipState !== "active") {
+                    throw new ToolsSandboxError({
+                        code: "SANDBOX_DETACHED",
+                        retryable: false,
+                        message: "Cannot spawn a child from a detached session.",
+                    });
                 }
-                : null,
-        });
+                if (parentBinding.kind !== "null") {
+                    const parentSandbox = parentBinding.sandboxId
+                        ? await this._catalog.getToolsSandbox(parentBinding.sandboxId)
+                        : null;
+                    if (!parentSandbox) {
+                        throw new ToolsSandboxError({
+                            code: "SANDBOX_BINDING_MISSING",
+                            retryable: false,
+                            message: "Parent session sandbox binding is missing its sandbox record.",
+                        });
+                    }
+                    if (parentBinding.kind === "dedicated") {
+                        effectiveToolsSandbox = { kind: "dedicated", profileId: parentSandbox.profileId };
+                        resolvedToolsSandboxProfile = {
+                            providerId: parentSandbox.providerId,
+                            profileId: parentSandbox.profileId,
+                            profileRevision: parentSandbox.profileRevision,
+                        };
+                    } else {
+                        effectiveToolsSandbox = { kind: "shared", sandboxId: parentSandbox.sandboxId };
+                    }
+                }
+            }
+        } else if (!isSubAgent) {
+            if (requestedToolsSandbox !== undefined) {
+                effectiveToolsSandbox = requestedToolsSandbox;
+                if (effectiveToolsSandbox.kind !== "null") {
+                    // Refuse before a provider is asked. A retry of a creation that exists is not checked; the
+                    // catalog decides again in its transaction, so a deleted session gets no way around the flag.
+                    // TLA+: docs/formal/tools-sandbox/ToolsSandboxLifecycle.tla RequestStartSession
+                    const enabled = await this._catalog.isToolsSandboxEnabled?.(config?.owner ?? null) ?? null;
+                    const retry = enabled !== true && config?.sessionId
+                        ? await this._catalog.getSessionSandboxBinding?.(sessionId) : null;
+                    if (!retry) applyToolsSandboxFlag(effectiveToolsSandbox, enabled, true);
+                }
+                if (effectiveToolsSandbox.kind === "dedicated") {
+                    resolvedToolsSandboxProfile = await resolveDedicatedProfileRef(effectiveToolsSandbox.profileId);
+                }
+            } else if (handlesCreateInTx) {
+                if (typeof this._catalog.getSessionSandboxBinding !== "function"
+                    || typeof this._catalog.resolveEffectiveToolsSandboxSelection !== "function") {
+                    throw new ToolsSandboxError({
+                        code: "SANDBOX_BINDING_MISSING",
+                        retryable: false,
+                        message: "Session catalog does not implement ToolsSandbox selection resolution.",
+                    });
+                }
+                resolveToolsSandboxDefaultInTx = true;
+            } else {
+                // Non-PG mock catalog path: preserve prior-binding check and default resolution.
+                let restoredFromPrior = false;
+                if (config?.sessionId) {
+                    if (typeof this._catalog.getSessionSandboxBinding !== "function") {
+                        throw new ToolsSandboxError({
+                            code: "SANDBOX_BINDING_MISSING",
+                            retryable: false,
+                            message: `Session catalog cannot read prior sandbox binding for session "${sessionId}".`,
+                        });
+                    }
+                    const priorBinding = await this._catalog.getSessionSandboxBinding(sessionId);
+                    if (priorBinding) {
+                        if (priorBinding.kind === "null") {
+                            effectiveToolsSandbox = { kind: "null" };
+                            restoredFromPrior = true;
+                        } else {
+                            const priorSandbox = priorBinding.sandboxId
+                                ? await this._catalog.getToolsSandbox(priorBinding.sandboxId)
+                                : null;
+                            if (!priorSandbox) {
+                                throw new ToolsSandboxError({
+                                    code: "SANDBOX_BINDING_MISSING",
+                                    retryable: false,
+                                    message: "Restored session's prior sandbox binding is missing its sandbox record.",
+                                });
+                            }
+                            if (priorBinding.kind === "dedicated") {
+                                effectiveToolsSandbox = { kind: "dedicated", profileId: priorSandbox.profileId };
+                                resolvedToolsSandboxProfile = {
+                                    providerId: priorSandbox.providerId,
+                                    profileId: priorSandbox.profileId,
+                                    profileRevision: priorSandbox.profileRevision,
+                                };
+                            } else {
+                                effectiveToolsSandbox = { kind: "shared", sandboxId: priorSandbox.sandboxId };
+                            }
+                            restoredFromPrior = true;
+                        }
+                    } else if (await this._catalog.hasSessionRow(sessionId)) {
+                        throw new ToolsSandboxError({
+                            code: "SANDBOX_BINDING_MISSING",
+                            retryable: false,
+                            message: `Existing session "${sessionId}" is missing its durable sandbox binding.`,
+                        });
+                    }
+                }
+                if (!restoredFromPrior) {
+                    if (typeof this._catalog.resolveEffectiveToolsSandboxSelection !== "function") {
+                        throw new ToolsSandboxError({
+                            code: "SANDBOX_BINDING_MISSING",
+                            retryable: false,
+                            message: "Session catalog does not implement ToolsSandbox selection resolution.",
+                        });
+                    }
+                    const ownerId = tryCanonicalToolsSandboxOwnerId(config?.owner);
+                    effectiveToolsSandbox = await this._catalog.resolveEffectiveToolsSandboxSelection({
+                        explicit: requestedToolsSandbox,
+                        ownerId,
+                    });
+                    if (effectiveToolsSandbox.kind === "dedicated") {
+                        resolvedToolsSandboxProfile = await resolveDedicatedProfileRef(effectiveToolsSandbox.profileId);
+                    }
+                }
+            }
+        }
+
+        // Dedicated sessions without an explicit workspace resolve and pin the SAME
+        // default folder set as Worker sessions (home as working folder + deployment default extras).
+        // If defaults cannot be resolved, refuse session creation clearly. Without any default folder, or with
+        // `workspaceDefaults: null`, a session starts in an empty folder of its sandbox.
+        // A Windows sandbox has its own folder, which the provider chooses for the owner. It is saved beside
+        // an explicit workspace too, so that no later turn adds the Worker's default folders.
+        // TLA+: docs/formal/tools-sandbox/ToolsSandboxLifecycle.tla PrepareStartFolder, RefuseStartFolder
+        const resolveDedicatedDefaults = async (profile: ResolvedToolsSandboxProfileRef | null) => {
+            const windows = profile?.profileSnapshot?.sandboxOs === "windows";
+            if (windows && resolvedConfig.workspaceDefaults === null && !workspace) {
+                throw new ToolsSandboxError({
+                    code: "WORKSPACE_UNAVAILABLE",
+                    retryable: false,
+                    message: "A Windows sandbox needs your Windows folder; default folders cannot be disabled without an explicit workspace.",
+                });
+            }
+            if (resolvedConfig.workspaceDefaults === undefined && typeof this.config.workspaceProvider?.defaultFolders === "function") {
+                const parentRow = config?.parentSessionId
+                    ? await this._catalog.getSession(config.parentSessionId).catch(() => null)
+                    : null;
+                let defaultsError: string | null = null;
+                let refusal: string | null = null;
+                let resolvedDefaults: Awaited<ReturnType<typeof resolveWorkspaceDefaults>> | null = null;
+                try {
+                    resolvedDefaults = await resolveWorkspaceDefaults(this.config.workspaceProvider, {
+                        sessionId,
+                        rootSessionId: parentRow?.rootSessionId ?? config?.parentSessionId ?? sessionId,
+                        owner: config?.owner ?? parentRow?.owner ?? null,
+                        isSystem: Boolean((config as any)?.isSystem),
+                        ...(profile ? { target: workspaceDefaultsTarget(profile) } : {}),
+                    }, {
+                        onError: (msg, error) => {
+                            defaultsError = msg;
+                            if (windows && error?.code === "WORKSPACE_FORBIDDEN") refusal = String(error.message);
+                        },
+                    });
+                } catch (err) {
+                    if (isToolsSandboxError(err) || isToolsSandboxProviderError(err)) throw err;
+                    defaultsError = err instanceof Error ? err.message : String(err);
+                }
+                if (refusal) throw new ToolsSandboxError({ code: "WORKSPACE_FORBIDDEN", retryable: false, message: refusal });
+                if (defaultsError) {
+                    throw new ToolsSandboxError({
+                        code: "WORKSPACE_UNAVAILABLE",
+                        retryable: true,
+                        message: `Default workspace folders could not be resolved for Dedicated sandbox: ${defaultsError}`,
+                    });
+                }
+                const capturedDefaults = sandboxDefaultsRecord(resolvedDefaults);
+                const noFolders = namesNoDefaultFolder(capturedDefaults);
+                if (noFolders && windows && workspace) return null;
+                if (windows && !capturedDefaults.workingFolder) {
+                    throw new ToolsSandboxError({
+                        code: "WORKSPACE_UNAVAILABLE",
+                        retryable: false,
+                        message: "No default workspace folders could be resolved for this Dedicated sandbox session.",
+                    });
+                }
+                if (noFolders) return capturedDefaults;
+                const refused = refuseUnusableSandboxFolders({
+                    provider: this.config.workspaceProvider, owner: config?.owner ?? parentRow?.owner ?? null,
+                });
+                if (refused) throw new ToolsSandboxError({ code: refused.code, retryable: false, message: refused.message });
+                return capturedDefaults;
+            }
+            if (!windows || resolvedConfig.workspaceDefaults !== undefined) return undefined;
+            if (workspace) return null;
+            throw new ToolsSandboxError({
+                code: "WORKSPACE_UNAVAILABLE",
+                retryable: false,
+                message: "No workspace provider can choose the folder of this Windows session.",
+            });
+        };
+        if (effectiveToolsSandbox.kind === "dedicated"
+            && (resolvedToolsSandboxProfile?.profileSnapshot?.sandboxOs === "windows" || (!workspace && this.config.workspaceProvider))) {
+            const capturedDefaults = await resolveDedicatedDefaults(resolvedToolsSandboxProfile);
+            if (capturedDefaults !== undefined) {
+                resolvedConfig.workspaceDefaults = capturedDefaults;
+                if (fullConfig) fullConfig.workspaceDefaults = capturedDefaults;
+            }
+        }
+        if (effectiveToolsSandbox.kind !== "null" && workspace) {
+            const managedExtra = validateManagedWorkspaceExtraNames(workspace);
+            if (!managedExtra.ok) {
+                throw Object.assign(new Error(`${managedExtra.code}: ${managedExtra.message}`), {
+                    code: managedExtra.code,
+                    status: 400,
+                });
+            }
+        }
+        // Folders that a sandbox can never get. A child has its parent's owner. When the catalog picks the kind
+        // in its transaction, it refuses there. A client without a folder provider leaves that check to the turn.
+        const folderRefusal = workspace ? refuseUnusableSandboxFolders({
+            ...(this.config.workspaceProvider ? { provider: this.config.workspaceProvider } : {}),
+            ...(config?.parentSessionId ? {} : { owner: config?.owner ?? null }),
+        }) : null;
+        if (folderRefusal && effectiveToolsSandbox.kind !== "null") {
+            throw new ToolsSandboxError({ code: folderRefusal.code, retryable: false, message: folderRefusal.message });
+        }
+        // A sandboxed session takes no sub-folder of the person's home. When
+        // the catalog picks the kind in its transaction (a default, or the
+        // parent's binding), it refuses there. A failed home lookup is not
+        // "no home": a sandboxed binding is refused as retryable.
+        let refuseHomeSubFolderInTx = false;
+        let homeFolderUnverifiedInTx: string | undefined;
+        if (workspace && !(config as any)?.isSystem && this.config.workspaceProvider?.defaultFolders
+            && (effectiveToolsSandbox.kind !== "null" || resolveToolsSandboxDefaultInTx || inheritParentToolsSandbox)) {
+            let lookup: ManagedHomeLookup;
+            try {
+                const homeOwner = config?.owner
+                    ?? (config?.parentSessionId ? (await this._catalog.getSession(config.parentSessionId))?.owner : null)
+                    ?? null;
+                lookup = homeOwner
+                    ? await lookupManagedHomeFolder(this.config.workspaceProvider, { sessionId, owner: homeOwner })
+                    : { ok: true, home: null };
+            } catch (error: any) {
+                lookup = { ok: false, refusal: { ok: false, code: "WORKSPACE_UNAVAILABLE", retryable: true, policyUnverified: true,
+                    message: `Your home folder could not be checked (${error?.message ?? error}); retry shortly.` } };
+            }
+            // An owner that is not a valid sandbox owner is refused by the
+            // owner checks that follow; only an unchecked rule is refused here.
+            if (!lookup.ok && lookup.refusal.policyUnverified !== true) lookup = { ok: true, home: null };
+            if (!lookup.ok) {
+                if (effectiveToolsSandbox.kind !== "null") {
+                    throw new ToolsSandboxError({ code: lookup.refusal.code, retryable: lookup.refusal.retryable, message: lookup.refusal.message });
+                }
+                homeFolderUnverifiedInTx = lookup.refusal.message;
+            } else if (findHomeSubFolder(workspaceFolderRefs(workspace), lookup.home)) {
+                if (effectiveToolsSandbox.kind !== "null") {
+                    throw Object.assign(new Error(`WORKSPACE_FORBIDDEN: ${MANAGED_HOME_SUBFOLDER_MESSAGE}`), {
+                        code: "WORKSPACE_FORBIDDEN",
+                        status: 403,
+                    });
+                }
+                refuseHomeSubFolderInTx = true;
+            }
+        }
+
+        const configForRow = fullConfig ?? this.sessionConfigs.get(sessionId);
+        const createRow = async (prepared?: PreparedToolsSandboxDefault) => {
+            await this._catalog.createSession(sessionId, {
+                ...(config?.childBudget && config.parentSessionId ? { childBudget: config.childBudget } : {}),
+                ...(config?.refuseDeleted ? { refuseDeleted: true } : {}),
+                model: resolvedConfig.model,
+                reasoningEffort: resolvedConfig.reasoningEffort ?? undefined,
+                contextTier: resolvedConfig.contextTier ?? undefined,
+                modelResolutionSource: resolved?.source,
+                parentSessionId: config?.parentSessionId,
+                ...(agentId ? { agentId } : {}),
+                owner: config?.owner ?? null,
+                groupId: config?.groupId ?? null,
+                visibility: config?.visibility ?? null,
+                ...(effectiveToolsSandbox.kind !== "null" || requestedToolsSandbox !== undefined || sandboxOpts?.toolsSandbox !== undefined ? { toolsSandbox: effectiveToolsSandbox } : {}),
+                ...(resolvedToolsSandboxProfile ? { resolvedToolsSandboxProfile } : {}),
+                ...(resolveToolsSandboxDefaultInTx ? { resolveToolsSandboxDefault: true, preparedToolsSandboxDefault: prepared } : {}),
+                ...(inheritParentToolsSandbox ? { inheritParentToolsSandbox: true } : {}),
+                ...((config as any)?.toolsSandboxRefuseManagedParent ? { toolsSandboxRefuseManagedParent: true } : {}),
+                ...(folderRefusal ? { toolsSandboxFolderRefusal: { code: folderRefusal.code, message: folderRefusal.message } } : {}),
+                ...(refuseHomeSubFolderInTx ? { toolsSandboxRefuseHomeSubFolder: true } : {}),
+                ...(homeFolderUnverifiedInTx ? { toolsSandboxHomeFolderUnverified: homeFolderUnverifiedInTx } : {}),
+                ...(workspace ? { toolsSandboxWorkspaceSpec: workspace as unknown as Record<string, unknown> } : {}),
+                creationConfig: configForRow
+                    ? {
+                        ...JSON.parse(JSON.stringify(projectSerializableSessionConfig(configForRow, this.config.waitThreshold))),
+                        ...(config?.nestingLevel !== undefined ? { bootstrapNestingLevel: config.nestingLevel } : {}),
+                    }
+                    : null,
+            });
+        };
+        // The catalog reads the default sandbox in its transaction. When that is a Dedicated profile, its
+        // provider and folders are asked here, outside the transaction, and the creation runs again.
+        const createRowWithDefault = async (prepared?: PreparedToolsSandboxDefault, prepares = 0): Promise<void> => {
+            try {
+                await createRow(prepared);
+            } catch (err) {
+                if (!(err instanceof ToolsSandboxDefaultNotPrepared)) throw err;
+                if (prepares === 2) {
+                    throw new ToolsSandboxError({
+                        code: "SANDBOX_BUSY",
+                        retryable: true,
+                        message: "The default sandbox changed while the session was created. Try again.",
+                    });
+                }
+                const profile = await resolveDedicatedProfileRef(err.profileId).catch(refuseGoneToolsSandboxDefault);
+                const workspaceDefaults = profile.profileSnapshot ? await resolveDedicatedDefaults(profile) : undefined;
+                await createRowWithDefault({ profile, workspaceDefaults }, prepares + 1);
+            }
+        };
+        try {
+            await createRowWithDefault();
+        } catch (err) {
+            // Map missing/non-shared/other-owner shared sandbox join FORBIDDEN to uniform 404 NOT_FOUND using typed details.reason.
+            if (isToolsSandboxError(err) && err.code === "FORBIDDEN"
+                && err.details?.reason === "shared_sandbox_unavailable") {
+                throw Object.assign(new Error("Sandbox not found."), { code: "NOT_FOUND", status: 404 });
+            }
+            throw err;
+        }
         // The catalog leaves a workflow session's row unchanged. Reading it back
         // tells this caller the id is not an ordinary session it may hold a
         // handle on.
@@ -366,6 +798,15 @@ export class PilotSwarmClient {
         if (createdRow?.sessionKind === "workflow" || createdConfig?.workflow) {
             throw Object.assign(new Error(`Session ${sessionId} already exists as a workflow session; no session was created.`),
                 { code: "SESSION_EXISTS", status: 409 });
+        }
+        const resolvedCreatedKind = createdRow?.toolsSandboxKind ?? createdRow?.toolsSandbox?.kind;
+        if (resolvedCreatedKind === "null" || (resolvedCreatedKind === undefined && effectiveToolsSandbox.kind === "null")) {
+            this._noteKnownNullSandboxSession(sessionId);
+        }
+        // The catalog decides the folders of a Windows session whose sandbox it chose or already had.
+        if (fullConfig && createdConfig && (resolvedCreatedKind === "dedicated" || resolvedToolsSandboxProfile?.profileSnapshot)) {
+            fullConfig.workspace = createdConfig.workspace as typeof fullConfig.workspace;
+            fullConfig.workspaceDefaults = createdConfig.workspaceDefaults as typeof fullConfig.workspaceDefaults;
         }
         if (fullConfig) this.sessionConfigs.set(sessionId, fullConfig);
         if (resolved) {
@@ -388,7 +829,7 @@ export class PilotSwarmClient {
             this.sessionAgentIds.set(sessionId, config.agentId);
         }
 
-        return new PilotSwarmSession(sessionId, this, config?.onUserInputRequest);
+        return new PilotSwarmSession(sessionId, this, config?.onUserInputRequest, createdRow?.toolsSandbox ?? null);
     }
 
     /**
@@ -416,6 +857,8 @@ export class PilotSwarmClient {
         visibility?: SessionVisibility | null;
         /** Session workspaces: the working folder, { root, folder? }. */
         workspace?: SessionWorkspace | { root: string; folder?: string } | null;
+        /** Optional ToolsSandbox placement selection. */
+        toolsSandbox?: ToolsSandboxSelection;
     }): Promise<PilotSwarmSession> {
         // Validate the agent exists and is non-system
         const allowed = this._allowedAgentNames;
@@ -439,6 +882,7 @@ export class PilotSwarmClient {
             groupId: opts?.groupId ?? null,
             visibility: opts?.visibility ?? null,
             ...(opts?.workspace != null ? { workspace: opts.workspace } : {}),
+            ...(opts?.toolsSandbox !== undefined ? { toolsSandbox: opts.toolsSandbox } : {}),
         });
 
         // Set agent metadata in CMS (agentId + prefixed title)
@@ -528,6 +972,8 @@ export class PilotSwarmClient {
             await this._catalog.updateSession(sessionId, { title: config.title });
         }
 
+        // System sessions are always Worker ('null'); seed cache so sends need 0 extra queries.
+        this._noteKnownNullSandboxSession(sessionId);
         return new PilotSwarmSession(sessionId, this, config.onUserInputRequest);
     }
 
@@ -624,7 +1070,14 @@ export class PilotSwarmClient {
             this.activeOrchestrations.delete(sessionId);
         }
 
-        return new PilotSwarmSession(sessionId, this, config?.onUserInputRequest);
+        // Seed the Worker cache from the session row resumeSession ALREADY read, so the
+        // first send()/sendEvent() after resume costs 0 extra CMS queries.
+        const resumedRow = cmsRow ?? persisted;
+        if (resumedRow?.toolsSandboxKind === "null" || resumedRow?.toolsSandbox?.kind === "null") {
+            this._noteKnownNullSandboxSession(sessionId);
+        }
+
+        return new PilotSwarmSession(sessionId, this, config?.onUserInputRequest, resumedRow?.toolsSandbox ?? null);
     }
 
     private async _syncTurnCursors(orchestrationId: string, signal?: AbortSignal): Promise<void> {
@@ -676,6 +1129,11 @@ export class PilotSwarmClient {
     async listSessions(): Promise<PilotSwarmSessionInfo[]> {
         // Stage 2.2: an agent's test bench is never listed (test-bench.ts).
         const rows = (await this._catalog.listSessions()).filter(row => !isWorkflowTestBench(row));
+        for (const row of rows) {
+            if (row.toolsSandboxKind === "null" || row.toolsSandbox?.kind === "null") {
+                this._noteKnownNullSandboxSession(row.sessionId);
+            }
+        }
         return rows.map(row => ({
             sessionId: row.sessionId,
             sessionKind: row.sessionKind ?? "agent",
@@ -696,6 +1154,35 @@ export class PilotSwarmClient {
             summaryState: row.summaryState ?? undefined,
             summaryUpdatedAt: row.summaryUpdatedAt ?? undefined,
         }));
+    }
+
+    /** @internal Refuse execution on detached or revoked managed sandbox memberships. */
+    async _assertSessionNotDetached(sessionId: string): Promise<void> {
+        // Worker (`{ kind: "null" }`) sessions are immutable for their lifetime and
+        // can never be detached from a sandbox -> 0 extra DB round trips per send/sendEvent.
+        if (this._knownNullSandboxSessions?.has(sessionId)) return;
+        if (!this._catalog || typeof this._catalog.requireSessionSandboxBinding !== "function") {
+            throw new ToolsSandboxError({
+                code: "SANDBOX_BINDING_MISSING",
+                retryable: false,
+                message: `Session catalog cannot verify sandbox binding for session "${sessionId}".`,
+            });
+        }
+        const binding = await this._catalog.requireSessionSandboxBinding(sessionId);
+        if (binding.kind === "null") {
+            this._noteKnownNullSandboxSession(sessionId);
+            return;
+        }
+        // A soft-deleted managed session (revocationReason === "deleted") defers to the
+        // deleted-session path rather than masquerading as SANDBOX_DETACHED.
+        if (binding.membershipState === "detached"
+            || (binding.membershipState === "revoked" && binding.revocationReason !== "deleted")) {
+            throw new ToolsSandboxError({
+                code: "SANDBOX_DETACHED",
+                retryable: false,
+                message: "This session was detached from its sandbox and cannot run commands or return to Worker.",
+            });
+        }
     }
 
     async deleteSession(sessionId: string): Promise<void> {
@@ -811,12 +1298,15 @@ export class PilotSwarmClient {
         if (ids.length === 0) return;
         if (!this.duroxideClient) return;
         const orchestrationId = `session-${sessionId}`;
-        await this._assertOrchestrationVersionSupported(orchestrationId, sessionId, "cancelPendingMessage");
-        await this.duroxideClient.enqueueEvent(
-            orchestrationId,
-            "messages",
-            JSON.stringify({ cancelPending: ids }),
-        );
+        await enqueueGuardedSessionEvent({
+            duroxideClient: this.duroxideClient,
+            markerReader: this._workflowStoreOrNull(),
+            instanceId: orchestrationId,
+            queueName: "messages",
+            payload: JSON.stringify({ cancelPending: ids }),
+            sessionId,
+            beforeSend: () => this._assertOrchestrationVersionSupported(orchestrationId, sessionId, "cancelPendingMessage"),
+        });
     }
 
     // ─── Lifecycle ───────────────────────────────────────────
@@ -856,6 +1346,7 @@ export class PilotSwarmClient {
         trace("[client] CMS initialize start...");
         await this._catalog.initialize();
         trace("[client] CMS initialize done");
+        await startToolsSandboxProviders(this._toolsSandboxProviders, this._catalog);
         this._modelProviderTypes = loadModelProviderTypes(this.config.modelProvidersPath);
 
         trace("[client] facts create start...");
@@ -1001,8 +1492,10 @@ export class PilotSwarmClient {
      * connections at once. Started this way it opens none, its queries share the worker's bounded pools, and stop()
      * leaves them open. The worker initialized them already.
      */
-    async _startOnShared(shared: { provider: any; catalog: SessionCatalog; factStore: FactStore }): Promise<void> {
+    async _startOnShared(shared: { provider: any; catalog: SessionCatalog; factStore: FactStore; toolsSandboxProviders?: ToolsSandboxProviderRegistry }): Promise<void> {
         if (this.started) return;
+        // Those of the lender have their storage. This client's own ones would never get one.
+        if (shared.toolsSandboxProviders) this._toolsSandboxProviders = shared.toolsSandboxProviders;
         this.duroxideClient = new Client(shared.provider);
         this._catalog = shared.catalog;
         this._factStore = shared.factStore;
@@ -1086,6 +1579,19 @@ export class PilotSwarmClient {
         opts?: { bootstrap?: boolean; requiredTool?: string; clientMessageIds?: string[]; sender?: MessageSender; attachments?: PromptAttachmentRef[] },
     ): Promise<string> {
         if (!this.duroxideClient) throw new Error("Not started.");
+        const orchestrationId = `session-${sessionId}`;
+        const cmsRow = await this._catalog.getSession(sessionId);
+        const knownSessionMarker =
+            cmsRow && Object.prototype.hasOwnProperty.call(cmsRow, "systemRef")
+                ? (cmsRow.systemRef ?? null)
+                : undefined;
+        // Refuse marked system workflows before any orchestration start, catalog write, or enqueue.
+        await assertGuardedSessionEventAllowed({
+            markerReader: this._workflowStoreOrNull(),
+            instanceId: orchestrationId,
+            sessionId,
+            ...(knownSessionMarker !== undefined ? { knownSessionMarker } : {}),
+        });
         // A workflow agent state's subtree takes no human prompts (design 03, R13): refused before anything is queued or
         // started. An agent-stamped prompt (a spawn's bootstrap, a workflow's first prompt) passes.
         await assertWorkflowHumanInputAllowed(this._workflowStoreOrNull(), sessionId, "prompt", opts?.sender);
@@ -1093,7 +1599,6 @@ export class PilotSwarmClient {
         const startedAt = Date.now();
         const trace = (message: string) => _trace(`[+${Date.now() - startedAt}ms] ${message}`);
 
-        const orchestrationId = `session-${sessionId}`;
         const fullConfig = this.sessionConfigs.get(sessionId);
 
         // The start config is a FIELD-LEVEL merge, durable under explicit:
@@ -1122,7 +1627,6 @@ export class PilotSwarmClient {
 
         trace(`[client] ensureOrchestrationAndSend start session=${sessionId} active=${this.activeOrchestrations.has(sessionId)}`);
 
-        const cmsRow = await this._catalog.getSession(sessionId);
         {
             const stored = this._catalog.getSessionCreationConfig
                 ? await this._catalog.getSessionCreationConfig(sessionId).catch(error => {
@@ -1194,21 +1698,18 @@ export class PilotSwarmClient {
             }
         }
 
+        // Review G1 backstop: duroxide ignores a start for an instance that exists and drops what is queued to one that
+        // has ended, so a send to an ended orchestration would vanish. Refused in words instead, also when this client
+        // started it itself; a status read that fails is not a refusal (as the management client's live check).
+        const existing = await Promise.resolve().then(() => this.duroxideClient.getStatus(orchestrationId)).then((info: any) => info?.status, () => undefined);
+        if (isEndedOrchestration(existing)) {
+            this.activeOrchestrations.delete(sessionId);
+            throw new Error(
+                `Session ${sessionId.slice(0, 8)} is a terminal orchestration and cannot accept new messages.`,
+            );
+        }
+
         if (!this.activeOrchestrations.has(sessionId)) {
-            // Review G1 backstop: duroxide ignores a start for an instance that exists and drops what is queued to one that
-            // has ended, so a send to an ended orchestration would vanish. Refused in words instead; a status read that
-            // fails is not a refusal (as the management client's live check).
-            let existing: string | undefined;
-            try {
-                existing = (await this.duroxideClient.getStatus(orchestrationId))?.status;
-            } catch {
-                existing = undefined;
-            }
-            if (existing === "Completed" || existing === "Failed" || existing === "Terminated") {
-                throw new Error(
-                    `Session ${sessionId.slice(0, 8)} is a terminal orchestration and cannot accept new messages.`,
-                );
-            }
             const { parentSessionId, nestingLevel } = await this._restoreLineageForStart(sessionId, cmsRow, bootstrapNestingLevel);
             // Explicit local identity keeps its precedence; another process
             // reconstructs the named agent's startup contract from the row.
@@ -1260,10 +1761,12 @@ export class PilotSwarmClient {
         trace(`[client] updateSession running done (${Date.now() - updateAt}ms)`);
 
         const enqueueAt = Date.now();
-        await this.duroxideClient.enqueueEvent(
-            orchestrationId,
-            "messages",
-            JSON.stringify({
+        await enqueueGuardedSessionEvent({
+            duroxideClient: this.duroxideClient,
+            markerReader: this._workflowStoreOrNull(),
+            instanceId: orchestrationId,
+            queueName: "messages",
+            payload: JSON.stringify({
                 prompt,
                 ...(opts?.bootstrap ? { bootstrap: true } : {}),
                 ...(opts?.requiredTool ? { requiredTool: opts.requiredTool } : {}),
@@ -1279,7 +1782,9 @@ export class PilotSwarmClient {
                     return attachments.length > 0 ? { attachments } : {};
                 })(),
             }),
-        );
+            sessionId,
+            ...(knownSessionMarker !== undefined ? { knownSessionMarker } : {}),
+        });
         trace(`[client] enqueueEvent done (${Date.now() - enqueueAt}ms bootstrap=${opts?.bootstrap === true})`);
         trace("[client] ensureOrchestrationAndSend complete");
 
@@ -1352,6 +1857,7 @@ export class PilotSwarmClient {
         if (cmsRow.sessionKind === "workflow") {
             throw createSignalError("INVALID_SIGNAL", 409, `Session ${sessionId.slice(0, 8)} is a Workflow session and does not accept session signals.`);
         }
+        await this._assertSessionNotDetached(sessionId);
         await this._assertOrchestrationVersionSupported(orchestrationId, sessionId, "raiseSignal");
 
         if (cmsRow.state === "failed" || cmsRow.state === "cancelled" || cmsRow.state === "completed") {
@@ -1388,6 +1894,7 @@ export class PilotSwarmClient {
             }
             const serializableConfig: SerializableSessionConfig = {
                 ...((this.sessionConfigs.get(sessionId) ?? {}) as SerializableSessionConfig),
+                ...(cmsRow.toolsSandboxKind === "dedicated" ? savedFolders(await this._catalog.getSessionCreationConfig?.(sessionId)) : {}),
                 ...(cmsRow.model ? { model: cmsRow.model } : {}),
                 ...(cmsRow.reasoningEffort ? { reasoningEffort: cmsRow.reasoningEffort as any } : {}),
                 ...(cmsRow.contextTier ? { contextTier: cmsRow.contextTier as any } : {}),
@@ -1428,11 +1935,14 @@ export class PilotSwarmClient {
             }).catch(() => {});
         }
 
-        await this.duroxideClient.enqueueEvent(
-            orchestrationId,
-            "messages",
-            JSON.stringify({ signal: envelope }),
-        );
+        await enqueueGuardedSessionEvent({
+            duroxideClient: this.duroxideClient,
+            markerReader: this._workflowStoreOrNull(),
+            instanceId: orchestrationId,
+            queueName: "messages",
+            payload: JSON.stringify({ signal: envelope }),
+            sessionId,
+        });
 
         return {
             sessionId,
@@ -1828,11 +2338,14 @@ export class PilotSwarmClient {
                                 { sessionId },
                             );
                             throwIfAborted(signal, `PilotSwarmClient wait aborted (${orchestrationId})`);
-                            await getDuroxideClient().enqueueEvent(
-                                orchestrationId,
-                                "messages",
-                                JSON.stringify(response),
-                            );
+                            await enqueueGuardedSessionEvent({
+                                duroxideClient: getDuroxideClient(),
+                                markerReader: this._workflowStoreOrNull(),
+                                instanceId: orchestrationId,
+                                queueName: "messages",
+                                payload: JSON.stringify(response),
+                                sessionId,
+                            });
                             continue;
                         }
                     }
@@ -1873,11 +2386,14 @@ export class PilotSwarmClient {
                                 { sessionId },
                             );
                             throwIfAborted(signal, `PilotSwarmClient wait aborted (${orchestrationId})`);
-                            await getDuroxideClient().enqueueEvent(
-                                orchestrationId,
-                                "messages",
-                                JSON.stringify(responseInput),
-                            );
+                            await enqueueGuardedSessionEvent({
+                                duroxideClient: getDuroxideClient(),
+                                markerReader: this._workflowStoreOrNull(),
+                                instanceId: orchestrationId,
+                                queueName: "messages",
+                                payload: JSON.stringify(responseInput),
+                                sessionId,
+                            });
                             continue;
                         }
                     }
@@ -1922,6 +2438,7 @@ export type SessionEventHandler = (event: SessionEvent) => void;
 
 export class PilotSwarmSession {
     readonly sessionId: string;
+    readonly toolsSandbox: SessionRow["toolsSandbox"] | null;
     private client: PilotSwarmClient;
     private onUserInput?: UserInputHandler;
     lastOrchestrationId?: string;
@@ -1938,10 +2455,16 @@ export class PilotSwarmSession {
     private pollPending = false;
 
     /** @internal */
-    constructor(sessionId: string, client: PilotSwarmClient, onUserInput?: UserInputHandler) {
+    constructor(
+        sessionId: string,
+        client: PilotSwarmClient,
+        onUserInput?: UserInputHandler,
+        toolsSandbox: SessionRow["toolsSandbox"] | null = null,
+    ) {
         this.sessionId = sessionId;
         this.client = client;
         this.onUserInput = onUserInput;
+        this.toolsSandbox = toolsSandbox;
     }
 
     async sendAndWait(
@@ -1961,6 +2484,7 @@ export class PilotSwarmSession {
     }
 
     async send(prompt: string, opts?: { bootstrap?: boolean; requiredTool?: string; clientMessageIds?: string[]; sender?: MessageSender; attachments?: PromptAttachmentRef[] }): Promise<void> {
+        await this.client._assertSessionNotDetached(this.sessionId);
         this.lastOrchestrationId = await this.client._startTurn(this.sessionId, prompt, opts);
     }
 
@@ -2032,6 +2556,7 @@ export class PilotSwarmSession {
      * dropped, and `opts.sender`, which the API edge stamps from the validated caller as for sendMessage, is used.
      */
     async sendEvent(eventName: string, data: unknown, opts?: { sender?: MessageSender }): Promise<void> {
+        await this.client._assertSessionNotDetached(this.sessionId);
         // Durable workflow intake & signals: `workflowIntake` and `signal` are reserved on a
         // session's message queue. This generic event ingress refuses both fields (defense in depth),
         // checked on the input object and again after JSON serialization so a toJSON cannot add them.
@@ -2069,12 +2594,15 @@ export class PilotSwarmSession {
         const duroxideClient = this.client._getDuroxideClient();
         const orchestrationId = this.lastOrchestrationId ?? `session-${this.sessionId}`;
         if (duroxideClient) {
-            await this.client._assertOrchestrationVersionSupported?.(orchestrationId, this.sessionId, "sendEvent");
-            await duroxideClient.enqueueEvent(
-                orchestrationId,
-                "messages",
-                serialized,
-            );
+            await enqueueGuardedSessionEvent({
+                duroxideClient,
+                markerReader: this.client._workflowStoreOrNull?.() ?? null,
+                instanceId: orchestrationId,
+                queueName: "messages",
+                payload: serialized,
+                sessionId: this.sessionId,
+                beforeSend: () => this.client._assertOrchestrationVersionSupported?.(orchestrationId, this.sessionId, "sendEvent") ?? Promise.resolve(),
+            });
         }
     }
 
@@ -2093,12 +2621,15 @@ export class PilotSwarmSession {
         const duroxideClient = this.client._getDuroxideClient();
         if (!duroxideClient) return;
         const orchestrationId = this.lastOrchestrationId ?? `session-${this.sessionId}`;
-        await this.client._assertOrchestrationVersionSupported?.(orchestrationId, this.sessionId, "cancelPendingMessage");
-        await duroxideClient.enqueueEvent(
-            orchestrationId,
-            "messages",
-            JSON.stringify({ cancelPending: ids }),
-        );
+        await enqueueGuardedSessionEvent({
+            duroxideClient,
+            markerReader: this.client._workflowStoreOrNull?.() ?? null,
+            instanceId: orchestrationId,
+            queueName: "messages",
+            payload: JSON.stringify({ cancelPending: ids }),
+            sessionId: this.sessionId,
+            beforeSend: () => this.client._assertOrchestrationVersionSupported?.(orchestrationId, this.sessionId, "cancelPendingMessage") ?? Promise.resolve(),
+        });
     }
 
     async abort(): Promise<void> {

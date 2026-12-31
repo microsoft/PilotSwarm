@@ -14,7 +14,6 @@ import {
 import { UI_COMMANDS, FOCUS_REGIONS, INSPECTOR_TABS, cycleValue } from "./commands.js";
 import { BUDGET_SERIES_DAYS, BUDGET_SERIES_RANGES, CANVAS_SLOT_MAX, canvasKey as canvasPrefKey, canvasSlotOf, isCanvasSlot } from "./state.js";
 import { parseAgentSourceLink } from "./repo-links.js";
-import { importPackageFilesFromLink, readImportedPackageName } from "./repo-import.js";
 import { randomUuid } from "./random-id.js";
 import { MOTD_REFRESH_MS, canReadMotd, motdPrincipal, duplicateMotdDraft, motdDraftWindow, createMotdDraft, motdLocalParts, isMotdMessage, motdRequestId } from "./motd.js";
 import {
@@ -24,14 +23,25 @@ import {
     CHAT_HISTORY_EVENT_TYPES,
     clearLiveTurnFromHistory,
     DEFAULT_HISTORY_EVENT_LIMIT,
-    dedupeChatMessages,
     getNextHistoryEventLimit,
+    insertOvertakenEvents,
+    mergeHistoryEvents,
     parseAskedAndAnsweredExchange,
 } from "./history.js";
 import { applySessionUsageEvent, cloneContextUsageSnapshot } from "./context-usage.js";
 import { validateCanvasAction, formatCanvasActionPrompt, createCanvasActionLimiter, positiveEventSeq } from "./canvas-actions.js";
 import { shouldKeepSessionWarning } from "./session-errors.js";
 import { formatFifoOverflowItemNotice, normalizeFifoOverflowData } from "./fifo-overflow.js";
+import {
+    formatToolsSandboxRefusal,
+    formatToolsSandboxWorkspace,
+    isToolsSandboxRefusalCode,
+    readySandboxTab,
+    sandboxTabBlock,
+    sandboxTabWhenOff,
+    selectedSandboxChoice,
+    TOOLS_SANDBOX_FEATURE,
+} from "./tools-sandbox.js";
 import {
     computeLegacyLayout,
     getBaseSessionPaneHeight,
@@ -58,6 +68,7 @@ import {
     selectChatLines,
     selectFileBrowserItems,
     selectChatOrderedArtifactIds,
+    selectSessionToolsSandbox,
     selectFileSessionIdsForScope,
     selectFilesScope,
     selectFilesView,
@@ -84,7 +95,15 @@ import {
 } from "./workflow-owner.js";
 import { sessionDefinitionFailure, sessionDefinitionReadKey } from "./workflow-session-definitions.js";
 import { workflowRerunPlanQuery, workflowRerunStartProblems } from "./workflow-rerun.js";
+import { fromStep, stepBefore } from "./session-steps.js";
 import { getTheme, listThemes } from "./themes/index.js";
+
+/** The ToolsSandbox admin operations load with the admin pane, not with the portal's startup code. */
+const loadToolsSandboxAdmin = () => import("./tools-sandbox-admin.js");
+
+function defaultSandboxRefused(options, error) {
+    return !options.toolsSandbox && ["SANDBOX_DELETED", "PROFILE_UNAVAILABLE"].includes(error?.code);
+}
 
 function supersedePreviewReads(previewReads, sessionId = null, filename = null) {
     if (!previewReads || previewReads.size === 0) return;
@@ -129,6 +148,12 @@ function preserveNativeTaskProgress(history, current, sessionId) {
     }, { sessionId, seq: retained.liveSeq });
 }
 
+/** The window with the events of a server read that a later live event overtook. */
+function withOvertakenEvents(history, events, sessionId) {
+    const complete = insertOvertakenEvents(history, events);
+    return complete === history ? history : preserveNativeTaskProgress(complete, history, sessionId);
+}
+
 /**
  * The copy selector for a package LIST row: which same-named copy it is.
  * Scope shadowing means one name can be a shared package AND a user copy at
@@ -157,6 +182,15 @@ const SESSION_REFRESH_PAGE_LIMIT = 200;
 const OUTBOX_RECHECK_MS = 10_000;
 const OUTBOX_RECHECK_LIMIT = 50;
 const OUTBOX_RECEIPT_EVENT_TYPES = ["user.message", "system.message", "pending_messages.cancelled"];
+// Pages of 200 events read to reach a receipt or to catch up with a silent
+// stream, before the history is loaded again.
+const CATCH_UP_SYNC_PAGES = 5;
+// An open live stream that delivered nothing for this long may be stalled: the
+// socket still reports OPEN, and the client has no heartbeat.
+const LIVE_STREAM_SILENT_MS = 10_000;
+// Outbox phases of a prompt that waits for its turn. A page that starts again
+// shows them again (sentPrompts).
+const WAITING_PROMPT_PHASES = new Set(["pending", "queued", "cancelling", "steering"]);
 const FULLSCREENABLE_PANES = new Set([
     FOCUS_REGIONS.SESSIONS,
     FOCUS_REGIONS.CHAT,
@@ -1953,9 +1987,15 @@ function boundedWorkflowReadError(error) {
 }
 
 export class PilotSwarmUiController {
-    constructor({ store, transport }) {
+    /**
+     * `sentPrompts` (optional) keeps the prompts that wait for their turn for
+     * the next page of a browser tab: { list, put, remove } by owner and
+     * session. Give it to one controller per page.
+     */
+    constructor({ store, transport, sentPrompts = null }) {
         this.store = store;
         this.transport = transport;
+        this.sentPrompts = sentPrompts;
         this.catalogTimer = null;
         this.activeSessionUnsub = null;
         this.activeSessionSubscriptionId = null;
@@ -1966,6 +2006,9 @@ export class PilotSwarmUiController {
         this.sessionHistoryExpansionLoads = new Map();
         this.sessionOrchestrationStatsLoads = new Map();
         this.outboxFlushPromises = new Map();
+        // Per session: the events after `after` may be unread, although a later
+        // live event moved the history's cursor on. `failed`: read them soon.
+        this._unreadEvents = new Map();
         this.logUnsubscribe = null;
         this.promptReferenceSignature = null;
         this.promptReferenceSyncVersion = 0;
@@ -2134,11 +2177,59 @@ export class PilotSwarmUiController {
 
     setSessionOutboxItems(sessionId, items) {
         if (!sessionId) return;
+        const previous = this.getSessionOutbox(sessionId);
         this.dispatch({
             type: "outbox/setSessionItems",
             sessionId,
             items: Array.isArray(items) ? items : [],
         });
+        this.keepSentPrompts(sessionId, previous);
+    }
+
+    /** Keep the waiting prompts where the next page of this tab finds them. */
+    keepSentPrompts(sessionId, previous) {
+        const kept = this.sentPrompts;
+        if (!kept) return;
+        const owner = this._sentPromptOwner();
+        const waiting = this.getSessionOutbox(sessionId).filter((item) => WAITING_PROMPT_PHASES.has(item.phase));
+        for (const item of previous) {
+            if (!waiting.some((candidate) => candidate.id === item.id)) kept.remove(owner, sessionId, item.id);
+        }
+        for (const item of waiting) {
+            if (!previous.includes(item)) kept.put(owner, sessionId, item);
+        }
+    }
+
+    /**
+     * Show the prompts again that waited when an earlier page of this tab
+     * ended. Call it after the history load: a receipt in the history settles
+     * its prompt at once. One whose send was tried and got no answer is
+     * `unconfirmed`: the server may hold it, and may have forgotten its message
+     * id, so only the user can decide to send it again.
+     */
+    restoreSentPrompts(sessionId) {
+        const kept = this.sentPrompts;
+        if (!kept || !sessionId) return;
+        const current = this.getSessionOutbox(sessionId);
+        const restored = kept.list(this._sentPromptOwner(), sessionId)
+            .filter((item) => !current.some((held) => held.id === item.id))
+            .map((item) => (item.phase === "pending"
+                ? { ...item, unconfirmed: item.attempted === true }
+                // A cancel or a steer under way settles by its own event.
+                : { ...item, phase: "queued" }));
+        if (restored.length === 0) return;
+        this.batch(() => {
+            this.setSessionOutboxItems(sessionId, [...restored, ...current]);
+            for (const event of this.getState().history.bySessionId.get(sessionId)?.events || []) {
+                this.reconcileOutboxAgainstEvent(sessionId, event, { exact: true });
+            }
+        });
+        for (const item of restored) this.scheduleOutboxRecheck(sessionId, item.id);
+        this.maybeFlushQueuedOutbox(sessionId);
+    }
+
+    _sentPromptOwner() {
+        return ownerKeyForPrincipal(this.getState().auth?.principal) || "";
     }
 
     buildOutboxItem(prompt, phase = "pending") {
@@ -2155,7 +2246,7 @@ export class PilotSwarmUiController {
     }
 
     getPendingOutboxItems(sessionId) {
-        return this.getSessionOutbox(sessionId).filter((item) => item?.phase === "pending");
+        return this.getSessionOutbox(sessionId).filter((item) => item?.phase === "pending" && !item.unconfirmed);
     }
 
     getQueuedOutboxItems(sessionId) {
@@ -2601,20 +2692,53 @@ export class PilotSwarmUiController {
         const timer = setTimeout(() => {
             this._outboxRecheckTimers.delete(timer);
             const item = this.getSessionOutbox(sessionId).find((entry) => entry.id === itemId);
-            if (item?.phase === "queued") this.recheckOutboxReceipts(sessionId).catch(() => {});
+            if (item?.phase === "queued" || item?.unconfirmed) this.recheckOutboxReceipts(sessionId).catch(() => {});
         }, OUTBOX_RECHECK_MS);
         timer.unref?.();
         this._outboxRecheckTimers.add(timer);
     }
 
-    /** Re-read the session's latest receipts and reconcile the outbox by exact client message id. */
+    /**
+     * Re-read the session's latest receipts and reconcile the outbox by exact
+     * client message id. The receipt of a waiting prompt joins the transcript
+     * first, so the prompt moves there from the strip.
+     */
     async recheckOutboxReceipts(sessionId) {
         if (!sessionId || typeof this.transport.getSessionEventsBefore !== "function") return;
         const rows = await this.transport.getSessionEventsBefore(
             sessionId, Number.MAX_SAFE_INTEGER, OUTBOX_RECHECK_LIMIT, OUTBOX_RECEIPT_EVENT_TYPES,
         );
-        for (const event of Array.isArray(rows) ? rows : []) {
-            this.reconcileOutboxAgainstEvent(sessionId, event, { exact: true });
+        if (this._stopped) return;
+        const receipts = Array.isArray(rows) ? rows : [];
+        const waiting = new Set(this.getSessionOutbox(sessionId).flatMap((item) => item.clientMessageIds || []));
+        this.batch(() => {
+            this.showReceipts(sessionId, receipts.filter((event) => event.eventType !== "pending_messages.cancelled"
+                && [event.data?.clientMessageIds, event.data?.clientMessageId].flat().some((id) => waiting.has(id))));
+            for (const event of receipts) this.reconcileOutboxAgainstEvent(sessionId, event, { exact: true });
+        });
+        if (this._unreadEvents.get(sessionId)?.failed) {
+            await this.syncSessionEvents(sessionId, { maxPages: CATCH_UP_SYNC_PAGES });
+        }
+    }
+
+    /**
+     * Put receipts that were read apart from the history into the transcript.
+     * The events before them may be unread: that is noted, so the next sync
+     * starts there and fills the hole.
+     */
+    showReceipts(sessionId, receipts) {
+        for (const event of receipts) {
+            const history = this.getState().history.bySessionId.get(sessionId);
+            const seqs = (history?.events || []).map((loaded) => loaded.seq).filter(Number.isFinite);
+            const beforeWindow = event.seq < seqs[0];
+            // The user scrolls up to one that older pages will bring.
+            if (seqs.includes(event.seq) || (beforeWindow && history.hasOlderEvents)) continue;
+            const after = seqs.findLast((seq) => seq < event.seq) ?? (beforeWindow ? event.seq : 0);
+            this._unreadEvents.set(sessionId, {
+                after: Math.min(after, this._unreadEvents.get(sessionId)?.after ?? after), failed: true });
+            const merged = mergeHistoryEvents(history, [event]);
+            this.dispatch({ type: "history/set", sessionId, history: preserveNativeTaskProgress(
+                beforeWindow ? { ...merged, hasOlderEvents: true } : merged, history, sessionId) });
         }
     }
 
@@ -3090,6 +3214,7 @@ export class PilotSwarmUiController {
     }
 
     async start({ initialSessionId = null } = {}) {
+        this._stopped = false;
         await this.transport.start();
         const authContext = typeof this.transport.getAuthContext === "function"
             ? this.transport.getAuthContext()
@@ -3156,6 +3281,7 @@ export class PilotSwarmUiController {
     }
 
     async stop() {
+        this._stopped = true;
         this._featureRefreshSerial = (this._featureRefreshSerial || 0) + 1;
         this._featureUserSerial = (this._featureUserSerial || 0) + 1;
         this._catalogBackfillSeq = (this._catalogBackfillSeq || 0) + 1;
@@ -3237,6 +3363,10 @@ export class PilotSwarmUiController {
         this._knownPromptArtifactNames?.delete(sessionId);
         this._reservedPromptArtifactNames?.delete(sessionId);
         this._lastDetailSyncedAt?.delete(sessionId);
+        this._unreadEvents.delete(sessionId);
+        // Also prompts of an earlier page that this one never showed.
+        const owner = this._sentPromptOwner();
+        for (const item of this.sentPrompts?.list(owner, sessionId) || []) this.sentPrompts.remove(owner, sessionId, item.id);
         this.dispatch({ type: "sessions/gone", sessionId });
     }
 
@@ -3268,12 +3398,24 @@ export class PilotSwarmUiController {
         return true;
     }
 
+    /**
+     * The active stream is open but delivered nothing lately, and the session
+     * changed since its events were last read. One read per change: a quiet
+     * session costs nothing.
+     */
+    readsBehindSilentStream(sessionId) {
+        return Date.now() - this._liveStreamHeardAt >= LIVE_STREAM_SILENT_MS
+            && sessionUpdatedAtMs(this.getState().sessions.byId[sessionId]) !== this._silentStreamReadAt;
+    }
+
     shouldSyncSessionDetail(sessionId) {
         if (!sessionId || isVirtualSessionRowId(sessionId)) return false;
         const session = this.getState().sessions.byId[sessionId];
         if (!session || session.isGroup) return false;
         const status = String(session.status || "").toLowerCase();
         if (ACTIVE_DETAIL_SYNC_STATUSES.has(status)) return true;
+        // A restart changes the sandbox and not the session, so nothing else brings its state to the open details.
+        if (["stopping", "starting"].includes(session.toolsSandbox?.computeState) || this.getState().admin?.sandboxes?.restarts?.[sessionId]?.pending) return true;
         if (!this._lastDetailSyncedAt || !this._lastDetailSyncedAt.has(sessionId)) return true;
         return this._lastDetailSyncedAt.get(sessionId) !== sessionUpdatedAtMs(session);
     }
@@ -3704,8 +3846,12 @@ export class PilotSwarmUiController {
             if (!isSteadyPoll || forceActiveDetailSync || this.shouldSyncSessionDetail(selected)) {
                 await this.syncSessionDetail(selected).catch(() => {});
             }
-            if (!hasLiveSub || !this.isLiveSessionStreamOpen()) {
+            if (!hasLiveSub || !this.isLiveSessionStreamOpen() || this._unreadEvents.get(selected)?.failed) {
                 await this.syncSessionEvents(selected).catch(() => {});
+            } else if (this.readsBehindSilentStream(selected)) {
+                const changedAt = sessionUpdatedAtMs(this.getState().sessions.byId[selected]);
+                await this.syncSessionEvents(selected, { maxPages: CATCH_UP_SYNC_PAGES })
+                    .then(() => { this._silentStreamReadAt = changedAt; }, () => {});
             }
             // Review UI2-F1: the Workflow button's dot reads the Workflows' models; read changed ones whether or not shown.
             this.refreshWorkflowAttention();
@@ -3875,7 +4021,11 @@ export class PilotSwarmUiController {
         if (newEvents.length === 0) {
             return existingHistory;
         }
-        let history = this.getState().history.bySessionId.get(sessionId) || existingHistory;
+        let history = withOvertakenEvents(
+            this.getState().history.bySessionId.get(sessionId) || existingHistory,
+            newEvents,
+            sessionId,
+        );
         // Events a live update already added are re-reads: exact ids only.
         const appended = new Set();
         for (const event of newEvents) {
@@ -3953,10 +4103,17 @@ export class PilotSwarmUiController {
         // older history (and its cursor) survives switching sessions. Fall
         // back to a full window reload when the delta hits the server's
         // 1000-row page clamp (too far behind to append reliably).
-        const catchUpFrom = Number(existingHistory?.lastSeq) || 0;
+        const unread = this._unreadEvents.get(sessionId);
+        const allRead = () => {
+            if (unread && this._unreadEvents.get(sessionId) === unread) this._unreadEvents.delete(sessionId);
+        };
+        const catchUpFrom = unread?.after ?? (Number(existingHistory?.lastSeq) || 0);
         if (force && catchUpFrom > 0 && Array.isArray(existingHistory?.events) && existingHistory.events.length > 0) {
             const caughtUp = await this.catchUpSessionHistory(sessionId, existingHistory, catchUpFrom);
-            if (caughtUp) return caughtUp;
+            if (caughtUp) {
+                allRead();
+                return caughtUp;
+            }
         }
 
         const loadPromise = (async () => {
@@ -4002,6 +4159,7 @@ export class PilotSwarmUiController {
                 }
             }
             history = preserveNativeTaskProgress(history, current, sessionId);
+            allRead();
             this.batch(() => {
                 this.dispatch({
                     type: "history/set",
@@ -4233,13 +4391,34 @@ export class PilotSwarmUiController {
      * Open the Admin Console (replaces sessions+chat with the per-user
      * admin view) and refresh the user profile so the UI is current.
      */
+    syncToolsSandboxCapabilities() {
+        if (typeof this.transport.getToolsSandboxCapabilities !== "function") return null;
+        const caps = this.transport.getToolsSandboxCapabilities();
+        if (!caps || typeof caps !== "object") return null;
+        const next = {
+            hasManagedProviders: caps.hasManagedProviders === true,
+            hasAdminContributions: caps.hasAdminContributions === true,
+        };
+        const prev = this.getState().admin?.sandboxes?.capabilities;
+        if (!prev || prev.hasManagedProviders !== next.hasManagedProviders || prev.hasAdminContributions !== next.hasAdminContributions) {
+            this._patchAdminSandboxes({ capabilities: next });
+        }
+        return next;
+    }
+
     async openAdminConsole() {
         // One MODE at a time — see openBudget.
         if (this.getState().ui?.budgetOpen) this.closeBudget();
+        const sandboxCaps = this.syncToolsSandboxCapabilities();
         this.dispatch({ type: "admin/visibility", visible: true });
         await this.refreshAdminProfile().catch(() => {});
         if (this.getState().admin?.section === "features") void this.refreshFeatureFlags();
         if (this.getState().admin?.section === "motd") void this.refreshAdminMotds();
+        // For a person, the settings tree shows "My sandboxes" by their flag and list. An administrator always has it.
+        if (this.getState().admin?.section === "sandboxes"
+            || (sandboxCaps?.hasManagedProviders && !this.getState().admin?.profile?.isAdmin)) {
+            void this.refreshAdminToolsSandboxes().catch(() => {});
+        }
         void this.refreshAdminModelProviders().catch(() => {});
         void this.refreshAdminAgentPackages().catch(() => {});
     }
@@ -4762,6 +4941,178 @@ export class PilotSwarmUiController {
             // fetched minutes ago render as a dead fleet ("0 live").
             void this.refreshAdminWorkers().catch(() => {});
         }
+        if (section === "sandboxes") {
+            void this.refreshAdminToolsSandboxes().catch(() => {});
+        }
+    }
+
+    _patchAdminSandboxes(patch) {
+        this.dispatch({ type: "admin/sandboxes/patch", patch });
+    }
+
+    setAdminToolsSandboxPage(page) {
+        const next = typeof page === "string" && page ? page : "mine";
+        this._patchAdminSandboxes({ page: next });
+    }
+
+    /**
+     * An answer counts only for the question that is still open. `place`: what the answer fills. The function that comes back says
+     * whether no later question for this place was asked and, with `dialog`, whether the dialog it was asked in is still open.
+     */
+    openQuestion(place, { dialog = false } = {}) {
+        this._questions ??= {};
+        const number = this._questions[place] = (this._questions[place] || 0) + 1;
+        const dialogNow = () => `${this._closedDialogs || 0} ${this.getState().ui.modal?.type}`;
+        const asked = dialog ? dialogNow() : null;
+        return () => this._questions[place] === number && (!dialog || dialogNow() === asked);
+    }
+
+    async setAdminToolsSandboxIncludeDeleted(...args) {
+        return (await loadToolsSandboxAdmin()).setAdminToolsSandboxIncludeDeleted(this, ...args);
+    }
+
+    async dismissAdminToolsSandboxMutationError(...args) {
+        return (await loadToolsSandboxAdmin()).dismissAdminToolsSandboxMutationError(this, ...args);
+    }
+
+    async refreshAdminToolsSandboxes(options = {}) {
+        const state = this.getState();
+        const sb = state.admin?.sandboxes || {};
+        const includeDeleted = options.includeDeleted !== undefined
+            ? Boolean(options.includeDeleted)
+            : Boolean(sb.includeDeleted);
+        const isAdmin = Boolean(state.admin?.profile?.isAdmin);
+        const isOpen = this.openQuestion("adminSandboxes");
+        this._patchAdminSandboxes({ loading: true, error: null, includeDeleted });
+        try {
+            const caps = this.syncToolsSandboxCapabilities();
+            const nullDefs = { deployment: { kind: "null" }, user: null, effective: { kind: "null" } };
+            const [profilesRes, sandboxesRes] = await Promise.all([
+                typeof this.transport.listToolsSandboxProfiles === "function"
+                    ? this.transport.listToolsSandboxProfiles()
+                    : { profiles: [], defaults: nullDefs },
+                typeof this.transport.listToolsSandboxes === "function"
+                    ? this.transport.listToolsSandboxes({ includeDeleted })
+                    : { sandboxes: [] },
+            ]);
+            const defaults = profilesRes?.defaults || nullDefs;
+            let contributions = [];
+            let contributionsError = null;
+            const shouldFetchContributions = isAdmin
+                && typeof this.transport.listAdminContributions === "function"
+                && (!caps || caps.hasAdminContributions !== false);
+            if (shouldFetchContributions) {
+                try {
+                    const extRes = await this.transport.listAdminContributions();
+                    contributions = Array.isArray(extRes?.contributions) ? extRes.contributions : [];
+                } catch (extErr) {
+                    contributionsError = formatToolsSandboxRefusal(extErr);
+                }
+            }
+            if (!isOpen()) return { ok: true };
+            const list = Array.isArray(sandboxesRes?.sandboxes) ? sandboxesRes.sandboxes : [];
+            const selectedId = this.getState().admin?.sandboxes?.selectedSandboxId;
+            const stillPresent = Boolean(selectedId && list.some((row) => row.sandboxId === selectedId));
+            if (selectedId && !stillPresent) this.openQuestion("adminSandboxDetail");
+            this._patchAdminSandboxes({
+                loading: false,
+                error: null,
+                enabled: profilesRes?.enabled ?? null,
+                profiles: Array.isArray(profilesRes?.profiles) ? profilesRes.profiles : [],
+                defaults,
+                list,
+                selectedSandboxId: stillPresent ? selectedId : null,
+                ...(stillPresent ? {} : { detail: null, detailLoading: false, detailError: null }),
+                contributions,
+                contributionsLoading: false,
+                contributionsError,
+                fetchedAt: Date.now(),
+            });
+            if (stillPresent) {
+                await this.inspectAdminToolsSandbox(selectedId);
+            }
+            return { ok: true };
+        } catch (error) {
+            const refusal = formatToolsSandboxRefusal(error);
+            if (isOpen()) this._patchAdminSandboxes({ loading: false, error: refusal });
+            return { ok: false, error: refusal };
+        }
+    }
+
+    async inspectAdminToolsSandbox(sandboxId) {
+        const isOpen = this.openQuestion("adminSandboxDetail");
+        if (!sandboxId) {
+            this._patchAdminSandboxes({ selectedSandboxId: null, detail: null, detailLoading: false, detailError: null });
+            return { ok: true, detail: null };
+        }
+        if (typeof this.transport.getToolsSandbox !== "function") {
+            const refusal = formatToolsSandboxRefusal("Sandbox inspection is not available.");
+            this._patchAdminSandboxes({ detailLoading: false, detailError: refusal });
+            return { ok: false, error: refusal };
+        }
+        const shown = this.getState().admin?.sandboxes?.detail;
+        this._patchAdminSandboxes({
+            selectedSandboxId: sandboxId, detail: shown?.sandboxId === sandboxId ? shown : null, detailLoading: true, detailError: null,
+        });
+        try {
+            const detail = await this.transport.getToolsSandbox(sandboxId);
+            if (isOpen()) {
+                const current = this.getState().admin.sandboxes;
+                const wsLabel = formatToolsSandboxWorkspace(detail?.workspace).checkoutLabel;
+                const workspacesById = wsLabel
+                    ? { ...(current.workspacesById || {}), [sandboxId]: wsLabel }
+                    : (current.workspacesById || {});
+                this._patchAdminSandboxes({ detail, detailLoading: false, detailError: null, workspacesById });
+            }
+            return { ok: true, detail };
+        } catch (error) {
+            const refusal = formatToolsSandboxRefusal(error);
+            if (isOpen()) this._patchAdminSandboxes({ detailLoading: false, detailError: refusal });
+            return { ok: false, error: refusal };
+        }
+    }
+
+    async _runSandboxMutation(pending, run, { refreshOnVersionConflict = false, extra = null, op = null, unavailable = null } = {}) {
+        if (op && typeof this.transport[op] !== "function") {
+            return { ok: false, error: formatToolsSandboxRefusal(unavailable || "Action is not available.") };
+        }
+        this._patchAdminSandboxes({ mutation: { pending, error: null } });
+        try {
+            const out = await run();
+            this._patchAdminSandboxes({ mutation: { pending: null, error: null } });
+            return { ok: true, ...out, ...(extra || {}) };
+        } catch (error) {
+            const refusal = formatToolsSandboxRefusal(error);
+            this._patchAdminSandboxes({ mutation: { pending: null, error: refusal } });
+            if (refreshOnVersionConflict && refusal.code === "VERSION_CONFLICT") {
+                await this.refreshAdminToolsSandboxes();
+            }
+            return { ok: false, error: refusal, ...(extra || {}) };
+        }
+    }
+
+    async createAdminToolsSandbox(...args) {
+        return (await loadToolsSandboxAdmin()).createAdminToolsSandbox(this, ...args);
+    }
+
+    async detachAdminToolsSandboxSession(...args) {
+        return (await loadToolsSandboxAdmin()).detachAdminToolsSandboxSession(this, ...args);
+    }
+
+    async deleteAdminToolsSandbox(...args) {
+        return (await loadToolsSandboxAdmin()).deleteAdminToolsSandbox(this, ...args);
+    }
+
+    async retireAdminToolsSandbox(...args) {
+        return (await loadToolsSandboxAdmin()).retireAdminToolsSandbox(this, ...args);
+    }
+
+    async setAdminToolsSandboxDefault(...args) {
+        return (await loadToolsSandboxAdmin()).setAdminToolsSandboxDefault(this, ...args);
+    }
+
+    async invokeAdminContributionOperation(...args) {
+        return (await loadToolsSandboxAdmin()).invokeAdminContributionOperation(this, ...args);
     }
 
     async selectFeatureScope(mode, userId = null) {
@@ -5256,12 +5607,17 @@ export class PilotSwarmUiController {
                     // here) keep the server's effective value and source.
                     const flags = data.flags.map(flag => flag.featureKey === featureKey ? updated : flag);
                     this.dispatch({ type: "admin/features", patch: { data: { ...data, flags } } });
+                    // Known at once, also when the refresh below fails. A setting for others does not say it: ask again.
+                    if (featureKey === TOOLS_SANDBOX_FEATURE) {
+                        this._patchAdminSandboxes({ enabled: features.mode === "mine" ? updated.effective : null });
+                    }
                 }
                 if (draft && this.getState().admin.features.drafts?.[draftKey] === draft) {
                     const drafts = { ...this.getState().admin.features.drafts };
                     delete drafts[draftKey];
                     this.dispatch({ type: "admin/features", patch: { drafts } });
                 }
+                if (featureKey === TOOLS_SANDBOX_FEATURE) void this.refreshAdminToolsSandboxes().catch(() => {});
                 await this.refreshFeatureFlags();
                 if (this._featureContext() === target) this.dispatch({ type: "admin/features", patch: { notice: "Setting saved." } });
             }
@@ -5602,6 +5958,8 @@ export class PilotSwarmUiController {
                     : null;
                 tokenKind = "bearer";
             }
+            // On demand: the portal's startup bundle does not need the importer.
+            const { importPackageFilesFromLink, readImportedPackageName } = await import("./repo-import.js");
             const { files } = await importPackageFilesFromLink(link, {
                 token,
                 tokenKind,
@@ -7147,8 +7505,9 @@ export class PilotSwarmUiController {
                     // Older workers classified a merged internal + user turn
                     // from its leading protocol marker. The preserved IDs are
                     // still an exact receipt. Never text-match a system event:
-                    // its content can quote unrelated pending user input.
-                    this.acknowledgeOutboxPrompt(sessionId, event.eventType === "user.message" && !exact ? content : undefined, id);
+                    // its content can quote unrelated pending user input. Nor
+                    // a message with ids: another tab can send the same text.
+                    this.acknowledgeOutboxPrompt(sessionId, undefined, id);
                 }
             } else if (!exact && event.eventType === "user.message" && typeof content === "string" && content.trim()) {
                 // Fallback: text-match acknowledgement until clientMessageId is
@@ -8716,6 +9075,7 @@ export class PilotSwarmUiController {
                         sessionId,
                         seq: event.liveSeq,
                         createdAt: Date.now(),
+                        updatedAt: event.liveUpdatedAt,
                     }),
                 });
                 return true;
@@ -8901,27 +9261,57 @@ export class PilotSwarmUiController {
     async syncSessionEvents(sessionId, { maxPages = 1 } = {}) {
         if (!sessionId || typeof this.transport.getSessionEvents !== "function") return;
         const SYNC_PAGE = 200;
-        for (let page = 0; page < maxPages; page += 1) {
-            const existing = this.getState().history.bySessionId.get(sessionId);
-            if (!existing?.events) {
-                await this.ensureSessionHistory(sessionId, { force: true });
-                return;
-            }
-            const afterSeq = Number(existing.lastSeq || 0);
+        const lastLoaded = () => Number(this.getState().history.bySessionId.get(sessionId)?.lastSeq || 0);
+        if (!this.getState().history.bySessionId.get(sessionId)?.events) {
+            await this.ensureSessionHistory(sessionId, { force: true });
+            return;
+        }
+        // The live stream can move the history's cursor past events this read
+        // still has to bring, so the read keeps its own. It stays noted until a
+        // read reached the end: the next one then starts there, not at lastSeq.
+        const startedEmpty = lastLoaded() === 0;
+        const unread = { after: this._unreadEvents.get(sessionId)?.after ?? lastLoaded(), failed: false };
+        this._unreadEvents.set(sessionId, unread);
+        for (let page = 1; ; page += 1) {
             let events = null;
             try {
-                events = await this.transport.getSessionEvents(sessionId, afterSeq > 0 ? afterSeq : undefined, SYNC_PAGE);
+                events = await this.transport.getSessionEvents(sessionId, unread.after > 0 ? unread.after : undefined, SYNC_PAGE);
             } catch (error) {
                 if (isSessionGoneError(error)) {
                     this.handleSessionGone(sessionId);
                     return;
                 }
+                unread.failed = true;
                 throw error;
             }
-            if (!Array.isArray(events) || events.length === 0) return;
-            this.mergeSessionEvents(sessionId, events);
-            if (events.length < SYNC_PAGE || maxPages <= 1) return;
+            const rows = Array.isArray(events) ? events : [];
+            // Without a position the server answers its latest page. A full one
+            // has older events behind it: an empty window takes it and notes
+            // that; one that holds an earlier event is loaded again as a whole.
+            const latestPage = unread.after === 0 && rows.length >= SYNC_PAGE;
+            if (latestPage && !startedEmpty) break;
+            this.batch(() => {
+                this.mergeSessionEvents(sessionId, rows);
+                if (latestPage) this.dispatch({ type: "history/set", sessionId, history: {
+                    ...this.getState().history.bySessionId.get(sessionId), hasOlderEvents: true } });
+            });
+            if (rows.length < SYNC_PAGE) {
+                // A newer read inherited the note and decides for itself.
+                if (this._unreadEvents.get(sessionId) === unread) this._unreadEvents.delete(sessionId);
+                return;
+            }
+            unread.after = Number(rows.at(-1).seq);
+            // A live event overtook this read: go on, or the rest is lost.
+            const overtaken = lastLoaded() > unread.after;
+            if (page >= maxPages && !overtaken) {
+                if (maxPages > 1) break;
+                unread.failed = true;
+                return;
+            }
+            if (page >= Math.max(maxPages, CATCH_UP_SYNC_PAGES)) break;
         }
+        // The load starts at the note and clears it; if it fails, the poll repeats it.
+        unread.failed = true;
         await this.ensureSessionHistory(sessionId, { force: true });
     }
 
@@ -8929,6 +9319,9 @@ export class PilotSwarmUiController {
         if (!sessionId || !Array.isArray(events) || events.length === 0) return 0;
         let merged = 0;
         this.batch(() => {
+            const loaded = this.getState().history.bySessionId.get(sessionId);
+            const history = withOvertakenEvents(loaded, events, sessionId);
+            if (history !== loaded) this.dispatch({ type: "history/set", sessionId, history });
             for (const event of events) {
                 if (this.mergeSessionEvent(sessionId, event)) merged += 1;
             }
@@ -8967,7 +9360,11 @@ export class PilotSwarmUiController {
         }
         this.detachActiveSession();
         this.activeSessionSubscriptionId = sessionId;
+        this.restoreSentPrompts(sessionId);
+        this._liveStreamHeardAt = Date.now();
+        this._silentStreamReadAt = sessionUpdatedAtMs(this.getState().sessions.byId[sessionId]);
         this.activeSessionUnsub = this.transport.subscribeSession(sessionId, (event) => {
+            this._liveStreamHeardAt = Date.now();
             this.queueLiveSessionEvent(sessionId, event);
         }, () => {
             // After a reconnect: read the events missed during the gap.
@@ -9058,7 +9455,14 @@ export class PilotSwarmUiController {
         this.scheduleSessionsRefresh(0);
     }
 
-    async createSession(options = {}) {
+    _formatCreateErrorStatus(error, fallback) {
+        if (isToolsSandboxRefusalCode(error?.code)) {
+            return formatToolsSandboxRefusal(error).summary;
+        }
+        return error?.message || String(error) || fallback;
+    }
+
+    async createSession(options = {}, { _captureError = null } = {}) {
         try {
             const requestOptions = this.applyActiveGroupDefault(options);
             const created = await this.transport.createSession(requestOptions);
@@ -9066,12 +9470,13 @@ export class PilotSwarmUiController {
             await this.openCreatedSession(created, requestOptions);
             return created;
         } catch (error) {
-            this.dispatch({ type: "ui/status", text: error?.message || String(error) || "Failed to create session" });
+            if (_captureError) _captureError.error = error;
+            this.dispatch({ type: "ui/status", text: this._formatCreateErrorStatus(error, "Failed to create session") });
             return null;
         }
     }
 
-    async createSessionForAgent(agentName, options = {}) {
+    async createSessionForAgent(agentName, options = {}, { _captureError = null } = {}) {
         if (typeof this.transport.createSessionForAgent !== "function") {
             throw new Error("Named-agent session creation is not supported by this transport");
         }
@@ -9086,7 +9491,8 @@ export class PilotSwarmUiController {
             await this.openCreatedSession(created, requestOptions);
             return created;
         } catch (error) {
-            this.dispatch({ type: "ui/status", text: error?.message || String(error) || "Failed to create session" });
+            if (_captureError) _captureError.error = error;
+            this.dispatch({ type: "ui/status", text: this._formatCreateErrorStatus(error, "Failed to create session") });
             return null;
         }
     }
@@ -9096,7 +9502,7 @@ export class PilotSwarmUiController {
      * the definition, locked, gives the session its card and how to coordinate it, and asks it to greet the person and ask for
      * the inputs it needs. The model is the one chosen (else the deployment's default). Never throws: a refusal is a status.
      */
-    async createSessionForWorkflow(ref, options = {}) {
+    async createSessionForWorkflow(ref, options = {}, { _captureError = null } = {}) {
         if (typeof this.transport.createSessionForWorkflow !== "function") {
             this.dispatch({ type: "ui/status", text: "This connection cannot make a session for a Workflow." });
             return null;
@@ -9108,13 +9514,15 @@ export class PilotSwarmUiController {
                 ...(options.contextTier ? { contextTier: options.contextTier } : {}),
                 ...(options.groupId ? { groupId: options.groupId } : {}),
                 ...(options.visibility ? { visibility: options.visibility } : {}),
+                ...(options.toolsSandbox ? { toolsSandbox: options.toolsSandbox } : {}),
             });
             const created = await this.transport.createSessionForWorkflow(ref, requestOptions);
             await this.placeCreatedSessionInGroup(created, requestOptions.groupId ?? null);
             await this.openCreatedSession(created, requestOptions);
             return created;
         } catch (error) {
-            this.dispatch({ type: "ui/status", text: error?.message || String(error) || "The session for the Workflow could not be made." });
+            if (_captureError) _captureError.error = error;
+            this.dispatch({ type: "ui/status", text: this._formatCreateErrorStatus(error, "The session for the Workflow could not be made.") });
             return null;
         }
     }
@@ -9705,7 +10113,7 @@ export class PilotSwarmUiController {
      * it. `previousFocus` is threaded from the previous step because that step
      * is deliberately still up, so it cannot be recovered from focus state.
      */
-    async openSessionAgentPicker(options = {}, previousFocusOverride = null) {
+    async openSessionAgentPicker(options = {}, previousFocusOverride = null, defaultError = null) {
         const previousFocus = previousFocusOverride ?? this.getState().ui.focusRegion;
         const dismiss = () => {
             this.dispatch({ type: "ui/modal", modal: null });
@@ -9714,6 +10122,29 @@ export class PilotSwarmUiController {
             }
         };
 
+        const before = fromStep(this.getState().ui.modal);
+        const dialog = before?.kept?.dialog;
+        if (dialog) {
+            this.dispatch({ type: "ui/modal", modal: { ...dialog, ...before, error: null, tab: dialog.tab === "sandbox" ? "sandbox" : null, sessionOptions: options } });
+            await this._resumeSandboxTab();
+            return;
+        }
+        // The answers count only for the last Next, and only while its step is open with the same selection.
+        const asked = this.getState().ui.modal;
+        const isLastNext = this.openQuestion("sessionDialog");
+        const hasLeft = () => !isLastNext() || ["type", "items", "selectedIndex"].some((key) => this.getState().ui.modal?.[key] !== asked?.[key]);
+
+        // The sandboxes load beside the agents.
+        const refused = defaultError ? { force: true, mustChoose: true } : null;
+        let sandbox = null;
+        let isKnown;
+        const sandboxKnown = new Promise((resolve) => { isKnown = resolve; });
+        const sandboxRead = this._readSandboxTab((next) => {
+            sandbox = next;
+            isKnown();
+            this._patchSandboxTab(next);
+        }, { selection: options.toolsSandbox, ...refused });
+
         let agents = [];
         try {
             agents = typeof this.transport.listCreatableAgents === "function"
@@ -9721,6 +10152,7 @@ export class PilotSwarmUiController {
                 : [];
             this.rememberAgentTitles(agents);
         } catch (error) {
+            if (hasLeft()) return;
             // The previous step is deliberately still on screen. If the fetch
             // fails we own dismissing it — otherwise the flow strands on a step
             // whose Enter key has already been consumed.
@@ -9747,7 +10179,11 @@ export class PilotSwarmUiController {
         const allowGeneric = sessionPolicy?.creation?.allowGeneric ?? true;
         if (!Array.isArray(agents)) agents = [];
 
-        if (agents.length === 0 && workflowItems.length === 0) {
+        const hasOnlyGeneric = agents.length === 0 && workflowItems.length === 0;
+        // Without agents, the dialog opens only for a person who has sandboxes. That is one question, or none if they are known to be off.
+        if (hasOnlyGeneric && allowGeneric && this.getState().admin?.sandboxes?.enabled !== false) await Promise.race([sandboxRead, sandboxKnown]);
+        if (hasLeft()) return;
+        if (!defaultError && hasOnlyGeneric && !(allowGeneric && sandbox)) {
             dismiss();
             if (!allowGeneric) {
                 this.dispatch({
@@ -9756,7 +10192,10 @@ export class PilotSwarmUiController {
                 });
                 return;
             }
-            await this.createSession(options);
+            const capture = { error: null };
+            const created = await this.createSession(options, { _captureError: capture });
+            if (created || this.getState().ui.modal || !defaultSandboxRefused(options, capture.error)) return;
+            await this.openSessionAgentPicker(options, previousFocus, capture.error);
             return;
         }
 
@@ -9829,11 +10268,15 @@ export class PilotSwarmUiController {
             ? this._agentPickerSort
             : AGENT_PICKER_DEFAULT_SORT;
         const items = buildAgentPickerItems(catalog, { query: "", sort, usage, genericItem, workflowItems });
+        if (hasLeft()) return;
 
         this.dispatch({
             type: "ui/modal",
             modal: {
                 type: "sessionAgentPicker",
+                ...before,
+                ...(defaultError ? { error: formatToolsSandboxRefusal(defaultError), tab: "sandbox", refused } : {}),
+                ...(sandbox ? { sandbox } : {}),
                 title: workflowItems.length ? "Select an agent or a Workflow for the new session" : "Select agent for new session",
                 catalog,
                 genericItem,
@@ -9854,6 +10297,7 @@ export class PilotSwarmUiController {
             },
         });
         this.dispatch({ type: "ui/status", text: "Select an agent and press Enter" });
+        await this._loadSandboxTabDetail();
     }
 
     async openNewSessionFlow(options = {}) {
@@ -9862,7 +10306,11 @@ export class PilotSwarmUiController {
             : null;
         const allowGeneric = sessionPolicy?.creation?.allowGeneric ?? true;
         if (allowGeneric) {
-            await this.createSession(options);
+            const capture = { error: null };
+            await this.createSession(options, { _captureError: capture });
+            if (defaultSandboxRefused(options, capture.error) && !this.getState().ui.modal) {
+                await this.openSessionAgentPicker(options, null, capture.error);
+            }
             return;
         }
         if (typeof this.transport.listModels === "function") {
@@ -9886,17 +10334,20 @@ export class PilotSwarmUiController {
             return;
         }
 
+        const before = fromStep(this.getState().ui.modal);
+        const shownEffort = supported.includes(before?.kept?.reasoningEffort) ? before.kept.reasoningEffort : selectedEffort;
         const items = supported.map((effort) => ({
             id: effort,
             effort,
             label: effort,
             isDefault: selectedEffort === effort,
         }));
-        const selectedIndex = Math.max(0, items.findIndex((item) => item.id === selectedEffort));
+        const selectedIndex = Math.max(0, items.findIndex((item) => item.id === shownEffort));
         this.dispatch({
             type: "ui/modal",
             modal: {
                 type: "reasoningEffortPicker",
+                ...before,
                 title: sessionOptions?.mode === "switchModel"
                     ? `Switch reasoning for ${modelItem?.modelName || modelItem?.qualifiedName || "model"}`
                     : `Reasoning effort for ${modelItem?.modelName || modelItem?.qualifiedName || "model"}`,
@@ -9933,6 +10384,8 @@ export class PilotSwarmUiController {
             return;
         }
 
+        const before = fromStep(this.getState().ui.modal);
+        const shownTier = supported.includes(before?.kept?.contextTier) ? before.kept.contextTier : selectedTier;
         const items = supported.map((tier) => ({
             id: tier,
             tier,
@@ -9940,11 +10393,12 @@ export class PilotSwarmUiController {
             label: formatContextTierLabel(tier, modelItem?.contextWindowSizes?.[tier]),
             isDefault: selectedTier === tier,
         }));
-        const selectedIndex = Math.max(0, items.findIndex((item) => item.id === selectedTier));
+        const selectedIndex = Math.max(0, items.findIndex((item) => item.id === shownTier));
         this.dispatch({
             type: "ui/modal",
             modal: {
                 type: "contextTierPicker",
+                ...before,
                 title: `Context window for ${modelItem?.modelName || modelItem?.qualifiedName || "model"}`,
                 items,
                 selectedIndex,
@@ -9954,6 +10408,107 @@ export class PilotSwarmUiController {
             },
         });
         this.dispatch({ type: "ui/status", text: "Select a context window and press Enter" });
+    }
+
+    /**
+     * Reads what the tab "Sandbox" of the create-session dialog offers and calls `show` with each new state: loading, ready or
+     * error, or null when this person gets no tab. `force`: also ask when no provider is known, because a default was refused.
+     */
+    async _readSandboxTab(show, { selection = null, mustChoose = false, force = false } = {}) {
+        const isOpen = this.openQuestion("sandboxTab");
+        if (typeof this.transport.listToolsSandboxProfiles !== "function") return;
+        if (!force && this.syncToolsSandboxCapabilities()?.hasManagedProviders === false) return show(null);
+        const wasEnabled = () => this.getState().admin?.sandboxes?.enabled;
+        if (wasEnabled() && !force) show({ status: "loading" });
+        try {
+            // Off: no provider is asked, also for an administrator, whose list of profiles does not depend on the flag.
+            const flag = typeof this.transport.getToolsSandboxDefaults === "function"
+                ? await this.transport.getToolsSandboxDefaults().catch(() => null)
+                : null;
+            if (!isOpen()) return;
+            if (flag?.enabled === true && !force) show({ status: "loading" });
+            const isOff = flag?.enabled === false;
+            const sandboxesRead = !isOff && typeof this.transport.listToolsSandboxes === "function"
+                ? this.transport.listToolsSandboxes({ includeDeleted: false }) : Promise.resolve(null);
+            // Without the flag this list does not matter, and neither does its failure.
+            sandboxesRead.catch(() => {});
+            const profilesRes = isOff ? flag : await this.transport.listToolsSandboxProfiles();
+            if (!isOpen()) return;
+            // The server says whether this person turned "Tool sandboxes" on. No answer counts as off.
+            this._patchAdminSandboxes({ enabled: profilesRes?.enabled ?? null });
+            const sandboxNow = () => this.getState().ui.modal?.sandbox;
+            // A choice that the person made while the list was read again counts.
+            const chosen = () => selectedSandboxChoice(sandboxNow())?.selection ?? selection;
+            if (profilesRes?.enabled !== true) {
+                // Turned off after the person saw or named a sandbox: never the Worker without a word.
+                const wasThere = force || sandboxNow()?.status === "ready" || (chosen() && chosen().kind !== "null");
+                return show(wasThere ? sandboxTabWhenOff(chosen()) : null);
+            }
+            const sandboxes = (await sandboxesRead)?.sandboxes ?? [];
+            if (!isOpen()) return;
+            const profiles = Array.isArray(profilesRes.profiles) ? profilesRes.profiles : [];
+            const defaults = profilesRes.defaults || { deployment: { kind: "null" }, user: null, effective: { kind: "null" } };
+            this._patchAdminSandboxes({ profiles, defaults });
+            show(readySandboxTab({ profiles, sandboxes, defaults, selection: chosen(), mustChoose }));
+            await this._loadSandboxTabDetail();
+        } catch (error) {
+            if (!isOpen()) return;
+            // After a refusal, the dialog still has the list from before.
+            if (this.getState().ui.modal?.sandbox?.status === "ready") return;
+            const refusal = formatToolsSandboxRefusal(error);
+            // A person whose "Tool sandboxes" flag was off at the last answer gets no tab, not even its error.
+            show(wasEnabled() === false || refusal.code === "PORTAL_AUTH_REQUIRED" ? null : { status: "error", error: refusal });
+        }
+    }
+
+    /** Back in the create-session dialog and in "Switch model": the step before, with every choice kept. */
+    backInSessionDialog() {
+        const modal = stepBefore(this.getState().ui.modal);
+        if (modal) this.dispatch({ type: "ui/modal", modal });
+    }
+
+    _patchSandboxTab(sandbox) {
+        const modal = this.getState().ui.modal;
+        if (modal?.type !== "sessionAgentPicker") return;
+        const { sandbox: _before, tab: _tab, ...rest } = modal;
+        this.dispatch({ type: "ui/modal", modal: sandbox ? { ...modal, sandbox } : rest });
+    }
+
+    /** A dialog that comes back reads what it had not finished reading. `modal.refused`: how to read after a refusal, also with Retry. */
+    _resumeSandboxTab() {
+        const { sandbox, sessionOptions, refused } = this.getState().ui.modal;
+        return sandbox?.status === "ready" ? this._loadSandboxTabDetail()
+            : this._readSandboxTab((next) => this._patchSandboxTab(next), { selection: sessionOptions?.toolsSandbox, ...refused });
+    }
+
+    retrySandboxTab() {
+        this._patchSandboxTab({ status: "loading" });
+        return this._resumeSandboxTab();
+    }
+
+    /** `tab`: "agent" or "sandbox". */
+    showSessionDialogTab(tab) {
+        const modal = this.getState().ui.modal;
+        if (modal?.type === "sessionAgentPicker" && modal.sandbox) this.dispatch({ type: "ui/modal", modal: { ...modal, tab } });
+    }
+
+    async selectSandboxTabChoice(id) {
+        const modal = this.getState().ui.modal;
+        if (modal?.type !== "sessionAgentPicker" || !modal.sandbox?.choices?.some((choice) => choice.id === id)) return;
+        // A refusal of the choice before says nothing about this one.
+        const error = isToolsSandboxRefusalCode(modal.error?.code) ? null : modal.error;
+        this.dispatch({ type: "ui/modal", modal: { ...modal, error, sandbox: { ...modal.sandbox, selectedId: id, detail: null } } });
+        await this._loadSandboxTabDetail();
+    }
+
+    /** The folder, the members and the commands of the selected Shared sandbox. */
+    async _loadSandboxTabDetail() {
+        const isOpen = this.openQuestion("sandboxTabDetail", { dialog: true });
+        const { sandboxId } = selectedSandboxChoice(this.getState().ui.modal?.sandbox) ?? {};
+        if (!sandboxId || typeof this.transport.getToolsSandbox !== "function") return;
+        const detail = await this.transport.getToolsSandbox(sandboxId)
+            .then((value) => ({ value }), (error) => ({ error: formatToolsSandboxRefusal(error) }));
+        if (isOpen()) this._patchSandboxTab({ ...this.getState().ui.modal.sandbox, detail });
     }
 
     /**
@@ -11980,6 +12535,7 @@ export class PilotSwarmUiController {
     closeModal() {
         const modal = this.getState().ui.modal;
         if (!modal) return;
+        this._closedDialogs = (this._closedDialogs || 0) + 1;
         this.dispatch({ type: "ui/modal", modal: null });
         if (modal.type === "themePicker" && modal.currentThemeId) {
             this.dispatch({ type: "ui/theme", themeId: modal.currentThemeId });
@@ -12101,6 +12657,13 @@ export class PilotSwarmUiController {
         if (modal.type === "help") {
             const current = Math.max(0, Number(modal.selectedIndex) || 0);
             this.dispatch({ type: "ui/modalSelection", index: Math.max(0, current + delta) });
+            return;
+        }
+        if (modal.type === "sessionAgentPicker" && modal.sandbox && modal.tab === "sandbox") {
+            const choices = modal.sandbox.choices ?? [];
+            const current = choices.findIndex((choice) => choice.id === modal.sandbox.selectedId);
+            const next = current < 0 ? (delta > 0 ? 0 : choices.length - 1) : (current + delta + choices.length) % choices.length;
+            void this.selectSandboxTabChoice(choices[next]?.id);
             return;
         }
         if (!Array.isArray(modal.items) || modal.items.length === 0) return;
@@ -12341,29 +12904,53 @@ export class PilotSwarmUiController {
                 });
                 return;
             }
+            const block = sandboxTabBlock(modal.sandbox);
+            if (block) {
+                this.showSessionDialogTab("sandbox");
+                this.dispatch({ type: "ui/status", text: block });
+                return;
+            }
             const previousFocus = modal.previousFocus;
-            const sessionOptions = modal.sessionOptions || {};
+            const modalSnapshot = { ...modal, error: null };
+            const selection = selectedSandboxChoice(modal.sandbox)?.selection;
+            const sessionOptions = { ...(modal.sessionOptions || {}), ...(selection ? { toolsSandbox: selection } : {}) };
+            // Close immediately (matching main's New session UX for Worker and
+            // happy-path users); reopen with preserved choices and coded refusal if create fails.
             this.dispatch({ type: "ui/modal", modal: null });
             if (previousFocus) {
                 this.setFocus(previousFocus);
             }
+            const capture = { error: null };
+            let created = null;
             if (!item || item.kind === "generic") {
-                await this.createSession(sessionOptions);
-                return;
+                created = await this.createSession(sessionOptions, { _captureError: capture });
+            } else if (item.kind === "workflow") {
+                // Stage 2.3 (P2, D8): a package's Workflow Definition: a session that runs it, on the model chosen in the model step
+                // (else the deployment's default; the card's suggestion is shown, never applied unasked).
+                created = await this.createSessionForWorkflow(item.ref, sessionOptions, { _captureError: capture });
+            } else {
+                created = await this.createSessionForAgent(item.agentName, {
+                    ...sessionOptions,
+                    ...(item.title ? { title: item.title } : {}),
+                    ...(item.splash ? { splash: item.splash } : {}),
+                    ...(item.splashMobile ? { splashMobile: item.splashMobile } : {}),
+                    ...(item.initialPrompt ? { initialPrompt: item.initialPrompt } : {}),
+                }, { _captureError: capture });
             }
-            // Stage 2.3 (P2, D8): a package's Workflow Definition: a session that runs it, on the model chosen in the model step
-            // (else the deployment's default; the card's suggestion is shown, never applied unasked).
-            if (item.kind === "workflow") {
-                await this.createSessionForWorkflow(item.ref, sessionOptions);
-                return;
+            if (!created && capture.error && !this.getState().ui.modal) {
+                const isAboutSandbox = isToolsSandboxRefusalCode(capture.error.code);
+                const refusal = isAboutSandbox || (sessionOptions.toolsSandbox && sessionOptions.toolsSandbox.kind !== "null")
+                    ? formatToolsSandboxRefusal(capture.error)
+                    : { code: null, message: capture.error?.message || "Failed to create session", retryable: false, retryHint: null };
+                const refused = isAboutSandbox ? { force: true, mustChoose: defaultSandboxRefused(sessionOptions, refusal) } : modal.refused;
+                this.dispatch({
+                    type: "ui/modal",
+                    modal: { ...modalSnapshot, error: refusal, tab: isAboutSandbox ? "sandbox" : null, ...(refused ? { refused } : {}) },
+                });
+                if (isAboutSandbox) {
+                    await this._readSandboxTab((next) => this._patchSandboxTab(next), { selection: sessionOptions.toolsSandbox, ...refused });
+                } else await this._resumeSandboxTab();
             }
-            await this.createSessionForAgent(item.agentName, {
-                ...sessionOptions,
-                ...(item.title ? { title: item.title } : {}),
-                ...(item.splash ? { splash: item.splash } : {}),
-                ...(item.splashMobile ? { splashMobile: item.splashMobile } : {}),
-                ...(item.initialPrompt ? { initialPrompt: item.initialPrompt } : {}),
-            });
             return;
         }
         if (modal.type === "logFilter") {
@@ -13669,56 +14256,37 @@ export class PilotSwarmUiController {
                 ? options.eventTypes
                 : undefined;
             if (typeof this.transport.getSessionEventsBefore === "function" && oldestSeq > 0) {
-                history = currentHistory || buildHistoryModel([], { requestedLimit: currentLimit });
-                for (let pageIndex = 0; pageIndex < pagesToLoad; pageIndex += 1) {
-                    const pageOldestSeq = Array.isArray(history?.events) && history.events.length > 0
-                        ? Number(history.events[0]?.seq || 0)
-                        : 0;
-                    if (!history?.hasOlderEvents || pageOldestSeq <= 1) {
-                        history = {
-                            ...history,
-                            hasOlderEvents: false,
-                        };
+                const olderEvents = [];
+                let hasOlderEvents = true;
+                let pageOldestSeq = oldestSeq;
+                let loadedCount = Number(currentHistory.loadedEventCount || 0);
+                for (let pageIndex = 0; pageIndex < pagesToLoad && hasOlderEvents; pageIndex += 1) {
+                    if (loadedCount >= AUTO_HISTORY_EVENT_SOFT_CAP) break;
+                    const page = await this.transport.getSessionEventsBefore(sessionId, pageOldestSeq, pageLimit, eventTypes);
+                    if (!Array.isArray(page) || page.length === 0) {
+                        hasOlderEvents = false;
                         break;
                     }
-                    if (Number(history.loadedEventCount || 0) >= AUTO_HISTORY_EVENT_SOFT_CAP) {
-                        break;
-                    }
-                    const olderEvents = await this.transport.getSessionEventsBefore(sessionId, pageOldestSeq, pageLimit, eventTypes);
-                    if (!Array.isArray(olderEvents) || olderEvents.length === 0) {
-                        history = {
-                            ...history,
-                            hasOlderEvents: false,
-                        };
-                        break;
-                    }
-                    const olderHistory = buildHistoryModel(olderEvents, { requestedLimit: pageLimit });
-                    const combinedEvents = [
-                        ...(olderHistory.events || []),
-                        ...(history?.events || []),
-                    ];
-                    // A page can split an assistant message from its turn
-                    // boundary. Reclassify the combined durable window while
-                    // retaining this visit's preview identity and reasoning.
-                    const existingChatById = new Map((history?.chat || []).map((item) => [item.id, item]));
-                    const combinedHistory = buildHistoryModel(combinedEvents, { requestedLimit: combinedEvents.length });
-                    history = {
-                        ...history,
-                        chat: dedupeChatMessages([
-                            ...combinedHistory.chat.map((item) => ({ ...existingChatById.get(item.id), ...item })),
-                            ...(history?.chat || []).filter((item) => item.liveTurn || item.optimistic),
-                        ]),
-                        activity: [
-                            ...(olderHistory.activity || []),
-                            ...(history?.activity || []),
-                        ],
-                        events: combinedEvents,
-                        lastSeq: history?.lastSeq || history?.events?.[history?.events?.length - 1]?.seq || olderEvents[olderEvents.length - 1]?.seq || 0,
-                        loadedEventLimit: combinedEvents.length,
-                        loadedEventCount: combinedEvents.length,
-                        hasOlderEvents: olderEvents.length >= pageLimit && Number(olderEvents[0]?.seq || 0) > 1,
-                    };
-                    if (!history.hasOlderEvents) break;
+                    olderEvents.unshift(...page);
+                    pageOldestSeq = Number(page[0]?.seq || 0);
+                    loadedCount = currentHistory.events.length + olderEvents.length;
+                    hasOlderEvents = page.length >= pageLimit && pageOldestSeq > 1;
+                }
+                // The session stays live during the reads: merge into the window
+                // as it is now, never write back the one the reads started from.
+                const latest = this.getState().history.bySessionId.get(sessionId);
+                const current = latest?.events ? latest : currentHistory;
+                const currentSeqs = new Set(current.events.map((event) => event.seq));
+                // A window that shares no event with the starting one was loaded
+                // again further on; these pages would leave a hole before it.
+                if (!currentHistory.events.some((event) => Number.isFinite(event.seq) && currentSeqs.has(event.seq))) return;
+                // A page can split an assistant message from its turn boundary;
+                // the merge reclassifies the combined durable window.
+                history = { ...current, hasOlderEvents };
+                if (olderEvents.length > 0) {
+                    history = mergeHistoryEvents(history, [...olderEvents, ...currentHistory.events]);
+                    history.loadedEventLimit = history.events.length;
+                    history.loadedEventCount = history.events.length;
                 }
             } else {
                 const nextLimit = getNextHistoryEventLimit(currentLimit);
@@ -13736,6 +14304,10 @@ export class PilotSwarmUiController {
                     ...buildHistoryModel(events, { requestedLimit: nextLimit }),
                     lastSeq: events[events.length - 1]?.seq || 0,
                 };
+                // Keep what the live stream added during the read.
+                for (const event of this.getState().history.bySessionId.get(sessionId)?.events || []) {
+                    if (event.seq > history.lastSeq) history = appendEventToHistory(history, event);
+                }
             }
             history = preserveNativeTaskProgress(history, this.getState().history.bySessionId.get(sessionId), sessionId);
             this.batch(() => {
@@ -14979,12 +15551,14 @@ export class PilotSwarmUiController {
         if (!confirmed) {
             const session = activeSession;
             const label = session?.title || sessionId.slice(0, 8);
+            const sandboxInfo = selectSessionToolsSandbox(state, sessionId);
+            const sandboxNote = sandboxInfo?.deleteImpactNote ? ` ${sandboxInfo.deleteImpactNote}` : "";
             this.dispatch({
                 type: "ui/modal",
                 modal: {
                     type: "confirm",
                     title: "Delete Session",
-                    message: `Delete session "${label}"? This action cannot be undone.`,
+                    message: `Delete session "${label}"?${sandboxNote} This action cannot be undone.`,
                     confirmLabel: "Delete",
                     action: "deleteSession",
                     sessionId,

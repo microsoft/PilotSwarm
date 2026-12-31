@@ -80,6 +80,10 @@ describe("theme picker UI behavior", () => {
         assertEqual(modal.items.length, listThemes().length, "theme picker should list all shared themes");
         assertEqual(modal.items[modal.selectedIndex]?.id, DEFAULT_THEME_ID, "current theme should be preselected");
         assertNotNull(modal.items.find((theme) => theme.id === "noctis-obscuro"), "theme picker should include Noctis Obscuro");
+        assertNotNull(modal.items.find((theme) => theme.id === "workspace-dark"), "Workspace Dark remains selectable");
+        for (const id of ["clay", "graphite"]) {
+            assertEqual(modal.items.find((theme) => theme.id === id)?.group, "Others", `${id} belongs in Others`);
+        }
 
         // Grouped, then alphabetical INSIDE each group — the portal draws a
         // heading wherever the group changes, so a flat alphabetical sort

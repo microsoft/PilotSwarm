@@ -96,6 +96,7 @@ describe("workspace git: the file call", () => {
             canvasCommands,
         });
         client._started = true;
+        client._toolsSandboxService = { assertSessionNotDetached: async () => {} };
         client._catalog = { recordEvents: async () => {} };
         client.getSessionWorkspace = async () => ({
             workspace: { schema: 1, root: "a", folder: "repo", extra: {} },
@@ -209,6 +210,7 @@ describe("workspace git: the file call", () => {
                 canvasCommands: { runner: "local", allow: ["git"] },
             });
             client._started = true;
+            client._toolsSandboxService = { assertSessionNotDetached: async () => {} };
             client._catalog = { recordEvents: async () => {} };
             client.getSessionWorkspace = async () => ({ workspace: { schema: 1, root: "a", folder: "repo", extra: {} }, path: "/ws/a/repo", defaults: { workingFolder: null, extra: [] } });
             const listed = await client.listSessionWorkspaceFolders("s1");
@@ -409,6 +411,7 @@ describe("workspace git: check out a commit, go back, put the changes back", () 
             canvasCommands: { runner: "local", allow: ["git"] },
         });
         client._started = true;
+        client._toolsSandboxService = { assertSessionNotDetached: async () => {} };
         client._catalog = {
             recordEvents: async (sessionId, rows) => { events.push(...rows); },
             getSession: async () => ({ state, owner: { provider: "dev", subject: "ada", email: "ada@example.test", displayName: "Ada" } }),

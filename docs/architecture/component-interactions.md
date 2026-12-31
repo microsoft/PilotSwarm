@@ -79,6 +79,28 @@ Activity returns:
   → TurnResult { type, content, ... }
 ```
 
+### Worker ↔ Tool sandbox (via a provider)
+
+The tools of a session can run in a [tool sandbox](../sandboxes/architecture.md). Then the
+worker writes each call down before it sends it, and sends it once:
+
+```
+Tool call of a session with a sandbox:
+  provider.acquire(...)                  // starts the compute, or connects to it
+  catalog: record the call and take its lock     // one transaction
+  handle.sandbox.invoke(call)            // sent once
+  catalog: close the call and free its lock      // one transaction
+
+No answer to a write, such as a shell command:
+  handle.sandbox.lookup(call)            // asks, and never sends again
+
+No answer to a plain read:
+  the call fails at once                 // the agent can run it again
+```
+
+The model and the platform tools stay on the worker. A Workflow of the system,
+the Cleanup run, stops and releases the sandboxes.
+
 ### Worker → CMS (direct PG)
 
 ```

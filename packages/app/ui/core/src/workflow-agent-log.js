@@ -241,6 +241,21 @@ function agentSessionRows(events, visitId) {
 }
 
 /**
+ * Why a visit waits before its turn: its session's folder is refused, so the turn is held and its prompt is not recorded yet.
+ * One row, from the latest refusal; none once a turn started or the folder is there again.
+ */
+function heldTurnRow(events, visit) {
+    if (visit.status !== "pending") return [];
+    const last = (Array.isArray(events) ? events : []).filter(event => isRecord(event) && (workflowPromptVisit(event)
+        || ["session.workspace_unavailable", "session.workspace_available", "session.turn_started"].includes(event.eventType)))
+        .reduce((newest, event) => (newest && (newest.seq ?? 0) > (event.seq ?? 0) ? newest : event), null);
+    if (last?.eventType !== "session.workspace_unavailable") return [];
+    const { code, message } = isRecord(last.data) ? last.data : {};
+    return [{ key: `session:${last.sessionId ?? ""}:${last.seq}`, seq: last.seq ?? 0, at: timeOf(last.createdAt), kind: "agent", label: "Waiting",
+        ...workflowLogFold(`For its folder: ${message ?? "it is not available."}${code ? ` (${code})` : ""}`) }];
+}
+
+/**
  * r4 C04 (low): the Log's own words for its agent session's lines. In a node's own Log the node's name and a raw session id
  * say nothing new, and its time limit is a clock: "Agent session started; time limit 08:41:17 PST", with the session linked
  * (`session`: { sessionId, words }, the words of the text that open it). Other lines read as the Whole Workflow Log says them.
@@ -394,7 +409,7 @@ export function workflowAgentNodeLog({ node, events = [], agentSessions = new Ma
         const waiting = Boolean(agentSessionId) && !cut.has(agentSessionId);
         if (waiting) loading = true;
         const agentSessionEvents = agentSessionId && cut.has(agentSessionId) ? cut.get(agentSessionId).get(visit.id) ?? [] : [];
-        const sorted = [...agentSessionRows(agentSessionEvents, visit.id), ...workflowRows(events, runId, visit.id, now)]
+        const sorted = [...agentSessionRows(agentSessionEvents, visit.id), ...heldTurnRow(read.get(agentSessionId), visit), ...workflowRows(events, runId, visit.id, now)]
             .map((row, index) => ({ ...row, order: index }))
             .sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity) || a.order - b.order);
         // The base instructions come before the visit's own prompt (they are what the agent is, the prompt what it is asked).
@@ -461,6 +476,6 @@ export function workflowAgentNodeLog({ node, events = [], agentSessions = new Ma
             older: workflowAgentLogOlder(covered.get(agentSessionId)),
             rows: rows.map(row => ({ ...row, time: row.at === null ? null : workflowNodeClock(row.at, now) })) }] : [];
     });
-    // `more`: older visits are loaded but not shown ("Show older visits"); `partial`: the run's loaded history has no older ones.
-    return { groups, earlier, more: all.length > visits.length, partial: Boolean(node?.partial), loading, note: WORKFLOW_AGENT_LOG_NOTE };
+    // `more`: older visits are loaded but not shown ("Show older visits"); `partial`: the run's loaded history has no older ones; `pruned`: older visits were pruned.
+    return { groups, earlier, more: all.length > visits.length, partial: Boolean(node?.partial), pruned: Boolean(node?.pruned), loading, note: WORKFLOW_AGENT_LOG_NOTE };
 }

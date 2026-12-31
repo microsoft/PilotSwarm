@@ -576,6 +576,7 @@ function normalizeRun(raw, older = null) {
         stop: isRecord(raw.stop) ? raw.stop : null, test: isRecord(raw.test) ? { ...raw.test, interceptions: rows.interceptions } : null,
         terminalState: raw.terminalState ?? null, output: raw.output ?? null, error: raw.error ?? null,
         kvRevision: raw.kvRevision, kv: raw.kv, nodeExecutions: rows.nodeExecutions, inbox: rows.inbox, outbox: rows.outbox,
+        prunedExecutions: Number.isSafeInteger(raw.prunedExecutions) && raw.prunedExecutions > 0 ? raw.prunedExecutions : 0,
         history: runHistoryOf(raw, older, rows),
         // OF-S2-7: the agent node models its start chose, by state id (absent: every agent node uses its session's), and whether the
         // stored choices cannot be read (the read says so; its nodes then fail at spawn in words).
@@ -733,6 +734,9 @@ export function projectWorkflowReadModel(model, { older = null, now = Date.now()
     const history = run?.history;
     if (history?.next?.executions) {
         banners.push({ level: "info", text: "Older visits are not loaded, so counts may be incomplete." });
+    }
+    if (run?.prunedExecutions > 0) {
+        banners.push({ level: "info", text: `Older visits pruned (${run.prunedExecutions.toLocaleString("en-US")})` });
     }
     if (history && !history.openComplete) {
         banners.push({ level: "warning", text: "This Workflow has more open nodes, inputs, deliveries or waiting calls than one read lists (500 of each), so some are not shown." });
@@ -1321,6 +1325,9 @@ function nodeView(node, executions, context) {
             typeof shownVisit?.id === "string" ? context.spawnedModels?.get(shownVisit.id) ?? null : null,
             { unreadable: context.agentModelsUnreadable === true })
         : kind === "decision" ? workflowDecisionModel(context.agentModels?.[node.id] ?? null) : null;
+    const prunedExecutions = Number(context.prunedExecutions ?? 0);
+    const pruned = Boolean(context.complete && prunedExecutions > 0 && runs > list.length);
+    const partial = !context.complete || stalePending || (!(context.complete && prunedExecutions > 0) && runs > list.length);
     const view = {
         ...node, kind, label: workflowNodeLabel(node), state, phase, stateLabel, runs,
         // Workflow Simplified (10, W7): whether the shown graph has a run (a node it did not reach is dimmed), and the
@@ -1328,7 +1335,8 @@ function nodeView(node, executions, context) {
         hasRun: Boolean(context.hasRun), ...(itemCounts ? { itemCounts } : {}),
         ...(binding ? { binding } : {}),
         ...(model ? { model } : {}),
-        partial: !context.complete || stalePending || runs > list.length,
+        partial,
+        pruned,
         outcome: outcome ?? (node.type === "terminal" ? node.outcome : undefined), resultKind,
         result, pending: pending || null, current: pending || latestDone || null, executions: history,
         ...(notReachedView ? { notReached: notReachedView } : {}),
@@ -1464,7 +1472,9 @@ export function projectWorkflow({ definition = null, readModel = null, workflowM
     const context = { run: status, hasRun: status.phase !== "none",
         terminalState: bound && !(replaying && status.terminalState === null && asOf < workflowLastMoment(collected.executions))
             ? status.terminalState ?? run?.terminalState ?? null : null,
-        complete: Boolean(run && bound && run.history.complete), stateless: !bound && runId ? "Not shown on the graph" : undefined, sessionName,
+        complete: Boolean(run && bound && run.history.complete),
+        prunedExecutions: bound ? Number(run?.prunedExecutions ?? 0) : 0,
+        stateless: !bound && runId ? "Not shown on the graph" : undefined, sessionName,
         // Phase 3 I7: a Workflow's number by its id, for the words of a re-run's reused and supplied visits ("Reused from #2").
         numberOf: typeof numberOf === "function" ? numberOf : null,
         // Every open row is listed (R2-UI-7): the branches running now are all known even when older history is not loaded.
@@ -2304,6 +2314,14 @@ const WORKFLOW_EVENT_TEXT = {
             : data.reason === "not_visible"
                 ? { text: `${nodeOf(data)} · agent session not found, so it was not ended · checked again later`, level: "warning" }
                 : { text: `${nodeOf(data)} · ending the agent session failed · trying again`, level: "warning" }),
+    },
+    // The next step begins only when the commands of this one have ended.
+    "workflow.step_waits_for_commands": {
+        short: data => {
+            const tools = Array.isArray(data.tools) ? data.tools.filter(name => typeof name === "string" && name) : [];
+            return { text: `${nodeOf(data)} · done · the next step waits: ${tools.length > 1 ? `${tools.length} commands` : "a command"} of this one still `
+                + `${tools.length > 1 ? "run" : "runs"} in the sandbox`, level: "warning" };
+        },
     },
     // Owner decision Q2: the agent session ended its turn without finishing its step, and was reminded to finish it.
     "workflow.agent_reminded": {

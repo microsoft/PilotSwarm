@@ -1,0 +1,1893 @@
+[
+ {
+  "id": "retention.unlimited",
+  "module": "WorkflowUnlimitedRetention",
+  "config": "retention.unlimited.cfg",
+  "group": "design",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Inv_UnlimitedNeverLimitExceeded",
+   "Inv_ProtectedNeverPruned",
+   "Inv_NoOrphanHelperAndFkClean",
+   "Inv_ExecutionHistoryBounded",
+   "Inv_PrunedRunRefusesStepRerun",
+   "Inv_ReaderPageMonotonic",
+   "Inv_ReplayCount",
+   "Inv_FiniteUnchanged",
+   "Inv_ValidGraph",
+   "Inv_EndFreezesHistory",
+   "Inv_OldExecutionsTrimmed"
+  ],
+  "properties": [],
+  "expected": "PASS",
+  "deadlock": true,
+  "note": "Cross two admission boundaries with racing reads, controls and pins.",
+  "tlc": {
+   "comment": "retention.unlimited (design; expected PASS): Cross two admission boundaries with racing reads, controls and pins.",
+   "spec": "Spec",
+   "constants": {
+    "Unlimited": "TRUE",
+    "Fault": "\"none\"",
+    "Witness": "FALSE",
+    "Mode": "\"live\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_UnlimitedNeverLimitExceeded",
+    "Inv_ProtectedNeverPruned",
+    "Inv_NoOrphanHelperAndFkClean",
+    "Inv_ExecutionHistoryBounded",
+    "Inv_PrunedRunRefusesStepRerun",
+    "Inv_ReaderPageMonotonic",
+    "Inv_ReplayCount",
+    "Inv_FiniteUnchanged",
+    "Inv_ValidGraph",
+    "Inv_EndFreezesHistory",
+    "Inv_OldExecutionsTrimmed"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "retention.finite",
+  "module": "WorkflowUnlimitedRetention",
+  "config": "retention.finite.cfg",
+  "group": "design",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Inv_UnlimitedNeverLimitExceeded",
+   "Inv_ProtectedNeverPruned",
+   "Inv_NoOrphanHelperAndFkClean",
+   "Inv_ExecutionHistoryBounded",
+   "Inv_PrunedRunRefusesStepRerun",
+   "Inv_ReaderPageMonotonic",
+   "Inv_ReplayCount",
+   "Inv_FiniteUnchanged",
+   "Inv_ValidGraph",
+   "Inv_EndFreezesHistory",
+   "Inv_OldExecutionsTrimmed"
+  ],
+  "properties": [],
+  "expected": "PASS",
+  "deadlock": true,
+  "note": "Bounded runs retain every visit and still enforce the cap.",
+  "tlc": {
+   "comment": "retention.finite (design; expected PASS): Bounded runs retain every visit and still enforce the cap.",
+   "spec": "Spec",
+   "constants": {
+    "Unlimited": "FALSE",
+    "Fault": "\"none\"",
+    "Witness": "FALSE",
+    "Mode": "\"live\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_UnlimitedNeverLimitExceeded",
+    "Inv_ProtectedNeverPruned",
+    "Inv_NoOrphanHelperAndFkClean",
+    "Inv_ExecutionHistoryBounded",
+    "Inv_PrunedRunRefusesStepRerun",
+    "Inv_ReaderPageMonotonic",
+    "Inv_ReplayCount",
+    "Inv_FiniteUnchanged",
+    "Inv_ValidGraph",
+    "Inv_EndFreezesHistory",
+    "Inv_OldExecutionsTrimmed"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "retention.test",
+  "module": "WorkflowUnlimitedRetention",
+  "config": "retention.test.cfg",
+  "group": "design",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Inv_UnlimitedNeverLimitExceeded",
+   "Inv_ProtectedNeverPruned",
+   "Inv_NoOrphanHelperAndFkClean",
+   "Inv_ExecutionHistoryBounded",
+   "Inv_PrunedRunRefusesStepRerun",
+   "Inv_ReaderPageMonotonic",
+   "Inv_ReplayCount",
+   "Inv_FiniteUnchanged",
+   "Inv_ValidGraph",
+   "Inv_EndFreezesHistory",
+   "Inv_OldExecutionsTrimmed"
+  ],
+  "properties": [],
+  "expected": "PASS",
+  "deadlock": true,
+  "note": "Dry-runs keep a finite execution budget and all visits.",
+  "tlc": {
+   "comment": "retention.test (design; expected PASS): Dry-runs keep a finite execution budget and all visits.",
+   "spec": "Spec",
+   "constants": {
+    "Unlimited": "TRUE",
+    "Fault": "\"none\"",
+    "Witness": "FALSE",
+    "Mode": "\"test\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_UnlimitedNeverLimitExceeded",
+    "Inv_ProtectedNeverPruned",
+    "Inv_NoOrphanHelperAndFkClean",
+    "Inv_ExecutionHistoryBounded",
+    "Inv_PrunedRunRefusesStepRerun",
+    "Inv_ReaderPageMonotonic",
+    "Inv_ReplayCount",
+    "Inv_FiniteUnchanged",
+    "Inv_ValidGraph",
+    "Inv_EndFreezesHistory",
+    "Inv_OldExecutionsTrimmed"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "retention.unsupported",
+  "module": "WorkflowUnlimitedRetention",
+  "config": "retention.unsupported.cfg",
+  "group": "design",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Inv_UnlimitedNeverLimitExceeded",
+   "Inv_ProtectedNeverPruned",
+   "Inv_NoOrphanHelperAndFkClean",
+   "Inv_ExecutionHistoryBounded",
+   "Inv_PrunedRunRefusesStepRerun",
+   "Inv_ReaderPageMonotonic",
+   "Inv_ReplayCount",
+   "Inv_FiniteUnchanged",
+   "Inv_ValidGraph",
+   "Inv_EndFreezesHistory",
+   "Inv_OldExecutionsTrimmed"
+  ],
+  "properties": [],
+  "expected": "PASS",
+  "deadlock": true,
+  "note": "The compiler rejects an unsupported state in an unlimited plan.",
+  "tlc": {
+   "comment": "retention.unsupported (design; expected PASS): The compiler rejects an unsupported state in an unlimited plan.",
+   "spec": "Spec",
+   "constants": {
+    "Unlimited": "TRUE",
+    "Fault": "\"none\"",
+    "Witness": "FALSE",
+    "Mode": "\"unsupported\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_UnlimitedNeverLimitExceeded",
+    "Inv_ProtectedNeverPruned",
+    "Inv_NoOrphanHelperAndFkClean",
+    "Inv_ExecutionHistoryBounded",
+    "Inv_PrunedRunRefusesStepRerun",
+    "Inv_ReaderPageMonotonic",
+    "Inv_ReplayCount",
+    "Inv_FiniteUnchanged",
+    "Inv_ValidGraph",
+    "Inv_EndFreezesHistory",
+    "Inv_OldExecutionsTrimmed"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "retention.allow-unsupported",
+  "module": "WorkflowUnlimitedRetention",
+  "config": "retention.allow-unsupported.cfg",
+  "group": "fault",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Inv_ValidGraph"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Inv_ValidGraph",
+  "deadlock": true,
+  "note": "The compiler admits an unsupported plan.",
+  "tlc": {
+   "comment": "retention.allow-unsupported (fault; expected VIOLATION:Inv_ValidGraph): The compiler admits an unsupported plan.",
+   "spec": "Spec",
+   "constants": {
+    "Unlimited": "TRUE",
+    "Fault": "\"allow-unsupported\"",
+    "Witness": "FALSE",
+    "Mode": "\"unsupported\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_ValidGraph"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "retention.uncapped-test",
+  "module": "WorkflowUnlimitedRetention",
+  "config": "retention.uncapped-test.cfg",
+  "group": "fault",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Inv_FiniteUnchanged"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Inv_FiniteUnchanged",
+  "deadlock": true,
+  "note": "A virtual-clock test inherits an unlimited budget.",
+  "tlc": {
+   "comment": "retention.uncapped-test (fault; expected VIOLATION:Inv_FiniteUnchanged): A virtual-clock test inherits an unlimited budget.",
+   "spec": "Spec",
+   "constants": {
+    "Unlimited": "TRUE",
+    "Fault": "\"uncapped-test\"",
+    "Witness": "FALSE",
+    "Mode": "\"test\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_FiniteUnchanged"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "retention.pending",
+  "module": "WorkflowUnlimitedRetention",
+  "config": "retention.pending.cfg",
+  "group": "witness",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Wit_PendingAcrossRollover"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Wit_PendingAcrossRollover",
+  "deadlock": true,
+  "note": "Carry a completed but uncollected result across idle rollover.",
+  "tlc": {
+   "comment": "retention.pending (witness; expected VIOLATION:Wit_PendingAcrossRollover): Carry a completed but uncollected result across idle rollover.",
+   "spec": "Spec",
+   "constants": {
+    "Unlimited": "TRUE",
+    "Fault": "\"none\"",
+    "Witness": "TRUE",
+    "Mode": "\"live\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_PendingAcrossRollover"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "retention.drop-tip",
+  "module": "WorkflowUnlimitedRetention",
+  "config": "retention.drop-tip.cfg",
+  "group": "fault",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Inv_ProtectedNeverPruned"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Inv_ProtectedNeverPruned",
+  "deadlock": true,
+  "note": "Drop an open cursor's predecessor during idle rollover.",
+  "tlc": {
+   "comment": "retention.drop-tip (fault; expected VIOLATION:Inv_ProtectedNeverPruned): Drop an open cursor's predecessor during idle rollover.",
+   "spec": "Spec",
+   "constants": {
+    "Unlimited": "TRUE",
+    "Fault": "\"drop-tip\"",
+    "Witness": "FALSE",
+    "Mode": "\"live\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_ProtectedNeverPruned"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "retention.crash",
+  "module": "WorkflowUnlimitedRetention",
+  "config": "retention.crash.cfg",
+  "group": "witness",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Wit_CrashBetweenPruneAndPlanReply"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Wit_CrashBetweenPruneAndPlanReply",
+  "deadlock": true,
+  "note": "After rollover lose both prune replies, retry, read a page and refuse step re-run.",
+  "tlc": {
+   "comment": "retention.crash (witness; expected VIOLATION:Wit_CrashBetweenPruneAndPlanReply): After rollover lose both prune replies, retry, read a page and refuse step re-run.",
+   "spec": "Spec",
+   "constants": {
+    "Unlimited": "TRUE",
+    "Fault": "\"none\"",
+    "Witness": "TRUE",
+    "Mode": "\"live\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_CrashBetweenPruneAndPlanReply"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "retention.beyond",
+  "module": "WorkflowUnlimitedRetention",
+  "config": "retention.beyond.cfg",
+  "group": "witness",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Wit_UnlimitedPassesFiniteCap"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Wit_UnlimitedPassesFiniteCap",
+  "deadlock": true,
+  "note": "Admit a visit beyond the finite cap.",
+  "tlc": {
+   "comment": "retention.beyond (witness; expected VIOLATION:Wit_UnlimitedPassesFiniteCap): Admit a visit beyond the finite cap.",
+   "spec": "Spec",
+   "constants": {
+    "Unlimited": "TRUE",
+    "Fault": "\"none\"",
+    "Witness": "TRUE",
+    "Mode": "\"live\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_UnlimitedPassesFiniteCap"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "retention.limited",
+  "module": "WorkflowUnlimitedRetention",
+  "config": "retention.limited.cfg",
+  "group": "witness",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Wit_FiniteLimit"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Wit_FiniteLimit",
+  "deadlock": true,
+  "note": "The bounded loop still hits its limit.",
+  "tlc": {
+   "comment": "retention.limited (witness; expected VIOLATION:Wit_FiniteLimit): The bounded loop still hits its limit.",
+   "spec": "Spec",
+   "constants": {
+    "Unlimited": "FALSE",
+    "Fault": "\"none\"",
+    "Witness": "TRUE",
+    "Mode": "\"live\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_FiniteLimit"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "retention.finite-limit",
+  "module": "WorkflowUnlimitedRetention",
+  "config": "retention.finite-limit.cfg",
+  "group": "fault",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Inv_UnlimitedNeverLimitExceeded"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Inv_UnlimitedNeverLimitExceeded",
+  "deadlock": true,
+  "note": "Treat unlimited as a finite limit.",
+  "tlc": {
+   "comment": "retention.finite-limit (fault; expected VIOLATION:Inv_UnlimitedNeverLimitExceeded): Treat unlimited as a finite limit.",
+   "spec": "Spec",
+   "constants": {
+    "Unlimited": "TRUE",
+    "Fault": "\"finite-limit\"",
+    "Witness": "FALSE",
+    "Mode": "\"live\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_UnlimitedNeverLimitExceeded"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "retention.stale-scan",
+  "module": "WorkflowUnlimitedRetention",
+  "config": "retention.stale-scan.cfg",
+  "group": "fault",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Inv_ProtectedNeverPruned"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Inv_ProtectedNeverPruned",
+  "deadlock": true,
+  "note": "Ignore a late reference during commit.",
+  "tlc": {
+   "comment": "retention.stale-scan (fault; expected VIOLATION:Inv_ProtectedNeverPruned): Ignore a late reference during commit.",
+   "spec": "Spec",
+   "constants": {
+    "Unlimited": "TRUE",
+    "Fault": "\"stale-scan\"",
+    "Witness": "FALSE",
+    "Mode": "\"live\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_ProtectedNeverPruned"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "retention.new-batch",
+  "module": "WorkflowUnlimitedRetention",
+  "config": "retention.new-batch.cfg",
+  "group": "fault",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Inv_NoOrphanHelperAndFkClean"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Inv_NoOrphanHelperAndFkClean",
+  "deadlock": true,
+  "note": "Delete an unchecked helper's catalog row.",
+  "tlc": {
+   "comment": "retention.new-batch (fault; expected VIOLATION:Inv_NoOrphanHelperAndFkClean): Delete an unchecked helper's catalog row.",
+   "spec": "Spec",
+   "constants": {
+    "Unlimited": "TRUE",
+    "Fault": "\"new-batch\"",
+    "Witness": "FALSE",
+    "Mode": "\"live\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_NoOrphanHelperAndFkClean"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "retention.live-helper",
+  "module": "WorkflowUnlimitedRetention",
+  "config": "retention.live-helper.cfg",
+  "group": "fault",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Inv_NoOrphanHelperAndFkClean"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Inv_NoOrphanHelperAndFkClean",
+  "deadlock": true,
+  "note": "Delete the catalog row of a running helper.",
+  "tlc": {
+   "comment": "retention.live-helper (fault; expected VIOLATION:Inv_NoOrphanHelperAndFkClean): Delete the catalog row of a running helper.",
+   "spec": "Spec",
+   "constants": {
+    "Unlimited": "TRUE",
+    "Fault": "\"live-helper\"",
+    "Witness": "FALSE",
+    "Mode": "\"live\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_NoOrphanHelperAndFkClean"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "retention.keep-link",
+  "module": "WorkflowUnlimitedRetention",
+  "config": "retention.keep-link.cfg",
+  "group": "fault",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Inv_NoOrphanHelperAndFkClean"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Inv_NoOrphanHelperAndFkClean",
+  "deadlock": true,
+  "note": "Leave a dangling predecessor.",
+  "tlc": {
+   "comment": "retention.keep-link (fault; expected VIOLATION:Inv_NoOrphanHelperAndFkClean): Leave a dangling predecessor.",
+   "spec": "Spec",
+   "constants": {
+    "Unlimited": "TRUE",
+    "Fault": "\"keep-link\"",
+    "Witness": "FALSE",
+    "Mode": "\"live\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_NoOrphanHelperAndFkClean"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "retention.lost-count",
+  "module": "WorkflowUnlimitedRetention",
+  "config": "retention.lost-count.cfg",
+  "group": "fault",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Inv_ReplayCount"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Inv_ReplayCount",
+  "deadlock": true,
+  "note": "Lose the prune count on replay.",
+  "tlc": {
+   "comment": "retention.lost-count (fault; expected VIOLATION:Inv_ReplayCount): Lose the prune count on replay.",
+   "spec": "Spec",
+   "constants": {
+    "Unlimited": "TRUE",
+    "Fault": "\"lost-count\"",
+    "Witness": "FALSE",
+    "Mode": "\"live\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_ReplayCount"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "retention.prune-finite",
+  "module": "WorkflowUnlimitedRetention",
+  "config": "retention.prune-finite.cfg",
+  "group": "fault",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Inv_FiniteUnchanged"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Inv_FiniteUnchanged",
+  "deadlock": true,
+  "note": "Apply retention to a finite run.",
+  "tlc": {
+   "comment": "retention.prune-finite (fault; expected VIOLATION:Inv_FiniteUnchanged): Apply retention to a finite run.",
+   "spec": "Spec",
+   "constants": {
+    "Unlimited": "FALSE",
+    "Fault": "\"prune-finite\"",
+    "Witness": "FALSE",
+    "Mode": "\"live\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_FiniteUnchanged"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "retention.skip-can",
+  "module": "WorkflowUnlimitedRetention",
+  "config": "retention.skip-can.cfg",
+  "group": "fault",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Inv_ExecutionHistoryBounded"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Inv_ExecutionHistoryBounded",
+  "deadlock": true,
+  "note": "Do not roll over a full execution.",
+  "tlc": {
+   "comment": "retention.skip-can (fault; expected VIOLATION:Inv_ExecutionHistoryBounded): Do not roll over a full execution.",
+   "spec": "Spec",
+   "constants": {
+    "Unlimited": "TRUE",
+    "Fault": "\"skip-can\"",
+    "Witness": "FALSE",
+    "Mode": "\"live\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_ExecutionHistoryBounded"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "retention.skip-trim",
+  "module": "WorkflowUnlimitedRetention",
+  "config": "retention.skip-trim.cfg",
+  "group": "fault",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Inv_OldExecutionsTrimmed"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Inv_OldExecutionsTrimmed",
+  "deadlock": true,
+  "note": "Leave closed controller executions behind.",
+  "tlc": {
+   "comment": "retention.skip-trim (fault; expected VIOLATION:Inv_OldExecutionsTrimmed): Leave closed controller executions behind.",
+   "spec": "Spec",
+   "constants": {
+    "Unlimited": "TRUE",
+    "Fault": "\"skip-trim\"",
+    "Witness": "FALSE",
+    "Mode": "\"live\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_OldExecutionsTrimmed"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "retention.copy-gap",
+  "module": "WorkflowUnlimitedRetention",
+  "config": "retention.copy-gap.cfg",
+  "group": "fault",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Inv_PrunedRunRefusesStepRerun"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Inv_PrunedRunRefusesStepRerun",
+  "deadlock": true,
+  "note": "Allow copying a pruned source.",
+  "tlc": {
+   "comment": "retention.copy-gap (fault; expected VIOLATION:Inv_PrunedRunRefusesStepRerun): Allow copying a pruned source.",
+   "spec": "Spec",
+   "constants": {
+    "Unlimited": "TRUE",
+    "Fault": "\"copy-gap\"",
+    "Witness": "FALSE",
+    "Mode": "\"live\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_PrunedRunRefusesStepRerun"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "retention.after-stop",
+  "module": "WorkflowUnlimitedRetention",
+  "config": "retention.after-stop.cfg",
+  "group": "fault",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Inv_PrunedRunRefusesStepRerun"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Inv_PrunedRunRefusesStepRerun",
+  "deadlock": true,
+  "note": "Let a late prune change an ended source.",
+  "tlc": {
+   "comment": "retention.after-stop (fault; expected VIOLATION:Inv_PrunedRunRefusesStepRerun): Let a late prune change an ended source.",
+   "spec": "Spec",
+   "constants": {
+    "Unlimited": "TRUE",
+    "Fault": "\"after-stop\"",
+    "Witness": "FALSE",
+    "Mode": "\"live\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_PrunedRunRefusesStepRerun"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "retention.end-freeze",
+  "module": "WorkflowUnlimitedRetention",
+  "config": "retention.end-freeze.cfg",
+  "group": "fault",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Inv_EndFreezesHistory"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Inv_EndFreezesHistory",
+  "deadlock": true,
+  "note": "Change history after an end, even without a reader.",
+  "tlc": {
+   "comment": "retention.end-freeze (fault; expected VIOLATION:Inv_EndFreezesHistory): Change history after an end, even without a reader.",
+   "spec": "Spec",
+   "constants": {
+    "Unlimited": "TRUE",
+    "Fault": "\"after-stop\"",
+    "Witness": "FALSE",
+    "Mode": "\"live\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_EndFreezesHistory"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "retention.inclusive",
+  "module": "WorkflowUnlimitedRetention",
+  "config": "retention.inclusive.cfg",
+  "group": "fault",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Inv_ReaderPageMonotonic"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Inv_ReaderPageMonotonic",
+  "deadlock": true,
+  "note": "Repeat the cursor's visit on the next page.",
+  "tlc": {
+   "comment": "retention.inclusive (fault; expected VIOLATION:Inv_ReaderPageMonotonic): Repeat the cursor's visit on the next page.",
+   "spec": "Spec",
+   "constants": {
+    "Unlimited": "TRUE",
+    "Fault": "\"inclusive\"",
+    "Witness": "FALSE",
+    "Mode": "\"live\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_ReaderPageMonotonic"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "retention.steady",
+  "module": "WorkflowUnlimitedRetention",
+  "config": "retention.steady.cfg",
+  "group": "design",
+  "spec": "LiveSpec",
+  "invariants": [
+   "TypeOK",
+   "Inv_UnlimitedNeverLimitExceeded",
+   "Inv_ProtectedNeverPruned",
+   "Inv_NoOrphanHelperAndFkClean",
+   "Inv_ExecutionHistoryBounded",
+   "Inv_PrunedRunRefusesStepRerun",
+   "Inv_ReaderPageMonotonic",
+   "Inv_ReplayCount",
+   "Inv_FiniteUnchanged",
+   "Inv_ValidGraph",
+   "Inv_EndFreezesHistory",
+   "Inv_OldExecutionsTrimmed"
+  ],
+  "properties": [
+   "Prop_InfiniteProgressBoundedStore"
+  ],
+  "expected": "PASS",
+  "deadlock": true,
+  "note": "A clean serial loop rolls over and returns to one pin and two recent visits.",
+  "tlc": {
+   "comment": "retention.steady (design; expected PASS): A clean serial loop rolls over and returns to one pin and two recent visits.",
+   "spec": "LiveSpec",
+   "constants": {
+    "Unlimited": "TRUE",
+    "Fault": "\"none\"",
+    "Witness": "FALSE",
+    "Mode": "\"live\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_UnlimitedNeverLimitExceeded",
+    "Inv_ProtectedNeverPruned",
+    "Inv_NoOrphanHelperAndFkClean",
+    "Inv_ExecutionHistoryBounded",
+    "Inv_PrunedRunRefusesStepRerun",
+    "Inv_ReaderPageMonotonic",
+    "Inv_ReplayCount",
+    "Inv_FiniteUnchanged",
+    "Inv_ValidGraph",
+    "Inv_EndFreezesHistory",
+    "Inv_OldExecutionsTrimmed"
+   ],
+   "properties": [
+    "Prop_InfiniteProgressBoundedStore"
+   ],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "retention.no-prune",
+  "module": "WorkflowUnlimitedRetention",
+  "config": "retention.no-prune.cfg",
+  "group": "fault",
+  "spec": "LiveSpec",
+  "invariants": [
+   "TypeOK"
+  ],
+  "properties": [
+   "Prop_InfiniteProgressBoundedStore"
+  ],
+  "expected": "LIVENESS:Prop_InfiniteProgressBoundedStore",
+  "deadlock": true,
+  "note": "Rollover alone does not bound the catalog.",
+  "tlc": {
+   "comment": "retention.no-prune (fault; expected LIVENESS:Prop_InfiniteProgressBoundedStore): Rollover alone does not bound the catalog.",
+   "spec": "LiveSpec",
+   "constants": {
+    "Unlimited": "TRUE",
+    "Fault": "\"no-prune\"",
+    "Witness": "FALSE",
+    "Mode": "\"live\""
+   },
+   "invariants": [
+    "TypeOK"
+   ],
+   "properties": [
+    "Prop_InfiniteProgressBoundedStore"
+   ],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "history.serial",
+  "module": "WorkflowRetentionReads",
+  "config": "history.serial.cfg",
+  "group": "design",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "SameOutputs",
+   "SameRoutes",
+   "SameDeadlines",
+   "SameReceipts",
+   "SameRateLimit",
+   "SameAdmissions",
+   "SameCoordinates",
+   "ReceiptBeforeFloor",
+   "ExactFloor",
+   "SameTimeline",
+   "NoMissingRead",
+   "RareOutputReclaimed",
+   "BoundedRows",
+   "ExpiredReclaimed"
+  ],
+  "properties": [],
+  "expected": "PASS",
+  "deadlock": true,
+  "note": "Compare pruned and complete serial histories.",
+  "tlc": {
+   "comment": "history.serial (design; expected PASS): Compare pruned and complete serial histories.",
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"script\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "SameOutputs",
+    "SameRoutes",
+    "SameDeadlines",
+    "SameReceipts",
+    "SameRateLimit",
+    "SameAdmissions",
+    "SameCoordinates",
+    "ReceiptBeforeFloor",
+    "ExactFloor",
+    "SameTimeline",
+    "NoMissingRead",
+    "RareOutputReclaimed",
+    "BoundedRows",
+    "ExpiredReclaimed"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "history.clock",
+  "module": "WorkflowRetentionReads",
+  "config": "history.clock.cfg",
+  "group": "design",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "SameOutputs",
+   "SameRoutes",
+   "SameDeadlines",
+   "SameReceipts",
+   "SameRateLimit",
+   "SameAdmissions",
+   "SameCoordinates",
+   "ReceiptBeforeFloor",
+   "ExactFloor",
+   "SameTimeline",
+   "NoMissingRead",
+   "RareOutputReclaimed",
+   "BoundedRows",
+   "ExpiredReclaimed",
+   "LivePredecessor"
+  ],
+  "properties": [],
+  "expected": "PASS",
+  "deadlock": true,
+  "note": "Admission order protects the failed predecessor despite a backward clock.",
+  "tlc": {
+   "comment": "history.clock (design; expected PASS): Admission order protects the failed predecessor despite a backward clock.",
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"clock\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "SameOutputs",
+    "SameRoutes",
+    "SameDeadlines",
+    "SameReceipts",
+    "SameRateLimit",
+    "SameAdmissions",
+    "SameCoordinates",
+    "ReceiptBeforeFloor",
+    "ExactFloor",
+    "SameTimeline",
+    "NoMissingRead",
+    "RareOutputReclaimed",
+    "BoundedRows",
+    "ExpiredReclaimed",
+    "LivePredecessor"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "history.wall-clock",
+  "module": "WorkflowRetentionReads",
+  "config": "history.wall-clock.cfg",
+  "group": "fault",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "LivePredecessor"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:LivePredecessor",
+  "deadlock": true,
+  "note": "Timestamp order evicts the failed predecessor.",
+  "tlc": {
+   "comment": "history.wall-clock (fault; expected VIOLATION:LivePredecessor): Timestamp order evicts the failed predecessor.",
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"clock\"",
+    "Fault": "\"wall-clock\""
+   },
+   "invariants": [
+    "TypeOK",
+    "LivePredecessor"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "history.rollback",
+  "module": "WorkflowRetentionReads",
+  "config": "history.rollback.cfg",
+  "group": "witness",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Wit_ClockRollback"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Wit_ClockRollback",
+  "deadlock": true,
+  "note": "A failed visit survives pruning after a backward clock step.",
+  "tlc": {
+   "comment": "history.rollback (witness; expected VIOLATION:Wit_ClockRollback): A failed visit survives pruning after a backward clock step.",
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"clock\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_ClockRollback"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "history.receive",
+  "module": "WorkflowRetentionReads",
+  "config": "history.receive.cfg",
+  "group": "design",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "SameOutputs",
+   "SameRoutes",
+   "SameDeadlines",
+   "SameReceipts",
+   "SameRateLimit",
+   "SameAdmissions",
+   "SameCoordinates",
+   "ReceiptBeforeFloor",
+   "ExactFloor",
+   "SameTimeline",
+   "NoMissingRead",
+   "RareOutputReclaimed",
+   "BoundedRows",
+   "ExpiredReclaimed"
+  ],
+  "properties": [],
+  "expected": "PASS",
+  "deadlock": true,
+  "note": "Compare deadline, replay receipt and sender limit across cutoffs.",
+  "tlc": {
+   "comment": "history.receive (design; expected PASS): Compare deadline, replay receipt and sender limit across cutoffs.",
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"receive\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "SameOutputs",
+    "SameRoutes",
+    "SameDeadlines",
+    "SameReceipts",
+    "SameRateLimit",
+    "SameAdmissions",
+    "SameCoordinates",
+    "ReceiptBeforeFloor",
+    "ExactFloor",
+    "SameTimeline",
+    "NoMissingRead",
+    "RareOutputReclaimed",
+    "BoundedRows",
+    "ExpiredReclaimed"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "history.replayed",
+  "module": "WorkflowRetentionReads",
+  "config": "history.replayed.cfg",
+  "group": "witness",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Wit_Retry"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Wit_Retry",
+  "deadlock": true,
+  "note": "A duplicate after pruning receives its original receipt.",
+  "tlc": {
+   "comment": "history.replayed (witness; expected VIOLATION:Wit_Retry): A duplicate after pruning receives its original receipt.",
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"receive\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_Retry"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "history.late-retry",
+  "module": "WorkflowRetentionReads",
+  "config": "history.late-retry.cfg",
+  "group": "witness",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Wit_LateRetry"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Wit_LateRetry",
+  "deadlock": true,
+  "note": "A sender that never heard of its delivery sends again after a day, and receives the original receipt.",
+  "tlc": {
+   "comment": "history.late-retry (witness; expected VIOLATION:Wit_LateRetry): A sender that never heard of its delivery sends again after a day, and receives the original receipt.",
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"receive\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_LateRetry"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "history.rare",
+  "module": "WorkflowRetentionReads",
+  "config": "history.rare.cfg",
+  "group": "witness",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Wit_Rare"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Wit_Rare",
+  "deadlock": true,
+  "note": "A superseded rare output is eventually removed.",
+  "tlc": {
+   "comment": "history.rare (witness; expected VIOLATION:Wit_Rare): A superseded rare output is eventually removed.",
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"script\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_Rare"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "history.unlink",
+  "module": "WorkflowRetentionReads",
+  "config": "history.unlink.cfg",
+  "group": "witness",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Wit_UnlinkedReplay"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Wit_UnlinkedReplay",
+  "deadlock": true,
+  "note": "A redelivery finds its original predecessor after unlink.",
+  "tlc": {
+   "comment": "history.unlink (witness; expected VIOLATION:Wit_UnlinkedReplay): A redelivery finds its original predecessor after unlink.",
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"script\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_UnlinkedReplay"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "history.below",
+  "module": "WorkflowRetentionReads",
+  "config": "history.below.cfg",
+  "group": "witness",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Wit_RetainedBelowFloor"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Wit_RetainedBelowFloor",
+  "deadlock": true,
+  "note": "A pinned visit below the floor still returns its receipt.",
+  "tlc": {
+   "comment": "history.below (witness; expected VIOLATION:Wit_RetainedBelowFloor): A pinned visit below the floor still returns its receipt.",
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"receive\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_RetainedBelowFloor"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "history.delete-script",
+  "module": "WorkflowRetentionReads",
+  "config": "history.delete-script.cfg",
+  "group": "witness",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Wit_Delete"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Wit_Delete",
+  "deadlock": true,
+  "note": "An old script visit leaves the window.",
+  "tlc": {
+   "comment": "history.delete-script (witness; expected VIOLATION:Wit_Delete): An old script visit leaves the window.",
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"script\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_Delete"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "history.delete-wait",
+  "module": "WorkflowRetentionReads",
+  "config": "history.delete-wait.cfg",
+  "group": "witness",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Wit_Delete"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Wit_Delete",
+  "deadlock": true,
+  "note": "An old wait visit leaves the window.",
+  "tlc": {
+   "comment": "history.delete-wait (witness; expected VIOLATION:Wit_Delete): An old wait visit leaves the window.",
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"wait\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_Delete"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "history.delete-decision",
+  "module": "WorkflowRetentionReads",
+  "config": "history.delete-decision.cfg",
+  "group": "witness",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Wit_Delete"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Wit_Delete",
+  "deadlock": true,
+  "note": "An old decision visit leaves the window.",
+  "tlc": {
+   "comment": "history.delete-decision (witness; expected VIOLATION:Wit_Delete): An old decision visit leaves the window.",
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"decision\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_Delete"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "history.delete-send",
+  "module": "WorkflowRetentionReads",
+  "config": "history.delete-send.cfg",
+  "group": "witness",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Wit_Delete"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Wit_Delete",
+  "deadlock": true,
+  "note": "An old send visit leaves the window.",
+  "tlc": {
+   "comment": "history.delete-send (witness; expected VIOLATION:Wit_Delete): An old send visit leaves the window.",
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"send\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_Delete"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "history.delete-receive",
+  "module": "WorkflowRetentionReads",
+  "config": "history.delete-receive.cfg",
+  "group": "witness",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "Wit_Delete"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:Wit_Delete",
+  "deadlock": true,
+  "note": "An old receive visit leaves the window.",
+  "tlc": {
+   "comment": "history.delete-receive (witness; expected VIOLATION:Wit_Delete): An old receive visit leaves the window.",
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"receive\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_Delete"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "history.island",
+  "module": "WorkflowRetentionReads",
+  "config": "history.island.cfg",
+  "group": "fault",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "RareOutputReclaimed"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:RareOutputReclaimed",
+  "deadlock": true,
+  "note": "A missing successor pins an obsolete output forever.",
+  "tlc": {
+   "comment": "history.island (fault; expected VIOLATION:RareOutputReclaimed): A missing successor pins an obsolete output forever.",
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"script\"",
+    "Fault": "\"island\""
+   },
+   "invariants": [
+    "TypeOK",
+    "RareOutputReclaimed"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "history.all",
+  "module": "WorkflowRetentionReads",
+  "config": "history.all.cfg",
+  "group": "fault",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "BoundedRows"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:BoundedRows",
+  "deadlock": true,
+  "note": "Retaining all history exceeds the storage bound.",
+  "tlc": {
+   "comment": "history.all (fault; expected VIOLATION:BoundedRows): Retaining all history exceeds the storage bound.",
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"script\"",
+    "Fault": "\"keep-all\""
+   },
+   "invariants": [
+    "TypeOK",
+    "BoundedRows"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "history.output",
+  "module": "WorkflowRetentionReads",
+  "config": "history.output.cfg",
+  "group": "fault",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "SameOutputs"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:SameOutputs",
+  "deadlock": true,
+  "note": "A rare output disappears before its replacement.",
+  "tlc": {
+   "comment": "history.output (fault; expected VIOLATION:SameOutputs): A rare output disappears before its replacement.",
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"script\"",
+    "Fault": "\"drop-output\""
+   },
+   "invariants": [
+    "TypeOK",
+    "SameOutputs"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "history.route",
+  "module": "WorkflowRetentionReads",
+  "config": "history.route.cfg",
+  "group": "fault",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "SameRoutes"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:SameRoutes",
+  "deadlock": true,
+  "note": "Dropping a rare output changes the next route.",
+  "tlc": {
+   "comment": "history.route (fault; expected VIOLATION:SameRoutes): Dropping a rare output changes the next route.",
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"script\"",
+    "Fault": "\"drop-output\""
+   },
+   "invariants": [
+    "TypeOK",
+    "SameRoutes"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "history.deadline",
+  "module": "WorkflowRetentionReads",
+  "config": "history.deadline.cfg",
+  "group": "fault",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "SameDeadlines"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:SameDeadlines",
+  "deadlock": true,
+  "note": "Dropping the first receive resets its total deadline.",
+  "tlc": {
+   "comment": "history.deadline (fault; expected VIOLATION:SameDeadlines): Dropping the first receive resets its total deadline.",
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"receive\"",
+    "Fault": "\"drop-anchor\""
+   },
+   "invariants": [
+    "TypeOK",
+    "SameDeadlines"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "history.dedupe",
+  "module": "WorkflowRetentionReads",
+  "config": "history.dedupe.cfg",
+  "group": "fault",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "SameReceipts"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:SameReceipts",
+  "deadlock": true,
+  "note": "A consumed input can be accepted twice.",
+  "tlc": {
+   "comment": "history.dedupe (fault; expected VIOLATION:SameReceipts): A consumed input can be accepted twice.",
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"receive\"",
+    "Fault": "\"drop-receipt\""
+   },
+   "invariants": [
+    "TypeOK",
+    "SameReceipts"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "history.undecided",
+  "module": "WorkflowRetentionReads",
+  "config": "history.undecided.cfg",
+  "group": "fault",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "SameReceipts"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:SameReceipts",
+  "deadlock": true,
+  "note": "A message of an undecided send expires, and the send is accepted twice.",
+  "tlc": {
+   "comment": "history.undecided (fault; expected VIOLATION:SameReceipts): A message of an undecided send expires, and the send is accepted twice.",
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"receive\"",
+    "Fault": "\"forget-undecided\""
+   },
+   "invariants": [
+    "TypeOK",
+    "SameReceipts"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "history.expired",
+  "module": "WorkflowRetentionReads",
+  "config": "history.expired.cfg",
+  "group": "fault",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "ExpiredReclaimed"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:ExpiredReclaimed",
+  "deadlock": true,
+  "note": "Expired messages go only together with an old visit.",
+  "tlc": {
+   "comment": "history.expired (fault; expected VIOLATION:ExpiredReclaimed): Expired messages go only together with an old visit.",
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"receive\"",
+    "Fault": "\"only-with-visit\""
+   },
+   "invariants": [
+    "TypeOK",
+    "ExpiredReclaimed"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "history.rate",
+  "module": "WorkflowRetentionReads",
+  "config": "history.rate.cfg",
+  "group": "fault",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "SameRateLimit"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:SameRateLimit",
+  "deadlock": true,
+  "note": "A recently consumed input no longer counts against the sender.",
+  "tlc": {
+   "comment": "history.rate (fault; expected VIOLATION:SameRateLimit): A recently consumed input no longer counts against the sender.",
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"receive\"",
+    "Fault": "\"drop-receipt\""
+   },
+   "invariants": [
+    "TypeOK",
+    "SameRateLimit"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "history.kv",
+  "module": "WorkflowRetentionReads",
+  "config": "history.kv.cfg",
+  "group": "fault",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "NoMissingRead"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:NoMissingRead",
+  "deadlock": true,
+  "note": "An older retained input loses its KV revision.",
+  "tlc": {
+   "comment": "history.kv (fault; expected VIOLATION:NoMissingRead): An older retained input loses its KV revision.",
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"script\"",
+    "Fault": "\"current-only\""
+   },
+   "invariants": [
+    "TypeOK",
+    "NoMissingRead"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "history.zombie",
+  "module": "WorkflowRetentionReads",
+  "config": "history.zombie.cfg",
+  "group": "fault",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "SameAdmissions"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:SameAdmissions",
+  "deadlock": true,
+  "note": "A missing admission receipt permits duplicate entry.",
+  "tlc": {
+   "comment": "history.zombie (fault; expected VIOLATION:SameAdmissions): A missing admission receipt permits duplicate entry.",
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"script\"",
+    "Fault": "\"row-only\""
+   },
+   "invariants": [
+    "TypeOK",
+    "SameAdmissions"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "history.split-floor",
+  "module": "WorkflowRetentionReads",
+  "config": "history.split-floor.cfg",
+  "group": "fault",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "SameAdmissions"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:SameAdmissions",
+  "deadlock": true,
+  "note": "A retry arrives between deletion and a separate floor update.",
+  "tlc": {
+   "comment": "history.split-floor (fault; expected VIOLATION:SameAdmissions): A retry arrives between deletion and a separate floor update.",
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"script\"",
+    "Fault": "\"split-floor\""
+   },
+   "invariants": [
+    "TypeOK",
+    "SameAdmissions"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "history.regress",
+  "module": "WorkflowRetentionReads",
+  "config": "history.regress.cfg",
+  "group": "fault",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "ExactFloor"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:ExactFloor",
+  "deadlock": true,
+  "note": "Releasing an older pin regresses the floor.",
+  "tlc": {
+   "comment": "history.regress (fault; expected VIOLATION:ExactFloor): Releasing an older pin regresses the floor.",
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"receive\"",
+    "Fault": "\"replace-floor\""
+   },
+   "invariants": [
+    "TypeOK",
+    "ExactFloor"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "history.unlinked",
+  "module": "WorkflowRetentionReads",
+  "config": "history.unlinked.cfg",
+  "group": "fault",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "SameCoordinates"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:SameCoordinates",
+  "deadlock": true,
+  "note": "The retry sees a different predecessor after unlink.",
+  "tlc": {
+   "comment": "history.unlinked (fault; expected VIOLATION:SameCoordinates): The retry sees a different predecessor after unlink.",
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"script\"",
+    "Fault": "\"forget-predecessor\""
+   },
+   "invariants": [
+    "TypeOK",
+    "SameCoordinates"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "history.floor-first",
+  "module": "WorkflowRetentionReads",
+  "config": "history.floor-first.cfg",
+  "group": "fault",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "ReceiptBeforeFloor"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:ReceiptBeforeFloor",
+  "deadlock": true,
+  "note": "A floor lookup hides a retained receipt.",
+  "tlc": {
+   "comment": "history.floor-first (fault; expected VIOLATION:ReceiptBeforeFloor): A floor lookup hides a retained receipt.",
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"receive\"",
+    "Fault": "\"floor-first\""
+   },
+   "invariants": [
+    "TypeOK",
+    "ReceiptBeforeFloor"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "history.timeline",
+  "module": "WorkflowRetentionReads",
+  "config": "history.timeline.cfg",
+  "group": "fault",
+  "spec": "Spec",
+  "invariants": [
+   "TypeOK",
+   "SameTimeline"
+  ],
+  "properties": [],
+  "expected": "VIOLATION:SameTimeline",
+  "deadlock": true,
+  "note": "Event-count pruning erases a retained visit's timeline.",
+  "tlc": {
+   "comment": "history.timeline (fault; expected VIOLATION:SameTimeline): Event-count pruning erases a retained visit's timeline.",
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"script\"",
+    "Fault": "\"event-count\""
+   },
+   "invariants": [
+    "TypeOK",
+    "SameTimeline"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ }
+]
