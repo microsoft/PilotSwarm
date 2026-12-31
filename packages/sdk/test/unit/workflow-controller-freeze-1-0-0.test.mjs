@@ -35,6 +35,14 @@ const frozenVersions = {
         "index.ts": "4f0541325c29b30df074c7991df617486be9c6eddffc04dda49071122e9a45f8",
         "runtime.ts": "1d9586a2133907fe8fcc1128b5084571e8a7f6335f76f57d12612dad60326955",
     },
+    "1.3.0": {
+        "index.ts": "1b9abd2590f106d9913ac7c006551a91d731388f0034872469496272ebc5a8d8",
+        "runtime.ts": "b7b4c003c3ffacb4414c7e23e6e6e0beedb57751ca8559fb27a2f9a76828c3cb",
+    },
+    "1.4.0": {
+        "index.ts": "81ba0f861d8bdd43b2c9e891c1bec89ddf08cf2d6e8e9880cb142dc55c9f11bb",
+        "runtime.ts": "c10697ff71b32c6109fbd5c2e4b5ff3e8cb8b5ea37af71f3e9ae4bf1f60ad388",
+    },
 };
 const frozenDir = version => `workflow/controller_${version.replaceAll(".", "_")}`;
 
@@ -116,13 +124,13 @@ for (const [version, hashes] of Object.entries(frozenVersions)) {
     });
 }
 
-test("the registry keeps frozen versions 1.0.0, 1.1.0, 1.2.0 and 1.3.0 is live", () => {
+test("the registry keeps frozen versions through 1.4.0 and 1.5.0 is live", () => {
     const registry = read("workflow/controller-registry.ts");
     const versions = read("workflow/controller-version.ts");
-    assert.match(versions, /^export const WORKFLOW_CONTROLLER_VERSION = "1\.3\.0";$/m);
-    assert.match(versions, /^export const WORKFLOW_CONTROLLER_VERSIONS = \["1\.0\.0", "1\.1\.0", "1\.2\.0", WORKFLOW_CONTROLLER_VERSION\] as const;$/m);
-    assert.match(registry, /import \{ workflowController_1_3_0 \} from "\.\/controller\/index\.js";/);
-    assert.match(registry, /\{ version: WORKFLOW_CONTROLLER_VERSION, handler: workflowController_1_3_0 \}/);
+    assert.match(versions, /^export const WORKFLOW_CONTROLLER_VERSION = "1\.5\.0";$/m);
+    assert.match(versions, /^export const WORKFLOW_CONTROLLER_VERSIONS = \["1\.0\.0", "1\.1\.0", "1\.2\.0", "1\.3\.0", "1\.4\.0", WORKFLOW_CONTROLLER_VERSION\] as const;$/m);
+    assert.match(registry, /import \{ workflowController_1_5_0 \} from "\.\/controller\/index\.js";/);
+    assert.match(registry, /\{ version: WORKFLOW_CONTROLLER_VERSION, handler: workflowController_1_5_0 \}/);
 });
 
 test("frozen and live continue-as-new target the shared latest version; live code has no feature gates", () => {

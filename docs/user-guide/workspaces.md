@@ -21,7 +21,7 @@ deployment. The examples use the reference deployment
 | Root | A named place folders live in, for example `a` (repo clones), `home` (people's folders) or `shared`. Every worker sees a root at the same path |
 | Clone | A git clone of a repo, made for your session and its sub-agents. It lives on a repo server, not on the worker |
 | Your own folder | One folder per person, for your files, notes, agents, skills and instructions. Every session of yours gets it |
-| The shared folder | A folder every person's sessions can read and write |
+| The shared folder | A folder every person's sessions can read and write. A deployment can make it read-only in a tool sandbox |
 
 ## Where a session works
 
@@ -80,6 +80,9 @@ What you get in a clone:
   sandbox copy of the repo: pushes never reach the real upstream, and
   pushes to `main`, `master` and `release/*` are refused.
 
+In a [tool sandbox](../sandboxes/user-guide.md), the move into a clone restarts the sandbox, and only a
+Dedicated sandbox can use a clone.
+
 A sub-agent can work in the same clone or in its own. With `spawn_agent`,
 omitting `workspace` inherits the parent's record and extra folders. Passing an
 object selects that record. `workspace: null` clears the record but still uses
@@ -91,7 +94,8 @@ passes `workspace`.
 **Push before you stop.** A clone that no session uses for a while is
 removed, and uncommitted or unpushed work goes with it. The reference
 deployment waits 7 days by default (the release test stamp: 6 hours).
-Pushed branches stay in the remote.
+Pushed branches stay in the remote. The clone of a session with its own sandbox
+stays as long as the sandbox has a pod.
 
 When a session comes back to a removed clone, it gets a fresh clone at the
 same place, on the default branch. Its next turn tells the agent, once:
@@ -108,6 +112,7 @@ users/<you>/
   AGENTS.md                         instructions for every session of yours
   .github/agents/<name>.agent.md    your agents
   .github/skills/<name>/SKILL.md    your skills
+  .sandbox/<provider>/              what your tool sandboxes write
   anything else                     your files and notes
 ```
 
@@ -124,6 +129,10 @@ users/<you>/
   replaces extra folder `home` while it is set. Your agents, skills and
   instructions do not load then. `get_session_workspace` says so under
   `defaults.skipped`.
+- The folder `.sandbox` in your folder belongs to your tool sandboxes. Each
+  kind of sandbox writes in its own part of it, and loads the skills and agents
+  there. A session on the Worker loads nothing from `.sandbox`
+  ([Tool sandboxes](../sandboxes/user-guide.md#your-home-folder-and-the-folder-sandbox)).
 - A session that uses only the default folders writes no
   `session.workspace_released` event when it goes idle: it holds nothing.
 
@@ -242,7 +251,10 @@ them again. If the file is gone, you get the default view. Drag the line
 between the tree and the file to give either more room.
 
 The agent's next turn is told which files you changed here, so it reads them
-again before relying on what it saw.
+again before relying on what it saw. In a session with a sandbox, this includes a
+save that got no answer: the agent reads that the file may have changed. After more
+than about 5,000 saves between two turns, it reads that there are others before the
+ones that are named.
 
 ### Canvas apps that use your files
 
@@ -271,7 +283,7 @@ turn them on.
 | The session waits, and the workspace shows "unavailable" | The folder could not be reached before the turn. Your message is held, not lost | It retries by itself (after 30 s, 2 min, 5 min, then every 15 min). **Retry now** retries at once |
 | `WORKSPACE_FOLDER_MISSING` | The folder is gone, for example a clone you removed | Make it again, or set another workspace |
 | `WORKSPACE_PATH_INVALID` | The folder is not allowed, for example another person's folder, or a link out of the root | Use your own folder, or a folder you are allowed to use |
-| `WORKSPACE_BUSY` | A background shell or agent task is running, and the change would stop it | Wait for it, or stop it, then ask again |
+| `WORKSPACE_BUSY` | A background shell or agent task is running, and the change would stop it. In a [sandbox](../sandboxes/user-guide.md#changing-the-folders-of-a-session-with-its-own-sandbox), a background command there counts too | Wait for it, or stop it, then ask again |
 | `WORKSPACE_SESSION_NOT_STARTED` | A change from outside reached a session that has not run its first turn | Pass the workspace when you create the session, or set it after the first turn |
 | `WORKSPACE_NOT_MOUNTED` | The deployment's storage is not reachable from this worker | It retries by itself; tell the deployment's admins if it lasts |
 | The agent says your own folder is not available | A session with no workspace could not reach your folder. The turn ran anyway, in a temporary folder on the worker | Files written in that turn are not kept. Ask again later for work that needs your folder |

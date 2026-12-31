@@ -18,6 +18,7 @@ import {
     selectOutboxOverlayLines,
     selectTranscriptBlocks,
 } from "../src/index.js";
+import { driveSession, elapse } from "../../../../sdk/test/helpers/orchestration-clock.mjs";
 
 const SID = "s-fifo-1";
 
@@ -471,4 +472,22 @@ test("11. portal SSR renders the fifo-overflow system notice and undelivered out
     assert.match(html, /data-phase="undelivered"/);
     assert.match(html, /data-testid="dismiss-undelivered"/);
     assert.match(html, /Not delivered/);
+});
+
+test("a prompt that a session dropped because it was told to end is not delivered in the sender's outbox and transcript (issue #594)", async () => {
+    const { controller, store, outbox } = makeControllerHarness();
+    const item = controller.buildOutboxItem("one more thing", "queued");
+    controller.setSessionOutboxItems(SID, [item]);
+    // The event is the one that the real orchestration records.
+    const run = await driveSession([
+        { type: "cmd", cmd: "done", id: "stop", args: {} }, elapse(2_000), { prompt: item.text, clientMessageIds: item.clientMessageIds }, elapse(100_000),
+    ], { start: { subAgents: [{ orchId: "session-child-a", sessionId: "child-a", task: "helper", status: "running" }] } });
+    const events = run.events.filter((event) => event.eventType === "session.fifo_overflow").map((event, index) => evt(10 + index, event.eventType, event.data));
+    assert.equal(events.length, 1);
+    controller.mergeSessionEvent(SID, events[0]);
+    assert.equal(outbox()[0].phase, "undelivered");
+    const [block] = selectOutboxOverlayBlocks(store.getState(), 100).blocks;
+    assert.equal(block.phaseLabel, "Not delivered");
+    assert.match(block.notice, /session-ending/);
+    assert.match(flattenChatLines(buildHistoryModel(events)), /1 message refused by the session queue \(session-ending\)/);
 });

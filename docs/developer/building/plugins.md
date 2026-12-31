@@ -169,8 +169,8 @@ Agents are defined as Markdown files with YAML frontmatter. The frontmatter decl
 | `title` | string | No | Display name in session lists. Falls back to capitalized `name` + " Agent". |
 | `parent` | string | No | Parent system agent's `id`. Makes this agent a child spawned by the parent. |
 | `splash` | string | No | Optional splash banner text shown in the portal when the session is selected. |
-| `initialPrompt` | string | No | First prompt sent when a system agent is created. |
-| `initialRequiredTool` | string | No | Schema-v3 contract requiring this declared tool to execute during the initial turn. PilotSwarm corrects once, then fails closed. |
+| `initialPrompt` | string | No | First prompt sent when a system agent is created. It comes again after an error or a Stop, until a turn has completed it. |
+| `initialRequiredTool` | string | No | Schema-v3 contract requiring this declared tool to execute during the initial turn. PilotSwarm corrects once, then fails closed. For `cron` and `cron_at`, a schedule must be set at the end of the turn. |
 
 ### Example Agent File
 

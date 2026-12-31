@@ -49,6 +49,12 @@ Everything above the seam holds **one credential: the deployment URL** (plus a
 bearer token on Entra deployments). Everything below it holds database
 credentials and lives inside the deployment boundary.
 
+**One more place can sit below the workers.** The tools of a session run on the
+worker, or in a [tool sandbox](../sandboxes/architecture.md) that a provider of the host
+makes. A sandbox is no surface and no backend: PilotSwarm gives it no database
+credentials, and it needs no access to PilotSwarm. The workers and the portal
+server open the connection to it.
+
 ## The seam itself
 
 The contract's single source of truth is the **operations table**

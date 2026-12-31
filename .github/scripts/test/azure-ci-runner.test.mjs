@@ -137,23 +137,25 @@ test('the machine accepts exactly the workflows that sign in to Azure, registers
 
 test('the machine\'s OS updates cannot cut a running job', () => {
   const setup = runnerFile('setup.sh');
-  // 1. The updater restarts none of the three services a job depends on.
-  for (const service of ['pilotswarm-ci-runner', 'docker', 'containerd']) {
-    assert(setup.includes(`$nrconf{override_rc}{qr(^${service}\\.service$)} = 0;`), service);
+  // 1. The updater restarts none of the three services a job depends on, and not the service that starts the updater.
+  const rules = setup.match(/^cat > \/etc\/needrestart\/conf\.d\/pilotswarm-ci-runner\.conf <<'NEEDRESTART'\n([^]*?)\nNEEDRESTART$/m)[1].split('\n');
+  for (const service of ['pilotswarm-ci-runner', 'docker', 'containerd', 'pilotswarm-ci-runner-maintenance']) {
+    assert(rules.includes(`$nrconf{override_rc}{qr(^${service}\\.service$)} = 0;`), service);
   }
-  assert.match(setup, /cat > \/etc\/needrestart\/conf\.d\/pilotswarm-ci-runner\.conf <<'NEEDRESTART'/);
   // 2. The daily update is skipped while a job runs: the condition fails when a job's worker process exists.
   assert.match(setup, /cat > \/etc\/systemd\/system\/apt-daily-upgrade\.service\.d\/pilotswarm-ci-runner\.conf <<'DROPIN'/);
-  assert(setup.includes(`ExecCondition=/bin/sh -c '! /usr/bin/pgrep -u runner -f "Runner\\.Worker" >/dev/null'`));
+  // Two backslashes: systemd reads them as one. A single one before the dot makes it log a warning on every load.
+  assert(setup.includes(`ExecCondition=/bin/sh -c '! /usr/bin/pgrep -u runner -f "Runner\\\\.Worker" >/dev/null'`));
   // 3. A timer runs the maintenance script, which updates and reboots only while the runner is idle.
-  assert.match(setup, /^ExecStart=\$HOOKS\/maintenance\.sh$/m);
+  // An update that is started in the meantime begins after the script, so not between its check and its reboot.
+  assert.match(setup, /^Before=apt-daily-upgrade\.service\n\[Service\]\nType=oneshot\nExecStart=\$HOOKS\/maintenance\.sh$/m);
   assert.match(setup, /^OnUnitActiveSec=15min$/m);
   assert.match(setup, /^systemctl enable --now pilotswarm-ci-runner-maintenance\.timer$/m);
 });
 
 // The maintenance script has fixed absolute paths, like the hook. Copy it with
 // those paths pointed at recording stand-ins.
-function maintenanceFixture(t, { jobRunning = [], rebootPending = false } = {}) {
+function maintenanceFixture(t, { jobRunning = [], rebootPending = false, updateState = 'inactive' } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'ci-runner-maintenance-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const calls = join(root, 'calls');
@@ -170,7 +172,7 @@ function maintenanceFixture(t, { jobRunning = [], rebootPending = false } = {}) 
   const paths = {
     REBOOT_FLAG: join(root, 'reboot-required'),
     PGREP: script('pgrep', `echo "pgrep $*" >> "${calls}"\nanswer="$(head -1 "${answers}")"; sed -i.bak 1d "${answers}"\n[ "$answer" = yes ]`),
-    SYSTEMCTL: script('systemctl', `echo "systemctl $*" >> "${calls}"`),
+    SYSTEMCTL: script('systemctl', `echo "systemctl $*" >> "${calls}"\nif [ "$1" = is-active ]; then echo ${updateState}; fi`),
     LOGGER: script('logger', `echo "logger $*" >> "${calls}"`),
   };
   if (rebootPending) writeFileSync(paths.REBOOT_FLAG, '');
@@ -186,30 +188,38 @@ function maintenanceFixture(t, { jobRunning = [], rebootPending = false } = {}) 
 }
 
 test('maintenance installs OS updates and reboots only while no job runs', t => {
+  const asked = 'systemctl is-active apt-daily-upgrade.service';
   // A job is running: nothing happens.
   const busy = maintenanceFixture(t, { jobRunning: [true], rebootPending: true });
   assert.equal(busy.status, 0, busy.output);
-  assert.deepEqual(busy.calls, ['pgrep -u runner -f Runner\\.Worker']);
+  assert.deepEqual(busy.calls, [asked, 'pgrep -u runner -f Runner\\.Worker']);
 
-  // Idle, no reboot pending: the daily update is started, and nothing else.
+  // Idle, no reboot pending: the daily update is started, and nothing else. The script does not wait for it: the
+  // updater can restart services, and a service that waits for the updater would block it for good.
   const idle = maintenanceFixture(t);
   assert.equal(idle.status, 0, idle.output);
-  assert.deepEqual(idle.calls.filter(call => call.startsWith('systemctl')), ['systemctl start apt-daily-upgrade.service']);
+  assert.deepEqual(idle.calls.filter(call => call.startsWith('systemctl')), [asked, 'systemctl start --no-block apt-daily-upgrade.service']);
 
-  // Idle with a pending reboot: stop taking jobs, then reboot.
+  // Idle with a pending reboot: stop taking jobs, then reboot. The next update waits until after the reboot.
   const reboot = maintenanceFixture(t, { rebootPending: true });
   assert.equal(reboot.status, 0, reboot.output);
   assert.deepEqual(reboot.calls.filter(call => !call.startsWith('pgrep')), [
-    'systemctl start apt-daily-upgrade.service',
+    asked,
     'logger -t pilotswarm-ci-runner OS updates need a reboot and the runner is idle. Rebooting.',
     'systemctl stop pilotswarm-ci-runner.service',
     'systemctl reboot',
   ]);
 
-  // A job that starts while the update is being installed keeps the machine up.
-  const arrived = maintenanceFixture(t, { jobRunning: [false, true], rebootPending: true });
-  assert.equal(arrived.status, 0, arrived.output);
-  assert.deepEqual(arrived.calls.filter(call => call.startsWith('systemctl')), ['systemctl start apt-daily-upgrade.service']);
+  // An update is being installed, or its state cannot be read: no second start, and no reboot in the middle of it.
+  for (const updateState of ['activating', 'deactivating', '']) {
+    const updating = maintenanceFixture(t, { updateState, rebootPending: true });
+    assert.equal(updating.status, 0, updating.output);
+    assert.deepEqual(updating.calls, [asked], updateState);
+  }
+
+  // The last update failed: the next one is still tried.
+  const failed = maintenanceFixture(t, { updateState: 'failed' });
+  assert(failed.calls.includes('systemctl start --no-block apt-daily-upgrade.service'));
 });
 
 // The hook has fixed absolute paths. For a test, copy it with those paths
@@ -228,10 +238,11 @@ function hookFixture(t) {
   // many more times the OS update reports that it is still being installed.
   const containers = join(root, 'containers');
   const updating = join(root, 'updating');
+  const updateStart = join(root, 'update-start');
   const paths = { ALLOWED: join(root, 'allowed-workflows'), WORK_ROOT: join(root, 'work'), TMP_ROOT: join(root, 'tmp'),
-    PKILL: stub('pkill'), LOGGER: stub('logger'), SLEEP: stub('sleep'),
+    PKILL: stub('pkill'), LOGGER: stub('logger'), SLEEP: stub('sleep'), UPTIME: join(root, 'uptime'),
     DOCKER: stub('docker', `if [ "$1" = ps ]; then cat "${containers}" 2>/dev/null; fi`),
-    SYSTEMCTL: stub('systemctl', `left="$(cat "${updating}" 2>/dev/null || echo 0)"; if [ "$left" -gt 0 ]; then echo $((left - 1)) > "${updating}"; echo activating; else echo inactive; fi`) };
+    SYSTEMCTL: stub('systemctl', `if [ "$*" = 'show --property=InactiveExitTimestampMonotonic --value apt-daily-upgrade.service' ]; then cat "${updateStart}"; exit; fi; left="$(cat "${updating}" 2>/dev/null || echo 0)"; if [ "$left" -gt 0 ]; then echo $((left - 1)) > "${updating}"; echo activating; else echo inactive; fi`) };
   let text = runnerFile('job-hook.sh');
   for (const [name, value] of Object.entries(paths)) {
     assert.match(text, new RegExp(`^${name}=/.+$`, 'm'));
@@ -249,10 +260,13 @@ function hookFixture(t) {
     writeFileSync(join(paths.TMP_ROOT, 'left-file'), 'left behind');
     writeFileSync(calls, '');
   };
-  const run = (mode, env = {}, { goneFolder = false, leftContainers = '', updateChecks = 0 } = {}) => {
+  const run = (mode, env = {}, { goneFolder = false, leftContainers = '', updateChecks = 0, uptime = '9000.50 100.00', updateStarted = '8990000000' } = {}) => {
     seed();
     writeFileSync(containers, leftContainers);
     writeFileSync(updating, String(updateChecks));
+    // Seconds since the machine started, and the microsecond at which the update started.
+    writeFileSync(paths.UPTIME, `${uptime}\n`);
+    writeFileSync(updateStart, `${updateStarted}\n`);
     // The runner program may start the hook from any folder, also one that no longer exists.
     const cwd = mkdtempSync(join(root, 'start-'));
     const result = spawnSync('bash', ['-c', `${goneFolder ? 'rmdir "$PWD"; ' : ''}exec bash "$0" "$@"`, hook, ...(mode ? [mode] : [])], { encoding: 'utf8', cwd,
@@ -294,13 +308,45 @@ test('before a job, the hook waits while the machine installs OS updates', t => 
   const waited = f.run('started', { GITHUB_WORKFLOW_REF: 'owner/repository/.github/workflows/tests.yml@refs/heads/main' }, { updateChecks: 2 });
   assert.equal(waited.status, 0, waited.output);
   assert.match(waited.output, /The runner machine is installing OS updates\. This job waits until that is done\./);
-  const order = waited.calls.split('\n').filter(call => /^(systemctl|sleep|docker ps)/.test(call));
+  assert.doesNotMatch(waited.output, /::warning::/);
+  const order = waited.calls.split('\n').filter(call => /^(systemctl is-active|sleep|docker ps)/.test(call));
   assert.deepEqual(order, ['systemctl is-active apt-daily-upgrade.service', 'sleep 10', 'systemctl is-active apt-daily-upgrade.service', 'sleep 10',
     'systemctl is-active apt-daily-upgrade.service', 'docker ps --all --quiet']);
   // A refused job does not wait and does not ask.
   const refused = f.run('started', { GITHUB_WORKFLOW_REF: 'owner/repository/.github/workflows/tests.yml@refs/heads/feature' }, { updateChecks: 2 });
   assert.equal(refused.status, 1);
   assert.doesNotMatch(refused.calls, /systemctl|sleep/);
+});
+
+test('before a job, the hook does not wait for an OS update that looks stuck, and says so', t => {
+  const f = hookFixture(t);
+  const start = (updateStarted, updateChecks) => {
+    const result = f.run('started', { GITHUB_WORKFLOW_REF: 'owner/repository/.github/workflows/tests.yml@refs/heads/main' },
+      { updateChecks, uptime: '9000.50 100.00', updateStarted });
+    assert.equal(result.status, 0, result.output);
+    assert.match(result.calls, /^docker system prune/m);
+    return { ...result, sleeps: result.calls.split('\n').filter(call => call === 'sleep 10').length };
+  };
+  const stuck = /^::warning::The OS update of the runner machine has been running for more than 60 minutes and looks stuck\. This job does not wait for it\. Check apt-daily-upgrade\.service on the machine\.$/m;
+
+  // Started 3,601 seconds ago: the job starts at once, with a warning in its log and in the machine's log.
+  const old = start('5399000000', 500);
+  assert.equal(old.sleeps, 0);
+  assert.match(old.output, stuck);
+  assert.match(old.calls, /^logger -t pilotswarm-ci-runner The OS update of the runner machine/m);
+
+  // Exactly one hour is not stuck yet. An unknown start is never called stuck.
+  for (const recent of ['5400000000', '', '0', 'n/a']) {
+    const waited = start(recent, 3);
+    assert.equal(waited.sleeps, 3, recent);
+    assert.doesNotMatch(waited.output, /::warning::/, recent);
+  }
+
+  // An update that goes on and on: the job waits 30 minutes at most, then starts with a warning.
+  const long = start('8990000000', 500);
+  assert.equal(long.sleeps, 180);
+  assert.doesNotMatch(long.output, stuck);
+  assert.match(long.output, /^::warning::The runner machine is still installing OS updates after 30 minutes\. This job starts now\.$/m);
 });
 
 test('before a job, the hook refuses every other workflow and stops the job so that no step can run', t => {

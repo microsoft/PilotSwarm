@@ -1,0 +1,22 @@
+{
+  "WorkflowRetentionReads": {
+    "indent": 4,
+    "constants": [
+      "Kind",
+      "Fault"
+    ],
+    "lists": "block",
+    "deadlockFirst": false
+  },
+  "WorkflowUnlimitedRetention": {
+    "indent": 4,
+    "constants": [
+      "Unlimited",
+      "Fault",
+      "Witness",
+      "Mode"
+    ],
+    "lists": "block",
+    "deadlockFirst": false
+  }
+}

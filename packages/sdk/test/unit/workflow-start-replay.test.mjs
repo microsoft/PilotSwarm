@@ -26,7 +26,7 @@ function hostWith(pinnedBy, { yaml = null, running = 0, requests = false } = {})
             yaml: revision === 1 && yaml ? yaml : YAML(revision * 10) }; },
         newestValidRevision: async () => { reads.push(["newest"]); return 2; },
         listWorkflows: async () => [{ workflowSessionId: "w-earlier", revision: 1 }, { workflowSessionId: "w-later", revision: 2 }],
-        runningChildren: async (_owner, exclude) => { reads.push(exclude === undefined ? ["budget"] : ["budget", "own claim excluded"]); return running; },
+        startBudget: async (_owner, exclude) => { reads.push(exclude === undefined ? ["budget"] : ["budget", "own claim excluded"]); return { running }; },
         nestingLevel: async () => 0,
     };
     // PRS-002: these sessions are in no Workflow (the definitions guard reads the lineage first).

@@ -17,6 +17,7 @@
  */
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { CustomAgentConfig } from "@github/copilot-sdk";
 import type { RepoScan } from "./workspace-check.js";
@@ -127,6 +128,29 @@ export function parseRepoAgentFile(file: string, content: string): { ok: true; a
     };
 }
 
+const SHELL = ["bash", "read_bash", "stop_bash", "list_bash"];
+const EDIT = ["create", "edit", "apply_patch"];
+const SEARCH = ["grep", "rg", "glob"];
+/**
+ * The names that an agent file may use for a group of tools, in lower case, and the tools that Copilot CLI 1.0.112 gives such an
+ * agent. Measured with models of both tool families: GPT models have `apply_patch` and `rg` where others have `create`, `edit` and
+ * `grep`. See https://docs.github.com/en/copilot/reference/custom-agents-configuration#tool-aliases. `agent` and `todo` are left out.
+ */
+const CLI_TOOL_GROUPS: Readonly<Record<string, readonly string[]>> = {
+    execute: SHELL, shell: SHELL, bash: SHELL, runcommands: SHELL,
+    read: ["view"], notebookread: ["view"],
+    edit: EDIT, multiedit: EDIT, write: EDIT, notebookedit: EDIT, create: ["create", "apply_patch"], editfiles: ["edit", "apply_patch"],
+    search: SEARCH, codebase: SEARCH, grep: ["grep", "rg"],
+    web: ["web_fetch"], webfetch: ["web_fetch"],
+};
+
+/** The real names for one entry of an agent's tool list. `*` is every tool that a group names. */
+function cliToolNames(entry: string): readonly string[] {
+    if (entry === "*") return [...new Set(Object.values(CLI_TOOL_GROUPS).flat())];
+    const name = entry.toLowerCase();
+    return Object.hasOwn(CLI_TOOL_GROUPS, name) ? CLI_TOOL_GROUPS[name] : [name];
+}
+
 export interface RepoAdoptionInput {
     scan: RepoScan | undefined;
     adopt: WorkspaceAdopt | undefined;
@@ -138,6 +162,8 @@ export interface RepoAdoptionInput {
     sessionModel: string;
     /** PilotSwarm's own tool names. A native child cannot call them, so repo agents never list them. */
     pilotswarmToolNames: ReadonlySet<string>;
+    /** In a sandbox: the built-in tools that this session has. The CLI knows no group names for them, so they become real names. */
+    sandboxBuiltInTools?: ReadonlySet<string>;
     /** Names that win a collision: the native profiles, the CLI's built-in agents, the worker's loaded agents. */
     reservedAgentNames: ReadonlySet<string>;
 }
@@ -179,18 +205,24 @@ export function resolveRepoAdoption(input: RepoAdoptionInput): RepoAdoption {
             }
             const dropped: string[] = [];
             let tools: string[] | undefined;
-            if (agent.tools !== undefined) {
+            // Without a list, the CLI gives an agent every tool.
+            const listed = agent.tools ?? (input.sandboxBuiltInTools ? ["*"] : undefined);
+            if (listed !== undefined) {
                 tools = [];
-                for (const tool of agent.tools) {
+                for (const tool of listed) {
                     if (tool.includes("/")) dropped.push(`${tool} (MCP tool)`);
                     else if (input.pilotswarmToolNames.has(tool)) dropped.push(`${tool} (PilotSwarm tool)`);
-                    else tools.push(tool);
+                    else if (input.sandboxBuiltInTools) {
+                        const real = cliToolNames(tool).filter((name) => input.sandboxBuiltInTools!.has(name));
+                        if (real.length === 0) dropped.push(`${tool} (not in this sandbox)`);
+                        tools.push(...real.filter((name) => !tools!.includes(name)));
+                    } else tools.push(tool);
                 }
                 // Never pass []: the CLI reads it as "no tools".
                 if (tools.length === 0) {
                     skipped.push({
                         kind: "agent", file, name: agent.name,
-                        reason: agent.tools.length === 0 ? "the agent lists no tools" : `no usable tools: ${dropped.join(", ")}`,
+                        reason: listed.length === 0 ? "the agent lists no tools" : `no usable tools: ${dropped.join(", ")}`,
                     });
                     continue;
                 }
@@ -238,8 +270,20 @@ export function resolveRepoAdoption(input: RepoAdoptionInput): RepoAdoption {
 
 /** Two reports name the same agents, skills and skips, from every source. */
 export function sameAdoption(a: WorkspaceAdoptionReport, b: WorkspaceAdoptionReport): boolean {
-    const key = (r: WorkspaceAdoptionReport) => JSON.stringify([r.agents, r.skills, r.skipped, r.personal ?? null, r.loaded ?? null]);
+    const key = (r: WorkspaceAdoptionReport) => JSON.stringify([r.agents, r.skills, r.skipped, r.personal ?? null, r.loaded ?? null, ...(r.sandbox ? [r.sandbox] : [])]);
     return key(a) === key(b);
+}
+
+/** In a session with a sandbox (`agents` null: it has no native tasks): the report, and with it the note for the agent, names only what the session can really use. */
+export function keepOfferedAdoption(report: WorkspaceAdoptionReport, agents: ReadonlySet<string> | null, skills: ReadonlyMap<string, AdoptionSourceKind>): void {
+    for (const [kind, list] of [["repo", report], ["personal", report.personal], ["loaded", report.loaded], ["sandbox", report.sandbox]] as const) {
+        if (!list) continue;
+        for (const name of list.agents) {
+            if (!agents?.has(name)) report.skipped.push({ kind: "agent", file: name, name, reason: agents ? "this session has none of its tools in the sandbox" : "this session cannot run native tasks", ...(kind === "repo" ? {} : { source: kind }) });
+        }
+        list.agents = list.agents.filter((name) => agents?.has(name));
+        list.skills = [...skills].filter(([, from]) => from === kind).map(([name]) => name).sort();
+    }
 }
 
 /** Each source's names, with how the note calls it. */
@@ -248,13 +292,15 @@ function adoptedGroups(report: WorkspaceAdoptionReport): Array<{ label: string; 
         { label: "Repo", agents: report.agents, skills: report.skills },
         { label: "Your own", agents: report.personal?.agents ?? [], skills: report.personal?.skills ?? [] },
         { label: "Loaded", agents: report.loaded?.agents ?? [], skills: report.loaded?.skills ?? [] },
+        { label: "Sandbox folder", agents: report.sandbox?.agents ?? [], skills: report.sandbox?.skills ?? [] },
     ];
 }
 
 /**
  * The note a turn gets when its adopted set is new or changed. `previous`
  * null means nothing was adopted before (the first adoption). "Your own"
- * are the person's folder's (section 4.11); "Loaded" were loaded by path (4.12).
+ * are the person's folder's (section 4.11); "Loaded" were loaded by path (4.12); "Sandbox folder" are from the folder of the
+ * session's sandbox provider in the person's home.
  */
 export function adoptionNote(previous: WorkspaceAdoptionReport | null, next: WorkspaceAdoptionReport): string | undefined {
     const list = (names: string[]) => names.join(", ");
@@ -319,10 +365,10 @@ export class RepoAgentAccess {
     toJSON(): undefined { return undefined; }
 }
 
-// ─── Several sources: loaded files, the repo, the person's folder ──────
+// ─── Several sources: loaded files, the repo, the person's folder, the sandbox provider's folder ──────
 
 /** Where adopted content comes from, winner first on a name clash (sections 4.11, 4.12). */
-export type AdoptionSourceKind = "loaded" | "repo" | "personal";
+export type AdoptionSourceKind = "loaded" | "repo" | "personal" | "sandbox";
 
 export interface AdoptionSource {
     kind: AdoptionSourceKind;
@@ -331,7 +377,7 @@ export interface AdoptionSource {
     /** The folder the scan ran on; skills sit under <attachPath>/<cloneRoot>/.github/skills. */
     attachPath: string;
     /** Skills given as folders of their own (loaded by path), instead of the scan's .github/skills names. */
-    skillFolders?: Array<{ name: string; path: string }>;
+    skillFolders?: Array<{ name: string; path: string; files?: Array<{ relPath: string; content: string }> }>;
 }
 
 export interface WorkspaceAdoptionInput extends Omit<RepoAdoptionInput, "scan" | "adopt" | "attachPath"> {
@@ -340,8 +386,8 @@ export interface WorkspaceAdoptionInput extends Omit<RepoAdoptionInput, "scan" |
 }
 
 export interface WorkspaceAdoption extends RepoAdoption {
-    /** Every adopted skill: its name, folder and source, winner first. */
-    skills: Array<{ name: string; path: string; kind: AdoptionSourceKind }>;
+    /** Every adopted skill: its name, folder, optional snapshotted regular files, and source, winner first. */
+    skills: Array<{ name: string; path: string; kind: AdoptionSourceKind; files?: Array<{ relPath: string; content: string }> }>;
     /**
      * The skills cannot be given to the CLI as one source's skills folder
      * (several sources, or a folder with a skill that lost a clash): the
@@ -351,7 +397,7 @@ export interface WorkspaceAdoption extends RepoAdoption {
     linkSkills: boolean;
 }
 
-const SOURCE_LABEL: Record<AdoptionSourceKind, string> = { loaded: "a loaded", repo: "the repo's", personal: "your own" };
+const SOURCE_LABEL: Record<AdoptionSourceKind, string> = { loaded: "a loaded", repo: "the repo's", personal: "your own", sandbox: "the sandbox folder's" };
 
 /**
  * Skipped entries for a view: entries of the same kind, source and reason
@@ -379,7 +425,7 @@ export function groupSkipped<T extends { kind: string; name?: string; file?: str
 
 /**
  * Adoption from several sources (sections 4.6, 4.11, 4.12): files loaded by
- * path first, then the repo's, then the person's own folder. A name taken by
+ * path first, then the repo's, then the person's own folder, then the folder of the sandbox provider. A name taken by
  * an earlier source is skipped in a later one, with the reason. With the
  * repo as the only source, the result is resolveRepoAdoption's.
  */
@@ -392,7 +438,12 @@ export function resolveWorkspaceAdoption(input: WorkspaceAdoptionInput): Workspa
         const skillPath = single.skillDirectories[0];
         return {
             ...single,
-            skills: single.report.skills.map((name) => ({ name, path: path.join(skillPath ?? "", name), kind: "repo" as const })),
+            skills: single.report.skills.map((name) => ({
+                name,
+                path: path.join(skillPath ?? "", name),
+                kind: "repo" as const,
+                ...(only?.scan?.skillFiles?.[name] ? { files: only.scan.skillFiles[name] } : {}),
+            })),
             linkSkills: false,
         };
     }
@@ -402,14 +453,14 @@ export function resolveWorkspaceAdoption(input: WorkspaceAdoptionInput): Workspa
     const winner = new Map<string, AdoptionSourceKind>();
     const skillWinner = new Map<string, AdoptionSourceKind>();
     const lists: Record<AdoptionSourceKind, { agents: string[]; skills: string[] }> = {
-        loaded: { agents: [], skills: [] }, repo: { agents: [], skills: [] }, personal: { agents: [], skills: [] },
+        loaded: { agents: [], skills: [] }, repo: { agents: [], skills: [] }, personal: { agents: [], skills: [] }, sandbox: { agents: [], skills: [] },
     };
     let repoName: string | undefined;
     let lostSkill = false;
     let skillSourceCount = 0;
     const hashParts: unknown[] = [];
     for (const source of live) {
-        const tag = source.kind === "repo" ? {} : { source: source.kind as "personal" | "loaded" };
+        const tag = source.kind === "repo" ? {} : { source: source.kind as "personal" | "loaded" | "sandbox" };
         const one = resolveRepoAdoption({ ...rest, scan: source.scan, adopt: source.adopt, attachPath: source.attachPath });
         for (const skip of one.report.skipped) skipped.push({ ...skip, ...tag });
         if (source.kind === "repo" && one.report.repo) repoName = one.report.repo;
@@ -424,7 +475,11 @@ export function resolveWorkspaceAdoption(input: WorkspaceAdoptionInput): Workspa
             lists[source.kind].agents.push(agent.name);
         }
         const folders = source.skillFolders
-            ?? one.report.skills.map((name) => ({ name, path: path.join(one.skillDirectories[0] ?? "", name) }));
+            ?? one.report.skills.map((name) => ({
+                name,
+                path: path.join(one.skillDirectories[0] ?? "", name),
+                ...(source.scan?.skillFiles?.[name] ? { files: source.scan.skillFiles[name] } : {}),
+            }));
         if (folders.length > 0) skillSourceCount += 1;
         for (const folder of folders) {
             const taken = skillWinner.get(folder.name);
@@ -453,6 +508,8 @@ export function resolveWorkspaceAdoption(input: WorkspaceAdoptionInput): Workspa
             ? { personal: { agents: sorted(lists.personal.agents), skills: sorted(lists.personal.skills) } } : {}),
         ...(lists.loaded.agents.length || lists.loaded.skills.length
             ? { loaded: { agents: sorted(lists.loaded.agents), skills: sorted(lists.loaded.skills) } } : {}),
+        ...(lists.sandbox.agents.length || lists.sandbox.skills.length
+            ? { sandbox: { agents: sorted(lists.sandbox.agents), skills: sorted(lists.sandbox.skills) } } : {}),
     };
     return {
         customAgents,
@@ -488,4 +545,216 @@ export function linkSkillFolders(dir: string, skills: Array<{ name: string; path
 
 function isLink(full: string): boolean {
     try { return fs.lstatSync(full).isSymbolicLink(); } catch { return false; }
+}
+
+const SAFE_SNAPSHOT_SEGMENT = /[^A-Za-z0-9._-]/g;
+function safeSnapshotSegment(value: string, fallback: string): string {
+    const cleaned = String(value || "").replace(SAFE_SNAPSHOT_SEGMENT, "_").slice(0, 120);
+    return !cleaned || cleaned === "." || cleaned === ".." ? fallback : cleaned;
+}
+
+/**
+ * Worker-private adoption snapshot base directory for managed sandbox sessions.
+ * Lives outside every pinned workspace folder, mode 0700, per session and lifetime.
+ */
+const SNAPSHOT_BASE_PREFIX = "pilotswarm-sandbox-adoption";
+const activeWorkerSnapshotTags = new Set<string>();
+
+function snapshotHostPrefix(): string {
+    return safeSnapshotSegment(os.hostname(), "host");
+}
+
+function normalizeWorkerSnapshotTag(workerTag?: string): string {
+    const host = snapshotHostPrefix();
+    const raw = typeof workerTag === "string" && workerTag.trim().length > 0 ? workerTag.trim() : "default";
+    const safe = safeSnapshotSegment(raw, "default");
+    const withHost = safe.startsWith(`${host}-`) ? safe : `${host}-${safe}`;
+    return /-pid-\d+$/.test(withHost) ? withHost : `${withHost}-pid-${process.pid}`;
+}
+
+function managedAdoptionSnapshotBaseDir(baseTmpDir: string, workerTag?: string): string {
+    return path.join(baseTmpDir, `${SNAPSHOT_BASE_PREFIX}-${normalizeWorkerSnapshotTag(workerTag)}`);
+}
+
+function isPidAlive(pid: number): boolean {
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch (err: any) {
+        return err?.code === "EPERM";
+    }
+}
+
+export function managedAdoptionSnapshotRoot(baseTmpDir: string, sessionId: string, lifetimeId?: string, workerTag?: string): string {
+    const base = path.join(managedAdoptionSnapshotBaseDir(baseTmpDir, workerTag), safeSnapshotSegment(sessionId, "session"));
+    return lifetimeId ? path.join(base, safeSnapshotSegment(lifetimeId, "lifetime")) : base;
+}
+
+/**
+ * d4m2: Ensure a directory exists as a real non-symlink directory owned by the current process uid
+ * with exact permissions 0700. Refuses any pre-made symlink, non-directory, foreign owner, or
+ * directory whose permissions cannot be tightened to 0700.
+ */
+function ensureOwnedPrivateDir(dirPath: string): boolean {
+    try {
+        try {
+            fs.mkdirSync(dirPath, { mode: 0o700 });
+        } catch (err: any) {
+            if (err?.code !== "EEXIST") return false;
+        }
+        let st = fs.lstatSync(dirPath);
+        if (st.isSymbolicLink() || !st.isDirectory()) return false;
+        if (typeof process.getuid === "function" && st.uid !== process.getuid()) return false;
+        if ((st.mode & 0o777) !== 0o700) {
+            fs.chmodSync(dirPath, 0o700);
+            st = fs.lstatSync(dirPath);
+            if (st.isSymbolicLink() || !st.isDirectory()) return false;
+            if (typeof process.getuid === "function" && st.uid !== process.getuid()) return false;
+            if ((st.mode & 0o777) !== 0o700) return false;
+        }
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Materialize regular-file copies (never symlinks) of O_NOFOLLOW-read adopted instructions & skills
+ * into a worker-private mode-0700 directory per worker, session, and lifetime.
+ */
+export function materializeManagedAdoptionSnapshot(
+    baseTmpDir: string,
+    sessionId: string,
+    lifetimeId: string,
+    content: {
+        instructions: Array<{ file: string; content: string }>;
+        skills: Array<{ name: string; files?: Array<{ relPath: string; content: string }> }>;
+    },
+    workerTag?: string,
+): { rootDir: string | null; skillsDir: string | null; instructionsDir: string | null } {
+    const normalizedTag = normalizeWorkerSnapshotTag(workerTag);
+    activeWorkerSnapshotTags.add(normalizedTag);
+    const legacyFixed = path.join(baseTmpDir, SNAPSHOT_BASE_PREFIX);
+    try {
+        // d4m2: Also refuse if a pre-made symlink sits at the legacy fixed base name in baseTmpDir.
+        const legacyStat = fs.lstatSync(legacyFixed);
+        if (legacyStat.isSymbolicLink()) {
+            return { rootDir: null, skillsDir: null, instructionsDir: null };
+        }
+    } catch {}
+    const parentRoot = path.join(baseTmpDir, `${SNAPSHOT_BASE_PREFIX}-${normalizedTag}`);
+    const safeSession = safeSnapshotSegment(sessionId, "session");
+    const safeLifetime = safeSnapshotSegment(lifetimeId, "lifetime");
+    const sessionRoot = path.join(parentRoot, safeSession);
+    const rootDir = path.join(sessionRoot, safeLifetime);
+
+    // d4m2: Never accept a pre-made symlink or foreign-owned directory at any snapshot ancestor.
+    if (!ensureOwnedPrivateDir(parentRoot) || !ensureOwnedPrivateDir(sessionRoot)) {
+        return { rootDir: null, skillsDir: null, instructionsDir: null };
+    }
+
+    // d4m3: Remove stale sibling lifetime snapshots for this session before writing the current lifetime.
+    try {
+        for (const entry of fs.readdirSync(sessionRoot)) {
+            if (entry === safeLifetime) continue;
+            try { fs.rmSync(path.join(sessionRoot, entry), { recursive: true, force: true }); } catch {}
+        }
+    } catch {}
+
+    try { fs.rmSync(rootDir, { recursive: true, force: true }); } catch {}
+    if (!ensureOwnedPrivateDir(rootDir)) {
+        return { rootDir: null, skillsDir: null, instructionsDir: null };
+    }
+
+    let skillsDir: string | null = null;
+    const validSkills = content.skills.filter((s) => Array.isArray(s.files) && s.files.length > 0);
+    if (validSkills.length > 0) {
+        const candidateSkillsDir = path.join(rootDir, "skills");
+        if (ensureOwnedPrivateDir(candidateSkillsDir)) {
+            skillsDir = candidateSkillsDir;
+            for (const skill of validSkills) {
+                const skillName = safeSnapshotSegment(skill.name, "");
+                if (!skillName) continue;
+                const sDir = path.join(skillsDir, skillName);
+                if (!ensureOwnedPrivateDir(sDir)) continue;
+                for (const f of skill.files!) {
+                    const parts = String(f.relPath || "").split("/").filter(Boolean);
+                    if (parts.length === 0 || parts.some((p) => p === "." || p === ".." || p.includes("\\") || p.includes("\0"))) continue;
+                    const dest = path.join(sDir, ...parts);
+                    fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
+                    fs.writeFileSync(dest, f.content, { encoding: "utf8", mode: 0o600 });
+                }
+            }
+        }
+    }
+
+    let instructionsDir: string | null = null;
+    const validInstructions = content.instructions.filter((i) => typeof i.content === "string" && i.content.trim().length > 0);
+    if (validInstructions.length > 0) {
+        const candidateInstructionsDir = path.join(rootDir, "instructions");
+        if (ensureOwnedPrivateDir(candidateInstructionsDir)) {
+            instructionsDir = candidateInstructionsDir;
+            validInstructions.forEach((inst, idx) => {
+                const safeName = `${String(idx).padStart(2, "0")}-${safeSnapshotSegment(inst.file.replace(/\//g, "_"), "instructions.md")}`;
+                fs.writeFileSync(path.join(instructionsDir!, safeName), inst.content, { encoding: "utf8", mode: 0o600 });
+            });
+        }
+    }
+
+    return { rootDir, skillsDir, instructionsDir };
+}
+
+/**
+ * d4m3 + n5m2: Sweep leftover worker-private adoption snapshots at worker start.
+ * Only sweeps this worker's OWN snapshot base OR stale bases whose PID is no longer alive —
+ * never removes snapshots belonging to another live worker process or sibling worker instance.
+ * Refuses to follow symlinks or touch directories not owned by this process (d4m2).
+ */
+export function sweepManagedAdoptionSnapshots(baseTmpDir: string, workerTag?: string): number {
+    const ownTag = normalizeWorkerSnapshotTag(workerTag);
+    const ownName = `${SNAPSHOT_BASE_PREFIX}-${ownTag}`;
+    let removed = 0;
+    try {
+        for (const entry of fs.readdirSync(baseTmpDir)) {
+            if (!entry.startsWith(`${SNAPSHOT_BASE_PREFIX}-`)) continue;
+            const fullPath = path.join(baseTmpDir, entry);
+            let st;
+            try { st = fs.lstatSync(fullPath); } catch { continue; }
+            if (st.isSymbolicLink() || !st.isDirectory()) continue;
+            if (typeof process.getuid === "function" && st.uid !== process.getuid()) continue;
+
+            if (entry === ownName) {
+                try {
+                    for (const child of fs.readdirSync(fullPath)) {
+                        try { fs.rmSync(path.join(fullPath, child), { recursive: true, force: true }); removed++; } catch {}
+                    }
+                } catch {}
+                continue;
+            }
+            const tag = entry.slice(`${SNAPSHOT_BASE_PREFIX}-`.length);
+            if (activeWorkerSnapshotTags.has(tag)) continue;
+            const pidMatch = /-pid-(\d+)$/.exec(tag);
+            if (!pidMatch) continue;
+            const pid = Number(pidMatch[1]);
+            // d6m2 + d7m1: After a container restart that preserves /tmp, the new worker on this host
+            // often reuses the same PID. Treat an inactive base with process.pid as stale ONLY when its
+            // host prefix matches this host (so two containers sharing /tmp with the same PID never sweep each other).
+            const ownHostPrefix = `${snapshotHostPrefix()}-`;
+            const isSameHostReusedPid = pid === process.pid && tag.startsWith(ownHostPrefix);
+            if (!isSameHostReusedPid && isPidAlive(pid)) continue;
+            try {
+                fs.rmSync(fullPath, { recursive: true, force: true });
+                removed++;
+            } catch {}
+        }
+    } catch {}
+    return removed;
+}
+
+/** Remove the worker-private managed adoption snapshot directory for a session (or one lifetime). */
+export function removeManagedAdoptionSnapshot(baseTmpDir: string, sessionId: string, lifetimeId?: string, workerTag?: string): void {
+    try {
+        fs.rmSync(managedAdoptionSnapshotRoot(baseTmpDir, sessionId, lifetimeId, workerTag), { recursive: true, force: true });
+    } catch {}
 }

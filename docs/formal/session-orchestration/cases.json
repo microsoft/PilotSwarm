@@ -251,7 +251,8 @@
   "note": "reviewed case, confirmed; scenario scenario-timer-handoff",
   "constants": {
    "TimerKinds": "{\"wait\", \"cron\", \"cron_at\", \"budget\", \"workspace\", \"idle\", \"input-grace\", \"agent-poll\"}",
-   "RestoreOnNoTurn": "TRUE"
+   "RestoreOnNoTurn": "TRUE",
+   "FailedTurnRearms": "TRUE"
   },
   "invariants": [
    "TypeOK",
@@ -260,7 +261,8 @@
    "NoAgentPollRearm",
    "CancelledKeepsDeadline",
    "WallClockKeepsDeadline",
-   "RelativeWaitKeepsRemaining"
+   "RelativeWaitKeepsRemaining",
+   "ScheduleGoesOn"
   ],
   "properties": [],
   "section": "scenario-timer-handoff",
@@ -268,7 +270,8 @@
    "spec": "Spec",
    "constants": {
     "TimerKinds": "{\"wait\", \"cron\", \"cron_at\", \"budget\", \"workspace\", \"idle\", \"input-grace\", \"agent-poll\"}",
-    "RestoreOnNoTurn": "TRUE"
+    "RestoreOnNoTurn": "TRUE",
+    "FailedTurnRearms": "TRUE"
    },
    "invariants": [
     "TypeOK",
@@ -277,7 +280,8 @@
     "NoAgentPollRearm",
     "CancelledKeepsDeadline",
     "WallClockKeepsDeadline",
-    "RelativeWaitKeepsRemaining"
+    "RelativeWaitKeepsRemaining",
+    "ScheduleGoesOn"
    ],
    "properties": [],
    "deadlock": false
@@ -293,7 +297,8 @@
   "note": "deliberate case, deliberate; scenario fault-timer-restore",
   "constants": {
    "TimerKinds": "{\"wait\", \"cron\", \"cron_at\", \"budget\", \"workspace\", \"idle\", \"input-grace\", \"agent-poll\"}",
-   "RestoreOnNoTurn": "FALSE"
+   "RestoreOnNoTurn": "FALSE",
+   "FailedTurnRearms": "TRUE"
   },
   "invariants": [
    "TypeOK",
@@ -305,11 +310,46 @@
    "spec": "Spec",
    "constants": {
     "TimerKinds": "{\"wait\", \"cron\", \"cron_at\", \"budget\", \"workspace\", \"idle\", \"input-grace\", \"agent-poll\"}",
-    "RestoreOnNoTurn": "FALSE"
+    "RestoreOnNoTurn": "FALSE",
+    "FailedTurnRearms": "TRUE"
    },
    "invariants": [
     "TypeOK",
     "NoStrandedTimer"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.failed-turn-ends-schedule",
+  "module": "TimerHandoff",
+  "config": "fault.failed-turn-ends-schedule.cfg",
+  "mode": "deliberate",
+  "expected": "safety",
+  "meaning": "deliberate",
+  "note": "deliberate case; issue 614: a turn that failed for good arms no timer, so the schedule is dead",
+  "constants": {
+   "TimerKinds": "{\"wait\", \"cron\", \"cron_at\", \"budget\", \"workspace\", \"idle\", \"input-grace\", \"agent-poll\"}",
+   "RestoreOnNoTurn": "TRUE",
+   "FailedTurnRearms": "FALSE"
+  },
+  "invariants": [
+   "TypeOK",
+   "ScheduleGoesOn"
+  ],
+  "properties": [],
+  "section": "fault-failed-turn-ends-schedule",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "TimerKinds": "{\"wait\", \"cron\", \"cron_at\", \"budget\", \"workspace\", \"idle\", \"input-grace\", \"agent-poll\"}",
+    "RestoreOnNoTurn": "TRUE",
+    "FailedTurnRearms": "FALSE"
+   },
+   "invariants": [
+    "TypeOK",
+    "ScheduleGoesOn"
    ],
    "properties": [],
    "deadlock": false
@@ -534,7 +574,7 @@
   "mode": "reviewed",
   "expected": "safety",
   "meaning": "candidate-defect",
-  "note": "reviewed case, candidate-defect; scenario scenario-timer-generation",
+  "note": "reviewed case, candidate-defect; scenario scenario-timer-generation; the code before 1.0.90",
   "constants": {
    "Kind": "\"cron\"",
    "OneShot": "FALSE",
@@ -570,7 +610,7 @@
   "mode": "reviewed",
   "expected": "PASS",
   "meaning": "confirmed",
-  "note": "reviewed case, confirmed; scenario scenario-timer-generation",
+  "note": "reviewed case, confirmed; scenario scenario-timer-generation; the code before 1.0.90",
   "constants": {
    "Kind": "\"cron\"",
    "OneShot": "FALSE",
@@ -606,7 +646,7 @@
   "mode": "comparison",
   "expected": "PASS",
   "meaning": "proposed-fix",
-  "note": "comparison case, proposed-fix; scenario scenario-timer-generation",
+  "note": "comparison case, proposed-fix; scenario scenario-timer-generation; the code since 1.0.90: a turn that changes the schedule removes the queued fires of the old one",
   "constants": {
    "Kind": "\"cron\"",
    "OneShot": "FALSE",
@@ -648,7 +688,7 @@
   "mode": "reviewed",
   "expected": "safety",
   "meaning": "candidate-defect",
-  "note": "reviewed case, candidate-defect; scenario scenario-timer-wallclock",
+  "note": "reviewed case, candidate-defect; scenario scenario-timer-wallclock; the code before 1.0.90",
   "constants": {
    "Kind": "\"cron_at\"",
    "OneShot": "FALSE",
@@ -684,7 +724,7 @@
   "mode": "reviewed",
   "expected": "safety",
   "meaning": "candidate-defect",
-  "note": "reviewed case, candidate-defect; scenario scenario-timer-oneshot",
+  "note": "reviewed case, candidate-defect; scenario scenario-timer-oneshot; the code before 1.0.90",
   "constants": {
    "Kind": "\"cron_at\"",
    "OneShot": "TRUE",
@@ -720,7 +760,7 @@
   "mode": "comparison",
   "expected": "PASS",
   "meaning": "proposed-fix",
-  "note": "comparison case, proposed-fix; scenario scenario-timer-oneshot",
+  "note": "comparison case, proposed-fix; scenario scenario-timer-oneshot; the code since 1.0.90: a turn that changes the schedule removes the queued fires of the old one",
   "constants": {
    "Kind": "\"cron_at\"",
    "OneShot": "TRUE",
@@ -2191,7 +2231,10 @@
     "Report": "\"none\"",
     "AllowLaterSuccess": "FALSE",
     "ExhaustMode": "\"legacy\"",
-    "HasParent": "FALSE"
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "TypeOK",
@@ -2239,7 +2282,10 @@
     "Report": "\"none\"",
     "AllowLaterSuccess": "FALSE",
     "ExhaustMode": "\"legacy\"",
-    "HasParent": "FALSE"
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "TypeOK",
@@ -2287,7 +2333,10 @@
     "Report": "\"none\"",
     "AllowLaterSuccess": "FALSE",
     "ExhaustMode": "\"legacy\"",
-    "HasParent": "FALSE"
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "TypeOK",
@@ -2338,7 +2387,10 @@
     "Report": "\"none\"",
     "AllowLaterSuccess": "FALSE",
     "ExhaustMode": "\"legacy\"",
-    "HasParent": "FALSE"
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "TypeOK",
@@ -2391,7 +2443,10 @@
     "Report": "\"none\"",
     "AllowLaterSuccess": "FALSE",
     "ExhaustMode": "\"legacy\"",
-    "HasParent": "FALSE"
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "TypeOK",
@@ -2436,7 +2491,10 @@
     "Report": "\"none\"",
     "AllowLaterSuccess": "FALSE",
     "ExhaustMode": "\"legacy\"",
-    "HasParent": "FALSE"
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"before\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "Inv_KeyOnlyForRetry"
@@ -2474,7 +2532,10 @@
     "Report": "\"none\"",
     "AllowLaterSuccess": "FALSE",
     "ExhaustMode": "\"legacy\"",
-    "HasParent": "FALSE"
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "Inv_RetryFirst"
@@ -2512,7 +2573,10 @@
     "Report": "\"none\"",
     "AllowLaterSuccess": "FALSE",
     "ExhaustMode": "\"legacy\"",
-    "HasParent": "FALSE"
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "Inv_RetryNotLost"
@@ -2550,7 +2614,10 @@
     "Report": "\"none\"",
     "AllowLaterSuccess": "FALSE",
     "ExhaustMode": "\"legacy\"",
-    "HasParent": "FALSE"
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "Inv_AgentWaitKept"
@@ -2588,7 +2655,10 @@
     "Report": "\"none\"",
     "AllowLaterSuccess": "FALSE",
     "ExhaustMode": "\"legacy\"",
-    "HasParent": "FALSE"
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "Inv_FreshNoKey"
@@ -2626,7 +2696,10 @@
     "Report": "\"none\"",
     "AllowLaterSuccess": "FALSE",
     "ExhaustMode": "\"legacy\"",
-    "HasParent": "FALSE"
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "W_NoRetry"
@@ -2664,7 +2737,10 @@
     "Report": "\"none\"",
     "AllowLaterSuccess": "FALSE",
     "ExhaustMode": "\"legacy\"",
-    "HasParent": "FALSE"
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "W_NoPollAfter"
@@ -6931,7 +7007,10 @@
     "Report": "\"none\"",
     "AllowLaterSuccess": "FALSE",
     "ExhaustMode": "\"legacy\"",
-    "HasParent": "FALSE"
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "TypeOK",
@@ -6987,7 +7066,10 @@
     "Report": "\"fix\"",
     "AllowLaterSuccess": "FALSE",
     "ExhaustMode": "\"legacy\"",
-    "HasParent": "FALSE"
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "TypeOK",
@@ -7044,7 +7126,10 @@
     "Report": "\"fix\"",
     "AllowLaterSuccess": "FALSE",
     "ExhaustMode": "\"legacy\"",
-    "HasParent": "FALSE"
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "TypeOK",
@@ -7098,7 +7183,10 @@
     "Report": "\"fix\"",
     "AllowLaterSuccess": "FALSE",
     "ExhaustMode": "\"legacy\"",
-    "HasParent": "FALSE"
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "TypeOK",
@@ -7144,7 +7232,10 @@
     "Report": "\"fix\"",
     "AllowLaterSuccess": "FALSE",
     "ExhaustMode": "\"legacy\"",
-    "HasParent": "FALSE"
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "Inv_NoReportBeforeTerminal"
@@ -7182,7 +7273,10 @@
     "Report": "\"fix\"",
     "AllowLaterSuccess": "FALSE",
     "ExhaustMode": "\"legacy\"",
-    "HasParent": "FALSE"
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "Inv_ReportNotLost"
@@ -7220,7 +7314,10 @@
     "Report": "\"fix\"",
     "AllowLaterSuccess": "FALSE",
     "ExhaustMode": "\"legacy\"",
-    "HasParent": "FALSE"
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "W_NoTerminalReport"
@@ -7269,7 +7366,10 @@
     "Report": "\"fix\"",
     "AllowLaterSuccess": "TRUE",
     "ExhaustMode": "\"legacy\"",
-    "HasParent": "FALSE"
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "TypeOK",
@@ -7318,7 +7418,10 @@
     "Report": "\"fix\"",
     "AllowLaterSuccess": "TRUE",
     "ExhaustMode": "\"legacy\"",
-    "HasParent": "FALSE"
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "W_NoDroppedReport"
@@ -9102,7 +9205,10 @@
     "Report": "\"none\"",
     "AllowLaterSuccess": "TRUE",
     "ExhaustMode": "\"fix\"",
-    "HasParent": "TRUE"
+    "HasParent": "TRUE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "TypeOK",
@@ -9161,7 +9267,10 @@
     "Report": "\"fix\"",
     "AllowLaterSuccess": "TRUE",
     "ExhaustMode": "\"fix\"",
-    "HasParent": "FALSE"
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "TypeOK",
@@ -9223,7 +9332,10 @@
     "Report": "\"none\"",
     "AllowLaterSuccess": "FALSE",
     "ExhaustMode": "\"fix\"",
-    "HasParent": "TRUE"
+    "HasParent": "TRUE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "TypeOK",
@@ -9273,7 +9385,10 @@
     "Report": "\"none\"",
     "AllowLaterSuccess": "FALSE",
     "ExhaustMode": "\"legacy\"",
-    "HasParent": "TRUE"
+    "HasParent": "TRUE",
+    "ShutdownRule": "\"before\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "Inv_ExhaustedKeepsError"
@@ -9311,7 +9426,10 @@
     "Report": "\"none\"",
     "AllowLaterSuccess": "FALSE",
     "ExhaustMode": "\"fix\"",
-    "HasParent": "TRUE"
+    "HasParent": "TRUE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "Inv_ExhaustedKeepsError"
@@ -9349,7 +9467,10 @@
     "Report": "\"none\"",
     "AllowLaterSuccess": "FALSE",
     "ExhaustMode": "\"fix\"",
-    "HasParent": "TRUE"
+    "HasParent": "TRUE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "Inv_ExhaustedKeepsError"
@@ -9387,7 +9508,10 @@
     "Report": "\"none\"",
     "AllowLaterSuccess": "TRUE",
     "ExhaustMode": "\"fix\"",
-    "HasParent": "TRUE"
+    "HasParent": "TRUE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "Inv_RecoveredClearsBlocked"
@@ -9425,7 +9549,10 @@
     "Report": "\"none\"",
     "AllowLaterSuccess": "FALSE",
     "ExhaustMode": "\"fix\"",
-    "HasParent": "TRUE"
+    "HasParent": "TRUE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "Inv_ExhaustedKeepsError"
@@ -9463,7 +9590,10 @@
     "Report": "\"none\"",
     "AllowLaterSuccess": "FALSE",
     "ExhaustMode": "\"fix\"",
-    "HasParent": "TRUE"
+    "HasParent": "TRUE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "Inv_NoParentFailBeforeTerminal"
@@ -9501,7 +9631,10 @@
     "Report": "\"none\"",
     "AllowLaterSuccess": "FALSE",
     "ExhaustMode": "\"fix\"",
-    "HasParent": "TRUE"
+    "HasParent": "TRUE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "W_NoExhaustedPark"
@@ -9539,7 +9672,10 @@
     "Report": "\"none\"",
     "AllowLaterSuccess": "TRUE",
     "ExhaustMode": "\"fix\"",
-    "HasParent": "TRUE"
+    "HasParent": "TRUE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "W_NoRecoveredAfterExhaust"
@@ -9577,7 +9713,10 @@
     "Report": "\"none\"",
     "AllowLaterSuccess": "FALSE",
     "ExhaustMode": "\"fix\"",
-    "HasParent": "TRUE"
+    "HasParent": "TRUE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "Inv_ExhaustedNotifiesParent"
@@ -9615,7 +9754,10 @@
     "Report": "\"none\"",
     "AllowLaterSuccess": "FALSE",
     "ExhaustMode": "\"fix\"",
-    "HasParent": "TRUE"
+    "HasParent": "TRUE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "Inv_ExhaustedKeepsError"
@@ -9653,10 +9795,1153 @@
     "Report": "\"none\"",
     "AllowLaterSuccess": "FALSE",
     "ExhaustMode": "\"fix\"",
-    "HasParent": "TRUE"
+    "HasParent": "TRUE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
    },
    "invariants": [
     "Inv_ExhaustedKeepsError"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "or.end-safety-wait",
+  "module": "OwnedRetry",
+  "config": "or.end-safety-wait.cfg",
+  "mode": "reviewed",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_RetryFirst",
+   "Inv_KeyOnlyForRetry",
+   "Inv_FreshNoKey",
+   "Inv_RetryNotLost",
+   "Inv_AgentWaitKept",
+   "Inv_NeverLost",
+   "Inv_NoTurnInShutdown",
+   "Inv_EndsAsAsked",
+   "Inv_EndedStays",
+   "Inv_DropReported",
+   "Inv_NothingTakenLate"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "rows": "es1",
+  "note": "A session is told to end at any point between turns; messages, a model switch, the deadline and failed turns come in any order.",
+  "batch": "es1",
+  "tlc": {
+   "comment": "or.end-safety-wait (es1; expected PASS): A session is told to end at any point between turns; messages, a model switch, the deadline and failed turns come in any order.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "TRUE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"none\"",
+    "AllowExhaust": "FALSE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "TRUE",
+    "Start": "\"fresh\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_RetryFirst",
+    "Inv_KeyOnlyForRetry",
+    "Inv_FreshNoKey",
+    "Inv_RetryNotLost",
+    "Inv_AgentWaitKept",
+    "Inv_NeverLost",
+    "Inv_NoTurnInShutdown",
+    "Inv_EndsAsAsked",
+    "Inv_EndedStays",
+    "Inv_DropReported",
+    "Inv_NothingTakenLate"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "or.end-safety-agent",
+  "module": "OwnedRetry",
+  "config": "or.end-safety-agent.cfg",
+  "mode": "reviewed",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_RetryFirst",
+   "Inv_KeyOnlyForRetry",
+   "Inv_FreshNoKey",
+   "Inv_RetryNotLost",
+   "Inv_AgentWaitKept",
+   "Inv_NeverLost",
+   "Inv_NoTurnInShutdown",
+   "Inv_EndsAsAsked",
+   "Inv_EndedStays",
+   "Inv_DropReported",
+   "Inv_NothingTakenLate"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "rows": "es1",
+  "note": "The same with an agent wait armed when the command comes.",
+  "batch": "es1",
+  "tlc": {
+   "comment": "or.end-safety-agent (es1; expected PASS): The same with an agent wait armed when the command comes.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"agent\"",
+    "AllowHandoff": "TRUE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"none\"",
+    "AllowExhaust": "FALSE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "TRUE",
+    "Start": "\"fresh\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_RetryFirst",
+    "Inv_KeyOnlyForRetry",
+    "Inv_FreshNoKey",
+    "Inv_RetryNotLost",
+    "Inv_AgentWaitKept",
+    "Inv_NeverLost",
+    "Inv_NoTurnInShutdown",
+    "Inv_EndsAsAsked",
+    "Inv_EndedStays",
+    "Inv_DropReported",
+    "Inv_NothingTakenLate"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "or.end-live-wait",
+  "module": "OwnedRetry",
+  "config": "or.end-live-wait.cfg",
+  "mode": "reviewed",
+  "meaning": "confirmed",
+  "spec": "LiveSpec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_RetryFirst",
+   "Inv_KeyOnlyForRetry",
+   "Inv_FreshNoKey",
+   "Inv_RetryNotLost",
+   "Inv_AgentWaitKept",
+   "Inv_NeverLost",
+   "Inv_NoTurnInShutdown",
+   "Inv_EndsAsAsked",
+   "Inv_EndedStays",
+   "Inv_DropReported",
+   "Inv_NothingTakenLate"
+  ],
+  "properties": [
+   "Prop_ShutdownEnds",
+   "Prop_RetryOrEnd"
+  ],
+  "deadlock": true,
+  "rows": "es1",
+  "note": "A session that took the command ends, and one that did not sends its owed retry.",
+  "batch": "es1",
+  "tlc": {
+   "comment": "or.end-live-wait (es1; expected PASS): A session that took the command ends, and one that did not sends its owed retry.",
+   "spec": "LiveSpec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "FALSE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"none\"",
+    "AllowExhaust": "FALSE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "TRUE",
+    "Start": "\"fresh\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_RetryFirst",
+    "Inv_KeyOnlyForRetry",
+    "Inv_FreshNoKey",
+    "Inv_RetryNotLost",
+    "Inv_AgentWaitKept",
+    "Inv_NeverLost",
+    "Inv_NoTurnInShutdown",
+    "Inv_EndsAsAsked",
+    "Inv_EndedStays",
+    "Inv_DropReported",
+    "Inv_NothingTakenLate"
+   ],
+   "properties": [
+    "Prop_ShutdownEnds",
+    "Prop_RetryOrEnd"
+   ],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "or.end-live-agent",
+  "module": "OwnedRetry",
+  "config": "or.end-live-agent.cfg",
+  "mode": "reviewed",
+  "meaning": "confirmed",
+  "spec": "LiveSpec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_RetryFirst",
+   "Inv_KeyOnlyForRetry",
+   "Inv_FreshNoKey",
+   "Inv_RetryNotLost",
+   "Inv_AgentWaitKept",
+   "Inv_NeverLost",
+   "Inv_NoTurnInShutdown",
+   "Inv_EndsAsAsked",
+   "Inv_EndedStays",
+   "Inv_DropReported",
+   "Inv_NothingTakenLate"
+  ],
+  "properties": [
+   "Prop_ShutdownEnds",
+   "Prop_RetryOrEnd"
+  ],
+  "deadlock": true,
+  "rows": "es1",
+  "note": "The same with an agent wait.",
+  "batch": "es1",
+  "tlc": {
+   "comment": "or.end-live-agent (es1; expected PASS): The same with an agent wait.",
+   "spec": "LiveSpec",
+   "constants": {
+    "TimerKind": "\"agent\"",
+    "AllowHandoff": "FALSE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"none\"",
+    "AllowExhaust": "FALSE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "TRUE",
+    "Start": "\"fresh\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_RetryFirst",
+    "Inv_KeyOnlyForRetry",
+    "Inv_FreshNoKey",
+    "Inv_RetryNotLost",
+    "Inv_AgentWaitKept",
+    "Inv_NeverLost",
+    "Inv_NoTurnInShutdown",
+    "Inv_EndsAsAsked",
+    "Inv_EndedStays",
+    "Inv_DropReported",
+    "Inv_NothingTakenLate"
+   ],
+   "properties": [
+    "Prop_ShutdownEnds",
+    "Prop_RetryOrEnd"
+   ],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "or.end-stale",
+  "module": "OwnedRetry",
+  "config": "or.end-stale.cfg",
+  "mode": "reviewed",
+  "meaning": "confirmed",
+  "spec": "LiveSpec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_RetryFirst",
+   "Inv_KeyOnlyForRetry",
+   "Inv_FreshNoKey",
+   "Inv_RetryNotLost",
+   "Inv_AgentWaitKept",
+   "Inv_NeverLost",
+   "Inv_NoTurnInShutdown",
+   "Inv_EndsAsAsked",
+   "Inv_EndedStays",
+   "Inv_DropReported",
+   "Inv_NothingTakenLate"
+  ],
+  "properties": [
+   "Prop_ShutdownEnds",
+   "Prop_RetryOrEnd"
+  ],
+  "deadlock": true,
+  "rows": "es1",
+  "note": "The two start states that 1.0.88 hands over: the interrupted one goes on and sends its owed retry, the live one ends.",
+  "batch": "es1",
+  "tlc": {
+   "comment": "or.end-stale (es1; expected PASS): The two start states that 1.0.88 hands over: the interrupted one goes on and sends its owed retry, the live one ends.",
+   "spec": "LiveSpec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "FALSE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"none\"",
+    "AllowExhaust": "FALSE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "TRUE",
+    "Start": "\"stale\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_RetryFirst",
+    "Inv_KeyOnlyForRetry",
+    "Inv_FreshNoKey",
+    "Inv_RetryNotLost",
+    "Inv_AgentWaitKept",
+    "Inv_NeverLost",
+    "Inv_NoTurnInShutdown",
+    "Inv_EndsAsAsked",
+    "Inv_EndedStays",
+    "Inv_DropReported",
+    "Inv_NothingTakenLate"
+   ],
+   "properties": [
+    "Prop_ShutdownEnds",
+    "Prop_RetryOrEnd"
+   ],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "comparison.or-594-two-retries",
+  "module": "OwnedRetry",
+  "config": "comparison.or-594-two-retries.cfg",
+  "mode": "comparison",
+  "meaning": "code-before-594",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_InterruptedKeepsSession"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "rows": "es1",
+  "note": "Before the fix (issue 594): a message interrupts the shutdown, the owed retry is skipped, and the next failed turn loses the session.",
+  "batch": "es1",
+  "tlc": {
+   "comment": "comparison.or-594-two-retries (es1; expected safety): Before the fix (issue 594): a message interrupts the shutdown, the owed retry is skipped, and the next failed turn loses the session.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "FALSE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"none\"",
+    "AllowExhaust": "FALSE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"before\"",
+    "OtherMayFail": "TRUE",
+    "Start": "\"fresh\""
+   },
+   "invariants": [
+    "Inv_InterruptedKeepsSession"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.or-594-two-retries-queued",
+  "module": "OwnedRetry",
+  "config": "comparison.or-594-two-retries-queued.cfg",
+  "mode": "comparison",
+  "meaning": "code-before-594",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_NeverLost"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "rows": "es1",
+  "note": "Before the fix: the same loss with no interruption. A prompt queued before the command runs during the shutdown and fails.",
+  "batch": "es1",
+  "tlc": {
+   "comment": "comparison.or-594-two-retries-queued (es1; expected safety): Before the fix: the same loss with no interruption. A prompt queued before the command runs during the shutdown and fails.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "FALSE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"none\"",
+    "AllowExhaust": "FALSE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"before\"",
+    "OtherMayFail": "TRUE",
+    "Start": "\"fresh\""
+   },
+   "invariants": [
+    "Inv_NeverLost"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.or-594-stranded",
+  "module": "OwnedRetry",
+  "config": "comparison.or-594-stranded.cfg",
+  "mode": "comparison",
+  "meaning": "code-before-594",
+  "spec": "LiveSpec",
+  "expected": "liveness",
+  "invariants": [
+   "TypeOK"
+  ],
+  "properties": [
+   "Prop_RetryOrEnd"
+  ],
+  "deadlock": false,
+  "rows": "es1",
+  "note": "Before the fix: an owed retry is never sent, and the session does not end.",
+  "batch": "es1",
+  "tlc": {
+   "comment": "comparison.or-594-stranded (es1; expected liveness): Before the fix: an owed retry is never sent, and the session does not end.",
+   "spec": "LiveSpec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "FALSE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"none\"",
+    "AllowExhaust": "FALSE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"before\"",
+    "OtherMayFail": "TRUE",
+    "Start": "\"fresh\""
+   },
+   "invariants": [
+    "TypeOK"
+   ],
+   "properties": [
+    "Prop_RetryOrEnd"
+   ],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.or-594-unsettled",
+  "module": "OwnedRetry",
+  "config": "comparison.or-594-unsettled.cfg",
+  "mode": "comparison",
+  "meaning": "code-before-594",
+  "spec": "LiveSpec",
+  "expected": "liveness",
+  "invariants": [
+   "TypeOK"
+  ],
+  "properties": [
+   "Prop_ShutdownEnds"
+  ],
+  "deadlock": false,
+  "rows": "es1",
+  "note": "Before the fix: a shutdown that a message interrupted, or whose poll timer a model switch cleared, never ends.",
+  "batch": "es1",
+  "tlc": {
+   "comment": "comparison.or-594-unsettled (es1; expected liveness): Before the fix: a shutdown that a message interrupted, or whose poll timer a model switch cleared, never ends.",
+   "spec": "LiveSpec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "FALSE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"none\"",
+    "AllowExhaust": "FALSE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"before\"",
+    "OtherMayFail": "FALSE",
+    "Start": "\"fresh\""
+   },
+   "invariants": [
+    "TypeOK"
+   ],
+   "properties": [
+    "Prop_ShutdownEnds"
+   ],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.or-594-stale",
+  "module": "OwnedRetry",
+  "config": "comparison.or-594-stale.cfg",
+  "mode": "comparison",
+  "meaning": "code-before-594",
+  "spec": "LiveSpec",
+  "expected": "liveness",
+  "invariants": [
+   "TypeOK"
+  ],
+  "properties": [
+   "Prop_RetryOrEnd"
+  ],
+  "deadlock": false,
+  "rows": "es1",
+  "note": "Before the fix: a start state that 1.0.88 hands over never sends its owed retry, and the session does not end.",
+  "batch": "es1",
+  "tlc": {
+   "comment": "comparison.or-594-stale (es1; expected liveness): Before the fix: a start state that 1.0.88 hands over never sends its owed retry, and the session does not end.",
+   "spec": "LiveSpec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "FALSE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"none\"",
+    "AllowExhaust": "FALSE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"before\"",
+    "OtherMayFail": "TRUE",
+    "Start": "\"stale\""
+   },
+   "invariants": [
+    "TypeOK"
+   ],
+   "properties": [
+    "Prop_RetryOrEnd"
+   ],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.or-594-deadline-fails",
+  "module": "OwnedRetry",
+  "config": "comparison.or-594-deadline-fails.cfg",
+  "mode": "comparison",
+  "meaning": "code-before-594",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_EndsAsAsked"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "rows": "es1",
+  "note": "Before the fix: at the deadline the session fails instead of ending as asked.",
+  "batch": "es1",
+  "tlc": {
+   "comment": "comparison.or-594-deadline-fails (es1; expected safety): Before the fix: at the deadline the session fails instead of ending as asked.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "FALSE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"none\"",
+    "AllowExhaust": "FALSE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"before\"",
+    "OtherMayFail": "TRUE",
+    "Start": "\"fresh\""
+   },
+   "invariants": [
+    "Inv_EndsAsAsked"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.or-594-revived",
+  "module": "OwnedRetry",
+  "config": "comparison.or-594-revived.cfg",
+  "mode": "comparison",
+  "meaning": "code-before-594",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_EndedStays"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "rows": "es1",
+  "note": "Before the fix: the last update ends the session, and a model switch in the same pass makes it go on.",
+  "batch": "es1",
+  "tlc": {
+   "comment": "comparison.or-594-revived (es1; expected safety): Before the fix: the last update ends the session, and a model switch in the same pass makes it go on.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "FALSE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"none\"",
+    "AllowExhaust": "FALSE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"before\"",
+    "OtherMayFail": "TRUE",
+    "Start": "\"fresh\""
+   },
+   "invariants": [
+    "Inv_EndedStays"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.or-turn-in-shutdown",
+  "module": "OwnedRetry",
+  "config": "fault.or-turn-in-shutdown.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_NoTurnInShutdown"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "rows": "es1",
+  "note": "A queued prompt starts a turn while a shutdown is pending.",
+  "batch": "es1",
+  "tlc": {
+   "comment": "fault.or-turn-in-shutdown (es1; expected safety): A queued prompt starts a turn while a shutdown is pending.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "FALSE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"turn-in-shutdown\"",
+    "AllowExhaust": "FALSE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "TRUE",
+    "Start": "\"fresh\""
+   },
+   "invariants": [
+    "Inv_NoTurnInShutdown"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.or-poll-needs-timer",
+  "module": "OwnedRetry",
+  "config": "fault.or-poll-needs-timer.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "LiveSpec",
+  "expected": "liveness",
+  "invariants": [
+   "TypeOK"
+  ],
+  "properties": [
+   "Prop_ShutdownEnds"
+  ],
+  "deadlock": false,
+  "rows": "es1",
+  "note": "The poll runs only from its own timer: after a model switch cleared it, the shutdown never ends.",
+  "batch": "es1",
+  "tlc": {
+   "comment": "fault.or-poll-needs-timer (es1; expected liveness): The poll runs only from its own timer: after a model switch cleared it, the shutdown never ends.",
+   "spec": "LiveSpec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "FALSE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"poll-needs-timer\"",
+    "AllowExhaust": "FALSE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "TRUE",
+    "Start": "\"fresh\""
+   },
+   "invariants": [
+    "TypeOK"
+   ],
+   "properties": [
+    "Prop_ShutdownEnds"
+   ],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.or-drop-unreported",
+  "module": "OwnedRetry",
+  "config": "fault.or-drop-unreported.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_DropReported"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "rows": "es1",
+  "note": "A message is dropped with no report.",
+  "batch": "es1",
+  "tlc": {
+   "comment": "fault.or-drop-unreported (es1; expected safety): A message is dropped with no report.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "FALSE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"drop-unreported\"",
+    "AllowExhaust": "FALSE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "TRUE",
+    "Start": "\"fresh\""
+   },
+   "invariants": [
+    "Inv_DropReported"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.or-deadline-fails",
+  "module": "OwnedRetry",
+  "config": "fault.or-deadline-fails.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_EndsAsAsked"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "rows": "es1",
+  "note": "At the deadline the session fails.",
+  "batch": "es1",
+  "tlc": {
+   "comment": "fault.or-deadline-fails (es1; expected safety): At the deadline the session fails.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "FALSE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"deadline-fails\"",
+    "AllowExhaust": "FALSE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "TRUE",
+    "Start": "\"fresh\""
+   },
+   "invariants": [
+    "Inv_EndsAsAsked"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.or-stale-kept",
+  "module": "OwnedRetry",
+  "config": "fault.or-stale-kept.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "LiveSpec",
+  "expected": "liveness",
+  "invariants": [
+   "TypeOK"
+  ],
+  "properties": [
+   "Prop_RetryOrEnd"
+  ],
+  "deadlock": false,
+  "rows": "es1",
+  "note": "An interrupted shutdown from 1.0.88 is kept: the owed retry is never sent, and the session does not end.",
+  "batch": "es1",
+  "tlc": {
+   "comment": "fault.or-stale-kept (es1; expected liveness): An interrupted shutdown from 1.0.88 is kept: the owed retry is never sent, and the session does not end.",
+   "spec": "LiveSpec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "FALSE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"stale-kept\"",
+    "AllowExhaust": "FALSE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "TRUE",
+    "Start": "\"stale\""
+   },
+   "invariants": [
+    "TypeOK"
+   ],
+   "properties": [
+    "Prop_RetryOrEnd"
+   ],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.or-switch-before-poll",
+  "module": "OwnedRetry",
+  "config": "fault.or-switch-before-poll.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "LiveSpec",
+  "expected": "liveness",
+  "invariants": [
+   "TypeOK"
+  ],
+  "properties": [
+   "Prop_ShutdownEnds"
+  ],
+  "deadlock": false,
+  "rows": "es1",
+  "note": "A queued model switch goes before a due or cleared poll: a stream of switches holds the deadline back for good.",
+  "batch": "es1",
+  "tlc": {
+   "comment": "fault.or-switch-before-poll (es1; expected liveness): A queued model switch goes before a due or cleared poll: a stream of switches holds the deadline back for good.",
+   "spec": "LiveSpec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "FALSE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"switch-before-poll\"",
+    "AllowExhaust": "FALSE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "TRUE",
+    "Start": "\"fresh\""
+   },
+   "invariants": [
+    "TypeOK"
+   ],
+   "properties": [
+    "Prop_ShutdownEnds"
+   ],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.or-message-before-due-poll",
+  "module": "OwnedRetry",
+  "config": "fault.or-message-before-due-poll.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "LiveSpec",
+  "expected": "liveness",
+  "invariants": [
+   "TypeOK"
+  ],
+  "properties": [
+   "Prop_ShutdownEnds"
+  ],
+  "deadlock": false,
+  "rows": "es1",
+  "note": "Messages are taken while the poll is due: a stream of them holds the deadline back for good.",
+  "batch": "es1",
+  "tlc": {
+   "comment": "fault.or-message-before-due-poll (es1; expected liveness): Messages are taken while the poll is due: a stream of them holds the deadline back for good.",
+   "spec": "LiveSpec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "FALSE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"message-before-due-poll\"",
+    "AllowExhaust": "FALSE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "TRUE",
+    "Start": "\"fresh\""
+   },
+   "invariants": [
+    "TypeOK"
+   ],
+   "properties": [
+    "Prop_ShutdownEnds"
+   ],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.or-poll-after-deadline",
+  "module": "OwnedRetry",
+  "config": "fault.or-poll-after-deadline.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_NothingTakenLate"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "rows": "es1",
+  "note": "A slow continue-as-new moves the poll past the deadline, and a message is taken after it.",
+  "batch": "es1",
+  "tlc": {
+   "comment": "fault.or-poll-after-deadline (es1; expected safety): A slow continue-as-new moves the poll past the deadline, and a message is taken after it.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "FALSE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"poll-after-deadline\"",
+    "AllowExhaust": "FALSE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "TRUE",
+    "Start": "\"fresh\""
+   },
+   "invariants": [
+    "Inv_NothingTakenLate"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.or-pass-goes-on",
+  "module": "OwnedRetry",
+  "config": "fault.or-pass-goes-on.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_EndedStays"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "rows": "es1",
+  "note": "The pass goes on after the last update ended the session.",
+  "batch": "es1",
+  "tlc": {
+   "comment": "fault.or-pass-goes-on (es1; expected safety): The pass goes on after the last update ended the session.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "FALSE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"pass-goes-on\"",
+    "AllowExhaust": "FALSE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "TRUE",
+    "Start": "\"fresh\""
+   },
+   "invariants": [
+    "Inv_EndedStays"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "wit.or-end-with-retry",
+  "module": "OwnedRetry",
+  "config": "wit.or-end-with-retry.cfg",
+  "mode": "reviewed",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoEndWithRetry"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "rows": "es1",
+  "note": "Witness: with a retry owed, a prompt queued, a message dropped and a model switch, the session ends at its deadline although the child still runs.",
+  "batch": "es1",
+  "tlc": {
+   "comment": "wit.or-end-with-retry (es1; expected safety): Witness: with a retry owed, a prompt queued, a message dropped and a model switch, the session ends at its deadline although the child still runs.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "FALSE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"none\"",
+    "AllowExhaust": "FALSE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "TRUE",
+    "Start": "\"fresh\""
+   },
+   "invariants": [
+    "W_NoEndWithRetry"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "wit.or-stale-retry-sent",
+  "module": "OwnedRetry",
+  "config": "wit.or-stale-retry-sent.cfg",
+  "mode": "reviewed",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoStaleRetrySent"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "rows": "es1",
+  "note": "Witness: an interrupted start goes on, its owed retry is sent, and the session waits for work.",
+  "batch": "es1",
+  "tlc": {
+   "comment": "wit.or-stale-retry-sent (es1; expected safety): Witness: an interrupted start goes on, its owed retry is sent, and the session waits for work.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "FALSE",
+    "AllowShutdown": "FALSE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"none\"",
+    "AllowExhaust": "FALSE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "TRUE",
+    "Start": "\"stale\""
+   },
+   "invariants": [
+    "W_NoStaleRetrySent"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "wit.or-live-start-ends",
+  "module": "OwnedRetry",
+  "config": "wit.or-live-start-ends.cfg",
+  "mode": "reviewed",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoLiveStartEnds"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "rows": "es1",
+  "note": "Witness: a live shutdown from 1.0.88 with no poll timer ends, and its owed retry does not run.",
+  "batch": "es1",
+  "tlc": {
+   "comment": "wit.or-live-start-ends (es1; expected safety): Witness: a live shutdown from 1.0.88 with no poll timer ends, and its owed retry does not run.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "FALSE",
+    "AllowShutdown": "FALSE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"none\"",
+    "AllowExhaust": "FALSE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE",
+    "ShutdownRule": "\"end\"",
+    "OtherMayFail": "TRUE",
+    "Start": "\"stale\""
+   },
+   "invariants": [
+    "W_NoLiveStartEnds"
    ],
    "properties": [],
    "deadlock": false

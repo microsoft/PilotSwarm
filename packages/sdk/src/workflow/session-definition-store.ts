@@ -24,9 +24,18 @@ import type { Pool, PoolClient } from "pg";
 import { randomUUID } from "node:crypto";
 import { canonicalJson, sha256Hex, type JsonValue } from "./json.js";
 import type { WorkflowCompileResult, WorkflowDiagnostic, WorkflowIR } from "./compiler.js";
-import { WorkflowStoreError, revisionIrFrom, type WorkflowLineage } from "./store.js";
+import { WorkflowStoreError, revisionIrFrom, toolsSandboxKindOf, type WorkflowLineage } from "./store.js";
+import { lockSystemWorkflowControl } from "../cms.js";
 import { packageVersionIsNewer } from "./session-packages.js";
 import { childBudgetCountSql, childBudgetWords } from "../child-budget.js";
+import {
+    assertSystemWorkflowPolicy,
+    policyActorFromSessionDefinitionActor,
+    systemWorkflowMarkerForDefinitionName,
+    systemWorkflowMarkerForOwnerAgentId,
+    type SystemWorkflowPolicyActor,
+} from "./system-workflow-policy.js";
+import { SYSTEM_WORKFLOW_DESCRIPTORS } from "./system-workflows.js";
 
 /** Stage 2.2: the ended tests a definition keeps (older ended ones are deleted; their rows and runs stay). */
 export const WORKFLOW_DEFINITION_TESTS_KEPT = 5;
@@ -337,6 +346,30 @@ export class SessionDefinitionStore {
         }
     }
 
+    private async readOwnerSystemMarkerIn(client: PoolClient, ownerSessionId: string): Promise<string | null> {
+        let rows: Row[];
+        try {
+            ({ rows } = await client.query(
+                `SELECT system_ref, agent_id, workflow_ref FROM ${this.t.sessions} WHERE session_id = $1`,
+                [ownerSessionId],
+            ));
+        } catch (error) {
+            if ((error as { code?: unknown })?.code !== "42703") throw error;
+            ({ rows } = await client.query(
+                `SELECT agent_id FROM ${this.t.sessions} WHERE session_id = $1`,
+                [ownerSessionId],
+            ));
+        }
+        const row = rows[0];
+        if (!row) return null;
+        const systemRef = typeof row.system_ref === "string" ? row.system_ref : null;
+        const agentId = typeof row.agent_id === "string" ? row.agent_id : null;
+        const workflowRef = typeof row.workflow_ref === "string" ? row.workflow_ref : null;
+        return systemRef
+            ?? systemWorkflowMarkerForOwnerAgentId(agentId)
+            ?? systemWorkflowMarkerForDefinitionName(workflowRef);
+    }
+
     private async priorOperation<T>(client: PoolClient, ownerSessionId: string, operationId: string, kind: string, requestSha256: string): Promise<T | null> {
         const { rows } = await client.query(`SELECT kind, request_sha256, receipt FROM ${this.t.operations} WHERE owner_session_id = $1 AND operation_id = $2`,
             [ownerSessionId, operationId]);
@@ -383,14 +416,49 @@ export class SessionDefinitionStore {
     }
 
     /**
-     * Whether the session owns a Workflow Definition (deleted ones too) or a Workflow (a workflow child of any kind): Workflows on
-     * demand turn on in such a session (one from before this release).
+     * Whether the session owns an unmarked Workflow Definition (deleted ones too) or an unmarked Workflow (a workflow child of
+     * any kind): Workflows on demand turn on in such a session (one from before this release). Marked system definitions and
+     * marked child Workflows/runs (`system_ref IS NOT NULL`) are skipped so the Sandbox Manager never receives Workflow tools.
      */
     async hasWorkflows(ownerSessionId: string): Promise<boolean> {
-        const { rows } = await this.pool.query(
-            `SELECT EXISTS (SELECT 1 FROM ${this.t.definitions} WHERE owner_session_id = $1)
-                 OR EXISTS (SELECT 1 FROM ${this.t.wfDefinitions} WHERE parent_session_id = $1) AS has`, [ownerSessionId]);
-        return rows[0]?.has === true;
+        const systemRefs = SYSTEM_WORKFLOW_DESCRIPTORS.map((descriptor) => descriptor.ref);
+        try {
+            const { rows } = await this.pool.query(
+                `SELECT EXISTS (
+                            SELECT 1 FROM ${this.t.definitions} d
+                             WHERE d.owner_session_id = $1
+                               AND NOT (d.name = ANY($2::text[]))
+                        )
+                     OR EXISTS (
+                            SELECT 1 FROM ${this.t.wfDefinitions} wd
+                            LEFT JOIN ${this.t.sessions} s ON s.session_id = wd.workflow_session_id
+                             WHERE wd.parent_session_id = $1
+                               AND s.system_ref IS NULL
+                               AND NOT EXISTS (
+                                   SELECT 1 FROM ${this.t.runs} r
+                                    WHERE r.workflow_session_id = wd.workflow_session_id
+                                      AND r.system_ref IS NOT NULL
+                               )
+                        ) AS has`,
+                [ownerSessionId, systemRefs],
+            );
+            return rows[0]?.has === true;
+        } catch (error) {
+            if ((error as { code?: unknown })?.code !== "42703") throw error;
+            const { rows } = await this.pool.query(
+                `SELECT EXISTS (
+                            SELECT 1 FROM ${this.t.definitions} d
+                             WHERE d.owner_session_id = $1
+                               AND NOT (d.name = ANY($2::text[]))
+                        )
+                     OR EXISTS (
+                            SELECT 1 FROM ${this.t.wfDefinitions}
+                             WHERE parent_session_id = $1
+                        ) AS has`,
+                [ownerSessionId, systemRefs],
+            );
+            return rows[0]?.has === true;
+        }
     }
 
     /** The session's definitions, oldest first; deleted ones only when asked. */
@@ -542,10 +610,18 @@ export class SessionDefinitionStore {
      * test benches, stage 2.2).
      */
     async runningChildren(ownerSessionId: string, excludeSessionId = ""): Promise<number> {
+        return (await this.startBudget(ownerSessionId, excludeSessionId)).running;
+    }
+
+    /** What a Start reads about its session: runningChildren, and where the session runs its tools ("null": the Worker). */
+    async startBudget(ownerSessionId: string, excludeSessionId = ""): Promise<{ running: number; toolsSandboxKind?: "null" | "dedicated" | "shared" }> {
         // S2RT-F3: the shared budget's count (child-budget.ts), the same as spawn_agent's. `excludeSessionId`: a Workflow whose
         // own claim is its reservation (review PRA-F2: a resumed Start is not counted against itself).
-        const { rows } = await this.pool.query(childBudgetCountSql(`"${this.schema}"`), [ownerSessionId, excludeSessionId]);
-        return Number(rows[0]?.n ?? 0);
+        const s = `"${this.schema}"`;
+        const { rows } = await this.pool.query(`SELECT budget.n, (SELECT b.kind FROM ${s}.sessions own JOIN ${s}.session_sandbox_bindings b
+                ON b.session_id = own.session_id AND b.lifetime_id = own.lifetime_id WHERE own.session_id = $1) AS tsbx_kind
+            FROM (${childBudgetCountSql(s)}) budget`, [ownerSessionId, excludeSessionId]);
+        return { running: Number(rows[0]?.n ?? 0), toolsSandboxKind: rows[0] ? toolsSandboxKindOf(rows[0]) : undefined };
     }
 
     /**
@@ -615,10 +691,23 @@ export class SessionDefinitionStore {
         /** L1: a first save that is a Make a copy: the definition is source 'copy', and its creation record names its source. */
         copiedFrom?: SessionCopiedFrom | null;
     }): Promise<StoredSessionOperation<SessionSaveReceipt>> {
+        const saveActor = policyActorFromSessionDefinitionActor(input.actor);
+        const copiedMarker = systemWorkflowMarkerForDefinitionName(input.copiedFrom?.name ?? null);
+        if (copiedMarker) {
+            assertSystemWorkflowPolicy({ marker: copiedMarker, operation: "copy", actor: saveActor });
+        }
+        const nameMarker = systemWorkflowMarkerForDefinitionName(input.name);
+        if (nameMarker) {
+            assertSystemWorkflowPolicy({ marker: nameMarker, operation: "save_definition", actor: saveActor });
+        }
         return this.transaction(async client => {
             const prior = await this.priorOperation<SessionSaveReceipt>(client, input.ownerSessionId, input.operationId, "save", input.requestSha256);
             if (prior) return { receipt: prior, replayed: true };
             await this.lockLiveOwnerSession(client, input.ownerSessionId, "FOR NO KEY UPDATE");
+            const ownerMarker = await this.readOwnerSystemMarkerIn(client, input.ownerSessionId);
+            if (ownerMarker) {
+                assertSystemWorkflowPolicy({ marker: ownerMarker, operation: input.copiedFrom ? "copy" : "save_definition", actor: saveActor });
+            }
             // Formal L3 (the 2.1 save has the same shape): a concurrent repeat stored its receipt while this one waited.
             const stored = await this.priorOperation<SessionSaveReceipt>(client, input.ownerSessionId, input.operationId, "save", input.requestSha256);
             if (stored) return { receipt: stored, replayed: true };
@@ -646,6 +735,10 @@ export class SessionDefinitionStore {
                 const found = rows[0] ? definitionFrom(rows[0]) : null;
                 if (!found || found.ownerSessionId !== input.ownerSessionId) {
                     throw new WorkflowStoreError("DEFINITION_NOT_FOUND", `This session has no Workflow Definition ${input.expected.definitionId}.`);
+                }
+                const foundMarker = systemWorkflowMarkerForDefinitionName(found.name);
+                if (foundMarker) {
+                    assertSystemWorkflowPolicy({ marker: foundMarker, operation: "save_definition", actor: saveActor });
                 }
                 if (found.deletedAt !== null) {
                     throw new WorkflowStoreError("DEFINITION_DELETED", `${found.name} was deleted. Nothing was saved.`,
@@ -721,14 +814,76 @@ export class SessionDefinitionStore {
         workflowRef?: string | null;
         /** S2SF-F6 / L4: an existing definition takes only the same package's strictly greater version (PACKAGE_NOT_NEWER). */
         newerOnly?: boolean;
+        /** Internal system-workflow attach attestation (Sandbox Manager ensure only). */
+        internalSystemAttach?: {
+            marker: string;
+            managerSessionId?: string | null;
+            managerLifetimeId?: string | null;
+        } | null;
     }): Promise<StoredSessionOperation<SessionAttachReceipt>> {
+        const attachActor: SystemWorkflowPolicyActor = input.internalSystemAttach
+            ? {
+                kind: "manager_ensure",
+                marker: input.internalSystemAttach.marker,
+                sessionId: input.internalSystemAttach.managerSessionId ?? input.ownerSessionId,
+            }
+            : policyActorFromSessionDefinitionActor(input.actor);
+        const nameMarker = systemWorkflowMarkerForDefinitionName(input.name);
+        if (nameMarker) {
+            assertSystemWorkflowPolicy({ marker: nameMarker, operation: "attach_definition", actor: attachActor });
+        }
+        const hasLifetimeFence = Boolean(input.internalSystemAttach && input.internalSystemAttach.managerLifetimeId !== undefined);
+        const expectedSystemLifetimeId = hasLifetimeFence
+            ? (typeof input.internalSystemAttach!.managerLifetimeId === "string"
+                && input.internalSystemAttach!.managerLifetimeId.trim().length > 0
+                ? input.internalSystemAttach!.managerLifetimeId.trim()
+                : null)
+            : undefined;
+        if (hasLifetimeFence && !expectedSystemLifetimeId) {
+            throw new WorkflowStoreError("STALE_MANAGER_LIFETIME", "System workflow definition attach requires a manager lifetime.");
+        }
         if (!input.compiled.valid || !input.compiled.ir || !input.compiled.irSha256) {
             throw new WorkflowStoreError("DEFINITION_INVALID", `${input.name} is not a valid Workflow Definition here. Nothing was attached.`);
         }
         return this.transaction(async client => {
-            const prior = await this.priorOperation<SessionAttachReceipt>(client, input.ownerSessionId, input.operationId, "attach", input.requestSha256);
-            if (prior) return { receipt: prior, replayed: true };
+            if (input.internalSystemAttach) {
+                // Lock #1: control row FOR UPDATE (when present) before the manager session row.
+                // TLA+: docs/formal/tools-sandbox/ToolsSandboxCleanupDriver.tla AttachDefinition
+                await lockSystemWorkflowControl(client, this.schema, input.internalSystemAttach.marker);
+            }
+            if (!hasLifetimeFence) {
+                const prior = await this.priorOperation<SessionAttachReceipt>(client, input.ownerSessionId, input.operationId, "attach", input.requestSha256);
+                if (prior) {
+                    const priorMarker = nameMarker ?? systemWorkflowMarkerForDefinitionName(prior.name);
+                    if (priorMarker) {
+                        assertSystemWorkflowPolicy({ marker: priorMarker, operation: "attach_definition", actor: attachActor });
+                    }
+                    return { receipt: prior, replayed: true };
+                }
+            }
             await this.lockLiveOwnerSession(client, input.ownerSessionId, "FOR NO KEY UPDATE");
+            if (hasLifetimeFence && expectedSystemLifetimeId) {
+                // Lock #2 check: verify exact equality with the locked manager session's current lifetime_id.
+                // TLA+: docs/formal/tools-sandbox/ToolsSandboxCleanupDriver.tla AttachDefinition
+                const { rows: ltRows } = await client.query(
+                    `SELECT lifetime_id FROM ${this.t.sessions} WHERE session_id = $1`,
+                    [input.ownerSessionId],
+                );
+                const currentLifetimeId =
+                    typeof ltRows[0]?.lifetime_id === "string" && ltRows[0].lifetime_id.trim().length > 0
+                        ? ltRows[0].lifetime_id.trim()
+                        : null;
+                if (!currentLifetimeId || currentLifetimeId !== expectedSystemLifetimeId) {
+                    throw new WorkflowStoreError(
+                        "STALE_MANAGER_LIFETIME",
+                        "The manager lifetime changed before definition attach completed.",
+                    );
+                }
+            }
+            const marker = nameMarker ?? await this.readOwnerSystemMarkerIn(client, input.ownerSessionId);
+            if (marker) {
+                assertSystemWorkflowPolicy({ marker, operation: "attach_definition", actor: attachActor });
+            }
             // Formal L3: the same operation running at the same time stored its receipt while this one waited for the session.
             const stored = await this.priorOperation<SessionAttachReceipt>(client, input.ownerSessionId, input.operationId, "attach", input.requestSha256);
             if (stored) return { receipt: stored, replayed: true };
@@ -816,10 +971,21 @@ export class SessionDefinitionStore {
      */
     async deleteDefinition(input: { ownerSessionId: string; definitionId: string; actor: SessionDefinitionActor; operationId: string; requestSha256: string; allowLocked?: boolean })
         : Promise<StoredSessionOperation<SessionDeleteReceipt>> {
+        const deleteActor = policyActorFromSessionDefinitionActor(input.actor);
         return this.transaction(async client => {
             const prior = await this.priorOperation<SessionDeleteReceipt>(client, input.ownerSessionId, input.operationId, "delete", input.requestSha256);
-            if (prior) return { receipt: prior, replayed: true };
+            if (prior) {
+                const priorMarker = systemWorkflowMarkerForDefinitionName(prior.name);
+                if (priorMarker) {
+                    assertSystemWorkflowPolicy({ marker: priorMarker, operation: "delete_definition", actor: deleteActor });
+                }
+                return { receipt: prior, replayed: true };
+            }
             await this.lockLiveOwnerSession(client, input.ownerSessionId, "FOR NO KEY UPDATE");
+            const ownerMarker = await this.readOwnerSystemMarkerIn(client, input.ownerSessionId);
+            if (ownerMarker) {
+                assertSystemWorkflowPolicy({ marker: ownerMarker, operation: "delete_definition", actor: deleteActor });
+            }
             // Formal L3: a concurrent repeat stored its receipt while this one waited for the owner session lock.
             const stored = await this.priorOperation<SessionDeleteReceipt>(client, input.ownerSessionId, input.operationId, "delete", input.requestSha256);
             if (stored) return { receipt: stored, replayed: true };
@@ -827,6 +993,10 @@ export class SessionDefinitionStore {
             const found = rows[0] ? definitionFrom(rows[0]) : null;
             if (!found || found.ownerSessionId !== input.ownerSessionId) {
                 throw new WorkflowStoreError("DEFINITION_NOT_FOUND", `This session has no Workflow Definition ${input.definitionId}.`);
+            }
+            const foundMarker = systemWorkflowMarkerForDefinitionName(found.name);
+            if (foundMarker) {
+                assertSystemWorkflowPolicy({ marker: foundMarker, operation: "delete_definition", actor: deleteActor });
             }
             if (input.allowLocked === false && found.locked) {
                 throw new WorkflowStoreError("DEFINITION_LOCKED",

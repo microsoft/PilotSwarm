@@ -23,6 +23,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { SessionCatalog, AgentPackageSelector, AgentPrincipal } from "./cms.js";
 import type { ArtifactStore } from "./session-store.js";
+import { TOOLS_SANDBOX_SELECTION_SCHEMA } from "./tools-sandbox-tools.js";
 import { isValidSemver, readAgentPackageTarGz } from "./agent-package-format.js";
 import { prepareAgentPackageDir, publishPreparedAgentPackage, readAgentPackageVersionEntries, type PreparedAgentPackage } from "./agent-package-service.js";
 import { diffPackageTrees, patchArtifacts, entriesToMap, type PackageEntry } from "./agent-package-diff.js";
@@ -163,6 +164,11 @@ export interface CreateAgentManagerToolsOptions {
      * worker's own registry, the one its sessions use), which a Workflow card's model hint may not name. None given: none.
      */
     knownModelNames?: () => string[];
+    /**
+     * Whether `create_agent_session` declares the optional `toolsSandbox` parameter.
+     * Defaults to false so provider-less Worker deployments stay byte-equal to main.
+     */
+    includeToolsSandboxSelection?: boolean;
 }
 
 /** Turn an FQN into a registry selector, or explain why it cannot be one. */
@@ -933,6 +939,7 @@ export function createAgentManagerTools(opts: CreateAgentManagerToolsOptions): T
                 },
                 test_of: { type: "string", description: "Tag the session as a verification run, e.g. `triager@1.2.0`, so the sweeper can reap it." },
                 key: { type: "string", description: "Idempotency key. The same agent_name+key reuses the live session instead of creating another; change it to get a fresh one." },
+                ...(opts.includeToolsSandboxSelection === true ? { toolsSandbox: TOOLS_SANDBOX_SELECTION_SCHEMA } : {}),
             },
             required: ["agent_name"],
         },

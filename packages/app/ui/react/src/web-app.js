@@ -5,7 +5,10 @@ import { ChatCallLine } from "./chat-call-line.js";
 import { chatActivityRunHeader } from "../../core/src/chat-activity.js";
 import React from "react";
 import { MotdOverlay } from "./motd-overlay.js";
-import { FeatureFlagsPanel, MotdAdminPanel, WebhookPanel, WorkflowTab, WorkspacePane } from "./lazy-surfaces.js";
+import { AdminAddPackageDialog, AdminPackageDetailPane, AdminToolsSandboxesPane, AdminWorkersPane, FeatureFlagsPanel, MotdAdminPanel, ProviderBudgetView, SessionSandboxSection, SandboxTabPanel, WebhookPanel, WorkflowTab, WorkspacePane } from "./lazy-surfaces.js";
+import { Segmented } from "./segmented.js";
+import { BudgetSheet, SheetField } from "./budget-sheet.js";
+import { confirmAdminPackageDelete } from "./admin-package-delete.js";
 import { useMobileAdminNavigation, useMobileAdminOverlay } from "./mobile-admin-navigation.js";
 import { handleComposerFileDrop, handleImagePaste, hasFileDrag, partitionPromptFiles } from "./image-transfer.js";
 import { NativeTaskCard } from "./native-task-card.js";
@@ -17,7 +20,8 @@ import {
 import { WORKFLOW_LIFECYCLE_READ_MS, sessionLifecycleStamp, workflowDefinitionsReadDelay, workflowLifecycleNeedsAttention } from "../../core/src/workflow-lifecycle.js";
 import { normalizeSidePaneTab } from "../../core/src/state.js";
 import { providerDeleteConfirmText } from "../../core/src/controller.js";
-import { ModalDialog, focusGivenBack } from "./modal-dialog.js";
+import { randomUuid } from "../../core/src/random-id.js";
+import { ModalDialog, dialogKey, focusGivenBack } from "./modal-dialog.js";
 import { WorkflowInputWait, workflowInputWait } from "./workflow-input-wait.js";
 import { themeSoundPlayer } from "./theme-sound-player.js";
 import { TWO_FINGER_SWIPE_EVENT, classifyTwoFinger, useSwipeNavigation } from "./swipe-navigation.js";
@@ -89,11 +93,11 @@ import {
     selectLogFilterModal,
     selectModelPickerModal,
     selectNavigationError,
-    selectProviderTable,
-    selectUsageSummary,
-    selectUsageAgents,
     selectReasoningEffortPickerModal,
     selectContextTierPickerModal,
+    hasNextStep,
+    selectSandboxTab,
+    selectSessionToolsSandbox,
     selectRenameSessionModal,
     RENAME_SESSION_MAX_LENGTH,
     getRenameSessionEditableTitle,
@@ -1246,16 +1250,11 @@ function applyTouchScale(enabled) {
     else delete document.documentElement.dataset.psTouch;
 }
 
-function applyCodeFont(choice, themeId) {
-    if (typeof document === "undefined") return;
-    // One attribute; the stylesheet maps it to --ps-mono.
-    document.documentElement.dataset.psMono = resolveCodeFont(choice, getTheme(themeId));
-}
-
-function applyDocumentTheme(themeId) {
+function applyDocumentTheme(themeId, codeFont) {
     const theme = getTheme(themeId);
     if (!theme || typeof document === "undefined") return;
     const root = document.documentElement;
+    root.dataset.psMono = resolveCodeFont(codeFont, theme);
     root.style.setProperty("--ps-page-background", theme.page.background);
     root.style.setProperty("--ps-page-foreground", theme.page.foreground);
     root.style.setProperty("--ps-surface", theme.palette.surface);
@@ -2271,7 +2270,7 @@ function ChatActivityRun({ calls }) {
     // The header's words (ui/core chat-activity.js): a failed state never sits beside the name of a call that succeeded;
     // a group with a failed call says "N of M failed" and names them. The group itself reads failed only when its latest
     // call failed, and it starts closed (main #278).
-    const { countLabel, latestName, latestTitle, active, failed, status, failedNames } = chatActivityRunHeader(calls);
+    const { countLabel, latestName, latestTitle, active, failed, status, since, failedNames } = chatActivityRunHeader(calls);
     const latestFailed = latest.status === "Failed";
     const [open, setOpen] = React.useState(false);
     const viewportRef = React.useRef(null);
@@ -2294,7 +2293,11 @@ function ChatActivityRun({ calls }) {
         React.createElement("span", { className: "ps-native-tasks-title" },
             React.createElement("span", { className: "ps-native-task-branch", "aria-hidden": true }, "⌘"),
             countLabel),
-        React.createElement("span", { className: "ps-activity-run-latest", title: latestTitle }, `latest: ${latestName}`),
+        // While a call runs, only its words give way on a narrow screen. The time stays. On a phone (a grid) it has the whole row.
+        since ? React.createElement("span", { className: "ps-activity-run-latest", title: latestTitle, style: { display: "flex", flexBasis: 0, gridColumn: "1 / -1" } },
+            React.createElement("span", { style: { overflow: "hidden", textOverflow: "ellipsis" } }, `running: ${latestName}`),
+            React.createElement("span", { style: { flex: "none" } }, `\u00a0· since ${since}`))
+            : React.createElement("span", { className: "ps-activity-run-latest", title: latestTitle }, `latest: ${latestName}`),
         React.createElement("span", { className: `ps-activity-run-status${failed ? " is-failed" : ""}`,
             title: failed && failedNames.length ? `Failed: ${failedNames.join(", ")}` : undefined }, status),
         React.createElement("span", { className: "ps-activity-run-chevron", "aria-hidden": true }, "›")),
@@ -5699,6 +5702,11 @@ function SessionDetailBox({ session, childCount = 0, pause = null, controller = 
             ).catch(() => {}),
         }, pause.provider ? `Open ${pause.provider}` : "Open providers and budgets") : null));
 
+    const fullState = controller?.getState?.();
+    const sandboxDetail = selectSessionToolsSandbox(
+        fullState || { sessions: { byId: session?.sessionId ? { [session.sessionId]: session } : {} } },
+        session?.sessionId,
+    );
     // Collapsed, the box is one line: the state you check constantly (how full
     // the context is, when it last moved, whether it is stuck) without the ten
     // rows you look up once. Expanding is a click, and the choice is a
@@ -5772,7 +5780,7 @@ function SessionDetailBox({ session, childCount = 0, pause = null, controller = 
             field("Steps", workflow.steps),
         ] : [
             field("Model", model),
-            field("Context", context, percent != null && percent >= 85 ? "is-hot" : percent != null && percent >= 70 ? "is-warm" : ""),
+            field("Context", context, percent != null && percent >= 85 ? "is-hot" : percent != null && percent >= 70 ? " is-warm" : ""),
             stepOf ? sessionField("Step of", stepOf) : field("Cron", cron, session?.cronActive === true ? "is-armed" : ""),
             field("Agent", session?.agentId),
         ]),
@@ -5782,6 +5790,20 @@ function SessionDetailBox({ session, childCount = 0, pause = null, controller = 
         field("Updated", statusSummary ? `${statusSummary.relative} (${statusSummary.status})` : null),
         workflow ? null : field("Children", children),
         field("Access", access),
+        (() => {
+            const sb = sandboxDetail;
+            // Worker sessions show no Sandbox row at all.
+            if (!sb?.showInDetails) return null;
+            const parts = [sb.label];
+            // The state comes first: a narrow row cuts the end.
+            if (sb.isDetached) parts.unshift("detached");
+            else if (sb.computeState) parts.unshift(sb.computeState);
+            if (sb.workspaceLabel) parts.push(sb.workspaceLabel);
+            if (sb.boundSessionCount != null && sb.boundSessionCount > 0) {
+                parts.push(`${sb.boundSessionCount} ${sb.boundSessionCount === 1 ? "session" : "sessions"}`);
+            }
+            return field("Sandbox", parts.join(" · "), sb.isDetached ? "is-hot" : "");
+        })(),
         // Outside the fixed grid above: this one is a sentence, and the grid's
         // whole point is that every row is one clamped line.
         pauseBlock);
@@ -8122,6 +8144,7 @@ function SessionModifyModal({ controller, sessionId, initialTitle, titlePrefix =
                     // Section 4.11: folders the deployment gives every session; not in the record.
                     describeSessionWorkspace(workspace).defaults ? React.createElement("div", { className: "ps-share-section-sub ps-manage-workspace-defaults" },
                         describeSessionWorkspace(workspace).defaults) : null) : null,
+                React.createElement(SessionSandboxSection, { controller, sessionId }),
                 canRegenerate ? React.createElement(React.Fragment, null,
                     React.createElement("div", { className: "ps-share-section-label" }, "Context"),
                     React.createElement("div", { className: "ps-share-section-sub" },
@@ -8271,7 +8294,7 @@ function SessionComposer({ controller, onReadOnlyFocus = null, mobile = false, c
 // The compact focus views use their existing header for activity. The same
 // selector powers the desktop footer, so stale-status and elapsed-time rules
 // remain identical; queued prompt bodies stay readable in the transcript.
-function SessionHeaderStatus({ controller }) {
+function SessionHeaderStatus({ controller, mobile = false }) {
     const view = useControllerSelector(controller, (state) => {
         const activeSessionId = state.sessions.activeSessionId;
         const session = activeSessionId ? state.sessions.byId[activeSessionId] || null : null;
@@ -8302,8 +8325,10 @@ function SessionHeaderStatus({ controller }) {
             bySessionId: view.activeSessionId ? { [view.activeSessionId]: view.outbox } : {},
         },
     }), [view.activeSessionId, view.session, view.chat, view.activity, view.outbox]);
-    const activity = selectLiveActivityLines(selectorState, { spinnerFrame, maxWidth: 120 });
-    const status = activity[0]?.map(run => run.text || "").join("")
+    const activity = selectLiveActivityLines(selectorState, { spinnerFrame, maxWidth: mobile ? 59 : 120 });
+    const textOf = runs => runs?.map(run => run.text || "").join("");
+    const time = textOf(activity[0]?.filter(run => run.keep));
+    const status = textOf(activity[0])
         || (view.session ? String(view.session.status || "idle").replace(/^./, c => c.toUpperCase()) : "");
     const messages = selectActiveOutboxMessages(selectorState);
     const queue = ["pending", "queued", "steering", "cancelling", "rejected", "undelivered"].map(phase => {
@@ -8312,7 +8337,8 @@ function SessionHeaderStatus({ controller }) {
         return phase === "undelivered" ? `${count} not delivered` : `${count} ${phase}`;
     }).filter(Boolean).join(" · ");
     return React.createElement("div", { className: "ps-mobile-session-status", "aria-label": "Session status" },
-        React.createElement("span", { className: "ps-mobile-activity", title: status }, status),
+        React.createElement("span", { className: "ps-mobile-activity", title: status }, time ? status.slice(0, -time.length) : status),
+        time ? React.createElement("span", { className: "ps-mobile-call-time" }, time) : null,
         queue ? React.createElement("span", { className: "ps-mobile-queue", title: queue }, queue) : null);
 }
 
@@ -10153,6 +10179,8 @@ function CanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible
                 }
                 const call = { op };
                 for (const field of CANVAS_WS_FIELDS) if (payload[field] !== undefined) call[field] = payload[field];
+                // In a sandbox, a command needs an ID. A page that asks again for the same run can send its own.
+                if (op === "run" && selectSessionToolsSandbox(controller.getState(), sessionId).kind !== "null") call.operationId = typeof payload.operationId === "string" && payload.operationId ? payload.operationId : randomUuid();
                 transport.canvasWorkspace(sessionId, slot, call)
                     .then((result) => {
                         if (op === "watch") canvasWatchersRef.current.add(source);
@@ -12902,7 +12930,7 @@ function Toolbar({ controller, mobile, moa = null, viewNavigation = null, canvas
 
     const renderButton = (def) => {
         const button = React.createElement(IconButton, {
-            key: def.badge ? undefined : def.key,
+            key: def.key,
             icon: def.icon,
             label: def.label,
             onClick: def.onClick,
@@ -12911,7 +12939,9 @@ function Toolbar({ controller, mobile, moa = null, viewNavigation = null, canvas
         });
         // Defs with corner markers wrap in the positioning span: yellow
         // top-right = unseen changes, green bottom-left = canvas has content.
-        return (def.badge || def.loadedDot)
+        // They wrap without a marker too: a span that comes and goes makes a
+        // new button, and a tap that began on the old one is lost.
+        return "badge" in def
             ? React.createElement("span", { key: def.key, className: "ps-canvas-toggle" },
                 button,
                 def.loadedDot ? React.createElement("span", { className: "ps-canvas-loaded-dot", "aria-hidden": "true" }) : null,
@@ -13666,979 +13696,6 @@ function DiagnosticsSplitResizeHandle({ controller, splitAdjust = 0 }) {
 
 
 
-// ── Providers & Budgets ─────────────────────────────────────────────────────
-//
-// One table. docs/proposals/providers-and-budgets-meters.md is the build spec:
-// every provider the viewer can use, with what has been spent against what may
-// be spent, for the day, the week and the month. Selecting a row expands its
-// per-model limits and opens its day-by-day chart underneath.
-//
-// A cell is `used / quota`. A period with no limit shows ∞, and the figure
-// beside it is still real usage — the meter runs whether or not anybody capped
-// it.
-//
-// TWO PAIRS OF NUMBERS, AND THEY ARE NEVER MIXED. Unticked, every cell is the
-// viewer's own spend against their share of the limit. Ticked, every cell is
-// everyone's spend against the limit itself. The selector decides which pair a
-// cell holds; the heading over the three columns says which one is on screen;
-// nothing in this file recomputes either.
-//
-// Nothing here decides who may do what. Every change goes through the
-// controller to the `cms_provider_*` procedures, the DATABASE refuses what the
-// viewer may not do, and its refusal — already written for a person, and
-// naming the remedy — is printed unchanged.
-//
-// The vocabulary is binding: provider, limit, allowance, hold, paused, period.
-// Never pool, payer, grant, quota rule, or bind mode.
-
-const BUDGET_PERIOD_OPTIONS = [
-    { value: "day", label: "Daily" },
-    { value: "week", label: "Weekly" },
-    { value: "month", label: "Monthly" },
-];
-const BUDGET_PERIOD_TITLES = { day: "Daily", week: "Weekly", month: "Monthly" };
-
-// Plain under 90%, amber to 100%, red over. Colour is never the only signal —
-// the two numbers in the cell already say it — so this only tints the used
-// figure and nothing depends on being able to see the tint.
-const BUDGET_TONE_CLASS = { plain: "", amber: " warn", red: " over", idle: "" };
-
-/**
- * One number format for a WHOLE axis, chosen from its top value.
- *
- * A per-value formatter is right for a table and wrong for a scale: the same
- * y-axis printed 18.4M, 13.8M, 9.21M and 4.60M, and four precisions down one
- * ruler read as four different units.
- */
-function fixedScaleFormatter(max) {
-    const top = Math.abs(Number(max) || 0);
-    const [unit, div] = top >= 1e9 ? ["B", 1e9]
-        : top >= 1e6 ? ["M", 1e6]
-            : top >= 1e3 ? ["K", 1e3]
-                : ["", 1];
-    const scaled = top / div;
-    const decimals = unit === "" ? 0 : scaled >= 100 ? 0 : scaled >= 10 ? 1 : 2;
-    return (value) => {
-        const v = Number(value);
-        if (!Number.isFinite(v)) return "—";
-        // Zero is zero in every unit; "0.00M" is noise on the baseline.
-        if (v === 0) return "0";
-        return `${(v / div).toFixed(decimals)}${unit}`;
-    };
-}
-
-/** Parse "20,000,000" / "20M" / "20000000" to a whole number of tokens, or null. */
-function parseTokenCount(raw) {
-    const s = String(raw ?? "").trim().replace(/[,_\s]/g, "").toUpperCase();
-    if (!s) return null;
-    const m = /^(\d+(?:\.\d+)?)([KMB])?$/.exec(s);
-    if (!m) return null;
-    const mult = m[2] === "K" ? 1e3 : m[2] === "M" ? 1e6 : m[2] === "B" ? 1e9 : 1;
-    // A whole number of tokens, as the field says. "1.5" used to round to 2 —
-    // one of a bare decimal and "2.5M" is a typo and the other is meant, and
-    // guessing between them is how a limit lands ten times off.
-    if (!m[2] && /\./.test(m[1])) return null;
-    const n = Math.round(Number(m[1]) * mult);
-    // Above 2^53 a JS number stops being the integer that was typed, so the
-    // value SAVED is not the value shown — and past bigint it fails deep in
-    // the database as a bare "Internal server error". Refused here, where the
-    // field can say so, exactly like 0 and a negative already are.
-    if (!Number.isSafeInteger(n)) return null;
-    return Number.isFinite(n) && n > 0 ? n : null;
-}
-
-/**
- * "resets in 2h 31m (00:00 UTC)".
- *
- * The clock is formatted ONCE, in the selector (formatUntilLabel), so every
- * reset on this surface is spelled the same way. This only puts the verb in
- * front of it. It used to be a second formatter here, which is how one instant
- * came to read three ways.
- */
-function budgetResetPhrase(resetsLabel) {
-    return resetsLabel ? `resets ${resetsLabel}` : "no reset recorded";
-}
-
-/** "3 sessions" / "1 session". */
-function budgetPlural(n, one, many) {
-    return `${n} ${n === 1 ? one : many}`;
-}
-
-/** Runtime catalogs name a pool; type catalogs name a provider template. */
-function budgetModelsForProvider(models, provider, rawRows = []) {
-    if (!provider?.name) return [];
-    const choices = new Map();
-    for (const model of models) {
-        const matches = model.catalogKind === "runtime_provider"
-            ? model.providerId === provider.name
-            : model.catalogKind === "provider_type"
-                ? model.providerId === provider.typeId
-                : model.providerId === provider.name || model.providerId === provider.typeId;
-        if (!matches) continue;
-        const qualifiedName = `${provider.name}:${model.modelName}`;
-        choices.set(qualifiedName, { qualifiedName, modelName: model.modelName });
-    }
-    // Existing caps remain editable even when the catalog is unavailable or a
-    // model was retired. Never borrow a model reference from another pool.
-    for (const row of rawRows) {
-        if (row.providerName !== provider.name || row.rowKind !== "model"
-            || !String(row.scope || "").startsWith(`${provider.name}:`)) continue;
-        choices.set(row.scope, {
-            qualifiedName: row.scope, modelName: row.scope.slice(provider.name.length + 1),
-        });
-    }
-    return [...choices.values()];
-}
-
-/** listModels() is flat on the web transport and grouped on the direct one. */
-function budgetNormalizeModels(raw) {
-    const top = Array.isArray(raw)
-        ? raw
-        : (Array.isArray(raw?.providers) ? raw.providers : (Array.isArray(raw?.models) ? raw.models : []));
-    const flat = top.flatMap((entry) => (
-        Array.isArray(entry?.models)
-            ? entry.models.map((model) => ({
-                ...model, providerId: model.providerId || entry.providerId,
-                catalogKind: model.catalogKind || entry.catalogKind,
-            }))
-            : [entry]
-    ));
-    return flat
-        .filter((model) => model && (model.modelName || model.qualifiedName))
-        .map((model) => ({
-            modelName: model.modelName || String(model.qualifiedName).split(":").slice(1).join(":"),
-            providerId: model.providerId || "",
-            catalogKind: model.catalogKind || null,
-        }));
-}
-
-/**
- * One sheet for every change on this surface. Local state, no shared slot: a
- * refused write is READ where the person is looking rather than dismissed, and
- * the sheet stays open so the value that was refused is still on screen.
- */
-function BudgetSheet({ title, subtitle, children, footNote, confirmLabel, danger = false, busy = false, fullScreen = false,
-    disabled = false, error = null, onCancel, onConfirm = null, cancelLabel = "Cancel" }) {
-    // aria-modal promises focus stays inside. Keep the promise: Tab cycles
-    // within the sheet, and a sheet with no input (Delete, Remove) takes focus
-    // itself so the first Tab does not land behind the backdrop.
-    const sheetRef = React.useRef(null);
-    React.useEffect(() => {
-        const root = sheetRef.current;
-        if (!root) return undefined;
-        const focusables = () => [...root.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])')];
-        if (!root.contains(document.activeElement)) { const f = focusables(); (f[0] || root).focus(); }
-        const onKey = (event) => {
-            if (event.key !== "Tab") return;
-            const f = focusables();
-            if (!f.length) return;
-            const first = f[0];
-            const last = f[f.length - 1];
-            if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-            else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
-        };
-        root.addEventListener("keydown", onKey);
-        return () => root.removeEventListener("keydown", onKey);
-    }, []);
-    // Capture phase, and stopPropagation: the surface's own Escape handler is
-    // ALSO on capture and closes the whole workspace. It exempts INPUT/SELECT
-    // targets, so a sheet whose focus sat on a button let Escape fall through
-    // to it — the sheet AND the surface vanished together.
-    React.useEffect(() => {
-        const onKey = (event) => {
-            if (event.key !== "Escape") return;
-            event.preventDefault();
-            event.stopPropagation();
-            onCancel();
-        };
-        window.addEventListener("keydown", onKey, true);
-        return () => window.removeEventListener("keydown", onKey, true);
-    }, [onCancel]);
-    return React.createElement("div", {
-        className: "ps-budget-sheet-backdrop",
-        // preventDefault, or the browser's own default action for this same
-        // mousedown moves focus AFTER the close handler has restored it —
-        // and it lands on <body>, because a backdrop is a div nothing can
-        // focus. Cancel and Escape never hit this, which is why the backdrop
-        // was the one close path that still stranded a keyboard user.
-        onMouseDown: (event) => {
-            if (event.target !== event.currentTarget) return;
-            event.preventDefault();
-            onCancel();
-        },
-    },
-    React.createElement("div", {
-        className: `ps-budget-sheet${fullScreen ? " is-phone-fullscreen" : ""}`, role: "dialog", "aria-modal": "true", "aria-label": title,
-        ref: sheetRef, tabIndex: -1,
-    },
-    React.createElement("div", { className: "ps-budget-sheet-top" },
-        React.createElement("div", { className: "ps-budget-sheet-title" }, title),
-        subtitle ? React.createElement("div", { className: "ps-budget-sheet-sub" }, subtitle) : null),
-    React.createElement("div", { className: "ps-budget-sheet-body" }, children,
-        error ? React.createElement("div", { className: "ps-budget-sheet-error", role: "alert" }, error) : null),
-    React.createElement("div", { className: "ps-budget-sheet-foot" },
-        React.createElement("span", { className: "ps-budget-sheet-note" }, footNote || ""),
-        React.createElement("div", { className: "ps-budget-sheet-actions" },
-            React.createElement("button", { type: "button", className: "ps-mini-button", onClick: onCancel, disabled: busy }, cancelLabel),
-            // `busy` is a change in flight (the label becomes "…"); `disabled`
-            // is a form that is not yet valid, where the label stays so the
-            // button still says what it will do.
-            onConfirm ? React.createElement("button", {
-                type: "button",
-                className: `ps-mini-button ${danger ? "is-danger" : "is-primary"}`,
-                onClick: onConfirm, disabled: busy || disabled,
-            }, busy ? "…" : confirmLabel) : null))));
-}
-
-/**
- * A labelled field inside a sheet. A <div>, not a <label>: a <label> wrapping a
- * segmented control gives its FIRST button an accessible name that swallows
- * every sibling's text ("Period Daily Weekly Monthly"), so a screen reader
- * cannot tell the options apart.
- */
-function SheetField({ label, hint, children }) {
-    return React.createElement("div", { className: "ps-budget-field", role: "group", "aria-label": label },
-        React.createElement("span", { className: "ps-budget-label" }, label),
-        children,
-        hint ? React.createElement("span", { className: "ps-budget-field-hint" }, hint) : null);
-}
-
-/**
- * A segmented control: one of N words.
- *
- * Pressed buttons, not radios. A radiogroup promises the arrow keys move
- * between the options and that only one of them is a tab stop; neither is true
- * here, so this claims no contract it does not keep.
- */
-function Segmented({ value, options, onChange, label = null }) {
-    return React.createElement("div", {
-        className: "ps-budget-seg", role: "group", "aria-label": label || undefined,
-    },
-    options.map((option) => React.createElement("button", {
-        key: option.value, type: "button", "aria-pressed": value === option.value ? "true" : "false",
-        className: `ps-budget-seg-btn${value === option.value ? " is-on" : ""}`,
-        onClick: () => onChange(option.value),
-    }, option.label)));
-}
-
-/**
- * One cell: the used figure, then the quota beside it.
- *
- * The two halves are marked apart. Printed as one string they read as one
- * number, and "480.0K / 500.0K" is a fact about two.
- */
-function budgetCellEl(cell) {
-    // Nobody signed in: the used figure is UNKNOWN, and unknown is not zero.
-    const tone = cell.known ? (BUDGET_TONE_CLASS[cell.tone] || "") : " idle";
-    return React.createElement(React.Fragment, null,
-        React.createElement("span", { className: `ps-budget-pct${tone}` }, cell.usedLabel),
-        // The provider's limit is spent even though your share is not. Marked
-        // in the cell, because a plain number here means "you may spend this"
-        // and you may not.
-        cell.providerExhausted
-            ? React.createElement("span", { className: "ps-budget-blocked", title: "The provider's own limit is spent." }, " ⏻")
-            : null,
-        " ",
-        React.createElement("span", {
-            className: `ps-budget-q ps-budget-sub${cell.uncapped ? " is-inf" : ""}`,
-        }, `/ ${cell.quotaLabel}`));
-}
-
-/**
- * The four parts of a period cell's used figure, in one cell of the split
- * row under a SELECTED provider or model row. A limit is on the total, so
- * the table's cell stays the one number a limit is about; this row says
- * what went into it, column by column.
- */
-function budgetSplitCellEl(cell) {
-    if (!cell.split) return React.createElement("span", { className: "ps-budget-split" }, "—");
-    // Top row: the two parts that add up to the figure. Bottom row: what
-    // the input was made of — served from the cache, written to it.
-    const cacheTitle = "Parts of the input, not additions to it: the total is input + output.";
-    return React.createElement("span", { className: "ps-budget-split" },
-        React.createElement("span", null, "in ", formatCompactNumber(cell.split.input)),
-        React.createElement("span", null, "out ", formatCompactNumber(cell.split.output)),
-        React.createElement("span", { title: cacheTitle }, "cache r ", formatCompactNumber(cell.split.cacheRead)),
-        React.createElement("span", { title: cacheTitle }, "w ", formatCompactNumber(cell.split.cacheWrite)));
-}
-
-/** What a cell says on hover: the period, its reset, whether it is capped, and what the figure is made of. */
-function budgetCellTitle(row, column, cell) {
-    const who = row.kind === "model" ? `${row.providerName} · ${row.label}` : row.providerName;
-    const cap = cell.uncapped
-        ? "no limit for this period"
-        : `${cell.usedLabel} of ${cell.quotaLabel}${cell.pct == null ? "" : ` (${cell.pct}%)`}`;
-    // Your share can have room while the limit it is a share OF is spent, and
-    // then nothing runs. The tint alone would not say which of the two it is.
-    const blocked = cell.providerExhausted
-        ? " The provider's own limit for this period is spent, so nothing runs against it whatever your share says."
-        : "";
-    const split = cell.splitText ? ` Made of ${cell.splitText}.` : "";
-    return `${who} · ${column.label} — ${cap}. It ${budgetResetPhrase(cell.resetsLabel)}.${blocked}${split}`;
-}
-
-/**
- * The table, and the tick that decides which pair of numbers is in it.
- *
- * Rows arrive in draw order — shared providers, then the viewer's own, each
- * followed by its model rows while it is selected. They are not sorted here: a
- * sort would move a model row out from under the provider it belongs to.
- */
-function ProviderTable({ controller, view, defaults = null }) {
-    const select = React.useCallback((name, scope = "*") => {
-        controller.selectBudgetProvider(name, scope).catch(() => {});
-    }, [controller]);
-
-    const nameCell = (row) => {
-        if (row.kind === "model") {
-            // Selectable in its own right: usage and any limit belong to this
-            // model, so the chart follows it.
-            return React.createElement("td", { className: "ps-budget-grid-name is-model" },
-                React.createElement("button", {
-                    type: "button", className: "ps-budget-grid-pick",
-                    "aria-pressed": row.selected ? "true" : "false",
-                    onClick: () => select(row.providerName, row.scope),
-                },
-                React.createElement("span", { className: "ps-budget-grid-mname" }, row.label),
-                React.createElement("span", { className: "ps-budget-sub" }, " · model")));
-        }
-        return React.createElement("td", { className: "ps-budget-grid-name" },
-            // ONE control for the whole cell. Selecting a provider and
-            // expanding its per-model limits are the same act, so they are the
-            // same button rather than two that do the same thing.
-            React.createElement("button", {
-                type: "button", className: "ps-budget-grid-pick",
-                "aria-pressed": row.selected ? "true" : "false",
-                "aria-expanded": row.modelRowCount > 0 ? (row.expanded ? "true" : "false") : undefined,
-                onClick: () => select(row.providerName),
-            },
-            React.createElement("span", { className: "ps-budget-grid-pname" }, row.label),
-            // Whose it is, for a provider that has an owner. Beside the name
-            // rather than in the chip: the chip says WHAT kind of provider it
-            // is, and this says whose — two different facts.
-            row.ownerLabel
-                ? React.createElement("span", { className: "ps-budget-grid-owner" }, `(${row.ownerLabel})`)
-                : null,
-            // The class, named. Shared and User look different because they
-            // behave differently: one is everyone's and an administrator's to
-            // change, the other is a single person's.
-            row.classLabel
-                ? React.createElement("span", {
-                    className: `ps-budget-chip is-${row.class}`,
-                    title: row.class === "shared"
-                        ? "Shared: anyone may spend from it. An administrator manages its limits."
-                        : (row.ownedByMe === false
-                            ? "A user provider belonging to another user."
-                            : "Your own provider. Only you see it or spend from it."),
-                }, row.classLabel)
-                : null,
-            defaults?.mine?.provider === row.providerName
-                ? React.createElement("span", { className: "ps-budget-chip" }, "my default")
-                : null,
-            defaults?.cluster?.provider === row.providerName
-                ? React.createElement("span", { className: "ps-budget-chip" }, "cluster default")
-                : null,
-            defaults?.system?.provider === row.providerName
-                ? React.createElement("span", { className: "ps-budget-chip" }, "system default")
-                : null,
-            // Not a class mark: a hold stops every turn against this provider
-            // right now, and a screen that hides that is lying about the row.
-            row.hold
-                ? React.createElement("span", {
-                    className: "ps-budget-chip is-hold", title: `It ${row.hold.label}.`,
-                }, "on hold")
-                : null,
-            // A fact about how the TOTAL is divided, so it appears only where
-            // the total is on screen.
-            row.allowanceLabel
-                ? React.createElement("span", { className: "ps-budget-grid-allow" }, row.allowanceLabel)
-                : null,
-            row.expandLabel
-                ? React.createElement("span", { className: "ps-budget-grid-teaser" }, row.expandLabel)
-                : null));
-    };
-
-    const bodyRow = (row) => React.createElement("tr", {
-        key: row.key,
-        className: `ps-budget-grid-row${row.kind === "model" ? " is-model" : ""}${row.selected ? " is-on" : ""}`,
-        // The numbers are part of the row too. A click that started on the name
-        // button is already handled there, so it is let through rather than
-        // toggling the selection twice.
-        onClick: (event) => {
-            if (event.target?.closest?.("button")) return;
-            select(row.providerName, row.kind === "model" ? row.scope : "*");
-        },
-    },
-    nameCell(row),
-    view.columns.map((column) => React.createElement("td", {
-        key: column.id, className: "ps-budget-grid-num",
-        // On a phone the column headings are gone and each number prints its
-        // own period from this. It comes from the column rather than from the
-        // stylesheet counting cells, so the two cannot drift apart.
-        "data-period": column.label,
-        title: budgetCellTitle(row, column, row.cells[column.id]),
-    }, budgetCellEl(row.cells[column.id]))));
-
-    // Under a selected row: what each of its three figures is made of.
-    const splitRow = (row) => React.createElement("tr", {
-        key: `${row.key}:split`,
-        className: `ps-budget-grid-split${row.kind === "model" ? " is-model" : ""}`,
-        "aria-label": `What ${row.kind === "model" ? row.label : row.providerName} spent, by kind of token`,
-    },
-    // Empty on purpose: the name column keeps the split cells under their
-    // period columns; the numbers explain themselves.
-    React.createElement("td", { className: "ps-budget-grid-split-name" }),
-    view.columns.map((column) => React.createElement("td", {
-        key: column.id, className: "ps-budget-grid-num is-split", "data-period": column.label,
-    }, budgetSplitCellEl(row.cells[column.id]))));
-
-    return React.createElement(React.Fragment, null,
-        React.createElement("div", { className: "ps-budget-table-head" },
-            React.createElement("span", { className: "ps-budget-label" },
-                `Providers${view.providerCount > 0 ? ` · ${view.providerCount}` : ""}`),
-            React.createElement("label", { className: "ps-budget-toggle" },
-                React.createElement("input", {
-                    type: "checkbox", checked: view.overall,
-                    onChange: () => controller.setBudgetOverall(),
-                }),
-                React.createElement("span", null, view.overallLabel))),
-        // A namespace that really is empty, reported only after a read that
-        // SUCCEEDED. A failed read is handled above this component.
-        view.empty
-            ? React.createElement("div", { className: "ps-budget-empty" },
-                "No provider exists yet. Add one in Admin Console → Model Providers to start spending.")
-            : React.createElement("table", { className: "ps-budget-grid" },
-                React.createElement("thead", null,
-                    React.createElement("tr", null,
-                        React.createElement("th", {
-                            className: "ps-budget-grid-h is-name", rowSpan: 2, scope: "col",
-                        }, "Provider"),
-                        // Which pair of numbers the three columns hold. It is
-                        // the heading, not a footnote, because every figure
-                        // under it means something different when the tick
-                        // changes.
-                        React.createElement("th", {
-                            className: "ps-budget-grid-h is-span", colSpan: 3, scope: "colgroup",
-                        }, view.usageHeading)),
-                    React.createElement("tr", null,
-                        view.columns.map((column) => React.createElement("th", {
-                            key: column.id, className: "ps-budget-grid-h is-num", scope: "col",
-                        }, column.label)))),
-                // A selected row is followed by its split row.
-                React.createElement("tbody", null, view.rows.flatMap((row) => (row.selected ? [bodyRow(row), splitRow(row)] : [bodyRow(row)])))));
-}
-
-/**
- * The selected provider's days, with the dashed line at whatever quota the Day
- * cell just showed. The chart is drawn from the same number as the row, so the
- * two cannot disagree.
- */
-function ProviderDayChart({ controller, view }) {
-    const series = view.series;
-    const row = view.selected;
-    const paneProps = {
-        className: "ps-budget-chart-pane",
-        "data-range-days": String(view.rangeDays),
-    };
-
-    // How many dates the x-axis can print is MEASURED, not assumed. "About
-    // seven" is right at 1440px and wrong at 390px, where each slot is 15px,
-    // "08-16" needs 26px, and every date came out clipped to "08-".
-    const [axisNode, setAxisNode] = React.useState(null);
-    const [axisWidth, setAxisWidth] = React.useState(0);
-    React.useEffect(() => {
-        if (!axisNode || typeof ResizeObserver === "undefined") return undefined;
-        const measure = () => {
-            const next = Math.round(axisNode.getBoundingClientRect().width);
-            setAxisWidth((current) => (Math.abs(next - current) < 1 ? current : next));
-        };
-        const observer = new ResizeObserver(measure);
-        observer.observe(axisNode);
-        measure();
-        return () => observer.disconnect();
-    }, [axisNode]);
-
-    const days = series.days;
-    const dayCount = days.length;
-    const xTicks = React.useMemo(() => {
-        const GAP_PX = 5;    // .ps-budget-tl-x gap
-        const DATE_PX = 30;  // "08-16" plus a little air, at either axis font size
-        const room = axisWidth - ((dayCount - 1) * GAP_PX);
-        const fits = axisWidth > 0 ? Math.floor(room / DATE_PX) : 7;
-        const maxTicks = Math.max(1, Math.min(7, fits));
-        const every = Math.max(1, Math.ceil(dayCount / maxTicks));
-        const out = new Set();
-        // Anchored on the LAST day, so today is always named and the spacing
-        // runs evenly back from it.
-        for (let i = dayCount - 1; i >= 0; i -= every) out.add(i);
-        return out;
-    }, [axisWidth, dayCount]);
-
-    const head = React.createElement("div", { className: "ps-budget-chart-head" },
-        React.createElement("span", { className: "ps-budget-chart-title" },
-            React.createElement("strong", null, row.subject),
-            React.createElement("span", { className: "ps-budget-sub" },
-                ` · ${view.usageHeading.toLowerCase()}, by day`)),
-        React.createElement("div", { className: "ps-budget-chart-range" },
-            React.createElement(Segmented, {
-                value: view.rangeDays,
-                options: view.rangeOptions,
-                label: "Chart range",
-                onChange: (days) => controller.setBudgetRangeDays(days).catch(() => {}),
-            }),
-            React.createElement("span", { className: "ps-budget-sub" }, series.rangeLabel)));
-
-    // A failed read is a failure, never an empty chart: "no usage" and "we could
-    // not find out" are different facts and only one is safe to act on.
-    if (series.failed) {
-        return React.createElement("div", paneProps, head,
-            React.createElement("div", { className: "ps-budget-empty is-error", role: "alert" },
-                React.createElement("div", null, `The daily usage for ${row.subject} could not be read.`),
-                React.createElement("div", { className: "ps-budget-sub" }, series.error)));
-    }
-    if (series.loading && !series.loaded) {
-        return React.createElement("div", paneProps, head,
-            React.createElement("div", { className: "ps-budget-empty" }, "Reading the daily usage…"));
-    }
-
-    const scaleMax = series.scaleMax;
-    const ticks = [1, 0.75, 0.5, 0.25, 0];
-    const tickText = fixedScaleFormatter(scaleMax);
-    const activeDays = days.filter((day) => day.tokens > 0).length;
-    const quotaTop = series.quotaPct == null ? null : Math.max(0, Math.min(96, 100 - series.quotaPct));
-
-    const axisEl = React.createElement("div", { className: "ps-budget-xaxis" },
-        React.createElement("div", { className: "ps-budget-xaxis-spacer" }),
-        // ONE span per column, blank ones included, so a label always sits on
-        // its own bar.
-        React.createElement("div", { className: "ps-budget-tl-x", ref: setAxisNode },
-            days.map((day, index) => React.createElement("span", {
-                key: day.dayUtc,
-                className: xTicks.has(index) ? "is-tick" : undefined,
-            }, xTicks.has(index) ? day.label : ""))));
-
-    return React.createElement("div", paneProps, head,
-        // An administrator reading their own share sees a chart of two
-        // different subjects. Say which is which, or one reads as the other.
-        series.mixedScope ? React.createElement("div", { className: "ps-budget-note is-warn" },
-            "The bars are what the whole fleet spent on this provider each day. "
-            + "The dashed line is YOUR share of the daily limit, not the limit itself. "
-            + "Tick “Show overall usage” to read both as the provider's.") : null,
-        series.stale ? React.createElement("div", { className: "ps-budget-empty is-error", role: "alert" },
-            React.createElement("div", null, "These figures are from an earlier read. The most recent read failed."),
-            React.createElement("div", { className: "ps-budget-sub" }, series.error)) : null,
-        React.createElement("div", { className: "ps-budget-chart" },
-            React.createElement("div", { className: "ps-budget-yaxis-title" }, "tokens"),
-            React.createElement("div", { className: "ps-budget-plotwrap" },
-                React.createElement("div", { className: "ps-budget-yaxis" },
-                    // A range with nothing in it and no limit gets no ruler:
-                    // every tick on it would be a number nobody spent.
-                    scaleMax > 0
-                        ? ticks.map((frac) => React.createElement("div", {
-                            key: `t${frac}`, className: "ps-budget-ytick", style: { top: `${(1 - frac) * 100}%` },
-                        }, tickText(scaleMax * frac)))
-                        : null),
-                React.createElement("div", { className: "ps-budget-plot" },
-                    scaleMax > 0
-                        ? ticks.map((frac) => React.createElement("div", {
-                            key: `g${frac}`, className: "ps-budget-gridline", style: { top: `${(1 - frac) * 100}%` },
-                        }))
-                        : null,
-                    // The dashed line IS the Day cell's quota, the same object
-                    // the row printed. There is nothing to draw when the day is
-                    // uncapped.
-                    quotaTop == null ? null : React.createElement("div", {
-                        className: "ps-budget-tl-median", style: { top: `${quotaTop}%` },
-                    }, React.createElement("span", null, `the Day limit · ${series.quotaLabel} a day`)),
-                    React.createElement("div", { className: "ps-budget-bars" },
-                        days.map((day) => React.createElement("div", {
-                            key: day.dayUtc,
-                            className: `ps-budget-tl-col${day.tokens === 0 ? " is-idle" : ""}`
-                                + `${series.quotaTokens != null && day.tokens > series.quotaTokens ? " is-over" : ""}`,
-                            title: `${day.label} · ${day.tokens
-                                ? `${day.tokens.toLocaleString("en-US")} tokens · ${budgetPlural(day.turns, "chat turn", "chat turns")} · ${budgetPlural(day.operations, "operation", "operations")}`
-                                : day.operations > 0 ? `${budgetPlural(day.operations, "operation", "operations")} · ${day.unknownUsageOperations} unknown usage` : "no usage"}`,
-                        },
-                        React.createElement("div", {
-                            className: "ps-budget-tl-bar",
-                            // An idle day keeps a hairline so the column is
-                            // visibly a day that happened, not a gap.
-                            style: { height: day.tokens === 0 ? "2px" : `${Math.max(1, day.pct)}%` },
-                        })))),
-                    series.empty
-                        ? React.createElement("div", { className: "ps-budget-noaxis" },
-                            `No token usage on ${row.subject} in this range.`)
-                        : null)),
-            axisEl,
-            React.createElement("div", { className: "ps-budget-xaxis-title" },
-                `Daily totals · UTC · ${series.rangeLabel.toLowerCase()}`),
-            React.createElement("div", { className: "ps-budget-legend" },
-                React.createElement("span", null, `Peak ${series.peakLabel} tokens/day`),
-                React.createElement("span", null, `${activeDays} of ${dayCount} days used`),
-                series.quotaTokens != null
-                    ? React.createElement("span", null, `Dashed line: ${series.quotaLabel} a day`)
-                    : React.createElement("span", null, "No daily limit, so no line"))));
-}
-
-function ProviderSystemSpend({ view }) {
-    const spend = view.systemSpend;
-    if (!spend) return null;
-    const modelLabel = (label) => String(label || "").startsWith(`${view.selectedProvider}:`)
-        ? String(label).slice(view.selectedProvider.length + 1)
-        : String(label || "Unknown model");
-    return React.createElement("section", { className: "ps-budget-system-spend", "aria-label": "System spend" },
-        React.createElement("div", { className: "ps-budget-chart-head" },
-            React.createElement("span", { className: "ps-budget-chart-title" },
-                React.createElement("strong", null, "System spend")),
-            React.createElement("span", { className: "ps-budget-sub" }, spend.rangeLabel)),
-        spend.loading && !spend.loaded
-            ? React.createElement("div", { className: "ps-budget-empty" }, "Reading system spend…")
-            : null,
-        spend.error
-            ? React.createElement("div", { className: "ps-budget-empty is-error", role: "alert" }, spend.error)
-            : null,
-        spend.loaded ? React.createElement(React.Fragment, null,
-            // The headline: total tokens and turns as two stat tiles, then a
-            // per-model table with a share bar so the mix reads at a glance
-            // (77.9M of 94.7M on one model is the fact that matters).
-            React.createElement("div", { className: "ps-budget-system-stats" },
-                React.createElement("div", { className: "ps-budget-system-stat" },
-                    React.createElement("strong", null, spend.tokensLabel),
-                    React.createElement("span", null, "tokens")),
-                React.createElement("div", { className: "ps-budget-system-stat" },
-                    React.createElement("strong", null, formatCompactNumber(spend.turns)),
-                    React.createElement("span", null, spend.turns === 1 ? "turn" : "turns")),
-                React.createElement("div", { className: "ps-budget-system-stat" },
-                    React.createElement("strong", null, formatCompactNumber(spend.operations)),
-                    React.createElement("span", { title: `${spend.unknownUsageOperations} without complete provider usage` }, "operations")),
-                spend.unknownUsageOperations > 0
-                    ? React.createElement("div", { className: "ps-budget-system-stat" },
-                        React.createElement("strong", null, formatCompactNumber(spend.unknownUsageOperations)),
-                        React.createElement("span", null, "unknown usage"))
-                    : null,
-                spend.turns > 0
-                    ? React.createElement("div", { className: "ps-budget-system-stat" },
-                        React.createElement("strong", null, formatCompactNumber(Math.round(spend.turnTokens / spend.turns))),
-                        React.createElement("span", null, "tokens / turn"))
-                    : null),
-            spend.models.length
-                ? React.createElement("table", { className: "ps-budget-system-models" },
-                    React.createElement("thead", null,
-                        React.createElement("tr", null,
-                            React.createElement("th", { scope: "col" }, "Model"),
-                            React.createElement("th", { scope: "col", className: "is-num" }, "Tokens"),
-                            React.createElement("th", { scope: "col", className: "is-share" }, "Share"),
-                            React.createElement("th", { scope: "col", className: "is-num" }, "Turns"),
-                            React.createElement("th", { scope: "col", className: "is-num" }, "Operations"),
-                            React.createElement("th", { scope: "col", className: "is-num" }, "Unknown"))),
-                    React.createElement("tbody", null,
-                        spend.models.map((model) => {
-                            const share = spend.tokens > 0 ? model.tokens / spend.tokens : 0;
-                            const pct = Math.round(share * 100);
-                            return React.createElement("tr", { key: model.key },
-                                React.createElement("td", { className: "ps-budget-system-model-name" }, modelLabel(model.label)),
-                                React.createElement("td", { className: "is-num" }, model.tokensLabel),
-                                React.createElement("td", { className: "is-share" },
-                                    React.createElement("span", { className: "ps-budget-system-bar", role: "img", "aria-label": `${pct}% of system spend` },
-                                        React.createElement("span", { className: "ps-budget-system-bar-fill", style: { width: `${Math.max(share > 0 ? 1 : 0, share * 100)}%` } })),
-                                    React.createElement("span", { className: "ps-budget-system-pct" }, `${pct}%`)),
-                                React.createElement("td", { className: "is-num" }, formatCompactNumber(model.turns)),
-                                React.createElement("td", { className: "is-num" }, formatCompactNumber(model.operations)),
-                                React.createElement("td", { className: "is-num" }, formatCompactNumber(model.unknownUsageOperations)));
-                        })))
-                : React.createElement("div", { className: "ps-budget-sub" }, "No system spend in this range.")) : null);
-}
-
-/**
- * Everything one provider can be changed to: its limits, its allowance, its
- * hold, and whether it is a default.
- *
- * One sheet, because they are all edits to the row that is already named at the
- * top of it. Each section states what saving will do before the confirm is
- * reachable.
- */
-function EditProviderSheet({
-    row, rawRows, models, modelsLoading, modelsError, onRetryModels, isAdmin, busy, error, onCancel, onRun,
-    initialPeriod = "day", initialScope = "*",
-}) {
-    const shared = row.class === "shared";
-    // A limit is a CHANGE, and the database refuses it from anyone who is not
-    // an admin on a shared provider or the owner of a personal one. Offering
-    // the section anyway meant filling in a form, pressing the button and
-    // only then being told — so it is gated the way Allowance and Hold
-    // already were.
-    const mayManage = row.manageable === true;
-    const sections = [
-        ...(mayManage ? [{ value: "limit", label: "Limits" }] : []),
-        ...(mayManage && isAdmin && shared ? [{ value: "allowance", label: "Allowance" }] : []),
-        ...(mayManage && isAdmin ? [{ value: "hold", label: "Hold" }] : []),
-    ];
-    const [section, setSection] = React.useState("limit");
-
-    // ── the limit being edited ─────────────────────────────────────────
-    // Opened on the row the reader was standing on: a per-model limit row
-    // means they were looking at THAT limit, and landing them on "Daily · all
-    // models" makes them re-find it.
-    const [period, setPeriod] = React.useState(initialPeriod);
-    const [scopeKind, setScopeKind] = React.useState(initialScope === "*" ? "all" : "model");
-    const [model, setModel] = React.useState(initialScope === "*" ? "" : initialScope);
-    const [tokens, setTokens] = React.useState("");
-    React.useEffect(() => {
-        if (!model && models[0]) setModel(models[0].qualifiedName);
-    }, [models, model]);
-
-    const providerRaw = rawRows.find((raw) => raw.providerName === row.providerName && raw.rowKind !== "model") || null;
-    const chosenModel = scopeKind === "model" ? (model || models[0]?.qualifiedName || "") : null;
-    const targetRaw = scopeKind === "model"
-        ? rawRows.find((raw) => raw.providerName === row.providerName && raw.rowKind === "model" && raw.scope === chosenModel) || null
-        : providerRaw;
-    // These are the PROVIDER's figures, never the viewer's share: a limit caps
-    // everyone, so the sentence about it has to be about everyone.
-    const targetCell = targetRaw?.periods?.[period] || null;
-    const existingTokens = targetCell?.quotaTokens ?? null;
-    // NULL is "not known", and it is not zero. A model row exists in the grid
-    // only once that model HAS a limit, so the first limit on a model had no
-    // row to read and reported 0 spent — which withheld the "this blocks now"
-    // warning at exactly the moment it mattered and paused people who had
-    // been told the period was empty.
-    const spentTokens = targetRaw ? (Number(targetCell?.usedTokens) || 0) : null;
-    const spendKnown = spentTokens != null;
-    const resetsLabel = row.cells[period]?.resetsLabel || null;
-    const periodLabel = BUDGET_PERIOD_TITLES[period] || period;
-    const scopeLabel = chosenModel || "all models";
-
-    // The field follows the (period, scope) being pointed at, so it always
-    // shows the limit that is actually there rather than the last one typed.
-    React.useEffect(() => {
-        setTokens(existingTokens == null ? "" : Number(existingTokens).toLocaleString("en-US"));
-    }, [existingTokens, period, chosenModel]);
-
-    const parsed = parseTokenCount(tokens);
-    const limitValid = Boolean(parsed) && (scopeKind !== "model" || Boolean(chosenModel));
-    const replaces = existingTokens != null;
-    // An allowance divides every limit, so what actually stops a person is
-    // their SHARE of the new number, not the number. Comparing against the
-    // raw limit said "nobody is blocked" while saving paused everyone whose
-    // own spend was already past their slice of it.
-    const allowancePctNow = Number.isFinite(row.allowancePct) ? row.allowancePct : 100;
-    const newCeiling = parsed == null || allowancePctNow >= 100
-        ? parsed
-        : Math.max(1, Math.floor((parsed * allowancePctNow) / 100));
-    const yourSpent = Number(targetCell?.yourUsedTokens);
-    const wouldPause = spendKnown && parsed !== null && spentTokens >= parsed;
-    const wouldPauseSomeone = !wouldPause && parsed !== null && newCeiling !== parsed
-        && Number.isFinite(yourSpent) && yourSpent >= newCeiling;
-
-    // ── the allowance ──────────────────────────────────────────────────
-    const currentPct = Number.isFinite(row.allowancePct) ? row.allowancePct : 100;
-    const [pctRaw, setPctRaw] = React.useState(String(currentPct));
-    const pct = Number(String(pctRaw).trim());
-    const pctValid = Number.isFinite(pct) && pct >= 1 && pct <= 100 && Math.floor(pct) === pct;
-    const providerLimits = ["day", "week", "month"]
-        .map((id) => ({ id, label: BUDGET_PERIOD_TITLES[id], tokens: providerRaw?.periods?.[id]?.quotaTokens ?? null }))
-        .filter((entry) => entry.tokens != null);
-
-    // ── the hold ───────────────────────────────────────────────────────
-    const held = Boolean(row.hold);
-    const [holdMode, setHoldMode] = React.useState(held ? "release" : "forever");
-    const [until, setUntil] = React.useState("");
-    // A datetime-local value is wall-clock with no zone. Read it as local time
-    // and send the instant, so a hold set for 18:00 ends at the reader's 18:00.
-    const untilIso = (() => {
-        if (holdMode !== "until" || !until) return null;
-        const at = new Date(until);
-        return Number.isNaN(at.getTime()) ? null : at.toISOString();
-    })();
-    // An instant that has already passed stops nothing. The server accepts it
-    // and stores it, so nothing downstream catches it — and the screen then
-    // confirmed in words that the provider was stopped when it was not.
-    const untilIsPast = Boolean(untilIso) && Date.parse(untilIso) <= Date.now();
-    const holdValid = holdMode !== "until" || (Boolean(untilIso) && !untilIsPast);
-    const holdHint = holdMode !== "until" ? null
-        : untilIsPast ? "That time has already passed. A hold has to end in the future."
-            : (until && !untilIso ? "That is not a time this can read." : null);
-
-    const titles = { limit: "Limits", allowance: "Allowance", hold: "Hold" };
-    const confirms = {
-        limit: replaces ? "Replace limit" : "Save limit",
-        allowance: "Save allowance",
-        hold: holdMode === "release" ? "Release hold" : "Place hold",
-    };
-    const foots = {
-        limit: "Limits are enforced.",
-        allowance: "Applies to everyone.",
-        hold: "Stops new turns.",
-    };
-    const valid = section === "limit" ? limitValid
-        : section === "allowance" ? pctValid
-            : section === "hold" ? holdValid : true;
-
-    const submit = () => {
-        if (section === "limit") {
-            if (limitValid) onRun("limit", { period, model: chosenModel, tokens: parsed });
-        } else if (section === "allowance") {
-            if (pctValid) onRun("allowance", { pct });
-        } else if (section === "hold") {
-            onRun("hold", holdMode === "release"
-                ? { release: true, untilUtc: null }
-                : { release: false, untilUtc: untilIso });
-        }
-    };
-
-    const limitBody = React.createElement(React.Fragment, null,
-        React.createElement(SheetField, {
-            label: "Time period",
-            hint: "One limit per period and scope.",
-        },
-        React.createElement(Segmented, {
-            value: period, onChange: setPeriod, options: BUDGET_PERIOD_OPTIONS, label: "Time period",
-        })),
-        React.createElement(SheetField, { label: "Applies to" },
-            React.createElement(Segmented, {
-                value: scopeKind, onChange: setScopeKind, label: "Applies to",
-                options: [{ value: "all", label: "all models" }, { value: "model", label: "one model" }],
-            }),
-            scopeKind === "model" ? React.createElement("select", {
-                className: "ps-budget-input", "aria-label": "Model this limit applies to",
-                value: model, onChange: (event) => setModel(event.target.value),
-            }, models.length === 0
-                ? React.createElement("option", { value: "" }, modelsLoading ? "Loading models…" : modelsError ? "Model catalog unavailable" : "No models listed for this provider")
-                : models.map((option) => React.createElement("option", {
-                    key: option.qualifiedName, value: option.qualifiedName,
-                }, option.qualifiedName))) : null,
-            modelsError ? React.createElement("div", { className: "ps-budget-note is-warn", role: "status" },
-                "Could not load the model catalog. Existing model limits remain editable. ",
-                React.createElement("button", { type: "button", onClick: onRetryModels, disabled: modelsLoading }, "Retry")) : null),
-        React.createElement(SheetField, {
-            label: "Tokens",
-            hint: parsed
-                ? `= ${parsed.toLocaleString("en-US")} tokens.`
-                : tokens.trim()
-                    ? "A whole number of tokens: 20,000,000 or 20M."
-                    : "Remove the limit to uncap.",
-        },
-        React.createElement("input", {
-            className: `ps-budget-input${tokens && !parsed ? " is-invalid" : ""}`, value: tokens,
-            "aria-label": "Tokens",
-            // No inputMode="numeric": the field accepts "20M", and a numeric
-            // keypad cannot type the M.
-            placeholder: "20,000,000  or  20M",
-            onChange: (event) => setTokens(event.target.value),
-            onKeyDown: (event) => { if (event.key === "Enter") submit(); },
-        })),
-        // What this period has already spent, said out loud rather than alluded
-        // to. It is the provider's own figure — the one the limit measures.
-        React.createElement("div", { className: "ps-budget-consequences" },
-            React.createElement("div", null,
-                `${periodLabel} · ${scopeLabel} — `,
-                spendKnown
-                    ? React.createElement(React.Fragment, null,
-                        React.createElement("strong", null, `${spentTokens.toLocaleString("en-US")} tokens`),
-                        shared ? " spent by users this period." : " spent this period.")
-                    // Said plainly rather than guessed at zero: this period may
-                    // already be spent past the number about to be saved.
-                    : React.createElement(React.Fragment, null,
-                        React.createElement("strong", null, "not measured yet"),
-                        ". Current spend will count.")),
-            resetsLabel ? React.createElement("div", { className: "ps-budget-sub" },
-                `Resets ${resetsLabel}.`) : null),
-        replaces ? React.createElement("div", { className: "ps-budget-note is-warn" },
-            `Replaces the existing ${formatCompactNumber(existingTokens)} token limit.`) : null,
-        React.createElement("div", { className: `ps-budget-note${wouldPause || wouldPauseSomeone ? " is-warn" : ""}` },
-            "Current spend counts. Saving does not reset usage.",
-            wouldPause
-                ? ` ${spentTokens.toLocaleString("en-US")} already meets ${parsed.toLocaleString("en-US")}, so sessions on ${row.providerName} pause on their next turn${resetsLabel ? ` — until this period ${budgetResetPhrase(resetsLabel)}` : ""}.`
-                : wouldPauseSomeone
-                    // The provider has room and a PERSON does not. With an
-                    // allowance that is the common case, and the limit alone
-                    // never showed it.
-                    ? ` At ${allowancePctNow}% each that is ${newCeiling.toLocaleString("en-US")} per person, which you have already spent — so sessions pause on their next turn${resetsLabel ? ` — until this period ${budgetResetPhrase(resetsLabel)}` : ""}.`
-                    : ""),
-        replaces ? React.createElement("div", null,
-            React.createElement("button", {
-                type: "button", className: "ps-mini-button is-danger", disabled: busy,
-                onClick: () => onRun("removeLimit", { period, model: chosenModel }),
-            }, `Remove the ${periodLabel} · ${scopeLabel} limit`),
-            React.createElement("div", { className: "ps-budget-note" },
-                "Usage history is kept.")) : null);
-
-    const allowanceBody = React.createElement(React.Fragment, null,
-        React.createElement(SheetField, {
-            label: "Share per person",
-            hint: pctValid
-                ? (pct >= 100
-                    ? "100% removes the per-person ceiling."
-                    : `Each person may use up to ${pct}% of each limit, per period.`)
-                : "A whole number from 1 to 100.",
-        },
-        React.createElement("input", {
-            className: `ps-budget-input${pctRaw && !pctValid ? " is-invalid" : ""}`, value: pctRaw,
-            // Its own name. A group label is not reliably announced when focus
-            // lands straight on the field, and "edit text, blank" is not a field.
-            "aria-label": "Share per person, as a percentage",
-            inputMode: "numeric", placeholder: "20",
-            onChange: (event) => setPctRaw(event.target.value),
-            onKeyDown: (event) => { if (event.key === "Enter" && pctValid) submit(); },
-        })),
-        React.createElement("div", { className: "ps-budget-consequences" },
-            providerLimits.length === 0
-                ? React.createElement("div", { className: "ps-budget-note is-warn" },
-                    "No limits yet. The allowance applies when one is added.")
-                : React.createElement(React.Fragment, null,
-                    providerLimits.map((entry) => React.createElement("div", { key: entry.id },
-                        `${entry.label} · ${formatCompactNumber(entry.tokens)} → `,
-                        React.createElement("strong", null,
-                            pctValid ? `${formatCompactNumber(Math.floor(entry.tokens * pct / 100))} per person` : "—"))),
-                    React.createElement("div", { className: "ps-budget-note" },
-                        "The provider limit still caps total spend.")),
-            pctValid && pct < currentPct ? React.createElement("div", { className: "ps-budget-note is-warn" },
-                "Users already past the new ceiling pause on their next turn.") : null));
-
-    const holdBody = React.createElement(React.Fragment, null,
-        React.createElement(SheetField, { label: "What to do" },
-            React.createElement(Segmented, {
-                value: holdMode, onChange: setHoldMode, label: "What to do",
-                options: [
-                    ...(held ? [{ value: "release", label: "release it" }] : []),
-                    { value: "forever", label: "hold until released" },
-                    { value: "until", label: "hold until a time" },
-                ],
-            })),
-        holdMode === "until" ? React.createElement(SheetField, {
-            label: "Ends at",
-            hint: holdHint || "Sessions resume at this time.",
-        },
-        React.createElement("input", {
-            className: `ps-budget-input${until && !holdValid ? " is-invalid" : ""}`,
-            "aria-label": "The hold ends at",
-            type: "datetime-local", value: until,
-            onChange: (event) => setUntil(event.target.value),
-        })) : null,
-        held ? React.createElement("div", { className: "ps-budget-consequences" },
-            React.createElement("div", null, `This provider is on hold: it ${row.hold.label}.`)) : null,
-        React.createElement("div", { className: `ps-budget-note${holdMode === "release" ? "" : " is-warn"}` },
-            holdMode === "release"
-                ? `Releasing wakes every session waiting on ${row.providerName}. A session still over a limit stays paused for that reason instead.`
-                : `Every session on ${row.providerName} pauses on its next turn. Messages sent to them are kept and answered when the hold lifts.`));
-
-    return React.createElement(BudgetSheet, {
-        title: titles[section], subtitle: `${row.providerName}${shared ? " · shared" : ""}`,
-        confirmLabel: confirms[section] || "",
-        danger: section === "hold" && holdMode === "release",
-        busy, disabled: !valid, error, onCancel,
-        onConfirm: confirms[section] ? submit : null,
-        cancelLabel: confirms[section] ? "Cancel" : "Done",
-        footNote: foots[section],
-    },
-    sections.length > 1 ? React.createElement(SheetField, { label: "What to change" },
-        React.createElement(Segmented, {
-            value: section, onChange: setSection, options: sections, label: "What to change",
-        })) : null,
-    section === "limit" ? limitBody : null,
-    section === "allowance" ? allowanceBody : null,
-    section === "hold" ? holdBody : null);
-}
-
 /**
  * Add a provider. The name is permanent — sessions refer to it — and the
  * credential is the key itself, never a pointer to one.
@@ -14782,804 +13839,40 @@ function CreateProviderSheet({
         })) : null);
 }
 
-/**
- * What the surface needs out of the store. selectProviderTable builds fresh
- * arrays on every call, so subscribing to it directly would re-render on every
- * unrelated dispatch — and a streaming session dispatches per token. These are
- * the raw references it actually reads, compared by identity.
- */
-function budgetViewDeps(state) {
-    const budget = state.budget || {};
-    return [
-        Boolean(state.ui?.budgetOpen), budget.loading, budget.refreshing, budget.loaded,
-        budget.error, budget.grid, budget.paused, budget.overall, budget.selectedProvider,
-        budget.selectedScope, budget.missingProvider, budget.series,
-        budget.tab, budget.summary,
-        state.auth?.authorization?.role, state.admin?.profile,
-    ];
-}
+const SESSION_DIALOG_TABS = [["agent", "Agent"], ["sandbox", "Sandbox"]];
 
-
-// ─── Agents tab ─────────────────────────────────────────────────────────
-
-/** Categorical fills for agent segments — readable on light and dark. */
-const AGENT_PALETTE = ["#5b8def", "#e8833a", "#3fb27f", "#c95d63", "#8f6fd8", "#2fa8bf", "#c9a227", "#d1699e", "#7a9a3b", "#8a8a8a"];
-const agentColor = (i) => AGENT_PALETTE[i % AGENT_PALETTE.length];
-
-/** Stacked-by-agent daily bars, linear axis — same geometry as SummaryChart. */
-function AgentStackChart({ view, included }) {
-    const W = 720; const H = 210; const padL = 58; const padB = 22; const padT = 8;
-    const order = view.agents.filter((a) => included.has(a.agent)).map((a) => a.agent);
-    const totals = view.dayKeys.map((day) => {
-        const perDay = view.daily.get(day) || new Map();
-        return order.reduce((sum, agent) => sum + (perDay.get(agent) || 0), 0);
-    });
-    const max = Math.max(0, ...totals) || 1;
-    const innerH = H - padB - padT;
-    const y = (v) => innerH - (v / max) * innerH;
-    const n = Math.max(1, view.dayKeys.length);
-    const slot = (W - padL) / n;
-    const barW = Math.max(3, slot * 0.66);
-    const labelEvery = n > 40 ? 10 : (n > 20 ? 5 : 1);
-    return React.createElement("svg", {
-        className: "ps-summary-chart", viewBox: `0 0 ${W} ${H}`, role: "img",
-        "aria-label": `Tokens per day by agent, ${n} days`,
-    },
-        [0, 0.25, 0.5, 0.75, 1].map((f) => React.createElement("g", { key: f },
-            React.createElement("line", { x1: padL, x2: W, y1: padT + innerH - f * innerH, y2: padT + innerH - f * innerH, className: "ps-summary-chart__grid" }),
-            React.createElement("text", { x: padL - 6, y: padT + innerH - f * innerH + 3, className: "ps-summary-chart__tick", textAnchor: "end" }, summaryTokens(f * max)))),
-        view.dayKeys.map((day, i) => {
-            const perDay = view.daily.get(day) || new Map();
-            const x = padL + i * slot + (slot - barW) / 2;
-            let cum = 0;
-            const segs = order.map((agent, ai) => {
-                const v = perDay.get(agent) || 0;
-                if (v <= 0) return null;
-                const y0 = padT + y(cum); cum += v; const y1 = padT + y(cum);
-                return React.createElement("rect", { key: agent, x, y: y1, width: barW, height: Math.max(0.5, y0 - y1 - 0.5), fill: agentColor(view.agents.findIndex((a) => a.agent === agent)) });
-            });
-            const title = `${day}: ${summaryTokens(cum)} tokens\n` + order
-                .map((agent) => [agent, perDay.get(agent) || 0]).filter(([, v]) => v > 0)
-                .sort((a, b) => b[1] - a[1]).map(([agent, v]) => `${agent}: ${summaryTokens(v)}`).join("\n");
-            return React.createElement("g", { key: day, className: "ps-summary-chart__bar" },
-                React.createElement("title", null, title),
-                segs,
-                (i % labelEvery === 0 || i === n - 1)
-                    ? React.createElement("text", { x: x + barW / 2, y: H - 6, className: "ps-summary-chart__day", textAnchor: "middle" }, day.slice(5))
-                    : null);
-        }));
-}
-
-const AGENT_SORTS = {
-    agent: (a, b) => a.agent.localeCompare(b.agent),
-    turns: (a, b) => b.turns - a.turns,
-    sessions: (a, b) => b.sessions - a.sessions,
-    total: (a, b) => b.total - a.total,
-    perTurn: (a, b) => b.perTurn - a.perTurn,
-    operations: (a, b) => b.operations - a.operations,
-    unknownUsageOperations: (a, b) => b.unknownUsageOperations - a.unknownUsageOperations,
-    cacheRead: (a, b) => b.cacheRead - a.cacheRead,
-};
-
-function agentsViewDeps(state) {
-    const a = state.budget?.agents || {};
-    const s = state.budget?.summary || {};
-    return [a.loading, a.error, a.fetchedAt, s.days, s.preset, (s.providers || []).join(","), (state.budget?.grid || []).length];
-}
-
-/**
- * The Agents tab: the same usage rows as the Cluster summary, pivoted by
- * the agent that ran the turn. The checkbox on each row slices the chart;
- * clicking a column header re-sorts the table. '(none)' is a session bound
- * to no agent — its tokens are real, so it is a row, not an omission.
- */
-function AgentUsagePane({ controller }) {
-    const deps = useControllerSelector(controller, agentsViewDeps, shallowEqualObject);
-    const view = React.useMemo(() => selectUsageAgents(controller.getState()), [controller, deps]);
-    const summaryView = React.useMemo(() => selectUsageSummary(controller.getState()), [controller, deps]);
-    React.useEffect(() => {
-        if (!view.loaded && !view.loading && !view.error) controller.loadUsageAgents().catch(() => {});
-    }, [controller]);
-
-    const [excluded, setExcluded] = React.useState(() => new Set());
-    const [sortKey, setSortKey] = React.useState("total");
-    const included = React.useMemo(() => new Set(view.agents.map((a) => a.agent).filter((name) => !excluded.has(name))), [view, excluded]);
-    const toggleAgent = (name) => setExcluded((prev) => {
-        const next = new Set(prev);
-        if (next.has(name)) next.delete(name); else next.add(name);
-        return next;
-    });
-    // The header checkbox: one click clears every agent out of the chart,
-    // the next brings them all back. Half-filled while the rows disagree.
-    const allNames = view.agents.map((a) => a.agent);
-    const includedCount = allNames.filter((name) => included.has(name)).length;
-    const allIncluded = allNames.length > 0 && includedCount === allNames.length;
-    const noneIncluded = includedCount === 0;
-    const toggleAll = () => setExcluded(() => (noneIncluded ? new Set() : new Set(allNames)));
-    const headerCheckboxRef = React.useCallback((node) => {
-        if (node) node.indeterminate = !allIncluded && !noneIncluded;
-    }, [allIncluded, noneIncluded]);
-    const rows = React.useMemo(() => [...view.agents].sort(AGENT_SORTS[sortKey] || AGENT_SORTS.total), [view, sortKey]);
-    const setRange = (days) => controller.setUsageSummaryFilter({ days }).catch(() => {});
-    const setProviders = ({ preset, providers }) => controller.setUsageSummaryFilter({ preset, providers }).catch(() => {});
-    const sortableHead = (key, label, title) => React.createElement("th", {
-        key: label, title: title || "Click to sort by this column",
-        style: { cursor: "pointer" },
-        onClick: () => setSortKey(key),
-    }, label, sortKey === key ? " ▾" : "");
-
-    return React.createElement("div", { className: `ps-summary${view.loading ? " is-loading" : ""}` },
-        React.createElement("div", { className: "ps-summary__filters" },
-            React.createElement(SummaryProviderPicker, { view: summaryView, onChange: setProviders }),
-            React.createElement("div", { className: "ps-budget-seg", role: "group", "aria-label": "Window" },
-                SUMMARY_RANGES.map((days) => React.createElement("button", {
-                    key: days, type: "button",
-                    className: `ps-budget-seg__button${view.days === days ? " is-on" : ""}`,
-                    "aria-pressed": view.days === days,
-                    onClick: () => setRange(days),
-                }, `${days}d`))),
-            React.createElement("span", { className: "ps-summary__scope" },
-                view.scope === "cluster" ? "Whole cluster, system sessions included" : "Your own usage")),
-        view.error ? React.createElement("div", { className: "ps-budget-empty is-error", role: "alert" },
-            React.createElement("div", null, "The agent pivot could not be read. "),
-            React.createElement("div", { className: "ps-budget-sub" }, view.error)) : null,
-        React.createElement("div", { className: "ps-summary__card" },
-            React.createElement("div", { className: "ps-summary__card-head" },
-                React.createElement("b", null, "Tokens per day, by agent"),
-                React.createElement("span", { className: "ps-summary__muted" },
-                    `last ${view.days} days · ${summaryTokens(view.windowTotal)} tokens · untick a row below to slice the chart`)),
-            view.loaded || view.windowTotal > 0
-                ? React.createElement(AgentStackChart, { view, included })
-                : null,
-            React.createElement("div", { className: "ps-summary__legend", style: { flexWrap: "wrap", marginTop: "6px" } },
-                view.agents.map((a, i) => included.has(a.agent) ? React.createElement("span", { key: a.agent },
-                    React.createElement("i", { className: "ps-summary-dot", style: { background: agentColor(i) } }), a.agent) : null))),
-        React.createElement("div", { className: "ps-summary__card" },
-            React.createElement("div", { className: "ps-summary__card-head" },
-                React.createElement("b", null, "By agent"),
-                React.createElement("span", { className: "ps-summary__muted" }, "Tok/turn uses chat tokens and chat turns only; operations are shown separately")),
-            view.agents.length === 0
-                ? React.createElement("div", { className: "ps-budget-empty" }, view.loaded ? "No token usage in this window." : (view.loading ? "Reading…" : ""))
-                : React.createElement("div", { className: "ps-summary__table-wrap" },
-                    React.createElement("table", { className: "ps-summary__table" },
-                        React.createElement("thead", null, React.createElement("tr", null,
-                            React.createElement("th", { title: noneIncluded ? "Put every agent back in the chart" : "Clear every agent out of the chart" },
-                                React.createElement("input", {
-                                    type: "checkbox", ref: headerCheckboxRef, checked: allIncluded,
-                                    onChange: toggleAll,
-                                    "aria-label": noneIncluded ? "Select all agents" : "Clear all agents",
-                                })),
-                            sortableHead("agent", "Agent"),
-                            React.createElement("th", { title: "Distinct model names this agent ran in the window" }, "Models"),
-                            sortableHead("turns", "Turns"),
-                            sortableHead("operations", "Operations", "Settled non-chat inference operations"),
-                            sortableHead("unknownUsageOperations", "Unknown", "Operations that settled without complete provider usage"),
-                            sortableHead("sessions", "Sessions"),
-                            sortableHead("total", "Total"),
-                            sortableHead("perTurn", "Tok/turn", "Window average: chat-turn tokens over chat turns; operations are excluded"),
-                            sortableHead("cacheRead", "Cache read"),
-                            React.createElement("th", null, "Cache write"),
-                            React.createElement("th", null, "Share"),
-                            React.createElement("th", null, "Trend"))),
-                        React.createElement("tbody", null, rows.map((a) => React.createElement("tr", { key: a.agent },
-                            React.createElement("td", null, React.createElement("input", {
-                                type: "checkbox", checked: !excluded.has(a.agent),
-                                onChange: () => toggleAgent(a.agent), "aria-label": `Include ${a.agent} in the chart`,
-                            })),
-                            React.createElement("td", { className: "is-model" },
-                                React.createElement("i", { className: "ps-summary-dot", style: { background: agentColor(view.agents.findIndex((x) => x.agent === a.agent)) } }),
-                                " ", a.agent),
-                            React.createElement("td", { title: a.models.join(", ") }, a.models.length <= 2 ? a.models.join(", ") : `${a.models.slice(0, 2).join(", ")} +${a.models.length - 2}`),
-                            React.createElement("td", null, a.turns),
-                            React.createElement("td", { title: `${a.unknownUsageOperations} without complete provider usage` }, a.operations),
-                            React.createElement("td", null, a.unknownUsageOperations),
-                            React.createElement("td", null, a.sessions),
-                            React.createElement("td", { className: "is-total" }, summaryTokens(a.total)),
-                            React.createElement("td", null, summaryTokens(Math.round(a.perTurn))),
-                            React.createElement("td", null, summaryTokens(a.cacheRead)),
-                            React.createElement("td", null, summaryTokens(a.cacheWrite)),
-                            React.createElement("td", { className: "is-share" },
-                                React.createElement("i", { className: "ps-summary-share", style: { width: `${Math.max(1, Math.round(a.share * 100))}px` } }),
-                                `${(a.share * 100).toFixed(a.share < 0.1 ? 1 : 0)}%`),
-                            React.createElement("td", null, React.createElement(SummarySparkline, {
-                                values: view.dayKeys.map((day) => { const found = a.daily.find((d) => d.day === day); return found ? Number(found.total) || 0 : 0; }),
-                            })))))))));
-}
-
-// ─── Cluster summary tab ────────────────────────────────────────────────
-
-const SUMMARY_RANGES = [14, 30, 90];
-const SUMMARY_PRESETS = [
-    { id: "all", label: "All providers" },
-    { id: "shared", label: "Shared providers" },
-    { id: "users", label: "User providers" },
-];
-
-function summaryPresetLabel(view) {
-    if (view.preset === "all") return "All providers";
-    if (view.preset === "shared") return "Shared providers";
-    if (view.preset === "users") return "User providers";
-    const n = view.selectedProviders.length;
-    return n === 0 ? "No providers" : (n === 1 ? view.selectedProviders[0] : `${n} providers`);
-}
-
-/**
- * The provider picker: three presets and a checkbox per provider. A preset
- * expands to an exact list of names before the request goes out — the
- * database never has to know what "Shared" meant on the day.
- */
-function SummaryProviderPicker({ view, onChange }) {
-    const [open, setOpen] = React.useState(false);
-    const ref = React.useRef(null);
-    React.useEffect(() => {
-        if (!open) return undefined;
-        const onDown = (event) => { if (ref.current && !ref.current.contains(event.target)) setOpen(false); };
-        const onKey = (event) => { if (event.key === "Escape") setOpen(false); };
-        document.addEventListener("pointerdown", onDown);
-        document.addEventListener("keydown", onKey);
-        return () => { document.removeEventListener("pointerdown", onDown); document.removeEventListener("keydown", onKey); };
-    }, [open]);
-
-    const namesFor = (preset) => (preset === "all" ? [] : view.providers
-        .filter((p) => (preset === "shared" ? p.class === "shared" : p.class !== "shared"))
-        .map((p) => p.name));
-    const checked = new Set(view.preset === "all"
-        ? view.providers.map((p) => p.name)
-        : (view.preset === "custom" ? view.selectedProviders : namesFor(view.preset)));
-
-    // A preset is a whole answer, so the menu closes on it; a checkbox is
-    // one step of a hand-picked list, so the menu stays open for the next.
-    const choosePreset = (preset) => { onChange({ preset, providers: namesFor(preset) }); setOpen(false); };
-    const toggle = (name) => {
-        const next = new Set(checked);
-        if (next.has(name)) next.delete(name); else next.add(name);
-        onChange({ preset: "custom", providers: Array.from(next) });
+/** The tabs of the create-session dialog. The arrow keys move along them, and the panel follows. */
+function SessionDialogTabs({ controller, tab }) {
+    const refs = React.useRef({});
+    const move = (event) => {
+        const other = tab === "agent" ? "sandbox" : "agent";
+        const next = { ArrowLeft: other, ArrowRight: other, Home: "agent", End: "sandbox" }[event.key];
+        if (!next) return;
+        event.preventDefault();
+        controller.showSessionDialogTab(next);
+        refs.current[next]?.focus();
     };
-
-    return React.createElement("div", { className: "ps-summary-picker", ref },
-        React.createElement("button", {
-            type: "button",
-            className: `ps-mini-button ps-summary-picker__button${open ? " is-open" : ""}`,
-            "aria-haspopup": "listbox",
-            "aria-expanded": open,
-            "aria-label": "Providers filter",
-            onClick: () => setOpen((v) => !v),
-        }, summaryPresetLabel(view), " ", React.createElement("span", { "aria-hidden": "true" }, "▾")),
-        open ? React.createElement("div", { className: "ps-summary-picker__menu", role: "listbox", "aria-label": "Providers" },
-            SUMMARY_PRESETS.map((preset) => React.createElement("button", {
-                key: preset.id,
-                type: "button",
-                role: "option",
-                "aria-selected": view.preset === preset.id,
-                className: `ps-summary-picker__preset${view.preset === preset.id ? " is-on" : ""}`,
-                onClick: () => choosePreset(preset.id),
-            }, preset.label)),
-            React.createElement("div", { className: "ps-summary-picker__rule", "aria-hidden": "true" }),
-            React.createElement("button", {
-                type: "button", className: "ps-summary-picker__preset is-clear",
-                onClick: () => onChange({ preset: "custom", providers: [] }),
-            }, "Clear all"),
-            view.providers.length === 0
-                ? React.createElement("div", { className: "ps-summary-picker__empty" }, "No providers to choose from.")
-                : view.providers.map((p) => React.createElement("label", { key: p.name, className: "ps-summary-picker__row" },
-                    React.createElement("input", {
-                        type: "checkbox",
-                        checked: checked.has(p.name),
-                        onChange: () => toggle(p.name),
-                        "aria-label": `Include ${p.name}`,
-                    }),
-                    React.createElement("span", { className: "ps-summary-picker__name" }, p.name),
-                    React.createElement("span", { className: `ps-scope-badge is-${p.class}` }, p.class === "shared" ? "shared" : "user")))) : null);
+    return React.createElement("div", { className: "ps-session-tabs", role: "tablist", "aria-label": "New session", onKeyDown: move },
+        SESSION_DIALOG_TABS.map(([id, label]) => React.createElement("button", {
+            key: id, ref: (node) => { refs.current[id] = node; }, type: "button", role: "tab", id: `ps-session-tab-${id}`, className: `ps-session-tab${tab === id ? " is-active" : ""}`,
+            "aria-selected": tab === id, "aria-controls": "ps-session-tabpanel", tabIndex: tab === id ? 0 : -1,
+            onClick: () => controller.showSessionDialogTab(id),
+        }, label)));
 }
 
-function summaryTokens(n) {
-    return formatCompactNumber(Number(n) || 0);
+/** Which sandbox the session gets. A click opens the tab. */
+function SandboxLine({ controller, line }) {
+    return React.createElement("button", { type: "button", className: `ps-sandbox-line${line.warn ? " is-warn" : ""}`, onClick: () => controller.showSessionDialogTab("sandbox") },
+        React.createElement("small", null, "Sandbox"),
+        React.createElement("strong", null, line.name),
+        line.mark ? React.createElement("span", { className: `ps-sandbox-badge ${line.mark === "your choice" ? "is-accent" : "is-ok"}` }, line.mark) : null,
+        React.createElement("span", { className: "ps-sandbox-line__action" }, `${line.action} ›`));
 }
 
-/**
- * The stacked bar chart: one bar per UTC day, drawn as SVG so it needs no
- * library and scales with the pane. A bar is the day's total, input +
- * output; the input segment is drawn as two — the part that was not in
- * the cache, and the part served from or written to it — because the cache
- * figures are parts of the input, not additions to it.
- * Linear by default; when one day is more than ten times the median of the
- * others, the axis goes to log10(1 + n) so the rest are not hairlines.
- */
-function SummaryChart({ series }) {
-    const W = 720; const H = 190; const padL = 58; const padB = 22; const padT = 8;
-    const totals = series.map((d) => d.total);
-    const max = Math.max(0, ...totals);
-    // Variant B: strictly linear. A spike is allowed to tower; composition
-    const log = false;
-    const scale = (v) => (log ? Math.log10(1 + v) : v);
-    const top = scale(max) || 1;
-    const innerH = H - padB - padT;
-    const y = (v) => innerH - (scale(v) / top) * innerH;
-    const n = Math.max(1, series.length);
-    const slot = (W - padL) / n;
-    const barW = Math.max(3, slot * 0.66);
-    // Ticks: quarters of the range on a linear axis; powers of ten on a log
-    // axis, so the labels are numbers a person recognises (10K, 1M) rather
-    // than wherever a quarter of log10(max) happens to land.
-    const ticks = log
-        ? [0, ...Array.from({ length: Math.floor(Math.log10(Math.max(10, max))) }, (_, i) => Math.pow(10, i + 1))]
-            .filter((v) => v <= max || v === 0)
-            .map((v) => ({ f: scale(v) / top, label: summaryTokens(v) }))
-        : [0, 0.25, 0.5, 0.75, 1].map((f) => ({ f, label: summaryTokens(f * max) }));
-    const labelEvery = n > 40 ? 10 : (n > 20 ? 5 : 1);
-    return React.createElement("svg", {
-        className: "ps-summary-chart", viewBox: `0 0 ${W} ${H}`, role: "img",
-        "aria-label": `Tokens per day, ${series.length} days${log ? ", log scale" : ""}`,
-    },
-        ticks.map((t) => React.createElement("g", { key: t.label + t.f },
-            React.createElement("line", { x1: padL, x2: W, y1: padT + innerH - t.f * innerH, y2: padT + innerH - t.f * innerH, className: "ps-summary-chart__grid" }),
-            React.createElement("text", { x: padL - 6, y: padT + innerH - t.f * innerH + 3, className: "ps-summary-chart__tick", textAnchor: "end" }, t.label))),
-        series.map((d, i) => {
-            const x = padL + i * slot + (slot - barW) / 2;
-            // Stack bottom-up: uncached input, cache read, cache write,
-            // output. The four add up to input + output — the day's total —
-            // because the two cache parts are carved out of the input. Under
-            // a log axis the stack is the log of the running total, so
-            // segment heights stay honest to the whole bar.
-            const cr = Math.min(d.input, d.cacheRead);
-            const cw = Math.min(d.input - cr, d.cacheWrite);
-            const cum1 = d.input - cr - cw; const cum2 = cum1 + cr; const cum3 = d.input; const cum4 = cum3 + d.output;
-            const yb = padT + innerH;
-            const y1 = padT + y(cum1); const y2 = padT + y(cum2); const y3 = padT + y(cum3); const y4 = padT + y(cum4);
-            const title = `${d.day}: ${summaryTokens(d.total)} tokens · in ${summaryTokens(d.input)} (cache r ${summaryTokens(d.cacheRead)} · w ${summaryTokens(d.cacheWrite)}) · out ${summaryTokens(d.output)} · ${d.turns} chat turns · ${d.operations} operations · ${d.unknownUsageOperations} unknown usage`;
-            return React.createElement("g", { key: d.day, className: "ps-summary-chart__bar" },
-                React.createElement("title", null, title),
-                React.createElement("rect", { x, y: y1, width: barW, height: Math.max(0, yb - y1), className: "is-in" }),
-                React.createElement("rect", { x, y: y2, width: barW, height: Math.max(0, y1 - y2), className: "is-cache" }),
-                React.createElement("rect", { x, y: y3, width: barW, height: Math.max(0, y2 - y3), className: "is-cache-w" }),
-                React.createElement("rect", { x, y: y4, width: barW, height: Math.max(0, y3 - y4), className: "is-out" }),
-                (i % labelEvery === 0 || i === n - 1)
-                    ? React.createElement("text", { x: x + barW / 2, y: H - 6, className: "ps-summary-chart__day", textAnchor: "middle" }, d.day.slice(5))
-                    : null);
-        }));
-}
-
-
-function SummarySparkline({ values }) {
-    const max = Math.max(0, ...values);
-    // 90 days at 4px is a 450px column; narrower bars past a month.
-    return React.createElement("span", {
-        className: "ps-summary-spark", "aria-hidden": "true",
-        style: { gridAutoColumns: values.length > 30 ? "2px" : "4px" },
-    },
-        values.map((v, i) => React.createElement("i", { key: i, style: { height: `${max > 0 ? Math.max(v > 0 ? 8 : 0, (v / max) * 100) : 0}%` } })));
-}
-
-function SummaryKpi({ label, w }) {
-    return React.createElement("div", { className: "ps-summary-kpi" },
-        React.createElement("div", { className: "ps-summary-kpi__label" }, label),
-        React.createElement("div", { className: "ps-summary-kpi__value" }, summaryTokens(w.total)),
-        // total = in + out; the cache pair is what the input was made of.
-        React.createElement("div", { className: "ps-summary-kpi__split", title: "Total is input + output. Cache read and write are parts of the input, not additions to it." },
-            React.createElement("span", null, React.createElement("i", { className: "ps-summary-dot is-in" }), "in ", summaryTokens(w.input)),
-            React.createElement("span", null, React.createElement("i", { className: "ps-summary-dot is-cache" }), "cache r ", summaryTokens(w.cacheRead)),
-            React.createElement("span", null, React.createElement("i", { className: "ps-summary-dot is-cache-w" }), "w ", summaryTokens(w.cacheWrite)),
-            React.createElement("span", null, React.createElement("i", { className: "ps-summary-dot is-out" }), "out ", summaryTokens(w.output)),
-            React.createElement("span", null, `· ${w.turns} chat turns`),
-            React.createElement("span", { title: "Settled non-chat inference operations; unknown usage is included in this count" },
-                `· ${w.operations} operations${w.unknownUsageOperations ? ` · ${w.unknownUsageOperations} unknown usage` : ""}`)));
-}
-
-function summaryViewDeps(state) {
-    const s = state.budget?.summary || {};
-    return [s.loading, s.error, s.fetchedAt, s.days, s.preset, (s.providers || []).join(","), (state.budget?.grid || []).length];
-}
-
-/**
- * The Cluster summary tab. Everything on it comes from ONE answer to
- * getProviderUsageSummary, so the KPIs, the chart and the model table can
- * never disagree about which usage rows were counted.
- */
-function ClusterSummaryPane({ controller }) {
-    const deps = useControllerSelector(controller, summaryViewDeps, shallowEqualObject);
-    const view = React.useMemo(() => selectUsageSummary(controller.getState()), [controller, deps]);
-    React.useEffect(() => {
-        if (!view.loaded && !view.loading && !view.error) controller.loadUsageSummary().catch(() => {});
-    }, [controller]);
-
-    const setRange = (days) => controller.setUsageSummaryFilter({ days }).catch(() => {});
-    const setProviders = ({ preset, providers }) => controller.setUsageSummaryFilter({ preset, providers }).catch(() => {});
-    const classes = view.classes.filter((c) => c.total > 0 || c.operations > 0);
-    const rangeLabel = `last ${view.days} days`;
-
-    return React.createElement("div", { className: `ps-summary${view.loading ? " is-loading" : ""}` },
-        React.createElement("div", { className: "ps-summary__filters" },
-            React.createElement(SummaryProviderPicker, { view, onChange: setProviders }),
-            React.createElement("div", { className: "ps-budget-seg", role: "group", "aria-label": "Window" },
-                SUMMARY_RANGES.map((days) => React.createElement("button", {
-                    key: days, type: "button",
-                    className: `ps-budget-seg__button${view.days === days ? " is-on" : ""}`,
-                    "aria-pressed": view.days === days,
-                    "aria-label": `Last ${days} days`,
-                    onClick: () => setRange(days),
-                }, `${days}d`))),
-            React.createElement("span", { className: "ps-summary__scope" },
-                view.scope === "cluster" ? "Whole cluster, system sessions included" : "Your own usage")),
-        view.error ? React.createElement("div", { className: "ps-budget-empty is-error", role: "alert" },
-            React.createElement("div", null, "The summary could not be read. "),
-            React.createElement("div", { className: "ps-budget-sub" }, view.error)) : null,
-        React.createElement("div", { className: "ps-summary__kpis" },
-            React.createElement(SummaryKpi, { label: "Today (UTC)", w: view.windows.day }),
-            React.createElement(SummaryKpi, { label: "Last 7 days", w: view.windows.week }),
-            React.createElement(SummaryKpi, { label: "Last 30 days", w: view.windows.month })),
-        React.createElement("div", { className: "ps-summary__card" },
-            React.createElement("div", { className: "ps-summary__card-head" },
-                React.createElement("b", null, "Tokens per day"),
-                React.createElement("span", { className: "ps-summary__legend" },
-                    React.createElement("span", { title: "Prompt tokens that were neither served from nor written to the cache" }, React.createElement("i", { className: "ps-summary-dot is-in" }), "input"),
-                    React.createElement("span", { title: "The part of the input served from the cache" }, React.createElement("i", { className: "ps-summary-dot is-cache" }), "cache read"),
-                    React.createElement("span", { title: "The part of the input written to the cache" }, React.createElement("i", { className: "ps-summary-dot is-cache-w" }), "cache write"),
-                    React.createElement("span", null, React.createElement("i", { className: "ps-summary-dot is-out" }), "output")),
-                React.createElement("span", { className: "ps-summary__muted" }, `${rangeLabel} · ${summaryTokens(view.windowTotal)} tokens`),
-                null),
-            view.windowTotal > 0 || view.loaded
-                ? React.createElement(SummaryChart, { series: view.series })
-                : null,
-            classes.length > 1 || classes.some((c) => c.operations > 0) ? React.createElement("div", { className: "ps-summary__muted" },
-                "By charge: ", classes.map((c, i) => `${i ? " · " : ""}${c.chargeClass} ${summaryTokens(c.total)}`
-                    + `${c.operations ? ` · ${c.operations} operations${c.unknownUsageOperations ? ` (${c.unknownUsageOperations} unknown usage)` : ""}` : ""}`).join("")) : null),
-        React.createElement("div", { className: "ps-summary__card" },
-            React.createElement("div", { className: "ps-summary__card-head" },
-                React.createElement("b", null, "By model"),
-                React.createElement("span", { className: "ps-summary__muted" }, `${rangeLabel} · across providers, efforts and context tiers`)),
-            view.models.length === 0
-                ? React.createElement("div", { className: "ps-budget-empty" }, view.loaded ? "No token usage in this window." : (view.loading ? "Reading…" : ""))
-                : React.createElement("div", { className: "ps-summary__table-wrap" },
-                    React.createElement("table", { className: "ps-summary__table" },
-                        React.createElement("thead", null, React.createElement("tr", null,
-                            [["Model"], ["Turns"], ["Providers", "Distinct provider names in the ledger for this window — including providers since deleted"],
-                                ["Input", "Prompt tokens, including what was served from and written to the cache"], ["Output"],
-                                ["Cache read", "The part of Input served from the cache"], ["Cache write", "The part of Input written to the cache"],
-                                ["Total", "Input + Output"], ["Operations", "Settled non-chat inference operations"],
-                                ["Unknown", "Operations without complete provider usage"], ["Share"], ["Trend"]]
-                                .map(([h, title]) => React.createElement("th", { key: h, title }, h)))),
-                        React.createElement("tbody", null, view.models.map((m) => React.createElement("tr", { key: m.model },
-                            React.createElement("td", { className: "is-model" }, m.model),
-                            React.createElement("td", null, m.turns),
-                            React.createElement("td", null, m.providers),
-                            React.createElement("td", null, summaryTokens(m.input)),
-                            React.createElement("td", null, summaryTokens(m.output)),
-                            React.createElement("td", null, summaryTokens(m.cacheRead)),
-                            React.createElement("td", null, summaryTokens(m.cacheWrite)),
-                            React.createElement("td", { className: "is-total" }, summaryTokens(m.total)),
-                            React.createElement("td", null, m.operations),
-                            React.createElement("td", null, m.unknownUsageOperations),
-                            React.createElement("td", { className: "is-share" },
-                                React.createElement("i", { className: "ps-summary-share", style: { width: `${Math.max(1, Math.round(m.share * 100))}px` } }),
-                                `${(m.share * 100).toFixed(m.share < 0.1 ? 1 : 0)}%`),
-                            React.createElement("td", null, React.createElement(SummarySparkline, { values: m.sparkline })))))))));
-}
-
-/**
- * The whole surface: a head, one table, and the selected provider's days.
- *
- * No device prop: the stylesheet reflows the table into cards on its own, so
- * there is nothing here for a phone to decide.
- */
-function ProviderBudgetView({ controller }) {
-    const deps = useControllerSelector(controller, budgetViewDeps, shallowEqualObject);
-    const view = React.useMemo(() => selectProviderTable(controller.getState()), [controller, deps]);
-    // The grid as the server sent it. The sheets need the PROVIDER's own
-    // figures — a limit caps everyone — and the table's cells hold whichever
-    // pair the tick is showing, which is the viewer's own half the time.
-    const rawRows = React.useMemo(() => controller.getState().budget?.grid || [], [controller, deps]);
-
-    // What the sheets need and the table does not: which type each provider is
-    // an instance of, and what the two defaults currently name. Read once, and
-    // a failure is not fatal — the controls that need it say they have nothing
-    // to offer.
-    const [models, setModels] = React.useState([]);
-    const [modelsLoading, setModelsLoading] = React.useState(true);
-    const [modelsError, setModelsError] = React.useState(false);
-    const [modelsRequest, setModelsRequest] = React.useState(0);
-    const [providerTypes, setProviderTypes] = React.useState(new Map());
-    const [defaults, setDefaults] = React.useState(null);
-    const readDefaults = React.useCallback(() => {
-        if (typeof controller.transport.getDefaults !== "function") return;
-        Promise.resolve(controller.transport.getDefaults())
-            .then((rows) => setDefaults(rows || null))
-            .catch(() => {});
-    }, [controller]);
-    React.useEffect(() => {
-        let live = true;
-        setModelsLoading(true);
-        Promise.resolve().then(() => {
-            if (typeof controller.transport.listModels !== "function") throw new Error("Model catalog unavailable");
-            return controller.transport.listModels();
-        }).then((rows) => {
-            if (live) { setModels(budgetNormalizeModels(rows)); setModelsError(false); }
-        }).catch(() => { if (live) setModelsError(true); })
-            .finally(() => { if (live) setModelsLoading(false); });
-        if (typeof controller.transport.listProviders === "function") {
-            Promise.resolve(controller.transport.listProviders())
-                .then((rows) => {
-                    if (!live) return;
-                    const map = new Map();
-                    for (const provider of (rows?.providers || [])) map.set(provider.name, provider.typeId || "");
-                    setProviderTypes(map);
-                })
-                .catch(() => {});
-        }
-        readDefaults();
-        return () => { live = false; };
-    }, [controller, readDefaults, modelsRequest]);
-
-    // Opened by the toolbar, which loads it. Mounting with nothing behind it —
-    // a restored state, a second mount — reads once rather than showing zeros.
-    React.useEffect(() => {
-        const budget = controller.getState().budget || {};
-        if (!budget.loaded && !budget.loading && !budget.error) {
-            controller.loadProviderTable().catch(() => {});
-        }
-    }, [controller]);
-
-    // Limits reset, administrators raise them, sessions resume — and nothing
-    // here would notice.
-    React.useEffect(() => {
-        const id = setInterval(() => { controller.refreshProviderTable().catch(() => {}); }, 60_000);
-        return () => clearInterval(id);
-    }, [controller]);
-
-    // Escape closes the surface — the key every full-screen thing in this app
-    // answers to. Not while a <select> or an input has focus, not under a
-    // modal, and not while a sheet is open: Escape belongs to whatever is
-    // nearest the person.
-    React.useEffect(() => {
-        const onKey = (event) => {
-            if (event.key !== "Escape") return;
-            const target = event.target;
-            const tag = target && target.tagName;
-            if (tag === "SELECT" || tag === "INPUT" || tag === "TEXTAREA") return;
-            if (controller.getState().ui.modal) return;
-            if (document.querySelector(".ps-budget-sheet")) return;
-            event.preventDefault();
-            event.stopPropagation();
-            controller.closeBudget();
-        };
-        window.addEventListener("keydown", onKey, true);
-        return () => window.removeEventListener("keydown", onKey, true);
-    }, [controller]);
-
-    // ── the sheets ─────────────────────────────────────────────────────
-    const [sheet, setSheet] = React.useState(null);
-    const [sheetBusy, setSheetBusy] = React.useState(false);
-    const [sheetError, setSheetError] = React.useState(null);
-    // The control the sheet was opened FROM. A sheet that closes without
-    // handing focus back drops it on <body>, and the next Tab restarts at the
-    // top of the document — nineteen presses from where the person was.
-    const openerRef = React.useRef(null);
-    const openSheet = (spec) => {
-        openerRef.current = typeof document !== "undefined" ? document.activeElement : null;
-        setSheetError(null); setSheetBusy(false); setSheet(spec);
-    };
-    const closeSheet = React.useCallback(() => {
-        setSheet(null); setSheetError(null); setSheetBusy(false);
-        const opener = openerRef.current;
-        openerRef.current = null;
-        // A control the change itself removed (Delete) is skipped rather than
-        // focused into a detached node.
-        if (opener && typeof opener.focus === "function" && document.contains(opener)) {
-            opener.focus();
-        }
-    }, []);
-    // Every change comes back as {ok, error, code, result} — nothing throws. A
-    // refusal stays in the sheet, in the server's own words, because they name
-    // the remedy and nothing this file could invent would.
-    const runChange = async (run, { keepOpen = false, onDone = null } = {}) => {
-        setSheetBusy(true);
-        setSheetError(null);
-        const outcome = await run();
-        setSheetBusy(false);
-        if (!outcome || outcome.ok !== true) {
-            setSheetError(outcome?.error || "The change was refused.");
-            return;
-        }
-        if (!keepOpen) closeSheet();
-        if (onDone) onDone(outcome.result || null);
-    };
-    const say = (text) => controller.dispatch({ type: "ui/status", text });
-
-    const selected = view.selected;
-    // Edit and Remove are about the PROVIDER even while one of its model rows
-    // is the row being read: a limit is edited on the provider, and there is
-    // no such thing as deleting a model.
-    const selectedProvider = view.selectedProviderRow;
-    const modelsForSelected = selected
-        ? budgetModelsForProvider(models, {
-            name: selected.providerName, typeId: providerTypes.get(selected.providerName) || "",
-        }, rawRows)
-        : [];
-
-    let sheetEl = null;
-    if (sheet?.kind === "edit" && selectedProvider) {
-        sheetEl = React.createElement(EditProviderSheet, {
-            row: selectedProvider, rawRows, models: modelsForSelected, isAdmin: view.isAdmin,
-            modelsLoading, modelsError, onRetryModels: () => setModelsRequest((value) => value + 1),
-            // MAJOR 17: the sheet opens on the limit the reader was standing
-            // on, rather than always on Daily / all models.
-            initialPeriod: sheet.period || "day",
-            initialScope: sheet.scope || "*",
-            busy: sheetBusy, error: sheetError, onCancel: closeSheet,
-            onRun: (kind, payload) => {
-                const name = selected.providerName;
-                if (kind === "limit") {
-                    return runChange(() => controller.setProviderLimit({ provider: name, ...payload }), {
-                        onDone: (result) => {
-                            const seeded = Number(result?.seededTokens) || 0;
-                            say(seeded > 0
-                                ? `Limit saved. This period had already spent ${formatCompactNumber(seeded)} tokens, and they count against it.`
-                                : "Limit saved. This period has spent nothing against it yet.");
-                        },
-                    });
-                }
-                if (kind === "removeLimit") {
-                    return runChange(() => controller.removeProviderLimit({ provider: name, ...payload }), {
-                        onDone: () => say(`That period no longer caps ${name}.`),
-                    });
-                }
-                if (kind === "allowance") {
-                    return runChange(() => controller.setProviderAllowance({ provider: name, pct: payload.pct }), {
-                        onDone: () => say(payload.pct >= 100
-                            ? `Everyone shares the whole of ${name} again.`
-                            : `Each person may now use up to ${payload.pct}% of each of ${name}'s limits.`),
-                    });
-                }
-                if (kind === "hold") {
-                    return runChange(() => controller.setProviderHold({ provider: name, ...payload }), {
-                        // Reported from what the row says AFTER the read, not
-                        // from what was sent: a hold that is not live must
-                        // never be confirmed as one.
-                        onDone: () => {
-                            if (payload.release) {
-                                say(`The hold on ${name} is released. Sessions waiting on it wake up.`);
-                                return;
-                            }
-                            // From the STATE, which the change already
-                            // re-read — `view` here is the render that opened
-                            // the sheet and predates the write.
-                            const raw = (controller.getState().budget?.grid || []).find(
-                                (r) => r.providerName === name && r.rowKind !== "model");
-                            const live = raw?.holdIndefinite === true
-                                || (raw?.holdUntilUtc ? Date.parse(raw.holdUntilUtc) > Date.now() : false);
-                            say(live
-                                ? `${name} is on hold. No new turn runs against it until it is released.`
-                                : `${name} is NOT on hold: the time given has already passed.`);
-                        },
-                    });
-                }
-                return undefined;
-            },
-        });
-    }
-
-    // ── the head ───────────────────────────────────────────────────────
-    const head = React.createElement("div", { className: "ps-budget-head" },
-        React.createElement("div", { className: "ps-budget-headline" },
-            React.createElement("span", { className: "ps-budget-coin", "aria-hidden": "true" }, "◎"),
-            React.createElement("h2", { className: "ps-budget-h" }, "Providers & Budgets"),
-            React.createElement("span", { className: "ps-budget-sub" }, "Usage and limits")),
-        // Refresh only. Leaving (to the workspace, or to the admin console)
-        // is the toolbar's Mode cluster; a ✕ and a gear here were second,
-        // unlabelled copies of buttons already on screen. Esc still closes.
-        React.createElement("div", { className: "ps-budget-head-actions" },
-            React.createElement(IconButton, {
-                icon: "↻",
-                label: "Refresh providers and budgets",
-                className: "ps-mini-button",
-                disabled: view.loading || view.refreshing,
-                onClick: () => controller.refreshProviderTable().catch(() => {}),
-            })));
-
-    // A read that FAILED is never dressed up as an empty one: "no providers"
-    // and "we could not find out" are different facts, and only one of them is
-    // safe to act on.
-    let body;
-    if (view.failed) {
-        body = React.createElement("div", { className: "ps-budget-empty is-error", role: "alert" },
-            React.createElement("div", null, "Providers and budgets could not be read. ",
-                React.createElement("button", {
-                    type: "button", className: "ps-budget-link",
-                    onClick: () => controller.loadProviderTable().catch(() => {}),
-                }, "Try again")),
-            React.createElement("div", { className: "ps-budget-sub" }, view.error));
-    } else if (view.loading && !view.loaded) {
-        body = React.createElement("div", { className: "ps-budget-empty" }, "Reading providers and budgets…");
-    } else {
-        body = React.createElement(React.Fragment, null,
-            // Numbers are still on screen but the last read failed. Say they
-            // are old rather than passing them off as current.
-            view.stale ? React.createElement("div", { className: "ps-budget-empty is-error", role: "alert" },
-                React.createElement("div", null, "These figures are from an earlier read. The most recent read failed."),
-                React.createElement("div", { className: "ps-budget-sub" }, view.error)) : null,
-            // One line, not a band. WHY a particular session is stopped is said
-            // on the session itself, which is where the remedy is; this only
-            // answers "is anything waiting right now".
-            view.paused.count > 0 ? React.createElement("div", {
-                className: `ps-budget-waiting${view.paused.stale ? " is-stale" : ""}`, role: "status",
-            },
-            view.paused.sentence,
-            " ",
-            view.paused.provider ? React.createElement("button", {
-                type: "button", className: "ps-budget-link",
-                onClick: () => {
-                    // The link OPENS the row; it does not toggle it shut when
-                    // the reader is already standing on it.
-                    if (view.selectedProvider === view.paused.provider) return;
-                    controller.selectBudgetProvider(view.paused.provider).catch(() => {});
-                },
-            }, `Open ${view.paused.provider}`) : null,
-            // The numbers above were read fine; THIS line is the old one.
-            view.paused.stale ? React.createElement("span", { className: "ps-budget-sub" },
-                " This line is from an earlier read — the last one failed.") : null) : null,
-            // The waiting list failed and there is nothing behind it, so there
-            // is no line to mark. Say the read failed rather than nothing.
-            view.paused.count === 0 && view.paused.error ? React.createElement("div", {
-                className: "ps-budget-waiting is-stale", role: "status",
-            }, "The list of waiting sessions could not be read. The figures below were read successfully.") : null,
-            // Somebody arrived here by clicking a provider name on a stopped
-            // session, and no such provider exists. Without this the selection
-            // is cleared and they are left on a table with nothing selected
-            // and no sign that the name they clicked is the missing thing.
-            // Creating it again is the whole remedy, but provider lifecycle
-            // belongs to Admin Console rather than this usage-policy surface.
-            view.missing ? React.createElement("div", {
-                className: "ps-budget-waiting is-missing", role: "status",
-            },
-            view.missing.sentence,
-            " ",
-            React.createElement("button", {
-                type: "button", className: "ps-budget-link",
-                onClick: () => { controller.closeBudget(); void controller.openAdminConsole(); },
-            }, "Open Model Providers")) : null,
-            React.createElement("div", {
-                className: `ps-budget-body${view.refreshing ? " is-refreshing" : ""}`,
-            },
-            React.createElement(ProviderTable, { controller, view, defaults }),
-            React.createElement("div", { className: "ps-budget-actions" },
-                React.createElement(IconButton, {
-                    icon: React.createElement(ManageGlyph),
-                    label: "Edit usage policy",
-                    className: "ps-mini-button",
-                    disabled: !selectedProvider || !selectedProvider.manageable,
-                    onClick: () => openSheet({
-                        kind: "edit",
-                        // Open on the row the reader is standing on: a model
-                        // row means they were looking at THAT limit.
-                        scope: selected?.kind === "model" ? selected.scope : "*",
-                    }),
-                }),
-                React.createElement("span", { className: "ps-budget-sub" },
-                    selected ? selected.providerName : "No provider selected")),
-            React.createElement("div", { className: "ps-budget-foot ps-budget-sub" },
-                "Manage providers and defaults in Admin Console."),
-            // Selecting a row opens its days, with the dashed line at whatever
-            // quota the Day cell just showed.
-            selected ? React.createElement(ProviderDayChart, { controller, view }) : null,
-            selected ? React.createElement(ProviderSystemSpend, { view }) : null));
-    }
-
-    return React.createElement("div", { className: "ps-budget-surface" },
-        head,
-        // Two tabs: the per-provider table (meters, people's turns, limits)
-        // and the Cluster summary (the ledger, every turn, by model).
-        React.createElement("div", { className: "ps-budget-tabs", role: "tablist" },
-            [["providers", "Providers"], ["summary", "Cluster summary"], ["agents", "Agents"]].map(([id, label]) => React.createElement("button", {
-                key: id, type: "button", role: "tab",
-                "aria-selected": (controller.getState().budget?.tab || "providers") === id,
-                className: `ps-budget-tab${(controller.getState().budget?.tab || "providers") === id ? " is-on" : ""}`,
-                onClick: () => controller.setBudgetTab(id),
-            }, label))),
-        (controller.getState().budget?.tab || "providers") === "summary"
-            ? React.createElement("div", { className: "ps-budget" }, React.createElement(ClusterSummaryPane, { controller }))
-            : (controller.getState().budget?.tab === "agents"
-                ? React.createElement("div", { className: "ps-budget" }, React.createElement(AgentUsagePane, { controller }))
-                : React.createElement("div", { className: "ps-budget" }, body)),
-        sheetEl);
+/** With tabs or Back, Tab stays in the dialog and Enter presses the focused button. On a row and in the search box, Enter goes on. */
+function sessionDialogKey(event) {
+    if (event.key !== "Tab" && event.target.closest(".ps-modal-list, [role='radiogroup'], [role='tablist'], input")) return;
+    dialogKey(event, event.currentTarget);
 }
 
 export function ModalLayer({ controller }) {
@@ -15594,6 +13887,7 @@ export function ModalLayer({ controller }) {
         modelPicker: selectModelPickerModal(state),
         reasoningEffortPicker: selectReasoningEffortPickerModal(state),
         contextTierPicker: selectContextTierPickerModal(state),
+        sandboxTab: selectSandboxTab(state),
         sessionAgentPicker: selectSessionAgentPickerModal(state),
         sessionGroupPicker: selectSessionGroupPickerModal(state),
         sessionGroupName: selectSessionGroupNameModal(state),
@@ -15702,6 +13996,12 @@ export function ModalLayer({ controller }) {
         modalState.historyFormat?.selectedRowIndex,
     ]);
 
+    // After the first step, the selected row has the focus: Enter goes on, and Tab reaches Back.
+    const stepWithFocus = (modal?.back || modal?.kept) && modal.type !== "sessionAgentPicker" ? modal.type : null;
+    React.useEffect(() => {
+        if (stepWithFocus) listModalRef.current?.querySelector(".is-selected")?.focus({ preventScroll: true });
+    }, [stepWithFocus]);
+
     if (!modal) return null;
 
     const close = () => controller.handleCommand(UI_COMMANDS.CLOSE_MODAL).catch(() => {});
@@ -15721,7 +14021,8 @@ export function ModalLayer({ controller }) {
         }),
         React.createElement("span", null, "Mobile"));
 
-    const renderListModal = (presentation, confirmLabel = "Apply", footerExtras = null, headerExtras = null) => {
+    // `tabs`: only for the create-session dialog of a person who has a choice of sandbox.
+    const renderListModal = (presentation, confirmLabel = "Apply", footerExtras = null, headerExtras = null, tabs = null) => {
         const rows = Array.isArray(presentation.rows) ? presentation.rows : [];
         const rowItemIndexes = Array.isArray(presentation.rowItemIndexes) ? presentation.rowItemIndexes : null;
         const usesHangingIndent = modal.type === "modelPicker" || modal.type === "reasoningEffortPicker" || modal.type === "contextTierPicker" || modal.type === "sessionAgentPicker";
@@ -15780,12 +14081,7 @@ export function ModalLayer({ controller }) {
                 ];
             });
 
-        return React.createElement("div", { className: "ps-modal-backdrop", onClick: close },
-        React.createElement("div", { className: `ps-modal is-list${modal.type === "themePicker" ? " is-theme-picker" : ""}`, onClick: (event) => event.stopPropagation() },
-            React.createElement("div", { className: "ps-modal-header" },
-                React.createElement("div", { className: "ps-modal-title" }, presentation.title),
-                React.createElement("button", { type: "button", className: "ps-modal-close", onClick: close, "aria-label": "Close", title: "Close" }, "✕"),
-            ),
+        const lists = React.createElement(React.Fragment, null,
             headerExtras,
             React.createElement("div", { className: "ps-modal-grid" },
                 React.createElement("div", { ref: listModalRef, className: "ps-modal-list" },
@@ -15796,12 +14092,28 @@ export function ModalLayer({ controller }) {
                     normalizeLines(presentation.detailsLines || []).map((line, index) => React.createElement(Line, { key: `detail:${index}`, line, theme, className: "ps-modal-detail-line" })),
                 ),
             ),
-            React.createElement("div", { className: "ps-modal-footer" },
+        );
+        return React.createElement("div", { className: "ps-modal-backdrop", onClick: close },
+        React.createElement("div", {
+            className: `ps-modal is-list${modal.type === "themePicker" ? " is-theme-picker" : ""}`, onClick: (event) => event.stopPropagation(),
+            ...(tabs || modal.back || modal.kept ? { onKeyDown: sessionDialogKey } : {}),
+        },
+            React.createElement("div", { className: "ps-modal-header" },
+                React.createElement("div", { className: "ps-modal-title" }, tabs ? "New session" : presentation.title),
+                React.createElement("button", { type: "button", className: "ps-modal-close", onClick: close, "aria-label": "Close", title: "Close" }, "✕"),
+            ),
+            tabs ? React.createElement(React.Fragment, null,
+                tabs.top,
+                React.createElement("div", { className: "ps-session-tabpanel", role: "tabpanel", id: "ps-session-tabpanel", "aria-label": tabs.panel ? "Sandbox" : "Agent" },
+                    tabs.panel ?? React.createElement(React.Fragment, null, tabs.line, lists))) : lists,
+            React.createElement("div", { className: `ps-modal-footer${modal.back || hasNextStep(modal) ? " has-steps" : ""}` },
+                modal.back ? React.createElement("button", { type: "button", className: "ps-modal-button is-back", onClick: () => controller.backInSessionDialog() }, "Back") : null,
                 footerExtras,
                 React.createElement("button", { type: "button", className: "ps-modal-button", onClick: close }, "Cancel"),
                 React.createElement("button", {
                     type: "button",
                     className: "ps-modal-button is-primary",
+                    ...(tabs?.isBlocked ? { disabled: true } : {}),
                     onClick: () => controller.handleCommand(UI_COMMANDS.MODAL_CONFIRM).catch(() => {}),
                 }, confirmLabel)),
         ));
@@ -15867,7 +14179,8 @@ export function ModalLayer({ controller }) {
     }
     // In switch-model mode the model/reasoning pickers retarget an existing
     // session, so the confirm action is "Switch Model", not "Create Session".
-    const pickerConfirmLabel = modal.sessionOptions?.mode === "switchModel" ? "Switch Model" : "Create Session";
+    // Before the last step, it only opens the next one.
+    const pickerConfirmLabel = hasNextStep(modal) ? "Next" : modal.sessionOptions?.mode === "switchModel" ? "Switch Model" : "Create Session";
     if (modal.type === "modelPicker" && modalState.modelPicker) {
         return renderListModal(modalState.modelPicker, pickerConfirmLabel);
     }
@@ -15884,7 +14197,16 @@ export function ModalLayer({ controller }) {
             ["name", "Name", "Alphabetical by agent name"],
             ["package", "Package", "Grouped by package name, then agent name"],
         ];
+        const sandboxTab = modalState.sandboxTab;
+        const createErrorBanner = modal.error
+            ? React.createElement("div", { className: "ps-sandbox-refusal", role: "alert" },
+                React.createElement("div", { className: "ps-sandbox-refusal__body" },
+                    modal.error.code ? React.createElement("span", { className: "ps-sandbox-refusal__code" }, modal.error.code) : null,
+                    React.createElement("span", { className: "ps-sandbox-refusal__message" }, modal.error.message),
+                    modal.error.retryHint ? React.createElement("span", { className: "ps-sandbox-refusal__hint" }, modal.error.retryHint) : null))
+            : null;
         const toolbar = React.createElement("div", { className: "ps-agent-picker-toolbar" },
+            sandboxTab ? null : createErrorBanner,
             React.createElement("input", {
                 type: "search",
                 className: "ps-agent-picker-search",
@@ -15893,7 +14215,8 @@ export function ModalLayer({ controller }) {
                 "data-modal-search": "true",
                 placeholder: "Search agents, packages, tools…",
                 value: modal.query || "",
-                autoFocus: true,
+                // Back from the tab "Sandbox", the focus stays where the person is.
+                autoFocus: !modal.tab,
                 "aria-label": "Search agents",
                 onChange: (event) => controller.setAgentPickerQuery(event.target.value),
                 // The list's own keys must still work from inside the box, but
@@ -15914,7 +14237,16 @@ export function ModalLayer({ controller }) {
                     onClick: () => controller.setAgentPickerSort(value),
                 }, label))),
         );
-        return renderListModal(modalState.sessionAgentPicker, "Create Session", null, toolbar);
+        return renderListModal(modalState.sessionAgentPicker, "Create Session",
+            sandboxTab?.block && modal.sandbox.selectedId ? React.createElement("span", { className: "ps-sandbox-block", role: "status" }, sandboxTab.block) : null,
+            toolbar, sandboxTab ? {
+                isBlocked: Boolean(sandboxTab.block) && (sandboxTab.isShown || Boolean(modal.sandbox.selectedId)),
+                top: React.createElement(React.Fragment, null,
+                    React.createElement(SessionDialogTabs, { controller, tab: sandboxTab.isShown ? "sandbox" : "agent" }),
+                    createErrorBanner),
+                line: React.createElement(SandboxLine, { controller, line: sandboxTab.line }),
+                panel: sandboxTab.isShown ? React.createElement(SandboxTabPanel, { controller, view: sandboxTab }) : null,
+            } : null);
     }
     if (modal.type === "sessionGroupPicker" && modalState.sessionGroupPicker) {
         return renderListModal(modalState.sessionGroupPicker, "Move");
@@ -16765,9 +15097,9 @@ function ThemeSoundControl({ setting, theme, onChange }) {
             : React.createElement("p", { className: "ps-admin-console__hint" }, "This theme has no sound."));
 }
 
-const CODE_FONT_LABELS = { theme: "Theme default", jetbrains: "JetBrains Mono", system: "System" };
+const CODE_FONT_LABELS = { theme: "Theme default", jetbrains: "JetBrains Mono", geist: "Geist Mono", system: "System" };
 
-/** The code font: the theme's choice, JetBrains Mono, or the system monospace. */
+/** The desktop buttons and phone picker use the same code font choices. */
 function CodeFontControl({ value, onChange }) {
     const current = normalizeCodeFont(value) || "theme";
     return React.createElement("div", { className: "ps-reading-control is-stacked ps-code-font-control" },
@@ -16911,6 +15243,10 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
     const showWebhooks = view.section === "webhooks";
     const showAppearance = view.section === "appearance";
     const showMotd = view.section === "motd";
+    const showSandboxes = view.section === "sandboxes";
+    const sandboxesSection = showSandboxes
+        ? React.createElement(AdminToolsSandboxesPane, { controller, view, mobile })
+        : null;
     const motdSection = showMotd
         ? React.createElement(MotdAdminPanel, { controller, state: motds, images: motdImages, canRead: motdReadable, mobile,
             isAdmin: view.isAdmin && (!featureRole || featureRole === "admin" || featureRole === "anonymous") })
@@ -16918,6 +15254,7 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
     const featureSection = showFeatures
         ? React.createElement(FeatureFlagsPanel, { controller, features, mobile,
             workers: featureWorkers?.list || [], workersError: featureWorkers?.error,
+            hasSandboxProvider: view.sandboxes?.capabilities?.hasManagedProviders === true,
             isAdmin: view.isAdmin && (!featureRole || featureRole === "admin" || featureRole === "anonymous") })
         : null;
     const webhookSection = showWebhooks
@@ -17062,8 +15399,8 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
 
     if (mobile) {
         const section = mobilePath[1]?.section;
-        const sectionTitles = { appearance: "Appearance", providers: "Model Providers", features: "Feature flags",
-            webhooks: "Webhooks", packages: "Packages", workers: "Workers", motd: "Message of the day" };
+        const sectionTitles = { appearance: "Appearance", providers: "Model Providers", sandboxes: "Sandboxes",
+            features: "Feature flags", webhooks: "Webhooks", packages: "Packages", workers: "Workers", motd: "Message of the day" };
         const title = mobilePage?.kind === "file" ? mobilePage.path
             : mobilePage?.kind === "package" ? packages.selectedName
             : mobilePath.length > 1 ? sectionTitles[section] : view.isAdmin ? "Admin Console" : "Settings";
@@ -17081,6 +15418,8 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
             body = tree;
         } else if (section === "workers") {
             body = React.createElement(AdminWorkersPane, { controller, view, mobile: true });
+        } else if (section === "sandboxes") {
+            body = sandboxesSection;
         } else {
             body = section === "appearance" ? React.createElement(AppearanceSettingsPane, { controller, mobile: true })
                 : section === "motd" ? motdSection
@@ -17136,87 +15475,14 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
                     ? detail
                     : showWorkers
                         ? React.createElement(AdminWorkersPane, { controller, view })
-                        : showAppearance
-                            ? React.createElement(AppearanceSettingsPane, { controller })
-                            : showMotd ? motdSection : showFeatures ? featureSection : showWebhooks ? webhookSection : providerSection),
+                        : showSandboxes
+                            ? sandboxesSection
+                            : showAppearance
+                                ? React.createElement(AppearanceSettingsPane, { controller })
+                                : showMotd ? motdSection : showFeatures ? featureSection : showWebhooks ? webhookSection : providerSection),
             workspacePane),
         dialog,
         createProviderDialog);
-}
-
-function AdminWorkersPane({ controller, view, mobile = false }) {
-    const workers = view.workers || {};
-    const rows = workers.rows || [];
-    const counts = workers.counts || {};
-    // Liveness is heartbeat recency (~20s beats, 90s window): a static
-    // snapshot rots into "0 live" while the pane sits open. Poll while
-    // mounted; the host refreshes on `r`.
-    React.useEffect(() => {
-        const timer = window.setInterval(() => {
-            void controller.refreshAdminWorkers();
-        }, 25_000);
-        return () => window.clearInterval(timer);
-    }, [controller]);
-    return React.createElement("div", { className: "ps-admin-detail ps-admin-workers" },
-        React.createElement("div", { className: "ps-admin-workers__head" },
-            React.createElement("h3", null, "Workers"),
-            workers.summaryText
-                ? React.createElement("span", { className: "ps-admin-workers__summary" },
-                    `${workers.summaryText}${counts.pools > 1 ? ` · ${counts.pools} pools` : ""}${counts.draining ? ` · ${counts.draining} draining` : ""}`)
-                : null,
-            React.createElement("button", {
-                type: "button",
-                className: "ps-mini-button is-icon",
-                onClick: () => controller.refreshAdminWorkers(),
-                disabled: Boolean(workers.loading),
-                title: workers.loading ? "Refreshing…" : "Refresh the worker list",
-                "aria-label": "Refresh the worker list",
-            }, React.createElement("svg", { viewBox: "0 0 20 20", width: 15, height: 15, fill: "none", stroke: "currentColor", strokeWidth: 1.7, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true" },
-                React.createElement("path", { d: "M16.2 8.2A6.4 6.4 0 0 0 4.6 6.4M3.8 11.8a6.4 6.4 0 0 0 11.6 1.8" }),
-                React.createElement("path", { d: "M16.4 3.6v4.6h-4.6M3.6 16.4v-4.6h4.6" })))),
-        workers.error
-            ? React.createElement("div", { className: "ps-admin-console__error", role: "alert" }, workers.error)
-            : null,
-        workers.empty
-            ? React.createElement("p", { className: "ps-admin-console__hint" },
-                "No workers registered. Workers appear here on their first heartbeat and self-prune after an hour of silence.")
-            : mobile ? React.createElement("div", { className: "ps-admin-worker-cards" },
-                [...rows].sort((left, right) => Number(right.live) - Number(left.live)).map(row =>
-                    React.createElement("details", { key: row.id, className: "ps-admin-worker-card" },
-                        React.createElement("summary", null,
-                            React.createElement("span", { className: `ps-worker-dot${row.live ? " is-live" : ""}` }),
-                            React.createElement("strong", null, row.id),
-                            React.createElement("span", null, `${row.phase} · ${row.agoText}`)),
-                        React.createElement("dl", null,
-                            [["Pool", row.pool], ["Uptime", row.uptimeText], ["RSS", row.rssText], ["Sessions", row.sessions],
-                                ["Loop p99", row.eventLoopText], ["Packages", row.pkgText], ["SDK", row.sdkVersion], ["Substrate", row.substrate]]
-                                .map(([label, value]) => React.createElement(React.Fragment, { key: label },
-                                    React.createElement("dt", null, label), React.createElement("dd", null, value ?? "—")))))))
-            : React.createElement("div", { className: "ps-admin-workers__scroll" },
-                React.createElement("table", { className: "ps-admin-workers__table" },
-                    React.createElement("thead", null, React.createElement("tr", null,
-                        ["Worker", "Pool", "Phase", "Heartbeat", "Uptime", "RSS", "Sessions", "Loop p99", "Packages", "SDK"]
-                            .map((label) => React.createElement("th", { key: label }, label)))),
-                    React.createElement("tbody", null, rows.map((row) => React.createElement("tr", {
-                        key: row.id,
-                        className: row.live ? "is-live" : "is-stale",
-                    },
-                        React.createElement("td", { className: "ps-admin-workers__id", title: row.owner ? `owner: ${row.owner}` : undefined },
-                            React.createElement("span", { className: `ps-worker-dot${row.live ? " is-live" : ""}` }),
-                            row.id,
-                            row.substrate && row.substrate !== "kubernetes"
-                                ? React.createElement("span", { className: "ps-admin-workers__substrate" }, row.substrate)
-                                : null),
-                        React.createElement("td", null, row.pool),
-                        React.createElement("td", null,
-                            React.createElement("span", { className: `ps-worker-phase is-${row.phase}` }, row.phase)),
-                        React.createElement("td", null, row.agoText),
-                        React.createElement("td", null, row.uptimeText ?? "—"),
-                        React.createElement("td", null, row.rssText ?? "—"),
-                        React.createElement("td", null, row.sessions ?? "—"),
-                        React.createElement("td", null, row.eventLoopText ?? "—"),
-                        React.createElement("td", { title: row.pkgEpoch != null ? `epoch ${row.pkgEpoch}` : undefined }, row.pkgText ?? "—"),
-                        React.createElement("td", null, row.sdkVersion ?? "—")))))));
 }
 
 // The Find box searches packages only, so only package rows show a match.
@@ -17237,6 +15503,7 @@ function highlightPackageQuery(text, query) {
 
 function AdminMobileSettingsList({ controller, view, navigation }) {
     const summaries = { appearance: "Touch size and theme", providers: "Your model connections and defaults",
+        sandboxes: "Named sandboxes and defaults",
         features: "Deployment capabilities", webhooks: "Connectors, bindings, signals, and receipts",
         agents: "Browse and manage published packages",
         motd: "Read announcements", workers: "Live workers and health" };
@@ -17247,6 +15514,7 @@ function AdminMobileSettingsList({ controller, view, navigation }) {
             const section = row.id === "agents" ? "packages" : row.id;
             navigation.drill({ kind: "section", section });
             if (section === "providers") controller.setAdminModelProviderPage("mine");
+            if (section === "sandboxes") controller.setAdminToolsSandboxPage("mine");
         } },
         React.createElement("span", null, React.createElement("strong", null, row.label),
             React.createElement("small", null, summaries[row.id])),
@@ -17288,6 +15556,12 @@ function AdminSettingsTree({ controller, view, mobile = false, navigation = null
                 } else if (row.id === "sharedProviders") {
                     controller.setAdminSection("providers");
                     controller.setAdminModelProviderPage("shared");
+                } else if (row.id === "sandboxes" || row.id === "mySandboxes") {
+                    controller.setAdminSection("sandboxes");
+                    controller.setAdminToolsSandboxPage("mine");
+                } else if (row.id.startsWith("sandboxExt:") && row.contributionId) {
+                    controller.setAdminSection("sandboxes");
+                    controller.setAdminToolsSandboxPage(`ext:${row.contributionId}`);
                 } else if (row.id === "features") {
                     controller.setAdminSection("features");
                 } else if (row.id === "webhooks") {
@@ -17398,254 +15672,6 @@ function AdminSettingsTree({ controller, view, mobile = false, navigation = null
 
 function listRows(tree, headEnd, tailStart, renderRow) {
     return tree.slice(headEnd, tailStart).map(renderRow);
-}
-
-async function confirmAdminPackageDelete(controller, detail, onDeleted) {
-    if (window.confirm(`Delete ${detail.name}? Every version and its artifacts are removed. Live sessions using its agents will fail on their next turn.`)) {
-        await controller.runAdminPackageAction("delete");
-        if (!controller.getState().admin.packages.selectedName) onDeleted?.();
-    }
-}
-
-function AdminPackageDetailPane({ controller, view, mobile = false }) {
-    const packages = view.packages || {};
-    const detail = packages.detail;
-    if (!packages.selectedName) {
-        return React.createElement("div", { className: "ps-admin-detail is-empty" },
-            React.createElement("h3", null, "Packages"),
-            React.createElement("p", { className: "ps-admin-console__hint" },
-                packages.empty
-                    ? "No packages yet. Add reusable skills, tools, MCP integrations, or authored agent workflows from a repo or folder — or use `pilotswarm agents push ./my-kit`."
-                    : "Select a package from the tree to see its detail, versions, and files."));
-    }
-    const confirmDelete = () => confirmAdminPackageDelete(controller, detail);
-    const act = (kind, arg) => () => controller.runAdminPackageAction(kind, arg);
-    const pending = detail.actionPending;
-    // Download is a pure read that streams to the browser, so it does not go
-    // through runAdminPackageAction (which mutates and refreshes the detail).
-    const downloadPackage = async () => {
-        try {
-            await controller.transport.saveAgentPackageDownload(
-                detail.name,
-                detail.activeSemver ?? null,
-                { scope: detail.scope, owner: detail.owner ?? null },
-            );
-        } catch (err) {
-            window.alert(`Could not download ${detail.name}: ${err?.message || err}`);
-        }
-    };
-    return React.createElement("div", { className: "ps-admin-detail" },
-        detail.error
-            ? React.createElement("div", { className: "ps-admin-console__error", role: "alert" },
-                `Package load failed: ${detail.error}`)
-            : null,
-        detail.loading
-            ? React.createElement("p", { className: "ps-admin-console__hint" }, "Loading package…")
-            : null,
-        React.createElement("div", { className: "ps-admin-detail__head" },
-            React.createElement("h3", null, detail.name),
-            React.createElement("span", { className: `ps-scope-badge is-${detail.scope}` }, detail.scope),
-            !detail.enabled ? React.createElement("span", { className: "ps-scope-badge is-off" }, "disabled") : null),
-        detail.description ? React.createElement("p", { className: "ps-admin-detail__desc" }, detail.description) : null,
-        React.createElement("dl", { className: "ps-admin-detail__meta" },
-            React.createElement("dt", null, "Version"),
-            React.createElement("dd", null, detail.activeSemver
-                ? `${detail.activeSemver} · sha ${detail.activeSha12 || "?"} · ${detail.sizeText}`
-                : "no active version"),
-            detail.fleet
-                ? [React.createElement("dt", { key: "fk" }, "Fleet"), React.createElement("dd", { key: "fv", className: "is-ok" }, detail.fleet.text)]
-                : null,
-            React.createElement("dt", null, "Created"),
-            React.createElement("dd", null, `${detail.createdBy || "unknown"} · ${detail.createdAtText}`)),
-        detail.agents.length
-            ? React.createElement("div", null,
-                React.createElement("div", { className: "ps-admin-detail__label" }, "Agents in this package"),
-                React.createElement("div", { className: "ps-admin-detail__chips" },
-                    detail.agents.map((agent) => React.createElement("span", { key: agent.name, className: "ps-agent-chip", title: agent.description },
-                        agent.name,
-                        agent.toolCount ? React.createElement("i", null, ` · ${agent.toolCount} tools`) : null))))
-            : null,
-        detail.versions.length
-            ? React.createElement("div", null,
-                React.createElement("div", { className: "ps-admin-detail__label" }, "Versions"),
-                React.createElement("div", { className: "ps-admin-versions" },
-                    detail.versions.map((version) => React.createElement("div", {
-                        key: version.semver,
-                        className: `ps-admin-version${version.active ? " is-active" : ""}`,
-                    },
-                        React.createElement("b", null, version.semver),
-                        React.createElement("span", null, version.sha12),
-                        React.createElement("span", null, version.dateText),
-                        version.active
-                            ? React.createElement("span", { className: "is-ok" }, "● active")
-                            : (detail.canEdit && !mobile
-                                ? React.createElement("button", { type: "button", className: "ps-mini-button", onClick: act("pin", version.semver), disabled: Boolean(pending) }, "Pin")
-                                : null)))))
-            : null,
-        // Editors live on the shared copy only. Everyone sees the list;
-        // only the owner/admin changes it.
-        detail.scope === "shared"
-            ? React.createElement(AdminPackageEditorsSection, { controller, detail, pending })
-            : null,
-        detail.canEdit
-            ? React.createElement("div", { className: "ps-admin-detail__actions" },
-                detail.source && detail.canManage && !mobile
-                    ? React.createElement("button", { type: "button", className: "ps-primary-button", onClick: act("sync"), disabled: Boolean(pending) },
-                        pending === "sync" ? "Syncing…" : "Sync now")
-                    : null,
-                // Publishing a new version is the same job as adding one, so it
-                // is the same dialog with the destination already chosen.
-                !mobile ? React.createElement("button", {
-                    type: "button",
-                    className: "ps-primary-button",
-                    onClick: () => controller.openAdminUpdatePackage(detail.name, detail.scope),
-                    disabled: Boolean(pending),
-                    title: `Publish a new version of ${detail.name} from a repo folder`,
-                }, "Update") : null,
-                // Promote MOVES this row to shared scope, so it only works
-                // while the shared name is free. Once a shared copy exists,
-                // the update path is republish: this version's exact bytes
-                // become a new version of the existing shared package.
-                !mobile && detail.scope === "user" && detail.hasSharedCounterpart
-                    ? React.createElement("button", {
-                        type: "button",
-                        className: "ps-mini-button",
-                        onClick: act("republish", detail.activeSemver),
-                        disabled: Boolean(pending) || !detail.activeSemver,
-                        title: `Publish ${detail.name}@${detail.activeSemver ?? "?"} into the existing shared package`,
-                    }, pending === "republish" ? "Publishing…" : `Publish ${detail.activeSemver ?? ""} to shared`)
-                    : (detail.canManage && !mobile
-                        ? React.createElement("button", { type: "button", className: "ps-mini-button", onClick: act(detail.scope === "shared" ? "demote" : "promote"), disabled: Boolean(pending),
-                            title: detail.scope === "shared" && detail.editors.length ? "Demoting revokes every editor grant" : undefined },
-                            detail.scope === "shared" ? "Demote to user" : "Promote to shared")
-                        : null),
-                !mobile && detail.scope === "shared" && !detail.hasOwnUserCounterpart
-                    ? React.createElement("button", {
-                        type: "button",
-                        className: "ps-mini-button",
-                        onClick: act("republish", detail.activeSemver),
-                        disabled: Boolean(pending) || !detail.activeSemver,
-                        title: "Copy the active version into your user scope as a private test bench",
-                    }, pending === "republish" ? "Copying…" : "Copy to my user scope")
-                    : null,
-                // Getting a published package back OUT. The Web API has always
-                // served it; without this the only way was the CLI, which is a
-                // strange gap for a console that can publish, promote and
-                // delete. Feature-detected: a host with nowhere to put a file
-                // does not offer it.
-                typeof controller.transport.saveAgentPackageDownload === "function"
-                    ? React.createElement("button", {
-                        type: "button",
-                        className: "ps-mini-button",
-                        onClick: () => downloadPackage(),
-                        disabled: Boolean(pending) || !detail.activeSemver,
-                        title: `Download ${detail.name}@${detail.activeSemver ?? "?"} as the .tgz the CLI would push`,
-                    }, pending === "download" ? "Downloading…" : "Download")
-                    : null,
-                React.createElement("button", { type: "button", className: "ps-mini-button", onClick: act(detail.enabled ? "disable" : "enable"), disabled: Boolean(pending) },
-                    detail.enabled ? "Disable" : "Enable"),
-                detail.canManage && !mobile
-                    ? React.createElement("button", { type: "button", className: "ps-mini-button is-danger", onClick: confirmDelete, disabled: Boolean(pending) }, "Delete")
-                    : null)
-            : React.createElement("p", { className: "ps-admin-console__hint" },
-                "Read-only: only the package creator, a granted editor, or an admin can modify it."),
-        detail.actionError
-            ? React.createElement("div", { className: "ps-admin-console__error", role: "alert" }, detail.actionError)
-            : null);
-}
-
-/**
- * Editors of a SHARED package: named users who may publish, pin and
- * enable/disable it (never scope, delete, or this list). Everyone who can
- * see the package sees the list; only the owner/admin changes it. Grantees
- * are picked from the same member directory the session-share dialog uses.
- */
-function AdminPackageEditorsSection({ controller, detail, pending }) {
-    const [query, setQuery] = React.useState("");
-    const [directory, setDirectory] = React.useState([]);
-    React.useEffect(() => {
-        if (!detail.canManage || typeof controller.transport.listKnownUsers !== "function") return undefined;
-        let cancelled = false;
-        controller.transport.listKnownUsers({ limit: 500 })
-            .then((users) => { if (!cancelled) setDirectory(Array.isArray(users) ? users : []); })
-            .catch(() => {});
-        return () => { cancelled = true; };
-    }, [controller, detail.canManage]);
-
-    const editorKeys = new Set(detail.editors.map((e) => `${e.provider}${e.subject}`));
-    const q = query.trim().toLowerCase();
-    const suggestions = q
-        ? directory.filter((u) => !editorKeys.has(`${u.provider}${u.subject}`) && (
-            (u.displayName && u.displayName.toLowerCase().includes(q))
-            || (u.email && u.email.toLowerCase().includes(q))
-            || (u.subject && u.subject.toLowerCase().includes(q)))).slice(0, 8)
-        : [];
-    const grant = (user) => {
-        if (!user?.provider || !user?.subject) return;
-        setQuery("");
-        controller.runAdminPackageAction("grantEditor", { provider: user.provider, subject: user.subject });
-    };
-    // Enter/Add grants only an EXACT match, or the single remaining
-    // suggestion. A typo must never hand write access to whoever happens
-    // to sort first in the directory — the person picks from the list.
-    const grantTyped = () => {
-        const text = query.trim();
-        if (!text) return;
-        const exact = directory.find((u) =>
-            (u.displayName && u.displayName.toLowerCase() === text.toLowerCase())
-            || (u.email && u.email.toLowerCase() === text.toLowerCase())
-            || (u.subject && u.subject.toLowerCase() === text.toLowerCase()));
-        if (exact) return grant(exact);
-        if (suggestions.length === 1) return grant(suggestions[0]);
-    };
-
-    return React.createElement("div", { className: "ps-admin-editors" },
-        React.createElement("div", { className: "ps-admin-detail__label" }, "Editors"),
-        detail.editors.length
-            ? React.createElement("div", { className: "ps-admin-detail__chips" },
-                detail.editors.map((e) => React.createElement("span", {
-                    key: `${e.provider}${e.subject}`,
-                    className: "ps-agent-chip",
-                    title: `${e.provider}:${e.subject}${e.grantedByDisplay ? ` · granted by ${e.grantedByDisplay}` : ""}`,
-                },
-                    e.label,
-                    detail.canManage
-                        ? React.createElement("button", {
-                            type: "button",
-                            className: "ps-chip-remove",
-                            "aria-label": `Remove editor ${e.label}`,
-                            disabled: Boolean(pending),
-                            onClick: () => controller.runAdminPackageAction("revokeEditor", { provider: e.provider, subject: e.subject }),
-                        }, "×")
-                        : null)))
-            : React.createElement("p", { className: "ps-admin-console__hint" },
-                detail.canManage
-                    ? "No editors yet. Add a person to let them publish, pin and enable this package. Grants are revoked if the package is demoted."
-                    : "Only the owner and admins can change this package."),
-        detail.canManage
-            ? React.createElement("div", { className: "ps-admin-editors__add" },
-                React.createElement("input", {
-                    type: "text",
-                    className: "ps-input",
-                    placeholder: "Add editor by name, email, or id…",
-                    value: query,
-                    disabled: Boolean(pending),
-                    onChange: (event) => setQuery(event.target.value),
-                    onKeyDown: (event) => { if (event.key === "Enter") { event.preventDefault(); grantTyped(); } },
-                    "aria-label": "Add editor",
-                }),
-                React.createElement("button", { type: "button", className: "ps-mini-button", onClick: grantTyped, disabled: Boolean(pending) || !query.trim() }, "Add"),
-                suggestions.length
-                    ? React.createElement("div", { className: "ps-admin-editors__suggestions", role: "listbox" },
-                        suggestions.map((u) => React.createElement("button", {
-                            key: `${u.provider}${u.subject}`,
-                            type: "button",
-                            role: "option",
-                            className: "ps-admin-editors__suggestion",
-                            onClick: () => grant(u),
-                        }, u.displayName || u.email || u.subject, u.email && u.displayName ? React.createElement("i", null, ` ${u.email}`) : null)))
-                    : null)
-            : null);
 }
 
 function AdminPackageWorkspacePane({ controller, view, layout = null, onLayout = null, mobile = false, previewOnly = false, onFile = null }) {
@@ -17795,169 +15821,6 @@ function AdminWorkspacePreviewBody({ file, theme }) {
         React.createElement("pre", { className: `ps-admin-ws__code lang-${language}` },
             React.createElement("code", null, renderHighlightedCode(file.text || "", language, theme))),
         truncatedNote);
-}
-
-function AdminAddPackageDialog({ controller, dialog }) {
-    // The authoring guide is DEPLOYMENT config: a layered app ships its own,
-    // carrying the base instructions plus the skills, tools and MCP servers
-    // that only exist on that fleet.
-    const guideUrl = useControllerSelector(controller, (state) => state.docs?.agentPackageGuideUrl || null);
-    const setField = (field) => (event) => controller.setAdminAddPackageField(field, event.target.value);
-    const kinds = [["repo", "GitHub / Azure DevOps"], ["upload", "Upload folder"]];
-    const isRepo = dialog.kind === "repo" || dialog.kind === "github" || dialog.kind === "ado";
-    const folderRef = React.useRef(null);
-    const [reading, setReading] = React.useState(false);
-    const UPLOAD_LIMIT = 2 * 1024 * 1024;
-    const onSubmit = (event) => {
-        event.preventDefault();
-        if (reading || dialog.submitting) return;
-        if (dialog.kind === "upload") {
-            const input = folderRef.current;
-            if (!input?.files?.length) {
-                controller.failAdminAddPackage("Choose a package folder first.");
-                return;
-            }
-            // Filter and size-check BEFORE reading a single byte: a folder
-            // with node_modules must not freeze the tab base64-reading
-            // megabytes the server would reject anyway.
-            const picked = [...input.files]
-                .map((file) => ({
-                    file,
-                    path: file.webkitRelativePath.split("/").slice(1).join("/") || file.name,
-                }))
-                .filter(({ path: rel }) => rel
-                    && !rel.split("/").includes("node_modules")
-                    && !rel.split("/").includes(".git"));
-            const totalBytes = picked.reduce((sum, { file }) => sum + file.size, 0);
-            if (picked.length === 0) {
-                controller.failAdminAddPackage("The chosen folder has no uploadable files.");
-                return;
-            }
-            if (totalBytes > UPLOAD_LIMIT) {
-                controller.failAdminAddPackage(
-                    `Folder is ${(totalBytes / (1024 * 1024)).toFixed(1)} MB after filtering — the upload envelope is 2 MB. Use a repo/URL source or 'pilotswarm agents push' for larger packages.`,
-                );
-                return;
-            }
-            setReading(true);
-            Promise.all(picked.map(({ file, path: rel }) => new Promise((resolve, reject) => {
-                const reader = new FileReader();
-                reader.onerror = () => reject(new Error(`could not read ${rel}`));
-                reader.onload = () => resolve({
-                    path: rel,
-                    contentBase64: String(reader.result).split(",", 2)[1] || "",
-                });
-                reader.readAsDataURL(file);
-            })))
-                .then((payload) => controller.submitAdminUploadPackage(payload, dialog.scope))
-                .catch((error) => controller.failAdminAddPackage(error?.message || "Could not read the chosen folder."))
-                .finally(() => setReading(false));
-            return;
-        }
-        controller.submitAdminAddPackage().catch(() => {});
-    };
-    return React.createElement("div", { className: "ps-modal-backdrop", onClick: () => controller.closeAdminAddPackage() },
-        React.createElement("form", {
-            className: "ps-modal ps-admin-add",
-            onClick: (event) => event.stopPropagation(),
-            // A form containing a type=password input is treated as a SIGN-IN
-            // form by Safari/Chrome, which then offer saved credentials on the
-            // nearest text input — the link box. These opt the whole form (and
-            // the password managers) out of that heuristic.
-            autoComplete: "off",
-            onSubmit,
-        },
-            React.createElement("div", { className: "ps-modal-header" },
-                React.createElement("span", null, dialog.updateName ? `Update ${dialog.updateName}` : "Add package"),
-                React.createElement("button", { type: "button", className: "ps-mini-button", onClick: () => controller.closeAdminAddPackage() }, "✕")),
-            React.createElement("div", { className: "ps-admin-add__body" },
-                React.createElement("p", { className: "ps-admin-console__hint" },
-                    "Packages can contain reusable skills, tools, MCP integrations, and authored agent workflows. No agent is required."),
-                React.createElement("div", { className: "ps-admin-add__tabs" },
-                    kinds.map(([kind, label]) => React.createElement("button", {
-                        key: kind,
-                        type: "button",
-                        className: `ps-admin-add__tab${dialog.kind === kind ? " is-on" : ""}`,
-                        onClick: () => controller.setAdminAddPackageField("kind", kind),
-                    }, label))),
-                isRepo
-                    ? [
-                        React.createElement("label", { key: "u", className: "ps-admin-add__field" }, "Link to plugin.json (or the folder containing it)",
-                            React.createElement("input", {
-                                value: dialog.repoUrl,
-                                onChange: setField("repoUrl"),
-                                placeholder: "https://github.com/org/repo/blob/main/my-agents/plugin.json",
-                                autoFocus: true,
-                                type: "url",
-                                name: "agent-package-link",
-                                autoComplete: "off",
-                                spellCheck: false,
-                                "data-1p-ignore": "true",
-                                "data-lpignore": "true",
-                                "data-bwignore": "true",
-                            })),
-                        React.createElement("div", { key: "h", className: "ps-admin-add__hint" },
-                            "Paste the browser URL — branch and path are read from the link. The files are read "
-                            + "by THIS BROWSER with your access (public GitHub needs nothing; Azure DevOps uses your "
-                            + "signed-in account) and uploaded as a package artifact."),
-                        React.createElement("label", { key: "t", className: "ps-admin-add__field" }, "PAT (only for private GitHub repos, or to override — used here, never stored)",
-                            React.createElement("input", {
-                                type: "password",
-                                value: dialog.authToken,
-                                onChange: setField("authToken"),
-                                name: "agent-package-pat",
-                                // "new-password" is what actually suppresses the
-                                // saved-credential prompt; "off" is ignored for
-                                // password inputs in Safari.
-                                autoComplete: "new-password",
-                                "data-1p-ignore": "true",
-                                "data-lpignore": "true",
-                                "data-bwignore": "true",
-                            })),
-                    ]
-                    : React.createElement("label", { className: "ps-admin-add__field" }, "Package folder with plugin.json — the manifest (≤ 2 MB; node_modules skipped)",
-                            React.createElement("input", { ref: folderRef, type: "file", webkitdirectory: "", directory: "", multiple: true })),
-                React.createElement("div", { className: "ps-admin-add__scope" },
-                    React.createElement("label", null,
-                        React.createElement("input", { type: "radio", name: "pkg-scope", checked: dialog.scope === "shared", disabled: Boolean(dialog.updateName), onChange: () => controller.setAdminAddPackageField("scope", "shared") }),
-                        " Shared — everyone can use it"),
-                    React.createElement("label", null,
-                        React.createElement("input", { type: "radio", name: "pkg-scope", checked: dialog.scope === "user", disabled: Boolean(dialog.updateName), onChange: () => controller.setAdminAddPackageField("scope", "user") }),
-                        " User — only you see it")),
-                dialog.updateName
-                    ? React.createElement("p", { className: "ps-admin-console__hint" },
-                        `Publishes a new version of ${dialog.updateName}. Its scope is unchanged — `
-                        + "use Demote/Promote on the package to move it.")
-                    : null,
-                // The authoring guide, linked where someone actually needs it.
-                // It is written to be handed to a coding assistant as-is, so
-                // the URL is worth being able to copy out of the dialog.
-                guideUrl
-                    ? React.createElement("p", { className: "ps-admin-console__hint" },
-                        "New to this? ",
-                        React.createElement("a", {
-                            href: guideUrl,
-                            target: "_blank",
-                            rel: "noreferrer noopener",
-                        }, "How to build a package"),
-                        " — a complete guide you can also hand straight to Claude or Copilot.")
-                    : null,
-                React.createElement("p", { className: "ps-admin-console__hint" },
-                    "Same thing from a terminal: pilotswarm agents push ./my-agents --shared"),
-                dialog.progress && !dialog.error
-                    ? React.createElement("p", { className: "ps-admin-add__progress" }, dialog.progress)
-                    : null,
-                dialog.error
-                    ? React.createElement("pre", { className: "ps-admin-add__error", role: "alert" }, dialog.error)
-                    : null),
-            React.createElement("div", { className: "ps-modal-footer" },
-                React.createElement("button", { type: "button", className: "ps-mini-button", onClick: () => controller.closeAdminAddPackage(), disabled: dialog.submitting }, "Cancel"),
-                React.createElement("button", { type: "submit", className: "ps-primary-button", disabled: dialog.submitting || reading },
-                    reading
-                        ? "Reading folder…"
-                        : dialog.submitting
-                            ? "Importing…"
-                            : dialog.updateName ? "Import & update" : "Import & publish"))));
 }
 
 function adminDefaultModel(defaultView) {
@@ -18311,7 +16174,7 @@ function AdminGhcpSection({ view, draftRef, onBeginEdit, onCancelEdit, onClear, 
                     }, view.loading ? "Refreshing..." : "Refresh")));
 }
 
-export function createWebPilotSwarmController({ transport, mode = "remote", branding = null, docs = null } = {}) {
+export function createWebPilotSwarmController({ transport, mode = "remote", branding = null, docs = null, sentPrompts = null } = {}) {
     clearBrowserPreferenceCache();
     // Rich prose is the right default on a desktop transcript; on a phone the
     // terminal view fits far more per screen and does not reflow wide content.
@@ -18329,7 +16192,7 @@ export function createWebPilotSwarmController({ transport, mode = "remote", bran
     // Only the initial device default. A saved value for this device wins
     // when the profile loads, including an explicit mobile opt-out.
     store.dispatch({ type: "ui/touchScale", enabled: isNarrowViewport });
-    return new PilotSwarmUiController({ store, transport });
+    return new PilotSwarmUiController({ store, transport, sentPrompts });
 }
 
 export function PilotSwarmWebApp({ controller, suspended = false, moa = null, viewNavigation = null }) {
@@ -18627,7 +16490,10 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
     // survives toggling. A session switch remounts fresh via the key below.
     const [mobileCanvasEverOpened, setMobileCanvasEverOpened] = React.useState(false);
     const [desktopCanvasEverOpened, setDesktopCanvasEverOpened] = React.useState(false);
+    const paneSessionRef = React.useRef(null);
     React.useEffect(() => {
+        const previousSessionId = paneSessionRef.current;
+        paneSessionRef.current = canvasShellView.sessionId || null;
         const pending = mobilePendingPaneRef.current;
         mobilePendingPaneRef.current = null;
         setDesktopCanvasEverOpened(false);
@@ -18639,6 +16505,8 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
             setMobilePane(pending.pane);
             return;
         }
+        // The page just opened its first session: a pane that the person opened before that stays.
+        if (!previousSessionId) return;
         setMobilePane((current) => (current === "canvas" ? (paneBeforeCanvasRef.current || "workspace") : current));
         setMobileCanvasEverOpened(false);
     }, [canvasShellView.sessionId]);
@@ -18897,9 +16765,8 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
     }, [controller, state.moa, state.activeSessionId, state.activityPaneAdjust, state.agentPickerUsage, state.canvasOpen, state.canvasPaneAdjust, state.canvasPrefs, state.canvasZen, state.sidePaneTab, state.collapsedSessionIds, state.openTerminatedSessionIds, state.diagnosticsOpen, state.diagnosticsPaneAdjust, state.diagnosticsSplitAdjust, state.ownerFilter, state.paneAdjust, state.manualOrder, state.sessionSortMode, state.sessionUsedAt, state.pinnedIds, state.portalSessionColumnAdjust, state.rightPaneMode, state.sessionDetailCollapsed, state.sessionPaneAdjust, state.sessionViews, state.themeId, state.touchScale, state.chatReading, state.themeSound, state.themeSoundMobile, state.codeFont, state.workflowLayouts, state.workflowPanelHeights, state.workflowPanelWidths]);
 
     React.useEffect(() => {
-        applyDocumentTheme(state.themeId);
+        applyDocumentTheme(state.themeId, state.codeFont);
         applyTouchScale(state.touchScale);
-        applyCodeFont(state.codeFont, state.themeId);
     }, [state.themeId, state.touchScale, state.codeFont]);
 
     // The theme's ambient sound, if it has one and the person turned sounds on.
@@ -19429,7 +17296,7 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
             state.adminVisible
                 ? React.createElement(AdminConsolePanel, { controller, mobile, navigation: mobileAdminNavigation })
                 : state.budgetOpen
-                    ? React.createElement(ProviderBudgetView, { controller })
+                    ? React.createElement(ProviderBudgetView, { controller, IconButton, manageIcon: React.createElement(ManageGlyph) })
                     : (filesFullscreenActive && !mobile
                         ? fullscreenWorkspace
                         : (mobile ? mobileContent : desktopWorkspace)),

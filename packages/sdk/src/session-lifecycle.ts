@@ -106,24 +106,25 @@ export interface TurnCommitOutcome {
      *   true  — a new version (or an alreadyCommitted same-turnKey winner) landed.
      *   false — the snapshot was NOT published: the turn was user-stopped, its
      *           activity was cancelled (a lost lock or a terminal cancel), it
-     *           lost its Copilot runtime connection (transport_loss), a
+     *           lost its Copilot runtime connection (transport_loss), it
+     *           ended before its model ran (not_run), a
      *           discarded/foreign turn advanced the store off our base while
      *           we ran (superseded), or an older build's cancelled attempt of
      *           this turn won the CAS (foreign_cancelled_winner: this turn's
      *           memory is not in the store, which holds that attempt's). For
-     *           the first four the sentinel is left dirty so the next turn
+     *           the first five the sentinel is left dirty so the next turn
      *           rehydrates the winner; the caller emits `snapshot_unpublished`.
      */
     published: boolean;
     /** Why the snapshot was not published (only when `published` is false). */
-    unpublishedReason?: "stopped" | "cancelled" | "superseded" | "transport_loss" | "foreign_cancelled_winner";
+    unpublishedReason?: "stopped" | "cancelled" | "superseded" | "transport_loss" | "not_run" | "foreign_cancelled_winner";
     /**
      * For a `superseded` or `foreign_cancelled_winner` unpublish: the store
      * coordinates of the writer that won the base — carried from the
      * `SnapshotConflictError` (or the winner's commit) so the emitted
      * `snapshot_unpublished` event can name what superseded this turn (foreign
      * writer vs restore race vs the session's own discarded turn). Absent for a
-     * `stopped`, `cancelled` or `transport_loss` unpublish (no commit was
+     * `stopped`, `cancelled`, `transport_loss` or `not_run` unpublish (no commit was
      * attempted, so nothing was observed).
      */
     observedStoreVersion?: number;
@@ -480,7 +481,8 @@ export async function runTurnCommit(
     // this, never the message text, so a provider error that merely quotes a
     // disconnect phrase still commits its valid snapshot.
     // TLA+: docs/formal/session-consistency/TurnConsistency.tla Unp
-    if ((result as any)?.type === "error" && (result as any)?.transportLoss === true) {
+    // The same for a run whose conversation is lost in another way, for example damaged once more after a fresh start.
+    if ((result as any)?.type === "error" && ((result as any)?.transportLoss === true || (result as any)?.conversationLost === true)) {
         ctx.trace(
             `session=${ctx.sessionId} turn lost its Copilot runtime connection: skipping snapshot commit at ` +
             `base v${baseVersion}; sentinel left dirty for the retry to re-hydrate`,
@@ -492,6 +494,13 @@ export async function runTurnCommit(
             published: false,
             unpublishedReason: "transport_loss",
         };
+    }
+    // The turn ended before its model ran, so the conversation is as the last commit left it. In a first turn there is none
+    // yet, and a committed folder without one could not be resumed: each later attempt would fail.
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Unp
+    if ((result as any)?.type === "error" && (result as any)?.notRun === true) {
+        ctx.trace(`session=${ctx.sessionId} turn ended before its model ran: nothing to save at base v${baseVersion}`);
+        return { version: baseVersion, contentHash: "", alreadyCommitted: false, published: false, unpublishedReason: "not_run" };
     }
     return measureLifecycle("dehydration", () => commitTurnSnapshot(ctx, baseVersion, result),
         outcome => outcome.published ? "completed"

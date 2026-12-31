@@ -84,3 +84,8 @@ The result is a bounded check of this abstract model, not a proof of TypeScript
 or PostgreSQL behavior. Runtime regression tests independently cover delayed
 callback entry after RPC rejection/close, one-use replay, cancellation during a
 handler, prepared manager propagation and queued siblings.
+
+## Shared ToolsSandbox result isolation (2026-12-16)
+
+`DeliverResult` and `NoCrossMemberResult` extend the callback model for Promise C (`ToolsSandbox` shared member channels): even when two sibling members choose the same logical `callId`, per-member channel scoping (`(sandbox_id, lifetime_id, role, call_id)`) prevents cross-member result delivery and cross-member cancellation. Directed TLC run (`-workers 2 -Xmx2g`): 6 of 6 directed cases matched (`inv.siblings` PASS 800 distinct states, `inv.rebind` PASS 396, `inv.cross-cancel` VIOLATION `SiblingIsolation` 40, `inv.stale-release` VIOLATION `ReleaseKeepsNewBinding` 62, `inv.shared-callid-collision` VIOLATION `NoCrossMemberResult` 193, and reachable witness `inv.wit-shared-same-callid` 628). See [`../../tools-sandbox/CORRESPONDENCE-tools-sandbox.md`](../../tools-sandbox/CORRESPONDENCE-tools-sandbox.md).
+

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { SessionCatalog, SessionRow } from "./cms.js";
 import { formatOwnerLabel } from "./session-owner-utils.js";
 import { agentSender } from "./message-sender.js";
+import { enqueueGuardedSessionEvent } from "./workflow/system-workflow-policy.js";
 
 /** FU-9 (1.0.83): a session message is an agent's words, from the sending session. */
 function sessionMessageSender(fromSessionId: string, senderRow: SessionRow | null) {
@@ -181,12 +182,18 @@ export async function sendInternalSessionMessage(
         crossOwnerPreamble +
         replyInstructions +
         `\nRequest body:\n${body}`;
-    runtime.beforeEnqueue?.();
-    await runtime.duroxideClient.enqueueEvent(
-        orchestrationId,
-        "messages",
-        JSON.stringify({ prompt: message, sender: sessionMessageSender(fromSessionId, senderRow) }),
-    );
+    await enqueueGuardedSessionEvent({
+        markerReader: runtime.catalog.workflowStore?.() ?? null,
+        instanceId: orchestrationId,
+        sessionId: toSessionId,
+        knownSessionMarker: targetRow.systemRef,
+        beforeSend: runtime.beforeEnqueue,
+        send: () => runtime.duroxideClient.enqueueEvent(
+            orchestrationId,
+            "messages",
+            JSON.stringify({ prompt: message, sender: sessionMessageSender(fromSessionId, senderRow) }),
+        ),
+    });
     return { requestId };
 }
 
@@ -229,10 +236,16 @@ export async function replyInternalSessionMessage(
         `[SESSION_MESSAGE_RESPONSE request_id=${requestId} from=${fromSessionId}${relationTag} verdict=${verdict}]\n` +
         `${guidance}\n\n` +
         body;
-    runtime.beforeEnqueue?.();
-    await runtime.duroxideClient.enqueueEvent(
-        orchestrationId,
-        "messages",
-        JSON.stringify({ prompt: message, sender: sessionMessageSender(fromSessionId, senderRow) }),
-    );
+    await enqueueGuardedSessionEvent({
+        markerReader: runtime.catalog.workflowStore?.() ?? null,
+        instanceId: orchestrationId,
+        sessionId: toSessionId,
+        knownSessionMarker: targetRow.systemRef,
+        beforeSend: runtime.beforeEnqueue,
+        send: () => runtime.duroxideClient.enqueueEvent(
+            orchestrationId,
+            "messages",
+            JSON.stringify({ prompt: message, sender: sessionMessageSender(fromSessionId, senderRow) }),
+        ),
+    });
 }

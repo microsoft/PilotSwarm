@@ -90,6 +90,8 @@ function completionPayload(body, answer, id) {
         type: "function",
         function: { name: t.name, arguments: JSON.stringify(t.args ?? {}) },
     }));
+    // A tool of a step can have an `id` of its own.
+    answer.tools?.forEach((t, i) => { if (t.id) calls[i].id = t.id; });
     const message = { role: "assistant", content: answer.content ?? null, ...(calls?.length ? { tool_calls: calls } : {}) };
     return { message, finishReason: calls?.length ? "tool_calls" : "stop" };
 }

@@ -16,6 +16,9 @@ The inventory below covers all current local test files under:
 - `packages/sdk/test/local/*.test.js`
 - `packages/sdk/test/local/sub-agents/*.test.js`
 
+The files of the tools sandbox have one common entry below. Their layers and commands are in
+[Tests of the tools sandbox](../../sandboxes/tests.md).
+
 It also notes the current test entry points used by the local runner:
 
 - `./scripts/run-tests.sh`
@@ -547,6 +550,42 @@ Hardening ideas:
 - replace long manual polling loops with reusable wait helpers that surface the last observed state on failure
 - add partial-spawn diagnostics so failures identify which child agent is missing and what pilotswarm last emitted
 - add deterministic-id restart assertions to prove system children are reused rather than recreated incorrectly
+
+### `tools-sandbox-*.test.js`
+
+Purpose:
+
+- sessions whose tools run in a sandbox, with a stand-in provider and a scripted model
+
+Tests, by the text in the file name:
+
+- `scenarios-dedicated`, `scenarios-shared`, `scenarios-lifecycle`
+  - walk through the use of a sandbox from its creation to its end, over the Web API
+- `failure-list`, `turn-goes-on`, `parts-together`, `stop-and-lost-connection`
+  - break the provider, the worker or the connection
+  - assert how often each command ran, and what the agent and the person read
+- `cleanup-*`
+  - assert that the Cleanup run ends commands and releases sandboxes, also with several workers
+- `*-pg`
+  - assert the rules of the database: locks, leases, migrations and rights
+- `isolation`, `visible-tools*`, `*-real-cli*`
+  - assert which tools the real Copilot CLI offers to the model
+- `scenarios-worker`, `worker-parity`, `worker-query-parity`
+  - assert that a session on the worker behaves as without the feature
+
+Related files:
+
+- `workflow-sandbox-script*.test.js` and `workflow-script-in-sandbox.test.js` test script steps of Workflows
+- `place-*.test.js` run only with `PS_TEST_PLACE`, which moves every session of the suite into a sandbox
+
+Primary assertions:
+
+- a command runs in the sandbox, and at most once
+- a lost worker, sandbox or answer never becomes a silent success
+
+Hardening ideas:
+
+- `tools-sandbox-turn-goes-on.test.js` needs most of the time of this group; split it, so that its parts run at the same time
 
 ## Sub-Agent Focused Files
 

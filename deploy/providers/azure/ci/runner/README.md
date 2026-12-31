@@ -134,8 +134,23 @@ workflow refs or the reusable workflow as an independent entrypoint.
   1. The updater never restarts the runner, Docker or containerd
   2. The daily update is skipped while a job runs, and installed later
      when the runner is idle
-  3. A job that arrives while an update is being installed waits for it
+  3. A job that arrives while an update is being installed waits for it,
+     30 minutes at most
   4. A reboot that the updates need happens only while the runner is idle
+     and no update is being installed
+  5. The maintenance service starts the update and does not wait for it.
+     The update never restarts the maintenance service
+  ```
+
+  An update takes minutes. If one has been running for more than an hour, jobs
+  do not wait for it, and each job shows the warning "The OS update of the
+  runner machine … looks stuck". Until someone clears it, the machine installs
+  no more updates. On the machine, see what it waits for, then restart the
+  machine while no job runs:
+
+  ```bash
+  systemctl status apt-daily-upgrade.service pilotswarm-ci-runner-maintenance.service
+  systemctl list-jobs
   ```
 - **Updates.** The runner program updates itself. The pinned version in
   `setup.sh` is used only for a new registration.

@@ -503,12 +503,42 @@ function resolveUserPrincipalFor(transport, principal) {
 }
 
 export class NodeSdkTransport {
-    constructor({ store, mode, currentUser, useManagedIdentity, cmsFactsDatabaseUrl, aadDbUser, workflowCommands } = {}) {
+    constructor({
+        store,
+        mode,
+        currentUser,
+        useManagedIdentity,
+        cmsFactsDatabaseUrl,
+        aadDbUser,
+        cmsSchema,
+        duroxideSchema,
+        factsSchema,
+        modelProvidersPath,
+        workflowCommands,
+        hostExtensions,
+        toolsSandboxProviders,
+        adminContributions,
+        workspaceProvider,
+    } = {}) {
         this.store = store;
         this.mode = mode;
         this.useManagedIdentity = useManagedIdentity;
         this.cmsFactsDatabaseUrl = cmsFactsDatabaseUrl;
         this.aadDbUser = aadDbUser;
+        this.cmsSchema = cmsSchema;
+        this.duroxideSchema = duroxideSchema;
+        this.factsSchema = factsSchema;
+        this.modelProvidersPath = modelProvidersPath;
+        this.hostExtensions = hostExtensions;
+        this.toolsSandboxProviders = [
+            ...(hostExtensions?.toolsSandboxProviders ?? []),
+            ...(toolsSandboxProviders ?? []),
+        ];
+        this.adminContributions = [
+            ...(hostExtensions?.adminContributions ?? []),
+            ...(adminContributions ?? []),
+        ];
+        this.workspaceProvider = workspaceProvider ?? null;
         this.pluginDirs = getPluginDirsFromEnv();
         // Optional EnhancedFactStore (HorizonDB) target. The client and
         // management client each build their own fact store, so they MUST
@@ -530,6 +560,10 @@ export class NodeSdkTransport {
             ...(useManagedIdentity !== undefined ? { useManagedIdentity } : {}),
             ...(cmsFactsDatabaseUrl ? { cmsFactsDatabaseUrl } : {}),
             ...(aadDbUser ? { aadDbUser } : {}),
+            ...(cmsSchema ? { cmsSchema } : {}),
+            ...(duroxideSchema ? { duroxideSchema } : {}),
+            ...(factsSchema ? { factsSchema } : {}),
+            ...(modelProvidersPath ? { modelProvidersPath } : {}),
             ...this.enhancedFacts,
             pluginDirs: this.pluginDirs,
             blobEnabled: Boolean(process.env.AZURE_STORAGE_ACCOUNT_URL || process.env.AZURE_STORAGE_CONNECTION_STRING),
@@ -543,6 +577,10 @@ export class NodeSdkTransport {
             ...(workflowCommands !== undefined ? { workflowCommands } : {}),
             // Stage 2.0: whether the workers run script nodes, when this process says (PILOTSWARM_WORKFLOW_SCRIPTS).
             ...workflowScriptsOptionFromEnv(),
+            // Trusted host ToolsSandbox providers and AdminContributions registered strictly at startup.
+            ...(this.toolsSandboxProviders.length > 0 ? { toolsSandboxProviders: this.toolsSandboxProviders } : {}),
+            ...(this.adminContributions.length > 0 ? { adminContributions: this.adminContributions } : {}),
+            ...(this.workspaceProvider ? { workspaceProvider: this.workspaceProvider } : {}),
         });
         this.sessionHandles = new Map();
         this._liveEventWakeConnected = false;
@@ -602,6 +640,9 @@ export class NodeSdkTransport {
             this.workers = await startEmbeddedWorkers({
                 count: workerCount,
                 store: this.store,
+                ...(this.toolsSandboxProviders.length > 0 ? { toolsSandboxProviders: this.toolsSandboxProviders } : {}),
+                ...(this.adminContributions.length > 0 ? { adminContributions: this.adminContributions } : {}),
+                ...(this.workspaceProvider ? { workspaceProvider: this.workspaceProvider } : {}),
             });
         }
         const sessionCreationMetadata = this.resolveSessionCreationMetadata();
@@ -614,9 +655,15 @@ export class NodeSdkTransport {
             ...(this.useManagedIdentity !== undefined ? { useManagedIdentity: this.useManagedIdentity } : {}),
             ...(this.cmsFactsDatabaseUrl ? { cmsFactsDatabaseUrl: this.cmsFactsDatabaseUrl } : {}),
             ...(this.aadDbUser ? { aadDbUser: this.aadDbUser } : {}),
+            ...(this.cmsSchema ? { cmsSchema: this.cmsSchema } : {}),
+            ...(this.duroxideSchema ? { duroxideSchema: this.duroxideSchema } : {}),
+            ...(this.factsSchema ? { factsSchema: this.factsSchema } : {}),
+            ...(this.modelProvidersPath ? { modelProvidersPath: this.modelProvidersPath } : {}),
             ...this.enhancedFacts,
             ...(this.sessionPolicy ? { sessionPolicy: this.sessionPolicy } : {}),
             allowedAgentNames: this.allowedAgentNames,
+            ...(this.toolsSandboxProviders.length > 0 ? { toolsSandboxProviders: this.toolsSandboxProviders } : {}),
+            ...(this.workspaceProvider ? { workspaceProvider: this.workspaceProvider } : {}),
         });
         if (typeof this.mgmt._sharedClientStorage === "function" && typeof this.client._startOnShared === "function") {
             await this.client._startOnShared(this.mgmt._sharedClientStorage());
@@ -1365,12 +1412,34 @@ export class NodeSdkTransport {
         const principal = viewer
             ? { provider: viewer.provider, subject: viewer.subject, displayName: viewer.displayName ?? viewer.email ?? null }
             : null;
-        return this.mgmt.createSessionForWorkflow(ref, {
+        const created = await this.mgmt.createSessionForWorkflow(ref, {
             ...opts,
             principal,
             client: this.client,
             onSession: (s) => this.sessionHandles.set(s.sessionId, s),
         });
+        if (!created.toolsSandbox && principal && typeof this.mgmt._bindCreatedSessionToolsSandbox === "function") {
+            const caller = {
+                provider: principal.provider,
+                subject: principal.subject,
+                displayName: principal.displayName ?? null,
+                isAdmin: false,
+                adminScope: "unrestricted",
+                roles: ["user"],
+            };
+            try {
+                const boundSandbox = await this.mgmt._bindCreatedSessionToolsSandbox(caller, {
+                    sessionId: created.sessionId,
+                    visibility: opts?.visibility ?? null,
+                    ...(opts?.toolsSandbox !== undefined ? { toolsSandbox: opts.toolsSandbox } : {}),
+                });
+                return { ...created, toolsSandbox: boundSandbox };
+            } catch (err) {
+                await this.mgmt.deleteSession(created.sessionId, "ToolsSandbox binding failed").catch(() => {});
+                throw err;
+            }
+        }
+        return created;
     }
 
     /**
@@ -1380,13 +1449,20 @@ export class NodeSdkTransport {
      * `options.principal` is the signed-in caller, recorded as the actor. In
      * the host's direct mode it is the host's own user, when one is known.
      */
-    async updateWorkflow(sessionId, command, options = {}) {
+    async updateWorkflow(sessionId, command, options = {}, hostAttestation = undefined) {
         // The portal always names the caller (null: no signed-in user); the host names none, and its own user is the caller.
         const principal = Object.prototype.hasOwnProperty.call(options ?? {}, "principal") ? options.principal
             : this.currentUser?.provider && this.currentUser?.subject ? { provider: this.currentUser.provider, subject: this.currentUser.subject } : null;
         // The session the command comes from, when the portal passes one on (review SF-2).
-        return this.mgmt.updateWorkflow(sessionId, command, { principal,
-            ...(options?.originatingSessionId !== undefined ? { originatingSessionId: options.originatingSessionId } : {}) });
+        const forwardedOptions = {
+            principal,
+            ...(options?.originatingSessionId !== undefined ? { originatingSessionId: options.originatingSessionId } : {}),
+        };
+        // Forward the portal host's trailing admin attestation only when explicitly attested on the host-only channel.
+        if (hostAttestation !== null && typeof hostAttestation === "object" && hostAttestation.portalAdmin === true) {
+            return this.mgmt.updateWorkflow(sessionId, command, forwardedOptions, { portalAdmin: true });
+        }
+        return this.mgmt.updateWorkflow(sessionId, command, forwardedOptions);
     }
 
     /** Workflow: deliver a typed message to a workflow session waiting at an open receive step. */
@@ -1660,7 +1736,12 @@ export class NodeSdkTransport {
         return model || null;
     }
 
-    async createSession({ model, reasoningEffort, contextTier, owner, groupId, visibility, workspace } = {}) {
+    getAdminContributionRegistry() {
+        return this.mgmt?.getAdminContributionRegistry?.() ?? null;
+    }
+
+    async createSession({ model, reasoningEffort, contextTier, owner, groupId, visibility, workspace, toolsSandbox } = {}) {
+        // PilotSwarmClient.createSession resolves and persists ToolsSandbox atomically in one CMS transaction.
         const session = await this.client.createSession({
             ...(model ? { model } : {}),
             ...(reasoningEffort ? { reasoningEffort } : {}),
@@ -1669,18 +1750,22 @@ export class NodeSdkTransport {
             ...(groupId ? { groupId } : {}),
             ...(visibility ? { visibility } : {}),
             ...(workspace != null ? { workspace } : {}),
+            ...(toolsSandbox !== undefined ? { toolsSandbox } : {}),
         });
         this.sessionHandles.set(session.sessionId, session);
+        // If the follow-up view read fails transiently, fall back to the pinned
+        // toolsSandbox already returned on the created session handle rather than null.
         const created = await this.mgmt.getSession(session.sessionId).catch(() => null);
         return {
             sessionId: session.sessionId,
             model: created?.model || null,
             reasoningEffort: created?.reasoningEffort || reasoningEffort || undefined,
             contextTier: created?.contextTier || contextTier || undefined,
+            toolsSandbox: created?.toolsSandbox ?? session.toolsSandbox ?? null,
         };
     }
 
-    async createSessionForAgent(agentName, { sessionId, model, reasoningEffort, contextTier, toolNames, title, splash, splashMobile, initialPrompt, owner, isAdmin, groupId, visibility, workspace } = {}) {
+    async createSessionForAgent(agentName, { sessionId, model, reasoningEffort, contextTier, toolNames, title, splash, splashMobile, initialPrompt, owner, isAdmin, groupId, visibility, workspace, toolsSandbox } = {}) {
         // Registry (package) agents are not in the static baked allowlist —
         // resolve the union, enforce user-scope ownership, then delegate the
         // CANONICAL catalog name (the client's allowlist and the CMS row use
@@ -1700,6 +1785,7 @@ export class NodeSdkTransport {
             ...(groupId ? { groupId } : {}),
             ...(visibility ? { visibility } : {}),
             ...(workspace != null ? { workspace } : {}),
+            ...(toolsSandbox !== undefined ? { toolsSandbox } : {}),
         });
         this.sessionHandles.set(session.sessionId, session);
         const created = await this.mgmt.getSession(session.sessionId).catch(() => null);
@@ -1708,6 +1794,7 @@ export class NodeSdkTransport {
             model: created?.model || null,
             reasoningEffort: created?.reasoningEffort || reasoningEffort || undefined,
             agentName,
+            toolsSandbox: created?.toolsSandbox ?? session.toolsSandbox ?? null,
         };
     }
 

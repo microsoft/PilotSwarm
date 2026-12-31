@@ -11,7 +11,9 @@ import { jsonMergePatch } from "pilotswarm-sdk/api";
 import { getTheme, matchesMobileViewport } from "pilotswarm/ui-core";
 import { selectSessionFilterExceptionNotice, selectStatusBar } from "pilotswarm/ui-core";
 import { BrowserPortalTransport } from "./browser-transport.js";
+import { createSentPromptStore } from "./lib/sent-prompt-store.js";
 import { usePortalAuth } from "./auth-client.js";
+import { SignInAgainBar } from "./auth/sign-in-again.js";
 import { PILOTSWARM_PORTAL_VERSION_LABEL } from "./version.js";
 import { createHeaderAccent } from "./header-accent.js";
 import {
@@ -746,6 +748,8 @@ function PortalWorkspace({ auth, portal, shellStyle }) {
         // A layered deployment ships its own agent-authoring guide; the link
         // in the Add/Update package dialog follows it.
         docs: portal?.docs || null,
+        // This controller only: panels mirror its waiting prompts.
+        sentPrompts: createSentPromptStore(),
     }), [portal?.branding?.splash, portal?.branding?.splashMobile, portal?.branding?.title, portal?.docs, transport]);
     const moa = useMoa(controller);
     // A workflow has no mobile zen (batch 6, f-02): opening one, from zen or otherwise, closes it, so the workflow shows in
@@ -780,7 +784,8 @@ function PortalWorkspace({ auth, portal, shellStyle }) {
 
     React.useEffect(() => {
         let active = true;
-        const landing = controller.start({ initialSessionId })
+        let startupRetry;
+        const start = () => controller.start({ initialSessionId })
             .then(() => {
                 // An artifact deep link opens the chat AND the artifact, side by
                 // side — the transcript is the context that makes the artifact
@@ -816,24 +821,36 @@ function PortalWorkspace({ auth, portal, shellStyle }) {
             })
             .catch((error) => {
                 if (!active) return;
+                // A rejected bootstrap leaves no running controller to resume.
+                if (error.code === "SIGN_IN_NETWORK") {
+                    startupRetry = setTimeout(start, 4000);
+                    return;
+                }
+                if (auth.provider === "entra" && (error.status === 401 || error.code === "SIGN_IN_TIMEOUT")) {
+                    auth.handleUnauthorized(start);
+                    return;
+                }
                 controller.dispatch({
                     type: "connection/error",
                     error: error?.message || String(error),
                     statusText: `Startup failed: ${error?.message || String(error)}`,
                 });
             });
+        const landing = start();
         // The view history records a deep link's view once it has landed:
         // the session, and its artifact or canvas when the link names one.
         if (initialSessionId) controller.deepLinkLanding = landing.then(() => true, () => false);
         return () => {
             active = false;
+            clearTimeout(startupRetry);
             if (controller.deepLinkLanding) delete controller.deepLinkLanding;
             controller.stop().catch(() => {});
             transport.stop().catch(() => {});
         };
-    }, [controller, deepLinkTarget, initialSessionId, transport]);
+    }, [auth.provider, auth.handleUnauthorized, controller, deepLinkTarget, initialSessionId, transport]);
 
     return React.createElement("div", { className: `portal-app-shell${chromeHidden ? " is-chromeless" : ""}${moa.zen || moa.mobileZen || (moa.active && !moa.desktop) ? " is-moa-zen" : ""}`, style: shellStyle },
+        auth.needsSignIn ? React.createElement(SignInAgainBar, { auth }) : null,
         // The dev-auth banner survives chrome hiding on purpose: it warns that
         // the deployment is running an auth mode with no real identity behind
         // it, and a cosmetic display option is not a reason to suppress a
@@ -1090,7 +1107,11 @@ function CanvasShareView({ token }) {
 
 export default function App() {
     const publicConfig = usePortalPublicConfig();
-    const auth = usePortalAuth(publicConfig.config?.auth || null);
+    const canvasShareToken = React.useMemo(() => {
+        if (typeof window === "undefined" || !window.location) return null;
+        return new URLSearchParams(window.location.search).get("canvasShare");
+    }, []);
+    const auth = usePortalAuth(publicConfig.loading || publicConfig.error || canvasShareToken ? null : publicConfig.config?.auth);
     const appViewport = useVisualViewportHeight();
 
     // Stash only while the sign-in gate is up — a signed-in load consumes the
@@ -1143,10 +1164,6 @@ export default function App() {
         setPortalLinkOrigins(publicConfig.config?.portal?.linkOrigins || []);
     }, [publicConfig.config?.portal?.linkOrigins]);
 
-    const canvasShareToken = React.useMemo(() => {
-        if (typeof window === "undefined" || !window.location) return null;
-        return new URLSearchParams(window.location.search).get("canvasShare");
-    }, []);
     if (canvasShareToken) {
         return React.createElement(CanvasShareView, { token: canvasShareToken });
     }

@@ -1,6 +1,7 @@
 import { FEATURE_OPERATION_SPECS } from "./feature-tools.js";
 import { MOTD_OPERATION_SPECS } from "./motd-tools.js";
 import { PROVIDER_TOOL_NAMES } from "./provider-tools.js";
+import { TOOLS_SANDBOX_TOOL_NAMES } from "./tools-sandbox-tools.js";
 
 export const COPILOT_NATIVE_TOOL_NAMES = [
     "apply_patch", "bash", "catalog_search", "create", "edit", "extensions_manage",
@@ -117,6 +118,26 @@ export const WORKFLOW_TURN_TOOL_NAMES = ["respond_session_request", "complete_wo
 export const WORKFLOW_TOOL_NAMES = ["enable_workflows", "workflow_definition", "spawn_workflow", "update_workflow", "read_workflow",
     "send_workflow_input"] as const;
 
+/**
+ * Managed-sandbox trusted-control helpers injected by SessionManager on
+ * Dedicated and Shared sessions. Reserved in every deployment so no
+ * published package or capability tool can claim either name.
+ */
+export const MANAGED_SANDBOX_CONTROL_TOOL_NAMES = [
+    "tools_sandbox_read_output",
+    "tools_sandbox_cancel_call",
+] as const;
+
+/** The call that runs a Workflow script in a sandbox. PilotSwarm alone sends it; no tool of any kind has this name. */
+export const WORKFLOW_SCRIPT_CALL_NAME = "workflow_script";
+
+/** Platform artifact control tools always reserved against package/capability shadowing. */
+export const ARTIFACT_PLATFORM_TOOL_NAMES = [
+    "write_artifact",
+    "read_artifact",
+    "list_artifacts",
+] as const;
+
 /** Complete platform namespace, including tools gated by role or store. */
 export function reservedPlatformToolNames(baseToolNames: Iterable<string> = []): Set<string> {
     return new Set([
@@ -127,6 +148,10 @@ export function reservedPlatformToolNames(baseToolNames: Iterable<string> = []):
         ...PROVIDER_TOOL_NAMES,
         ...FEATURE_OPERATION_SPECS.map(spec => spec.name),
         ...MOTD_OPERATION_SPECS.map(spec => spec.name),
+        ...TOOLS_SANDBOX_TOOL_NAMES,
+        ...MANAGED_SANDBOX_CONTROL_TOOL_NAMES,
+        WORKFLOW_SCRIPT_CALL_NAME,
+        ...ARTIFACT_PLATFORM_TOOL_NAMES,
     ]);
 }
 

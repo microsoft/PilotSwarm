@@ -19,6 +19,7 @@ import {
     FILES_SCRIPT,
     WORKSPACE_FILE_ERROR_CODES,
     acquireFileCallSlot,
+    readWorkspaceFileChanges,
     workspaceFileChangesNote,
     workspaceFileChangesToTell,
     workspaceFileError,
@@ -159,6 +160,21 @@ describe("file calls in a folder", () => {
         await call({ op: "write", path: "notes/2026/today.md", contentBase64: b64("hello\n"), ifMatch: null, createParents: true });
         assert.equal(fs.readFileSync(path.join(base, "notes", "2026", "today.md"), "utf8"), "hello\n");
         await rejectsWith(call({ op: "write", path: "notes/2026/today.md", contentBase64: b64("again\n"), ifMatch: null }), C.EXISTS);
+    });
+
+    it("a file that somebody changes while the new content is written stays, also without a question to the caller", async () => {
+        const file = path.join(base, "beside.txt");
+        const script = `{ const fs = require("fs"), write = fs.writeFileSync; let done = false;
+            fs.writeFileSync = (...args) => { const answer = write(...args); if (!done) { done = true; write(${JSON.stringify(file)}, "newer"); } return answer; }; }\n${FILES_SCRIPT}`;
+        for (const [old, code] of [[null, C.EXISTS], ["old", C.CONFLICT]]) {
+            fs.rmSync(file, { force: true });
+            if (old) fs.writeFileSync(file, old);
+            const ifMatch = old && (await call({ op: "stat", path: "beside.txt" })).etag;
+            await rejectsWith(runWorkspaceFileCall({ base, rootPath: root, op: "write", path: "beside.txt", contentBase64: b64("mine"), ifMatch }, config, { script }), code);
+            assert.equal(fs.readFileSync(file, "utf8"), "newer");
+            assert.deepEqual(fs.readdirSync(base).filter((name) => name.includes("beside")), ["beside.txt"]);
+        }
+        fs.rmSync(file);
     });
 
     it("nothing leaves the folder: .. and links out are refused", async () => {
@@ -405,6 +421,54 @@ describe("which owner changes a turn tells", () => {
     it("another attempt at the same turn is told the same changes; newer ones wait", () => {
         const result = workspaceFileChangesToTell([changed(1), changed(2), noted(3, 1, 2, 5), changed(4)], 5);
         assert.deepEqual([seqs(result), result.from, result.again], [[1, 2], 1, true]);
+    });
+});
+
+describe("a change whose end nobody reported", () => {
+    const event = (seq, type, changeId) => ({ seq, eventType: `session.workspace_files_${type}`, data: { op: "write", folder: "w", path: changeId, changeId } });
+    const seqs = (events, turn = 1) => workspaceFileChangesToTell(events, turn).changed.map(({ seq }) => seq);
+
+    it("is told, but not beside its end; an end that comes later is told in the next turn", () => {
+        const events = [event(1, "changing", "a"), event(2, "changing", "b"), event(3, "changed", "a")];
+        assert.deepEqual(seqs(events), [2, 3]);
+        const noted = { seq: 4, eventType: "session.workspace_files_noted", data: { fromSeq: 1, throughSeq: 3, turnIndex: 1 } };
+        const later = [...events, noted, event(5, "changed", "b")];
+        assert.deepEqual([seqs(later, 1), seqs(later, 2)], [[2, 3], [5]]);
+    });
+
+    it("a refused save is not told", () => {
+        const refused = event(2, "changing", "a");
+        refused.data.unchanged = true;
+        assert.deepEqual(seqs([event(1, "changing", "a"), refused, event(3, "changing", "b")]), [3]);
+    });
+
+    it("the oldest of many changes is told too, and an end of the search says so", async () => {
+        const saves = ["x", ...Array.from({ length: 300 }, () => "y")].flatMap((path, i) => ["changing", "changed"].map((type, j) => {
+            const one = event(2 * i + j + 11, type, `c${i}`);
+            one.data.path = path;
+            return one;
+        }));
+        const note = (seq, fromSeq, throughSeq, turnIndex) => ({ seq, eventType: "session.workspace_files_noted", data: { fromSeq, throughSeq, turnIndex } });
+        let reads = 0;
+        const read = (events, turn) => { reads = 0; return readWorkspaceFileChanges(async (seq, limit) => { reads += 1; return events.filter((one) => one.seq < seq).slice(-limit).reverse(); }, turn); };
+        const line = async (events, turn) => { const got = await read(events, turn); return workspaceFileChangesNote(workspaceFileChangesToTell(got.events, turn).changed.map(({ data }) => data), got.older); };
+        assert.match(await line(saves, 1), /: edited w\/x; edited w\/y\. Read/);
+        // A note ends the search, but the same turn needs what its note told.
+        const noted = [...saves, note(1_000, 11, 612, 1)];
+        assert.equal(await line(noted, 2), null);
+        assert.match(await line(noted, 1), /: edited w\/x; edited w\/y\. Read/);
+        const later = [note(1, 1, 1, 0), ...saves.slice(0, 2), note(20, 2, 12, 1), ...Array.from({ length: 250 }, (_, i) => event(30 + i, "changed", `z${i}`))];
+        await read(later, 2);
+        assert.equal(reads, 2);
+        const endless = await readWorkspaceFileChanges(async (seq, limit) => Array.from({ length: limit }, (_, i) => event(Math.min(seq, 1e9) - limit + i, "changed", "c")), 1);
+        assert.equal(endless.older, true);
+        assert.match(workspaceFileChangesNote([], true), /may have changed files in the portal\. Read a file again/);
+        assert.match(workspaceFileChangesNote([{ op: "write", folder: "w", path: "y" }], true), /edited w\/y; and others before these\. Read/);
+    });
+
+    it("the line says that the file may still change", () => {
+        assert.match(workspaceFileChangesNote([{ op: "write", folder: "w", path: "b", began: true }, { op: "move", folder: "w", path: "c", toFolder: "x", toPath: "d", began: true }]),
+            /: may have changed w\/b, or may still change it; may have changed w\/c and x\/d, or may still change it\. Read a file again/);
     });
 });
 

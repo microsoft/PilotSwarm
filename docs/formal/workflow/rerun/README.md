@@ -2,6 +2,17 @@
 
 `WorkflowRerun.tla` models Workflow Re-run from a Chosen Visit (`I7` v1) ahead of store and runtime implementation. A TLC pass is a bounded check, not a proof.
 
+## Unlimited serial runs
+
+`ClaimRerun` checks the ended source before creating a shell. A missing prefix prevents any step-level re-run, even into a finite target.
+A fresh start from initial inputs does not copy history and does not use this guard.
+The [retention model](../unlimited/README.md) checks that pruning cannot change a source after its end wins the lock.
+
+`StepLimit = 0` represents unlimited in the model only. `BeginExec` maps this variant to a numeric ceiling above all model visits.
+In fault case `rr-df-unlimited`, `PlanBudget = FALSE` acts as the unlimited-to-finite fault toggle (forcing `planMaxSteps = 2` instead of `PlanCeiling`) so TLC verifies `Inv_StepLimit` catches a finite budget regression.
+The existing `PollCommand` comparison remains unchanged. `AdmitExec` still enforces per-state visits. Unlimited graphs have no parallel lanes.
+Code bindings for the 6 `SrcPruned` and `unlimited` delta cases (`rr.unlimited`, `rr.pruned`, `rr-df-pruned`, `rr-df-unlimited`, `wit.rr-pruned`, `wit.rr-unlimited`) are recorded in [../unlimited/CORRESPONDENCE-8431ca80.md](../unlimited/CORRESPONDENCE-8431ca80.md) §1.3 (`CORRESPONDENCE-50abf087.md` remains pinned to the `rr9` baseline).
+
 ## Relation to `WorkflowRun.tla`
 
 `WorkflowRerun.tla` **restates** (rather than `INSTANCE`s) the unchanged `1.3.0` controller loop (`AdmitExec`/`AdmitRecord`, `CollectExec`/`CollectRecord`, `FinishExec`/`FinishFailExec`, `PollCommand`, `CancelTx`) of `../WorkflowRun.tla` so it can begin from an atomically copied prefix of completed visits (`reusedSet`) and couple that loop with the two-step Start claim/admission transaction, lock-ordered deleter races, compatibility and cut-guard checks (both `run_again` and `continue`, same-IR input/carry byte check, and copied-coordinate divergence), plan budget subtraction, approval consent gating, exact carried inbox filtering over a generated source inbox, receive `wait.totalSeconds` reset, and two-generation `COALESCE` origin flattening.

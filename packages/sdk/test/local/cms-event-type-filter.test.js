@@ -177,12 +177,16 @@ describe("CMS session-event type filter", () => {
             await catalog.initialize();
             // Match on indexdef, not name: long test-schema names push the
             // interpolated index name past Postgres's 63-char identifier cap.
+            // Resolve the test's own table first. On a small database the
+            // planner filters the pg_indexes view by schema last, so it builds
+            // the definitions of other schemas too. That fails with "could not
+            // open relation with OID" when another test file drops its schema.
             const { rows } = await directQuery(
                 env,
-                `SELECT indexdef FROM pg_indexes
-                 WHERE schemaname = $1 AND tablename = 'session_events'
-                   AND indexdef LIKE '%(session_id, event_type, seq)%'`,
-                [env.cmsSchema],
+                `SELECT pg_get_indexdef(indexrelid) AS indexdef FROM pg_index
+                 WHERE indrelid = to_regclass($1)
+                   AND pg_get_indexdef(indexrelid) LIKE '%(session_id, event_type, seq)%'`,
+                [`"${env.cmsSchema}".session_events`],
             );
             assertEqual(rows.length, 1, "Composite type-filter index should exist");
         } finally {

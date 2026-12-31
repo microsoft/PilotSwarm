@@ -145,7 +145,9 @@ export function validateNativeTaskTools(value: unknown): asserts value is Native
 export class NativeTaskAccess {
     readonly tools: Record<NativeTaskName, string[]> = { "swarm-explore": [], "swarm-task": [] };
     readonly mcpServers: Record<NativeTaskName, Record<string, any>> = { "swarm-explore": {}, "swarm-task": {} };
-    private children = new Map<string, NativeTaskName>();
+    /** In a session with a sandbox: the sandbox tools of each native task, adopted agents too, after every filter. */
+    sandboxTools?: ReadonlyMap<string, ReadonlySet<string>>;
+    private children = new Map<string, string>();
     private calls = new Map<string, { owner?: string; tool: string }>();
     private results = new Map<string, Promise<unknown>>();
     constructor(
@@ -178,7 +180,7 @@ export class NativeTaskAccess {
                 this.calls.set(id, { owner: "unknown", tool: "" });
             } else this.calls.set(id, { owner: event.agentId, tool: event.data.toolName });
         } else if (event.type === "subagent.started" && event.agentId && !event.data?.parentId
-            && event.data?.executionMode === "sync" && NATIVE_TASK_NAMES.includes(event.data?.agentName)) {
+            && event.data?.executionMode === "sync" && (NATIVE_TASK_NAMES.includes(event.data?.agentName) || this.sandboxTools?.has(event.data?.agentName))) {
             this.children.set(event.agentId, event.data.agentName);
         } else if (["subagent.completed", "subagent.failed"].includes(event.type) && event.agentId) {
             this.children.delete(event.agentId);
@@ -188,15 +190,18 @@ export class NativeTaskAccess {
             this.results.clear();
         }
     }
+    private grantsOf(task: string): readonly string[] {
+        return Object.hasOwn(this.tools, task) ? this.tools[task as NativeTaskName] : [];
+    }
     allows(sessionId: string, tool: string): boolean {
         const task = this.children.get(sessionId);
-        return Boolean(task && this.tools[task].includes(tool));
+        return Boolean(task && (this.grantsOf(task).includes(tool) || this.sandboxTools?.get(task)?.has(tool)));
     }
     allowsHook(sessionId: string, tool: string): boolean {
         if (this.allows(sessionId, tool)) return true;
         const task = this.children.get(sessionId);
         // Copilot exposes MCP declarations as server/tool and hook names as server-tool.
-        return Boolean(task && this.tools[task].some(t => t.includes("/") && t.replace("/", "-") === tool));
+        return Boolean(task && this.grantsOf(task).some(t => t.includes("/") && t.replace("/", "-") === tool));
     }
     invoke(tool: Tool<any>, args: any, invocation: any, parentSessionId: string): unknown {
         // SDK 1.0.13 forwards child callbacks with the ROOT sessionId, and can

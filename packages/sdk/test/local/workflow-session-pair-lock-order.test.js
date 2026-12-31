@@ -21,6 +21,7 @@ import pg from "pg";
 import { describe, it, beforeAll, expect } from "vitest";
 import { preflightChecks, useSuiteEnv } from "../helpers/local-env.js";
 import { createCatalog } from "../helpers/cms-helpers.js";
+import { WAITS_ON_LOCK_OF_1 } from "../helpers/lock-waits.mjs";
 import { WorkflowStore, WorkflowStoreError } from "../../src/workflow/store.ts";
 import { TYPED_INPUT_REFUSALS } from "../../src/workflow/authority.ts";
 
@@ -90,7 +91,7 @@ describe("a session's creation and a Workflow's typed input lock parent first (r
             let waited = false;
             const deadline = Date.now() + 20_000;
             while (!waited && Date.now() < deadline) {
-                waited = (await db.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", [pid])).rows[0].n > 0;
+                waited = (await db.query(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE ${WAITS_ON_LOCK_OF_1}`, [pid])).rows[0].n > 0;
                 if (!waited) await new Promise(resolve => setTimeout(resolve, 25));
             }
             expect(waited, "the typed input waits for the creation's lock").toBe(true);
