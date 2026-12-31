@@ -10151,7 +10151,11 @@ export class SessionManager {
         }) : [])];
         const mcp = Object.fromEntries(Object.entries({ ...this.workerDefaults.baseMcpServers,
             ...(agent ? this.workerDefaults.agentMcpServers?.[agent.packageId ? packageAgentKey(agent.packageId, agent.name) : agent.name] : {}) })
-            .filter(([server]) => contextAdmits(server)));
+            .filter(([server]) => contextAdmits(server))
+            // The step's session is offered only the listed methods whose row admits its caller (mcpOfferedTools).
+            .map(([server, definition]) => deployed(server) && Array.isArray(definition?.tools)
+                ? [server, { ...definition, tools: definition.tools.filter((tool: string) => tool === "*"
+                    || mcpToolIdentityDecision({ server, tool, callerIdentityId: mcpCaller }).ok) }] : [server, definition]));
         const native = COPILOT_NATIVE_TOOL_NAMES.filter(name => !NATIVE_EXCLUDED_TOOLS.includes(name)
             && (name !== "task" || this.workerDefaults.nativeSubagents === "sync"));
         const offer = workflowAgentToolOffer(node, scoped ?? binding, sources, [...own, ...defaults], mcp, agent, native);

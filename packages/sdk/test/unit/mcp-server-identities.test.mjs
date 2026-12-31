@@ -85,6 +85,15 @@ test("the agent-step capture applies the same filter as the session", async (t) 
     const cluster = await manager.describeWorkflowAgentTools(node, null, "m-root", null);
     assert.ok(cluster.offered.includes("cluster-read"), cluster.offered.join(","));
     assert.equal(cluster.offered.includes("me-ask"), false);
+
+    // One server with a method for each identity: a step is offered only its caller's.
+    declareTestMcpMethods({ mixed: { read: { visibleTo: ["default", "user"], runAs: "inherit" }, write: { visibleTo: ["default"], runAs: "inherit" } } });
+    manager.workerDefaults.baseMcpServers = { mixed: { ...CLUSTER, tools: ["read", "write"] } };
+    const offered = async (id) => (await manager.describeWorkflowAgentTools(node, null, id, null)).offered.filter((name) => name.startsWith("mixed-"));
+    assert.deepEqual(await offered("id-root"), ["mixed-read"]);
+    assert.deepEqual(await offered("m-root"), ["mixed-read", "mixed-write"]);
+    manager.workerDefaults.baseMcpServers = { mixed: { ...CLUSTER, tools: ["*", "write"] } };
+    assert.deepEqual(await offered("id-root"), [], "a name next to the wildcard is filtered too");
 });
 
 function makeOfferManager(t) {
