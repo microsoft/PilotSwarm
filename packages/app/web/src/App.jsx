@@ -942,7 +942,7 @@ function PortalWorkspace({ auth, portal, shellStyle }) {
                     React.createElement(React.Suspense, { fallback: null }, React.createElement(LazyMobileZen, { controller, onClose: moa.closeMobileZen, drafts: moa.zenDrafts, createTransport: createPanelTransport })),
                 )
                 : null,
-            moa.loaded && (moa.active || moaEverActive)
+            moa.loaded && (moa.desktop || moa.active || moaEverActive)
                 ? React.createElement(
                     LazySurfaceErrorBoundary,
                     { label: "Master of Agents" },

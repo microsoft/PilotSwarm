@@ -167,7 +167,7 @@ const TOUCH_TOP_PULL_MAX_PX = 84;
 // momentum-scrolling (native flick glide), during which programmatic scrollTop
 // restores are suppressed so they don't kill the glide.
 const TOUCH_MOMENTUM_GRACE_MS = 700;
-const PROFILE_SETTINGS_POLL_MS = 60_000;
+const PROFILE_SETTINGS_POLL_MS = 10_000;
 const PROFILE_SETTINGS_ERROR_RECHECK_MS = 5_000;
 const REASONING_EFFORT_LABELS = new Set(["low", "medium", "high", "xhigh"]);
 const LEGACY_BROWSER_PREFERENCE_STORAGE_KEYS = [
