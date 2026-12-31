@@ -6220,6 +6220,19 @@ function SessionRowContent({ row, theme, structured = false, showInlineDetail = 
  * Sized for lists of tens of rows: the comparison is far cheaper than the
  * reconciliation it avoids.
  */
+function useStableArray(value) {
+    const ref = React.useRef(value);
+    const prev = ref.current;
+    if (prev !== value) {
+        const same = Array.isArray(prev)
+            && Array.isArray(value)
+            && prev.length === value.length
+            && prev.every((item, index) => Object.is(item, value[index]));
+        if (!same) ref.current = value;
+    }
+    return ref.current;
+}
+
 function useStableValue(value) {
     const ref = React.useRef(value);
     const previousJson = React.useRef(null);
@@ -6435,8 +6448,8 @@ function SessionPane({ controller, actions = null, panelClassName = "", structur
         budget: { paused: viewState.budgetPaused },
         agentTitles: viewState.agentTitles,
     }), [viewState.activeSessionId, viewState.workflowRowId, viewState.selectedTerminatedRowId, viewState.workflowViews, viewState.sessionDefinitions, viewState.auth, viewState.branding, viewState.budgetPaused, viewState.canvasBySessionId, viewState.canvasPrefs, viewState.connectionMode, viewState.filterQuery, viewState.listDeselected, viewState.ownerFilter, viewState.pinnedIds, viewState.manualOrder, viewState.sortMode, viewState.sortSnapshot, viewState.selectedIds, viewState.selectMode, viewState.sessionsById, viewState.sessionsFlat, viewState.agentTitles]);
-    // Hold the previous rows when a poll produced identical output.
-    const rows = useStableValue(computedRows);
+    // Hold the previous rows array reference when every row view-model kept its identity.
+    const rows = useStableArray(computedRows);
     const searchScrollRef = React.useRef({ top: 0, left: 0, restore: false });
     const searchEnvRef = React.useRef(null);
     searchEnvRef.current = {

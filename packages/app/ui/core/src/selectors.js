@@ -1825,16 +1825,30 @@ export function sessionListHighlightedId(sessions, rows) {
     return workflowHighlightedSessionId(sessions);
 }
 
-// Per-row memo, keyed by the `flat` list so it survives selection changes but
-// resets whenever the tree itself is rebuilt.
+// Per-session row memo, keyed by the underlying `session` object so unchanged
+// rows keep their exact view-model object identity even when `flat` rebuilds
+// (for example, when 1 of 1,500 sessions updates or selection moves).
 //
-// WHY: moving the selection re-runs this selector (once from moveSession, once
-// from the portal's useMemo) and used to rebuild EVERY row — including
-// flattenRunsText over each row's runs — to change one boolean on two of them.
-// At fleet scale that is the cost of a keypress. Now only rows whose inputs
-// actually moved are rebuilt, and the rest keep their previous object
-// identity, which also lets the renderer skip them.
-const sessionRowMemo = new WeakMap();
+// Each session carries a 2-slot ring so two simultaneous views of the same
+// catalog (desktop list + picker/mobile view) do not evict each other.
+const sessionRowByObjectMemo = new WeakMap();
+const virtualSessionRowMemo = new Map();
+const VIRTUAL_SESSION_ROW_MEMO_MAX = 2000;
+
+function readRowMemoSlot(slots, deps) {
+    if (!slots) return null;
+    for (let i = 0; i < slots.length; i += 1) {
+        if (sameRowDeps(slots[i].deps, deps)) return slots[i].row;
+    }
+    return null;
+}
+
+function writeRowMemoSlot(slots, deps, row) {
+    const entry = { deps, row };
+    if (!slots || slots.length === 0) return [entry];
+    if (slots.length === 1) return [entry, slots[0]];
+    return [entry, slots[0]];
+}
 
 function sameRowDeps(a, b) {
     if (!a || a.length !== b.length) return false;
@@ -1878,11 +1892,22 @@ export function selectSessionRows(state) {
     const visibleDescendantCounts = ownerView?.visibleDescendantCounts || getVisibleDescendantCounts(sessionFlat, state.sessions.byId);
     const pinnedSet = new Set(Array.isArray(state.sessions?.pinnedIds) ? state.sessions.pinnedIds : []);
     const selectedSet = new Set(Array.isArray(state.sessions?.selectedIds) ? state.sessions.selectedIds : []);
-
-    let memo = sessionRowMemo.get(sessionFlat);
-    if (!memo) {
-        memo = new Map();
-        sessionRowMemo.set(sessionFlat, memo);
+    const hasAnyPinned = pinnedSet.size > 0;
+    const selectMode = Boolean(state.sessions.selectMode);
+    const mode = state.connection?.mode || "local";
+    const decorateOwners = shouldDecorateSessionOwners(state);
+    const viewerKey = decorateOwners ? ownerKeyForOwner(state?.auth?.principal) : null;
+    const ownerHueMap = decorateOwners ? ownerHueMapForSessions(state.sessions.byId) : null;
+    const workflowViews = state.ui?.workflowViews || {};
+    const pausedList = Array.isArray(state.budget?.paused) ? state.budget.paused : null;
+    let budgetPausedBySessionId = null;
+    if (pausedList && pausedList.length > 0) {
+        budgetPausedBySessionId = new Map();
+        for (const item of pausedList) {
+            if (item?.sessionId && !budgetPausedBySessionId.has(item.sessionId)) {
+                budgetPausedBySessionId.set(item.sessionId, item);
+            }
+        }
     }
 
     const shown = sessionFlat.filter((entry) => isListedEntry(entry, state.sessions.byId, ownerView));
@@ -1902,10 +1927,15 @@ export function selectSessionRows(state) {
             const collapseBadge = getCollapseBadge(entry.sessionId, entry, totalDescendantCounts, visibleDescendantCounts);
             // ...and it sits where its parent's does: the row keeps the place of its parent's context column.
             const ctxSpace = flattenRunsText(sessionCtxRuns(state.sessions.byId[entry.virtual.parentSessionId]));
-            const deps = [entry, active, counts.count, counts.failed, state.sessions.selectMode, collapseBadge?.text, ctxSpace];
-            const cached = memo.get(entry.sessionId);
-            if (cached && sameRowDeps(cached.deps, deps)) return cached.row;
-            const rowView = buildTerminatedRowView(entry, counts, Boolean(state.sessions.selectMode), collapseBadge, ctxSpace);
+            const deps = [
+                entry.depth, entry.hasChildren, entry.collapsed,
+                entry.virtual.kind, entry.virtual.parentSessionId,
+                active, counts.count, counts.failed, selectMode,
+                collapseBadge?.text ?? null, ctxSpace,
+            ];
+            const cachedRow = readRowMemoSlot(virtualSessionRowMemo.get(entry.sessionId), deps);
+            if (cachedRow) return cachedRow;
+            const rowView = buildTerminatedRowView(entry, counts, selectMode, collapseBadge, ctxSpace);
             const row = {
                 sessionId: entry.sessionId,
                 text: flattenRunsText(rowView.runs),
@@ -1932,49 +1962,83 @@ export function selectSessionRows(state) {
                 searchScore: 0,
                 virtual: { kind: entry.virtual.kind, parentSessionId: entry.virtual.parentSessionId, count: counts.count, failed: counts.failed },
             };
-            memo.set(entry.sessionId, { deps, row });
+            if (virtualSessionRowMemo.size >= VIRTUAL_SESSION_ROW_MEMO_MAX && !virtualSessionRowMemo.has(entry.sessionId)) {
+                virtualSessionRowMemo.clear();
+            }
+            virtualSessionRowMemo.set(entry.sessionId, writeRowMemoSlot(virtualSessionRowMemo.get(entry.sessionId), deps, row));
             return row;
         }
         const chatOwner = highlightedId !== state.sessions.activeSessionId && entry.sessionId === state.sessions.activeSessionId
             && !state.sessions.listDeselected;
         const pinned = pinnedSet.has(entry.sessionId);
         const selected = selectedSet.has(entry.sessionId);
-        // Every input the row below is derived from. Identity comparison is
-        // enough: the reducer replaces these objects rather than mutating them.
+        const totalDescendants = totalDescendantCounts.get(entry.sessionId) || 0;
+        const visibleDescendants = visibleDescendantCounts.get(entry.sessionId) || 0;
+        const isGroup = Boolean(session?.isGroup);
+        const isSystem = Boolean(session?.isSystem);
+        const effectiveOwner = isGroup ? effectiveSessionOwner(session, state.sessions.byId) : (session?.owner ?? null);
+        const showOwner = decorateOwners && !isSystem && !isGroup;
+        const isMine = showOwner && Boolean(viewerKey && ownerKeyForOwner(effectiveOwner) === viewerKey);
+        const ownerHue = showOwner && effectiveOwner
+            ? (ownerHueMap?.get(ownerBadgeKey(effectiveOwner, effectiveOwner?.email)) ?? null)
+            : null;
+        const growsWorkflows = !isSystem && sessionGrowsWorkflows(state, entry.sessionId);
+        const workflowRow = isWorkflowChild(session);
+        const workflowRowTitleStr = workflowRow ? workflowRowTitle(state.sessions.byId, session, workflowViews) : null;
+        const workflowView = workflowRow ? (workflowViews[entry.sessionId] ?? null) : null;
+        const workflowNodeTitleStr = !workflowRow && session?.parentSessionId
+            ? workflowNodeSessionTitle(state.sessions.byId, session)
+            : null;
+        const canvasMark = sessionCanvasMark(state, entry.sessionId);
+        const budgetPausedRow = budgetPausedBySessionId?.get(entry.sessionId) ?? null;
+        const rowTimestampMs = session?.updatedAt
+            || session?.summaryUpdatedAt
+            || session?.latestSummaryUpdatedAt
+            || session?.createdAt
+            || 0;
+        const relTime = rowTimestampMs ? formatSessionAge(rowTimestampMs) : "";
+        const pauseResetsAtUtc = session?.pauseState?.resetsAtUtc ?? budgetPausedRow?.pause?.resetsAtUtc ?? null;
+        const pauseResetsLabel = pauseResetsAtUtc ? formatUntilLabel(pauseResetsAtUtc) : null;
+
+        // Every non-session input that affects the built row view-model. Keying
+        // the outer WeakMap on `session` (the immutable object in sessions.byId)
+        // means an unrelated session update leaves all other 1,499 rows ===.
         const deps = [
-            entry, session, active, chatOwner, pinned, selected, query, ownerFilter, auth,
-            // A Workflow row reads its number from its siblings and its state from its read model (S2).
-            isWorkflowChild(session) ? state.sessions.byId : null,
-            isWorkflowChild(session) ? state.ui?.workflowViews?.[entry.sessionId] : null,
-            state.connection?.mode, state.sessions.selectMode,
-            totalDescendantCounts, visibleDescendantCounts,
-            // The root system row renders as the branding title, and this
-            // selector is called with two different state shapes (the portal
-            // builds a synthetic one). Without this the cache could hand a row
-            // built under one branding to a caller using another, and the root
-            // session's name would flip between them.
-            state.branding?.title,
-            // Agent display titles decide how a named agent's title is
-            // ordered; the row is rebuilt once the catalog arrives.
+            entry.depth,
+            entry.hasChildren,
+            entry.collapsed,
+            entry.groupId || null,
+            entry.searchMatch === true,
+            Number(entry.searchScore) || 0,
+            active,
+            chatOwner,
+            pinned,
+            hasAnyPinned,
+            selected,
+            selectMode,
+            totalDescendants,
+            visibleDescendants,
+            mode,
+            isSystem ? (state.branding?.title || "PilotSwarm") : null,
             state.agentTitles,
-            // The canvas marker below reads these. Without them the memo hands
-            // back a row built before the draw and the marker never appears.
-            state.canvas?.bySessionId?.[entry.sessionId],
-            state.canvas?.prefs?.[entry.sessionId],
-            // Why the session is parked, if it is. `session` above changes
-            // identity whenever this does, so this entry is belt and braces —
-            // but a row's inputs should be readable off this list, and a
-            // paused row that never repaints is a session nobody can see is
-            // stuck.
-            session?.pauseState,
-            // The other half of the same answer: on a deployment that does not
-            // publish `pauseState` on a session row, the reason is only in the
-            // paused list. Omit this and the memo hands back a row built before
-            // that list arrived, and the row says "waiting" forever.
-            state.budget?.paused,
+            showOwner,
+            isMine,
+            ownerHue,
+            isGroup ? effectiveOwner : null,
+            growsWorkflows,
+            workflowRowTitleStr,
+            workflowView,
+            workflowNodeTitleStr,
+            canvasMark,
+            budgetPausedRow,
+            relTime,
+            pauseResetsLabel,
         ];
-        const cached = memo.get(entry.sessionId);
-        if (cached && sameRowDeps(cached.deps, deps)) return cached.row;
+        const canMemoBySession = Boolean(session && typeof session === "object");
+        if (canMemoBySession) {
+            const cachedRow = readRowMemoSlot(sessionRowByObjectMemo.get(session), deps);
+            if (cachedRow) return cachedRow;
+        }
 
         const rowView = buildSessionRowView(entry, session, state, totalDescendantCounts, visibleDescendantCounts);
         const row = {
@@ -1983,14 +2047,14 @@ export function selectSessionRows(state) {
             ...rowView,
             depth: entry.depth,
             status: session?.status,
-            statusColor: sessionStatusColor(session, state.connection?.mode || "local"),
+            statusColor: sessionStatusColor(session, mode),
             active,
             chatOwner,
             // The RAW group id (rows are keyed "group:<uuid>"); the placement
             // API and drag hit-testing both need the bare id.
             groupId: session?.groupId || entry?.groupId || null,
-            isSystem: Boolean(session?.isSystem),
-            isGroup: Boolean(session?.isGroup),
+            isSystem,
+            isGroup,
             hasChildren: entry.hasChildren,
             collapsed: entry.collapsed,
             pinned,
@@ -2000,11 +2064,10 @@ export function selectSessionRows(state) {
             // the tree agree on what may move — a UI that permits a drag the
             // tree then ignores is worse than offering no drag at all.
             // The avatar the portal draws in place of the tagged text run.
-            ownerBadge: (shouldDecorateSessionOwners(state) && !session?.isSystem && !session?.isGroup && effectiveSessionOwner(session, state.sessions.byId))
-                ? ownerBadgeFor(effectiveSessionOwner(session, state.sessions.byId), {
-                    isMine: Boolean(ownerKeyForOwner(state?.auth?.principal)
-                        && ownerKeyForOwner(effectiveSessionOwner(session, state.sessions.byId)) === ownerKeyForOwner(state?.auth?.principal)),
-                    hueByKey: ownerHueMapForSessions(state.sessions.byId),
+            ownerBadge: (showOwner && effectiveOwner)
+                ? ownerBadgeFor(effectiveOwner, {
+                    isMine,
+                    hueByKey: ownerHueMap,
                 })
                 : null,
             orderable: isManuallyOrderableSession(session),
@@ -2017,7 +2080,7 @@ export function selectSessionRows(state) {
             //   null      no canvas, or one that was cleared
             //   "canvas"  a canvas exists and nothing is new
             //   "unseen"  it changed since this user last looked at it
-            canvasMark: sessionCanvasMark(state, entry.sessionId),
+            canvasMark,
             // Why this session is parked on a budget, or null. Lifted out of
             // `chrome` as well so a host that draws its own row (the phone's
             // list) can act on it without reading the portal's descriptor.
@@ -2025,7 +2088,9 @@ export function selectSessionRows(state) {
             searchMatch: entry.searchMatch === true,
             searchScore: Number(entry.searchScore) || 0,
         };
-        memo.set(entry.sessionId, { deps, row });
+        if (canMemoBySession) {
+            sessionRowByObjectMemo.set(session, writeRowMemoSlot(sessionRowByObjectMemo.get(session), deps, row));
+        }
         return row;
     });
 }
