@@ -752,6 +752,10 @@ function PortalWorkspace({ auth, portal, shellStyle }) {
         sentPrompts: createSentPromptStore(),
     }), [portal?.branding?.splash, portal?.branding?.splashMobile, portal?.branding?.title, portal?.docs, transport]);
     const moa = useMoa(controller);
+    const [moaEverActive, setMoaEverActive] = React.useState(() => Boolean(moa.active));
+    React.useEffect(() => {
+        if (moa.active) setMoaEverActive(true);
+    }, [moa.active]);
     // A workflow has no mobile zen (batch 6, f-02): opening one, from zen or otherwise, closes it, so the workflow shows in
     // the normal layout. It is not opened again afterwards.
     const closeMobileZenRef = React.useRef(moa.closeMobileZen);
@@ -906,7 +910,7 @@ function PortalWorkspace({ auth, portal, shellStyle }) {
                     React.createElement(React.Suspense, { fallback: null }, React.createElement(LazyMobileZen, { controller, onClose: moa.closeMobileZen, drafts: moa.zenDrafts, createTransport: createPanelTransport })),
                 )
                 : null,
-            moa.loaded
+            moa.loaded && (moa.active || moaEverActive)
                 ? React.createElement(
                     LazySurfaceErrorBoundary,
                     { label: "Master of Agents" },
