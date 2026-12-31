@@ -2094,10 +2094,12 @@ function useScrollSync(ref, lines, scrollOffset, scrollMode, paneKey, controller
     // A downward pull that starts while the pane is at (or near) the top fires
     // the same top-history intent, once per gesture.
     const touchPullRef = React.useRef({ startY: null, lastY: null, distance: 0 });
-    const touchMoveNodeRef = React.useRef(null);
     const onTouchMove = React.useCallback((event) => {
-        const node = ref.current;
         const pull = touchPullRef.current;
+        // Fast bailout BEFORE nestedViewportCanScroll (which calls getComputedStyle
+        // up the DOM tree): 99% of scrolls start away from scrollTop === 0.
+        if (pull.startY == null && !historyScrollRef.current) return;
+        const node = ref.current;
         if (!node || paneKey !== "chat" || event.touches?.length !== 1) return;
         const y = event.touches[0].clientY;
         const deltaY = pull.lastY == null ? 0 : pull.lastY - y;
@@ -2120,13 +2122,6 @@ function useScrollSync(ref, lines, scrollOffset, scrollMode, paneKey, controller
         setTopPullDistance(pull.distance);
         if (pull.distance > 0) event.preventDefault();
     }, [paneKey, ref]);
-    const detachTouchMove = React.useCallback(() => {
-        const attached = touchMoveNodeRef.current;
-        if (attached) {
-            attached.removeEventListener("touchmove", onTouchMove);
-            touchMoveNodeRef.current = null;
-        }
-    }, [onTouchMove]);
     const onTouchStart = React.useCallback((event) => {
         userScrollRef.current.touching = true;
         pendingMountAnchorRef.current = null;
@@ -2140,18 +2135,8 @@ function useScrollSync(ref, lines, scrollOffset, scrollMode, paneKey, controller
             lastY: event.touches?.[0]?.clientY ?? null,
             distance: 0,
         };
-        detachTouchMove();
-        // Only attach a non-passive touchmove listener for gestures that can
-        // actually pull older history (at scrollTop <= tolerance or during an
-        // active history load) so ordinary 1-finger scrolling stays 100% on
-        // the browser's 120Hz GPU compositor path.
-        if (node && paneKey === "chat" && (startY !== null || historyScrollRef.current !== null)) {
-            node.addEventListener("touchmove", onTouchMove, { passive: false });
-            touchMoveNodeRef.current = node;
-        }
-    }, [detachTouchMove, historyPullEnabled, historySessionId, loadingHistorySessionId, onTouchMove, paneKey, ref]);
+    }, [historyPullEnabled, historySessionId, loadingHistorySessionId, paneKey, ref]);
     const onTouchEnd = React.useCallback(() => {
-        detachTouchMove();
         userScrollRef.current.touching = false;
         // Momentum continues past the finger lift; onScroll keeps refreshing
         // lastUserScrollAt for as long as the glide emits scroll events.
@@ -2164,26 +2149,29 @@ function useScrollSync(ref, lines, scrollOffset, scrollMode, paneKey, controller
         setTopPullDistance(0);
         if (distance >= TOUCH_TOP_PULL_THRESHOLD_PX
             && ref.current?.scrollTop <= PROGRAMMATIC_SCROLL_TOLERANCE_PX) requestHistoryPage();
-    }, [detachTouchMove, ref, requestHistoryPage]);
+    }, [ref, requestHistoryPage]);
     const onTouchCancel = React.useCallback(() => {
-        detachTouchMove();
         userScrollRef.current.touching = false;
         touchPullRef.current = { startY: null, lastY: null, distance: 0 };
         setTopPullDistance(0);
-    }, [detachTouchMove]);
+    }, []);
 
     React.useEffect(() => {
         const node = ref.current;
         if (!node) return undefined;
-        // Only the chat pane with older history uses wheel pull-to-history;
-        // Inspector, Activity, and SessionDetailBox stay fully passive.
-        const attachWheel = paneKey === "chat" && historyPullEnabled;
-        if (attachWheel) node.addEventListener("wheel", onWheel, { passive: false });
+        // Only the chat pane with older history uses wheel/touch pull-to-history;
+        // Inspector, Activity, and SessionDetailBox stay fully passive. Keep
+        // touchmove pre-attached while chat history pull is enabled so iOS
+        // WebKit commits the cancellable touch region before touchstart
+        // (WebKit Bug 185656).
+        if (paneKey !== "chat" || !historyPullEnabled) return undefined;
+        node.addEventListener("wheel", onWheel, { passive: false });
+        node.addEventListener("touchmove", onTouchMove, { passive: false });
         return () => {
-            if (attachWheel) node.removeEventListener("wheel", onWheel);
-            detachTouchMove();
+            node.removeEventListener("wheel", onWheel);
+            node.removeEventListener("touchmove", onTouchMove);
         };
-    }, [ref, paneKey, historyPullEnabled, onWheel, detachTouchMove]);
+    }, [ref, paneKey, historyPullEnabled, onWheel, onTouchMove]);
 
     return { normalizedLines, onScroll, onTouchStart, onTouchEnd, onTouchCancel,
         topPullDistance, loadingOlderHistory: loadingHistorySessionId === historySessionId };
@@ -4870,7 +4858,7 @@ const AssistantPreviewCard = React.memo(function AssistantPreviewCard({ line, th
             liveTimerRef.current = null;
         }
     }, []);
-    const snapshot = expanded && (line.final || !line.isLive) ? line : renderedSnapshot;
+    const snapshot = expanded ? ((line.final || !line.isLive) ? line : (renderedSnapshot ?? line)) : renderedSnapshot;
 
     React.useEffect(() => {
         if (line.final || revealed) return undefined;
@@ -5505,17 +5493,6 @@ function ScrollLinesPanel({ title, titleRight = null, color, focused, actions, l
         syncScrollLeft(event.currentTarget, ref.current);
     }, [preserveHorizontalScroll, syncScrollLeft]);
 
-    const scrollPanelElement = React.createElement("div", { ref: setPanelNode, className: `ps-scroll-panel ${className}${scrollShadow.down ? " is-scrolled-down" : ""}${scrollShadow.up ? " is-scrolled-up" : ""}`.trim(), "data-session-scroll": focusRegion === "sessions" ? "1" : undefined, "data-session-id": dataSessionId || undefined, "aria-live": ariaLive || undefined, "aria-atomic": ariaLive ? "false" : undefined, onScroll: handleBodyScroll, onMouseDown: claimFocus, onTouchStart, onTouchEnd, onTouchCancel },
-        typeof renderBody === "function"
-            ? renderBody(normalizedLines, theme)
-            : hasPrebuiltBlocks
-            ? React.createElement(StructuredBlockList, { blocks, theme, controller })
-            : structuredBlocks
-            ? React.createElement(StructuredChatBlocks, { lines: normalizedLines, theme, controller })
-            : normalizedLines.map((line, index) => React.createElement(Line, { key: `line:${index}`, line, theme })),
-        scrollTail,
-    );
-
     return React.createElement(Panel, { title, titleRight, color, focused, actions, theme, className: panelClassName },
         typeof topContent === "function" ? topContent({ topPullDistance, loadingOlderHistory }) : topContent,
         normalizedSticky.length > 0
@@ -5527,11 +5504,16 @@ function ScrollLinesPanel({ title, titleRight = null, color, focused, actions, l
                 normalizedSticky.map((line, index) => React.createElement(Line, { key: `sticky:${index}`, line, theme })),
             )
             : null,
-        paneKey === "chat"
-            ? React.createElement("div", {
-                className: `ps-scroll-panel-wrap${scrollShadow.down ? " is-scrolled-down" : ""}${scrollShadow.up ? " is-scrolled-up" : ""}`,
-            }, scrollPanelElement)
-            : scrollPanelElement,
+        React.createElement("div", { ref: setPanelNode, className: `ps-scroll-panel ${className}${scrollShadow.down ? " is-scrolled-down" : ""}${scrollShadow.up ? " is-scrolled-up" : ""}`.trim(), "data-session-scroll": focusRegion === "sessions" ? "1" : undefined, "data-session-id": dataSessionId || undefined, "aria-live": ariaLive || undefined, "aria-atomic": ariaLive ? "false" : undefined, onScroll: handleBodyScroll, onMouseDown: claimFocus, onTouchStart, onTouchEnd, onTouchCancel },
+            typeof renderBody === "function"
+                ? renderBody(normalizedLines, theme)
+                : hasPrebuiltBlocks
+                ? React.createElement(StructuredBlockList, { blocks, theme, controller })
+                : structuredBlocks
+                ? React.createElement(StructuredChatBlocks, { lines: normalizedLines, theme, controller })
+                : normalizedLines.map((line, index) => React.createElement(Line, { key: `line:${index}`, line, theme })),
+            scrollTail,
+        ),
         (bottomStickyTop || bottomStickyFooter || normalizedBottomSticky.length > 0 || reserveBottomSticky)
             ? React.createElement("div", {
                 className: `ps-panel-bottom-sticky${reserveBottomSticky ? " is-reserved" : ""}`,
@@ -12026,6 +12008,9 @@ function PromptComposer({ controller, mobile, compact = false, active = true, on
             // Raw reference (stable across renders) — image entries are
             // filtered at render time so the shallow-equal selector holds.
             promptAttachments: state.ui.promptAttachments || EMPTY_ARRAY,
+            themeId: state.ui.themeId,
+            codeFont: state.ui.codeFont,
+            touchScale: Boolean(state.ui.touchScale),
         };
     }, shallowEqualObject);
     const inputRef = React.useRef(null);
@@ -12074,25 +12059,46 @@ function PromptComposer({ controller, mobile, compact = false, active = true, on
     // on EVERY keystroke. It is only needed when the box may have to shrink
     // (text removed, width changed). While text is being added the box can
     // only grow, and "does the content overflow the box" is one layout read.
+    const fontStyleKey = `${promptState.themeId || ""}|${promptState.codeFont || ""}|${promptState.touchScale ? 1 : 0}`;
     const lastPromptLengthRef = React.useRef(-1);
     const lastWidthRef = React.useRef(0);
     const lastHeightPxRef = React.useRef(0);
-    const emptyHeightCacheRef = React.useRef({ width: 0, placeholder: "", heightPx: 0 });
-    const singleRowHeightRef = React.useRef({ width: 0, heightPx: 0 });
+    const emptyHeightCacheRef = React.useRef({ key: "", heightPx: 0 });
+    const singleRowHeightRef = React.useRef({ key: "", heightPx: 0 });
+    const fontStyleKeyRef = React.useRef(fontStyleKey);
+    fontStyleKeyRef.current = fontStyleKey;
+    const measureSingleRowHeight = React.useCallback((node, width, styleKey) => {
+        const cacheKey = `${width}|${styleKey}`;
+        if (singleRowHeightRef.current.key === cacheKey && singleRowHeightRef.current.heightPx > 0) {
+            return singleRowHeightRef.current.heightPx;
+        }
+        if (typeof window === "undefined" || typeof window.getComputedStyle !== "function") return 0;
+        const cs = window.getComputedStyle(node);
+        const lineHeight = parseFloat(cs.lineHeight);
+        const fontSize = parseFloat(cs.fontSize) || 14;
+        const lh = Number.isFinite(lineHeight) ? lineHeight : fontSize * 1.4;
+        const padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+        const borderY = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+        const computed = Math.ceil(lh + padY + borderY);
+        if (width > 0 && computed > 0) {
+            singleRowHeightRef.current = { key: cacheKey, heightPx: computed };
+        }
+        return computed;
+    }, []);
     const growInput = React.useCallback((force = false) => {
         const node = inputRef.current;
         if (!node) return;
         const width = Math.round(node.clientWidth);
         const value = String(node.value || "");
         const currentPlaceholder = node.placeholder || "";
+        const styleKey = fontStyleKeyRef.current;
         if (width > 0) lastWidthRef.current = width;
-        // Empty input at an already-measured (width, placeholder): restore the
-        // cached height directly without forcing a 0px collapse + layout read.
+        // Empty input at an already-measured (width, placeholder, theme/font/scale):
+        // restore the cached height directly without forcing a 0px collapse + layout read.
         if (value.length === 0) {
+            const emptyKey = `${width}|${currentPlaceholder}|${styleKey}`;
             const cachedEmpty = emptyHeightCacheRef.current;
-            if (width > 0 && cachedEmpty.width === width
-                && cachedEmpty.placeholder === currentPlaceholder
-                && cachedEmpty.heightPx > 0) {
+            if (width > 0 && cachedEmpty.key === emptyKey && cachedEmpty.heightPx > 0) {
                 if (lastHeightPxRef.current !== cachedEmpty.heightPx) {
                     node.style.height = `${cachedEmpty.heightPx}px`;
                     lastHeightPxRef.current = cachedEmpty.heightPx;
@@ -12100,12 +12106,12 @@ function PromptComposer({ controller, mobile, compact = false, active = true, on
                 return;
             }
         } else if (!value.includes("\n")) {
-            // Single-line edits & Backspace when already at single-row height:
-            // if content does not overflow, it cannot shrink further.
-            const cachedSingle = singleRowHeightRef.current;
-            if (width > 0 && cachedSingle.width === width
-                && cachedSingle.heightPx > 0
-                && lastHeightPxRef.current === cachedSingle.heightPx
+            // Single-line edits & Backspace when already at computed single-row
+            // height: only skip shrink when clientHeight is truly single-row
+            // (never seeded from non-empty text that may have soft-wrapped).
+            const singleRowPx = width > 0 ? measureSingleRowHeight(node, width, styleKey) : 0;
+            if (singleRowPx > 0
+                && node.clientHeight <= singleRowPx + 2
                 && node.scrollHeight <= node.clientHeight) {
                 return;
             }
@@ -12115,17 +12121,10 @@ function PromptComposer({ controller, mobile, compact = false, active = true, on
         const nextHeight = node.scrollHeight + 2;
         node.style.height = `${nextHeight}px`;
         lastHeightPxRef.current = nextHeight;
-        if (width > 0) {
-            if (value.length === 0) {
-                emptyHeightCacheRef.current = { width, placeholder: currentPlaceholder, heightPx: nextHeight };
-            } else if (!value.includes("\n")) {
-                const prevSingle = singleRowHeightRef.current;
-                if (prevSingle.width !== width || prevSingle.heightPx === 0 || nextHeight < prevSingle.heightPx) {
-                    singleRowHeightRef.current = { width, heightPx: nextHeight };
-                }
-            }
+        if (width > 0 && value.length === 0) {
+            emptyHeightCacheRef.current = { key: `${width}|${currentPlaceholder}|${styleKey}`, heightPx: nextHeight };
         }
-    }, []);
+    }, [measureSingleRowHeight]);
     React.useLayoutEffect(() => {
         const length = String(promptState.value || "").length;
         // Equal length can still drop a wrapped line (a selection replaced by
@@ -12138,7 +12137,7 @@ function PromptComposer({ controller, mobile, compact = false, active = true, on
         // Empty textareas measure their placeholder too. Send briefly shows
         // the long outbox hint; acknowledgement shortens it without changing
         // the value or width, so neither input nor ResizeObserver will fire.
-    }, [growInput, promptState.value, placeholder]);
+    }, [growInput, promptState.value, placeholder, fontStyleKey]);
     React.useEffect(() => {
         // Only width changes re-wrap content. Vertical-only resizes (such as
         // iOS soft-keyboard animation frames) do not change wrapping and must
@@ -12149,8 +12148,8 @@ function PromptComposer({ controller, mobile, compact = false, active = true, on
             const width = Math.round(current.clientWidth);
             if (width > 0 && width === lastWidthRef.current) return;
             lastWidthRef.current = width;
-            emptyHeightCacheRef.current = { width: 0, placeholder: "", heightPx: 0 };
-            singleRowHeightRef.current = { width: 0, heightPx: 0 };
+            emptyHeightCacheRef.current = { key: "", heightPx: 0 };
+            singleRowHeightRef.current = { key: "", heightPx: 0 };
             growInput(true);
         };
         window.addEventListener("resize", remeasureIfWidthChanged);

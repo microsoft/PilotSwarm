@@ -1176,15 +1176,24 @@ export default function App() {
         const prev = prevAppViewportRef.current;
         const changed = Boolean(appViewport && prev && (prev.height !== appViewport.height || prev.top !== appViewport.top));
         prevAppViewportRef.current = appViewport;
+        let resyncFrame = 0;
         let settleTimer = 0;
         if (changed && appViewport.unscaled && matchesMobileViewport()) {
-            requestComposerCaretResync(document.activeElement);
+            if (typeof requestAnimationFrame === "function") {
+                resyncFrame = requestAnimationFrame(() => {
+                    resyncFrame = 0;
+                    requestComposerCaretResync(document.activeElement);
+                });
+            } else {
+                requestComposerCaretResync(document.activeElement);
+            }
             settleTimer = setTimeout(() => {
                 settleTimer = 0;
                 requestComposerCaretResync(document.activeElement);
             }, 120);
         }
         return () => {
+            if (resyncFrame && typeof cancelAnimationFrame === "function") cancelAnimationFrame(resyncFrame);
             if (settleTimer) clearTimeout(settleTimer);
             rootStyle.removeProperty("--ps-app-height");
             rootStyle.removeProperty("--ps-app-top");
