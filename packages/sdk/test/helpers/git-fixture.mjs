@@ -58,6 +58,15 @@ export function gitEnv(extra = {}) {
     };
 }
 
+/**
+ * Removes the git settings that this test process inherited in its environment (GIT_CONFIG_COUNT and its keys and
+ * values), for a test whose repo service starts git with the environment of the process. The shell of a Copilot agent
+ * sets safe.bareRepository=explicit this way, and then `git -C <mirror>` fails with "not in a git directory".
+ */
+export function dropInheritedGitConfig() {
+    for (const key of Object.keys(process.env)) if (/^GIT_CONFIG_(COUNT|PARAMETERS|KEY_\d+|VALUE_\d+)$/.test(key)) delete process.env[key];
+}
+
 /** Runs git and resolves { ok, code, stdout, stderr } without throwing. Async so an in-process HTTP server keeps serving. */
 export function tryGit(args, { cwd, env } = {}) {
     return new Promise(resolve => {
