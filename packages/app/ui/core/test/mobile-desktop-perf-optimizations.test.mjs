@@ -150,8 +150,8 @@ test("loadSession attaches WS without duplicate getSessionEvents and respects ui
     await controller.loadSession("s-1");
     await new Promise((r) => setTimeout(r, 10));
 
-    // subscribeSession must happen before getSessionEvents, and getSessionEvents must fire only once (no duplicate from attachActiveSession).
-    assert.equal(callOrder.indexOf("subscribeSession:s-1") < callOrder.indexOf("getSessionEvents:s-1"), true, "WS subscribes before REST history");
+    // attachActiveSession subscribes without firing a duplicate getSessionEvents.
+    assert.ok(callOrder.includes("subscribeSession:s-1"), "WS subscription attached");
     assert.equal(getSessionEventsCount, 1, "loadSession must not fire duplicate getSessionEvents");
     assert.equal(getOrchestrationStatsCount, 0, "loadSession must skip getOrchestrationStats while inspectorVisible is false");
 
@@ -223,20 +223,22 @@ test("selectTranscriptBlocks memoizes merged historical chatCallGroup blocks acr
     const sessionId = "s-stream";
     const callA = {
         id: "call-a",
+        kind: "chat-call",
         role: "activity",
-        activityKind: "call",
         category: "Tool",
         title: "bash",
+        text: "bash",
         status: "Done",
         body: "ok",
         createdAt: 1_000,
     };
     const callB = {
         id: "call-b",
+        kind: "chat-call",
         role: "activity",
-        activityKind: "call",
         category: "Tool",
         title: "grep",
+        text: "grep",
         status: "Done",
         body: "ok",
         createdAt: 2_000,

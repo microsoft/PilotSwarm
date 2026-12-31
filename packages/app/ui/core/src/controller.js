@@ -3325,7 +3325,7 @@ export class PilotSwarmUiController {
             clearTimeout(this._liveTurnIdleTimers?.get(sessionId));
             this._liveTurnIdleTimers?.delete(sessionId);
             const history = this.getState().history.bySessionId.get(sessionId);
-            if (history) this.dispatch({ type: "history/set", sessionId, history: {
+            if (Array.isArray(history?.chat)) this.dispatch({ type: "history/set", sessionId, history: {
                 ...history, chat: history.chat.filter((item) => !item.liveTurn),
             } });
         }
@@ -3429,13 +3429,13 @@ export class PilotSwarmUiController {
         try {
             this.catalogPollTickCount = (this.catalogPollTickCount || 0) + 1;
             const mode = this.catalogPollTickCount % 6 === 0 ? "full" : "delta";
-            await this.refreshSessions({ mode });
+            await this.refreshSessions({ mode, refreshGroups: mode === "delta" && this.catalogPollTickCount === 1 });
         } finally {
             this.catalogPollInFlight = false;
         }
     }
 
-    async refreshSessions({ mode = "auto" } = {}) {
+    async refreshSessions({ mode = "auto", refreshGroups = false } = {}) {
         // FIRST, above every early return below (a selected group or a
         // navigation-intent branch returns before the tail): the worker
         // registry must refresh on every tick of the loop that provably runs.
@@ -3486,11 +3486,11 @@ export class PilotSwarmUiController {
             });
             const deltaSessions = deltaRaw.map(normalizeSessionListRow);
             if (refreshSeq !== this.sessionRefreshSeq) return;
-            // Skip idle session-group polling on empty delta ticks once folders
-            // have loaded; full ticks (every 6th = 24s) and non-empty deltas
-            // still refresh folders.
+            // Skip idle session-group polling on empty steady-state delta ticks
+            // once folders have loaded; the first delta tick after boot, any
+            // non-empty delta, and full ticks (every 6th = 24s) still refresh.
             const shouldFetchDeltaGroups = typeof this.transport.listSessionGroups === "function"
-                && (!this.sessionGroupsLoadedOnce || deltaSessions.length > 0);
+                && (refreshGroups || !this.sessionGroupsLoadedOnce || deltaSessions.length > 0);
             const pendingGroupRows = shouldFetchDeltaGroups
                 ? await Promise.resolve().then(() => this.transport.listSessionGroups())
                     .then(groups => (Array.isArray(groups) ? groups : []).map(sessionGroupToRow).filter(Boolean))
@@ -7449,10 +7449,6 @@ export class PilotSwarmUiController {
             this.detachActiveSession();
             return;
         }
-        // Switch the live WS subscription immediately so live events arrive
-        // without waiting for REST; skipInitialSync avoids a duplicate
-        // getSessionEvents right alongside ensureSessionHistory below.
-        this.attachActiveSession(sessionId, { skipInitialSync: true });
         // Independent reads share one network-latency window. Cached chat stays visible.
         await Promise.all([
             this.ensureSessionHistory(sessionId, { force: true }),
@@ -7460,6 +7456,9 @@ export class PilotSwarmUiController {
         ]);
         if (this.navigationGeneration !== navigationGeneration
             || this.getState().sessions.activeSessionId !== sessionId) return;
+        // skipInitialSync avoids a duplicate getSessionEvents right after
+        // ensureSessionHistory above already loaded the session's events.
+        this.attachActiveSession(sessionId, { skipInitialSync: true });
         if (this.getState().ui.inspectorVisible !== false) {
             this.ensureInspectorData().catch(() => {});
         }
