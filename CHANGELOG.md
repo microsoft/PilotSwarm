@@ -312,7 +312,7 @@ its interim CMS identity migrations are refused; `docs/developer/deploy/aks.md`)
 
 `PILOTSWARM_WORKFLOW_STEP_KINDS` (`default=<kind>[,<kind>...]`) is one list of the step kinds every session may run,
 the same for every identity, and a Run-as-me tree runs Decision and spawn steps like any other (`PILOTSWARM_USER_SESSION_WORKFLOWS=false`
-still turns its Workflows off). A logical identity does not change which Decision models or providers a Workflow can use:
+still turns its Workflows off). A script step runs there as in any other session; the tools it calls act as the owner. A logical identity does not change which Decision models or providers a Workflow can use:
 every identity uses the shared Decision catalog, and Start pins the model's provider incarnation on the run; every
 delivery, retry and resume calls exactly that incarnation, or refuses with no call (no other model or provider). A spawned child
 Workflow inherits its parent's identity, tree and owner: its claim compares the stored run, the live parent and the

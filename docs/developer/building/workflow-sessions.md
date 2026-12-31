@@ -2252,7 +2252,9 @@ duroxide limits shape it:
   orchestrations, such as agent sessions, that an older duroxide started keep
   the older behavior.
 
-Isolation, in this version:
+Isolation, in this version (the same for every session, whatever identity it
+runs as; an owner-bound session's script differs only in the tools it can call,
+which act as the owner):
 
 - A script gets a fresh temporary directory as its working directory and
   `HOME`, and **none of the worker's environment** except `PATH` and locale

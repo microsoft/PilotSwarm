@@ -12,9 +12,9 @@
  * - No declaration: a script calls any brokered tool without listing it in the definition; the Allow prompt is the gate.
    Every other tool is refused with the policy's coded text.
  * - The script sees fixed coded text, never tool or broker text.
- * - Canary: the fake token never reaches the sandbox env, the script's output or errors, or events.
+ * - Canary: the fake token never reaches the script's environment, the script's output or errors, or events.
  *
- * The "runtime" tests run a real script in the credential-scrubbed sandbox (needs unshare and user namespaces).
+ * The "runtime" tests run a real script.
  *
  * Run: node --test test/unit/identity-workflow-script-tools.test.mjs (after npm run build).
  */
@@ -25,7 +25,6 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { compileWorkflow } from "../../dist/workflow/compiler.js";
-import { realSandboxSkip } from "../support/real-sandbox.mjs";
 import { registerWorkflow, ROOT_SCOPE, WORKFLOW_ACTIVITIES, WORKFLOW_CONTROLLER_VERSION } from "../../dist/workflow/runtime.js";
 import * as identitySessions from "../../dist/identity-sessions.js";
 import * as userFetchModule from "../../dist/identity-user-fetch.js";
@@ -481,7 +480,7 @@ test("static: the runtime hands the run's stop signal to the script caller", () 
     assert.ok(/createIdentityScriptToolCaller\([\s\S]{0,800}signal: tools\.stop\.signal/.test(src), "runtime.ts passes tools.stop.signal");
 });
 
-// ── Runtime: a real script in the scrubbed sandbox ──
+// ── Runtime: a real script ──
 
 const SCRIPT_BASE = `
 apiVersion: pilotswarm.dev/v1
@@ -493,10 +492,8 @@ states:
   finish: { type: terminal, outcome: succeeded }
 `;
 
-/** These tests run a real sandboxed script; on a machine that cannot sandbox, the product refuses the run, so they skip. */
-const REAL_SKIP = realSandboxSkip();
 
-/** The runScript activity over a fake store (as identity-workflows-isolation.test.mjs), with the script-tool deps. */
+/** The runScript activity over a fake store (as identity-workflow-scripts.test.mjs), with the script-tool deps. */
 function scriptActivity({ source, identities, testRun = false, canvas, catalog: catalogOverride }) {
     const compiled = compileWorkflow(SCRIPT_BASE);
     assert.equal(compiled.valid, true, JSON.stringify(compiled.diagnostics));
@@ -547,7 +544,7 @@ try { out.user = await callTool("${USER_TOOL}", { path: "${ME_PATH}" }); } catch
 try { out.fd = require("fs").readdirSync("/proc/self/fd").join(","); } catch { out.fd = null; }
 await setResult("done", out);`;
 
-test("SCRIPT-TOOL-RUN same tree, no declaration and no grant row: the sandboxed script gets the result; the token stays on the host (canary)", { skip: REAL_SKIP }, async () => {
+test("SCRIPT-TOOL-RUN same tree, no declaration and no grant row: the script gets the result; the token stays on the host (canary)", async () => {
     const forged = PROBE.replace(`{ path: "${ME_PATH}" }`, `{ path: "${ME_PATH}", runId: "forged", step: 99, workflowSessionId: "victim" }`);
     const { runScript, reached, calls, events } = scriptActivity({ source: forged, identities: { [WF]: USER(), [ROOT]: USER() } });
     const answer = await runScript();
@@ -559,12 +556,12 @@ test("SCRIPT-TOOL-RUN same tree, no declaration and no grant row: the sandboxed 
     assert.equal(text.includes(CANARY), false, "no token in the script's env, output or result");
     assert.equal(out.env.includes("CANARY"), false);
     assert.equal(JSON.stringify(events).includes(CANARY), false, "no token in events");
-    assert.equal(calls.broker[0].sessionId, WF, "the host's session; the forged ids of the fd 4 request are ignored");
+    assert.equal(calls.broker[0].sessionId, WF, "the host's session; the forged ids of the request are ignored");
     assert.equal(reached.includes("openToolExecutor") || reached.includes("resolveToolBinding"), false, "no as-cluster tool session");
     assert.equal(calls.mi.length, 0);
 });
 
-test("SCRIPT-TOOL-RUN refusals reach the script as coded errors; nothing is sent and no as-cluster executor opens", { skip: REAL_SKIP }, async () => {
+test("SCRIPT-TOOL-RUN refusals reach the script as coded errors; nothing is sent and no as-cluster executor opens", async () => {
     const cases = [
         { label: "cross-tree", identities: { [WF]: USER(), [ROOT]: USER("other") }, code: "IDENTITY_TREE_MISMATCH" },
         { label: "mixed mode", identities: { [WF]: USER(), [ROOT]: MANAGED }, code: "IDENTITY_TREE_MISMATCH" },
@@ -586,7 +583,7 @@ test("SCRIPT-TOOL-RUN refusals reach the script as coded errors; nothing is sent
 });
 
 test("SCRIPT-01 a script runs only on a trusted identity answer for its session, whatever this process's identity setting", async () => {
-    const { classifyScriptIdentity } = await import("../../dist/workflow/script-sandbox.js");
+    const { classifyScriptIdentity } = await import("../../dist/workflow/script-identity.js");
     const noLookup = { getSession: async () => null, getSessionEvents: async () => [] };
     // A store without the identity columns still answers through its lookup (the real catalog then reports managed);
     // the schema flag alone proves nothing about a session.
@@ -600,10 +597,10 @@ test("SCRIPT-01 a script runs only on a trusted identity answer for its session,
                 { ...schemaOnly, getSessionIdentity: async () => null }, { getSessionIdentity: async () => ({ mode: "service" }) }]) {
                 const result = await classifyScriptIdentity(catalog, WF);
                 assert.equal(result.kind, "refused", `${label}: ${JSON.stringify(Object.keys(catalog ?? {}))}`);
-                assert.match(result.message, /IDENTITY_SCRIPT_SANDBOX_UNAVAILABLE: IDENTITY_LOOKUP_FAILED/);
+                assert.match(result.message, /^IDENTITY_LOOKUP_FAILED: /);
             }
             // Controls: a proven-managed session runs as always (also on a store without the identity columns); a
-            // user-bound one runs isolated.
+            // user-bound one gets the owner's tools.
             assert.equal((await classifyScriptIdentity({ getSessionIdentity: async () => MANAGED }, WF)).kind, "default", label);
             assert.equal((await classifyScriptIdentity({ ...schemaOnly, getSessionIdentity: async () => MANAGED }, WF)).kind, "default", label);
             assert.equal((await classifyScriptIdentity({ getSessionIdentity: async () => USER() }, WF)).kind, "user", label);
@@ -675,7 +672,7 @@ test("SCRIPT-CANVAS canvas_kv and the canvas app tools stay refused; other tree-
     assert.equal((await codeOf(bare.call("update_canvas", { session_id: "parent", patch: {} })))?.code, "IDENTITY_TOOL_DENIED");
 });
 
-test("SCRIPT-CANVAS runtime: a sandboxed script's update_canvas reaches the host canvas hook; canvas_kv is a coded error", { skip: REAL_SKIP }, async () => {
+test("SCRIPT-CANVAS runtime: a script's update_canvas reaches the host canvas hook; canvas_kv is a coded error", async () => {
     const hook = canvasHook();
     const source = `const out = {};
 try { out.canvas = await callTool("update_canvas", { session_id: "parent", patch: { status: "ok" } }); } catch (e) { out.canvasErr = { code: e.code ?? null, message: e.message }; }

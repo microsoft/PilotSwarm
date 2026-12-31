@@ -3,7 +3,7 @@
  * declares `identityCredential: "user"`).
  *
  * The call runs on the host, through openIdentityOwnerTokenTool, the one entry point agent steps use too; the script
- * gets only the result on its fd 4 channel. The token never enters the sandbox. Every call, in this order:
+ * gets only the result. The token never reaches the script. Every call, in this order:
  *   1. route: identityToolRoute(tool, "script-step") decides. A delegated tool needs no declaration in the definition:
  *      like an agent step's call, it is gated by the consent below. A display-only canvas tool (host-canvas) runs host-side through the canvas handlers, which keep it
  *      inside the tree and display-only; it holds no credential. Every other tool is refused
@@ -22,7 +22,7 @@
  * Run, step and session come from the host, never from the script's arguments.
  */
 import { catalogSessionFeatures } from "../identity-features.js";
-import { scriptToolError } from "./script-sandbox.js";
+import { scriptToolError } from "./script-identity.js";
 import { identityRouteRefusal, identityToolRoute, isIdentityFactsOffTool } from "../identity-tool-policy.js";
 import { runInIdentityTree } from "../identity-stamp-guard.js";
 import { IDENTITY_SESSION_DENIED, IDENTITY_UNDELEGATED_TOOL, identityFactsDisabledError, openIdentityOwnerTokenTool, ownerTokenPathPermits, resolveSessionIdentityId, sessionIsOwnerBound, storedIdentityBinding, type IdentitySendGate, type SessionIdentity } from "../identity-sessions.js";

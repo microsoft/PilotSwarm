@@ -5426,7 +5426,7 @@ export class SessionManager {
         const identityFeatures = identityRestricted ? await catalogSessionFeatures(this.sessionCatalog as any, sessionId) : RESTRICTIVE_IDENTITY_FEATURES;
         // An owner-bound tree runs its own Workflows when its identity declares them, the catalog reports identities (each
         // Workflow tool checks the tree) and it keeps a Workflow store. Its agent steps inherit owner-bound identities; its script steps
-        // run sandboxed with no credentials.
+        // run as in any session, without this session's tools.
         const identityTreeWorkflows = identityRestricted && identityFeatures.workflows && typeof (this.sessionCatalog as any)?.getSessionIdentity === "function"
             && typeof (this.sessionCatalog as any)?.workflowStore === "function";
         // 3a-2: the bound identity's frozen policy.session decides each session key below (BC16); never the provider kind.
@@ -5445,7 +5445,7 @@ export class SessionManager {
             throw new IdentitySessionError(!identityRestricted
                 ? `Session ${sessionId}: its identity does not allow a Workflow binding. Nothing was run.`
                 : identityTreeWorkflows
-                ? `Session ${sessionId} is an owner-bound session; a Workflow script cannot open a tool session in an owner-bound session. Scripts run only in the sandbox. Nothing was run.`
+                ? `Session ${sessionId} is an owner-bound session; a Workflow script cannot open a tool session in an owner-bound session. Nothing was run.`
                 : `Session ${sessionId} is an owner-bound session; a Workflow cannot run in an owner-bound session. Nothing was run.`);
         }
         // Read before any package definition: one whose package leaves while this session is composed is not opened.

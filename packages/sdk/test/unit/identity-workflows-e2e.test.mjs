@@ -245,13 +245,13 @@ test("E2E-WF-02 an agent step whose identity lookup fails or is unknown never ru
     }
 });
 
-test("E2E-WF-03 a Run-as-me tree's script tool session is still refused (scripts run only in the sandbox, never as an agent)", async (t) => {
+test("E2E-WF-03 a Run-as-me tree's script tool session is still refused (its scripts never run as an agent)", async (t) => {
     withEnv(t, { [FLAG]: "1", ...fixtureKeyProviderEnv() });
     withUserWorkflows(t);
     const { manager, configs } = managerFixture(t, { mi: [], broker: [], fetch: [] });
     await assert.rejects(manager.getOrCreate(AGENT_STEP, { toolNames: [USER_TOOL] },
         { turnIndex: 0, workflowTools: { workflowSessionId: WORKFLOW, nodeExecutionId: "workflow-node-2", tools: [USER_TOOL] } }),
-    (error) => /a Workflow script cannot open a tool session in an owner-bound session\. Scripts run only in the sandbox/.test(error?.message ?? ""));
+    (error) => /a Workflow script cannot open a tool session in an owner-bound session\. Nothing was run/.test(error?.message ?? ""));
     assert.equal(configs.has(AGENT_STEP), false);
 });
 
@@ -303,10 +303,10 @@ test("E2E-WF-06 the Run-as-me prompt says Workflows are available, with their li
     const on = identitySessions.identitySessionBasePrompt(base, null, { workflows: true });
     assert.match(on, /## Workflows\n\nWorkflows are off/, "the Workflows section is kept");
     assert.match(on, /Workflows are available in this owner-bound session/);
-    assert.match(on, /IDENTITY_SCRIPT_SANDBOX_UNAVAILABLE/);
+    assert.match(on, /Script steps run as in any other session/);
     assert.match(on, /IDENTITY_USER_AUTH_UNAVAILABLE/);
     assert.doesNotMatch(on, /scriptTools/, "a script needs no tool declaration");
-    assert.match(on, /Scripts can call tools that act as the user/);
+    assert.match(on, /can call tools that act as the user/);
     assert.match(on, /same Allow prompt/, "script tool calls use the session's one approval");
     assert.doesNotMatch(on, /IDENTITY_GRANT_REQUIRED|granted it/, "no per-step or per-tool grant");
     assert.doesNotMatch(on, /Workflows? (are|is) not available/);

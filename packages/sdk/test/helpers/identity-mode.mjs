@@ -151,7 +151,7 @@ export function assertOfferedMcp(assert, sdkConfig, expected, manager) {
 
 /**
  * A Workflow script tool session (a workflowTools binding). Normal mode opens it. Identity mode refuses it: a
- * Run-as-me script runs only in the sandbox, with brokered tools, and never opens an SDK tool session.
+ * Run-as-me script gets the owner's tools, and never opens an SDK tool session.
  */
 export async function openWorkflowToolSession(assert, open) {
     if (!IDENTITY_MODE) return open();

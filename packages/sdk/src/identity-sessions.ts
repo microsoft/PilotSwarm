@@ -750,7 +750,7 @@ const IDENTITY_SESSION_ABSENT_SECTIONS = ["Visuals and the Canvas", "Facts Table
 export interface IdentitySessionOfferedTools {
     /** draw_canvas, update_canvas, read_canvas and show_canvas, display only, on this tree's own canvases. */
     canvas?: boolean;
-    /** The Workflow tools, on this tree's own Workflows: scripts run sandboxed with no credentials (declared owner tools run host-side, with the session's Allow prompt), agents run as the user. */
+    /** The Workflow tools, on this tree's own Workflows: scripts run as in any session (the owner's tools they call run host-side, with the session's Allow prompt), agents run as the user. */
     workflows?: boolean;
     /** Facts, graph and skill search (the identity declares facts "on"). */
     facts?: boolean;
@@ -769,9 +769,8 @@ Workflows are available in this owner-bound session, with these limits:
 
 - A Workflow you start runs inside this session tree. Unless the deployment allows interaction across trees, you cannot read, change or answer another tree's Workflows.
 - Agent steps act as the signed-in user, with the same tool limits and approvals as this session. They never use the deployment's own credentials.
-- Script steps run in a sandbox with no network and no credentials: neither the deployment's own nor a user token. Scripts can call tools that act as the user (TOOLS_ACTING_AS_USER), gated by the same Allow prompt and approval as an agent step's call. The call runs outside the sandbox, and the script gets only the result. Any other credential tool fails with IDENTITY_USER_AUTH_UNAVAILABLE.
-- The deployment's step-kind policy can turn off script or agent steps in owner-bound sessions. A run that uses a step kind it turns off is refused, also after a restart.
-- If the worker cannot sandbox a script, the run is refused with IDENTITY_SCRIPT_SANDBOX_UNAVAILABLE. It never runs unsandboxed.`;
+- Script steps run as in any other session. A script gets neither a user token nor the deployment's credentials. It can call tools that act as the user (TOOLS_ACTING_AS_USER), gated by the same Allow prompt and approval as an agent step's call, and gets only the result. Any other tool that needs a credential fails with IDENTITY_USER_AUTH_UNAVAILABLE.
+- The deployment's step-kind policy can turn off script or agent steps in owner-bound sessions. A run that uses a step kind it turns off is refused, also after a restart.`;
 
 /** Stands in for the dropped sections, so the model neither offers nor promises a tool it does not have. */
 export function identitySessionUnavailableNote(offered?: IdentitySessionOfferedTools | null): string {

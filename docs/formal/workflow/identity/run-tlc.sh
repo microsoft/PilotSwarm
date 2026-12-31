@@ -14,8 +14,7 @@ failopen_creds|TRUE|FALSE|NoClusterCredsInIdentityTree|VIOLATED
 witness_NoLookupRefusal|FALSE|TRUE|NoLookupRefusal|VIOLATED
 witness_NoOwnerAgentStep|FALSE|TRUE|NoOwnerAgentStep|VIOLATED
 witness_NoRegularStep|FALSE|TRUE|NoRegularStep|VIOLATED
-witness_NoSandboxRefusal|FALSE|TRUE|NoSandboxRefusal|VIOLATED
-witness_NoSandboxedScript|FALSE|TRUE|NoSandboxedScript|VIOLATED
+witness_NoOwnerScript|FALSE|TRUE|NoOwnerScript|VIOLATED
 "
 fails=0
 while IFS='|' read -r n fo wr inv want; do

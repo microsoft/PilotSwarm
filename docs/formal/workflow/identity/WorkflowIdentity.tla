@@ -11,10 +11,10 @@
 (*    managed; otherwise IDENTITY_LOOKUP_UNAVAILABLE. A managed step under *)
 (*    a user Workflow is refused. Either user => the step runs Run-as-me:  *)
 (*    owner-tokens through the owner delegate only.                        *)
-(*  - script step: workflow/script-sandbox.ts classifyScriptIdentity and   *)
-(*    runtime.ts. Only an explicit managed answer runs with the worker     *)
-(*    env; user => scrubbed env in the sandbox, or                         *)
-(*    IDENTITY_SCRIPT_SANDBOX_UNAVAILABLE; anything else =>                *)
+(*  - script step: workflow/script-identity.ts classifyScriptIdentity and  *)
+(*    runtime.ts. The script itself holds no credential in any tree; creds *)
+(*    says as whom the tools it calls act. Only an explicit managed answer *)
+(*    uses the session's grant; user => the owner; anything else =>        *)
 (*    IDENTITY_LOOKUP_FAILED.                                              *)
 (* FailOpen = TRUE models the earlier "Workflow fail-open lookup" finding  *)
 (* (an unknown or failed lookup treated as regular) as a deliberate fault. *)
@@ -26,11 +26,11 @@ CONSTANTS FailOpen, WrongStepRow, MaxRuns
 Modes    == {"user", "managed"}
 Outcomes == {"ok", "fail", "missing", "unknown"}
 Steps    == {"agent", "script"}
-Creds    == {"cluster", "owner", "none"}
+Creds    == {"cluster", "owner"}
 
-VARIABLES rootMode, wfStarted, sandbox, ran, refused, runs
+VARIABLES rootMode, wfStarted, ran, refused, runs
 
-vars == <<rootMode, wfStarted, sandbox, ran, refused, runs>>
+vars == <<rootMode, wfStarted, ran, refused, runs>>
 
 \* What a lookup answers for a row whose stored mode is m.
 Observe(m, o) == IF o = "ok" THEN m ELSE o
@@ -41,7 +41,6 @@ Classify(obs) == IF FailOpen THEN (IF obs = "user" THEN "user" ELSE "managed") E
 Init ==
     /\ rootMode \in Modes
     /\ wfStarted = FALSE
-    /\ sandbox \in BOOLEAN
     /\ ran = {}
     /\ refused = {}
     /\ runs = 0
@@ -49,7 +48,7 @@ Init ==
 StartWorkflow ==
     /\ ~wfStarted
     /\ wfStarted' = TRUE
-    /\ UNCHANGED <<rootMode, sandbox, ran, refused, runs>>
+    /\ UNCHANGED <<rootMode, ran, refused, runs>>
 
 \* stepMode: the stored row of the agent step (inherited, or a wrong row under the fault).
 RunAgent(ow, oa, stepMode) ==
@@ -67,7 +66,7 @@ RunAgent(ow, oa, stepMode) ==
        ELSE IF w = "user" \/ a = "user"
          THEN /\ ran' = ran \cup {rec("owner", FALSE)} /\ UNCHANGED refused
        ELSE /\ ran' = ran \cup {rec("cluster", TRUE)} /\ UNCHANGED refused
-    /\ UNCHANGED <<rootMode, wfStarted, sandbox>>
+    /\ UNCHANGED <<rootMode, wfStarted>>
 
 RunScript(ow) ==
     LET w == Classify(Observe(rootMode, ow))
@@ -79,11 +78,9 @@ RunScript(ow) ==
     /\ IF w = "managed"
          THEN /\ ran' = ran \cup {rec("cluster", TRUE)} /\ UNCHANGED refused
        ELSE IF w = "user"
-         THEN IF sandbox
-                THEN /\ ran' = ran \cup {rec("none", FALSE)} /\ UNCHANGED refused
-                ELSE /\ refused' = refused \cup {"IDENTITY_SCRIPT_SANDBOX_UNAVAILABLE"} /\ UNCHANGED ran
+         THEN /\ ran' = ran \cup {rec("owner", FALSE)} /\ UNCHANGED refused
        ELSE /\ refused' = refused \cup {"IDENTITY_LOOKUP_FAILED"} /\ UNCHANGED ran
-    /\ UNCHANGED <<rootMode, wfStarted, sandbox>>
+    /\ UNCHANGED <<rootMode, wfStarted>>
 
 StepRows == IF WrongStepRow THEN Modes ELSE {rootMode}
 
@@ -95,7 +92,7 @@ Next ==
 Spec == Init /\ [][Next]_vars
 
 TypeOK ==
-    /\ rootMode \in Modes /\ wfStarted \in BOOLEAN /\ sandbox \in BOOLEAN
+    /\ rootMode \in Modes /\ wfStarted \in BOOLEAN
     /\ \A r \in ran : r.kind \in Steps /\ r.creds \in Creds
     /\ runs \in 0..MaxRuns
 
@@ -105,14 +102,12 @@ NoClusterCredsInIdentityTree == \A r \in ran : r.tree = "user" => r.creds # "clu
 \* A step that runs as regular (cluster env) had every lookup answer an explicit mode.
 LookupFailureNeverRegular == \A r \in ran : r.regular => r.lookupsOk
 
-\* An agent step in an identity tree acts only as the owner; a script there holds no credentials.
-IdentityStepsScoped == \A r \in ran : r.tree = "user" =>
-    (r.kind = "agent" => r.creds = "owner") /\ (r.kind = "script" => r.creds = "none")
+\* A step in an identity tree acts only as the owner.
+IdentityStepsScoped == \A r \in ran : r.tree = "user" => r.creds = "owner"
 
 \* Non-vacuity witnesses: each is EXPECTED to be violated (the behaviour is reachable).
 NoOwnerAgentStep    == ~(\E r \in ran : r.tree = "user" /\ r.kind = "agent" /\ r.creds = "owner")
-NoSandboxedScript   == ~(\E r \in ran : r.tree = "user" /\ r.kind = "script" /\ r.creds = "none")
+NoOwnerScript       == ~(\E r \in ran : r.tree = "user" /\ r.kind = "script" /\ r.creds = "owner")
 NoRegularStep       == ~(\E r \in ran : r.tree = "managed" /\ r.regular)
-NoSandboxRefusal    == "IDENTITY_SCRIPT_SANDBOX_UNAVAILABLE" \notin refused
 NoLookupRefusal     == "IDENTITY_LOOKUP_UNAVAILABLE" \notin refused
 =============================================================================

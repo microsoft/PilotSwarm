@@ -61,7 +61,7 @@ const KILL_GRACE_MS = 2_000;
 const START_TIMEOUT_MS = 30_000;
 const DEFAULT_PROTOCOL_VERSION = "2025-06-18";
 
-/** The only worker variables a host inherits (as a scrubbed Workflow script does). */
+/** The only worker variables a host inherits. */
 const HOST_INHERITED_ENV = ["PATH", "LANG", "LC_ALL", "TZ"] as const;
 /** Credential families of the worker's environment: never passed to a host, whatever the server's env names them. */
 const HOST_ENV_LEAK_PATTERN = /^(AZURE_|AWS_|GOOGLE_|GCE_|ARM_|MSI|IDENTITY_|KUBE|PG|DATABASE_URL|COPILOT_|GITHUB_|GH_|ACTIONS_|SSH_|NPM_TOKEN)/i;

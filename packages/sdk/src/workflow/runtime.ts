@@ -93,9 +93,8 @@ import { isCallOfWorkflowScript } from "../tools-sandbox-routing.js";
 import type { WorkflowStepOfCall } from "../tools-sandbox-journal.js";
 import { isToolsSandboxError, isToolsSandboxProviderError } from "../tools-sandbox.js";
 import {
-    classifyScriptIdentity, CREDENTIAL_REQUEST_UNSUPPORTED_MESSAGE, IDENTITY_LOOKUP_FAILED, IDENTITY_USER_AUTH_UNAVAILABLE_MESSAGE, identityToolDeniedMessage,
-    looksLikeCredentialTool, SCRIPT_CREDENTIAL_TOOL, scriptIdentityLookupFailedMessage, ScriptSandboxUnavailableError, scriptToolError,
-} from "./script-sandbox.js";
+    classifyScriptIdentity, IDENTITY_LOOKUP_FAILED, identityToolDeniedMessage, scriptIdentityLookupFailedMessage, scriptToolError,
+} from "./script-identity.js";
 import { TYPED_INPUT_REFUSALS } from "./authority.js";
 import {
     MESSAGE_SENT,
@@ -4459,17 +4458,17 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         // admitted under an older policy (before a restart, a worker roll or a changed setting) never starts its effect.
         const identityRefusal = await effectIdentityRefusalOf(run, node);
         if (identityRefusal) return { kind: "result", result: identityRefusal };
-        // Scripts run in identity session trees too, but never with the worker's credentials. Each
-        // run (however it was started, resumed, woken or recovered) is classified here, before its tool grant is read, its
-        // entry is stored or any process starts: an explicit "default" answer, as always; "user" (an identity tree), credential-
-        // scrubbed (runner.ts, script-sandbox.ts) with no tools; anything else, no answer or a failed lookup refuses this run only.
+        // A script runs the same way for every identity (runner.ts); the tools it calls depend on it. Each run (however it
+        // was started, resumed, woken or recovered) is classified here, before its tool grant is read, its entry is stored or
+        // any process starts: "default", the session's grant; "user" (an owner-bound tree), tools that act as the owner;
+        // anything else, no answer or a failed lookup refuses this run only.
         const identityClass = await classifyScriptIdentity(deps.catalog, run.workflowSessionId);
         if (identityClass.kind === "refused") return { kind: "result", result: runtimeError("unavailable", identityClass.message) };
-        const scrubbed = identityClass.kind === "user";
+        const ownerBound = identityClass.kind === "user";
         // Everything the script needs is prepared before its entry, so the
-        // entry decision and the process start are one step (store.enterScript). An identity-tree script gets no tool, so
-        // its grant is not read.
-        const binding = scrubbed ? null : await deps.resolveToolBinding(run.workflowSessionId);
+        // entry decision and the process start are one step (store.enterScript). A script in an owner-bound tree has no
+        // grant (identity-script-tools.ts decides each call), so none is read.
+        const binding = ownerBound ? null : await deps.resolveToolBinding(run.workflowSessionId);
         // The script's tool executor, opened at its first tool call (once, whatever calls race to it), and the means to stop
         // an opening, or a call waiting for its turn on the workflow's shared tool session, when the script ends (RT-2,
         // VR-1..3, E1b).
@@ -4568,11 +4567,8 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
             if (now.attempt > attempts) superseded = true;
             if (!now.pending || now.attempt !== sandboxAttempt.attempt) throw new Error("This attempt of the script is over; its tool call did not run.");
         };
-        // An identity-tree script's tool call is refused before any tool executor or child_workflows is reached: a
-        // credential request needs user auth, which does not exist yet (never the worker's identity); any other tool is not
-        // available to it yet (the identity tool executor cannot open Workflow bindings).
-        const identityToolRefusal = (name: string): Error => scriptToolError(looksLikeCredentialTool(name)
-            ? IDENTITY_USER_AUTH_UNAVAILABLE_MESSAGE : identityToolDeniedMessage(name));
+        // A tool call of a script in an owner-bound tree never reaches the session's tool executor or child_workflows.
+        const identityToolRefusal = (name: string): Error => scriptToolError(identityToolDeniedMessage(name));
         /** Defense in depth: classified again where a tool session or child_workflows would be opened. */
         const recheckIdentity = async (name: string): Promise<void> => {
             const now = await classifyScriptIdentity(deps.catalog, run.workflowSessionId);
@@ -4582,10 +4578,7 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         let identityCaller: ReturnType<typeof createIdentityScriptToolCaller> | null = null;
         const runTool = async (call: ScriptToolCall): Promise<unknown> => {
             if (scriptToolsSandbox) await atDoor();
-            if (call.name === SCRIPT_CREDENTIAL_TOOL) {
-                throw scriptToolError(scrubbed ? IDENTITY_USER_AUTH_UNAVAILABLE_MESSAGE : CREDENTIAL_REQUEST_UNSUPPORTED_MESSAGE);
-            }
-            if (scrubbed) {
+            if (ownerBound) {
                 // identityToolRoute decides each call. A delegated tool runs host-side as the owner and a
                 // display-only canvas tool runs host-side through the canvas handlers (never in a test run); the token
                 // stays on the host and only the result reaches the script. Every other tool is refused with coded text.
@@ -4758,9 +4751,8 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
                     scriptToolsSandbox = { kind: resolvedSb.kind, supportsScripts: resolvedSb.supportsScripts };
                 }
             }
-            if (scrubbed && scriptToolsSandbox) {
-                // An owner-bound session takes no sandbox (client.ts refuses it): its scripts run only behind this worker's
-                // own isolation, never with whatever identity a sandbox has.
+            if (ownerBound && scriptToolsSandbox) {
+                // An owner-bound session takes no sandbox (client.ts refuses it): a sandbox has an identity of its own.
                 return { kind: "result", result: runtimeError("unavailable", OWNER_BOUND_SANDBOX_REFUSED_MESSAGE, { code: OWNER_BOUND_SANDBOX_REFUSED }) };
             }
             const { openScriptSandbox } = deps;
@@ -4843,7 +4835,6 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
                 })).entered,
                 cancelTools: async () => { tools.stop.abort(); if (tools.executor) await tools.executor.close(); },
                 isCancelled: () => actx.isCancelled() || decidedElsewhere || superseded || Boolean(refusal.pending),
-                ...(scrubbed ? { credentialScrub: true } : {}),
             });
             if (inSandbox && (ran.resultSource === "timeout" || ran.resultSource === "cancelled") && !decidedElsewhere && !superseded && !refusal.pending) {
                 inSandbox.stopped = { kind: "result", result: scriptResult(node, run, ir, ran) };
@@ -4874,8 +4865,6 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
                     return { kind: "wait" };
                 }
             }
-            // A scrubbed run that cannot be isolated is refused (this run only; the next is classified again).
-            if (error instanceof ScriptSandboxUnavailableError) return { kind: "result", result: runtimeError("unavailable", error.message) };
             return { kind: "result", result: runtimeError("execution_failed", workflowErrorMessage(error)) };
         } finally {
             scriptDone = true;

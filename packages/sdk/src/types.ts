@@ -1131,7 +1131,7 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
     identityPrincipal?: { displayName?: string | null; email?: string | null };
     /** @internal owner-bound tree with display-only canvases on its own sessions: draw, update, read and show canvas. */
     identityTreeCanvas?: boolean;
-    /** @internal owner-bound tree that runs its own Workflows: agent steps inherit owner-bound identities, script steps run sandboxed with no credentials. */
+    /** @internal owner-bound tree that runs its own Workflows: agent steps inherit owner-bound identities, and the tools a script step calls act as the owner. */
     identityTreeWorkflows?: boolean;
     /** @internal owner-bound tree whose facts, graph and skill-search tools run (the identity's policy.features.facts). Unset: off (identityTreeSettingFlags). */
     identityTreeFacts?: boolean;

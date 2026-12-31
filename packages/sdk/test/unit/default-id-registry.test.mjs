@@ -24,7 +24,7 @@ import * as mcpLoader from "../../dist/mcp-loader.js";
 import * as stepKinds from "../../dist/workflow/step-kind-policy.js";
 import { PilotSwarmClient } from "../../dist/client.js";
 import { SessionManager } from "../../dist/session-manager.js";
-import { classifyScriptIdentity } from "../../dist/workflow/script-sandbox.js";
+import { classifyScriptIdentity } from "../../dist/workflow/script-identity.js";
 import { sessionIdentityMode } from "../../dist/regen-worker.js";
 import { canvasIdentityClass } from "../../dist/canvas-operations.js";
 import { compileWorkflow } from "../../dist/workflow/compiler.js";
