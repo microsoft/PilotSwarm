@@ -669,3 +669,40 @@ test("PromptComposer shrinks a restored 3-row soft-wrapped draft back to 1 row, 
     ctx.growInput(true);
     assert.equal(zeroCollapses, collapsesAfterEmpty + 1, "changing theme/font/touchScale invalidates empty height cache");
 });
+
+test("Graphite selected rows and Clay toolbar hover maintain perceptible surface and border contrast", async () => {
+    const fs = await import("node:fs");
+    const { getTheme } = await import("../src/themes/index.js");
+    const css = fs.readFileSync(new URL("../../../web/src/index.css", import.meta.url), "utf8");
+
+    const hexToRgb = (hex) => {
+        const clean = hex.replace(/^#/, "");
+        return [0, 2, 4].map((i) => parseInt(clean.slice(i, i + 2), 16));
+    };
+    const channelDelta = (a, b) => {
+        const ra = hexToRgb(a);
+        const rb = hexToRgb(b);
+        return Math.max(...ra.map((v, idx) => Math.abs(v - rb[idx])));
+    };
+
+    const graphite = getTheme("graphite");
+    assert.ok(
+        channelDelta(graphite.page.modalSelectedBackground, graphite.page.modalBackground) >= 24,
+        `Graphite modalSelectedBackground (${graphite.page.modalSelectedBackground}) must step clearly above modalBackground (${graphite.page.modalBackground})`,
+    );
+    assert.ok(
+        channelDelta(graphite.page.modalSelectedBorder, graphite.page.modalBorder) >= 60,
+        `Graphite modalSelectedBorder (${graphite.page.modalSelectedBorder}) must step clearly above modalBorder (${graphite.page.modalBorder})`,
+    );
+    assert.match(
+        css,
+        /:root\[data-ps-theme="graphite"\]\s+\.ps-list-button\.is-selected\s*\{[^}]*border-color:\s*#[7-9a-f][0-9a-f]{5}/i,
+        "Graphite .ps-list-button.is-selected must keep a visible high-contrast border",
+    );
+    assert.match(
+        css,
+        /:root\[data-ps-theme="clay"\]\s+\.ps-toolbar-button:hover:not\(:disabled\)\s*\{[^}]*background:\s*#d[0-9a-f]{5};[^}]*border-color:\s*#[9ab][0-9a-f]{5}/is,
+        "Clay .ps-toolbar-button:hover must darken clearly against #efede4 paper header with a distinct border",
+    );
+});
+

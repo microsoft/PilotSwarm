@@ -14777,25 +14777,44 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   color: #d4d4d4;
 }
 :root[data-ps-theme="graphite"] .ps-toolbar-button:hover:not(:disabled) {
-  background: #2a2a2a;
-  border-color: #333333;
+  background: #2e2e2e;
+  border-color: #424242;
   color: #ffffff;
 }
 :root[data-ps-theme="graphite"] .ps-toolbar-button.is-active {
-  background: #303030;
-  border-color: #404040;
+  background: #3b3b3b;
+  border-color: #6b6b6b;
   color: #ffffff;
-  box-shadow: none;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+:root[data-ps-theme="graphite"] .ps-toolbar-button.is-active:hover:not(:disabled) {
+  background: #444444;
+  border-color: #828282;
+  color: #ffffff;
 }
 
-/* Session list: rounded rows, a grey pill for the selected one. */
+/* Session list & modal pickers: rounded rows with crisp selected contrast. */
 :root[data-ps-theme="graphite"] .ps-session-list-button { border-radius: 8px; }
-:root[data-ps-theme="graphite"] .ps-session-pane .ps-session-list-button:hover { background: #262626; }
-:root[data-ps-theme="graphite"] .ps-list-button.is-selected,
+:root[data-ps-theme="graphite"] .ps-session-pane .ps-session-list-button:hover { background: #2c2c2c; }
+:root[data-ps-theme="graphite"] .ps-list-button.is-selected {
+  background: #444444;
+  border-color: #8c8c8c;
+  color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+:root[data-ps-theme="graphite"] .ps-list-button.is-selected .ps-line span {
+  background-color: transparent !important;
+}
 :root[data-ps-theme="graphite"] .ps-session-pane .ps-session-list-button.is-selected {
-  background: #303030;
-  border-color: transparent;
-  box-shadow: none;
+  background: #3f3f3f;
+  border-color: #787878;
+  color: #ffffff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+:root[data-ps-theme="graphite"] .ps-list-button.is-selected:hover:not(:disabled),
+:root[data-ps-theme="graphite"] .ps-session-pane .ps-session-list-button.is-selected:hover {
+  background: #4b4b4b;
+  border-color: #9e9e9e;
 }
 
 /* Transcript: room between lines. */
@@ -14990,20 +15009,26 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   color: #3d3c38;
 }
 :root[data-ps-theme="clay"] .ps-toolbar-button:hover:not(:disabled) {
-  background: #e9e5d9;
-  border-color: #dedbd0;
-  color: #1f1e1d;
+  background: #dad2bf;
+  border-color: #b2a790;
+  color: #141312;
+  box-shadow: 0 1px 2px rgba(31, 30, 29, 0.08);
 }
 :root[data-ps-theme="clay"] .ps-toolbar-button.is-active {
-  background: #e6e1d3;
-  border-color: #d7d2c4;
+  background: #e4decb;
+  border-color: #cbc3b0;
   color: #1f1e1d;
   box-shadow: none;
+}
+:root[data-ps-theme="clay"] .ps-toolbar-button.is-active:hover:not(:disabled) {
+  background: #d3cab5;
+  border-color: #a69b83;
+  color: #141312;
 }
 
 /* Session list: rounded rows, a beige pill for the selected one. */
 :root[data-ps-theme="clay"] .ps-session-list-button { border-radius: 8px; }
-:root[data-ps-theme="clay"] .ps-session-pane .ps-session-list-button:hover { background: #f1eee6; }
+:root[data-ps-theme="clay"] .ps-session-pane .ps-session-list-button:hover { background: #eae5d8; }
 :root[data-ps-theme="clay"] .ps-list-button.is-selected,
 :root[data-ps-theme="clay"] .ps-session-pane .ps-session-list-button.is-selected {
   background: #e9e5d9;
