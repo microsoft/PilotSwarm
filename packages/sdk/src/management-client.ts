@@ -71,12 +71,16 @@ import {
     ToolsSandboxError,
     assertSandboxedSessionHost,
     isToolsSandboxError,
+    isToolsSandboxProviderError,
+    validateToolsSandboxProfile,
     type AdminContribution,
     type ToolsSandboxHostExtensions,
+    type ToolsSandboxOwnFolder,
     type ToolsSandboxProvider,
     type ToolsSandboxSelection,
 } from "./tools-sandbox.js";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
 import { ToolsSandboxProviderRegistry, raceWithTimeoutAndSignal } from "./null-tools-sandbox.js";
 import { askForEndOfProgram } from "./tools-sandbox-cleanup.js";
 import { NULL_TOOLS_SANDBOX_PROVIDER_ID, TOOLS_SANDBOX_SESSION_OVER_MESSAGE, OLD_SANDBOX_FOLDERS_MESSAGE, SHARED_SANDBOX_FOLDERS_MESSAGE, buildToolsSandboxCatalogRef, foldersBusyMessage } from "./tools-sandbox.js";
@@ -88,7 +92,7 @@ import {
 import { computeToolsSandboxCatalogDigest } from "./tools-sandbox-routing.js";
 import { workerPathToWindowsSandboxPath } from "./tools-sandbox-windows-path.js";
 import { describeWorkspaceForSandbox, foldersOfPod, normalizeWorkspaceSandboxOwner, onlyOptionalFoldersDiffer, refuseManagedHomeSubFolder, sandboxFoldersRevision, startedWithoutFolders, workspaceFolderRefs } from "./tools-sandbox-workspace.js";
-import type { PgSessionCatalog } from "./cms.js";
+import type { PgSessionCatalog, ToolsSandboxRow } from "./cms.js";
 import { AdminContributionRegistry } from "./tools-sandbox-admin.js";
 import {
     CatalogToolsSandboxManagementStore,
@@ -137,12 +141,16 @@ import { CANVAS_SLOT_ERROR, isCanvasSlot } from "../api/src/canvas-slots.js";
 import { askSandboxDefaultFolders } from "./session-folders.js";
 import { hasSandboxFolders, namesNoDefaultFolder, readDefaultsRecord, sandboxDefaultsRecord, workspaceDefaultsTarget } from "./workspace.js";
 import {
+    DEFAULT_FILE_CALL_WAIT_MS,
     DEFAULT_WORKSPACE_FILE_MAX_BYTES,
+    DEFAULT_WORKSPACE_FILE_TIMEOUT_MS,
+    SANDBOX_LOOK_OP,
     WORKSPACE_FILE_ERROR_CODES,
     WORKSPACE_FILE_OPS,
     WORKSPACE_FILES_CHANGED_EVENT,
     WORKSPACE_FILES_CHANGING_EVENT,
     type WorkspaceFileChange,
+    acquireFileCallSlot,
     checkWorkspaceFilePath,
     folderAccessOf,
     isReadOnlyPath,
@@ -178,6 +186,7 @@ import {
 } from "./canvas-workspace.js";
 import { extractCanvasAppManifest } from "./canvas-app-manifest.js";
 import { workspaceGit } from "./workspace-git.js";
+import { SANDBOX_ASLEEP_MESSAGE, SANDBOX_SESSION_OVER_MESSAGE, SANDBOX_STARTING_MESSAGE, SandboxFolderReader, ownFolderId } from "./tools-sandbox-files.js";
 import { canvasArtifactFilename, latestCanvasEventData } from "./canvas-support.js";
 import type {
     SessionCatalog, SessionRow, TopEventEmitterRow, AgentPackageSelector, AgentPrincipal,
@@ -448,6 +457,18 @@ function clampInteger(value: number | undefined, defaultValue: number, min: numb
 const FOLDERS_TO_SHOW_CACHE_MS = 5_000;
 const FOLDERS_TO_SHOW_KEPT_MS = 60_000;
 const FOLDERS_TO_SHOW_TIMEOUT_MS = 3_000;
+const OWN_FOLDERS_CACHE_MS = 30_000;
+const OWN_FOLDERS_KEPT_MS = 60_000;
+const OWN_FOLDERS_TIMEOUT_MS = 3_000;
+
+/** `unavailable`: what the tab says about the folder now. `checkout`: the path of the clone, when the session stands in a folder of it. */
+type PlaceInSandbox = ToolsSandboxOwnFolder & { unavailable?: string; checkout?: string | null };
+
+/** The place in the sandbox of a folder of the session whose files are there. */
+function placeInSandbox(folders: readonly WorkspaceFileFolder[], id: unknown): PlaceInSandbox | undefined {
+    const folder = folders.find((one) => one.id === id && one.inSandbox && !one.id.startsWith(ownFolderId("")));
+    return folder?.base ? { name: folder.role === "working" ? "working" : folder.name, path: folder.base, ...(folder.unavailable ? { unavailable: folder.unavailable } : {}) } : undefined;
+}
 
 const missingFoldersOf = (specs: readonly WorkspaceSandboxFolderSpec[]): Pick<SessionWorkspaceSandboxProjection, "missing"> => (specs.length === 0 ? {} : {
     missing: [...new Map(specs.map((spec) => [spec.name, spec])).values()].map((spec) => ({ name: spec.name, root: spec.root, ...(spec.folder ? { folder: spec.folder } : {}), ...(spec.home ? { home: true as const } : {}) })),
@@ -1255,6 +1276,8 @@ export class PilotSwarmManagementClient {
      * session delete, or new lifetime).
      */
     private static readonly SANDBOX_DESCRIBE_CACHE_TTL_MS = 5_000;
+    /** For each sandbox provider, the own folders of its profiles. */
+    private readonly _ownFolders = new Map<string, { askedAt: number; answer: Promise<{ at: number; folders: ReadonlyMap<string, readonly ToolsSandboxOwnFolder[]> }> }>();
     private readonly _foldersToShow = new Map<string, { askedAt: number; answer: Promise<{ at: number; folders: WorkspaceFolderToShow[] }> }>();
     private readonly _sandboxDescribeCache = new Map<string, {
         sandboxId: string;
@@ -3790,7 +3813,7 @@ export class PilotSwarmManagementClient {
         this._ensureStarted();
         const read: { lifetimeId?: string | null } = {};
         const { view } = await this._getSessionWorkspaceWithSandbox(sessionId, read);
-        return this._withFoldersToShow(sessionId, view, read.lifetimeId);
+        return this._withOwnFolders(sessionId, await this._withFoldersToShow(sessionId, view, read.lifetimeId), read.lifetimeId);
     }
 
     /**
@@ -3827,6 +3850,157 @@ export class PilotSwarmManagementClient {
         }
         const { folders: shown } = await known.answer;
         return shown.length > 0 ? { ...view, sandboxProjection: { ...projection, shown } } : view;
+    }
+
+    /**
+     * The sandbox of the session, for a look at its own files. Null when there is none, when it is over, or when the session with this
+     * ID is not the one of `lifetimeId` any more. An old binding stays in the table, so it is the one of the session as it is now.
+     */
+    private async _sandboxToLookInto(sessionId: string, lifetimeId: string): Promise<ToolsSandboxRow | null> {
+        const catalog = this._catalog as unknown as PgSessionCatalog | null;
+        if (typeof catalog?.getSessionSandboxBinding !== "function" || typeof catalog.getToolsSandbox !== "function") return null;
+        const binding = await catalog.getSessionSandboxBinding(sessionId);
+        if (!binding?.sandboxId || binding.lifetimeId !== lifetimeId || binding.membershipState !== "active") return null;
+        const sandbox = await catalog.getToolsSandbox(binding.sandboxId);
+        return !sandbox || sandbox.overAt || sandbox.computeState === "deleting" || sandbox.computeState === "deleted" ? null : sandbox;
+    }
+
+    /** The lifetime for which the web server checked the access. Undefined for a caller in this process, who has no such check. */
+    private _allowedLifetime(sessionId: string): string | undefined {
+        const access = this._portalAccessHintStorage?.getStore?.();
+        return access?.sessionId === sessionId ? access.lifetimeId ?? undefined : undefined;
+    }
+
+    /** The own folders of a profile. A provider without `files` has none. An answer is kept for half a minute, and for one when the next one fails. */
+    private async _ownFoldersOf({ providerId, profileId }: { providerId: string; profileId: string }): Promise<readonly ToolsSandboxOwnFolder[]> {
+        const provider = this._toolsSandboxProviderRegistry.get(providerId);
+        if (!provider?.files) return [];
+        const now = Date.now();
+        let known = this._ownFolders.get(providerId);
+        if (!known || now - known.askedAt >= OWN_FOLDERS_CACHE_MS) {
+            const before = known?.answer;
+            known = {
+                askedAt: now,
+                answer: raceWithTimeoutAndSignal(() => provider.listProfiles(), {
+                    timeoutMs: OWN_FOLDERS_TIMEOUT_MS, makeTimeoutError: () => new Error("the sandbox provider gave no answer about its profiles"),
+                }).then((profiles) => ({ at: now, folders: new Map(profiles.map((raw) => {
+                    const { profileId: id, ownFolders = [] } = validateToolsSandboxProfile(raw);
+                    return [id, ownFolders] as const;
+                })) })).catch(async () => {
+                    return (await before) ?? { at: 0, folders: new Map() };
+                }),
+            };
+            this._ownFolders.set(providerId, known);
+        }
+        const { at, folders } = await known.answer;
+        // Looked at for each use: time passes also while an answer is kept.
+        return Date.now() - at < OWN_FOLDERS_KEPT_MS ? folders.get(profileId) ?? [] : [];
+    }
+
+    /**
+     * Adds what is only in the sandbox (ToolsSandboxProfile.ownFolders and ToolsSandboxFiles.workspaceRoots). Only for a caller with access to the files, who
+     * has a projection. This starts nothing and asks the sandbox nothing.
+     */
+    private async _withOwnFolders(sessionId: string, view: SessionWorkspaceView, lifetimeId: string | null | undefined): Promise<SessionWorkspaceView> {
+        if (!view.sandboxProjection || !lifetimeId || !this._toolsSandboxProviderRegistry?.listProviders().some((provider) => provider.files)) return view;
+        const allowed = this._allowedLifetime(sessionId);
+        // The session or its sandbox is another one now. The folder of this host must not take the place of the one in the sandbox, not even for this one answer.
+        // The view can be about a sandbox of any provider, so the roots of all count.
+        const rootsOfAll = this._toolsSandboxProviderRegistry.listProviders().flatMap((provider) => provider.files?.workspaceRoots ?? []);
+        const changed = (unavailable = "The sandbox of this session changes now. Refresh in a moment.", roots: readonly string[] = rootsOfAll): SessionWorkspaceView => {
+            return roots.length === 0 ? view : { ...view, sandboxProjection: {
+                ...view.sandboxProjection!, filesInSandbox: { roots, note: "the agent works here, read-only", instance: "", unavailable },
+            } };
+        };
+        if (allowed && allowed !== lifetimeId) return changed();
+        const before = await this._sandboxToLookInto(sessionId, lifetimeId);
+        if (!before) {
+            // The session is over, or it left the sandbox after the projection was made.
+            const catalog = this._catalog as unknown as PgSessionCatalog;
+            const binding = await catalog.getSessionSandboxBinding?.(sessionId);
+            const last = binding?.sandboxId ? await catalog.getToolsSandbox(binding.sandboxId) : null;
+            if (last?.overAt && binding!.lifetimeId === lifetimeId) {
+                // A provider that mounts the clone itself has its files here, also when the session is over. So only its own roots count.
+                return changed(SANDBOX_SESSION_OVER_MESSAGE, this._toolsSandboxProviderRegistry.get(last.providerId)?.files?.workspaceRoots ?? []);
+            }
+            return changed();
+        }
+        const folders = await this._ownFoldersOf(before);
+        // This needs no answer of the provider. A question that fails would show the folder of this host, where nobody works.
+        const roots = this._toolsSandboxProviderRegistry.get(before.providerId)?.files?.workspaceRoots ?? [];
+        if (folders.length + roots.length === 0) return view;
+        // The provider can need a moment for its profiles, and the session can leave the sandbox meanwhile.
+        const sandbox = await this._sandboxToLookInto(sessionId, lifetimeId);
+        if (!sandbox || sandbox.sandboxId !== before.sandboxId) return changed();
+        const note = `in the sandbox, read-only${sandbox.lifetime === "shared" ? ", shared by your sessions there" : ""}`;
+        const instance = createHash("sha256").update(JSON.stringify([sessionId, lifetimeId, sandbox.sandboxId])).digest("hex").slice(0, 16);
+        const state = sandbox.computeState === "running" ? {}
+            : sandbox.computeState === "starting" ? { unavailable: SANDBOX_STARTING_MESSAGE } : { unavailable: SANDBOX_ASLEEP_MESSAGE, asleep: true as const };
+        // A host can say "not shown yet" about the same folder. That is not true any more. Such an entry has no root: with one, it is another folder.
+        const shown = view.sandboxProjection.shown?.filter(({ name, root, unavailable }) => root || !unavailable || !folders.some((folder) => folder.name === name));
+        return { ...view, sandboxProjection: {
+            ...view.sandboxProjection, ...(shown ? { shown } : {}), own: folders.map(({ name, path }) => ({ name, path, note, instance, ...state })),
+            ...(roots.length > 0 ? { filesInSandbox: { roots, note: "the agent works here, read-only", instance, ...state } } : {}),
+        } };
+    }
+
+    /**
+     * One call of the Workspace tab in a folder that is only in the sandbox. It is no command: nothing is recorded, no lease is
+     * taken, a sandbox that sleeps goes on sleeping, and one that is awake does not stay awake longer.
+     *
+     * The access was checked before, for one lifetime of the session. So the answer goes out only if the session, its sandbox and
+     * the start are still the same after the read. All else, also an error that says something about a file, is withheld.
+     *
+     * `place`: a folder of the session whose files are in the sandbox. Without it, `call.folder` names an own folder of the profile.
+     */
+    private async _lookIntoSandbox(sessionId: string, call: Record<string, unknown>, config: WorkspaceFilesConfig, signal?: AbortSignal, place?: PlaceInSandbox): Promise<Record<string, any>> {
+        const codes = WORKSPACE_FILE_ERROR_CODES;
+        const isGit = call.op === "git";
+        if (isGit && (call.what === "checkout" || call.what === "restore")) {
+            throw workspaceFileError(codes.READ_ONLY, "this folder is in the sandbox, and only its agent changes it");
+        }
+        // One end for the whole request: the wait for its turn, the checks and the read. A late answer goes nowhere.
+        const endsAt = Date.now() + (config.timeoutMs ?? DEFAULT_WORKSPACE_FILE_TIMEOUT_MS);
+        const left = () => Math.max(1, endsAt - Date.now());
+        const release = await acquireFileCallSlot(call.op === "read" ? "read" : SANDBOX_LOOK_OP, Math.min(config.queueWaitMs ?? DEFAULT_FILE_CALL_WAIT_MS, left()));
+        try {
+            return await raceWithTimeoutAndSignal((within) => this._readFromSandbox(sessionId, call, { ...config, endsAt }, within, place), {
+                timeoutMs: left(), ...(signal ? { signal } : {}), makeTimeoutError: () => workspaceFileError(codes.TIMEOUT, "the sandbox gave no answer in time"),
+            });
+        } finally {
+            release();
+        }
+    }
+
+    private async _readFromSandbox(sessionId: string, call: Record<string, unknown>, config: WorkspaceFilesConfig & { endsAt: number }, signal: AbortSignal, place?: PlaceInSandbox): Promise<Record<string, any>> {
+        const codes = WORKSPACE_FILE_ERROR_CODES;
+        const isGit = call.op === "git";
+        const unknown = () => workspaceFileError(codes.FOLDER_UNKNOWN, `the session has no folder "${String(call.folder)}"`);
+        const lifetimeId = this._allowedLifetime(sessionId) ?? (await (this._catalog as unknown as PgSessionCatalog).getSessionSandboxBinding?.(sessionId))?.lifetimeId;
+        const sandbox = lifetimeId ? await this._sandboxToLookInto(sessionId, lifetimeId) : null;
+        const folder = place ? { name: place.name, path: place.path } : (sandbox && (await this._ownFoldersOf(sandbox)).find(({ name }) => ownFolderId(name) === call.folder));
+        const files = sandbox && this._toolsSandboxProviderRegistry.get(sandbox.providerId)?.files;
+        if (!lifetimeId || !sandbox || !folder || !files) throw place?.unavailable ? workspaceFileError(codes.FOLDER_UNKNOWN, place.unavailable) : unknown();
+        const asleep = (state: string) => {
+            const reason = state === "starting" ? SANDBOX_STARTING_MESSAGE : SANDBOX_ASLEEP_MESSAGE;
+            if (!isGit) throw workspaceFileError(codes.ASLEEP, reason);
+            return call.what === "repos" ? { top: false, repos: [], truncated: false, unavailable: true } : { repo: true, computeStopped: true, available: false, reason };
+        };
+        const { sandboxId, allocationId, providerId, profileId, profileRevision, ownerId, lifetime } = sandbox;
+        if (sandbox.computeState !== "running" || !allocationId) return asleep(sandbox.computeState);
+        signal.throwIfAborted();
+        const reader = new SandboxFolderReader({ files, folder, ...(place?.checkout ? { checkout: { name: place.name, path: place.checkout } } : {}), binding: { sandboxId, allocationId, providerId, profileId, profileRevision, ownerId, lifetime } }, config, signal);
+        const read = await (isGit ? reader.git(call) : reader.call(call)).then((answer) => ({ answer }), (error) => ({ error }));
+
+        const now = await this._sandboxToLookInto(sessionId, lifetimeId);
+        if (!now || now.sandboxId !== sandboxId || now.ownerId !== ownerId) throw unknown();
+        if (now.computeState !== "running") return asleep(now.computeState);
+        if (now.allocationId !== allocationId) throw workspaceFileError(codes.BUSY, "the sandbox started again meanwhile; try again");
+        if ("answer" in read) return read.answer;
+        if ((read.error as any)?.code === codes.ASLEEP) {
+            throw workspaceFileError(codes.BUSY, "the sandbox does not answer, and may have stopped by itself. Try again, or restart the sandbox");
+        }
+        throw isToolsSandboxProviderError(read.error) ? workspaceFileError(codes.BUSY, "the sandbox gave no answer; try again") : read.error;
     }
 
     private async _askFoldersToShow(provider: WorkspaceProvider, sessionId: string, lifetimeId: string, sandboxId: string): Promise<WorkspaceFolderToShow[]> {
@@ -4836,8 +5010,8 @@ export class PilotSwarmManagementClient {
         const windows = view.sandboxProjection?.sandboxOs === "windows";
         const git = gitConfigured && !windows && view.sandboxProjection?.commandsUnavailable !== true;
         const folders = workspaceFileFolders(view, config).map((folder) => {
-            if (folder.shown) folder = { ...folder, git: gitConfigured };
-            if (!folder.available) return folder;
+            if (folder.shown || folder.inSandbox) folder = { ...folder, git: gitConfigured };
+            if (!folder.available || folder.inSandbox) return folder;
             const { base } = resolveWorkspaceFileFolder([folder], folder.id, config);
             return { ...folder, base, ...(windows && !folder.shown ? { displayPath: workerPathToWindowsSandboxPath(base) } : {}) };
         });
@@ -5070,7 +5244,11 @@ export class PilotSwarmManagementClient {
         if (sandboxKind !== "null") assertSandboxedSessionHost();
         const read: { lifetimeId?: string | null } = {};
         const { view, sandboxWorkspace, computeState } = await this._getSessionWorkspaceWithSandbox(sessionId, read);
-        return { sandboxKind, workspaceView: await this._withFoldersToShow(sessionId, view, read.lifetimeId), sandboxWorkspace, computeState };
+        // The access was checked for another session with this ID, so no file of the one that is there now goes out, also when it has no sandbox.
+        const allowed = this._allowedLifetime(sessionId);
+        if (allowed && read.lifetimeId && allowed !== read.lifetimeId) throw workspaceFileError(WORKSPACE_FILE_ERROR_CODES.BUSY, "the session was made again meanwhile; try again");
+        const workspaceView = await this._withOwnFolders(sessionId, await this._withFoldersToShow(sessionId, view, read.lifetimeId), read.lifetimeId);
+        return { sandboxKind, workspaceView, sandboxWorkspace, computeState };
     }
 
     async sessionWorkspaceFiles(
@@ -5083,6 +5261,12 @@ export class PilotSwarmManagementClient {
         const codes = WORKSPACE_FILE_ERROR_CODES;
         if (!config) throw workspaceFileError(codes.DISABLED, "workspace files are not set up here (PORTAL_WORKSPACE_ROOTS)");
         const op = (call as any)?.op;
+        if (String((call as any)?.folder ?? "").startsWith(ownFolderId("")) && (op === "git" || (WORKSPACE_FILE_OPS as readonly string[]).includes(op))) {
+            if (op === "git" && !this.config.canvasCommands?.allow?.includes("git")) return { repo: false, enabled: false };
+            // The same people as for each other folder of the session.
+            await this._resolvePortalSessionSandbox(sessionId, { requireWritable: false });
+            return this._lookIntoSandbox(sessionId, call as any, config, options?.signal);
+        }
         if (op === "git") return this._sessionWorkspaceGit(sessionId, call as any, config, options?.signal);
         if (!(WORKSPACE_FILE_OPS as readonly string[]).includes(op)) {
             throw workspaceFileError(codes.PATH_INVALID, `unknown workspace file call "${String(op)}"`);
@@ -5092,6 +5276,9 @@ export class PilotSwarmManagementClient {
             checkSandbox: true,
             requireWritable: isMutating,
         });
+        const folders = workspaceFileFolders(workspaceView, config);
+        const inSandbox = placeInSandbox(folders, (call as any).folder);
+        if (inSandbox) return this._lookIntoSandbox(sessionId, call as any, config, options?.signal, inSandbox);
         // Refuse managed writes while the projection is stale or unavailable.
         if (isMutating && sandboxKind !== "null"
             && (workspaceView.sandboxProjection?.stale === true || workspaceView.sandboxProjection?.commandsUnavailable === true)) {
@@ -5102,7 +5289,6 @@ export class PilotSwarmManagementClient {
                     || "Workspace provider is unavailable; writes are disabled until sandbox workspace verification succeeds.",
             });
         }
-        const folders = workspaceFileFolders(workspaceView, config);
         const from = resolveWorkspaceFileFolder(folders, (call as any).folder, config);
         const request: Record<string, unknown> = {
             op,
@@ -5221,8 +5407,14 @@ export class PilotSwarmManagementClient {
             // Git in the sandbox needs a session that is still in it. A folder that only the tab shows does not.
             requireWritable: !String(call.folder ?? "").startsWith("shown:"),
         });
+        const folders = workspaceFileFolders(workspaceView, config);
+        const inSandbox = placeInSandbox(folders, call.folder);
+        if (inSandbox) {
+            const below = this._resolveManagedWorkingRelativePath(folders.find((folder) => folder.id === call.folder)!, workspaceView, sandboxWorkspace);
+            return this._lookIntoSandbox(sessionId, call, config, signal, { ...inSandbox, checkout: below ? this._stripCheckoutSubpath(inSandbox.path, below, "/") : null });
+        }
         // A folder that only the tab shows is not in the sandbox, so its Git runs here, as for a session on the Worker.
-        const isShown = workspaceFileFolders(workspaceView, config).some((folder) => folder.shown && folder.id === call.folder);
+        const isShown = folders.some((folder) => folder.shown && folder.id === call.folder);
         // A Windows sandbox has no Git here: nothing is searched and no compute starts.
         if (!isShown && workspaceView.sandboxProjection?.sandboxOs === "windows") return { repo: false, enabled: false };
         const isManaged = sandboxKind !== "null" && !isShown;
@@ -5248,7 +5440,6 @@ export class PilotSwarmManagementClient {
             }
             return { repo: false, enabled: false };
         }
-        const folders = workspaceFileFolders(workspaceView, config);
         const from = resolveWorkspaceFileFolder(folders, call.folder, config);
         const workingRelPrefix = isManaged
             ? this._resolveManagedWorkingRelativePath(from.folder, workspaceView, sandboxWorkspace)
@@ -5455,8 +5646,8 @@ export class PilotSwarmManagementClient {
             checkSandbox: op !== "info" && op !== "watch",
             requireWritable: isCanvasMutating,
         });
-        // A canvas app gets the folders of the session, not those that only the tab shows.
-        const folders = workspaceFileFolders(workspaceView, config).filter((folder) => !folder.shown);
+        // A canvas app gets the folders of the session, also when their files are in the sandbox, not those that only the tab shows.
+        const folders = workspaceFileFolders(workspaceView, config).filter((folder) => !folder.shown && !folder.id.startsWith(ownFolderId("")));
         const byName = new Map(folders.map((folder) => [canvasFolderName(folder), folder]));
         const commands = this.config.canvasCommands ?? null;
 
@@ -5473,6 +5664,7 @@ export class PilotSwarmManagementClient {
                         home: folder.home,
                         available: folder.available,
                         ...folderAccessOf(folder),
+                        ...(folder.inSandbox ? { inSandbox: true, ...(folder.unavailable ? { unavailable: folder.unavailable } : {}), ...(folder.asleep ? { asleep: true } : {}) } : {}),
                     })),
                 read: declaration.read,
                 write: declaration.write,
@@ -5508,13 +5700,20 @@ export class PilotSwarmManagementClient {
             const where = splitCanvasPath(value);
             const folder = byName.get(where.folder);
             if (!folder) throw canvasWsError(X.FOLDER_UNKNOWN, `the session has no folder "${where.folder}" ("work" is the working folder)`);
-            const resolved = resolveWorkspaceFileFolder(folders, folder.id, config);
-            return { ...where, canvasPath: where.path ? `${where.folder}/${where.path}` : where.folder, folder, base: resolved.base, rootPath: resolved.rootPath };
+            const inSandbox = placeInSandbox(folders, folder.id);
+            const { base, rootPath } = inSandbox ? { base: inSandbox.path, rootPath: inSandbox.path } : resolveWorkspaceFileFolder(folders, folder.id, config);
+            return { ...where, canvasPath: where.path ? `${where.folder}/${where.path}` : where.folder, folder, base, rootPath, inSandbox };
         };
         const deny = (target: string, what: string) => canvasWsError(X.DENIED, `this canvas app may not ${what} ${target}`);
         // Every file call for a canvas refuses a path through a link: the
         // app's paths are checked as written, so the path must be the place.
         const fileCall = (request: Record<string, unknown>) => runWorkspaceFileCall({ ...request, noLinks: true }, config);
+        const lookAt = async (where: ReturnType<typeof locate>, request: Record<string, unknown>) => {
+            if (!where.inSandbox) return await fileCall(request);
+            const seen = await this._lookIntoSandbox(sessionId, { op: request.op, path: request.path, folder: canvasFolderName(where.folder) }, config, options?.signal, where.inSandbox);
+            if (seen.kind === "link") throw workspaceFileError(W.OUTSIDE, "the path goes through a link; canvas apps do not follow links");
+            return seen;
+        };
 
         if (op === "run") {
             const name = String(call.command ?? "");
@@ -5525,7 +5724,10 @@ export class PilotSwarmManagementClient {
             // The command's folder: a session folder, or a folder inside one,
             // inside it on disk too (a link out of it is refused).
             const home = locate(command.in);
-            const place = await fileCall({ op: "stat", base: home.base, rootPath: home.rootPath, path: checkWorkspaceFilePath(home.path) });
+            const isStopped = isManaged && (effectiveComputeState === "stopped" || effectiveComputeState === "stopping");
+            // Nobody can look into a sandbox that sleeps. The answer below says so, and nothing runs.
+            const canLook = !(home.inSandbox && isStopped);
+            const place = canLook ? await lookAt(home, { op: "stat", base: home.base, rootPath: home.rootPath, path: checkWorkspaceFilePath(home.path) }) : { kind: "dir" };
             if (place.kind !== "dir") throw canvasWsError(X.PARAM_INVALID, `the command's folder ${command.in} is not a folder`);
             const inside = (rel: string) => home.path === "" || rel === home.path || rel.startsWith(`${home.path}/`);
             const checked = checkCanvasCommandParams(command, call.params);
@@ -5544,13 +5746,15 @@ export class PilotSwarmManagementClient {
                 const fileReadable = canvasPathAllowed(declaration, where.canvasPath, "read");
                 const treeReadable = canvasTreeReadable(declaration, where.canvasPath);
                 if (!fileReadable && !treeReadable) throw deny(where.canvasPath, "read");
+                if (!canLook) continue;
                 let kind: string | null = null;
                 try {
-                    kind = (await fileCall({ op: "stat", base: where.base, rootPath: where.rootPath, path: checkWorkspaceFilePath(where.path) })).kind;
+                    kind = (await lookAt(where, { op: "stat", base: where.base, rootPath: where.rootPath, path: checkWorkspaceFilePath(where.path) })).kind;
                 } catch (error: any) {
                     if (error?.code !== W.NOT_FOUND) throw error;
                 }
-                if (kind === "dir" ? !treeReadable : !fileReadable) throw deny(where.canvasPath, "read");
+                // In a sandbox, "other" can be anything that the provider has no name for.
+                if (kind === "dir" ? !treeReadable : !fileReadable || (where.inSandbox && kind === "other")) throw deny(where.canvasPath, "read");
                 // Relative to the command's folder.
                 const rel = home.path === "" ? where.path : where.path.slice(home.path.length).replace(/^\//, "");
                 values[param] = rel === "" ? "." : rel.startsWith("-") ? `./${rel}` : rel;
@@ -5564,13 +5768,13 @@ export class PilotSwarmManagementClient {
                 // answer { computeStopped: true } without acquiring so compute starts only on
                 // the session's next tool call or an explicit person Git write. (Lost is handled
                 // above before commandsUnavailable.)
-                if (effectiveComputeState === "stopped" || effectiveComputeState === "stopping") {
+                if (isStopped) {
                     return {
                         computeStopped: true,
                         available: false,
                         reason: effectiveComputeState === "stopping"
                             ? "Compute is stopping; declared canvas commands will resume once compute runs again."
-                            : await this._whyStopped(sessionId, workspaceView),
+                            : home.inSandbox?.unavailable === SANDBOX_SESSION_OVER_MESSAGE ? SANDBOX_SESSION_OVER_MESSAGE : await this._whyStopped(sessionId, workspaceView),
                     };
                 }
                 const controlHost = this._requireManagedControlHost(sessionId);
@@ -5631,6 +5835,10 @@ export class PilotSwarmManagementClient {
 
         const target = locate(call.path);
         let toTarget: ReturnType<typeof locate> | null = null;
+        if (!["list", "stat", "read"].includes(op) && (target.inSandbox || (op === "move" && locate(call.toPath).inSandbox))) {
+            throw workspaceFileError(op === "zip" ? W.DISABLED : W.READ_ONLY,
+                "the files of this folder are in the sandbox. A canvas app can list and read them and run its commands there, but it cannot change them or download a whole folder");
+        }
         const request: Record<string, unknown> = {
             op,
             base: target.base,
@@ -5641,7 +5849,7 @@ export class PilotSwarmManagementClient {
         switch (op) {
             case "list": {
                 if (!canvasDirListable(declaration, target.canvasPath)) throw deny(target.canvasPath, "list");
-                const listed = await fileCall(request);
+                const listed = await lookAt(target, request);
                 showWritableSubfolder(listed, target.folder, String(request.path));
                 const entries = (listed.entries ?? []).filter((entry: any) => {
                     if (entry.kind === "link") return false;
@@ -5663,7 +5871,7 @@ export class PilotSwarmManagementClient {
                 if (!fileReadable && !canvasDirListable(declaration, target.canvasPath)) throw deny(target.canvasPath, "read");
                 let stat: Record<string, any>;
                 try {
-                    stat = await fileCall(request);
+                    stat = await lookAt(target, request);
                 } catch (error: any) {
                     if (!fileReadable && error?.code === W.NOT_FOUND) throw deny(target.canvasPath, "read");
                     throw error;
@@ -5673,7 +5881,7 @@ export class PilotSwarmManagementClient {
             }
             case "read": {
                 if (!canvasPathAllowed(declaration, target.canvasPath, "read")) throw deny(target.canvasPath, "read");
-                const read = await fileCall(request);
+                const read = await lookAt(target, request);
                 return { path: target.canvasPath, ...read, readOnly: request.readOnly === true || read.readOnly === true || !canvasPathAllowed(declaration, target.canvasPath, "write") };
             }
             case "zip":
@@ -9608,7 +9816,7 @@ export class PilotSwarmManagementClient {
         input: RestartToolsSandboxInput,
     ): Promise<ToolsSandboxRestartResult> {
         try {
-            return await this._requireToolsSandboxService().restartToolsSandbox(caller, input);
+            return await this._requireToolsSandboxService().restartToolsSandbox(caller, input, { lifetimeId: this._allowedLifetime(input.sessionId) });
         } finally {
             this._invalidateSandboxDescribeCache({ sessionId: input.sessionId });
         }

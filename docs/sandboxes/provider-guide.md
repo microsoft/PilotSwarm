@@ -811,6 +811,37 @@ After a restart you read that files outside your folders were cleared. This does
 People cannot see /work in the portal. To give them a file, copy it into a session folder.
 ```
 
+### Let people see `/work`
+
+The last line of that text is no longer true when your provider can show the disk. Then the Workspace tab has one more folder, and its owner can open files there while the sandbox runs. For a clone, the owner also sees its changes and its history. You need two things: the folder in the profile, and `files` on the provider.
+
+```js
+// In the profile. A sandbox that exists shows it too, without a new revision.
+ownFolders: [{ name: "work", path: "/work" }],
+
+// On the provider.
+files: {
+  async stat({ binding, folder, path, signal }) {
+    const machine = await runningMachine(binding);        // never starts one
+    if (!machine) return { problem: "not_running" };
+    return await machine.look(folder.path, path, signal); // { kind: "file", size: 4, modifiedAt: 1798624800000 }
+  },
+  async list(place) { /* { entries: [{ name, kind, size, modifiedAt }] } */ },
+  async read(place) { /* { bytes, modifiedAt }, at most place.maxBytes */ },
+  async git(place) { /* { exitCode, stdout, stderr, truncated } */ },
+},
+```
+
+If the clone of the session itself is on your disk, at its usual path, add `workspaceRoots: ["git"]` to `files`, with the name of the root of the clones. Then the tab shows the session's own folder from the sandbox, and no second one beside it.
+
+PilotSwarm checks who asks, the path, the size and the time. Three rules are yours, because only you can keep them:
+
+- **A look never starts a sandbox.** If it does not run, say `not_running`. The tab then has a button that starts it.
+- **Never follow a link.** The agent can make one to any file. This matters most when your platform reads files as root, because then a link could show a secret that the agent itself cannot read. Look at each part of the path, and answer `link`.
+- **Run Git as the user of the agent, and without its settings.** The settings of a repository can start programs.
+
+The [reference](./provider-reference.md#7a-files-the-own-folders-of-a-sandbox) has all answers.
+
 ## Say what went wrong
 
 An error of your provider reaches the agent or a person, and both need to know what to do next. So throw an error with a code for PilotSwarm and a message for the reader.

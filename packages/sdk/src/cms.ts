@@ -1467,6 +1467,8 @@ export interface ToolsSandboxRow {
     workspaceSpec: Record<string, unknown> | null;
     /** The folders that the pod of now has, as its start wrote them down. Null without a pod. */
     podWorkspace?: ToolsSandboxWorkspace | null;
+    /** The same of its last start, also when it does not run any more. */
+    lastPodWorkspace?: ToolsSandboxWorkspace | null;
     /** Random opaque reservation key minted in the reservation tx; never log or expose in receipts. */
     reservationKey: string | null;
     computeState: ToolsSandboxComputeState;
@@ -10825,7 +10827,7 @@ export class PgSessionCatalog implements SessionCatalog, ToolsSandboxCleanupStor
         return rows.map(rowToManagedToolCallRecord);
     }
 
-    /** The newest calls that the attempts of these turns recorded, the oldest first. Calls of Workflow scripts have no turn. A `limit` of null: all. */
+    /** The newest calls that the attempts of these turns recorded, the oldest first. Calls of Workflow scripts have no turn, and a step of another tool (SKILL_FILES_CALL) is no call of the agent. A `limit` of null: all. */
     async listManagedToolCallsOfTurns({ sandboxId, lifetimeId, turnIds, limit, toolName = null }: {
         sandboxId: string; lifetimeId: string; turnIds: readonly string[]; limit: number | null; toolName?: string | null;
     }): Promise<{ calls: Record<string, any>[]; total: number; restarted: boolean }> {
@@ -10835,6 +10837,7 @@ export class PgSessionCatalog implements SessionCatalog, ToolsSandboxCleanupStor
                              WHERE b.sandbox_id = $1 AND b.lifetime_id = $2 AND b.stopped_notice_pending) AS restarted
                FROM "${this.sql.schema}".managed_tool_calls
               WHERE sandbox_id = $1 AND lifetime_id = $2 AND role = 'agent' AND turn_id = ANY($3::text[]) AND ($5::text IS NULL OR tool_name = $5)
+                AND source_call_id NOT LIKE '%:skill-files:%'
               ORDER BY created_at DESC, call_id DESC LIMIT $4`, [sandboxId, lifetimeId, turnIds, limit, toolName]);
         return { calls: rows.reverse().map(rowToManagedToolCallRecord), total: Number(rows[0]?.total ?? 0), restarted: rows[0]?.restarted === true };
     }
@@ -12147,6 +12150,7 @@ function rowToToolsSandboxRow(row: any): ToolsSandboxRow {
         workspaceRevision: row.workspace_revision ?? null,
         workspaceSpec: row.workspace_spec ?? null,
         podWorkspace: ["starting", "running"].includes(row.compute_state) && row.allocation_id && row.workspace_spec?._pod?.allocationId === row.allocation_id ? row.workspace_spec._pod.workspace : null,
+        lastPodWorkspace: row.workspace_spec?._pod?.workspace ?? null,
         reservationKey: row.reservation_key ?? null,
         computeState: row.compute_state as ToolsSandboxComputeState,
         allocationId: row.allocation_id ?? null,

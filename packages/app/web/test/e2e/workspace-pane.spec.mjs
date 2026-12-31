@@ -1062,6 +1062,43 @@ test("on a phone, a long note stays inside the button of its folder", async ({ b
     }
 });
 
+for (const width of [360, 390]) for (const state of ["a branch", "a detached commit", "a stopped sandbox"]) test(`on a phone of ${width} px, every button of the toolbar is there beside ${state}`, async ({ browser }, testInfo) => {
+    const context = await browser.newContext({ viewport: { width, height: 800 }, isMobile: true, hasTouch: true });
+    const page = await context.newPage();
+    try {
+        const folder = new Folder({ "a.txt": "a\n" }), list = folder.handle.bind(folder), stopped = state === "a stopped sandbox";
+        const at = state === "a branch" ? { branch: "topic/a-long-name-of-a-branch", previousBranch: null } : { branch: null, previousBranch: "release/2026-12" };
+        folder.handle = (call) => (call.op !== "git" ? list(call) : { status: 200, body: { ok: true, result: call.what === "repos" ? { top: !stopped, repos: [], truncated: false }
+            : { repo: true, available: true, head: "b".repeat(40), ...at, upstream: null, ahead: 0, behind: 0, stash: null, since: null, state: null, files: [], truncated: false } } });
+        await routeWorkspace(page, folder);
+        await page.route(`**/management/sessions/${sessionId}/workspace/folders`, (route) => route.fulfill({ json: { ok: true, result: { enabled: true, git: true, ...(stopped ? { computeState: "stopped" } : {}), maxBytes: 20 * 1024 * 1024, folders: [FOLDERS[0]] } } }));
+        await page.goto(`http://127.0.0.1:${stub.port}/?session=${sessionId}`);
+        await page.getByRole("button", { name: "Show canvas" }).click();
+        await page.getByRole("tab", { name: "The session's folders and files" }).click();
+        const bar = page.locator(".ps-ws-toolbar");
+        await expect(bar.locator(stopped ? ".ps-ws-no-git" : "button.ps-ws-branch")).toBeVisible();
+        await page.screenshot({ path: testInfo.outputPath("toolbar.png") });
+        // By name, so a button that is not there any more fails too.
+        const names = ["Upload files", "New file", "New folder", "Select several", "Download the folder as .zip", "Refresh", ...(at.branch || stopped ? [] : ["Return to release/2026-12"])];
+        const parts = [...names.map((name) => [name, bar.getByRole("button", { name, exact: true })]),
+            ...(stopped ? ["Compute stopped", "No git"].map((name) => [name, bar.getByText(name, { exact: true })]) : [["the branch", bar.locator("button.ps-ws-branch")]])];
+        const box = await bar.boundingBox();
+        for (const [name, part] of [["the toolbar", bar], ...parts]) {
+            await expect(part, name).toBeVisible();
+            const one = await part.boundingBox();
+            expect(one.width * one.height, name).toBeGreaterThan(0);
+            expect(one.x, name).toBeGreaterThanOrEqual(Math.max(0, box.x) - 1);
+            expect(one.x + one.width, name).toBeLessThanOrEqual(Math.min(width, box.x + box.width) + 1);
+            if (part !== bar) expect(await part.evaluate((node) => { const r = node.getBoundingClientRect(); return node.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); }), `nothing lies over ${name}`).toBe(true);
+        }
+        const path = await bar.locator(".ps-ws-folder-path").boundingBox();
+        expect(path === null || path.width >= 28, "the path has room for 4 letters, or it is not there").toBe(true);
+        if (stopped) expect(await bar.locator(".ps-ws-no-git").evaluate((node) => node.scrollWidth <= node.clientWidth), "the short label stays whole").toBe(true);
+    } finally {
+        await context.close();
+    }
+});
+
 test("a folder on a root this portal does not serve gets the regular check, not the 2 s one", async ({ page }) => {
     await routeWorkspace(page, new Folder({}), { folders: [{ ...FOLDERS[0], opened: true, available: false }] });
     let reads = 0;
@@ -1502,12 +1539,13 @@ test("a Windows folder shows and copies its Windows path, without Git; a Linux f
             await page.goto(`http://127.0.0.1:${stub.port}/?session=${sessionId}`);
             await page.getByRole("button", { name: "Show canvas" }).click();
             await page.getByRole("tab", { name: phone ? "The session's folders and files" : "Workspace" }).click();
-            await expect(page.locator(".ps-ws-folder-path")).toBeVisible();
+            await expect(page.locator(".ps-ws-toolbar")).toBeVisible();
             return folder;
         };
         try {
             const folder = await open(windows, false);
             const path = page.locator(".ps-ws-folder-path");
+            await expect(path).toBeVisible();
             await expect(path).toHaveText(windowsPath);
             await expect(path).toHaveAttribute("title", windowsPath);
             expect(await path.evaluate((node) => node.scrollWidth <= node.clientWidth), "the whole path is in view").toBe(true);
@@ -1525,4 +1563,476 @@ test("a Windows folder shows and copies its Windows path, without Git; a Linux f
             await context.close();
         }
     }
+});
+
+test.describe("the folder on the disk of the sandbox", () => {
+    const NOTE = "in the sandbox, read-only";
+    const ASLEEP = "The sandbox sleeps. Its files are all there.";
+    /** A session whose sandbox has a folder of its own. `box.state`: running, stopped or starting. */
+    async function openWork(page, { phone = false, state = "running", note = NOTE, clone = false } = {}) {
+        const work = new Folder({ "site/login.txt": "fixed\n", "site/logo.png": "", "notes.md": "# Notes\n" });
+        work.nodes.set("site/logo.png", { kind: "file", bytes: DOT_PNG });
+        const list = work.handle.bind(work);
+        const box = { state, work, wakes: [], problems: {}, turn: {}, instance: "a1", gone: false, asked: () => work.calls.length, stats: () => work.calls.filter((call) => call.op === "stat").length };
+        work.handle = (call) => {
+            if (box.state !== "running") { work.calls.push(call); return { status: 409, body: { ok: false, error: { code: "WORKSPACE_FILES_ASLEEP", message: ASLEEP } } }; }
+            const problem = box.problems[call.op === "git" ? call.what : call.op];
+            if (problem) { work.calls.push(call); return problem.result ? { status: 200, body: { ok: true, result: problem.result } } : { status: 503, body: { ok: false, error: problem } }; }
+            if (call.op === "git") {
+                work.calls.push(call);
+                const commits = [{ sha: "b".repeat(40), short: "bbbbbbb", author: "Ana", email: "ana@example.com", time: 1_790_000_000, parents: [], refs: [], subject: box.log ?? "Fix the login" }, { sha: "a".repeat(40), short: "aaaaaaa", author: "Ana", email: "ana@example.com", time: 1_780_000_000, parents: [], refs: [], subject: "Start" }];
+                const result = call.what === "repos" ? { top: false, repos: ["site", "docs"].filter((name) => work.nodes.has(name)), truncated: false } : call.what === "log" ? { repo: true, available: true, commits, more: false }
+                    : call.what === "show" ? { repo: true, available: true, commit: { ...commits.find((one) => one.sha === call.sha), body: "" }, base: null, files: [], truncated: false }
+                    : { repo: true, available: true, head: "b".repeat(40), branch: null, previousBranch: "main", upstream: null, ahead: 0, behind: 0, stash: { message: "x" }, since: null, state: null, files: [], truncated: false };
+                return { status: 200, body: { ok: true, result } };
+            }
+            const answer = list(call);
+            if (call.op === "list" && answer.body.ok) { answer.body.result.readOnly = true; for (const entry of answer.body.result.entries) entry.readOnly = true; }
+            if (call.op === "read" && answer.body.ok) answer.body.result.readOnly = true;
+            return answer;
+        };
+        await routeWorkspace(page, new Folder({ "mine.txt": "mine\n" }), { others: { "sandbox:work": work, ...(clone ? { working: work } : {}) } });
+        // `clone`: the session's own folder, with its files in the sandbox. Then nothing else stands beside it but the home.
+        const place = clone ? { id: "working", name: "site-clone", role: "working", root: "git", folder: "sessions/t/site-clone", base: "/ws/git/sessions/t/site-clone" }
+            : { id: "sandbox:work", name: "work", role: "extra", root: "", folder: "", base: "/work" };
+        const folder = () => ({ ...place, home: false, readOnly: true, inSandbox: true, git: true, note, instance: box.instance,
+            ...(box.state === "running" ? { opened: true, available: true } : { opened: false, available: false, ...(box.state === "stopped" ? { asleep: true, unavailable: ASLEEP } : { unavailable: "The sandbox is starting." }) }) });
+        box.folders = () => ({ ok: true, result: { enabled: true, git: true, computeState: box.state, maxBytes: 20 * 1024 * 1024, folders: clone ? [folder(), { ...FOLDERS[0], id: "extra:home", name: "home", role: "extra", home: true }] : [FOLDERS[0], ...(box.gone ? [] : [folder()])] } });
+        await page.route(`**/management/sessions/${sessionId}/workspace/folders`, (route) => route.fulfill({ json: box.folders() }));
+        await page.route(/\/api\/v1\/(?:management\/)?sessions(?:\/[^/?]+)?(?:\?|$)/, async (route) => {
+            if (route.request().method() !== "GET") return route.fallback();
+            const response = await route.fetch(), body = await response.json();
+            for (const one of [body.result, ...(body.result?.sessions ?? [])]) if (one?.sessionId === sessionId) Object.assign(one, box.turn, { toolsSandbox: { kind: "dedicated", profileId: "linux", computeState: box.state } });
+            return route.fulfill({ response, json: body });
+        });
+        await page.route("**/tools-sandbox/restart", async (route) => {
+            box.wakes.push(route.request().postDataJSON());
+            await box.wake?.(route);
+        });
+        await page.goto(`http://127.0.0.1:${stub.port}/?session=${sessionId}`);
+        await page.getByRole("button", { name: "Show canvas" }).click();
+        await page.getByRole("tab", { name: phone ? "The session's folders and files" : "Workspace" }).click();
+        box.chip = page.getByRole("tab", { name: clone ? /^site-clone/ : /^work/ });
+        await expect(box.chip).toContainText(note);
+        return box;
+    }
+    const files = (page) => page.getByRole("tree", { name: "Files in work" });
+    const fileRow = (page, name) => files(page).getByRole("treeitem").filter({ hasText: name });
+
+    for (const phone of [false, true]) test(`awake${phone ? ", on a phone" : ""}: files, Git and one download, and nothing that this folder cannot do`, async ({ browser }, testInfo) => {
+        const context = await browser.newContext(phone ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } : { viewport: { width: 1366, height: 800 } });
+        const page = await context.newPage();
+        try {
+            const box = await openWork(page, { phone });
+            await expect(page.getByRole("tab", { name: /^app/ }), "it is not the folder that opens").toHaveAttribute("aria-selected", "true");
+            expect(box.asked(), "nobody looks into the sandbox before a person opens the folder").toBe(0);
+            await box.chip.click();
+            await expect(page.locator(".ps-ws-folder-path")).toHaveText("/work");
+            await fileRow(page, "notes.md").click();
+            await expect(page.locator(".ps-ws-viewer")).toContainText("Notes");
+            await page.screenshot({ path: testInfo.outputPath("awake.png") });
+            for (const name of ["Upload files", "New file", "New folder", "Select several", "Download the folder as .zip", "Save"]) await expect(page.getByRole("button", { name, exact: true }), name).toHaveCount(0);
+            await expect(page.getByRole("combobox", { name: /^Find files/ })).toHaveCount(0);
+            await expect(page.getByRole("button", { name: "Download site" }), "a folder").toHaveCount(0);
+            const download = page.waitForEvent("download");
+            await page.getByRole("button", { name: "Download this file" }).click();
+            expect((await download).suggestedFilename()).toBe("notes.md");
+            await fileRow(page, "site").click();
+            await page.getByRole("tab", { name: /^Changes/ }).click();
+            await page.getByRole("tab", { name: /^History/ }).click();
+            await page.getByText("Start", { exact: true }).click();
+            await expect(page.getByRole("button", { name: "Show in Changes" })).toBeVisible();
+            for (const name of ["Check out this commit", "Put them back", /^Return to/]) await expect(page.getByRole("button", { name }), String(name)).toHaveCount(0);
+            expect(box.work.calls.filter(({ op }) => !["list", "stat", "read", "git"].includes(op))).toEqual([]);
+        } finally {
+            await context.close();
+        }
+    });
+
+    test("the agent clones a second repository during its turn: Git offers it", async ({ page }) => {
+        await page.clock.install();
+        const box = await openWork(page);
+        await box.chip.click();
+        await expect(fileRow(page, "site")).toBeVisible();
+        await expect(page.getByRole("tab", { name: /^History/ })).toBeEnabled();
+        await expect(page.getByRole("combobox", { name: "Repository" })).toHaveCount(0);
+        box.work.nodes.set("docs", { kind: "dir" });
+        await page.clock.fastForward(61_000);
+        await expect(fileRow(page, "docs")).toBeVisible();
+        await expect(page.getByRole("combobox", { name: "Repository" }).getByRole("option")).toHaveText(["site", "docs"]);
+    });
+
+    test("it asks the sandbox once a minute, and at once after a click, a refresh or a turn, but not after a tool call", async ({ page }) => {
+        const events = [], sockets = [];
+        await page.route(/\/api\/v1\/.*\/events(?:\?|$)/, (route) => route.fulfill({ json: { ok: true, result: events.filter((e) => e.seq > Number(new URL(route.request().url()).searchParams.get("afterSeq") || 0)) } }));
+        await page.routeWebSocket("**/api/v1/ws", (socket) => { sockets.push(socket); socket.onMessage(() => {}); });
+        const event = (eventType, data) => {
+            const one = { sessionId, seq: events.length + 1, eventType, createdAt: new Date().toISOString(), data };
+            events.push(one);
+            for (const socket of sockets) socket.send(JSON.stringify({ type: "sessionEvent", sessionId, event: one }));
+        };
+        await page.clock.install();
+        const box = await openWork(page);
+        await box.chip.click();
+        await fileRow(page, "notes.md").click();
+        await expect(page.locator(".ps-ws-viewer")).toContainText("Notes");
+        const roots = () => box.work.calls.filter(({ op, path }) => op === "list" && !path).length;
+        const pass = async (seconds) => { for (let i = 0; i < seconds; i += 5) { await page.clock.runFor(5_000); await page.waitForTimeout(60); } };
+        await pass(10);
+        const quiet = box.asked();
+        event("tool.execution_start", { toolCallId: "one", toolName: "bash", arguments: { command: "make a-file-of-the-agent" } });
+        await expect(page.getByText("make a-file-of-the-agent").first()).toBeAttached();
+        event("tool.execution_complete", { toolCallId: "one", success: true, result: { content: "done" } });
+        await pass(35);
+        expect(box.asked(), "nothing in the first 45 s, also not after a tool call").toBe(quiet);
+        const before = roots();
+        await pass(120);
+        expect(roots() - before, "two minutes").toBeGreaterThanOrEqual(1);
+        expect(roots() - before, "two minutes").toBeLessThanOrEqual(3);
+        const old = roots();
+        await page.getByRole("button", { name: "Refresh", exact: true }).click();
+        await expect.poll(roots, { message: "refresh" }).toBe(old + 1);
+        await page.getByRole("tab", { name: /^app/ }).click();
+        await page.waitForTimeout(200);
+        const away = box.asked();
+        await pass(70);
+        expect(box.asked(), "another folder is open").toBe(away);
+        const left = roots();
+        await box.chip.click();
+        await expect.poll(roots, { message: "a click on the folder" }).toBe(left + 1);
+        await pass(5);
+        const during = roots();
+        box.turn = { status: "idle", updatedAt: await page.evaluate(() => Date.now()) };
+        for (let i = 0; i < 9 && roots() === during; i++) await pass(5);
+        expect(roots(), "the turn ended").toBe(during + 1);
+    });
+
+    test("an error of the list is a sentence and not an empty folder, and what was there stays", async ({ page }) => {
+        const box = await openWork(page), refresh = page.getByRole("button", { name: "Refresh", exact: true }), error = files(page).locator(".is-error");
+        box.problems.list = { code: "WORKSPACE_FILES_BUSY", message: "the sandbox gave no answer; try again" };
+        await box.chip.click();
+        await expect(error).toHaveText("The sandbox gave no answer; try again.");
+        await expect(files(page)).not.toContainText("Empty");
+        delete box.problems.list;
+        await refresh.click();
+        await expect(fileRow(page, "notes.md")).toBeVisible();
+        await expect(error).toHaveCount(0);
+        box.problems.list = { code: "WORKSPACE_FILES_TIMEOUT", message: "no answer in time" };
+        await refresh.click();
+        await expect(error).toHaveText("The folder did not answer in time.");
+        await expect(fileRow(page, "notes.md")).toBeVisible();
+    });
+
+    test("an error of a file is a sentence, and the open file stays when it is asked again", async ({ page }) => {
+        const box = await openWork(page), viewer = page.locator(".ps-ws-viewer");
+        await box.chip.click();
+        box.problems.read = { code: "WORKSPACE_FILES_TIMEOUT", message: "no answer in time" };
+        await fileRow(page, "notes.md").click();
+        await expect(viewer).toContainText("The folder did not answer in time.");
+        delete box.problems.read;
+        await fileRow(page, "notes.md").click();
+        await expect(viewer).toContainText("# Notes");
+        box.problems.read = { code: "WORKSPACE_FILES_BUSY", message: "the sandbox gave no answer; try again" };
+        await fileRow(page, "notes.md").click();
+        await expect(page.getByRole("alert")).toContainText("The sandbox gave no answer; try again.");
+        await expect(viewer).toContainText("# Notes");
+    });
+
+    for (const [what, problem, text] of [
+        ["repos", { result: { top: false, repos: [], truncated: false, unavailable: true } }, "Git gave no answer. Press Refresh to ask again."],
+        ["repos", { code: "WORKSPACE_FILES_TIMEOUT", message: "no answer in time" }, "Git: The folder did not answer in time."],
+        ["status", { code: "WORKSPACE_FILES_BUSY", message: "the sandbox gave no answer; try again" }, "Git: The sandbox gave no answer; try again."],
+        ["status", { result: { repo: true, available: false, reason: "The index of the repository is locked." } }, "Git: The index of the repository is locked."],
+    ]) test(`an error of Git (${what}, ${problem.code ?? "in the answer"}) is a sentence, and what was there stays`, async ({ page }) => {
+        const box = await openWork(page), refresh = page.getByRole("button", { name: "Refresh", exact: true }), history = page.getByRole("tab", { name: /^History/ }), note = page.locator(".ps-ws-git-problem");
+        box.problems[what] = problem;
+        await box.chip.click();
+        await expect(note).toHaveText(text);
+        await expect(fileRow(page, "site")).toBeVisible();
+        delete box.problems[what];
+        await refresh.click();
+        await expect(history).toBeEnabled();
+        await expect(note).toHaveCount(0);
+        box.problems[what] = problem;
+        await refresh.click();
+        await expect(note).toHaveText(text);
+        await history.click();
+        await expect(page.getByText("Fix the login", { exact: true })).toBeVisible();
+    });
+
+    test("Git gives no answer while the person is in another folder: the sentence is there when they come back", async ({ page }) => {
+        const box = await openWork(page);
+        let answer;
+        await page.route(/\/workspace\/files/, async (route) => { const { call } = route.request().postDataJSON(); if (call.what === "repos" && call.folder === "sandbox:work" && !answer) await new Promise((resolve) => { answer = resolve; }); return route.fallback(); });
+        box.problems.repos = { code: "WORKSPACE_FILES_TIMEOUT", message: "no answer in time" };
+        await box.chip.click();
+        await expect(fileRow(page, "site")).toBeVisible();
+        await expect.poll(() => typeof answer).toBe("function");
+        await page.getByRole("tab", { name: /^app/ }).click();
+        const done = page.waitForResponse((response) => response.url().endsWith("/workspace/files") && response.request().postDataJSON().call.what === "repos");
+        answer();
+        await done;
+        box.problems.list = box.problems.repos;
+        await box.chip.click();
+        await expect(page.locator(".ps-ws-git-problem")).toHaveText("Git: The folder did not answer in time.");
+    });
+
+    test("History that got no answer says so, and not that there are no commits", async ({ page }) => {
+        const box = await openWork(page);
+        box.problems.log = { result: { repo: true, available: false, reason: "git did not run" } };
+        await box.chip.click();
+        await page.getByRole("tab", { name: /^History/ }).click();
+        await expect(page.locator(".ps-ws-git-list .is-error")).toHaveText("git did not run");
+        await expect(page.getByText("No commits yet.")).toHaveCount(0);
+        delete box.problems.log;
+        await page.getByRole("button", { name: "Refresh", exact: true }).click();
+        await expect(page.getByText("Fix the login", { exact: true })).toBeVisible();
+    });
+
+    for (const phone of [false, true]) test(`asleep${phone ? ", on a phone" : ""}: it says so, asks nothing, and the button wakes it once`, async ({ browser }, testInfo) => {
+        const context = await browser.newContext(phone ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } : { viewport: { width: 1366, height: 800 } });
+        const page = await context.newPage();
+        try {
+            const box = await openWork(page, { phone, state: "stopped" });
+            await box.chip.click();
+            await expect(files(page)).toContainText(ASLEEP);
+            await expect(page.locator(".ps-ws-pane .is-error, .ps-ws-pane [role=alert]")).toHaveCount(0);
+            const wake = page.getByRole("button", { name: "Wake the sandbox" });
+            await expect(wake).toBeVisible();
+            await page.screenshot({ path: testInfo.outputPath("asleep.png") });
+            await page.waitForTimeout(500);
+            expect([box.asked(), box.wakes.length], "a look asks nothing and wakes nothing").toEqual([0, 0]);
+            let done;
+            box.wake = async (route) => { await new Promise((resolve) => { done = resolve; }); await route.fulfill({ json: { ok: true, result: { state: "running" } } }); };
+            await wake.click();
+            await expect(page.getByRole("button", { name: "Starting…" })).toBeDisabled();
+            await page.screenshot({ path: testInfo.outputPath("starting.png") });
+            box.state = "running";
+            done();
+            await expect(fileRow(page, "notes.md")).toBeVisible({ timeout: 6_000 });
+            expect(box.wakes).toHaveLength(1);
+            expect(box.wakes[0]).toMatchObject({ onlyIfStopped: true });
+        } finally {
+            await context.close();
+        }
+    });
+
+    test("a start that fails says why, and the button comes back", async ({ page }) => {
+        const box = await openWork(page, { state: "stopped" });
+        await box.chip.click();
+        box.wake = (route) => route.fulfill({ status: 503, json: { ok: false, error: { code: "PROVIDER_UNAVAILABLE", message: "All CPUs are in use now. Try again.", retryable: true } } });
+        await page.getByRole("button", { name: "Wake the sandbox" }).click();
+        await expect(page.locator(".ps-ws-notice.is-error")).toContainText("All CPUs are in use now");
+        await expect(page.getByRole("button", { name: "Wake the sandbox" })).toBeEnabled();
+    });
+
+    test("it falls asleep: the open file stays, and the list says it", async ({ page }) => {
+        await page.clock.install();
+        const box = await openWork(page);
+        await box.chip.click();
+        await fileRow(page, "notes.md").click();
+        await expect(page.locator(".ps-ws-viewer")).toContainText("Notes");
+        box.state = "stopped";
+        await page.clock.fastForward(16_000);
+        await expect(files(page)).toContainText(ASLEEP);
+        await expect(page.getByRole("button", { name: "Wake the sandbox" })).toBeVisible();
+        await expect(page.locator(".ps-ws-viewer"), "the open file").toContainText("Notes");
+        const asked = box.asked();
+        for (let i = 0; i < 3; i++) { await page.clock.runFor(10_000); await page.waitForTimeout(80); }
+        expect(box.asked(), "asleep, it asks nothing more").toBe(asked);
+        await expect(page.locator(".ps-ws-viewer")).toContainText("Notes");
+    });
+
+    test("it falls asleep just before a click: the list shows it at once", async ({ page }) => {
+        const box = await openWork(page);
+        await box.chip.click();
+        await expect(fileRow(page, "notes.md")).toBeVisible();
+        await expect(page.getByRole("tab", { name: /^History/ }), "nothing is on its way").toBeEnabled();
+        await expect(page.locator(".ps-ws-branch-ab, .ps-ws-branch-name").first()).toBeVisible();
+        box.state = "stopped";
+        await fileRow(page, "notes.md").click();
+        await expect(page.getByRole("button", { name: "Wake the sandbox" })).toBeVisible({ timeout: 3_000 });
+    });
+
+    for (const [what, change, chosen] of [
+        ["the session has another sandbox", (box) => { box.instance = "b2"; box.work.nodes.delete("notes.md"); }, /^work/],
+        ["the folder is taken away", (box) => { box.gone = true; }, /^app/],
+    ]) test(`${what}: nothing of the old folder stays, and a late answer brings nothing back`, async ({ page }) => {
+        const box = await openWork(page), viewer = page.locator(".ps-ws-viewer");
+        await box.chip.click();
+        await fileRow(page, "notes.md").click();
+        await expect(viewer).toContainText("# Notes");
+        let late;
+        await page.route(/\/workspace\/files/, async (route) => { if (route.request().postDataJSON().call.op === "read" && !late) { const old = await box.work.handle(route.request().postDataJSON().call); await new Promise((resolve) => { late = resolve; }); return route.fulfill({ status: old.status, json: old.body }); } return route.fallback(); });
+        await fileRow(page, "notes.md").click();
+        await expect.poll(() => typeof late).toBe("function");
+        change(box);
+        await expect(page.getByRole("tab", { name: chosen })).toHaveAttribute("aria-selected", "true", { timeout: 15_000 });
+        await expect(viewer).not.toContainText("# Notes", { timeout: 15_000 });
+        late();
+        await page.waitForTimeout(400);
+        await expect(viewer).not.toContainText("# Notes");
+        await expect(page.getByRole("treeitem").filter({ hasText: "notes.md" })).toHaveCount(0);
+    });
+
+    for (const [what, change] of [["another sandbox", (box) => { box.instance = "b2"; box.log = "The work of the other one"; }], ["no folder", (box) => { box.gone = true; }]]) test(`${what}: Changes, History and an open commit of the old one go`, async ({ page }) => {
+        const box = await openWork(page), pane = page.locator(".ps-ws-main");
+        await box.chip.click();
+        await page.getByRole("tab", { name: /^History/ }).click();
+        await page.getByText("Fix the login", { exact: true }).click();
+        await expect(page.getByRole("button", { name: "Show in Changes" })).toBeVisible();
+        change(box);
+        await expect(pane).not.toContainText("Fix the login", { timeout: 15_000 });
+        await expect(page.getByRole("button", { name: "Show in Changes" })).toHaveCount(0);
+        if (box.gone) await expect(page.getByRole("tab", { name: /^app/ })).toHaveAttribute("aria-selected", "true");
+        else await expect(pane).toContainText(box.log);
+    });
+
+    for (const [what, status] of [["the older list", 200], ["an older error", 403]]) test(`two lists of folders cross: ${what} comes last and changes nothing`, async ({ page }) => {
+        await page.clock.install();
+        const box = await openWork(page), viewer = page.locator(".ps-ws-viewer"), refresh = page.getByRole("button", { name: "Refresh", exact: true });
+        await box.chip.click();
+        await fileRow(page, "notes.md").click();
+        await expect(viewer).toContainText("# Notes");
+        let late;
+        await page.route("**/workspace/folders", async (route) => {
+            if (late) return route.fallback();
+            const old = box.folders();
+            await new Promise((resolve) => { late = resolve; });
+            return route.fulfill(status === 200 ? { json: old } : { status, json: { ok: false, error: { code: "FORBIDDEN", message: "no" } } });
+        });
+        await refresh.click();
+        await expect.poll(() => typeof late).toBe("function");
+        box.instance = "b2";
+        box.work.nodes.get("notes.md").bytes = Buffer.from("# Of the new sandbox\n");
+        // The first question waits, so the next one comes from an answer that says: this folder is unknown.
+        box.problems.read = { code: "WORKSPACE_FILES_FOLDER_UNKNOWN", message: "the session has no such folder" };
+        await fileRow(page, "notes.md").click();
+        await expect(viewer).toContainText("Pick a file to open it.");
+        delete box.problems.read;
+        await fileRow(page, "notes.md").click();
+        await expect(viewer).toContainText("# Of the new sandbox");
+        await page.waitForTimeout(700);
+        const asked = box.asked(), answered = page.waitForResponse("**/workspace/folders");
+        late();
+        await answered;
+        await page.waitForTimeout(700);
+        // The refresh that waited goes on, and reads the open file. A way to the old folder and back would also ask for lists and Git.
+        expect(box.work.calls.slice(asked).map(({ op, path }) => `${op} ${path}`), "only the open file").toEqual(["read notes.md"]);
+        await expect(viewer).toContainText("# Of the new sandbox");
+        await expect(box.chip).toHaveAttribute("aria-selected", "true");
+        await expect(page.getByText("Only the session's owner can see its folders.")).toHaveCount(0);
+    });
+
+    test("two answers cross after an error: the older list does not hide that the person may not see it", async ({ page }) => {
+        const box = await openWork(page), denied = page.getByText("Only the session's owner can see its folders.");
+        let asked = 0, late;
+        await page.goto("about:blank");
+        await page.route("**/workspace/folders", async (route) => {
+            asked += 1;
+            if (asked === 1) return route.fulfill({ status: 504, json: { ok: false, error: { code: "WORKSPACE_FILES_TIMEOUT", message: "slow" } } });
+            if (asked === 2) { const old = box.folders(); await new Promise((resolve) => { late = resolve; }); return route.fulfill({ json: old }); }
+            return route.fulfill({ status: 403, json: { ok: false, error: { code: "FORBIDDEN", message: "no" } } });
+        });
+        await openWorkspace(page);
+        const again = page.locator(".ps-ws-pane").getByRole("button", { name: "Retry" });
+        await again.click();
+        await expect.poll(() => typeof late).toBe("function");
+        await again.click();
+        await expect(denied).toBeVisible();
+        const answered = page.waitForResponse("**/workspace/folders");
+        late();
+        await answered;
+        await page.waitForTimeout(400);
+        await expect(denied).toBeVisible();
+        await expect(box.chip).toHaveCount(0);
+    });
+
+    test("asleep and awake again is the same folder: the open file stays", async ({ page }) => {
+        const box = await openWork(page), viewer = page.locator(".ps-ws-viewer");
+        await box.chip.click();
+        await fileRow(page, "notes.md").click();
+        await expect(viewer).toContainText("# Notes");
+        box.state = "stopped";
+        await expect(page.getByRole("button", { name: "Wake the sandbox" })).toBeVisible({ timeout: 15_000 });
+        box.state = "running";
+        await expect(fileRow(page, "notes.md")).toBeVisible({ timeout: 15_000 });
+        await expect(viewer).toContainText("# Notes");
+    });
+
+    test("the person may not see the session any more: its files go, and the reason shows", async ({ page }) => {
+        const box = await openWork(page);
+        await box.chip.click();
+        await fileRow(page, "notes.md").click();
+        await expect(page.locator(".ps-ws-viewer")).toContainText("# Notes");
+        await page.route(`**/management/sessions/${sessionId}/workspace/folders`, (route) => route.fulfill({ status: 403, json: { ok: false, error: { code: "FORBIDDEN", message: "no" } } }));
+        await expect(page.getByText("Only the session's owner can see its folders.")).toBeVisible({ timeout: 15_000 });
+        await expect(page.getByText("# Notes")).toHaveCount(0);
+    });
+
+    test("Refresh reads the open file again, also when its time and size are the same", async ({ page }) => {
+        const box = await openWork(page), handle = box.work.handle;
+        box.work.handle = (call) => { const answer = handle(call); if (answer.body.result?.etag) answer.body.result.etag = "same"; return answer; };
+        await box.chip.click();
+        await fileRow(page, "notes.md").click();
+        await expect(page.locator(".ps-ws-viewer")).toContainText("# Notes");
+        box.work.nodes.get("notes.md").bytes = Buffer.from("# Newer\n");
+        await page.getByRole("button", { name: "Refresh", exact: true }).click();
+        await expect(page.locator(".ps-ws-viewer")).toContainText("# Newer");
+    });
+
+    test("a file that is too large, without its size, and a name with a character that nobody sees", async ({ page }) => {
+        const box = await openWork(page);
+        box.work.nodes.set("a\u202egpj.sh", { kind: "file", bytes: Buffer.from("x\n") });
+        box.problems.read = { code: "WORKSPACE_FILES_TOO_LARGE", message: "the file is too large to show" };
+        await box.chip.click();
+        await expect(files(page)).toContainText("a\\u202egpj.sh");
+        await fileRow(page, "notes.md").click();
+        await expect(page.locator(".ps-ws-viewer")).toHaveText(/notes\.md is too large to open or download here\./);
+        await expect(page.locator(".ps-ws-viewer")).not.toContainText("0 B");
+    });
+
+    test("many open folders: it asks for four at a time", async ({ page }) => {
+        const box = await openWork(page), dirs = Array.from({ length: 9 }, (_, i) => `d${i}`);
+        for (const name of dirs) { box.work.nodes.set(name, { kind: "dir" }); box.work.nodes.set(`${name}/f${name}`, { kind: "file", bytes: Buffer.from("x") }); }
+        await box.chip.click();
+        for (const name of dirs) { await files(page).getByRole("treeitem", { name }).first().dblclick(); await expect(files(page)).toContainText(`f${name}`); }
+        let now = 0, most = 0, all = 0;
+        await page.route(/\/workspace\/files/, async (route) => { if (route.request().postDataJSON().call.op !== "list") return route.fallback(); all += 1; most = Math.max(most, now += 1); await new Promise((resolve) => setTimeout(resolve, 60)); now -= 1; return route.fallback(); });
+        await page.getByRole("button", { name: "Refresh", exact: true }).click();
+        await expect.poll(() => all).toBe(10);
+        expect(most).toBe(4);
+    });
+
+    for (const phone of [false, true]) test(`the session's own clone is in the sandbox${phone ? ", on a phone" : ""}: it opens first, also asleep, at its usual path`, async ({ browser }, testInfo) => {
+        const context = await browser.newContext(phone ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } : { viewport: { width: 1366, height: 800 } });
+        const page = await context.newPage();
+        try {
+            const box = await openWork(page, { phone, clone: true, state: "stopped", note: "the agent works here, read-only" }), tree = page.getByRole("tree", { name: "Files in site-clone" });
+            await expect(box.chip).toHaveAttribute("aria-selected", "true");
+            await expect(box.chip).toHaveText("site-clonethe agent works here, read-only");
+            await expect(page.locator(".ps-ws-chip")).toHaveCount(2);
+            await expect(tree).toContainText(ASLEEP);
+            await page.screenshot({ path: testInfo.outputPath("clone-asleep.png") });
+            expect(box.asked(), "a look asks nothing while it sleeps").toBe(0);
+            box.wake = async (route) => { box.state = "running"; await route.fulfill({ json: { ok: true, result: { state: "running" } } }); };
+            await page.getByRole("button", { name: "Wake the sandbox" }).click();
+            await expect(tree.getByRole("treeitem").filter({ hasText: "notes.md" })).toBeVisible({ timeout: 10_000 });
+            await expect(page.locator(".ps-ws-folder-path")).toHaveAttribute("title", /\/ws\/git\/sessions\/t\/site-clone/);
+            expect(box.work.calls.every((call) => call.folder === "working"), "the server gets its own name of the folder").toBe(true);
+            await tree.getByRole("treeitem").filter({ hasText: "site" }).first().click();
+            await page.getByRole("tab", { name: /^History/ }).click();
+            await expect(page.getByText("Fix the login", { exact: true })).toBeVisible();
+            for (const name of ["Upload files", "New file", "Select several"]) await expect(page.getByRole("button", { name, exact: true }), name).toHaveCount(0);
+            await page.screenshot({ path: testInfo.outputPath("clone-awake.png") });
+        } finally {
+            await context.close();
+        }
+    });
+
+    test("a Shared sandbox says who else uses the folder", async ({ page }) => {
+        const box = await openWork(page, { note: `${NOTE}, shared by your sessions there` });
+        await box.chip.click();
+        await expect(fileRow(page, "notes.md")).toBeVisible();
+    });
 });

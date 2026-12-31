@@ -1,5 +1,57 @@
 # Changelog
 
+## Unreleased
+
+**Upgrade: stop every process of the old version, deploy, then start the new
+ones,** as 0.8.29 says for every later deploy with tool sandboxes. No CMS
+migration runs.
+
+### The chat says which call runs, and since when
+
+A group of tool calls no longer says "Done" while one of its calls still runs.
+The group and the line above the input now name this call in the agent's words,
+for example "Run all tests", and say how long it runs. After a Stop, a call that did
+not end says "Interrupted".
+
+### "Providers & Budgets" loads when you open it
+
+The portal starts with less code. The first time you open the page, you can see
+"Loading providers & budgets…" for a moment.
+
+### Files that are only in the sandbox
+
+A provider can keep files on the disk of its sandbox. With the new optional `files`, it
+lets PilotSwarm read them there. It names them in two ways:
+
+- **Folders of the sandbox itself, such as `/work`:** the profile lists them in `ownFolders`.
+  An older PilotSwarm refuses such a profile.
+- **The clone of a session, at its usual path:** the provider names the workspace root in
+  `files.workspaceRoots`. An older PilotSwarm ignores this, and uses the clone on its own
+  host.
+
+Without `files`, nothing changes. Before, all these parts used the clone on the host of
+PilotSwarm, without the work of the agent, or found no file:
+
+| Part | Now, for files that are only in the sandbox |
+|---|---|
+| Workspace tab | The owner sees files, changes and history, read-only. A look never starts a sandbox and keeps none awake. When it sleeps, the tab has a button to wake it. When the session is over, the tab says so |
+| Canvas apps | They list and read files of the clone and run their commands there, as far as the manifest allows. They cannot change files or download a whole folder |
+| `write_artifact` with `fromFile` | Reads the file there, and wakes a sandbox that sleeps |
+| `read_artifact` with `toFile` | Writes the file there with the shell tool of the agent, up to 2 MB |
+| `load_skill` and `load_agent` with a path | Read the file of the clone there, and again at the start of each later turn |
+| The repository's skills, agents and instructions | Are read there at the start of each turn. If the sandbox gives no answer, the turn goes on without them and says why |
+| `set_session_workspace` | Finds a folder that the agent made in the clone, also before a commit |
+
+At the start of a turn, a sandbox that sleeps wakes for skills, agents and instructions.
+`restartToolsSandbox` takes `onlyIfStopped: true` to wake a sandbox without a restart.
+
+### A move to another folder of the same clone restarts the sandbox
+
+After such a move, the shell stayed in the old folder until the next restart, although
+the agent was told that the sandbox restarts. Now a Dedicated sandbox restarts, as the
+tool says, and starts in the new folder. A sandbox that runs below the top of a clone
+during the upgrade restarts once, at its next command.
+
 ## 0.8.29 — 2026-12-30
 
 **Upgrade: stop every process of the old version, deploy, then start the new

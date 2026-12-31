@@ -423,7 +423,7 @@ describe("Unit 3: Repo workspace provider Describe / Retain / Release and live c
 
         // File edits must not change workspace revision.
         fs.writeFileSync(path.join(made.path, "src", "total.txt"), "29\n");
-        const describedAfterEdit = await describeWorkspaceForSandbox(combined, {
+        const describe = (folder) => describeWorkspaceForSandbox(combined, {
             owner: OWNER_ANA,
             providerId: "proc",
             profileId: "p17",
@@ -436,7 +436,7 @@ describe("Unit 3: Repo workspace provider Describe / Retain / Release and live c
                 workspace: {
                     schema: 1,
                     root: "a",
-                    folder: "sessions/tree-ded-1/cart",
+                    folder,
                     extra: { catalog: { root: "catalog", folder: "docs", required: true } },
                 },
                 defaults: {
@@ -449,9 +449,20 @@ describe("Unit 3: Repo workspace provider Describe / Retain / Release and live c
             },
             signal: new AbortController().signal,
         });
+        const describedAfterEdit = await describe("sessions/tree-ded-1/cart/src");
         assert.equal(describedAfterEdit.ok, true);
-        assert.equal(describedAfterEdit.workspace.revision, described.workspace.revision, "file edit and member subdirectory must not change revision");
-        assert.equal(describedAfterEdit.workspace.folders.find((f) => f.name === "work").checkoutRef, work.checkoutRef, "subdirectory and root of same clone share canonical checkoutRef");
+        assert.equal(describedAfterEdit.workspace.revision, described.workspace.revision, "file edit must not change revision");
+        const top = await describe("sessions/tree-ded-1/cart");
+        assert.notEqual(top.workspace.revision, described.workspace.revision, "a Dedicated sandbox starts again for another start folder");
+        assert.equal(top.workspace.folders.find((f) => f.name === "work").checkoutRef, work.checkoutRef, "subdirectory and root of same clone share canonical checkoutRef");
+
+        // In the home, the start is the sandbox's own folder. Its revision stays the one of earlier versions, so an upgrade restarts no sandbox there.
+        const { workspace: atHome } = await describeWorkspaceForSandbox(combined, {
+            owner: OWNER_ANA, providerId: "proc", profileId: "p17", profileRevision: "1", signal: new AbortController().signal,
+            target: { lifetime: "dedicated", sandboxId: "sbx-ded-1", sessionId: "sess-ded-1", rootSessionId: "tree-ded-1", workspace: null, defaults: { workingFolder: { root: "home", folder: "users/idp-user-ana" }, extra: [] } },
+        });
+        assert.equal(atHome.workingDirectory.relativePath, ".sandbox/proc");
+        assert.equal(atHome.revision, computeToolsSandboxWorkspaceRevision({ folders: atHome.folders }));
 
         // Corrupting the separate Git alternates object dependency must fail with WORKSPACE_UNAVAILABLE.
         const altPath = path.join(made.path, ".git", "objects", "info", "alternates");

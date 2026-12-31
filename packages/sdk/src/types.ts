@@ -864,6 +864,10 @@ export interface SessionWorkspaceSandboxProjection {
     } | null;
     /** Folders that only the tab shows (WorkspaceProvider.foldersToShow). The sandbox does not have them. */
     shown?: WorkspaceFolderToShow[];
+    /** Folders that are only in the sandbox (ToolsSandboxProfile.ownFolders). The tab reads them from there. */
+    own?: Array<{ name: string; path: string; note: string; instance: string; unavailable?: string; asleep?: true }>;
+    /** The files of the session's folders on these roots are in the sandbox (ToolsSandboxFiles.workspaceRoots). */
+    filesInSandbox?: { roots: readonly string[]; note: string; instance: string; unavailable?: string; asleep?: true };
     /** Optional folders of the session that the sandbox runs without, because they are away, refused, or came back after its start. */
     missing?: Array<{ name: string; root: string; folder?: string; home?: true }>;
     status: "none" | "ready" | "unavailable";
@@ -1309,6 +1313,10 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
             authorizedRoots: string[];
             mountRoots?: Record<string, string>;
             resolveCheckoutForPath: (resolvedPath: string) => string | null;
+            /** The files that only the sandbox has. Absent: this host has them all. */
+            sandboxFiles?: import("./tools-sandbox-session-files.js").SandboxSessionFiles;
+            /** Runs the commands that write such a file, with the shell tool of this caller. Null when the caller has none. */
+            shellForFile?: (invocation: { toolCallId?: string; nativeTaskName?: string }) => ((command: string) => Promise<string>) | null;
             writerLeases: import("./tools-sandbox-journal.js").ToolsSandboxWriterLeaseStore;
             journal?: import("./tools-sandbox-journal.js").ManagedToolCallJournalStore;
             authority?: import("./tools-sandbox-journal.js").ToolsSandboxAuthorityStore;

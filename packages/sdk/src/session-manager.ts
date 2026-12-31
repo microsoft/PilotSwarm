@@ -6,7 +6,7 @@ import { mcpAllowlistAdmits, type McpAllowlistAgent } from "./mcp-loader.js";
 import { baseAgentInstructions, resolveBaseAgentPolicy } from "./base-agent-policy.js";
 import { NativeTaskAccess, NATIVE_SYNCHRONOUS_TOOLS, NATIVE_TASK_NAMES, type NativeTaskTools } from "./native-task-policy.js";
 import { linkSkillFolders, materializeManagedAdoptionSnapshot, removeManagedAdoptionSnapshot, resolveWorkspaceAdoption, keepOfferedAdoption, RepoAgentAccess, type AdoptionSource, type AdoptionSourceKind } from "./workspace-repo-agents.js";
-import { attachedFoldersOf, parseSkillFile, resolveWorkspaceLoads } from "./workspace-loads.js";
+import { attachedFoldersOf, loadsFromSandbox, parseSkillFile, resolveWorkspaceLoads } from "./workspace-loads.js";
 import { withWorkspaceLoad } from "./capability-catalog.js";
 import { NATIVE_BUILTIN_AGENTS, NATIVE_EXCLUDED_TOOLS, UNADOPTED_RUNTIME_TOOLS, nativeSubagentGuidance, sandboxNativeTaskGuidance, nativeSubagentDefinitions, nativeSubagentHooks, guardNativeExternalTools, limitNativeAgents, nativeWorkflowToolLimit } from "./native-subagents.js";
 import type { FeatureFlagCache } from "./feature-flag-cache.js";
@@ -42,7 +42,7 @@ import { killListedShells, listedShellTask, type ListedShell, type ProcessIdenti
 import { isPinnedAgentPackageId, pinnedAgentPackageId } from "./agent-package-pins.js";
 import { readWorkflowPackagePins, refuseLostWorkflowTool, retryWorkflowPackageCheck, withoutWorkflowPackageCheck, workflowUnavailableToolMessages, WorkflowPackageCheckError, type WorkflowCapabilitySnapshot, type WorkflowToolLabels } from "./workflow/package-pins.js";
 import { discardLocalDir, removeLocalSessionDir, type SessionStateStore } from "./session-store.js";
-import { callChangesWorkingFolder, sameFolder, sameWorkingFolder, scanSandboxHomeFolder } from "./workspace-check.js";
+import { callChangesWorkingFolder, sameFolder, sameWorkingFolder, scanSandboxHomeFolder, type RepoScan } from "./workspace-check.js";
 import { workspaceReleaseReason, readWorkflowWorkspace, workflowWorkspaceDefaultsSnapshot,
     workflowWorkspaceSnapshot } from "./workspace.js";
 import { attachSessionFolders, foldersOfSession, heldFolderOf, sandboxOfSession } from "./session-folders.js";
@@ -51,6 +51,8 @@ import type { ModelDescriptor, ModelProviderRegistry, ToolCatalogCapability } fr
 import { applyReasoningEffortToProviderConfig, catalogModelNames, providerTypeUsesWorkloadIdentity } from "./model-providers.js";
 import { sessionCanReadWorkerDisk, SKILL_METADATA_FILES, skillsIndexLines } from "./skills.js";
 import { SKILL_FILES_CALL } from "./tools-sandbox-call-end.js";
+import { nothingFromSandbox, scanRepoInSandbox } from "./tools-sandbox-repo-scan.js";
+import { SandboxSessionFiles } from "./tools-sandbox-session-files.js";
 import { copySkillFilesToSandbox, formatSandboxSkillNote } from "./tools-sandbox-skill-files.js";
 import { createFactTools } from "./facts-tools.js";
 import { createToolFactsAccessor } from "./tool-facts-accessor.js";
@@ -1854,6 +1856,17 @@ async function scanFolderOfSandboxProvider(attach: ManagedSessionConfig["workspa
         folder: sandboxHomeFolder(sandbox.providerId), agents: adopt.agents, skills: adopt.skills,
     });
     return { kind: "sandbox", scan, adopt, attachPath: home.path };
+}
+
+/** The skills, agents and instructions of the working folder. `host`: the scan of this Worker counts when the agent has the same folder. */
+async function repoScanOfTurn(files: SandboxSessionFiles, { folder, host, adopt, person }: { folder: string; host: RepoScan; adopt: WorkspaceAdopt; person: string }): Promise<RepoScan> {
+    const found = await files.atTurnStart(folder, async (reader) => {
+        // Not the clone that `host` found: this Worker saw other files.
+        const checkout = (await files.place(folder))?.folder.clone?.path;
+        return await scanRepoInSandbox(reader, { folder, checkout, adopt, queue: person });
+    });
+    if (found.from === "host") return host;
+    return found.from === "sandbox" ? found.value : nothingFromSandbox(adopt, found.reason);
 }
 
 /** An optional extra folder that this Worker attached and the pod of the session does not have is missing for the agent. */
@@ -5867,6 +5880,35 @@ export class SessionManager {
             }
         }
 
+        /** Where this session's files are that only its sandbox has. Null: this host has them all, or the provider hands over none. */
+        const sandboxFiles = (() => {
+            const provider = managedBindingView && this.toolsSandboxRuntime?.providers.get(managedBindingView.providerId!);
+            if (!provider?.files || !managedBindingView || !managedRoutingTable || !managedSandboxCatalog || !this.toolsSandboxDispatcher) return null;
+            const { files } = provider, { sandboxId, profileId } = managedBindingView, dispatcher = this.toolsSandboxDispatcher, catalog = managedSandboxCatalog, definitions = managedDefinitions;
+            // Of this opening: the session can have moved since the one before.
+            const home = attachedHome(workspaceAttach)?.path, lifetimeId = managedLifetimeId!, workspace = managedSandboxWorkspace ?? null;
+            const folderOf = (one: { root: string; rootPath?: string; path: string }, name: string, mountedAs: string) => {
+                const at = path.resolve(one.path), start = workspace?.workingDirectory, below = start?.folder === mountedAs && start.relativePath ? `/${start.relativePath}` : "";
+                const top = below && at.endsWith(below) ? at.slice(0, -below.length) : at;
+                return {
+                    name, mountedAs, path: at, inSandbox: one.path !== home && files.workspaceRoots?.includes(one.root) === true,
+                    ...(one.rootPath ? { clone: { root: one.root, rootPath: one.rootPath, path: top } } : {}),
+                };
+            };
+            return new SandboxSessionFiles({
+                sessionId, lifetimeId, sandboxId: sandboxId!, sandboxOs: managedRoutingTable.sandboxOs, profileId: profileId!, workspace,
+                provider: { listProfiles: () => provider.listProfiles(), files }, authority: this.toolsSandboxRuntime!.authority,
+                folders: workspaceAttach ? [
+                    folderOf(workspaceAttach, "working", workspaceAttach.workingFolderName ?? workspace?.workingDirectory?.folder ?? (workspaceAttach.homeIsWorkingFolder ? "home" : "work")),
+                    ...(workspaceAttach.extras ?? []).map((extra) => folderOf(extra, extra.name, extra.name)),
+                ] : [],
+                start: ({ signal, workflowStep = options?.workflowAgentTools?.nodeExecutionId }) => dispatcher.startSandbox({
+                    sessionId, expected: { lifetimeId, sandboxId: sandboxId! }, role: "agent", catalog, workspace,
+                    ...(definitions ? { definitions } : {}), ...(workflowStep ? { workflowStep: { nodeExecutionId: workflowStep } } : {}), ...(signal ? { signal } : {}),
+                }),
+            });
+        })();
+
         const wrapManagedTool = (tool: any): any => {
             if (!managedRoutingTable || !managedSandboxCatalog || !this.toolsSandboxDispatcher) return tool;
             const route = managedRoutingTable.routeFor(tool.name);
@@ -6129,8 +6171,12 @@ export class SessionManager {
             canReadWorkerDisk = false;
             config.canReadWorkerDisk = false;
         }
+        // A clone on the disk of the sandbox has its own skills, agents and instructions. Those of this host never take their place.
+        const workingRepo = workspaceAttach?.repo && workspaceAttach.adopt && sandboxFiles
+            ? await repoScanOfTurn(sandboxFiles, { folder: workspaceAttach.path, host: workspaceAttach.repo, adopt: workspaceAttach.adopt, person: managedBindingView!.ownerId! })
+            : workspaceAttach?.repo;
         const workingManagedInstructions = isManagedSession && workspaceAttach?.adopt?.instructions === true
-            ? (workspaceAttach.repo?.instructionText ?? [])
+            ? (workingRepo?.instructionText ?? [])
             : [];
         const personalInstructionTexts = workspaceAttach?.home?.adopt?.instructions
             ? (workspaceAttach.home.repo?.instructionText ?? [])
@@ -6184,7 +6230,7 @@ export class SessionManager {
         // again this turn from its attached folders. They win every clash.
         const resolvedLoads = workspaceAttach && desiredCapabilities.loads?.length
             ? await resolveWorkspaceLoads(desiredCapabilities.loads, attachedFoldersOf(workspaceAttach),
-                isManagedSession ? { strictNoFollow: true, windowsCaseCheck: managedRoutingTable?.sandboxOs === "windows" } : undefined)
+                isManagedSession ? { strictNoFollow: true, windowsCaseCheck: managedRoutingTable?.sandboxOs === "windows", ...loadsFromSandbox(sandboxFiles) } : undefined)
             : { skipped: [], skillCatalog: [] as Array<{ name: string; description: string; prompt: string }> };
         const loadedSkillDirs = new Map((("source" in resolvedLoads ? resolvedLoads.source?.skillFolders : undefined) ?? []).map((entry) => [entry.name, entry.path]));
         // An attached folder has the same path in the sandbox; Windows puts it on drive C.
@@ -6206,7 +6252,7 @@ export class SessionManager {
             ...("source" in resolvedLoads && resolvedLoads.source ? [resolvedLoads.source] : []),
             {
                 kind: workspaceAttach.homeIsWorkingFolder ? "personal" : "repo",
-                scan: workspaceAttach.repo, adopt: workspaceAttach.adopt, attachPath: workspaceAttach.path,
+                scan: workingRepo, adopt: workspaceAttach.adopt, attachPath: workspaceAttach.path,
             },
             ...(workspaceAttach.home ? [{
                 kind: "personal" as const, scan: workspaceAttach.home.repo, adopt: workspaceAttach.home.adopt, attachPath: workspaceAttach.home.path,
@@ -6517,6 +6563,31 @@ export class SessionManager {
                     });
                 }
             }
+            /**
+             * Runs the steps of another tool with the shell tool of the session or of one of its native tasks. Null when the caller
+             * does not have it after all its limits.
+             */
+            const stepsWithShell = (invocation: any, description: string): ((command: string) => Promise<string>) | null => {
+                const shellName = managedRoutingTable!.sandboxOs === "windows" ? "powershell" : "bash";
+                const hasShell = invocation.nativeTaskName === undefined
+                    ? expectedManagedToolNames!.has(shellName)
+                    : managedFilteredAgents?.admittedToolsByAgent.get(invocation.nativeTaskName)?.has(shellName) === true;
+                const shell = hasShell ? managedBuiltInOverrideTools.find((tool: any) => tool.name === shellName) : undefined;
+                if (!shell) return null;
+                const properties = (shell.parameters as any)?.properties ?? {};
+                let calls = 0;
+                // A name that is too long or unusual becomes a checksum: here, so that the mark of a step comes after it.
+                const longest = `${invocation.toolCallId}${SKILL_FILES_CALL}999`;
+                const callName = encodeToolsSandboxSourceCallId(longest) === longest ? invocation.toolCallId : encodeToolsSandboxSourceCallId(longest);
+                return async (command) => {
+                    const result = await shell.handler({
+                        command,
+                        ...(properties.description ? { description } : {}),
+                        ...(properties.initial_wait ? { initial_wait: 60 } : {}),
+                    }, { ...invocation, toolCallId: `${callName}${SKILL_FILES_CALL}${calls++}`, checksumOnlyArguments: true });
+                    return typeof result === "string" ? result : String(result?.textResultForLlm ?? "");
+                };
+            };
             config.toolsSandboxManaged = {
                 sessionId,
                 bindingKind: managedBindingView.kind as "dedicated" | "shared",
@@ -6529,31 +6600,13 @@ export class SessionManager {
                 workspace,
                 copySkillFiles: async (skill, invocation) => {
                     const os = managedRoutingTable!.sandboxOs;
-                    const shellName = os === "windows" ? "powershell" : "bash";
-                    // Only a caller that has the shell tool after all its limits can use the files.
-                    const hasShell = invocation.nativeTaskName === undefined
-                        ? expectedManagedToolNames!.has(shellName)
-                        : managedFilteredAgents?.admittedToolsByAgent.get(invocation.nativeTaskName)?.has(shellName) === true;
-                    const shell = hasShell ? managedBuiltInOverrideTools.find((tool: any) => tool.name === shellName) : undefined;
-                    const properties = (shell?.parameters as any)?.properties ?? {};
-                    let calls = 0;
-                    // A name that is too long or unusual becomes a checksum: here, so that the mark of a copy comes after it.
-                    const longest = `${invocation.toolCallId}${SKILL_FILES_CALL}999`;
-                    const callName = encodeToolsSandboxSourceCallId(longest) === longest ? invocation.toolCallId : encodeToolsSandboxSourceCallId(longest);
                     try {
                         const copied = await copySkillFilesToSandbox({
                             skillName: skill.name,
                             dir: skill.dir,
                             os,
                             callKey: JSON.stringify([sessionId, invocation.turnIndex ?? null, invocation.toolCallId ?? null]),
-                            run: shell ? async (command) => {
-                                const result = await shell.handler({
-                                    command,
-                                    ...(properties.description ? { description: "Copy the files of a skill into the sandbox" } : {}),
-                                    ...(properties.initial_wait ? { initial_wait: 60 } : {}),
-                                }, { ...invocation, toolCallId: `${callName}${SKILL_FILES_CALL}${calls++}`, checksumOnlyArguments: true });
-                                return typeof result === "string" ? result : String(result?.textResultForLlm ?? "");
-                            } : null,
+                            run: stepsWithShell(invocation, "Copy the files of a skill into the sandbox"),
                         });
                         return copied === null ? null : formatSandboxSkillNote(copied);
                     } catch (error) {
@@ -6630,6 +6683,7 @@ export class SessionManager {
                         }
                         return null;
                     },
+                    ...(sandboxFiles ? { sandboxFiles, shellForFile: (invocation: { toolCallId?: string; nativeTaskName?: string }) => stepsWithShell(invocation, "Write the file of an artifact") } : {}),
                     writerLeases: this.toolsSandboxRuntime.writerLeases,
                     journal: this.toolsSandboxRuntime.journal,
                     authority: this.toolsSandboxRuntime.authority,

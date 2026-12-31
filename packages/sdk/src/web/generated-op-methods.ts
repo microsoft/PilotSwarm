@@ -1750,12 +1750,13 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * Restart the sandbox of a session: end what runs in it, wait until it is gone, and start it again with the same folders and the current version of its profile. The answer comes when it runs or when the start failed. Files in its folders stay; other files can be lost.
+     * Restart the sandbox of a session: end what runs in it, wait until it is gone, and start it again with the same folders and the current version of its profile. The answer comes when it runs or when the start failed. Files in its folders stay; other files can be lost. With onlyIfStopped it only wakes a stopped sandbox: one that runs stays as it is, and nothing ends.
      * @remarks `POST /sessions/:sessionId/tools-sandbox/restart` — access: `session:manage`
      */
     restartToolsSandbox(params: {
         sessionId: string;
         originatingSessionId?: any;
+        onlyIfStopped?: any;
     }): Promise<any>;
 
     /**

@@ -285,6 +285,11 @@ keeps its name (`home`, `shared`). In a session with no repo, the person's
 own folder IS the working folder, so it is `work`, not `home`. Call `info()`
 to see the names. `**` crosses folders, `*` does not.
 Declare the least you need. `.git` is read-only whatever you declare.
+The files of `work` can be in a sandbox: `info()` then says `inSandbox` and
+`readOnly`. The app lists, reads and runs its commands there, but every
+change and a folder download fail. While the sandbox sleeps, files fail with
+`WORKSPACE_FILES_ASLEEP`, a command answers `computeStopped`, and nothing
+wakes it. Show that, and do not poll.
 A command's `in` is a session folder or a folder inside one (`work/tfenv`
 for a repo cloned into the working folder); its `path` values must be
 inside it and are passed relative to it.

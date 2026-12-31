@@ -71,6 +71,7 @@ const RemoteAgentUsagePane = React.lazy(() => import("./usage-summary-panes.js")
 const RemoteClusterSummaryPane = React.lazy(() => import("./usage-summary-panes.js").then((m) => ({ default: m.ClusterSummaryPane })));
 const RemoteProviderDayChart = React.lazy(() => import("./provider-budget-detail.js").then((m) => ({ default: m.ProviderDayChart })));
 const RemoteProviderSystemSpend = React.lazy(() => import("./provider-budget-detail.js").then((m) => ({ default: m.ProviderSystemSpend })));
+const RemoteProviderBudgetView = React.lazy(() => import("./provider-budget-view.js").then((m) => ({ default: m.ProviderBudgetView })));
 const RemoteWebhookPanel = React.lazy(() => import("./webhook-panel.js").then((m) => ({ default: m.WebhookPanel })));
 
 export function WorkflowTab(props) {
@@ -182,6 +183,18 @@ export function ProviderSystemSpend(props) {
         LazySurfaceErrorBoundary,
         { label: "System spend" },
         React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteProviderSystemSpend, props)),
+    );
+}
+
+export function ProviderBudgetView(props) {
+    return React.createElement(
+        LazySurfaceErrorBoundary,
+        { label: "Providers & Budgets" },
+        React.createElement(
+            React.Suspense,
+            { fallback: React.createElement("div", { className: "ps-sandbox-detail__loading", role: "status" }, "Loading providers & budgets…") },
+            React.createElement(RemoteProviderBudgetView, props),
+        ),
     );
 }
 

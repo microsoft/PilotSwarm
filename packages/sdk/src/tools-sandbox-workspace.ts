@@ -435,6 +435,9 @@ const revisionFolder = (f: ToolsSandboxFolder) => ({
  * modes, required flags, and opaque dependency identities — explicitly excluding
  * file contents and member workingDirectory.
  *
+ * `start` is only for a Dedicated sandbox: the folder below a clone where it starts. A program in the sandbox keeps the start
+ * folder of its first call, so another one needs a restart, as each other change of the folders. The top of a clone has none.
+ *
  * It has two parts. The first covers what must be there: the required folders, the dependencies, and which optional
  * folders were `asked` for. Then comes one mark for each optional folder that is there now. So two revisions show
  * whether folders differ only because an optional one is here or away (onlyOptionalFoldersDiffer).
@@ -443,6 +446,7 @@ export function computeToolsSandboxWorkspaceRevision(input: {
     folders: readonly ToolsSandboxFolder[];
     dependencies?: readonly string[];
     asked?: ReadonlyArray<{ name: string; root: string; folder?: string }>;
+    start?: string;
 }): string {
     const folders = input.folders
         .map((f) => validateToolsSandboxFolder(f))
@@ -458,7 +462,7 @@ export function computeToolsSandboxWorkspaceRevision(input: {
         .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 
     const required = digestOf({
-        folders: folders.filter((f) => f.required).map(revisionFolder), dependencies, ...(asked.length > 0 ? { asked } : {}),
+        folders: folders.filter((f) => f.required).map(revisionFolder), dependencies, ...(asked.length > 0 ? { asked } : {}), ...(input.start ? { start: input.start } : {}),
     });
     return `wsrev:${required}${folders.filter((f) => !f.required).map((f) => `.${digestOf(revisionFolder(f)).slice(0, 12)}`).sort().join("")}`;
 }

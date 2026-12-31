@@ -358,6 +358,8 @@ export interface StopToolsSandboxComputeInput {
 
 export interface RestartToolsSandboxInput {
     sessionId: string;
+    /** Only wake it: a sandbox that runs or starts stays as it is, and no command ends. */
+    onlyIfStopped?: boolean;
     originatingSessionId?: string;
 }
 
@@ -946,7 +948,7 @@ const ALLOWED_SET_DEFAULT_KEYS = new Set(["scope", "selection"]);
 const ALLOWED_DETACH_KEYS = new Set(["sandboxId", "sessionId", "version"]);
 const ALLOWED_DELETE_KEYS = new Set(["sandboxId", "version"]);
 const ALLOWED_STOP_COMPUTE_KEYS = new Set(["sandboxId", "version", "originatingSessionId"]);
-const ALLOWED_RESTART_KEYS = new Set(["sessionId", "originatingSessionId"]);
+const ALLOWED_RESTART_KEYS = new Set(["sessionId", "onlyIfStopped", "originatingSessionId"]);
 const ALLOWED_RETIRE_KEYS = new Set(["sandboxId", "version", "dryRun", "reason"]);
 const ALLOWED_ACK_KEYS = new Set(["sessionId", "operationId", "callIds", "note", "originatingSessionId"]);
 const ALLOWED_INVOKE_ADMIN_KEYS = new Set(["operation", "input"]);
@@ -1811,23 +1813,28 @@ export class ToolsSandboxManagementService {
     async restartToolsSandbox(
         principal: ToolsSandboxCallerPrincipal | null | undefined,
         input: RestartToolsSandboxInput,
+        /** The lifetime of the session for which the access was checked. */
+        allowed: { readonly lifetimeId?: string } = {},
     ): Promise<ToolsSandboxRestartResult> {
-        this._requirePrincipal(principal);
+        const { principal: human, ownerId } = this._requirePrincipal(principal);
         assertOnlyAllowedKeys(input, ALLOWED_RESTART_KEYS, "restartToolsSandbox");
-        const { sessionId, ...caller } = input;
+        const { sessionId, onlyIfStopped = false, ...caller } = input;
         if (typeof sessionId !== "string" || !sessionId) throw invalidInput("restartToolsSandbox requires a sessionId.");
+        if (typeof onlyIfStopped !== "boolean") throw invalidInput("restartToolsSandbox onlyIfStopped must be true or false.");
         const answersBy = Date.now() + RESTART_ANSWERS_WITHIN_MS;
         let timeoutMessage = "The old sandbox did not end within 2 minutes. When it has ended, the sandbox starts with the agent's next command.";
 
         return raceWithTimeoutAndSignal(async (signal) => {
             const binding = await this._store.getSessionSandboxBinding(sessionId);
             signal.throwIfAborted();
-            if (!binding?.sandboxId) throw Object.assign(new Error("This session has no sandbox."), { code: "NOT_FOUND", status: 404 });
+            // The session was made again with the same ID after the access was checked.
+            const isAnother = Boolean(allowed.lifetimeId) && binding?.lifetimeId !== allowed.lifetimeId;
+            if (!binding?.sandboxId || isAnother) throw Object.assign(new Error("This session has no sandbox."), { code: "NOT_FOUND", status: 404 });
             // A detached session must not stop the sandbox of the others.
             if (binding.membershipState !== "active") {
                 throw new ToolsSandboxError({ code: "SANDBOX_DETACHED", retryable: false, message: "This session was detached from its sandbox." });
             }
-            const { sandboxId } = binding;
+            const { sandboxId, lifetimeId } = binding;
             if ((await this._store.getToolsSandbox(sandboxId))?.overAt) {
                 throw new ToolsSandboxError({ code: "SANDBOX_DETACHED", retryable: false, message: TOOLS_SANDBOX_SESSION_OVER_MESSAGE });
             }
@@ -1840,7 +1847,20 @@ export class ToolsSandboxManagementService {
                 return this.stopToolsSandboxCompute(principal, { ...caller, sandboxId, version: sandbox?.version ?? 1 }, signal);
             };
             // It can change between the two calls, for example because it just started: once more with the new version.
-            const { endedCalls } = await stop().catch((error) => { if (error?.code !== "VERSION_CONFLICT") throw error; return stop(); });
+            const wake = async () => {
+                // As for a stop: a person decides when a sandbox costs money.
+                if (typeof caller.originatingSessionId === "string" && caller.originatingSessionId.trim()) {
+                    throw forbidden("Waking a sandbox is a human action and cannot be invoked from an agent session.");
+                }
+                const sandbox = await this._store.getToolsSandbox(sandboxId);
+                // The same people as for a stop. Nothing here stops anything, so an agent who was faster keeps its commands.
+                if (!sandbox || (sandbox.ownerId !== ownerId && !(human.isAdmin && adminCanAccessResource(human.isAdmin, human.adminScope, false)))) {
+                    throw Object.assign(new Error("Sandbox not found."), { code: "NOT_FOUND", status: 404 });
+                }
+                return { endedCalls: [] };
+            };
+            const { endedCalls } = onlyIfStopped ? await wake()
+                : await stop().catch((error) => { if (error?.code !== "VERSION_CONFLICT") throw error; return stop(); });
 
             signal.throwIfAborted();
             while ((await this._store.getToolsSandbox(sandboxId))?.computeState === "stopping") {
@@ -1848,6 +1868,10 @@ export class ToolsSandboxManagementService {
                 signal.throwIfAborted();
             }
             signal.throwIfAborted();
+            if (onlyIfStopped) {
+                const { computeState, version } = (await this._store.getToolsSandbox(sandboxId))!;
+                if (computeState === "running") return { sandboxId, state: computeState, version, endedCalls };
+            }
             timeoutMessage = "The old sandbox ended, but its folders were not ready within 2 minutes. The sandbox starts with the agent's next command.";
             const { catalog, workspace } = await host.resolveContext(sessionId, { signal });
             signal.throwIfAborted();
@@ -1859,7 +1883,7 @@ export class ToolsSandboxManagementService {
                 timer = setTimeout(resolve, Math.max(0, answersBy - Date.now() - RESTART_LOOKS_EVERY_MS));
             });
             try {
-                await Promise.race([host.channel.startSandbox({ sessionId, catalog, workspace: workspace ?? null }), readSoon]);
+                await Promise.race([host.channel.startSandbox({ sessionId, expected: { lifetimeId, sandboxId }, catalog, workspace: workspace ?? null }), readSoon]);
             } finally {
                 clearTimeout(timer);
             }
