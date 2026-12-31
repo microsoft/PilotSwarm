@@ -7,16 +7,19 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { runAsMeEligibility, runAsMeBlockerSummary, buildRunAsMeEligibilitySnapshot, runAsMeEligibilityFromSnapshot, runAsMeCopyKey, runAsMeWorkerFence, publishIdentityEligibility } from "../../dist/identity-eligibility.js";
 import { registerDelegatedTool } from "../../dist/identity-tool-policy.js";
+import { declareTestMcpMethods, registerRunAsMeIdentities } from "../helpers/identity-registry.mjs";
 
 registerDelegatedTool("example_rest_as_user");
+registerRunAsMeIdentities();
+const method = (visibleTo) => ({ read: { visibleTo, runAs: "inherit" } });
+declareTestMcpMethods({ userapi: method(["user"]), wiki: method(["default", "user"]), clusterOnly: method(["default"]), defaultUser: method(["user"]) });
 const FLAGS = { canvas: false, facts: false, canvasKv: false, canvasApps: false, workflows: false, delegatedApp: true, relay: true };
 const CATALOG = {
-    userapi: { identityContexts: ["user"], allowedAgents: ["assistant", "userapi-reader"], credentialTarget: "userapi" },
-    wiki: { identityContexts: ["default", "user"] },
+    userapi: { allowedAgents: ["assistant", "userapi-reader"], credentialTarget: "userapi" },
+    wiki: {},
     clusterOnly: { allowedAgents: ["assistant"] },
-    defaultUser: { identityContexts: ["user"], default: true },
+    defaultUser: { default: true },
 };
-// No sealed registry here: judge the exact id the catalog names, as a sealed one with a "user" owner-token-broker would.
 const opts = (over = {}) => ({ catalog: CATALOG, flags: FLAGS, identityIds: ["user"], ...over });
 
 test("Generic and an agent with no tool list and no servers are eligible", () => {

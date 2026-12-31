@@ -1295,10 +1295,9 @@ export async function validateAgentPackageDir(
     // ignores them in packages and an author must not discover that at
     // runtime: "default": true (would join the every-inheriting-agent set)
     // and "allowedAgents" (only a deployment may restrict a server).
-    // "identityContexts", "identityContextsVersion" and "credentialTarget" never
-    // give a package server membership: a worker with an owner-token identity
-    // drops such a server, any other strips them (package servers serve the
-    // default identity only).
+    // "credentialTarget" is never a package's to set: a worker with an
+    // owner-token identity drops such a server, any other strips it (package
+    // servers serve the default identity only).
     const mcpJsonPath = path.join(rootDir, ".mcp.json");
     const reservedMcp = new Set(opts.reservedMcpServerNames ?? []);
     let mcpServerNames: string[] = [];

@@ -69,15 +69,15 @@ export async function startFaultyWorker(DEPLOYMENT) {
 }
 
 /** The tool servers of the deployment: one STDIO, one HTTP. */
-function writeServers(DEPLOYMENT) {
-    const contexts = { tools: ["*"], default: true, identityContexts: DEPLOYMENT === "without-robot" ? ["house", "amber"] : ["house", "robot", "amber"], identityContextsVersion: 2 };
-    fs.writeFileSync(`${work}/plugin/.mcp.json`, JSON.stringify({ desk: { type: "stdio", command: process.execPath, args: [`${HERE}/desk.mjs`], ...contexts },
-        wire: { type: "http", url: `http://127.0.0.1:${wire.address().port}/`, headers: { "x-house-key": "house" }, ...contexts } }));
+function writeServers() {
+    const common = { tools: ["*"], default: true };
+    fs.writeFileSync(`${work}/plugin/.mcp.json`, JSON.stringify({ desk: { type: "stdio", command: process.execPath, args: [`${HERE}/desk.mjs`], ...common },
+        wire: { type: "http", url: `http://127.0.0.1:${wire.address().port}/`, headers: { "x-house-key": "house" }, ...common } }));
 }
 
 export async function start(DEPLOYMENT) {
     await stop("portal", "worker");
-    writeServers(DEPLOYMENT);
+    writeServers();
     const port = await new Promise((resolve) => { const s = http.createServer().listen(0, "127.0.0.1", () => { const { port: p } = s.address(); s.close(() => resolve(p)); }); });
     const worker = run("worker", [`${HERE}/worker.mjs`], { DEPLOYMENT });
     await until("the worker", () => worker.log.includes("WORKER READY") || (worker.exit !== null && assert.fail(worker.log.slice(-3000))), 120_000);

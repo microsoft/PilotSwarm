@@ -85,9 +85,9 @@ function plugin() {
     const dir = tmp("ps-restrict-plugin-");
     fs.writeFileSync(path.join(dir, "plugin.json"), JSON.stringify({ name: "app", version: "1.0.0" }));
     fs.writeFileSync(path.join(dir, ".mcp.json"), JSON.stringify({
-        userapi: STDIO("userapi", { identityContexts: ["user"], identityContextsVersion: 2, credentialTarget: "userapi", allowedAgents: ["reader-a"] }),
-        opsapi: STDIO("opsapi", { identityContexts: ["user"], identityContextsVersion: 2, credentialTarget: "opsapi", allowedAgents: ["reader-b"] }),
-        memo: STDIO("memo", { identityContexts: ["user"], identityContextsVersion: 2, credentialTarget: "memo" }),
+        userapi: STDIO("userapi", { credentialTarget: "userapi", allowedAgents: ["reader-a"] }),
+        opsapi: STDIO("opsapi", { credentialTarget: "opsapi", allowedAgents: ["reader-b"] }),
+        memo: STDIO("memo", { credentialTarget: "memo" }),
         wiki: STDIO("wiki"),
     }, null, 2));
     fs.mkdirSync(path.join(dir, "agents"));
@@ -111,7 +111,7 @@ function fixture(t, { rows = {} } = {}) {
         sessionStateDir: stateDir, pluginDirs: [plugin()], workerNodeId: "test-restrict",
         modelProvidersPath: modelCatalog(),
         // Direct worker-config servers apply to every session (the base map).
-        mcpServers: { common: STDIO("common", { identityContexts: ["default", "user"], identityContextsVersion: 2 }) },
+        mcpServers: { common: STDIO("common") },
     });
     // The deployment's explicit Run-as-me access, one row per method each server offers (a method without a row is offered
     // to nobody), so the ceiling decides.

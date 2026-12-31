@@ -307,6 +307,15 @@ test("fail closed: without a trusted identity answer the run is refused before a
     assert.match(runtimeErrorOf(await flaky.runScript(), "lookup throws").message, LOOKUP_FAILED);
     lookupFails = false;
     succeeded(await flaky.runScript(), "lookup recovers");
+
+    // The lookup fails after the run was admitted, before the process starts.
+    let answers = 0, good = Infinity;
+    const late = () => scriptActivity({ source: OBSERVE, catalog: { getSessionIdentity: async () => { if (++answers > good) throw new Error("down"); return USER; } } });
+    succeeded(await late().runScript(), "control");
+    good = answers - 1; answers = 0;
+    const cut = late();
+    assert.match(runtimeErrorOf(await cut.runScript(), "lookup fails late").message, LOOKUP_FAILED);
+    assert.deepEqual(cut.reached, [], "no script was entered");
 });
 
 test("classifyScriptIdentity: only an explicit answer names whose tools a script gets", async () => {

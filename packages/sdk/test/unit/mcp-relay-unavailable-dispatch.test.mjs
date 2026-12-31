@@ -81,7 +81,6 @@ async function fixture(t) {
 
     const manager = new SessionManager(undefined, null, {
         baseMcpServers: servers,
-        mcpIdentityContexts: new Map([["cred", new Set(["default", "user"])], ["public", new Set(["default", "user"])]]),
         mcpCredentialTargets: new Map([["cred", FIXTURE_RESOURCE_KEY]]),
         identityMcpRelay: () => relay,
     }, home);

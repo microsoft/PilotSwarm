@@ -42,7 +42,6 @@ function managerFixture(t, { check = true } = {}) {
     const checked = [];
     publishTestMcpCatalog({ userapi: USER_API }, { userapi: "userapi" });
     const manager = new SessionManager(undefined, null, {
-        mcpIdentityContexts: new Map([["userapi", new Set(["user"])]]),
         mcpCredentialTargets: new Map([["userapi", "userapi"]]),
         identityMcpRelay: () => relay,
         agentMcpServers: { reader: { userapi: USER_API }, assistant: { userapi: USER_API }, analyst: {} },

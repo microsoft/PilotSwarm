@@ -124,7 +124,7 @@ const factStore = new Proxy({}, {
 function plugin() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-relaywire-plugin-"));
     const server = (name) => ({
-        type: "http", url: `${MCP_URL}?s=${name}`, tools: ["*"], identityContexts: ["default", "user"], identityContextsVersion: 2,
+        type: "http", url: `${MCP_URL}?s=${name}`, tools: ["*"],
         credentialTarget: FIXTURE_RESOURCE_KEY,
     });
     fs.writeFileSync(path.join(dir, "plugin.json"), JSON.stringify({ name: "relaywire", version: "1.0.0" }));

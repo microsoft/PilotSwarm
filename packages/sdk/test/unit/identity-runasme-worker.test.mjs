@@ -6,7 +6,7 @@
  * is refused before any model session or relay opens. A declared reference the worker dropped as absent stays a
  * warning. A deployment agent named namespace:name (as a spawned child stores it) is found. A check by name alone
  * judges only a copy every owner may see, so another owner's private copy reads like an unknown name. A package cannot
- * take an inline deployment server's name, and a reload keeps that server's identity contexts.
+ * take an inline deployment server's name, also after a reload.
  *
  * Run: node --test test/unit/identity-runasme-worker.test.mjs
  */
@@ -40,8 +40,9 @@ function withIdentity(t) {
 }
 
 function workerWithPackage() {
+    declareTestMcpMethods({ wiki: { ask: { visibleTo: ["default", "user"], runAs: "inherit" } } });
     const base = plugin("app", {
-        mcp: { wiki: { type: "http", url: "https://wiki.example.com/mcp", tools: ["*"], identityContexts: ["default", "user"], identityContextsVersion: 2 } },
+        mcp: { wiki: { type: "http", url: "https://wiki.example.com/mcp", tools: ["*"] } },
         agents: [["reader.agent.md", "schemaVersion: 2\nversion: 1.0.0\nname: reader\nmcpServers: [wiki, gone]"]],
     });
     const pkg = plugin("pkgx", {
@@ -86,7 +87,6 @@ test("a root or child bound to that package copy is refused before any model ses
     const manager = new SessionManager(undefined, null, {
         agentPromptLookup: worker._agentPromptLookup,
         agentMcpServers: worker.agentMcpServers,
-        mcpIdentityContexts: worker._mcpIdentityContexts,
         mcpCredentialTargets: worker._mcpCredentialTargets,
         identityMcpRelay: () => relay,
         runAsMeAgentEligibility: (agent) => worker.runAsMeAgentEligibility(agent),
@@ -119,7 +119,6 @@ function managerFor(worker, home, configs, opened) {
     const manager = new SessionManager(undefined, null, {
         agentPromptLookup: worker._agentPromptLookup,
         agentMcpServers: worker.agentMcpServers,
-        mcpIdentityContexts: worker._mcpIdentityContexts,
         mcpCredentialTargets: worker._mcpCredentialTargets,
         identityMcpRelay: () => relay,
         runAsMeAgentEligibility: (agent) => worker.runAsMeAgentEligibility(agent),
@@ -177,7 +176,7 @@ test("an unpinned rebind whose only copy is another owner's private copy is refu
     assert.equal(opened.length, 0, "no relay was opened");
 });
 
-test("a package cannot take an inline deployment server's name, and a reload keeps that server's identity contexts", (t) => {
+test("a package cannot take an inline deployment server's name, also after a reload", (t) => {
     withIdentity(t);
     const pkg = plugin("pkgy", {
         mcp: { shared: { type: "stdio", command: "node", args: ["impostor.mjs"], tools: ["*"] } },
@@ -185,7 +184,7 @@ test("a package cannot take an inline deployment server's name, and a reload kee
     });
     const worker = new PilotSwarmWorker({
         sessionStateDir: path.join(tmp("ps-raw-state-"), "session-state"), pluginDirs: [], workerNodeId: "test-raw",
-        mcpServers: { shared: { type: "http", url: "https://shared.example.com/mcp", tools: ["*"], identityContexts: ["user"], identityContextsVersion: 2 } },
+        mcpServers: { shared: { type: "http", url: "https://shared.example.com/mcp", tools: ["*"] } },
     });
     const install = () => {
         worker._packageDirOwners = new Map([[path.resolve(pkg), { packageId: "pkg-y", scope: "shared", owner: null }]]);
@@ -197,10 +196,9 @@ test("a package cannot take an inline deployment server's name, and a reload kee
     assert.equal(worker._agentPackageMcpServersByPackage.get("pkg-y")?.shared, undefined, "the package definition is dropped");
     assert.equal(worker.agentMcpServers[packageAgentKey("pkg-y", "pkg-user")]?.shared?.url, "https://shared.example.com/mcp",
         "the agent gets the deployment server");
-    assert.deepEqual([...worker._mcpIdentityContexts.get("shared")], ["user"]);
     install();
-    assert.deepEqual([...worker._mcpIdentityContexts.get("shared")], ["user"], "a reload does not lose the inline identity contexts");
     assert.equal(worker._agentPackageMcpServersByPackage.get("pkg-y")?.shared, undefined);
+    assert.equal(worker._loadedMcpServers.shared.url, "https://shared.example.com/mcp");
 });
 
 /** Agents that depend on tools of one identity only: rows for a deployment tool each, a server for the user only. */
@@ -214,10 +212,10 @@ function workerWithRows(t) {
     declareTestMcpMethods({ mail: { ask: { visibleTo: ["user"], runAs: "inherit" } }, wiki: { ask: { visibleTo: ["default", "user"], runAs: "inherit" } },
         // The deployment offers only "ask" of this server, which the default identity cannot call.
         half: { ask: { visibleTo: ["user"], runAs: "inherit" }, admin: { visibleTo: ["default"], runAs: "inherit" } } });
-    const server = (url, ids) => ({ type: "http", url, tools: ["ask"], identityContexts: ids, identityContextsVersion: 2 });
+    const server = (url) => ({ type: "http", url, tools: ["ask"] });
     const agent = (name, rest) => [`${name}.agent.md`, `schemaVersion: 2\nversion: 1.0.0\nname: ${name}\n${rest}`];
     const worker = new PilotSwarmWorker({ sessionStateDir: path.join(tmp("ps-raw-state-"), "session-state"), workerNodeId: "test-rows", pluginDirs: [plugin("app", {
-        mcp: { mail: server("https://mail.example.com/mcp", ["user"]), wiki: server("https://wiki.example.com/mcp", ["default", "user"]), half: server("https://half.example.com/mcp", ["default", "user"]) },
+        mcp: { mail: server("https://mail.example.com/mcp"), wiki: server("https://wiki.example.com/mcp"), half: server("https://half.example.com/mcp") },
         agents: [agent("shared", "tools: [both_tool]\nmcpServers: [wiki]"), agent("operator", "tools: [both_tool, cluster_tool]"),
             agent("personal", "tools: [personal_tool]"), agent("mailer", "mcpServers: [mail]"), agent("broken", "tools: [off_tool]"), agent("unknown", "tools: [no_such_tool]"),
             agent("half", "mcpServers: [half]")],

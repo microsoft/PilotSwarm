@@ -4829,10 +4829,17 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
                 node: { id: node.id, source: node.source, timeoutSeconds: node.timeoutSeconds },
                 callTool,
                 ...(scriptToolsSandbox ? { toolsSandbox: { ...scriptToolsSandbox, ...(openScriptSandbox && inSandbox ? { runManagedScript } : {}) } } : {}),
-                enter: async start => (await store.enterScript(executed.nodeExecutionId, attempt => {
-                    countAttempt(attempt);
-                    start(scriptContext(attempt));
-                })).entered,
+                enter: async start => {
+                    // An owner-bound tree is classified again right before the process starts, also for a script without tool calls.
+                    if (ownerBound) {
+                        const now = await classifyScriptIdentity(deps.catalog, run.workflowSessionId);
+                        if (now.kind !== "user") throw new Error(now.kind === "refused" ? now.message : scriptIdentityLookupFailedMessage(run.workflowSessionId));
+                    }
+                    return (await store.enterScript(executed.nodeExecutionId, attempt => {
+                        countAttempt(attempt);
+                        start(scriptContext(attempt));
+                    })).entered;
+                },
                 cancelTools: async () => { tools.stop.abort(); if (tools.executor) await tools.executor.close(); },
                 isCancelled: () => actx.isCancelled() || decidedElsewhere || superseded || Boolean(refusal.pending),
             });

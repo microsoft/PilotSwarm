@@ -251,9 +251,7 @@ function managerFixture(t) {
     const home = tmp("ps-mcp-tool-identity-");
     const configs = [];
     publishTestMcpCatalog({ docs: DOCS, notes: NOTES });
-    // Each server's members (its identityContexts, exact ids): both registered identities, so only the per-method rows decide.
-    const manager = new SessionManager(undefined, null, { baseMcpServers: { docs: DOCS, notes: NOTES },
-        mcpIdentityContexts: new Map([["docs", new Set(["default", "reader"])], ["notes", new Set(["default", "reader"])]]) }, home);
+    const manager = new SessionManager(undefined, null, { baseMcpServers: { docs: DOCS, notes: NOTES } }, home);
     manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }), storeFact: async () => ({ stored: true }), deleteFact: async () => ({ deleted: true }) });
     const open = (config) => {
         configs.push(config);

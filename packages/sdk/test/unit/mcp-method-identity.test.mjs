@@ -325,19 +325,3 @@ test("STDIO: allowed callers share one server process; a refused call writes not
     assert.deepEqual(answers, [{ n: 1 }, { n: 2 }], "exactly the two admitted calls reached stdin");
     assert.equal(handles.size, 1, "one process for both allowed callers");
 });
-
-test("3b: the server's members restrict the relay too: a caller the server does not list asks for no credential and sends nothing", { skip: SOCKET_SKIP }, async (t) => {
-    // The same rows as above (docs admits default and user); the published catalog now says docs serves default only.
-    const servers = ["docs", "notes", "writer", "closed", "mixed"];
-    const catalog = Object.fromEntries(servers.map((name) => [name, { transport: "http", url: MCP_URL, credentialTarget: FIXTURE_RESOURCE_KEY }]));
-    publishMcpToolPolicy({ catalog, members: Object.fromEntries(servers.map((name) => [name, ["default"]])) });
-    t.after(() => publishMcpToolPolicy({ catalog }));
-    const wired = await wire(t);
-    const client = await session(t, wired, "docs");
-    for (const [id, name] of [[1, "search"], [2, "fetch"]]) {
-        const answer = await client.send(call(id, name));
-        assert.equal(answer.error?.code, "TOOL_CALLER_DENIED", `docs ${name}: ${JSON.stringify(answer)}`);
-    }
-    assert.deepEqual(wired.tokens.lookups, [], "no credential request");
-    assert.deepEqual(wired.loopback.received, [], "no send");
-});

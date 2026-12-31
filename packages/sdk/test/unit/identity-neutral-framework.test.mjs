@@ -48,7 +48,7 @@ test("why an agent cannot use an identity is told without assuming which identit
     seal(alpha(), beta());
     const flags = { canvas: false, facts: false, canvasKv: false, canvasApps: false, workflows: false, delegatedApp: false, relay: false };
     const agent = { name: "a", tools: ["store_fact", "draw_canvas", "canvas_kv", "publish_canvas_app", "publish_agent_package", "unknown_tool"], mcpServers: ["m"], resolvedMcpServers: ["m"] };
-    const result = runAsMeEligibility(agent, { flags, catalog: { m: { type: "http", url: "https://m.invalid", tools: ["*"], identityContexts: [] } } });
+    const result = runAsMeEligibility(agent, { flags, catalog: { m: { type: "http", url: "https://m.invalid", tools: ["*"] } } });
     const text = [...result.blockers, ...result.warnings].map((b) => b.reason).join("\n") + "\n" + runAsMeBlockerSummary(result.blockers.map((b) => b));
     assert.ok(result.blockers.length + result.warnings.length > 0, "the case reports something");
     assert.doesNotMatch(text, OPINION);

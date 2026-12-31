@@ -3,7 +3,7 @@
 // capability selection, so a "me" server that is not a default (DeepWiki, IcM) could never reach the session.
 //
 // A selection in a Run-as-me session may name only MCP servers of a static (deployment) source whose
-// identityContexts include "me"; never a package tool, never a cluster-only server, never a published package's server.
+// methods are visible to it; never a package tool, never a cluster-only server, never a published package's server.
 // Managed sessions are unchanged.
 //
 // ASME-ATTACH: a tool (deployment or package) is decided by the one manifest rule for the session's caller. Discovery
@@ -97,7 +97,7 @@ function deploymentSource() {
 
 /**
  * Two deployment sources that export the same server name (ATTACH-01): one declares it for Run-as-me, the other is a
- * cluster-only definition with its own URL. The worker keeps one identityContexts entry per name, so approving the name
+ * cluster-only definition with its own URL. The rows are keyed by server name, so approving the name
  * could hand the cluster-only definition to a Run-as-me session.
  */
 function twinSources() {
@@ -129,8 +129,9 @@ async function fixture(mode, seed = { revision: 0, selections: [] }, extraSource
     declareToolIdentity("package:pkg-1/pkg_hidden", { visibleTo: ["default"], runAs: "inherit" });
     declareToolIdentity("package:pkg-1/pkg_me", { visibleTo: ["default", "user"], runAs: "inherit" });
     // Every fixture server offers "*"; the one method each session may call is "query".
-    declareDefaultOnlyMcp({ cluster_only: ["query"], twin: ["query"], pkg_mcp: ["query"] });
-    declareRunAsMeMcpAccess({ public_me: ["query"], user_me: ["query"] });
+    declareDefaultOnlyMcp({ cluster_only: ["query"], pkg_mcp: ["query"] });
+    // Rows are keyed by name: "twin" is visible to me, whichever of its two definitions a session would get.
+    declareRunAsMeMcpAccess({ public_me: ["query"], user_me: ["query"], twin: ["query"] });
     // The worker's published catalog: the deployment servers, the loaded package server and one "twin" entry (the worker
     // keeps one definition per name).
     const servers = { ...deploymentSource().mcpServers, ...publishedSource().mcpServers, ...twinSources()[0].mcpServers };
@@ -159,8 +160,6 @@ async function fixture(mode, seed = { revision: 0, selections: [] }, extraSource
     };
     const manager = new SessionManager(undefined, null, {
         frameworkBasePrompt: "base", nativeSubagents: "off", getCapabilitySources: () => sources,
-        // One entry per name, as the worker keeps it: "twin" is approved for me by the me-twin's declaration.
-        mcpIdentityContexts: new Map([["public_me", new Set(["default", "user"])], ["user_me", new Set(["user"])], ["twin", new Set(["user"])]]),
     }, dir);
     manager.setSessionCatalog(catalog);
     manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }) });

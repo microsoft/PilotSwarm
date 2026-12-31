@@ -18,8 +18,8 @@ import { sealIdentityToken } from "../../dist/identity-token-crypto.js";
 import { createFixtureKeyProvider, fixtureKeyProviderEnv, FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, storedBearerCredential } from "../support/identity-token-fixture.mjs";
 import * as resources from "../../dist/identity-token-resources.js";
 import * as mcpLoader from "../../dist/mcp-loader.js";
-import { identityRegistry } from "../../dist/identity-registry.js";
-import { declareRunAsMeToolAccess, useRunAsMeRegistry, publishTestMcpCatalog } from "../helpers/identity-registry.mjs";
+import { publishMcpToolPolicy } from "../../dist/identity-registry.js";
+import { declareRunAsMeToolAccess, declareTestMcpMethods, useRunAsMeRegistry, publishTestMcpCatalog } from "../helpers/identity-registry.mjs";
 import { cliMcpView } from "../helpers/mcp-launch.mjs";
 import { withGrant } from "../helpers/mcp-grants.mjs";
 
@@ -135,13 +135,10 @@ test("a credential target names its hosts; a bad host list is refused", () => {
     }
 });
 
-test("credentialTarget needs a valid name and the me context", () => {
-    // The relay serves an identity whose provider is not ambient ("user" here), as the worker judges it.
-    const relayable = (id) => { const identity = identityRegistry().get(id); return Boolean(identity) && identity.providerKind !== "ambient"; };
-    assert.equal(mcpLoader.mcpCredentialTarget("s", { credentialTarget: "icm" }, new Set(["default", "user"]), relayable), "icm");
-    assert.equal(mcpLoader.mcpCredentialTarget("s", {}, new Set(["default"]), relayable), undefined);
-    assert.throws(() => mcpLoader.mcpCredentialTarget("s", { credentialTarget: "icm" }, new Set(["default"]), relayable), /credentialTarget/);
-    assert.throws(() => mcpLoader.mcpCredentialTarget("s", { credentialTarget: "Bad Name" }, new Set(["user"]), relayable), /credentialTarget/);
+test("credentialTarget needs a valid name", () => {
+    assert.equal(mcpLoader.mcpCredentialTarget("s", { credentialTarget: "icm" }), "icm");
+    assert.equal(mcpLoader.mcpCredentialTarget("s", {}), undefined);
+    assert.throws(() => mcpLoader.mcpCredentialTarget("s", { credentialTarget: "Bad Name" }), /credentialTarget/);
 });
 
 // The relay serves an owner-only (0600) Unix socket in a 0700 folder. Windows cannot give a socket those
@@ -317,7 +314,6 @@ function managerFixture(t, relay) {
     publishTestMcpCatalog({ cred: CRED }, { cred: "example-api" });
     const manager = new SessionManager(undefined, null, {
         baseMcpServers: { cred: CRED },
-        mcpIdentityContexts: new Map([["cred", new Set(["default", "user"])]]),
         mcpCredentialTargets: new Map([["cred", "example-api"]]),
         identityMcpRelay: () => fakeRelay,
     }, home);
@@ -390,21 +386,22 @@ test("after a turn-0 restart of a warm session, the recreated session's credenti
 for (const [name, refresh, kept] of [
     ["its credential target vanished", (d) => d.mcpCredentialTargets.delete("cred"), false],
     ["its credential target changed", (d) => d.mcpCredentialTargets.set("cred", "other-api"), false],
-    ["it no longer serves the me context", (d) => d.mcpIdentityContexts.set("cred", new Set(["default"])), false],
+    ["no method of it is visible to the caller any more", () => publishMcpToolPolicy({
+        rows: { cred: { tools: { get_incident: { visibleTo: ["default"], runAs: "inherit" } } } } }), false],
     ["its definition changed", (d) => { d.baseMcpServers.cred = { ...CRED, args: ["./other-proxy.mjs"] }; }, false],
     ["its definition was removed", (d) => { delete d.baseMcpServers.cred; }, false],
     ["nothing changed (positive control)", () => {}, true],
 ]) {
     test(`a catalog refresh during the reopen, where ${name}: the relayed server ${kept ? "keeps a fresh relay" : "is omitted, never started plain"}`, async (t) => {
         const relay = liveRelay(fs.mkdtempSync(path.join(os.tmpdir(), "ps-idrelay-refresh-")));
-        t.after(() => fs.rmSync(relay.dir, { recursive: true, force: true }));
+        t.after(() => { fs.rmSync(relay.dir, { recursive: true, force: true }); useRunAsMeRegistry(); });
         const { manager, configs } = managerFixture(t, relay);
         await manager.getOrCreate("id-root", { toolNames: [] }, { turnIndex: 0 });
         const firstTicket = configs.at(-1).mcpServers?.cred?.env?.PILOTSWARM_IDENTITY_RELAY_TICKET;
         assert.ok(firstTicket);
         // The refresh lands while the warm session is torn down: after admission, before the deferred reopen.
         const closeSession = relay.closeSession;
-        relay.closeSession = (id) => { closeSession(id); refresh(manager.workerDefaults); };
+        relay.closeSession = (id) => { relay.closeSession = closeSession; closeSession(id); refresh(manager.workerDefaults); };
         await manager.getOrCreate("id-root", { toolNames: [] }, { turnIndex: 0 });
         const cred = configs.at(-1).mcpServers?.cred;
         if (!kept) {
@@ -498,7 +495,6 @@ test("the relay marks a session whose request answered sign-in pending, once", {
 test("a session asks only for its own servers' tokens: a user-only server the worker loaded but the session lacks opens no relay", async (t) => {
     const { manager, configs, opened } = managerFixture(t);
     // The worker loaded workiq (user-only), but this session's map does not attach it.
-    manager.workerDefaults.mcpIdentityContexts.set("workiq", new Set(["user"]));
     manager.workerDefaults.mcpCredentialTargets.set("workiq", "workiq");
     await manager.getOrCreate("id-root", { toolNames: [] }, { turnIndex: 0 });
     assert.equal(Object.hasOwn(configs.at(-1).mcpServers ?? {}, "workiq"), false);
@@ -554,12 +550,11 @@ test("without a token, a relay request answers sign-in pending at once, with the
 // tree only through that agent: a Generic root never gets it, a child bound to the agent does, through the relay.
 test("a user-only server limited to a named agent reaches a Run-as-me tree only through that agent's child", async (t) => {
     const { manager, configs, opened } = managerFixture(t);
-    declareRunAsMeToolAccess({ mcpServers: { cred: ["get_incident"], userapi: ["fetch"] } });
+    declareTestMcpMethods({ userapi: { fetch: { visibleTo: ["user"], runAs: "inherit" } } });
     const USER_API = { type: "stdio", command: "node", args: ["./userapi-proxy.mjs"], tools: ["fetch"] };
     // The worker's catalog serves the agent's server too.
     publishTestMcpCatalog({ cred: CRED, userapi: USER_API }, { cred: "example-api", userapi: "userapi" });
     const d = manager.workerDefaults;
-    d.mcpIdentityContexts.set("userapi", new Set(["user"]));
     d.mcpCredentialTargets.set("userapi", "userapi");
     d.agentMcpServers = { assistant: { userapi: USER_API } };
     d.agentPromptLookup = { assistant: { prompt: "assistant", kind: "app-agent", toolNames: [], descriptor: { name: "assistant" } } };

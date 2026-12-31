@@ -112,8 +112,8 @@ const TREE_LOCAL_TOOLS: ReadonlySet<string> = new Set([
     // Capability discovery: reads this session's selections and the owner-visible catalog. No writes, no credential.
     "list_session_capabilities", "search_capabilities",
     // Selection of this session's own capabilities: each tool is decided by the manifest rule for the caller
-    // (identityUsePackageRefusal) and each server by the session manager (only deployment servers whose identityContexts
-    // list the session's exact bound identity).
+    // (identityUsePackageRefusal) and each server by the session manager (only deployment servers with a method
+    // visible to the session's exact bound identity).
     "use_package",
     // Session clones: local clone lifecycle stays inside the calling tree.
     "create_session_clone", "list_session_clones", "remove_session_clone",

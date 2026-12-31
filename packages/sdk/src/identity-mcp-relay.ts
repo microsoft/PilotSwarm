@@ -1,14 +1,14 @@
 /**
  * Identity sessions: a relay that lets a deployment MCP server process act as the session's owner.
  *
- * A deployment `.mcp.json` server whose `identityContexts` list an owner-bound identity, with a `credentialTarget`, runs in
+ * A deployment `.mcp.json` server with a method visible to an owner-bound identity and a `credentialTarget`, runs in
  * a session bound to that exact identity as a child process of the Copilot CLI. That process never receives a token. The worker opens one Unix socket
  * per (session, server) in a directory only the worker user can enter (0700), and gives the process the socket path and
  * a single-use ticket in its environment. The process connects, presents the ticket as its first line, then sends
  * newline-delimited JSON request frames. Each request frame names the call it serves: its grant id (from the tools/call
  * frame's params._meta["pilotswarm/grant"]) and its method. The relay honors it only under that call's live grant (same
  * session, server, method, credential target, owner and policy generation; mcp-call-grants.ts), with the caller's current
- * row and its server's membership (identityContexts) still admitting it and resolving the same Y, and then sends it itself with Y's credential only: an owner-bound Y
+ * row still admitting it and resolving the same Y, and then sends it itself with Y's credential only: an owner-bound Y
  * through the session's identity user fetch (the owner's token from the broker, the consent prompt, the audit row, the
  * size cap and the error codes all apply), a custom Y through its own registered provider. No token reaches the process.
  * The relay refuses any host the credential target does not list.

@@ -58,7 +58,6 @@ const mcpWorker = ({ names = ["srv"], url = URL_B, targets = new Map() } = {}) =
     _packageDirOwners: new Map(),
     _mcpCredentialTargets: targets,
     _deploymentMcpNames: new Set(names),
-    _mcpIdentityContexts: new Map(),
     _mcpUnpublishedServers: new Set(["stale"]),
 });
 const throwingTargets = (value) => ({ get() { throw value; } });

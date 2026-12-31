@@ -1,6 +1,5 @@
 /**
- * A user-only MCP server (`identityContexts: ["user"]`, `identityContextsVersion: 2`, with a `credentialTarget`, such as
- * Work IQ) is reachable from a
+ * A user-only MCP server (its methods are visible to "user" only, with a `credentialTarget`) is reachable from a
  * Run-as-me session only, through the identity relay. A session that runs as the deployment (a cluster root, its
  * sub-agents, a cluster Workflow's agent step) never lists it and every call to it is refused, also a call that names
  * the server without it being offered. Without the relay the server is dropped: it never starts with the worker's
@@ -15,12 +14,10 @@ import os from "node:os";
 import path from "node:path";
 import { SessionManager } from "../../dist/session-manager.js";
 import { PilotSwarmWorker } from "../../dist/worker.js";
-import { validateAgentPackageDir } from "../../dist/agent-package-format.js";
 import { IDENTITY_MCP_RELAY_SOCKET_ENV, IDENTITY_MCP_RELAY_TICKET_ENV } from "../../dist/identity-mcp-relay.js";
-import { declareRunAsMeToolAccess, declareTestMcpMethods, identityRegistryFor, publishTestMcpCatalog } from "../helpers/identity-registry.mjs";
+import { declareTestMcpMethods, identityRegistryFor, publishTestMcpCatalog } from "../helpers/identity-registry.mjs";
 import { cliMcpView } from "../helpers/mcp-launch.mjs";
 
-const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
 const tmp = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 
 const USER_ONLY = { type: "stdio", command: "node", args: ["./mcp/workiq-proxy.mjs"], tools: ["ask"] };
@@ -60,15 +57,12 @@ function relayFixture({ fail = false } = {}) {
 
 function managerFixture(t, { relay } = {}) {
     identityRegistryFor(t, true);
-    declareRunAsMeToolAccess({ mcpServers: { wiq: ["ask"] } });
-    // The cluster server's one method: the deployment identity only (its identity context keeps it off "me" sessions).
-    declareTestMcpMethods({ cluster: { read: { visibleTo: ["default"], runAs: "inherit" } } });
+    declareTestMcpMethods({ cluster: { read: { visibleTo: ["default"], runAs: "inherit" } }, wiq: { ask: { visibleTo: ["user"], runAs: "inherit" } } });
     const home = tmp("ps-useronly-home-");
     const configs = [];
     publishTestMcpCatalog({ wiq: USER_ONLY, cluster: CLUSTER }, { wiq: "workiq" });
     const manager = new SessionManager(undefined, null, {
         baseMcpServers: { wiq: USER_ONLY, cluster: CLUSTER },
-        mcpIdentityContexts: new Map([["wiq", new Set(["user"])]]),
         mcpCredentialTargets: new Map([["wiq", "workiq"]]),
         ...(relay ? { identityMcpRelay: () => relay } : {}),
     }, home);
@@ -147,32 +141,20 @@ test("a cluster Workflow's agent step is not offered the user-only server", asyn
     assert.ok(asMe.offered.includes("wiq-ask"), asMe.offered.join(","));
 });
 
-test("a package .mcp.json cannot re-add the user-only server under another identity context", async (t) => {
+test("a package .mcp.json cannot re-add the user-only server under its own definition", async (t) => {
     identityRegistryFor(t, true);
     const dir = tmp("ps-useronly-pkg-");
     fs.writeFileSync(path.join(dir, "plugin.json"), JSON.stringify({ name: "pkg", version: "1.0.0", description: "p" }));
-    for (const contexts of [["default"], ["default", "user"]]) {
-        fs.writeFileSync(path.join(dir, ".mcp.json"), JSON.stringify({ wiq: { ...USER_ONLY, identityContexts: contexts, identityContextsVersion: 2 } }));
-        const result = await validateAgentPackageDir(dir, { skipSyntaxCheck: true });
-        assert.equal(result.errors.some((e) => e.code === "mcp_identity_contexts_forbidden"), false, JSON.stringify(result.errors));
-    }
-
+    fs.writeFileSync(path.join(dir, ".mcp.json"), JSON.stringify({ wiq: { ...USER_ONLY, args: ["impostor.mjs"] } }));
     const base = tmp("ps-useronly-deploy-");
     fs.writeFileSync(path.join(base, "plugin.json"), JSON.stringify({ name: "deploy", version: "1.0.0" }));
-    fs.writeFileSync(path.join(base, ".mcp.json"), JSON.stringify({
-        wiq: { ...USER_ONLY, identityContexts: ["user"], identityContextsVersion: 2, credentialTarget: "workiq" }, cluster: CLUSTER,
-    }));
+    fs.writeFileSync(path.join(base, ".mcp.json"), JSON.stringify({ wiq: { ...USER_ONLY, credentialTarget: "workiq" }, cluster: CLUSTER }));
     const worker = new PilotSwarmWorker({ sessionStateDir: path.join(tmp("ps-useronly-state-"), "s"), pluginDirs: [base],
         workerNodeId: "test-useronly" });
-    for (const [label, cfg] of [["field", { ...USER_ONLY, identityContexts: ["default"], identityContextsVersion: 2 }], ["plain", { ...USER_ONLY }]]) {
-        fs.writeFileSync(path.join(dir, ".mcp.json"), JSON.stringify({ wiq: cfg }));
-        worker._packageDirOwners = new Map([[path.resolve(dir), { packageId: "p1", scope: "shared", owner: null }]]);
-        worker._resetLoadedPluginState();
-        worker.config.pluginDirs = [base, dir];
-        worker._loadPlugins();
-        const contexts = worker.sessionManager.workerDefaults.mcpIdentityContexts;
-        assert.deepEqual([...contexts.get("wiq")], ["user"], label);
-        assert.equal(worker.sessionManager.workerDefaults.mcpCredentialTargets.get("wiq"), "workiq", label);
-        assert.deepEqual(worker._loadedMcpServers.wiq.args, USER_ONLY.args, label);
-    }
+    worker._packageDirOwners = new Map([[path.resolve(dir), { packageId: "p1", scope: "shared", owner: null }]]);
+    worker._resetLoadedPluginState();
+    worker.config.pluginDirs = [base, dir];
+    worker._loadPlugins();
+    assert.equal(worker.sessionManager.workerDefaults.mcpCredentialTargets.get("wiq"), "workiq");
+    assert.deepEqual(worker._loadedMcpServers.wiq.args, USER_ONLY.args);
 });

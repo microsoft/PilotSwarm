@@ -6,7 +6,7 @@
  * per call at run time.
  *
  * "Supported as you" has one replaceable source (RunAsMeSupportSource). The static source answers from the identity
- * tool route (the route the owner-bound guard applies to every call) and the deployment MCP catalog (identityContexts,
+ * tool route (the route the owner-bound guard applies to every call) and the deployment MCP catalog (the rows of a server's methods,
  * allowedAgents, credentialTarget). A later source can answer from the user's own permissions without changing callers.
  *
  * Pure: no I/O. The tool classes come from identity-tool-policy (the worker registers its delegated and stamp tools).
@@ -38,8 +38,6 @@ export interface RunAsMeAgentDef extends McpAllowlistAgent {
 }
 
 export interface RunAsMeCatalogEntry {
-    /** The exact registered identity ids the server serves (absent: none of the judged identities). */
-    identityContexts?: readonly string[];
     allowedAgents?: readonly string[];
     credentialTarget?: string;
     default?: boolean;
@@ -179,9 +177,8 @@ export function staticRunAsMeSupport(opts: Omit<RunAsMeEligibilityOptions, "sour
         mcpSupported(server, agent) {
             const cfg = opts.catalog[server];
             const judged = opts.identityIds ?? ownerBoundIdentityIds();
-            const members = cfg?.identityContexts ?? [];
             if (regularIdentities(judged)) return judged.every((id) => serverAdmits(server, id, cfg?.tools)) ? OK : { ok: false, reason: "does not serve this identity" };
-            if (judged.length === 0 || !judged.every((id) => members.includes(id))) return { ok: false, reason: "does not serve this identity" };
+            if (judged.length === 0 || !cfg || !judged.every((id) => mcpServerServes(server, id))) return { ok: false, reason: "does not serve this identity" };
             if (cfg!.allowedAgents && !mcpAllowlistAdmits(cfg!.allowedAgents, agent)) return { ok: false, reason: "restricted to other agents" };
             if (cfg!.credentialTarget && !opts.flags.relay) return { ok: false, reason: "needs user tokens, which are off on this deployment" };
             // A server the agent only inherits is judged by its members alone; one it names must have a method for the identity.

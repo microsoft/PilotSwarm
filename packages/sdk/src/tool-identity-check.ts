@@ -138,7 +138,7 @@ function mcpToolOrigin(tool: unknown): McpToolOrigin | null {
 }
 
 /**
- * The row of an MCP method that a sandbox serves. The server's identityContexts restrict it, as on the worker, and a
+ * The row of an MCP method that a sandbox serves. A package's server serves the default identity only, as on the worker, and a
  * method that runs as an owner-bound identity is for nobody: a sandbox holds no owner's token.
  */
 function sandboxMcpBinding({ server, tool }: McpToolOrigin): EffectiveToolIdentityDeclaration | null {
@@ -271,12 +271,13 @@ export function mcpToolIdentityDecision(input: McpToolIdentityDecisionInput): To
     let binding: EffectiveToolIdentityDeclaration | null = null;
     try { binding = server && tool ? mcpToolIdentityDeclaration(server, tool) : null; } catch { binding = null; }
     if (!binding) return mcpToolUndeclared(server, tool, caller);
-    // The server's membership (identityContexts) only restricts: a caller it does not list is refused before its row.
-    if (!mcpServerServes(server, caller)) {
+    const decision = evaluateToolIdentity({ binding, callerIdentityId: caller, tool });
+    // A package's server serves the default identity only, whatever its row says (mcpServerMembers).
+    if (decision.ok && !mcpServerServes(server, caller)) {
         return Object.freeze({ ok: false, code: TOOL_CALLER_DENIED, tool, callerIdentityId: caller,
             message: `Identity '${caller}' is not served by MCP server '${server}'.` });
     }
-    return evaluateToolIdentity({ binding, callerIdentityId: caller, tool });
+    return decision;
 }
 
 /** A session's MCP servers: CLI server name → trusted canonical server id (null: a server no row can be declared for). */

@@ -2,11 +2,10 @@
  * ASME-DELEAK 3b (Q3): MCP access by the exact registered caller name.
  *
  * Two registrations on the same provider (alpha and beta, both owner-token-broker) are two callers, never one
- * "Run-as-me context". A server's identityContexts lists exact registered ids (current schema, identityContextsVersion
- * 2); it can only restrict what the per-method rows (visibleTo, runAs) grant. The membership and the row are checked at
+ * "Run-as-me context". A server serves exactly the identities that its method rows (visibleTo) name; it has no list of its
+ * own. The rows are checked at
  * discovery and again on every call (decision, protocol admission, HTTP gate, STDIO host, relay): a denied caller causes
- * no credential request, no process start and no send. The obsolete context schema ("default"/"user" as aliases) is
- * refused at startup, even when an identity literally named "user" is registered.
+ * no credential request, no process start and no send.
  *
  * Run: node --test test/unit/mcp-exact-caller.test.mjs
  */
@@ -59,55 +58,47 @@ const until = async (predicate, label, ms = 5_000) => {
 
 // ─── The decision every path uses ────────────────────────────────
 
-test("two identities on one provider: a server listing only alpha refuses beta for every method (decision and protocol admission)", () => {
+test("two identities on one provider: a server whose methods name only alpha refuses beta for every method (decision and protocol admission)", () => {
     install();
-    const row = { runAs: "inherit", visibleTo: ["alpha", "beta"] };
+    const row = { runAs: "inherit", visibleTo: ["alpha"] };
     registry.publishMcpToolPolicy({
         rows: { s: { tools: { read: row, write: row } } },
         catalog: { s: { transport: "http", url: "http://127.0.0.1:1/unused" } },
-        members: { s: ["alpha"] },
     });
     for (const tool of ["read", "write"]) {
         const ok = mcpToolIdentityDecision({ server: "s", tool, callerIdentityId: "alpha" });
         assert.equal(ok.ok, true, JSON.stringify(ok));
         const denied = mcpToolIdentityDecision({ server: "s", tool, callerIdentityId: "beta" });
-        assert.equal(denied.ok, false, `beta must not call s/${tool}: the server lists only alpha`);
+        assert.equal(denied.ok, false, `beta must not call s/${tool}: its methods name only alpha`);
         assert.equal(denied.code, "TOOL_CALLER_DENIED");
     }
     assert.deepEqual([...mcpProtocolAdmission("s", "alpha").tools].sort(), ["read", "write"]);
     assert.equal(mcpProtocolAdmission("s", "beta").tools.size, 0, "beta is admitted to none of s's methods");
-    // A method without a row stays undeclared for everyone, member or not.
+    // A method without a row stays undeclared for everyone.
     assert.equal(mcpToolIdentityDecision({ server: "s", tool: "other", callerIdentityId: "alpha" }).code, "MCP_TOOL_UNDECLARED");
     assert.equal(mcpToolIdentityDecision({ server: "s", tool: "other", callerIdentityId: "beta" }).code, "MCP_TOOL_UNDECLARED");
 });
 
-test("a method row admitting only alpha refuses beta even when the server lists both; membership never grants", () => {
+test("a server serves the union of its method rows; the row still decides each call; a package's server serves the default identity only", () => {
     install();
+    const http = (path) => ({ transport: "http", url: `http://127.0.0.1:1/${path}` });
     registry.publishMcpToolPolicy({
         rows: { s: { tools: { read: { runAs: "inherit", visibleTo: ["alpha", "beta"] }, write: { runAs: "inherit", visibleTo: ["alpha"] } } },
-            t: { tools: { read: { runAs: "inherit", visibleTo: ["alpha"] } } } },
-        catalog: { s: { transport: "http", url: "http://127.0.0.1:1/s" }, t: { transport: "http", url: "http://127.0.0.1:1/t" } },
-        members: { s: ["alpha", "beta"], t: ["alpha", "beta", "default"] },
+            open: { tools: { read: { runAs: "inherit" } } }, shut: { tools: { read: { runAs: "inherit", visibleTo: [] } } },
+            "pkg:p1/x": { tools: { read: { runAs: "inherit", visibleTo: ["default", "alpha"] } } } },
+        catalog: { s: http("s"), open: http("open"), shut: http("shut"), "pkg:p1/x": http("x"), none: http("none") },
     });
-    assert.equal(mcpToolIdentityDecision({ server: "s", tool: "read", callerIdentityId: "beta" }).ok, true);
-    assert.equal(mcpToolIdentityDecision({ server: "s", tool: "write", callerIdentityId: "beta" }).code, "TOOL_CALLER_DENIED");
-    assert.equal(mcpToolIdentityDecision({ server: "t", tool: "read", callerIdentityId: "default" }).code, "TOOL_CALLER_DENIED",
-        "a listed member the row does not name gets nothing");
-    // A server left out of a published members map serves the default identity only.
-    registry.publishMcpToolPolicy({
-        catalog: { s: { transport: "http", url: "http://127.0.0.1:1/s" }, t: { transport: "http", url: "http://127.0.0.1:1/t" } },
-        members: { t: ["alpha"] },
-    });
-    assert.equal(mcpToolIdentityDecision({ server: "s", tool: "read", callerIdentityId: "alpha" }).code, "TOOL_CALLER_DENIED");
-    assert.equal(mcpToolIdentityDecision({ server: "t", tool: "read", callerIdentityId: "alpha" }).ok, true);
-});
-
-test("published members name registered ids of the published catalog only", () => {
-    install();
-    const catalog = { s: { transport: "http", url: "http://127.0.0.1:1/s" } };
-    for (const members of [{ s: ["nobody"] }, { s: ["user"] }, { other: ["alpha"] }, { s: "alpha" }, { s: ["alpha", "alpha"] }]) {
-        assert.throws(() => registry.publishMcpToolPolicy({ catalog, members }), /IDENTITY_REGISTRY_INVALID|members/, JSON.stringify(members));
-    }
+    const members = (server) => [...registry.mcpServerMembers(server)].sort();
+    assert.deepEqual(members("s"), ["alpha", "beta"]);
+    assert.deepEqual(members("open"), [...registry.identityRegistry().ids()].sort(), "no visibleTo: every registered identity");
+    for (const server of ["pkg:p1/x", "shut", "none"]) assert.deepEqual(members(server), ["default"], server);
+    const call = (server, tool, callerIdentityId) => mcpToolIdentityDecision({ server, tool, callerIdentityId });
+    assert.equal(call("s", "read", "beta").ok, true);
+    assert.equal(call("s", "write", "beta").code, "TOOL_CALLER_DENIED");
+    assert.equal(call("s", "read", "default").code, "TOOL_CALLER_DENIED");
+    assert.equal(call("shut", "read", "default").code, "TOOL_CALLER_DENIED");
+    assert.equal(call("pkg:p1/x", "read", "default").ok, true);
+    assert.equal(call("pkg:p1/x", "read", "alpha").code, "TOOL_CALLER_DENIED");
 });
 
 // ─── HTTP gate ───────────────────────────────────────────────────
@@ -137,13 +128,12 @@ async function rpc(endpoint, message) {
 }
 const callTool = (name, id = 1) => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: {} } });
 
-test("HTTP gate: beta's call to a server that lists only alpha is refused with no credential request and no send", async (t) => {
+test("HTTP gate: beta's call to a server whose methods name only alpha is refused with no credential request and no send", async (t) => {
     const up = await upstream(t);
     install();
     registry.publishMcpToolPolicy({
-        rows: { s: { tools: { read: { runAs: "inherit", visibleTo: ["alpha", "beta"] } } } },
+        rows: { s: { tools: { read: { runAs: "inherit", visibleTo: ["alpha"] } } } },
         catalog: { s: { transport: "http", url: up.url } },
-        members: { s: ["alpha"] },
     });
     const callers = { sa: "alpha", sb: "beta" };
     let userSends = 0;
@@ -162,7 +152,7 @@ test("HTTP gate: beta's call to a server that lists only alpha is refused with n
     assert.equal(userSends, 0, "no credential was requested for beta");
     const a = await gate.open({ sessionId: "sa", server: "s", canonicalId: "s" });
     const reply = await rpc(a.url, callTool("read", 3));
-    assert.match(JSON.stringify(reply), /UPSTREAM/, "alpha, the listed member, is forwarded");
+    assert.match(JSON.stringify(reply), /UPSTREAM/, "alpha is forwarded");
 });
 
 test("HTTP gate: closing it ends an answer that is still streaming, here and at the upstream", BOUNDED, async (t) => {
@@ -178,7 +168,6 @@ test("HTTP gate: closing it ends an answer that is still streaming, here and at 
     registry.publishMcpToolPolicy({
         rows: { s: { tools: { read: { runAs: "inherit", visibleTo: ["alpha"] } } } },
         catalog: { s: { transport: "http", url: `http://127.0.0.1:${server.address().port}/mcp` } },
-        members: { s: ["alpha"] },
     });
     const gate = createMcpHttpGate({ callerIdentity: async () => "alpha", fetch: (url, init) => fetch(url, init), log: () => {} });
     const { url } = await gate.open({ sessionId: "sa", server: "s", canonicalId: "s" });
@@ -197,8 +186,8 @@ test("STDIO host: beta never reuses alpha's warm host; revoking alpha reaps it a
     const dir = tmp("ps-exact-caller-");
     const logFile = path.join(dir, "server.log");
     const spec = { transport: "stdio", command: process.execPath, args: [STDIO_SERVER, logFile] };
-    const row = { runAs: "inherit", visibleTo: ["alpha", "beta"] };
-    registry.publishMcpToolPolicy({ rows: { notes: { tools: { read_note: row } } }, catalog: { notes: spec }, members: { notes: ["alpha"] } });
+    const row = (visibleTo) => ({ notes: { tools: { read_note: { runAs: "inherit", visibleTo } } } });
+    registry.publishMcpToolPolicy({ rows: row(["alpha"]), catalog: { notes: spec } });
     const spawned = [];
     const callers = { sa: "alpha", sb: "beta" };
     const reg = createStdioHostRegistry({
@@ -232,8 +221,8 @@ test("STDIO host: beta never reuses alpha's warm host; revoking alpha reaps it a
     assert.equal(spawned.length, 1, "no process for beta");
     assert.equal(calls(), 1, "nothing was sent for beta");
 
-    // Revocation: the server no longer lists alpha.
-    registry.publishMcpToolPolicy({ catalog: { notes: spec }, members: { notes: ["beta"] } });
+    // Revocation: the method no longer names alpha.
+    registry.publishMcpToolPolicy({ catalog: { notes: spec }, rows: row(["beta"]) });
     const alive = (p) => { try { process.kill(p, 0); return true; } catch { return false; } };
     await until(() => !alive(pid), "alpha's warm host is reaped");
     assert.equal(code(await a.request("tools/call", { name: "read_note", arguments: {} })), "TOOL_CALLER_DENIED");
@@ -241,7 +230,7 @@ test("STDIO host: beta never reuses alpha's warm host; revoking alpha reaps it a
     assert.equal(calls(), 1, "nothing was sent after revocation");
 });
 
-// ─── Startup: the current schema and the obsolete one ────────────
+// ─── Startup ────────────────────────── ────────────
 
 function writePlugin(name, mcp) {
     const dir = tmp(`ps-exact-${name}-`);
@@ -253,63 +242,14 @@ const buildWorker = (mcp) => new PilotSwarmWorker({
     sessionStateDir: path.join(tmp("ps-exact-state-"), "session-state"), pluginDirs: [writePlugin("deploy", mcp)], workerNodeId: "test-exact",
 });
 const HTTP = { type: "http", url: "https://mcp.example.com/x", tools: ["*"] };
-const current = (ids, more = {}) => ({ ...HTTP, identityContexts: ids, identityContextsVersion: 2, ...more });
 
-test("startup keeps exact registered ids in the current schema and strips both fields before the CLI", () => {
+test("startup keeps the credentialTarget for the relay and strips it before the CLI", () => {
     install();
-    const worker = buildWorker({ s: current(["alpha"]), both: current(["default", "alpha", "beta"]), plain: HTTP });
-    const map = worker.sessionManager.workerDefaults.mcpIdentityContexts;
-    assert.deepEqual([...map.get("s")], ["alpha"]);
-    assert.deepEqual([...map.get("both")].sort(), ["alpha", "beta", "default"]);
-    assert.deepEqual([...(map.get("plain") ?? [])], ["default"], "no field: the default identity only");
-    for (const cfg of Object.values(worker._loadedMcpServers)) {
-        assert.equal("identityContexts" in cfg, false);
-        assert.equal("identityContextsVersion" in cfg, false);
-    }
-    assert.deepEqual(registry.mcpServerMembers("s"), ["alpha"], "the worker publishes each server's members");
-    assert.deepEqual(registry.mcpServerMembers("plain"), ["default"]);
-});
-
-test("startup refuses the obsolete context schema, even when an identity named user is registered", () => {
-    install({ extra: [{ id: "user", label: "Literal user", provider: registry.ambientProvider() }] });
-    for (const old of [["default", "user"], ["user"], ["default"]]) {
-        assert.throws(() => buildWorker({ s: { ...HTTP, identityContexts: old } }), /MCP server "s".*identityContextsVersion/, JSON.stringify(old));
-    }
-    // The current schema may name the registered literal "user".
-    const worker = buildWorker({ s: current(["user"]) });
-    assert.deepEqual([...worker.sessionManager.workerDefaults.mcpIdentityContexts.get("s")], ["user"]);
-});
-
-test("startup refuses unregistered, malformed, duplicate and empty names, and a marker without a list", () => {
-    install();
-    const bad = [
-        { s: current(["user"]) },
-        { s: current(["nobody"]) },
-        { s: current(["Bad Id!"]) },
-        { s: current(["alpha", "alpha"]) },
-        { s: current([]) },
-        { s: current("alpha") },
-        { s: current([1]) },
-        { s: { ...HTTP, identityContextsVersion: 2 } },
-        { s: { ...HTTP, identityContexts: ["alpha"], identityContextsVersion: 1 } },
-    ];
-    for (const mcp of bad) assert.throws(() => buildWorker(mcp), /MCP server "s".*identityContexts/, JSON.stringify(mcp.s));
-});
-
-test("a single-identity registry drops names it does not register: a server listing none of them serves nobody", () => {
-    install({ only: true });
-    const worker = buildWorker({ me: current(["as-me"]), both: current(["default", "as-me"]) });
-    const map = worker.sessionManager.workerDefaults.mcpIdentityContexts;
-    assert.deepEqual([...map.get("me")], []);
-    assert.deepEqual([...map.get("both")], ["default"]);
-    assert.throws(() => buildWorker({ s: { ...HTTP, identityContexts: ["user"] } }), /identityContextsVersion/, "the schema is still checked");
-});
-
-test("credentialTarget needs a listed identity the relay can serve", () => {
-    install();
-    assert.throws(() => buildWorker({ s: current(["default"], { credentialTarget: "docs" }) }), /MCP server "s".*credentialTarget/);
-    const worker = buildWorker({ s: current(["alpha"], { credentialTarget: "docs" }) });
+    const worker = buildWorker({ s: { ...HTTP, credentialTarget: "docs" } });
     assert.equal(worker._mcpCredentialTargets.get("s"), "docs");
+    assert.equal("credentialTarget" in worker._loadedMcpServers.s, false);
+    assert.equal(registry.mcpPublishedBinding("s").binding.credentialTarget, "docs");
+    assert.throws(() => buildWorker({ s: { ...HTTP, credentialTarget: "Bad Target" } }), /MCP server "s".*credentialTarget/);
 });
 
 // ─── Discovery: the session's bound name, never its mode ─────────
@@ -326,9 +266,8 @@ function managerFixture(t) {
     const S = { type: "http", url: "https://mcp.example.com/s", tools: ["read"] };
     const BOTH = { type: "http", url: "https://mcp.example.com/both", tools: ["lookup"] };
     registry.publishMcpToolPolicy({
-        rows: { s: { tools: { read: row } }, both: { tools: { lookup: row } } },
+        rows: { s: { tools: { read: { ...row, visibleTo: ["alpha"] } } }, both: { tools: { lookup: row } } },
         catalog: { s: registry.mcpTransportBindingOf(S), both: registry.mcpTransportBindingOf(BOTH) },
-        members: { s: ["alpha"], both: ["default", "alpha", "beta"] },
     });
     const catalog = {
         getSessionIdentity: async (id) => SESSIONS[id]
@@ -339,7 +278,6 @@ function managerFixture(t) {
     const configs = [];
     const manager = new SessionManager(undefined, null, {
         baseMcpServers: { s: S, both: BOTH },
-        mcpIdentityContexts: new Map([["s", new Set(["alpha"])], ["both", new Set(["default", "alpha", "beta"])]]),
     }, home);
     manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }), storeFact: async () => ({ stored: true }),
         deleteFact: async () => ({ deleted: true }) });
@@ -358,7 +296,7 @@ function managerFixture(t) {
     return { manager, configs };
 }
 
-test("discovery: alpha keeps the server that lists it; beta, on the same provider, does not see it and its calls are refused", async (t) => {
+test("discovery: alpha keeps the server whose method names it; beta, on the same provider, does not see it and its calls are refused", async (t) => {
     const { manager, configs } = managerFixture(t);
     await manager.getOrCreate("sa", { toolNames: [] }, { turnIndex: 0 });
     assert.deepEqual(Object.keys(configs.at(-1).mcpServers ?? {}).sort(), ["both", "s"]);
@@ -382,7 +320,8 @@ test("discovery: a row whose provider pin is not its identity's built-in key get
 
 test("eligibility and admitting paths check the exact identity, not a context", () => {
     install();
-    const catalog = { s: { identityContexts: ["alpha"] } };
+    registry.declareMcpToolIdentities({ s: { tools: { read: { runAs: "inherit", visibleTo: ["alpha"] } } } });
+    const catalog = { s: {} };
     const flags = { canvas: true, workflows: true, facts: true, canvasKv: true, canvasApps: true, delegatedApp: true, relay: true };
     const agent = { name: "x", tools: [], mcpServers: ["s"], resolvedMcpServers: ["s"] };
     assert.equal(runAsMeEligibility(agent, { catalog, flags, identityIds: ["alpha"] }).eligible, true);

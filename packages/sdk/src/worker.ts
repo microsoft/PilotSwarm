@@ -44,7 +44,7 @@ import {
 } from "./system-agents.js";
 import { firstRuntimeModel } from "./provider-catalog.js";
 import { createDecisionProvider } from "./decision-provider.js";
-import { loadMcpConfig, mcpAllowlistAdmits, mcpCredentialTarget, mcpServerIdentities, type McpAllowlistAgent } from "./mcp-loader.js";
+import { loadMcpConfig, mcpAllowlistAdmits, mcpCredentialTarget, type McpAllowlistAgent } from "./mcp-loader.js";
 
 import { createModelProvidersReloader, type ModelProviderRegistry } from "./model-providers.js";
 import { createArtifactTools } from "./artifact-tools.js";
@@ -632,8 +632,6 @@ export class PilotSwarmWorker {
      * which also strips the field from the catalog configs.
      */
     private _mcpAllowedAgents = new Map<string, Set<string>>();
-    /** Deployment servers' `identityContexts` (server name → contexts). Held by reference by the SessionManager. */
-    private _mcpIdentityContexts = new Map<string, Set<string>>();
     /** Deployment servers' `credentialTarget` (server name → identity token target). Held by reference by the SessionManager. */
     private _mcpCredentialTargets = new Map<string, string>();
     /** The relay that lets a "user" session's MCP server process act as the owner. Null without user-token delegation. */
@@ -896,7 +894,6 @@ export class PilotSwarmWorker {
                 agentMcpServers: this._agentMcpServers,
                 baseMcpServers: this._baseMcpServers,
                 mcpAllowedAgents: this._mcpAllowedAgents,
-                mcpIdentityContexts: this._mcpIdentityContexts,
                 mcpCredentialTargets: this._mcpCredentialTargets,
                 identityMcpRelay: () => this._identityMcpRelayWhenReady(),
                 // An owner-bound executor's HTTP MCP calls through the dispatch gate use the same user fetch as the relay,
@@ -2597,7 +2594,6 @@ export class PilotSwarmWorker {
         for (const key of Object.keys(this._agentPromptLookup)) delete this._agentPromptLookup[key];
         this._defaultMcpServerNames.length = 0;
         this._mcpAllowedAgents.clear();
-        this._mcpIdentityContexts.clear();
         this._mcpCredentialTargets.clear();
         this._deploymentMcpNames.clear();
         this._baseAgentMcpDecl = { refs: [], inherit: false };
@@ -2942,7 +2938,6 @@ export class PilotSwarmWorker {
             const allowed = this._mcpAllowedAgents.get(name);
             const target = this._mcpCredentialTargets.get(name);
             catalog[name] = {
-                identityContexts: [...(this._mcpIdentityContexts.get(name) ?? [])],
                 ...(Array.isArray(this._loadedMcpServers[name]?.tools) ? { tools: [...this._loadedMcpServers[name].tools] } : {}),
                 ...(allowed ? { allowedAgents: [...allowed] } : {}),
                 ...(target ? { credentialTarget: target } : {}),
@@ -3220,7 +3215,7 @@ export class PilotSwarmWorker {
             }
         }
         if (this.config.mcpServers) {
-            // Copies: resolving the catalog strips identityContexts and the other catalog fields in place, and a reload
+            // Copies: resolving the catalog strips credentialTarget and the other catalog fields in place, and a reload
             // must read the configured values again, not the stripped ones.
             Object.assign(this._loadedMcpServers, structuredClone(this.config.mcpServers));
             // Direct worker-config servers keep their documented every-session
@@ -3385,17 +3380,9 @@ export class PilotSwarmWorker {
             try { catalog[id] = mcpTransportBindingOf(cfg, deployment ? this._mcpCredentialTargets.get(name) : undefined); }
             catch (error) { failed.push(`${id}: ${(error as Error).message}`); }
         }
-        // Every catalog server's membership is published with it: a deployment server's identityContexts, a package
-        // server's the default identity. Every call checks it again (mcpToolIdentityDecision).
-        const defaultId = identityRegistry().defaultIdentity().id;
-        const members: Record<string, string[]> = {};
-        for (const { id, name, deployment } of servers) {
-            if (!catalog[id]) continue;
-            members[id] = [...(deployment ? this._mcpIdentityContexts.get(name) ?? [defaultId] : [defaultId])];
-        }
         try {
             if (failed.length) throw new Error(`MCP catalog definitions are invalid: ${failed.join(" ")}`);
-            publishMcpToolPolicy({ catalog, members });
+            publishMcpToolPolicy({ catalog });
             this._mcpUnpublishedServers.clear();
         } catch (error) {
             if (phase === "startup") throw error;
@@ -3430,24 +3417,13 @@ export class PilotSwarmWorker {
         }
         const defaults: Record<string, any> = {};
         const identityEnabled = runAsMeRegistered();
-        const registry = identityRegistry();
-        const registryView = { ids: registry.ids(), defaultId: registry.defaultIdentity().id };
-        // The relay serves an identity whose provider supplies a credential (it never serves the ambient one).
-        const relayable = (id: string) => { const identity = registry.get(id); return Boolean(identity) && identity!.providerKind !== "ambient"; };
         this._mcpAllowedAgents.clear();
-        this._mcpIdentityContexts.clear();
         this._mcpCredentialTargets.clear();
         for (const [name, cfg] of Object.entries(this._loadedMcpServers)) {
             if (!this._deploymentMcpNames.has(name)) continue;
             if (!cfg || typeof cfg !== "object") continue;
-            // `identityContexts` — the exact registered identities the server serves (it only restricts the per-method rows).
-            // The obsolete context schema, an unregistered or malformed name throws: the catalog is refused (mcpServerIdentities).
-            const members = mcpServerIdentities(name, cfg, registryView);
-            this._mcpIdentityContexts.set(name, members);
-            if ("identityContexts" in cfg) delete cfg.identityContexts;
-            if ("identityContextsVersion" in cfg) delete cfg.identityContextsVersion;
             // `credentialTarget` — the owner's token target the server reaches through the identity relay.
-            const target = identityEnabled ? mcpCredentialTarget(name, cfg, members, relayable) : undefined;
+            const target = identityEnabled ? mcpCredentialTarget(name, cfg) : undefined;
             if (target) this._mcpCredentialTargets.set(name, target);
             if ("credentialTarget" in cfg) delete cfg.credentialTarget;
             // `allowedAgents` — a restricted server. Remember who may use it,
@@ -4019,25 +3995,19 @@ export class PilotSwarmWorker {
                     console.warn(`[PilotSwarmWorker] Package MCP server "${name}": "default" is a deployment-catalog field; ignored.`);
                     delete (cfg as any).default;
                 }
-                if (runAsMeRegistered() && cfg && typeof cfg === "object"
-                    && ("identityContexts" in cfg || "identityContextsVersion" in cfg || "credentialTarget" in cfg)) {
-                    const field = "identityContexts" in cfg ? "identityContexts" : "identityContextsVersion" in cfg ? "identityContextsVersion" : "credentialTarget";
-                    console.warn(`[PilotSwarmWorker] Package MCP server "${name}": "${field}" is a deployment-catalog field; definition dropped.`);
+                if (runAsMeRegistered() && cfg && typeof cfg === "object" && "credentialTarget" in cfg) {
+                    console.warn(`[PilotSwarmWorker] Package MCP server "${name}": "credentialTarget" is a deployment-catalog field; definition dropped.`);
                     continue;
                 }
             } else {
                 this._deploymentMcpNames.add(name);
             }
             source.mcpServers[name] = structuredClone(cfg);
-            // A package server never carries membership. A deployment server keeps it for _resolveAgentMcpServers, which
+            // A package server never has a credential target. A deployment server keeps it for _resolveAgentMcpServers, which
             // checks it in every profile and strips it before the CLI.
             if (mcpPackageProvenance && cfg && typeof cfg === "object") {
-                delete (cfg as any).identityContexts;
-                delete (cfg as any).identityContextsVersion;
                 delete (cfg as any).credentialTarget;
             }
-            delete source.mcpServers[name].identityContexts;
-            delete source.mcpServers[name].identityContextsVersion;
             delete source.mcpServers[name].credentialTarget;
             source.artifacts.push({ kind: "mcp", name, description: `MCP server exported by ${namespace}` });
             if (!pinnedRevision) this._loadedMcpServers[name] = cfg;
