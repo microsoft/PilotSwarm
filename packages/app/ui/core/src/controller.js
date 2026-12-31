@@ -3876,6 +3876,8 @@ export class PilotSwarmUiController {
         }
         if (this.getState().ui.sessionListVisible !== false) {
             await this.syncVisibleSessionDetails(syncedIds, { onlyChangedOrActive: isSteadyPoll }).catch(() => {});
+        } else {
+            await this.syncPendingQuestionDetails(syncedIds).catch(() => {});
         }
         if (this.getState().ui.inspectorVisible !== false) {
             this.ensureInspectorData().catch(() => {});
@@ -4007,6 +4009,46 @@ export class PilotSwarmUiController {
         if (sessionIds.length === 0) return;
 
         await Promise.all(sessionIds.map((sessionId) => this.syncSessionDetail(sessionId).catch(() => {})));
+    }
+
+    /**
+     * While the session list itself is hidden (e.g. phone slide-over closed),
+     * skip general visible-row detail polling, but still hydrate pendingQuestion
+     * for sessions in input_required (once per status/updatedAt) and clear stale
+     * pendingQuestion entries when a session leaves input_required so the mobile
+     * toolbar waiting dot stays accurate.
+     */
+    async syncPendingQuestionDetails(excludedIds = new Set()) {
+        if (typeof this.transport.getSession !== "function") return;
+        const byId = this.getState().sessions.byId || {};
+        if (!this._lastQuestionDetailKey) this._lastQuestionDetailKey = new Map();
+        const toSync = [];
+        for (const session of Object.values(byId)) {
+            if (!session?.sessionId || session.isGroup || isVirtualSessionRowId(session.sessionId)) continue;
+            if (excludedIds.has(session.sessionId)) continue;
+            const hasQuestion = Boolean(session.pendingQuestion?.question);
+            const updatedAt = sessionUpdatedAtMs(session);
+            const checkKey = `${session.status || ""}:${updatedAt}`;
+            const needsHydrate = session.status === "input_required"
+                && !hasQuestion
+                && this._lastQuestionDetailKey.get(session.sessionId) !== checkKey;
+            const needsClear = hasQuestion && session.status !== "input_required";
+            if (needsHydrate || needsClear) {
+                toSync.push({ sessionId: session.sessionId, checkKey, isInputRequired: session.status === "input_required" });
+            } else if (session.status !== "input_required" && this._lastQuestionDetailKey.has(session.sessionId)) {
+                this._lastQuestionDetailKey.delete(session.sessionId);
+            }
+        }
+        if (toSync.length === 0) return;
+        await Promise.all(toSync.map(async ({ sessionId, checkKey, isInputRequired }) => {
+            try {
+                await this.syncSessionDetail(sessionId);
+                if (isInputRequired) this._lastQuestionDetailKey.set(sessionId, checkKey);
+                else this._lastQuestionDetailKey.delete(sessionId);
+            } catch {
+                // Retry on next poll if transient.
+            }
+        }));
     }
 
     /**

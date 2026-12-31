@@ -235,6 +235,77 @@ test("refreshSessions skips syncVisibleSessionDetails when ui.sessionListVisible
     assert.ok(detailCalls.includes("s-other-1"), "opening session list syncs visible running row details");
 });
 
+test("R2-B1: hidden session list still hydrates and clears pendingQuestion for input_required rows without re-polling empty ones", async () => {
+    const detailCalls = [];
+    let catalog = [
+        { sessionId: "s-active", title: "Active", status: "idle", updatedAt: 10_000 },
+        { sessionId: "s-bg-run", title: "BG Running", status: "running", updatedAt: 10_000 },
+        { sessionId: "s-bg-q", title: "BG Question", status: "running", updatedAt: 10_000 },
+        { sessionId: "s-bg-noq", title: "BG Empty Input", status: "input_required", updatedAt: 10_000 },
+    ];
+    let detailsById = {
+        "s-active": { sessionId: "s-active", title: "Active", status: "idle", updatedAt: 10_000 },
+        "s-bg-run": { sessionId: "s-bg-run", title: "BG Running", status: "running", updatedAt: 10_000 },
+        "s-bg-q": { sessionId: "s-bg-q", title: "BG Question", status: "running", updatedAt: 10_000 },
+        "s-bg-noq": { sessionId: "s-bg-noq", title: "BG Empty Input", status: "input_required", pendingQuestion: null, updatedAt: 10_000 },
+    };
+    const transport = {
+        async start() {},
+        async stop() {},
+        async listSessions() { return catalog; },
+        async getSession(id) {
+            detailCalls.push(id);
+            return detailsById[id] || null;
+        },
+        async getSessionEvents() { return []; },
+        subscribeSession: () => () => {},
+    };
+
+    const store = createStore(appReducer, createInitialState({ mode: "remote" }));
+    const controller = new PilotSwarmUiController({ store, transport });
+    store.dispatch({ type: "sessions/loaded", sessions: catalog });
+    store.dispatch({ type: "sessions/selected", sessionId: "s-active" });
+    store.dispatch({ type: "ui/sessionListVisible", visible: false });
+
+    // First poll: checks s-bg-noq once (no pendingQuestion), skips s-bg-run.
+    await controller.refreshSessions({ mode: "full" });
+    assert.equal(detailCalls.includes("s-bg-run"), false, "unrelated running background session is skipped while list is hidden");
+    assert.equal(detailCalls.filter((id) => id === "s-bg-noq").length, 1, "input_required session without pendingQuestion is checked once");
+    assert.equal(store.getState().sessions.hasWaitingSession, false);
+
+    // Second poll with unchanged s-bg-noq and s-bg-q entering input_required:
+    // s-bg-noq must NOT be re-polled; s-bg-q IS hydrated and flips hasWaitingSession true.
+    detailCalls.length = 0;
+    catalog = catalog.map((s) => (s.sessionId === "s-bg-q" ? { ...s, status: "input_required", updatedAt: 20_000 } : s));
+    detailsById["s-bg-q"] = {
+        sessionId: "s-bg-q",
+        title: "BG Question",
+        status: "input_required",
+        pendingQuestion: { question: "Deploy now?" },
+        updatedAt: 20_000,
+    };
+    await controller.refreshSessions({ mode: "full" });
+    assert.equal(detailCalls.includes("s-bg-noq"), false, "already-checked input_required session at same updatedAt is not re-polled");
+    assert.equal(detailCalls.includes("s-bg-run"), false, "unrelated running session stays skipped");
+    assert.equal(detailCalls.includes("s-bg-q"), true, "newly input_required session is hydrated even while list is hidden");
+    assert.equal(store.getState().sessions.hasWaitingSession, true, "hasWaitingSession flips true for background question");
+
+    // Background session answers and returns to running: stale pendingQuestion is cleared promptly.
+    detailCalls.length = 0;
+    catalog = catalog.map((s) => (s.sessionId === "s-bg-q" ? { ...s, status: "running", updatedAt: 30_000 } : s));
+    detailsById["s-bg-q"] = {
+        sessionId: "s-bg-q",
+        title: "BG Question",
+        status: "running",
+        pendingQuestion: null,
+        updatedAt: 30_000,
+    };
+    await controller.refreshSessions({ mode: "full" });
+    assert.equal(detailCalls.includes("s-bg-q"), true, "answered background session syncs detail to clear stale pendingQuestion");
+    assert.equal(detailCalls.includes("s-bg-run"), false, "unrelated running session still skipped");
+    assert.equal(store.getState().sessions.hasWaitingSession, false, "hasWaitingSession clears once pendingQuestion is gone");
+});
+
 test("ApiClient.handleBrowserWake skips reconnect while authPaused (4403 / 401) and resumes after start()", async () => {
     let socketCreations = 0;
     class FakeWebSocket extends EventTarget {
@@ -392,14 +463,90 @@ test("selectTranscriptBlocks memoizes merged historical chatCallGroup blocks acr
     assert.strictEqual(group1.calls, group2.calls, "merged calls array keeps === identity");
 });
 
-test("PromptComposer single-row shrink cache derives single-row height from computed style and keys caches on theme/font/scale (B3/N3)", async () => {
+test("PromptComposer shrinks a restored 3-row soft-wrapped draft back to 1 row, skips 0px collapse on 1-row backspace, and invalidates on theme/font/scale change (B3/N3)", async () => {
     const fs = await import("node:fs");
+    const vm = await import("node:vm");
     const webAppSource = fs.readFileSync(new URL("../../react/src/web-app.js", import.meta.url), "utf8");
-    const start = webAppSource.indexOf("const measureSingleRowHeight = React.useCallback(");
-    const end = webAppSource.indexOf("const remeasureIfWidthChanged = () => {", start);
+    const start = webAppSource.indexOf("    const fontStyleKey = `${promptState.themeId");
+    const end = webAppSource.indexOf("    React.useLayoutEffect(() => {", start);
     assert.ok(start > 0 && end > start, "PromptComposer height measurement block exists");
-    const block = webAppSource.slice(start, end);
-    assert.match(block, /window\.getComputedStyle\(node\)/, "single-row height derives from getComputedStyle, not wrapped non-empty text");
-    assert.match(block, /node\.clientHeight <= singleRowPx \+ 2/, "shrink fast-path requires current clientHeight to already be single-row");
-    assert.match(webAppSource.slice(Math.max(0, start - 600), start), /themeId.*codeFont.*touchScale/, "style cache key includes themeId, codeFont, and touchScale");
+
+    let zeroCollapses = 0;
+    let computedLineHeight = 20;
+    let rawHeightPx = 72;
+    const node = {
+        clientWidth: 260,
+        value: "A very long draft without newlines that soft-wrapped across three lines in the narrow mobile composer.",
+        placeholder: "Message…",
+        get clientHeight() { return rawHeightPx; },
+        get scrollHeight() {
+            // At height="0px", browser reports intrinsic content height: 70px when long, 32px when short/empty.
+            if (rawHeightPx === 0) return this.value.length > 30 ? 70 : 32;
+            return Math.max(rawHeightPx, this.value.length > 30 ? 70 : 32);
+        },
+        style: {
+            set height(v) {
+                if (v === "0px") {
+                    zeroCollapses += 1;
+                    rawHeightPx = 0;
+                } else {
+                    rawHeightPx = parseInt(v, 10) || 0;
+                }
+            },
+            get height() { return `${rawHeightPx}px`; },
+        },
+    };
+
+    const promptState = { themeId: "dark", codeFont: "default", touchScale: false };
+    const refs = [];
+    const ctx = {
+        React: {
+            useRef: (init) => { const r = { current: init }; refs.push(r); return r; },
+            useCallback: (fn) => fn,
+        },
+        inputRef: { current: node },
+        promptState,
+        window: {
+            getComputedStyle: () => ({
+                lineHeight: `${computedLineHeight}px`,
+                fontSize: "16px",
+                paddingTop: "6px",
+                paddingBottom: "6px",
+                borderTopWidth: "1px",
+                borderBottomWidth: "1px",
+            }),
+        },
+    };
+    vm.createContext(ctx);
+    vm.runInContext(
+        `${webAppSource.slice(start, end)}\nglobalThis.growInput = growInput;\nglobalThis.fontStyleKeyRef = fontStyleKeyRef;`,
+        ctx,
+    );
+
+    // Step 1: Restored 3-row soft-wrapped draft (72px) is measured first.
+    ctx.growInput(true);
+    assert.equal(rawHeightPx, 72, "3-row wrapped draft measures to 72px");
+
+    // Step 2 (B3): User replaces draft with "short" (no newlines) -> MUST shrink back to 1 row (34px), NOT stay stuck at 72px!
+    node.value = "short";
+    ctx.growInput(true);
+    assert.equal(rawHeightPx, 34, "shortening wrapped draft to 'short' must shrink back to 1 row");
+
+    // Step 3: Backspacing on 1-row text ("short" -> "shor") skips 0px collapse (zero forced reflows).
+    const collapsesBefore = zeroCollapses;
+    node.value = "shor";
+    ctx.growInput(true);
+    assert.equal(zeroCollapses, collapsesBefore, "single-row backspace skips 0px collapse");
+
+    // Step 4 (N3): Clearing input caches empty height; changing theme/font/touchScale invalidates the cache.
+    node.value = "";
+    ctx.growInput(true);
+    const collapsesAfterEmpty = zeroCollapses;
+    ctx.growInput(true);
+    assert.equal(zeroCollapses, collapsesAfterEmpty, "repeated empty measure hits cache");
+
+    computedLineHeight = 26;
+    ctx.fontStyleKeyRef.current = "win95|system|1";
+    ctx.growInput(true);
+    assert.equal(zeroCollapses, collapsesAfterEmpty + 1, "changing theme/font/touchScale invalidates empty height cache");
 });

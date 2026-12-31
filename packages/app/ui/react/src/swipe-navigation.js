@@ -205,7 +205,7 @@ export function useSwipeNavigation(ref, { enabled = true, navigation = null } = 
             unfollow();
             for (const touch of event.touches) {
                 const node = touch.target;
-                if (!node || followed.includes(node) || typeof node.addEventListener !== "function") continue;
+                if (!node || node === host || followed.includes(node) || typeof node.addEventListener !== "function") continue;
                 node.addEventListener("touchmove", onMove, { passive: false });
                 node.addEventListener("touchend", onEnd, { passive: true });
                 node.addEventListener("touchcancel", onCancel, { passive: true });
