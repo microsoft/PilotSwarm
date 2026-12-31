@@ -1317,7 +1317,7 @@ function applyDocumentTheme(themeId, codeFont) {
     root.dataset.psTheme = theme.id;
 }
 
-function useMeasuredViewport(ref, suspended = false) {
+function useMeasuredViewport(ref, suspended = false, { trackHeight = true } = {}) {
     const [viewport, setViewport] = React.useState({ width: 0, height: 0 });
     // The measured element can be replaced: the Admin Console swaps the whole
     // workspace out and back in. Follow ref.current, or the observer stays on
@@ -1332,9 +1332,17 @@ function useMeasuredViewport(ref, suspended = false) {
         if (!element) return undefined;
 
         const update = () => {
-            setViewport({
-                width: element.clientWidth,
-                height: element.clientHeight,
+            const nextWidth = element.clientWidth;
+            const nextHeight = element.clientHeight;
+            const ignoreHeight = !trackHeight || nextWidth <= 600 || matchesMobileViewport();
+            setViewport((prev) => {
+                if (prev.width === nextWidth && (ignoreHeight || prev.height === nextHeight)) {
+                    return prev;
+                }
+                return {
+                    width: nextWidth,
+                    height: ignoreHeight ? prev.height : nextHeight,
+                };
             });
         };
 
@@ -1346,7 +1354,7 @@ function useMeasuredViewport(ref, suspended = false) {
             observer.disconnect();
             window.removeEventListener("resize", update);
         };
-    }, [element, suspended]);
+    }, [element, suspended, trackHeight]);
 
     return viewport;
 }
@@ -11988,12 +11996,56 @@ function PromptComposer({ controller, mobile, compact = false, active = true, on
     // (text removed, width changed). While text is being added the box can
     // only grow, and "does the content overflow the box" is one layout read.
     const lastPromptLengthRef = React.useRef(-1);
+    const lastWidthRef = React.useRef(0);
+    const lastHeightPxRef = React.useRef(0);
+    const emptyHeightCacheRef = React.useRef({ width: 0, placeholder: "", heightPx: 0 });
+    const singleRowHeightRef = React.useRef({ width: 0, heightPx: 0 });
     const growInput = React.useCallback((force = false) => {
         const node = inputRef.current;
         if (!node) return;
+        const width = Math.round(node.clientWidth);
+        const value = String(node.value || "");
+        const currentPlaceholder = node.placeholder || "";
+        if (width > 0) lastWidthRef.current = width;
+        // Empty input at an already-measured (width, placeholder): restore the
+        // cached height directly without forcing a 0px collapse + layout read.
+        if (value.length === 0) {
+            const cachedEmpty = emptyHeightCacheRef.current;
+            if (width > 0 && cachedEmpty.width === width
+                && cachedEmpty.placeholder === currentPlaceholder
+                && cachedEmpty.heightPx > 0) {
+                if (lastHeightPxRef.current !== cachedEmpty.heightPx) {
+                    node.style.height = `${cachedEmpty.heightPx}px`;
+                    lastHeightPxRef.current = cachedEmpty.heightPx;
+                }
+                return;
+            }
+        } else if (!value.includes("\n")) {
+            // Single-line edits & Backspace when already at single-row height:
+            // if content does not overflow, it cannot shrink further.
+            const cachedSingle = singleRowHeightRef.current;
+            if (width > 0 && cachedSingle.width === width
+                && cachedSingle.heightPx > 0
+                && lastHeightPxRef.current === cachedSingle.heightPx
+                && node.scrollHeight <= node.clientHeight) {
+                return;
+            }
+        }
         if (!force && node.scrollHeight <= node.clientHeight) return;
         node.style.height = "0px";
-        node.style.height = `${node.scrollHeight + 2}px`;
+        const nextHeight = node.scrollHeight + 2;
+        node.style.height = `${nextHeight}px`;
+        lastHeightPxRef.current = nextHeight;
+        if (width > 0) {
+            if (value.length === 0) {
+                emptyHeightCacheRef.current = { width, placeholder: currentPlaceholder, heightPx: nextHeight };
+            } else if (!value.includes("\n")) {
+                const prevSingle = singleRowHeightRef.current;
+                if (prevSingle.width !== width || prevSingle.heightPx === 0 || nextHeight < prevSingle.heightPx) {
+                    singleRowHeightRef.current = { width, heightPx: nextHeight };
+                }
+            }
+        }
     }, []);
     React.useLayoutEffect(() => {
         const length = String(promptState.value || "").length;
@@ -12009,10 +12061,20 @@ function PromptComposer({ controller, mobile, compact = false, active = true, on
         // the value or width, so neither input nor ResizeObserver will fire.
     }, [growInput, promptState.value, placeholder]);
     React.useEffect(() => {
-        // Width changes re-wrap the content; re-measure on viewport resizes
-        // (covers rotation and the on-screen keyboard shrinking the pane).
-        const onResize = () => growInput(true);
-        window.addEventListener("resize", onResize);
+        // Only width changes re-wrap content. Vertical-only resizes (such as
+        // iOS soft-keyboard animation frames) do not change wrapping and must
+        // not trigger forced height="0px" -> scrollHeight reflows.
+        const remeasureIfWidthChanged = () => {
+            const current = inputRef.current;
+            if (!current) return;
+            const width = Math.round(current.clientWidth);
+            if (width > 0 && width === lastWidthRef.current) return;
+            lastWidthRef.current = width;
+            emptyHeightCacheRef.current = { width: 0, placeholder: "", heightPx: 0 };
+            singleRowHeightRef.current = { width: 0, heightPx: 0 };
+            growInput(true);
+        };
+        window.addEventListener("resize", remeasureIfWidthChanged);
         // A pane-splitter drag or a font-size change re-wraps the text with
         // no window resize; watch the box itself.
         const node = inputRef.current;
@@ -12023,12 +12085,12 @@ function PromptComposer({ controller, mobile, compact = false, active = true, on
                 // out of ResizeObserver delivery to prevent WebKit's resize
                 // loop error when a narrow pane wraps the placeholder.
                 cancelAnimationFrame(frame);
-                frame = requestAnimationFrame(() => growInput(true));
+                frame = requestAnimationFrame(remeasureIfWidthChanged);
             })
             : null;
         if (observer && node) observer.observe(node);
         return () => {
-            window.removeEventListener("resize", onResize);
+            window.removeEventListener("resize", remeasureIfWidthChanged);
             observer?.disconnect();
             cancelAnimationFrame(frame);
         };
@@ -16211,9 +16273,9 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
     const viewportRef = React.useRef(null);
     const mainGridRef = React.useRef(null);
     const viewport = useMeasuredViewport(viewportRef, suspended);
-    const mainGridViewport = useMeasuredViewport(mainGridRef, suspended);
+    const mainGridViewport = useMeasuredViewport(mainGridRef, suspended, { trackHeight: false });
     const workspaceGridRef = React.useRef(null);
-    const workspaceGridViewport = useMeasuredViewport(workspaceGridRef, suspended);
+    const workspaceGridViewport = useMeasuredViewport(workspaceGridRef, suspended, { trackHeight: false });
     const gridViewport = computeGridViewport(viewport);
 
     // Publish the real viewport in character cells. Without this the ui-core

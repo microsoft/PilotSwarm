@@ -5,7 +5,7 @@ import React from "react";
 
 const LazyMoaWorkspace = React.lazy(() => import("./moa/MoaWorkspace.jsx").then((m) => ({ default: m.MoaWorkspace })));
 const LazyMobileZen = React.lazy(() => import("./moa/MoaWorkspace.jsx").then((m) => ({ default: m.MobileZen })));
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { createWebPilotSwarmController, PilotSwarmWebApp, LazySurfaceErrorBoundary, CogGlyph, setPortalLinkOrigins, setPortalWorkspaceFiles, themeSoundPlayer, attachComposerCompositionTracker, requestComposerCaretResync } from "pilotswarm/ui-react";
 import { jsonMergePatch } from "pilotswarm-sdk/api";
 import { getTheme, matchesMobileViewport } from "pilotswarm/ui-core";
@@ -207,37 +207,56 @@ function useVisualViewportHeight() {
         );
     };
     const [viewport, setViewport] = React.useState(readViewport);
+    const lastViewportRef = React.useRef(viewport);
+    lastViewportRef.current = viewport;
     React.useLayoutEffect(() => {
         if (typeof window === "undefined") return undefined;
         let frame = 0;
         let settleTimer = 0;
+        let microtaskQueued = false;
+        let disposed = false;
         const clearSettle = () => {
             if (settleTimer) {
                 clearTimeout(settleTimer);
                 settleTimer = 0;
             }
         };
-        const update = () => {
+        const isSameViewport = (previous, next) => (
+            previous?.height === next?.height
+            && previous?.top === next?.top
+            && previous?.unscaled === next?.unscaled
+        );
+        const commitViewport = (sync = false) => {
             if (frame) {
                 cancelAnimationFrame(frame);
                 frame = 0;
             }
             const next = readViewport();
-            setViewport(previous => (
-                previous?.height === next?.height
-                && previous?.top === next?.top
-                && previous?.unscaled === next?.unscaled
-            ) ? previous : next);
+            if (isSameViewport(lastViewportRef.current, next)) return;
+            lastViewportRef.current = next;
+            const apply = () => setViewport((previous) => (isSameViewport(previous, next) ? previous : next));
+            if (sync) flushSync(apply);
+            else apply();
+        };
+        const update = () => commitViewport(false);
+        const scheduleMicrotaskUpdate = () => {
+            if (microtaskQueued) return;
+            microtaskQueued = true;
+            queueMicrotask(() => {
+                microtaskQueued = false;
+                if (!disposed) commitViewport(true);
+            });
         };
         const visual = window.visualViewport;
-        // Run synchronously on unscaled phone viewports so --ps-app-top/height
-        // commit in the same frame as body.ps-kb-takeover; coalesce via rAF on
-        // desktop and during pinch-zoom.
+        // Coalesce synchronous resize + scroll bursts on unscaled phone
+        // viewports in one microtask (committed via flushSync before the first
+        // rAF / paint so --ps-app-top/height and body.ps-kb-takeover stay in
+        // lockstep); coalesce via rAF on desktop and during pinch-zoom.
         const onViewportEvent = () => {
             const scale = visual?.scale ?? 1;
             const unscaledMobile = matchesMobileViewport()
                 && Math.abs(scale - 1) <= VISUAL_VIEWPORT_SCALE_EPSILON;
-            if (unscaledMobile) update();
+            if (unscaledMobile) scheduleMicrotaskUpdate();
             else if (!frame) frame = requestAnimationFrame(update);
         };
         const onFocusIn = () => {
@@ -260,12 +279,13 @@ function useVisualViewportHeight() {
         };
         update();
         window.addEventListener("resize", onViewportEvent);
-        window.addEventListener("scroll", onViewportEvent);
+        window.addEventListener("scroll", onViewportEvent, { passive: true });
         window.addEventListener("focusin", onFocusIn);
         window.addEventListener("focusout", onFocusOut);
         visual?.addEventListener("resize", onViewportEvent);
-        visual?.addEventListener("scroll", onViewportEvent);
+        visual?.addEventListener("scroll", onViewportEvent, { passive: true });
         return () => {
+            disposed = true;
             if (frame) cancelAnimationFrame(frame);
             clearSettle();
             window.removeEventListener("resize", onViewportEvent);
