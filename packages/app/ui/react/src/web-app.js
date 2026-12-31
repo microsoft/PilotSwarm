@@ -2093,38 +2093,7 @@ function useScrollSync(ref, lines, scrollOffset, scrollMode, paneKey, controller
     // A downward pull that starts while the pane is at (or near) the top fires
     // the same top-history intent, once per gesture.
     const touchPullRef = React.useRef({ startY: null, lastY: null, distance: 0 });
-    const onTouchStart = React.useCallback((event) => {
-        userScrollRef.current.touching = true;
-        pendingMountAnchorRef.current = null;
-        if (historyScrollRef.current?.applied) historyScrollRef.current = null;
-        const node = ref.current;
-        touchPullRef.current = {
-            startY: event.touches?.length === 1 && historyPullEnabled && loadingHistorySessionId !== historySessionId
-                && paneKey === "chat" && node?.scrollTop <= PROGRAMMATIC_SCROLL_TOLERANCE_PX
-                ? event.touches?.[0]?.clientY ?? null : null,
-            lastY: event.touches?.[0]?.clientY ?? null,
-            distance: 0,
-        };
-    }, [historyPullEnabled, historySessionId, loadingHistorySessionId, paneKey, ref]);
-    const onTouchEnd = React.useCallback(() => {
-        userScrollRef.current.touching = false;
-        // Momentum continues past the finger lift; onScroll keeps refreshing
-        // lastUserScrollAt for as long as the glide emits scroll events.
-        userScrollRef.current.lastUserScrollAt = typeof performance !== "undefined" ? performance.now() : Date.now();
-        if (historyScrollRef.current?.applied) {
-            historyScrollRef.current.releaseAt = performance.now() + HISTORY_SCROLL_GESTURE_GAP_MS;
-        }
-        const distance = touchPullRef.current.distance;
-        touchPullRef.current = { startY: null, lastY: null, distance: 0 };
-        setTopPullDistance(0);
-        if (distance >= TOUCH_TOP_PULL_THRESHOLD_PX
-            && ref.current?.scrollTop <= PROGRAMMATIC_SCROLL_TOLERANCE_PX) requestHistoryPage();
-    }, [ref, requestHistoryPage]);
-    const onTouchCancel = React.useCallback(() => {
-        userScrollRef.current.touching = false;
-        touchPullRef.current = { startY: null, lastY: null, distance: 0 };
-        setTopPullDistance(0);
-    }, []);
+    const touchMoveNodeRef = React.useRef(null);
     const onTouchMove = React.useCallback((event) => {
         const node = ref.current;
         const pull = touchPullRef.current;
@@ -2150,19 +2119,70 @@ function useScrollSync(ref, lines, scrollOffset, scrollMode, paneKey, controller
         setTopPullDistance(pull.distance);
         if (pull.distance > 0) event.preventDefault();
     }, [paneKey, ref]);
+    const detachTouchMove = React.useCallback(() => {
+        const attached = touchMoveNodeRef.current;
+        if (attached) {
+            attached.removeEventListener("touchmove", onTouchMove);
+            touchMoveNodeRef.current = null;
+        }
+    }, [onTouchMove]);
+    const onTouchStart = React.useCallback((event) => {
+        userScrollRef.current.touching = true;
+        pendingMountAnchorRef.current = null;
+        if (historyScrollRef.current?.applied) historyScrollRef.current = null;
+        const node = ref.current;
+        const startY = event.touches?.length === 1 && historyPullEnabled && loadingHistorySessionId !== historySessionId
+            && paneKey === "chat" && node?.scrollTop <= PROGRAMMATIC_SCROLL_TOLERANCE_PX
+            ? event.touches?.[0]?.clientY ?? null : null;
+        touchPullRef.current = {
+            startY,
+            lastY: event.touches?.[0]?.clientY ?? null,
+            distance: 0,
+        };
+        detachTouchMove();
+        // Only attach a non-passive touchmove listener for gestures that can
+        // actually pull older history (at scrollTop <= tolerance or during an
+        // active history load) so ordinary 1-finger scrolling stays 100% on
+        // the browser's 120Hz GPU compositor path.
+        if (node && paneKey === "chat" && (startY !== null || historyScrollRef.current !== null)) {
+            node.addEventListener("touchmove", onTouchMove, { passive: false });
+            touchMoveNodeRef.current = node;
+        }
+    }, [detachTouchMove, historyPullEnabled, historySessionId, loadingHistorySessionId, onTouchMove, paneKey, ref]);
+    const onTouchEnd = React.useCallback(() => {
+        detachTouchMove();
+        userScrollRef.current.touching = false;
+        // Momentum continues past the finger lift; onScroll keeps refreshing
+        // lastUserScrollAt for as long as the glide emits scroll events.
+        userScrollRef.current.lastUserScrollAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+        if (historyScrollRef.current?.applied) {
+            historyScrollRef.current.releaseAt = performance.now() + HISTORY_SCROLL_GESTURE_GAP_MS;
+        }
+        const distance = touchPullRef.current.distance;
+        touchPullRef.current = { startY: null, lastY: null, distance: 0 };
+        setTopPullDistance(0);
+        if (distance >= TOUCH_TOP_PULL_THRESHOLD_PX
+            && ref.current?.scrollTop <= PROGRAMMATIC_SCROLL_TOLERANCE_PX) requestHistoryPage();
+    }, [detachTouchMove, ref, requestHistoryPage]);
+    const onTouchCancel = React.useCallback(() => {
+        detachTouchMove();
+        userScrollRef.current.touching = false;
+        touchPullRef.current = { startY: null, lastY: null, distance: 0 };
+        setTopPullDistance(0);
+    }, [detachTouchMove]);
 
     React.useEffect(() => {
         const node = ref.current;
-        if (!node) return;
-        // React's delegated wheel/touch listeners are passive. These must be
-        // cancellable so one in-flight gesture cannot consume the new page.
-        node.addEventListener("wheel", onWheel, { passive: false });
-        node.addEventListener("touchmove", onTouchMove, { passive: false });
+        if (!node) return undefined;
+        // Only the chat pane with older history uses wheel pull-to-history;
+        // Inspector, Activity, and SessionDetailBox stay fully passive.
+        const attachWheel = paneKey === "chat" && historyPullEnabled;
+        if (attachWheel) node.addEventListener("wheel", onWheel, { passive: false });
         return () => {
-            node.removeEventListener("wheel", onWheel);
-            node.removeEventListener("touchmove", onTouchMove);
+            if (attachWheel) node.removeEventListener("wheel", onWheel);
+            detachTouchMove();
         };
-    }, [ref, onWheel, onTouchMove]);
+    }, [ref, paneKey, historyPullEnabled, onWheel, detachTouchMove]);
 
     return { normalizedLines, onScroll, onTouchStart, onTouchEnd, onTouchCancel,
         topPullDistance, loadingOlderHistory: loadingHistorySessionId === historySessionId };
@@ -5399,18 +5419,32 @@ function ScrollLinesPanel({ title, titleRight = null, color, focused, actions, l
     // (scrolled up). With content that fits, neither fades — the first and
     // last lines stay crisp.
     const [scrollShadow, setScrollShadow] = React.useState({ up: false, down: false });
+    const scrollShadowRafRef = React.useRef(0);
     const updateScrollShadow = React.useCallback((el) => {
         if (!el) return;
         const up = el.scrollHeight - el.scrollTop - el.clientHeight > 4;
         const down = el.scrollTop > 4;
         setScrollShadow((cur) => (cur.up === up && cur.down === down ? cur : { up, down }));
     }, []);
+    const scheduleScrollShadow = React.useCallback((el) => {
+        if (!el || scrollShadowRafRef.current) return;
+        scrollShadowRafRef.current = window.requestAnimationFrame(() => {
+            scrollShadowRafRef.current = 0;
+            updateScrollShadow(ref.current || el);
+        });
+    }, [ref, updateScrollShadow]);
+    React.useEffect(() => () => {
+        if (scrollShadowRafRef.current) {
+            window.cancelAnimationFrame(scrollShadowRafRef.current);
+            scrollShadowRafRef.current = 0;
+        }
+    }, []);
     const handleBodyScroll = React.useCallback((event) => {
         onScroll();
-        updateScrollShadow(event.currentTarget);
+        scheduleScrollShadow(event.currentTarget);
         if (!preserveHorizontalScroll || syncingHorizontalRef.current) return;
         syncScrollLeft(event.currentTarget, stickyRef.current);
-    }, [onScroll, preserveHorizontalScroll, syncScrollLeft, updateScrollShadow]);
+    }, [onScroll, preserveHorizontalScroll, syncScrollLeft, scheduleScrollShadow]);
     // Re-read the shadow state when the CONTENT changes, not on every render:
     // reading scrollHeight is a forced layout, and with no dependency list
     // this ran on each keystroke's re-render of the pane.
@@ -5432,6 +5466,17 @@ function ScrollLinesPanel({ title, titleRight = null, color, focused, actions, l
         syncScrollLeft(event.currentTarget, ref.current);
     }, [preserveHorizontalScroll, syncScrollLeft]);
 
+    const scrollPanelElement = React.createElement("div", { ref: setPanelNode, className: `ps-scroll-panel ${className}${scrollShadow.down ? " is-scrolled-down" : ""}${scrollShadow.up ? " is-scrolled-up" : ""}`.trim(), "data-session-scroll": focusRegion === "sessions" ? "1" : undefined, "data-session-id": dataSessionId || undefined, "aria-live": ariaLive || undefined, "aria-atomic": ariaLive ? "false" : undefined, onScroll: handleBodyScroll, onMouseDown: claimFocus, onTouchStart, onTouchEnd, onTouchCancel },
+        typeof renderBody === "function"
+            ? renderBody(normalizedLines, theme)
+            : hasPrebuiltBlocks
+            ? React.createElement(StructuredBlockList, { blocks, theme, controller })
+            : structuredBlocks
+            ? React.createElement(StructuredChatBlocks, { lines: normalizedLines, theme, controller })
+            : normalizedLines.map((line, index) => React.createElement(Line, { key: `line:${index}`, line, theme })),
+        scrollTail,
+    );
+
     return React.createElement(Panel, { title, titleRight, color, focused, actions, theme, className: panelClassName },
         typeof topContent === "function" ? topContent({ topPullDistance, loadingOlderHistory }) : topContent,
         normalizedSticky.length > 0
@@ -5443,16 +5488,11 @@ function ScrollLinesPanel({ title, titleRight = null, color, focused, actions, l
                 normalizedSticky.map((line, index) => React.createElement(Line, { key: `sticky:${index}`, line, theme })),
             )
             : null,
-        React.createElement("div", { ref: setPanelNode, className: `ps-scroll-panel ${className}${scrollShadow.down ? " is-scrolled-down" : ""}${scrollShadow.up ? " is-scrolled-up" : ""}`.trim(), "data-session-scroll": focusRegion === "sessions" ? "1" : undefined, "data-session-id": dataSessionId || undefined, "aria-live": ariaLive || undefined, "aria-atomic": ariaLive ? "false" : undefined, onScroll: handleBodyScroll, onMouseDown: claimFocus, onTouchStart, onTouchEnd, onTouchCancel },
-            typeof renderBody === "function"
-                ? renderBody(normalizedLines, theme)
-                : hasPrebuiltBlocks
-                ? React.createElement(StructuredBlockList, { blocks, theme, controller })
-                : structuredBlocks
-                ? React.createElement(StructuredChatBlocks, { lines: normalizedLines, theme, controller })
-                : normalizedLines.map((line, index) => React.createElement(Line, { key: `line:${index}`, line, theme })),
-            scrollTail,
-        ),
+        paneKey === "chat"
+            ? React.createElement("div", {
+                className: `ps-scroll-panel-wrap${scrollShadow.down ? " is-scrolled-down" : ""}${scrollShadow.up ? " is-scrolled-up" : ""}`,
+            }, scrollPanelElement)
+            : scrollPanelElement,
         (bottomStickyTop || bottomStickyFooter || normalizedBottomSticky.length > 0 || reserveBottomSticky)
             ? React.createElement("div", {
                 className: `ps-panel-bottom-sticky${reserveBottomSticky ? " is-reserved" : ""}`,
@@ -6495,7 +6535,7 @@ function SessionPane({ controller, actions = null, panelClassName = "", structur
         dialog.showModal();
         dialog.querySelector("input")?.focus({ preventScroll: true });
         viewport?.addEventListener("resize", resize);
-        viewport?.addEventListener("scroll", resize);
+        viewport?.addEventListener("scroll", resize, { passive: true });
         window.addEventListener("resize", resize);
         return () => {
             viewport?.removeEventListener("resize", resize);
@@ -12575,7 +12615,7 @@ function IconButton({ icon, label, onClick, disabled = false, active = false, pr
         el.style.transform = "none";
         el.style.left = `${x}px`; el.style.top = `${y}px`;
         };
-        update(); viewport?.addEventListener("resize", update); viewport?.addEventListener("scroll", update);
+        update(); viewport?.addEventListener("resize", update); viewport?.addEventListener("scroll", update, { passive: true });
         window.addEventListener("resize", update);
         return () => { viewport?.removeEventListener("resize", update); viewport?.removeEventListener("scroll", update); window.removeEventListener("resize", update); };
     }, [tip]);

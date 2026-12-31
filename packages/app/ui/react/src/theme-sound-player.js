@@ -486,7 +486,9 @@ export function createThemeSoundPlayer({ win = typeof window === "undefined" ? n
     const schedule = () => {
         if (timer || !win) return;
         timer = win.setInterval(tick, TICK_MS);
-        for (const type of GESTURES) win.addEventListener(type, onGesture, true);
+        for (const type of GESTURES) {
+            win.addEventListener(type, onGesture, type === "keydown" ? true : { capture: true, passive: true });
+        }
     };
 
     const unschedule = () => {

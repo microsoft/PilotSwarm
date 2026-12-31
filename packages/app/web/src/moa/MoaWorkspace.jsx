@@ -153,7 +153,7 @@ function Modal({ title, onClose, children, hideHeader = false, dismissible = tru
             Object.assign(backdrop.style, { top: `${viewport.offsetTop}px`, left: `${viewport.offsetLeft}px`, width: `${viewport.width}px`, height: `${viewport.height}px`, bottom: "auto", right: "auto" });
             backdrop.style.setProperty("--ps-moa-viewport-height", `${viewport.height}px`);
         };
-        update(); viewport?.addEventListener("resize", update); viewport?.addEventListener("scroll", update);
+        update(); viewport?.addEventListener("resize", update); viewport?.addEventListener("scroll", update, { passive: true });
         return () => { viewport?.removeEventListener("resize", update); viewport?.removeEventListener("scroll", update); };
     }, []);
     React.useEffect(() => {

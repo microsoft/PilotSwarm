@@ -193,7 +193,12 @@ export function useSwipeNavigation(ref, { enabled = true, navigation = null } = 
         // host, and each event is handled once.
         const handled = new WeakSet();
         let followed = [];
+        let hostMoveAttached = false;
         const unfollow = () => {
+            if (hostMoveAttached) {
+                host.removeEventListener("touchmove", onMove);
+                hostMoveAttached = false;
+            }
             for (const node of followed) {
                 node.removeEventListener("touchmove", onMove);
                 node.removeEventListener("touchend", onEnd);
@@ -203,9 +208,11 @@ export function useSwipeNavigation(ref, { enabled = true, navigation = null } = 
         };
         const follow = (event) => {
             unfollow();
+            host.addEventListener("touchmove", onMove, { passive: false });
+            hostMoveAttached = true;
             for (const touch of event.touches) {
                 const node = touch.target;
-                if (!node || followed.includes(node) || typeof node.addEventListener !== "function") continue;
+                if (!node || node === host || followed.includes(node) || typeof node.addEventListener !== "function") continue;
                 node.addEventListener("touchmove", onMove, { passive: false });
                 node.addEventListener("touchend", onEnd, { passive: true });
                 node.addEventListener("touchcancel", onCancel, { passive: true });
@@ -271,7 +278,6 @@ export function useSwipeNavigation(ref, { enabled = true, navigation = null } = 
         const onTransitionEnd = (event) => { if (event.target === moved && !moved.style.transform) { moved.style.transition = ""; moved = null; } };
 
         host.addEventListener("touchstart", onStart, { passive: true });
-        host.addEventListener("touchmove", onMove, { passive: false });
         host.addEventListener("touchend", onEnd, { passive: true });
         host.addEventListener("touchcancel", onCancel, { passive: true });
         host.addEventListener("transitionend", onTransitionEnd);
@@ -281,7 +287,6 @@ export function useSwipeNavigation(ref, { enabled = true, navigation = null } = 
             cancelPending();
             unfollow();
             host.removeEventListener("touchstart", onStart);
-            host.removeEventListener("touchmove", onMove);
             host.removeEventListener("touchend", onEnd);
             host.removeEventListener("touchcancel", onCancel);
             host.removeEventListener("transitionend", onTransitionEnd);

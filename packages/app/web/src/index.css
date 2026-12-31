@@ -151,6 +151,15 @@
   --ps-scrollbar-thumb-hover: color-mix(in srgb, var(--ps-modal-selected-border) 42%, var(--ps-border));
 }
 
+button,
+[role="button"],
+summary,
+.ps-list-button,
+.ps-modal-button,
+.ps-tab {
+  touch-action: manipulation;
+}
+
 /* MoTD lives in the browser's modal top layer, above every portal view. */
 .ps-motd-dialog {
   padding: 0; border: 0; border-radius: 14px; width: min(580px, calc(100vw - 40px));
@@ -3916,21 +3925,47 @@ button.ps-session-detail-value.ps-session-detail-link:focus-visible { outline: 2
   padding-top: 6px;
 }
 
+.ps-scroll-panel-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 /* Edge fades only where content is actually clipped: the TOP fades when
    scrolled down (a partial row above dissolves instead of shearing glyphs),
-   the BOTTOM fades when scrolled up from the live tail. Content that fits —
-   or the pinned newest line — stays fully crisp. */
-.ps-chat-panel .ps-scroll-panel.is-scrolled-down {
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 18px, #000 100%);
-  mask-image: linear-gradient(to bottom, transparent 0, #000 18px, #000 100%);
+   the BOTTOM fades when scrolled up from the live tail. Static non-scrolling
+   gradient overlays avoid offscreen mask-image compositing on every 120Hz
+   scroll frame. */
+.ps-chat-panel .ps-scroll-panel-wrap::before,
+.ps-chat-panel .ps-scroll-panel-wrap::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 18px;
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+  transition: opacity 120ms ease;
 }
-.ps-chat-panel .ps-scroll-panel.is-scrolled-up {
-  -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 18px), transparent 100%);
-  mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 18px), transparent 100%);
+.ps-chat-panel .ps-scroll-panel-wrap::before {
+  top: 0;
+  background: linear-gradient(to bottom, var(--ps-surface), transparent);
 }
-.ps-chat-panel .ps-scroll-panel.is-scrolled-down.is-scrolled-up {
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
-  mask-image: linear-gradient(to bottom, transparent 0, #000 18px, #000 calc(100% - 18px), transparent 100%);
+.ps-chat-panel .ps-scroll-panel-wrap::after {
+  bottom: 0;
+  background: linear-gradient(to top, var(--ps-surface), transparent);
+}
+.ps-chat-panel .ps-scroll-panel-wrap.is-scrolled-down::before {
+  opacity: 1;
+}
+.ps-chat-panel .ps-scroll-panel-wrap.is-scrolled-up::after {
+  opacity: 1;
 }
 
 .ps-chat-panel .ps-panel-bottom-sticky {
@@ -4641,20 +4676,22 @@ button.ps-session-detail-value.ps-session-detail-link:focus-visible { outline: 2
   color: var(--ps-muted);
 }
 
-.portal-primary-button:hover,
-.portal-secondary-button:hover,
-.ps-toolbar-button:hover,
-.ps-mini-button:hover,
-.ps-send-button:hover,
-.ps-modal-button:hover,
-.ps-mobile-nav-button:hover,
-.ps-tab:hover,
-.ps-filter-option:hover,
-.ps-list-button:hover,
-.ps-modal-close:hover,
-.ps-column-resizer:hover {
-  transform: translateY(-1px);
-  border-color: color-mix(in srgb, var(--ps-modal-selected-border) 70%, var(--ps-modal-border));
+@media (hover: hover) and (pointer: fine) {
+  .portal-primary-button:hover,
+  .portal-secondary-button:hover,
+  .ps-toolbar-button:hover,
+  .ps-mini-button:hover,
+  .ps-send-button:hover,
+  .ps-modal-button:hover,
+  .ps-mobile-nav-button:hover,
+  .ps-tab:hover,
+  .ps-filter-option:hover,
+  .ps-list-button:hover,
+  .ps-modal-close:hover,
+  .ps-column-resizer:hover {
+    transform: translateY(-1px);
+    border-color: color-mix(in srgb, var(--ps-modal-selected-border) 70%, var(--ps-modal-border));
+  }
 }
 
 @media (max-width: 920px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
@@ -10181,12 +10218,13 @@ body.ps-dragging-sessions .ps-session-list-button.is-insert-before {
      that would show the chat through the list. Give it the page behind. */
   background: var(--ps-page-background, var(--ps-background));
   border-radius: var(--ps-radius-sm);
-  transform: translateX(-104%);
+  transform: translate3d(-104%, 0, 0);
+  will-change: transform;
   visibility: hidden;
   transition: transform 200ms ease, visibility 0s linear 200ms;
 }
 .ps-mobile-session-slideover.is-open {
-  transform: none;
+  transform: translate3d(0, 0, 0);
   visibility: visible;
   transition: transform 200ms ease, visibility 0s;
 }
@@ -13014,6 +13052,19 @@ textarea.ps-link-input {
     display: none;
   }  :root[data-ps-theme="hearth"] .portal-header::before {
     background: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22480%22%20height%3D%2214%22%20viewBox%3D%220%200%20480%2014%22%3E%3Ccircle%20cx%3D%2231%22%20cy%3D%2210.2%22%20r%3D%223%22%20fill%3D%22%23ffcb3d%22%20opacity%3D%220.28%22%2F%3E%3Ccircle%20cx%3D%2231%22%20cy%3D%2210.2%22%20r%3D%221.4%22%20fill%3D%22%23ffd36b%22%2F%3E%3Ccircle%20cx%3D%2289%22%20cy%3D%2210.2%22%20r%3D%223%22%20fill%3D%22%23ffcb3d%22%20opacity%3D%220.28%22%2F%3E%3Ccircle%20cx%3D%2289%22%20cy%3D%2210.2%22%20r%3D%221.4%22%20fill%3D%22%23ffd36b%22%2F%3E%3Ccircle%20cx%3D%22151%22%20cy%3D%2210.2%22%20r%3D%223%22%20fill%3D%22%23ffcb3d%22%20opacity%3D%220.28%22%2F%3E%3Ccircle%20cx%3D%22151%22%20cy%3D%2210.2%22%20r%3D%221.4%22%20fill%3D%22%23ffd36b%22%2F%3E%3Ccircle%20cx%3D%22209%22%20cy%3D%2210.2%22%20r%3D%223%22%20fill%3D%22%23ffcb3d%22%20opacity%3D%220.28%22%2F%3E%3Ccircle%20cx%3D%22209%22%20cy%3D%2210.2%22%20r%3D%221.4%22%20fill%3D%22%23ffd36b%22%2F%3E%3Ccircle%20cx%3D%22271%22%20cy%3D%2210.2%22%20r%3D%223%22%20fill%3D%22%23ffcb3d%22%20opacity%3D%220.28%22%2F%3E%3Ccircle%20cx%3D%22271%22%20cy%3D%2210.2%22%20r%3D%221.4%22%20fill%3D%22%23ffd36b%22%2F%3E%3Ccircle%20cx%3D%22329%22%20cy%3D%2210.2%22%20r%3D%223%22%20fill%3D%22%23ffcb3d%22%20opacity%3D%220.28%22%2F%3E%3Ccircle%20cx%3D%22329%22%20cy%3D%2210.2%22%20r%3D%221.4%22%20fill%3D%22%23ffd36b%22%2F%3E%3Ccircle%20cx%3D%22391%22%20cy%3D%2210.2%22%20r%3D%223%22%20fill%3D%22%23ffcb3d%22%20opacity%3D%220.28%22%2F%3E%3Ccircle%20cx%3D%22391%22%20cy%3D%2210.2%22%20r%3D%221.4%22%20fill%3D%22%23ffd36b%22%2F%3E%3Ccircle%20cx%3D%22449%22%20cy%3D%2210.2%22%20r%3D%223%22%20fill%3D%22%23ffcb3d%22%20opacity%3D%220.28%22%2F%3E%3Ccircle%20cx%3D%22449%22%20cy%3D%2210.2%22%20r%3D%221.4%22%20fill%3D%22%23ffd36b%22%2F%3E%3C%2Fsvg%3E") repeat-x 0 0 / 480px 14px;
+  }
+}
+
+@media (max-width: 600px), (pointer: coarse) and (max-height: 500px) {
+  :root[data-ps-theme="hearth"] body::after {
+    mix-blend-mode: normal;
+    opacity: 0.72;
+    animation: none;
+  }
+  :root[data-ps-theme="hearth"] .portal-logo-frame,
+  :root[data-ps-theme="hearth"] .portal-header-brand::before,
+  :root[data-ps-theme="hearth"] .portal-header-brand::after {
+    animation: none;
   }
 }
 
