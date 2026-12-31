@@ -249,7 +249,7 @@ So there is no clean-up in only three cases:
 2. **The Sandbox Manager has ended.** Restart it in the same way.
 3. **The Sandbox Manager never started.** Either no model is set up for system agents, or your Workers start with `disableManagementAgents`. The Worker log names the reason.
 
-After the first setup, look for the Sandbox Manager in the list of system sessions. While there is no clean-up, idle sandboxes continue to run, and the cost grows. The arguments and results of old sandbox commands also stay in the database until the next clean-up.
+After the first setup, look for the Sandbox Manager in the list of system sessions. While there is no clean-up, idle sandboxes continue to run, and the cost grows.
 
 ### Where to look
 
@@ -278,22 +278,7 @@ A person can delete a session and forget a Shared sandbox. This sandbox stops af
 
 ### What stays stored
 
-PilotSwarm writes every command and its result to its database. They can contain source code, file contents and secrets that somebody typed. They are in two places:
-
-| Place | How long |
-|---|---|
-| The records of the sandbox commands | The Cleanup run removes the arguments and the result one day after the result is in the saved conversation. A small record without them stays until the session is deleted. Then it goes as soon as its command has ended |
-| The events of the session, which the portal shows | As before, also after the session is deleted |
-
-A record keeps its content longer while somebody needs it. For example, a message waits a week for its folder. The next model must then still learn what already ran. If a session is never used again, the records of its last failed turn keep their content as long as the session.
-
-A record without its content has about 0.8 KB. With 300 commands a day, one person makes about 90 MB in a year, if no session is deleted. The records of Git status and other reads of the Workspace tab go 7 days after their content. An open tab makes about 3,000 of them in a day.
-
-To keep the content for another time, set `PILOTSWARM_TOOLS_SANDBOX_CALL_RETENTION_HOURS` on the Workers. The smallest value is 2.
-
-During an update, an older Worker or portal can meet a record without its content, when a request comes again after more than a day. It runs nothing a second time, but its error message is empty. So you need no special order for the update.
-
-Plan the size of the database for this, limit who can read it, and tell your people.
+PilotSwarm writes every command and its result to its database. They can contain source code, file contents and secrets that somebody typed. This data stays after the session or the sandbox is deleted, and no built-in task removes the records of the sandbox commands. Plan the size of the database for this, limit who can read it, and tell your people.
 
 ## Stop, retire and take away
 
@@ -412,7 +397,7 @@ flowchart LR
      FROM <schema>.schema_migrations ORDER BY version DESC LIMIT 1;
    ```
 
-   For 0.8.29, the first release with tool sandboxes, the answer is `0125`. For the release after it, the answer is `0128`. If the work seems to hang, look for an old open transaction in the database. Some steps wait until it ends.
+   For the first release with tool sandboxes, the answer is `0125`. If the work seems to hang, look for an old open transaction in the database. Some steps wait until it ends.
 6. **Clean up the tables.** The database can then use the extra space again:
 
    ```sql

@@ -273,25 +273,6 @@ describe("T29: ToolsSandbox cleanup SDK pass body — providerless count, local 
         }
     });
 
-    it("empties finished commands after its own work, at most 10 batches, and a failure of that stops nothing", { timeout: TIMEOUT }, async () => {
-        const iso = await createIsolatedCatalog("tsbx_pass_empty");
-        try {
-            const visit = await seedManagerAndActiveVisit(iso.pool, iso.schema), order = [];
-            await iso.catalog.createSystemWorkflowControl({ ref: TOOLS_SANDBOX_CLEANUP_REF, minVersion: TOOLS_SANDBOX_CLEANUP_DESCRIPTOR.version, minVersionSha256: TOOLS_SANDBOX_CLEANUP_DESCRIPTOR.sha256 });
-            const pass = async (hasProvider, answers, more = { callRetentionSeconds: 7_200 }) => {
-                iso.catalog.emptyToolsSandboxCalls = async (kept) => { order.push(kept); return await answers(); };
-                const { outcome } = await createToolsSandboxCleanupPassHandler({ catalog: iso.catalog, hasProvider, workerNodeId: "w", now: () => new Date("2026-12-19T05:00:10.000Z"), logError: (line) => order.push(line), logWarn: () => {}, ...more,
-                    runProcessOnce: async () => { order.push("queue"); return { observed: 0, stopped: 0, claimed: 0, completed: 0, failed: 0, deferred: 0, poisoned: 0 }; } })(visit.context);
-                return [outcome, ...order.splice(0)];
-            };
-            const left = [500, 3, 0];
-            expect(await pass(true, async () => left.shift())).toEqual(["idle", "queue", 7_200, 7_200, 7_200]);
-            expect(await pass(false, async () => 500)).toEqual(["idle", ...Array(10).fill(7_200)]);
-            expect(await pass(true, async () => { throw new Error("canceling statement due to statement timeout"); })).toEqual(["idle", "queue", 7_200, expect.stringContaining("Finished commands keep their content until the next pass")]);
-            expect(await pass(true, async () => 500, {})).toEqual(["idle", "queue"]);
-        } finally { await iso.cleanup(); }
-    });
-
     it("provider Worker claims with per-pass ownerToken, writes summary, and maps busy/idle from claimed and stopped counts", { timeout: TIMEOUT }, async () => {
         const iso = await createIsolatedCatalog("tsbx_pass_prov");
         try {

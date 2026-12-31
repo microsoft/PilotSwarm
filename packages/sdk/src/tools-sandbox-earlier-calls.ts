@@ -3,7 +3,7 @@
  * attempt already ran in the sandbox. The conversation of that attempt is lost, and only the journal knows them.
  */
 import type { ManagedToolCallRecord, ManagedToolCallsOfTurn } from "./tools-sandbox-journal.js";
-import { OTHER_FILES_AFTER_RESTART, SKILL_FILES_CALL, formatManagedToolResultForModel, wordsWithoutContent } from "./tools-sandbox-call-end.js";
+import { OTHER_FILES_AFTER_RESTART, SKILL_FILES_CALL, formatManagedToolResultForModel } from "./tools-sandbox-call-end.js";
 import { isChecksumOnlyArguments } from "./tools-sandbox-journal.js";
 import { shellIdOf, type ToolsSandboxManagedResult } from "./tools-sandbox.js";
 
@@ -43,7 +43,7 @@ export const callSucceeded = (call: ManagedToolCallRecord): boolean =>
 function describeCall(call: ManagedToolCallRecord): string {
     const outcome = call.outcome as (Partial<ToolsSandboxManagedResult> & { error?: unknown }) | null;
     const result = resultOf(call);
-    const text = result?.textResultForLlm ?? (call.contentRemoved ? wordsWithoutContent(call) : typeof outcome?.error === "string" ? outcome.error : "");
+    const text = result?.textResultForLlm ?? (typeof outcome?.error === "string" ? outcome.error : "");
     // The call answered while its command went on in the background, so the text is what it had written until then.
     const answeredEarly = result !== null && outcome?.jobTreeState !== undefined && outcome.jobTreeState !== "exited";
     const endedSince = answeredEarly && call.jobTreeState === "exited";

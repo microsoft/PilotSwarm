@@ -129,8 +129,6 @@ export interface ManagedToolCallRecord extends ManagedToolCallKey {
     readonly cancelRequested?: boolean;
     readonly createdAt: string;
     readonly updatedAt: string;
-    /** Only its key, its state, its times and its checksums are left. Nobody knows its arguments and its result any more. */
-    readonly contentRemoved?: boolean;
 }
 
 export interface RecordPendingManagedToolCallInput extends ManagedToolCallKey {
@@ -2199,7 +2197,7 @@ export class ToolsSandboxDispatcher {
         const { outcome, error, didNotStart, wasCut } = entryOf(row);
         if (outcome) return outcome;
         const known = isToolsSandboxProviderError(cause) || isToolsSandboxError(cause) ? cause : undefined;
-        const code = known?.code === "ALLOCATION_LOST" ? known.code : wasCut ? "CALL_OUTCOME_UNKNOWN" : known?.code ?? (row.contentRemoved && !didNotStart ? "OUTPUT_EXPIRED" : "PROVIDER_UNAVAILABLE");
+        const code = known?.code === "ALLOCATION_LOST" ? known.code : wasCut ? "CALL_OUTCOME_UNKNOWN" : known?.code ?? "PROVIDER_UNAVAILABLE";
         throw new ToolsSandboxError({ code, retryable: didNotStart === true && (known === undefined || known.retryable || known.code === "START_CHANGED"), message: error ?? "",
             ...(didNotStart && cause !== undefined ? { details: { ...(known ? { providerCode: known.code } : {}), providerMessage: cause instanceof Error ? cause.message : String(cause) } } : {}) });
     }

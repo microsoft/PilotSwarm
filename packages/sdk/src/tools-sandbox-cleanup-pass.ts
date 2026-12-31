@@ -56,8 +56,6 @@ import {
 const DEFAULT_BATCH_LIMIT = 16;
 const DEFAULT_MAX_BUDGET_MS = SCRIPT_DEFAULT_TIMEOUT_SECONDS * 1_000;
 const DEFAULT_OPEN_OVER_5M_WARN_INTERVAL_MS = 60_000;
-/** One pass empties at most so many batches of finished commands. The next pass goes on. */
-const EMPTY_BATCHES = 10;
 
 export type ToolsSandboxCleanupPassOutcome = "busy" | "idle" | "retire";
 
@@ -83,7 +81,6 @@ export type ToolsSandboxCleanupPassCatalog = Pick<
     | "writeSystemWorkflowLastPassFenced"
     | "readToolsSandboxCleanupHealth"
     | "readSystemWorkflowControl"
-    | "emptyToolsSandboxCalls"
 > & {
     workflowStore?: () => ToolsSandboxCleanupPassWorkflowStore;
 };
@@ -120,8 +117,6 @@ export interface ToolsSandboxCleanupPassHandlerDeps {
     readonly maxBudgetMs?: number;
     /** Most time for the look for late releases before the work (default 10 s). */
     readonly lateLookTimeoutMs?: number;
-    /** So long a finished command stays after its result is in a saved conversation. Absent: nothing is emptied. */
-    readonly callRetentionSeconds?: number;
     /** Optional thresholds forwarded to `readToolsSandboxCleanupHealth`. */
     readonly failingThreshold?: number;
     readonly openOverSeconds?: number;
@@ -299,21 +294,6 @@ export function createToolsSandboxCleanupPassHandler(
         if (lastOpenOver5mWarnAtMs === null || nowMs - lastOpenOver5mWarnAtMs >= warnIntervalMs) {
             lastOpenOver5mWarnAtMs = nowMs;
             safeLogWarn(line);
-        }
-    };
-
-    /** Removes the content of finished commands. A failure leaves them to the next pass and stops nothing else. */
-    // TLA+: docs/formal/tools-sandbox/ToolsSandboxCallEnd.tla Empties
-    const emptyCalls = async (effectiveDeadlineMs: number, signal: AbortSignal): Promise<void> => {
-        const { callRetentionSeconds: kept } = deps;
-        if (kept === undefined || !deps.catalog.emptyToolsSandboxCalls) return;
-        try {
-            for (let batch = 0; batch < EMPTY_BATCHES && !signal.aborted && clock().getTime() < effectiveDeadlineMs; batch += 1) {
-                if (await deps.catalog.emptyToolsSandboxCalls(kept) === 0) return;
-            }
-        } catch (err) {
-            const sanitized = sanitizeToolsSandboxCleanupError(err);
-            safeLogError(`[ToolsSandboxCleanup] Finished commands keep their content until the next pass (${sanitized.code}): ${sanitized.text}`);
         }
     };
 
@@ -589,7 +569,6 @@ export function createToolsSandboxCleanupPassHandler(
                 // TLA+: docs/formal/tools-sandbox/ToolsSandboxCleanupPass.tla NoProvider
                 const preProviderlessAbort = checkDeadlineOrAbortBeforeOutcome(effectiveDeadlineMs, context.signal);
                 if (preProviderlessAbort) return preProviderlessAbort;
-                await emptyCalls(effectiveDeadlineMs, context.signal);
                 const health = late ?? await readHealth(lookedAt);
                 const summary: ToolsSandboxCleanupPassSummary = {
                     at: lookedAt.toISOString(),
@@ -694,8 +673,6 @@ export function createToolsSandboxCleanupPassHandler(
             if (passAbort.signal.aborted || context.signal.aborted) {
                 return sanitizedFailure("ABORTED", "cancelled");
             }
-
-            await emptyCalls(effectiveDeadlineMs, context.signal);
 
             // Step 4: Write sanitized summary and counters to the control row.
             const finishedAt = clock();

@@ -142,7 +142,6 @@ The case suffix belongs to `tsbx.end.fault.`. No promise needs a person.
 | A turn that starts again tells its model what it already ran. | `Inv_ModelKnowsItsCalls` | `list-of-calls`, `old-attempt-beside-new`, `held-keeps-name` |
 | A held message that comes again after its turn failed for good, or in a new conversation, comes with the list of what already ran for it. | `Inv_ModelKnowsHeldWork` | `earlier-names-listed` |
 | The turn after one that failed for good gets the list of what that turn already ran, also when a command ended while nobody listened. The later turns get it too, until a turn that had it ends well. | `Inv_ModelKnowsFailedTurn` | `failed-turn-told`, `stop-keeps-names` |
-| The removal of old results takes nothing from the agent that it still has to learn. | `Inv_ModelKnowsItsCalls`, `Inv_ModelKnowsHeldWork` | `empty-told`, `empty-told-held` |
 | The end of a turn leaves the server of another turn alone. | `Prop_ServersOfOthersStay` | `name-ends-with-turn` |
 | No turn starts work beside an older command without telling the agent. | `Inv_ModelKnowsWhatStillRuns` | `note-of-open` |
 | No turn tells the agent that a command has ended, or did not run, while it can still write. | `Inv_NoFalseEnd` | `words-follow-tree` |

@@ -233,7 +233,6 @@ The rules are a list in the module (`AllRules`). Each fault case takes out exact
 - **A name ends with its turn.** A turn that worked, was stopped or failed for good leaves its name to nobody, and a new conversation ends the turn that waits. If the held message comes again, the new turn has its own name. The model also gets the list of what the earlier turns ran for the message. After a turn that failed for good, the next turn always gets this list, because a command of it can have ended while nobody listened. If that next turn is stopped, or its folder is refused, the turn after it gets the list too: no conversation has it yet. A stopped turn itself leaves no name. A Stop, a time limit and the wait before the turn look only at the own name.
 - **The end of a turn also ends each command of the session that still waits,** also one of an earlier turn. Turns of a session run one after the other, so nobody waits for such a command. Without this order it would keep its pod for ever. This write can also come late, from a Worker that lost the turn. Then it ends nothing of a newer attempt or a newer turn.
 - **The idle stop may end a pod** when nobody waits for a command in it.
-- **A finished command loses its arguments and its result only when no turn needs them.** A turn that ended well has them in a saved conversation. The row stays, so nothing runs a second time.
 
 A command does not have to end by itself. The fairness covers only PilotSwarm, the cluster and the connection.
 
@@ -253,11 +252,6 @@ The model has no clock and no queue. It also does not have scripts (`ToolsSandbo
 | `tsbx.end.live-held` | PASS | 13,443 |
 | `tsbx.end.safe-late-end` | PASS | 408,833 |
 | `tsbx.end.fault.late-end-spares-newer` | `Inv_OnlyAnOrderEnds` | 64 |
-| `tsbx.end.safe-empty` | PASS | 392,070 |
-| `tsbx.end.safe-empty-pods` | PASS | 14,428,905 |
-| `tsbx.end.fault.empty-told` | `Inv_ModelKnowsItsCalls` | 196 |
-| `tsbx.end.fault.empty-told-held` | `Inv_ModelKnowsHeldWork` | 1,185 |
-| `tsbx.end.wit.empties` | `Wit_Empties` | 97 |
 | `tsbx.end.fault.name-ends-with-turn` | `Prop_ServersOfOthersStay` | 12,542 |
 | `tsbx.end.fault.earlier-names-listed` | `Inv_ModelKnowsHeldWork` | 740 |
 | `tsbx.end.fault.failed-turn-told` | `Inv_ModelKnowsFailedTurn` | 216 |
@@ -312,7 +306,7 @@ The model has no clock and no queue. It also does not have scripts (`ToolsSandbo
 | `tsbx.end.wit.cut-then-next-pod` | `Wit_CutThenNextPod` | 6,690 |
 | `tsbx.end.wit.new-turn-beside-old-command` | `Wit_NewTurnBesideOldCommand` | 2,653 |
 
-Run on 2026-12-28, TLC 2.19. Failing cases stop at the first violation, so their counts can vary. The five cases with `empty` in their name ran on 2026-12-30.
+Run on 2026-12-28, TLC 2.19. Failing cases stop at the first violation, so their counts can vary.
 
 Three of the `limit` cases show what stays with a person: **Restart sandbox** frees such a folder. The other two show that the agent does not read each end, and that the portal can miss one.
 

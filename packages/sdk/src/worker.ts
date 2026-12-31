@@ -446,25 +446,6 @@ export function resolveCopilotClientIdleStopMs(
     return DEFAULT_COPILOT_CLIENT_IDLE_STOP_MS;
 }
 
-const DEFAULT_TOOLS_SANDBOX_CALL_RETENTION_HOURS = 24;
-/**
- * @internal How long the content of a finished sandbox command stays: explicit option > deployment env > one day. At least 2 hours, because one
- * attempt of a Workflow step can live for 70 minutes. Anything else is ignored with a warning.
- */
-export function resolveToolsSandboxCallRetentionHours(
-    explicitValue: unknown,
-    envValue: unknown = process.env.PILOTSWARM_TOOLS_SANDBOX_CALL_RETENTION_HOURS,
-): number {
-    const [raw, name] = explicitValue !== undefined
-        ? [explicitValue, "toolsSandboxCallRetentionHours"]
-        : [envValue, "PILOTSWARM_TOOLS_SANDBOX_CALL_RETENTION_HOURS"];
-    if (raw === undefined || raw === null || raw === "") return DEFAULT_TOOLS_SANDBOX_CALL_RETENTION_HOURS;
-    const hours = typeof raw === "string" && !/^\s*\d+\s*$/.test(raw) ? Number.NaN : Number(raw);
-    if (Number.isSafeInteger(hours) && hours >= 2 && hours <= 876_000) return hours;
-    console.warn(`[PilotSwarmWorker] ignoring ${name}=${JSON.stringify(raw)}: expected a whole number of hours, at least 2; using the default ${DEFAULT_TOOLS_SANDBOX_CALL_RETENTION_HOURS}.`);
-    return DEFAULT_TOOLS_SANDBOX_CALL_RETENTION_HOURS;
-}
-
 /**
  * @internal Resolve the Copilot runtime's oom_score_adj (issue 441): explicit option > deployment env > none.
  * Only a whole number from -999 to 1000 is accepted; anything else is ignored with a warning and sets none. An
@@ -743,7 +724,6 @@ export class PilotSwarmWorker {
             waitThreshold: options.waitThreshold ?? 30,
             turnTimeoutMs: resolveWorkerTurnTimeoutMs(options.turnTimeoutMs),
             copilotClientIdleStopMs: resolveCopilotClientIdleStopMs(options.copilotClientIdleStopMs),
-            toolsSandboxCallRetentionHours: resolveToolsSandboxCallRetentionHours(options.toolsSandboxCallRetentionHours),
             copilotRuntimeOomScoreAdj: resolveCopilotRuntimeOomScoreAdj(options.copilotRuntimeOomScoreAdj),
         };
         /** @internal Test-only override for registry probe timeout (production default: 10_000 ms). */
@@ -1931,7 +1911,6 @@ export class PilotSwarmWorker {
                 hasProvider: () => this._hasNonNullToolsSandboxProvider(),
                 workerNodeId: this.config.workerNodeId ?? os.hostname(),
                 descriptor: TOOLS_SANDBOX_CLEANUP_DESCRIPTOR,
-                callRetentionSeconds: this.config.toolsSandboxCallRetentionHours! * 3_600,
             });
             const cleanupPassHandler: SystemWorkflowPassHandler = (context) => {
                 const combinedSignal = AbortSignal.any([

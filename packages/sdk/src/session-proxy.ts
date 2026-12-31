@@ -2753,15 +2753,6 @@ export function registerActivities(
                 ?? (!catalogSessionRow || catalogSessionRow.toolsSandboxKind === "dedicated" || catalogSessionRow.toolsSandboxKind === "shared");
             return sandboxed ? input.turnName ?? `${input.transcriptEpoch ?? 0}.${input.turnIndex ?? 0}` : undefined;
         };
-        /** The conversation is saved, with the prompt of this turn and the results of all commands before. A turn that failed or was stopped leaves them to the next one. */
-        const callsAreTold = async (ended: TurnResult): Promise<void> => {
-            const turnName = sandboxTurnIdNow();
-            // A session that was deleted and restored has the same ID and new turns. Its lifetime says which one this turn belongs to.
-            const lifetimeId = catalogSessionRow?.lifetimeId;
-            if (turnName === undefined || !lifetimeId || !catalog?.markToolsSandboxCallsTold || ended.type === "error" || ended.type === "stopped" || (ended.type === "completed" && ended.notRun)) return;
-            await cmsRetryBestEffort(`runTurn.postTurn markToolsSandboxCallsTold session=${input.sessionId}`,
-                async () => { await catalog!.markToolsSandboxCallsTold!(input.sessionId, lifetimeId, turnName, `${input.transcriptEpoch ?? 0}.${input.turnIndex ?? 0}`); }, (msg) => activityCtx.traceInfo(msg));
-        };
         let cutTaskCancel: Promise<void> | null = null;
         const isDrainOrShutdown = (): boolean =>
             Boolean(sessionManager.isDraining?.(turnGeneration))
@@ -7293,10 +7284,7 @@ export function registerActivities(
             throwIfDrainCut("before the snapshot commit");
             // TLA+: docs/formal/session-consistency/TurnConsistency.tla Cas, Unp
             const committed = await runTurnCommit(lifecycle, lifecycleBaseVersion, toSave);
-            if (committed.published && promptSent && !conversationLost) {
-                await sessionManager.sandboxRestartNoteSaved?.(input.sessionId);
-                await callsAreTold(bodyResult);
-            }
+            if (committed.published && promptSent && !conversationLost) await sessionManager.sandboxRestartNoteSaved?.(input.sessionId);
             if (committed.published || committed.alreadyCommitted) {
                 // Review SF-1 (#382): the local dir now holds a committed snapshot (this attempt's, or a racing winner's it
                 // restored), so a cancellation latched during or after the commit leaves nothing unsaved: it marks nothing,
@@ -7428,7 +7416,6 @@ export function registerActivities(
                 { noCarriedCredit: committed.unpublishedReason === "foreign_cancelled_winner" }) : saved;
         }
         // An attempt that never ran the model says nothing about the conversation of an earlier one.
-        // Nothing here proves that the conversation is saved, so the commands are not marked as told, and their rows keep their content.
         if (bodyResult.type !== "cancelled" && promptSent && !conversationLost) await sessionManager.sandboxRestartNoteSaved?.(input.sessionId);
         return tc ? await finishTurnControl(bodyResult, liveCursor) : bodyResult;
             } finally {

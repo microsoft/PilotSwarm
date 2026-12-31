@@ -2135,12 +2135,6 @@ export interface PilotSwarmWorkerOptions {
     copilotClientIdleStopMs?: number;
 
     /**
-     * How long the arguments and the result of a finished sandbox command stay in the database after the result is in a saved conversation, in whole hours, at least 2.
-     * Undefined: PILOTSWARM_TOOLS_SANDBOX_CALL_RETENTION_HOURS or 24.
-     */
-    toolsSandboxCallRetentionHours?: number;
-
-    /**
      * The Linux `oom_score_adj` (a whole number from -999 to 1000) for each
      * Copilot runtime process the worker starts. Processes the runtime starts
      * after the write, including its tools, inherit it. 1000 makes a runtime,

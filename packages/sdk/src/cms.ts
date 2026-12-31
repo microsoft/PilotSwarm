@@ -1189,16 +1189,6 @@ const orderEndOfCommands = (s: string, { from = "", session = "$1", over = "TRUE
 const notOfNewerTurn = (name: string, number: string): string => `(c.turn_id = ${name} OR CASE WHEN c.call_id LIKE 't:%'
     THEN string_to_array(split_part(c.call_id, ':', 2), '.')::int[] < string_to_array(${number}::text, '.')::int[] ELSE TRUE END)`;
 
-/** The most rows of one step of emptyToolsSandboxCalls, and its time limit. Nobody waits longer than that for a row. */
-const EMPTY_BATCH = 500;
-const EMPTY_LIMIT_MS = 5_000;
-const PORTAL_READ_KEPT_DAYS = 7;
-/**
- * `told_at` of a row that closes without a new `updated_at`, because its end is no activity of the sandbox. A call without a turn counts
- * from its proven end, so it needs the time of today. The row of a deleted session keeps the past, and a call of a turn waits for a saved conversation.
- */
-const toldAtItsEnd = (row: string): string => `CASE WHEN ${row}.turn_id IS NULL AND ${row}.told_at IS DISTINCT FROM '-infinity' THEN now() ELSE ${row}.told_at END`;
-
 /**
  * `alias`: a row of sessions that is no Workflow. The start of a turn is written for sure, and "running" only if the database takes it
  * at once. So an ended session that works again, for example by its schedule, can still say "completed" while its turn runs.
@@ -2423,10 +2413,6 @@ export interface SessionCatalog {
     failToolsSandboxCleanupItem?(cleanupId: number, workerId: string, failure: ToolsSandboxCleanupFailureInfo): Promise<boolean>;
     listToolsSandboxCleanupItems?(filter?: { sandboxId?: string; status?: ToolsSandboxCleanupStatus; minAttempts?: number }): Promise<ToolsSandboxCleanupItem[]>;
     getToolsSandboxCleanupSummary?(failingThreshold?: number): Promise<ToolsSandboxCleanupSummary>;
-    /** Marks the finished commands of a session as told, after the save of a turn that ended well. Returns how many. */
-    markToolsSandboxCallsTold?(sessionId: string, lifetimeId: string, turnName: string, turnNumber: string): Promise<number>;
-    /** Removes the content of finished commands that nobody needs any more, one batch. Returns how many rows it changed; 0: none is left. */
-    emptyToolsSandboxCalls?(keptSeconds: number): Promise<number>;
     /** Read sanitized cleanup queue health (counts, oldest open age, open over 5m, top sanitized error codes; no ids). */
     readToolsSandboxCleanupHealth?(opts?: {
         failingThreshold?: number;
@@ -10357,8 +10343,7 @@ export class PgSessionCatalog implements SessionCatalog, ToolsSandboxCleanupStor
                             outcome = $7::jsonb,
                             exit_code = COALESCE($8, exit_code),
                             output_handle = COALESCE($9, output_handle),
-                            updated_at = CASE WHEN $11::boolean THEN updated_at ELSE now() END,
-                            told_at = CASE WHEN $11::boolean AND $6 = 'exited' THEN ${toldAtItsEnd("managed_tool_calls")} ELSE told_at END
+                            updated_at = CASE WHEN $11::boolean THEN updated_at ELSE now() END
                       WHERE sandbox_id = $1 AND lifetime_id = $2 AND role = $3 AND call_id = $4
                         AND (status = 'pending' OR ($5 = 'completed' AND ${closedWithoutProof("managed_tool_calls")})) AND NOT ($10::boolean AND cancel_requested_at IS NOT NULL)
                      RETURNING *
@@ -10431,86 +10416,16 @@ export class PgSessionCatalog implements SessionCatalog, ToolsSandboxCleanupStor
              )
              UPDATE ${s}.managed_tool_calls c
                 SET status = CASE WHEN NOT ended.was_open THEN c.status WHEN c.cancel_requested_at IS NOT NULL THEN 'cancelled' ELSE 'failed' END,
-                    job_tree_state = 'exited', told_at = ${toldAtItsEnd("c")},
+                    job_tree_state = 'exited',
                     outcome = CASE WHEN ended.was_open
-                        THEN jsonb_build_object('end', 'noResult', 'error', CASE WHEN c.execution_class = 'write' THEN $${params.length + 1}::text
-                            WHEN c.cancel_requested_at IS NOT NULL THEN $${params.length + 3}::text ELSE $${params.length + 2}::text END)
+                        THEN jsonb_build_object('end', 'noResult', 'error', CASE WHEN c.execution_class = 'write' THEN $${params.length + 1}::text ELSE $${params.length + 2}::text END)
                         ELSE c.outcome END
                FROM ended
               WHERE c.sandbox_id = ended.sandbox_id AND c.lifetime_id = ended.lifetime_id AND c.role = ended.role AND c.call_id = ended.call_id
              RETURNING c.*, ended.was_open`,
-            [...params, wordsWithoutResult({ executionClass: "write" }, "exited"), wordsWithoutResult({ executionClass: "read" }, "exited"),
-                wordsWithoutResult({ executionClass: "read", cancelRequested: true }, "exited")],
+            [...params, wordsWithoutResult({ executionClass: "write" }, "exited"), wordsWithoutResult({ executionClass: "read" }, "exited")],
         );
         await this._tellEndsOfCalls(client, rows.filter((row: any) => row.was_open).map(rowToManagedToolCallRecord));
-    }
-
-    /**
-     * The conversation of a turn that ended well is saved, and with it the results of its commands and of all commands before. So no
-     * model asks for these rows any more. After a turn that failed or was stopped nobody calls this: the next turn needs them.
-     */
-    // TLA+: docs/formal/tools-sandbox/ToolsSandboxCallEnd.tla ModelEnds
-    async markToolsSandboxCallsTold(sessionId: string, lifetimeId: string, turnName: string, turnNumber: string): Promise<number> {
-        const { rowCount } = await this.pool.query(
-            `UPDATE "${this.sql.schema}".managed_tool_calls c SET told_at = now()
-              WHERE c.session_id = $1 AND c.lifetime_id = $4 AND c.role = 'agent' AND c.turn_id IS NOT NULL AND c.told_at IS NULL
-                AND c.status <> 'pending' AND c.job_tree_state = 'exited' AND ${notOfNewerTurn("$2::text", "$3")}`,
-            [sessionId, turnName, turnNumber, lifetimeId],
-        );
-        return rowCount ?? 0;
-    }
-
-    /**
-     * Removes the arguments, the result and the context of finished calls that nobody needs any more, then deletes emptied rows. Each of the
-     * two statements takes at most 500 rows. Returns how many rows changed. A row is emptied when all of this is true:
-     * - its end and the end of all its processes are proven, so no result can come;
-     * - its result is in a saved conversation for `keptSeconds` (told_at). A call without a turn, of a Workflow step or of the portal,
-     *   counts from its end: updated_at, or told_at when the row was closed for a machine that is gone. The delete of its session sets
-     *   told_at to the past;
-     * - no lock of a clone names it, because the context says which folders the end of the lock frees;
-     * - it has no long output that somebody can still read. Only a member of the sandbox can, and only while the same machine lives.
-     *
-     * The row stays, with its key, its state, its times and its checksums. So the same request finds it also after a month: it gets the state
-     * and the words that the result is no longer kept, and it does nothing a second time.
-     *
-     * Two kinds of emptied rows are deleted:
-     * - Those of a deleted session. Nobody can use their keys again: a session that is restored has a new lifetime.
-     * - Reads of the portal, such as Git status, 7 days after their content went. The Workspace tab makes thousands of them each day. Each look has a random ID
-     *   of its own, a client repeats it within seconds, and each request has a time limit. Once the row is gone, nothing is promised for its ID.
-     *   This is true only for reads of the portal. A change that a person made there, and a command of an agent, stay until their session is deleted.
-     */
-    // TLA+: docs/formal/tools-sandbox/ToolsSandboxCallEnd.tla Empties
-    async emptyToolsSandboxCalls(keptSeconds: number): Promise<number> {
-        const s = `"${this.sql.schema}"`;
-        const same = "c.sandbox_id = due.sandbox_id AND c.lifetime_id = due.lifetime_id AND c.role = due.role AND c.call_id = due.call_id";
-        // The same words as in the indexes of migration 0128.
-        const due = (where: string, since: string, before: string) => `WITH due AS MATERIALIZED (
-                    SELECT c.sandbox_id, c.lifetime_id, c.role, c.call_id
-                      FROM ${s}.managed_tool_calls c
-                     WHERE ${where} AND ${since} <= now() - ${before}
-                     ORDER BY ${since}
-                     LIMIT ${EMPTY_BATCH}
-                       FOR UPDATE OF c SKIP LOCKED
-                 )`;
-        const step = async (sql: string, params: unknown[] = []) => await this._withGuardedTransaction(
-            async (client) => (await client.query(sql, params)).rowCount ?? 0, EMPTY_LIMIT_MS);
-        const emptied = await step(
-            `${due(`c.status <> 'pending' AND c.job_tree_state = 'exited' AND c.content_removed_at IS NULL
-                       AND NOT EXISTS (SELECT 1 FROM ${s}.checkout_writer_leases l
-                                        WHERE l.sandbox_id = c.sandbox_id AND l.lifetime_id = c.lifetime_id AND l.role = c.role AND l.call_id = c.call_id)
-                       AND (c.output_handle IS NULL OR NOT EXISTS (SELECT 1 FROM ${s}.tools_sandboxes sb JOIN ${s}.session_sandbox_bindings b ON b.sandbox_id = sb.sandbox_id
-                                        WHERE sb.sandbox_id = c.sandbox_id AND sb.allocation_id = c.original_allocation_id
-                                          AND b.lifetime_id = c.lifetime_id AND b.membership_state = 'active'))`,
-            "COALESCE(c.told_at, CASE WHEN c.turn_id IS NULL THEN c.updated_at END)", "make_interval(secs => $1::double precision)")}
-                 UPDATE ${s}.managed_tool_calls c
-                    SET content_removed_at = now(), arguments_canonical = '', pinned_context = '{}'::jsonb, output_handle = NULL,
-                        outcome = CASE WHEN c.outcome->>'end' IS NOT NULL THEN jsonb_build_object('end', c.outcome->'end') END
-                   FROM due WHERE ${same}`, [keptSeconds]);
-        const deleted = await step(
-            `${due("c.content_removed_at IS NOT NULL AND (c.told_at = '-infinity' OR (c.role = 'control' AND c.execution_class = 'read'))",
-            "(CASE WHEN c.told_at = '-infinity' THEN c.told_at ELSE c.content_removed_at END)", `interval '${PORTAL_READ_KEPT_DAYS} days'`)}
-                 DELETE FROM ${s}.managed_tool_calls c USING due WHERE ${same}`);
-        return emptied + deleted;
     }
 
     // TLA+: docs/formal/tools-sandbox/ToolsSandboxCallEnd.tla Waits
@@ -12365,7 +12280,7 @@ function rowToManagedToolCallRecord(row: any): Record<string, any> {
         toolName: row.tool_name,
         executionClass: row.execution_class,
         inputHash: row.input_hash,
-        argumentsCanonical: typeof row.arguments_canonical === "string" && row.content_removed_at == null ? row.arguments_canonical : null,
+        argumentsCanonical: typeof row.arguments_canonical === "string" ? row.arguments_canonical : null,
         pinnedContext,
         pinnedContextDigest: typeof row.pinned_context_digest === "string"
             ? row.pinned_context_digest
@@ -12381,7 +12296,6 @@ function rowToManagedToolCallRecord(row: any): Record<string, any> {
         outputHandle: row.output_handle ?? null,
         createdAt: new Date(row.created_at).toISOString(),
         updatedAt: new Date(row.updated_at).toISOString(),
-        ...(row.content_removed_at != null ? { contentRemoved: true } : {}),
     };
 }
 

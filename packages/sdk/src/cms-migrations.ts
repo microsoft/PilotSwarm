@@ -53,7 +53,6 @@ import { toolsSandboxCleanupRunGenerationMigration } from "./migrations/tools-sa
 import { toolsSandboxFlagMigration } from "./migrations/tools-sandbox-flag-0123.js";
 import { toolsSandboxOverMigration } from "./migrations/tools-sandbox-over-0124.js";
 import { extensionStorageMigration } from "./migrations/extension-storage-0125.js";
-import { toolsSandboxEmptyCallsMigration } from "./migrations/tools-sandbox-empty-calls-0128.js";
 
 /**
  * Return the ordered list of CMS migrations for a given schema.
@@ -487,7 +486,6 @@ export function CMS_MIGRATIONS(schema: string): MigrationEntry[] {
         { version: "0123", name: "tools_sandbox_flag", sql: toolsSandboxFlagMigration(schema) },
         { version: "0124", name: "tools_sandbox_over", sql: toolsSandboxOverMigration(schema) },
         { version: "0125", name: "extension_storage", sql: extensionStorageMigration(schema) },
-        { version: "0128", name: "tools_sandbox_empty_calls", steps: toolsSandboxEmptyCallsMigration(schema) },
     ];
 }
 

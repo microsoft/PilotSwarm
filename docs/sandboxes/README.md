@@ -15,4 +15,4 @@ A tool sandbox is a separate container or virtual machine in which an agent runs
 | [Operator guide](./operator-guide.md) | Switch sandboxes on, run them, and upgrade |
 | [Tests](./tests.md) | Run the tests, and see which failure is tested where |
 
-Two more pages belong to this topic. The [promises](../formal/tools-sandbox/promises.md) say what the formal models check. The [CMS schema](../architecture/internals/cms-schema.md#tool-sandboxes-migrations-0115-to-0128) describes the tables.
+Two more pages belong to this topic. The [promises](../formal/tools-sandbox/promises.md) say what the formal models check. The [CMS schema](../architecture/internals/cms-schema.md#tool-sandboxes-migrations-0115-to-0125) describes the tables.

@@ -3,28 +3,8 @@
 ## Unreleased
 
 **Upgrade: stop every process of the old version, deploy, then start the new
-ones,** as 0.8.29 says for every later deploy with tool sandboxes. One CMS
-migration runs when the first new worker starts: 0128. It adds two columns, two
-indexes and two triggers for the removal below, and it can run before or after a
-migration with a lower number.
-
-**Rollback:** keep migration 0128 in place. An older worker empties nothing. If it
-finds an emptied row, it runs nothing a second time, but its error has no words:
-`CALL_OUTCOME_UNKNOWN` for a command that was cut, else `PROVIDER_UNAVAILABLE`.
-
-### Old arguments and results of sandbox commands leave the database
-
-The table `managed_tool_calls` keeps the arguments and the result of each sandbox
-command. The Cleanup run now removes them one day after the result is in the saved
-conversation. A command that a next turn, a clone lock or an unread long output
-still needs keeps them longer. A small row stays, so the same request does nothing
-a second time. It gets the state of the command and "Its result is no longer kept",
-with the code `OUTPUT_EXPIRED`.
-
-When a session is deleted, its rows go as soon as its commands have ended. The rows
-of Git status and other reads of the Workspace tab go 7 days after their content.
-`PILOTSWARM_TOOLS_SANDBOX_CALL_RETENTION_HOURS` changes the one day. The events of a
-session stay as before.
+ones,** as 0.8.29 says for every later deploy with tool sandboxes. No CMS
+migration runs.
 
 ### The chat says which call runs, and since when
 
