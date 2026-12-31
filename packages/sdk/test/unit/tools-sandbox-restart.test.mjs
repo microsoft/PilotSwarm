@@ -12,7 +12,7 @@ function service({ states = ["stopping", "stopped"], membershipState = "active",
     const box = { sandboxId, ownerId: canonicalToolsSandboxOwnerId(ANA), computeState: "running", version: 3 };
     let stopped = false;
     const store = {
-        getSessionSandboxBinding: async () => ({ sessionId: "s1", kind: sandboxId ? "shared" : "null", sandboxId, membershipState }),
+        getSessionSandboxBinding: async () => ({ sessionId: "s1", lifetimeId: "life-1", kind: sandboxId ? "shared" : "null", sandboxId, membershipState }),
         getToolsSandbox: async () => {
             if (stopped && states.length > 1) box.computeState = states.shift();
             else if (stopped && box.computeState !== "running") box.computeState = states[0];
@@ -39,7 +39,7 @@ function service({ states = ["stopping", "stopped"], membershipState = "active",
     };
     return { steps, store, sut: new ToolsSandboxManagementService({ store, providerRegistry: new ToolsSandboxProviderRegistry(), controlHost }) };
 }
-const START = ["start", { sessionId: "s1", catalog: { ref: "catalog of s1" }, workspace: null }, "stopped"];
+const START = ["start", { sessionId: "s1", expected: { lifetimeId: "life-1", sandboxId: "box" }, catalog: { ref: "catalog of s1" }, workspace: null }, "stopped"];
 
 test("it starts only when the old sandbox is gone, and says what it ended", async () => {
     const { sut, steps } = service();

@@ -392,6 +392,80 @@ Identity-free built-ins (no credential, tree-local: capability discovery, waits,
 callable from every registered identity and run as none, so a non-default identity can follow the capability discovery
 step the base prompt requires.
 
+## 0.8.30 — 2026-12-31
+
+**Upgrade: stop every process of the old version, deploy, then start the new
+ones,** as 0.8.29 says for every later deploy with tool sandboxes. If you come from
+0.8.29, no CMS migration runs. Session orchestration `1.0.90` and Workflow controller
+`1.5.0` are the same as in 0.8.29.
+
+If you come from 0.8.28 or an older release, read the upgrade notes of 0.8.29
+too. Its migrations 0115 and 0117 to 0125 then run.
+
+**Rollback:** first take `ownFolders` out of every profile. 0.8.29 refuses such a
+profile, and then it offers no profile at all. In 0.8.29, sessions and Workflow runs
+continue. A Dedicated sandbox below the top of a clone restarts once, as at the
+upgrade. If you go back to 0.8.28 or an older release, follow the rollback note of
+0.8.29 too.
+
+### The chat says which call runs, and since when
+
+A group of tool calls no longer says "Done" while one of its calls still runs.
+The group and the line above the input now name this call in the agent's words, for
+example "Run all tests", or with the name of the tool when there are none. The group
+says since when it runs, and the line says for how long. After a Stop, a call that did
+not end says "Interrupted".
+
+### "Providers & Budgets" loads when you open it
+
+The portal starts with less code. The first time you open the page, you can see
+"Loading providers & budgets…" for a moment.
+
+### Every button of the Workspace toolbar fits on a phone (#650)
+
+Beside a branch, a detached commit or a stopped sandbox, the toolbar was wider than
+the phone, and **Refresh** was cut off. Now the labels get shorter, and the buttons
+stay. Beside a branch or "Compute stopped", a phone does not show the path of the
+folder, except a Windows path. The button above the toolbar has the folder's name.
+
+### Files that are only in the sandbox
+
+A provider can keep files on the disk of its sandbox. With the new optional `files`, it
+lets PilotSwarm read them there. It names them in two ways:
+
+- **Folders of the sandbox itself, such as `/work`:** the profile lists them in `ownFolders`.
+  An older PilotSwarm refuses such a profile.
+- **The clone of a session, at its usual path:** the provider names the workspace root in
+  `files.workspaceRoots`. An older PilotSwarm ignores this, and uses the clone on its own
+  host.
+
+Without `files`, nothing changes. Before, all these parts used the clone on the host of
+PilotSwarm, without the work of the agent, or found no file:
+
+| Part | Now, for files that are only in the sandbox |
+|---|---|
+| Workspace tab | Only the owner sees files, read-only, and with `files.git` also changes and history. A look never starts a sandbox and keeps none awake. When it sleeps, the tab has a button to wake it. When the session is over, the tab says so |
+| Canvas apps | They list and read files of the clone and run their commands there, as far as the manifest allows. Such a command can change files. The file calls of an app cannot, and they cannot download a whole folder |
+| `write_artifact` with `fromFile` | Reads the file there, up to 20 MB, and wakes a sandbox that sleeps |
+| `read_artifact` with `toFile` | Writes the file there, up to 2 MB. This needs a Linux sandbox and a shell tool of the agent |
+| `load_skill` and `load_agent` with a path | Read the file of the clone there, and again at the start of each later turn |
+| The repository's skills, agents and instructions | Are read there at the start of each turn, if the workspace provider allows them |
+| `set_session_workspace` | Finds a folder that the agent made in the clone, also before a commit |
+
+At the start of a turn, a sandbox that sleeps wakes for skills, agents and instructions.
+The turn waits at most 60 seconds for all of them together. Without an answer, it goes
+on without them and says why. In the first turn after a move into another clone, the
+repository's own files still come from the clone on the host of PilotSwarm.
+`restartToolsSandbox` takes `onlyIfStopped: true` to wake a sandbox without a restart.
+
+### A move to another folder of the same clone restarts the sandbox
+
+After such a move, the shell stayed in the old folder until the next restart, although
+the agent was told that the sandbox restarts. Now a Dedicated sandbox restarts, as the
+tool says, and starts in the new folder. A sandbox that runs below the top of a clone
+during the upgrade restarts once, at its next command. If a command still runs in it
+then, nothing ends: new commands are refused until that one is done.
+
 ## 0.8.29 — 2026-12-30
 
 **Upgrade: stop every process of the old version, deploy, then start the new

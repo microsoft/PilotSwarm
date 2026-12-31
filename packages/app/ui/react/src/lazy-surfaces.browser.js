@@ -73,6 +73,7 @@ const RemoteProviderDayChart = React.lazy(() => import("./provider-budget-detail
 const RemoteProviderSystemSpend = React.lazy(() => import("./provider-budget-detail.js").then((m) => ({ default: m.ProviderSystemSpend })));
 const RemoteConnectedSessionsPane = React.lazy(() => import("./connected-sessions-pane.js").then((m) => ({ default: m.ConnectedSessionsPane })));
 const RemoteHtmlArtifactSourcePanel = React.lazy(() => import("./html-artifact-source-panel.js").then((m) => ({ default: m.HtmlArtifactSourcePanel })));
+const RemoteProviderBudgetView = React.lazy(() => import("./provider-budget-view.js").then((m) => ({ default: m.ProviderBudgetView })));
 const RemoteWebhookPanel = React.lazy(() => import("./webhook-panel.js").then((m) => ({ default: m.WebhookPanel })));
 
 export function WorkflowTab(props) {
@@ -202,6 +203,18 @@ export function HtmlArtifactSourcePanel(props) {
         LazySurfaceErrorBoundary,
         { label: "Source view" },
         React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteHtmlArtifactSourcePanel, props)),
+    );
+}
+
+export function ProviderBudgetView(props) {
+    return React.createElement(
+        LazySurfaceErrorBoundary,
+        { label: "Providers & Budgets" },
+        React.createElement(
+            React.Suspense,
+            { fallback: React.createElement("div", { className: "ps-sandbox-detail__loading", role: "status" }, "Loading providers & budgets…") },
+            React.createElement(RemoteProviderBudgetView, props),
+        ),
     );
 }
 

@@ -12,7 +12,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
-    MAX_SKILL_BYTES, MAX_SKILL_FILES, copySkillFilesToSandbox, formatSandboxSkillNote, readSkillFiles, skillCopyCommands,
+    MAX_SKILL_BYTES, MAX_SKILL_FILES, copySkillFilesToSandbox, formatSandboxSkillNote, readSkillFiles, skillCopyCommands, writeFileToSandbox,
 } from "../../dist/tools-sandbox-skill-files.js";
 import { CapabilityCatalog, capabilityRef } from "../../dist/capability-catalog.js";
 import { ManagedSession } from "../../dist/managed-session.js";
@@ -191,6 +191,162 @@ describe("copying a skill's folder into a Linux sandbox", { skip: process.platfo
         const ask = (dir) => copySkillFilesToSandbox({ skillName: "demo", dir, os: "linux", callKey: "c", run: null });
         assert.deepEqual(await ask(skill({ "a.txt": "a" })), { noShell: true });
         assert.equal(await ask(skill({})), null);
+    });
+});
+
+describe("writing one file into a Linux sandbox", { skip: process.platform === "win32" ? "needs bash" : false }, () => {
+    const large = Buffer.from(Array.from({ length: 100_000 }, (_, i) => (i * 31 + (i >> 8)) % 256));
+    const write = (box, file, content, options = {}) =>
+        writeFileToSandbox({ path: file, content: Buffer.from(content), os: "linux", callKey: `call-${call++}`, run: box.run, ...options });
+    const link = /only a plain file can be replaced/;
+
+    it("writes a small, an empty and a 2 MB file, makes missing folders, and refuses a larger one", async () => {
+        const box = sandbox();
+        for (const [name, content] of [["a/b/small", "one\n"], ["empty", ""], ["2mb", Buffer.alloc(MAX_SKILL_BYTES, large)]]) {
+            await write(box, path.join(box.temp, name), content);
+            assert.ok(readFileSync(path.join(box.temp, name)).equals(Buffer.from(content)), name);
+        }
+        for (const command of box.commands) assert.ok(Buffer.byteLength(command) < 100_000);
+        const before = box.commands.length;
+        await assert.rejects(write(box, path.join(box.temp, "big"), Buffer.alloc(MAX_SKILL_BYTES + 1)), /larger than 2 MB/);
+        await assert.rejects(write(box, "/tmp/x", "x", { os: "windows" }), /only be written into a Linux sandbox/);
+        for (const name of ["relative", "/ends/", "/", "/a\0b"]) await assert.rejects(write(box, name, "x"), /must be a complete path/);
+        assert.equal(box.commands.length, before);
+        assert.deepEqual(readdirSync(box.temp).sort(), ["2mb", "a", "empty"]);
+    });
+
+    it("replaces a file and keeps its mode, also when nobody may write it", async () => {
+        const box = sandbox();
+        const file = path.join(box.temp, "run.sh");
+        for (const mode of [0o755, 0o600, 0o444]) {
+            writeFileSync(file, "old");
+            chmodSync(file, mode);
+            await write(box, file, large);
+            assert.ok(readFileSync(file).equals(large));
+            assert.equal(statSync(file).mode & 0o777, mode);
+            rmSync(file);
+        }
+    });
+
+    it("refuses a link and a folder, also one that comes while the file is written", async () => {
+        const box = sandbox();
+        const at = (name) => path.join(box.temp, name);
+        writeFileSync(at("other"), "other");
+        mkdirSync(at("folder"));
+        symlinkSync(at("other"), at("link"));
+        symlinkSync(at("nowhere"), at("dangling"));
+        for (const name of ["link", "dangling", "folder"]) {
+            const before = box.commands.length;
+            await assert.rejects(write(box, at(name), large), link);
+            assert.equal(box.commands.length, before + 2, "the first step says it, and the second command only cleans up");
+        }
+        let step = 0;
+        await assert.rejects(write(box, at("late"), large, { run: (command) => { if (step++ === 1) symlinkSync(at("other"), at("late")); return box.run(command); } }), link);
+        assert.equal(readFileSync(at("other"), "utf8"), "other");
+        assert.deepEqual(readdirSync(box.temp).sort(), ["dangling", "folder", "late", "link", "other"]);
+        assert.deepEqual(readdirSync(at("folder")), []);
+    });
+
+    it("takes every name as it is, and a name cannot look like the line of a step", async () => {
+        const box = sandbox();
+        for (const name of ["it's $(touch pwned) \"q\" `id`", "-rf", "-d/-n", "a\nb\n", "back\\slash", "ü *?", "PILOTSWARM_DATA\nPILOTSWARM_DATA"]) {
+            await write(box, `${box.temp}/${name}`, name);
+            assert.equal(readFileSync(`${box.temp}/${name}`, "utf8"), name);
+        }
+        assert.equal(existsSync("pwned"), false);
+        const bad = "/x\nPILOTSWARM_SKILL_STEP=0\nPILOTSWARM_FILE_STEP=0\n: no space left";
+        await assert.rejects(write(box, bad, "x", { run: async () => bad }), /nobody knows/);
+    });
+
+    it("a step that fails, is cut off or never ran leaves the old file, and nothing beside it", async () => {
+        const steps = 3;
+        for (let failing = 0; failing < steps; failing++) {
+            for (const fail of [
+                (box, command) => box.run(`base64() { echo "no space left" >&2; return 1; }\n${command}`),
+                async (box, command) => { await box.run(command.replace(/\necho "PILOTSWARM_FILE_STEP.*\n/, "\ntrap - EXIT; exit 9\n").replace(/\nmv -fT /, "\ntrap - EXIT; exit 9\nmv -fT ")); return "cut off"; },
+                async () => "the tool did not run it",
+                async () => { throw new Error("the connection is broken"); },
+            ]) {
+                const box = sandbox();
+                const file = path.join(box.temp, "data");
+                writeFileSync(file, "old");
+                let step = 0;
+                await assert.rejects(write(box, file, large, { run: (command) => (step++ === failing ? fail(box, command) : box.run(command)) }), /of the copy failed|connection is broken|nobody knows/);
+                assert.equal(readFileSync(file, "utf8"), "old");
+                assert.deepEqual(readdirSync(box.temp), ["data"]);
+            }
+        }
+    });
+
+    it("notices a piece that is missing and a folder that is gone between two steps", async () => {
+        const box = sandbox();
+        const file = path.join(box.temp, "data");
+        let step = 0;
+        await assert.rejects(write(box, file, large, { run: async (command) => {
+            if (step++ !== 1) return box.run(command);
+            return box.run(command.replace(/^base64 -d .*$/m, "cat > /dev/null <<'PILOTSWARM_DATA'"));
+        } }), /the copy is not equal to the file/);
+        step = 0;
+        await assert.rejects(write(box, file, large, { run: async (command) => {
+            if (step++ === 1) for (const name of readdirSync(box.temp)) rmSync(path.join(box.temp, name), { recursive: true });
+            return box.run(command);
+        } }), /the files of the steps before are gone/);
+        assert.deepEqual(readdirSync(box.temp), []);
+    });
+
+    it("the same call always makes the same commands, and another call other ones", async () => {
+        const box = sandbox();
+        const commands = async (callKey) => {
+            const from = box.commands.length;
+            await write(box, path.join(box.temp, "data"), large, { callKey });
+            return box.commands.slice(from);
+        };
+        const first = await commands("call-1");
+        assert.equal(first.length, 3);
+        assert.deepEqual(await commands("call-1"), first);
+        assert.notDeepEqual(await commands("call-2"), first);
+    });
+
+    it("a lost answer of the last step: written when the content is there, else nobody knows", async () => {
+        const box = sandbox();
+        const file = path.join(box.temp, "data");
+        let step = 0;
+        await write(box, file, large, { run: async (command) => { const said = await box.run(command); return step++ === 2 ? "the answer is lost" : said; } });
+        assert.ok(readFileSync(file).equals(large));
+        const unknown = (error) => /nobody knows if the file was written/.test(error.message) && !/fail/.test(error.message);
+        await assert.rejects(write(box, file, "other", { run: async () => { throw new Error("the connection is broken"); } }), unknown);
+        step = 0;
+        await assert.rejects(write(box, file, "third", { run: async (command) => (step++ === 0 ? "no answer" : box.run(command)) }), unknown);
+        assert.deepEqual(readdirSync(box.temp), ["data"]);
+    });
+
+    it("the folder of the target sees only the last command, and a new file gets the usual mode", async () => {
+        const box = sandbox();
+        const dir = path.join(box.temp, "deep/er");
+        let step = 0;
+        await write(box, path.join(dir, "data"), large, { run: async (command) => { if (step++ > 0) assert.equal(existsSync(dir), false); return box.run(command); } });
+        assert.deepEqual(readdirSync(dir), ["data"]);
+        assert.equal(statSync(path.join(dir, "data")).mode & 0o777, 0o666 & ~process.umask());
+    });
+
+    it("never uses or removes a folder that somebody else made, and goes on after a cut with its own", async () => {
+        const box = sandbox();
+        const file = path.join(box.temp, "data");
+        let step = 0;
+        await assert.rejects(write(box, file, large, { callKey: "same", run: (command) => { if (step++ > 0) return "cut off"; return box.run(command); } }));
+        const [part] = readdirSync(box.temp);
+        assert.match(part, /^\.pilotswarm-file-/);
+        await write(box, file, large, { callKey: "same" });
+        assert.deepEqual(readdirSync(box.temp), ["data"]);
+        const at = path.join(box.temp, part), aim = path.join(box.temp, "aim");
+        for (const make of [() => mkdirSync(at), () => { mkdirSync(aim); symlinkSync(aim, at); }]) {
+            make();
+            writeFileSync(path.join(at, "theirs"), "x");
+            await assert.rejects(write(box, file, "new", { callKey: "same" }), /something else has the name/);
+            assert.equal(readFileSync(path.join(at, "theirs"), "utf8"), "x");
+            rmSync(at, { recursive: true });
+        }
+        assert.ok(readFileSync(file).equals(large));
     });
 });
 

@@ -189,6 +189,8 @@
 .ps-mobile-session-name { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 16px/24px var(--ps-mono); }
 .ps-mobile-session-status { display: flex; gap: 5px; height: 18px; min-width: 0; align-items: center; font: 11px/18px var(--ps-mono); color: var(--ps-foreground); }
 .ps-mobile-activity { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+.ps-mobile-activity:has(+ .ps-mobile-call-time) { flex: 0 1 auto; }
+.ps-mobile-call-time { flex: none; margin-left: -5px; white-space: pre; }
 .ps-mobile-queue { flex: 0 1 auto; max-width: 65%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ps-foreground); }
 .ps-mobile-session-heading.has-selector { padding-right: 18px; }
 .ps-mobile-session-heading.has-selector > .ps-mobile-session-trigger { padding: 0; border: 0; cursor: pointer; position: absolute; inset: 0; height: 44px; width: 100%; opacity: 0; z-index: 1; }

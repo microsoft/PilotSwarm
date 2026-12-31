@@ -531,6 +531,8 @@ export interface ToolsSandboxControlChannel {
     /** Starts the sandbox of a session, as a command of a person does, but runs no command. */
     startSandbox(input: {
         readonly sessionId: string;
+        /** Refused if the session has another lifetime or another sandbox now. */
+        readonly expected?: { readonly lifetimeId: string; readonly sandboxId: string };
         readonly catalog: ToolsSandboxCatalog;
         readonly workspace: ToolsSandboxWorkspace | null;
     }): Promise<void>;

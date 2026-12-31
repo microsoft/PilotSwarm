@@ -147,6 +147,70 @@ export interface ToolsSandboxProfile {
     whenToChoose?: string;
     /** For people: what to expect, one point in each line. Plain text, at most 8 lines of 200 characters. */
     whatToExpect?: readonly string[];
+    /**
+     * Folders that are only in the sandbox, for example `[{ name: "work", path: "/work" }]`. The Workspace tab shows them to the
+     * owner, read-only, when the provider has `files`. At most 4. A change needs no new revision.
+     */
+    ownFolders?: readonly ToolsSandboxOwnFolder[];
+}
+
+/** A folder that is only in the sandbox. */
+export interface ToolsSandboxOwnFolder {
+    /** What the tab calls it. Letters, digits, ".", "_" and "-", at most 64 characters. */
+    readonly name: string;
+    /** The full path in the sandbox. */
+    readonly path: string;
+}
+
+export interface ToolsSandboxFilePlace {
+    readonly binding: ToolsSandboxBinding;
+    readonly folder: ToolsSandboxOwnFolder;
+    /** In the folder, with "/" between the parts. "" is the folder itself. It has no "." and no "..". */
+    readonly path: string;
+    readonly signal: AbortSignal;
+}
+
+export interface ToolsSandboxFileEntry {
+    readonly kind: "file" | "folder" | "link" | "other";
+    readonly size: number;
+    /** Milliseconds since 1970. */
+    readonly modifiedAt: number;
+}
+
+/**
+ * Why there is no answer. `bad_name`: a name in this folder cannot be shown, for example because it is not UTF-8. `link`: the path is a link, or a part of it is one. `changing`: the file changed while it was read, twice.
+ * `not_running`: the compute stopped meanwhile. `not_supported`: this sandbox cannot do it, for example because its image is too old.
+ */
+export interface ToolsSandboxFileProblem {
+    readonly problem: "not_found" | "not_a_file" | "not_a_folder" | "bad_name" | "link" | "too_large" | "changing" | "not_running" | "not_supported";
+}
+
+export interface ToolsSandboxGitAnswer {
+    readonly exitCode: number | null;
+    readonly stdout: string;
+    readonly stderr: string;
+    readonly truncated: boolean;
+    /** Set in place of a result when Git must not run in this repository. A text for the owner. */
+    readonly refused?: string;
+}
+
+/**
+ * The files in the own folders of a sandbox, for its owner to look at. PilotSwarm checks who asks, the path and the limits, and
+ * asks only for a sandbox that runs. The provider only fetches. It must never start compute, and must never follow a link,
+ * because only it can see one.
+ */
+export interface ToolsSandboxFiles {
+    /**
+     * Optional. Names of workspace roots, at most 4. The files of a session's folders on these roots are in the sandbox, at the same
+     * path as without a sandbox, for example the files of a Git clone on its own disk. The Workspace tab then reads them here, and
+     * never the folder of the same name on the portal host. It counts for each profile, and PilotSwarm reads it when it registers the provider.
+     */
+    readonly workspaceRoots?: readonly string[];
+    list(at: ToolsSandboxFilePlace): Promise<{ readonly entries: readonly (ToolsSandboxFileEntry & { readonly name: string })[] } | ToolsSandboxFileProblem>;
+    stat(at: ToolsSandboxFilePlace): Promise<ToolsSandboxFileEntry | ToolsSandboxFileProblem>;
+    read(at: ToolsSandboxFilePlace & { readonly maxBytes: number }): Promise<{ readonly bytes: Uint8Array; readonly modifiedAt: number } | ToolsSandboxFileProblem>;
+    /** Optional. Runs Git with exactly these arguments in the folder `path`. PilotSwarm sends only commands that read. */
+    git?(at: ToolsSandboxFilePlace & { readonly args: readonly string[]; readonly maxOutputBytes?: number }): Promise<ToolsSandboxGitAnswer | ToolsSandboxFileProblem>;
 }
 
 /**
@@ -516,6 +580,8 @@ export interface ToolsSandboxProvider {
      * Worker for the whole deployment. Two calls can overlap.
      */
     sweep?(request: ToolsSandboxSweepRequest): Promise<void>;
+    /** Optional. Without it, the Workspace tab does not show the `ownFolders` of a profile. */
+    readonly files?: ToolsSandboxFiles;
 }
 
 // ─── Typed Errors ────────────────────────────────────────────────────────────
@@ -999,6 +1065,7 @@ const ALLOWED_PROFILE_KEYS = new Set<PropertyKey>([
     "agentInstructions",
     "whenToChoose",
     "whatToExpect",
+    "ownFolders",
 ]);
 
 const ALLOWED_DIRECT_HANDLE_KEYS = new Set<PropertyKey>(["kind", "sandbox"]);
@@ -1539,6 +1606,22 @@ function linesForPeople(value: unknown, field: string): readonly string[] | unde
     return lines.length > 0 ? Object.freeze(lines) : undefined;
 }
 
+function checkOwnFolders(value: unknown): readonly ToolsSandboxOwnFolder[] | undefined {
+    if (value === undefined) return undefined;
+    if (!Array.isArray(value) || value.length > 4) throw invalidInput("ToolsSandboxProfile.ownFolders must be an array with at most 4 folders.");
+    const names = new Set<string>();
+    const folders = Array.from(value, (one) => {
+        const isPath = typeof one?.path === "string" && one.path.length <= 1024 && /^(?:\/[^/\0]+)+$/.test(one.path) && !one.path.split("/").some((part: string) => part === "." || part === "..");
+        if (!isPlainObject(one) || Object.keys(one).some((key) => key !== "name" && key !== "path")
+            || typeof one.name !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(one.name) || names.has(one.name) || !isPath) {
+            throw invalidInput("Each folder of ToolsSandboxProfile.ownFolders needs a name of its own and a full path.");
+        }
+        names.add(one.name);
+        return Object.freeze({ name: one.name, path: one.path as string });
+    });
+    return folders.length > 0 ? Object.freeze(folders) : undefined;
+}
+
 /**
  * Validate a profile returned by a ToolsSandboxProvider, rejecting unknown or
  * host-specific fields. Returns a frozen copy containing only spec fields.
@@ -1599,6 +1682,7 @@ export function validateToolsSandboxProfile(profile: unknown): ToolsSandboxProfi
     const agentInstructions = normalizeToolsSandboxAgentInstructions(rawAgentInstructions);
     const whenToChoose = textForPeople(profile.whenToChoose, "whenToChoose", MAX_TOOLS_SANDBOX_WHEN_TO_CHOOSE_LENGTH);
     const whatToExpect = linesForPeople(profile.whatToExpect, "whatToExpect");
+    const ownFolders = checkOwnFolders(profile.ownFolders);
 
     return Object.freeze({
         profileId,
@@ -1613,6 +1697,7 @@ export function validateToolsSandboxProfile(profile: unknown): ToolsSandboxProfi
         ...(agentInstructions !== undefined ? { agentInstructions } : {}),
         ...(whenToChoose !== undefined ? { whenToChoose } : {}),
         ...(whatToExpect !== undefined ? { whatToExpect } : {}),
+        ...(ownFolders !== undefined ? { ownFolders } : {}),
     });
 }
 

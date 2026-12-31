@@ -15,7 +15,10 @@
 import { isBelowSandboxHomeFolder } from "./tools-sandbox.js";
 import path from "node:path";
 import type { WorkspaceLoad } from "./capability-catalog.js";
-import { readWorkspaceFiles, type WorkspaceFileResult } from "./workspace-check.js";
+import { MAX_LOAD_FILE_BYTES, readWorkspaceFiles, type WorkspaceFileResult } from "./workspace-check.js";
+import type { SandboxFolderReader } from "./tools-sandbox-files.js";
+import type { SandboxSessionFiles } from "./tools-sandbox-session-files.js";
+import { WORKSPACE_FILE_ERROR_CODES as C } from "./workspace-files.js";
 import { parseRepoAgentFile, type AdoptionSource } from "./workspace-repo-agents.js";
 import { frontmatterFields } from "./skills.js";
 import { translateWindowsSandboxPathForWorker } from "./tools-sandbox-windows-path.js";
@@ -91,12 +94,64 @@ export function parseSkillFile(folderName: string, content: string): { ok: true;
     return { ok: true, name, description: meta.description ?? "", body: body.trim() };
 }
 
+export interface LoadReadOptions {
+    timeoutMs?: number;
+    strictNoFollow?: boolean;
+    windowsCaseCheck?: boolean;
+    /** Null: this host has the file too, or the sandbox does not have it yet. */
+    readInSandbox?: (request: { kind: "agent" | "skill"; absolute: string }) => Promise<WorkspaceFileResult | null>;
+}
+
+/**
+ * Reads a file that is only in the sandbox of the session. With a `caller` in the middle of a turn, else at its start. The rules
+ * and the words are those of readWorkspaceFiles.
+ */
+export function loadsFromSandbox(files: SandboxSessionFiles | null | undefined, caller?: { readonly signal?: AbortSignal; readonly workflowStep?: string }): Pick<LoadReadOptions, "readInSandbox"> {
+    if (!files) return {};
+    const limits = { maxBytes: MAX_LOAD_FILE_BYTES };
+    return { readInSandbox: async ({ kind, absolute }) => {
+        const look = (reader: SandboxFolderReader, at: string) => readLoadInSandbox(reader, at, kind, absolute).catch((error) => {
+            const said: Record<string, string> = {
+                [C.NOT_FOUND]: "no such file or folder", [C.NOT_A_FOLDER]: "no such file or folder", [C.NOT_A_FILE]: "not a regular file",
+                [C.OUTSIDE]: "traverses a symbolic link", [C.TOO_LARGE]: `larger than ${MAX_LOAD_FILE_BYTES / 1024} KB`,
+            };
+            if (typeof said[error?.code] !== "string") throw error;
+            return { ok: false as const, reason: said[error.code] };
+        });
+        if (!caller) {
+            const now = await files.atTurnStart(absolute, look, { ...limits, isFromSandbox: true });
+            return now.from === "host" ? null : now.from === "sandbox" ? now.value : { ok: false, reason: now.reason };
+        }
+        try {
+            const place = await files.place(absolute);
+            return place && await files.look(place, look, { ...caller, ...limits });
+        } catch (error: any) {
+            if (caller.signal?.aborted) throw error;
+            return { ok: false, reason: error?.message ?? String(error) };
+        }
+    } };
+}
+
+async function readLoadInSandbox(reader: SandboxFolderReader, at: string, kind: "agent" | "skill", absolute: string): Promise<WorkspaceFileResult> {
+    const text = async (file: string) => Buffer.from((await reader.bytes(file)).bytes).toString("utf8");
+    if (!at) return { ok: false, reason: "it resolves outside the folder it is in" };
+    if (kind === "agent") return { ok: true, realPath: absolute, content: await text(at) };
+    if ((await reader.stat(at)).kind === "dir") return { ok: true, realPath: path.join(absolute, "SKILL.md"), folder: absolute, content: await text(`${at}/SKILL.md`) };
+    if (path.posix.basename(at) !== "SKILL.md") return { ok: false, reason: "a skill is a folder with a SKILL.md, or that SKILL.md file" };
+    return { ok: true, realPath: absolute, folder: path.dirname(absolute), content: await text(at) };
+}
+
 /** Read the files behind loads (tools and the per-turn setup share this). */
 export async function readLoadFiles(
     requests: Array<{ kind: "agent" | "skill"; absolute: string; folder: AttachedFolder }>,
-    timeoutMsOrOpts?: number | { timeoutMs?: number; strictNoFollow?: boolean; windowsCaseCheck?: boolean },
+    timeoutMsOrOpts?: number | LoadReadOptions,
 ): Promise<WorkspaceFileResult[]> {
-    const opts = typeof timeoutMsOrOpts === "number" ? { timeoutMs: timeoutMsOrOpts } : (timeoutMsOrOpts ?? {});
+    const { readInSandbox, ...opts }: LoadReadOptions = typeof timeoutMsOrOpts === "number" ? { timeoutMs: timeoutMsOrOpts } : (timeoutMsOrOpts ?? {});
+    if (readInSandbox) {
+        const found = await Promise.all(requests.map(readInSandbox));
+        const here = await readLoadFiles(requests.filter((_request, index) => !found[index]), opts);
+        return found.map((one) => one ?? here.shift()!);
+    }
     const results = await readWorkspaceFiles(requests.map((request) => ({ kind: request.kind, path: request.absolute, within: request.folder.path, rootPath: request.folder.rootPath })), opts);
     // A session with a sandbox reads strictly, and may load what sandboxes wrote. A session on the Worker follows none of it.
     if (opts.strictNoFollow) return results;
@@ -122,7 +177,7 @@ export interface ResolvedLoads {
  * load whose folder is not attached, or whose file is gone or changed its
  * name, is left out with the reason.
  */
-export async function resolveWorkspaceLoads(loads: WorkspaceLoad[], folders: AttachedFolder[], timeoutMsOrOpts?: number | { timeoutMs?: number; strictNoFollow?: boolean; windowsCaseCheck?: boolean }): Promise<ResolvedLoads> {
+export async function resolveWorkspaceLoads(loads: WorkspaceLoad[], folders: AttachedFolder[], timeoutMsOrOpts?: number | LoadReadOptions): Promise<ResolvedLoads> {
     const skipped: ResolvedLoads["skipped"] = [];
     const wanted: Array<{ load: WorkspaceLoad; absolute: string; folder: AttachedFolder }> = [];
     for (const load of loads) {

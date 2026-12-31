@@ -259,6 +259,8 @@ export interface ToolsSandboxAuthoritySandboxRow {
     readonly workspaceRevision: string | null;
     /** The folders that the pod of now has, as its start wrote them down. */
     readonly podWorkspace?: ToolsSandboxWorkspace | null;
+    /** The same of its last start, also when it does not run any more. Null: it never started with folders. */
+    readonly lastPodWorkspace?: ToolsSandboxWorkspace | null;
     readonly computeState: ToolsSandboxComputeState;
     readonly allocationId: string | null;
     readonly lastStoppedAt?: Date | null;
@@ -1041,6 +1043,8 @@ export class ToolsSandboxDispatcher {
         ownLeaseEpoch?: number;
         /** Takes the channel from another worker only while this holds. */
         workflowStep?: WorkflowStepOfCall;
+        /** The session and the sandbox that the caller may start. What follows takes its lock for exactly this lifetime. */
+        expected?: { readonly lifetimeId: string; readonly sandboxId: string };
         signal?: AbortSignal;
     }): Promise<{ row: ToolsSandboxAuthorityBindingRow; cached: CachedChannelHandle }> {
         const acquireIntent: ToolsSandboxAcquireIntent = opts.intent ?? "invoke";
@@ -1061,6 +1065,9 @@ export class ToolsSandboxDispatcher {
                 retryable: false,
                 message: `Session "${opts.sessionId}" membership is ${row.membershipState}.`,
             });
+        }
+        if (opts.expected && (opts.expected.lifetimeId !== row.lifetimeId || opts.expected.sandboxId !== row.sandboxId)) {
+            throw new ToolsSandboxError({ code: "SANDBOX_DETACHED", retryable: false, message: "The session changed meanwhile. Its sandbox was not started." });
         }
 
         const cacheKey = this._channelCacheKey(row.sessionId, row.lifetimeId, opts.role);
@@ -2938,10 +2945,14 @@ export class ToolsSandboxDispatcher {
     /** Starts the sandbox of a session, or joins a start that somebody else made. It runs no command. */
     async startSandbox(input: {
         readonly sessionId: string;
+        readonly expected?: { readonly lifetimeId: string; readonly sandboxId: string };
         readonly role: ToolsSandboxMemberRole;
         readonly catalog: ToolsSandboxCatalog;
         /** Null: the session has no folder. */
         readonly workspace: ToolsSandboxWorkspace | null;
+        readonly definitions?: ToolsSandboxTurnDefinitions;
+        readonly workflowStep?: WorkflowStepOfCall;
+        readonly signal?: AbortSignal;
     }): Promise<void> {
         await this._acquireChannel(input);
     }

@@ -895,7 +895,7 @@ export function createRepoWorkspaceProvider(options) {
                         required: true,
                     },
                 ];
-                const revision = computeToolsSandboxWorkspaceRevision({ folders });
+                const revision = computeToolsSandboxWorkspaceRevision({ folders, ...(relativePath ? { start: relativePath } : {}) });
                 return {
                     ok: true,
                     workspace: {

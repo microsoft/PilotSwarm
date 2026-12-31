@@ -255,6 +255,12 @@ function wrapProviderWithProbeDeadlines(
                 };
             }
             const val = Reflect.get(rawTarget, prop, rawTarget);
+            if (prop === "files" && val) {
+                // These calls wait for `init` too.
+                const files = Object.fromEntries((["list", "stat", "read", "git"] as const).filter((name) => typeof val[name] === "function")
+                    .map((name) => [name, async (at: any) => { if (init.needed) await init.ready(); return await val[name](at); }]));
+                return { ...files, ...(val.workspaceRoots ? { workspaceRoots: val.workspaceRoots } : {}) };
+            }
             if (typeof val !== "function") return val;
             if (!init.needed || !CALLS_AFTER_INIT.has(prop)) return val.bind(rawTarget);
             return async (...args: any[]) => {
@@ -585,6 +591,22 @@ export class ToolsSandboxProviderRegistry implements ToolsSandboxProviderRegistr
                 code: "INVALID_INPUT",
                 retryable: false,
                 message: `ToolsSandboxProvider "${provider.id}" lifecycle hooks must be functions when defined.`,
+            });
+        }
+        const files = provider.files;
+        if (files !== undefined && !(["list", "stat", "read"] as const).every((name) => typeof files?.[name] === "function")) {
+            throw new ToolsSandboxError({
+                code: "INVALID_INPUT",
+                retryable: false,
+                message: `The files of ToolsSandboxProvider "${provider.id}" need list(), stat() and read().`,
+            });
+        }
+        const roots = files?.workspaceRoots;
+        if (roots !== undefined && (!Array.isArray(roots) || roots.length > 4 || !roots.every((name) => typeof name === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)))) {
+            throw new ToolsSandboxError({
+                code: "INVALID_INPUT",
+                retryable: false,
+                message: `files.workspaceRoots of ToolsSandboxProvider "${provider.id}" must be the names of at most 4 workspace roots.`,
             });
         }
         this._providers.set(

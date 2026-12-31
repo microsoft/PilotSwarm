@@ -418,7 +418,7 @@ function LivePanel({ node, panels, panelKey, mobile = false, visible = true, foc
         <div ref={ref} className="ps-moa-live">
             {ready ? <ControllerContext.Provider value={ready}>{node.type === "chat" ? <ChatPane controller={ready} mobile={mobile} fullWidth showComposer={false} activityInHeader onWorkflowOpenSide={onWorkflowSide ? request => onWorkflowSide(ready, request) : null} /> : <PinnedCanvas controller={ready} node={node} onPanelKey={onPanelKey} />}</ControllerContext.Provider> : error ? <div className="ps-moa-empty" role="status"><p>{error}</p><IconButton label="Retry" icon="retry" onClick={() => setRetry(n => n + 1)} /></div> : <div className="ps-moa-empty" role="status">Connecting…</div>}
         </div>
-        {ready && mobile && mobileStatusHost && createPortal(<SessionHeaderStatus controller={ready} />, mobileStatusHost)}
+        {ready && mobile && mobileStatusHost && createPortal(<SessionHeaderStatus controller={ready} mobile />, mobileStatusHost)}
         {ready && visible && <ModalLayer controller={ready} />}
         {ready && visible && perChat && node.type === "chat" && <footer hidden={!focused || actionsOpen} className="ps-moa-pane-composer" aria-label="Session composer" data-session-id={node.sessionId}>
             <ControllerContext.Provider value={ready}><SessionComposer controller={ready} mobile={mobile} compact autoFocus={focused && !actionsOpen ? canFocusPaneComposer : false} onReadOnlyFocus={focusReadOnlyPanel} /></ControllerContext.Provider>
@@ -854,7 +854,7 @@ export function MobileZen({ controller, onClose, drafts, createTransport }) {
             <IconButton label="Exit mobile zen" icon="restore" disabled={loading} onClick={() => { drafts.current.set(active, { prompt: state.ui.prompt, attachments: state.ui.promptAttachments || [] }); onClose(); }} />
             <div className="ps-mobile-session-heading has-selector">
             <span className="ps-mobile-session-name">{state.sessions.byId[active]?.title || active || "Select session"}<span className="ps-mobile-select-chevron" aria-hidden="true">⌄</span></span>
-            <SessionHeaderStatus controller={controller} />
+            <SessionHeaderStatus controller={controller} mobile />
             <button className="ps-mobile-session-trigger" aria-label="Select session" aria-haspopup="dialog" disabled={loading} onClick={() => setPicker(true)} />
             </div>
         </header>

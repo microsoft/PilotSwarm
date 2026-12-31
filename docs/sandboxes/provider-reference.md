@@ -175,6 +175,7 @@ A **profile** describes one kind of sandbox that a person can choose. `listProfi
 | `agentInstructions` | Optional. A text for the model, at most 2,000 characters, without the character NUL |
 | `whenToChoose` | Optional. One line for people, at most 300 characters |
 | `whatToExpect` | Optional. At most 8 lines for people, each at most 200 characters |
+| `ownFolders` | Optional. At most 4 folders that are only in the sandbox: `{ name, path }`. Do not put one inside a folder of the workspace: PilotSwarm can then take the file of its own host. The Workspace tab shows them if the provider has [`files`](#7a-files-the-own-folders-of-a-sandbox). A change needs no new `revision` |
 
 **Change `revision` whenever the tools, the capabilities or `agentInstructions` change.** PilotSwarm keeps the revision of a running allocation. After a stop or a loss, the sandbox takes the current revision, if `modes`, `sandboxOs` and `accessSummary` still fit. If tools change without a new revision, no saved sandbox of this profile starts until it gets one. The [operator page](./operator-guide.md#profiles) has the details.
 
@@ -604,6 +605,45 @@ The folders of a session come from a **`WorkspaceProvider`**, which is a second 
 **Never trust incoming `folderSpecs`.** An entry has `name`, `root`, `folder`, `required`, `isWorking` and `home`, and it can come from another provider or from a request. For each entry, check the root, the rights of the owner, and the read-only rule. Refuse links, the folder that holds the homes of all people, and the folder that holds all clones. Never list a folder that your provider uses only for itself.
 
 **Never start Git in a folder that a sandbox can write.** This holds for the Worker and for every service. A sandbox can change the Git settings of its clone, and Git then starts programs that they name (`core.sshCommand`, `core.fsmonitor`, filters, hooks). Even `git status` does this. If you need a fact from Git, use a private Git directory with your own settings, as `withPrivateGitDir` does in `packages/sdk/examples/repo-workspaces/repo-service.mjs`.
+
+### 7a. `files?`: the own folders of a sandbox
+
+With `files`, the Workspace tab shows the `ownFolders` of the profile to the owner of the sandbox, read-only. Without it, the tab shows none of them. Nobody else sees them: no reader of the chat, no administrator and no canvas app. In a Shared sandbox the folder belongs to all sessions in it, and the tab says so.
+
+**A clone on the disk of the sandbox.** Your provider can keep the files of a session's clone on its own disk and show them to the agent at the usual path. Then set `files.workspaceRoots`, for example `["git"]`, with the names of at most 4 workspace roots. It counts for all your profiles. The tab then shows the session's folder as usual, but its files and its Git come from the sandbox, read-only. For such a folder, `folder.path` is the usual path, and `folder.name` is `working` or the name of the extra folder. The folder of the same name on the portal host never shows, also when your provider does not answer, because the agent does not work there. The folder of a session can also be a folder inside the clone. A canvas app of the owner gets this folder too, as far as its manifest allows: it can list and read files and run its commands there, but not change files or download a whole folder.
+
+**Artifacts.** The agent's `write_artifact` with `fromFile` reads such a file with your `read` too, in the clone and in the `ownFolders`. It asks for up to 20 MB and waits up to 2 minutes. If your platform can send less, answer `too_large`. PilotSwarm starts a sandbox that sleeps first, and never takes the file of the same name on its own host. For a path outside of the session's folders, PilotSwarm asks `listProfiles` for the `ownFolders`. Without an answer, the tool fails. `read_artifact` with `toFile` writes up to 2 MB there, with commands of the agent's shell tool. In a Windows sandbox, or without a shell tool, it refuses.
+
+**Skills and agents loaded by path.** `load_skill` and `load_agent` with a path read the file in the sandbox too, and so does the start of each later turn. So an edit of the agent counts at once. If the sandbox sleeps, the start of the turn wakes it and waits up to 60 seconds. If the file cannot be read there, the turn goes on without it, and `get_session_workspace` gives the reason.
+
+**The repository's own skills, agents and instructions.** When the clones of a repository may bring them (`adopt`), the start of each turn reads them from the sandbox as well: `.github/skills`, `.github/agents`, `.github/instructions`, and files such as `AGENTS.md`. PilotSwarm uses your `list`, `stat` and `read`, with at most 8 questions at the same time, and no file above 64 KB. For a session in a folder of the clone, `folder.path` is then the top of the clone. The rules and limits are the same as for a clone on the Worker. Each turn waits for these answers, so fast ones matter: 62 questions of 30 ms each take 0.3 seconds. After 10 seconds, or if the sandbox does not start within 60 seconds, the turn goes on without them, and `get_session_workspace` gives the reason.
+
+**A new folder as the working folder.** `set_session_workspace` asks your `stat` if a folder in the clone exists. When it does, PilotSwarm makes the same folder in the shared clone, empty, so that its checks and your workspace provider find it. Git shows no empty folder. The sandbox then restarts and starts in the new folder. So keep the files on its disk, also those without a commit.
+
+| Call | Answer |
+|---|---|
+| `list({ binding, folder, path, signal })` | `{ entries: [{ name, kind, size, modifiedAt }] }`, without what is deeper |
+| `stat({ binding, folder, path, signal })` | `{ kind, size, modifiedAt }` |
+| `read({ binding, folder, path, maxBytes, signal })` | `{ bytes, modifiedAt }` |
+| `git?({ binding, folder, path, args, maxOutputBytes, signal })` | `{ exitCode, stdout, stderr, truncated }`, or with `refused` a text for the owner. Without this call, the tab shows no changes and no history |
+
+`kind` is `file`, `folder`, `link` or `other`, and `modifiedAt` is in milliseconds. `path` is relative to the folder and never has a `..`. PilotSwarm sends only Git commands that read.
+
+If there is no answer, return `{ problem }`:
+
+| `problem` | Meaning |
+|---|---|
+| `not_found`, `not_a_file`, `not_a_folder` | As they say |
+| `bad_name` | A name in the folder cannot be shown, for example because it is not UTF-8 |
+| `link` | The path is a link, or a part of it is one |
+| `too_large` | The file is larger than `maxBytes`, or than your platform can send |
+| `changing` | The file changed while you read it, also at the second try |
+| `not_running` | The compute does not run |
+| `not_supported` | This sandbox cannot do it, for example because its image is too old |
+
+For an outage, throw `PROVIDER_UNAVAILABLE`. PilotSwarm never shows the text of this error to the person.
+
+**A look is not a call.** PilotSwarm does not record it, takes no lease for it, and does not count it as activity. So it does not keep a sandbox awake. All calls for one click have 30 seconds together. PilotSwarm withholds an answer if the session, the sandbox or its start changed while you read. PilotSwarm asks only while the compute runs, with the binding of now, but the compute can stop at any moment. Never start it, and never report it as lost because of a look.
 
 ### 8. Loss reports (`ALLOCATION_LOST`)
 

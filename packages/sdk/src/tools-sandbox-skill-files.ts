@@ -182,6 +182,19 @@ function windowsShell(folder: string, checksum: string, token: string): ShellTex
 /** The line that a step prints when every command in it succeeded. */
 const doneLine = (step: number) => `PILOTSWARM_SKILL_STEP=${step}`;
 
+/** At least one piece. Each has a multiple of three bytes, so it is base64 text of its own. */
+function base64Pieces(content: Buffer, limit: number): string[] {
+    const size = Math.floor(limit / 4) * 3;
+    return Array.from({ length: Math.max(1, Math.ceil(content.length / size)) }, (_, i) => content.subarray(i * size, (i + 1) * size).toString("base64"));
+}
+
+/** Runs one step, and throws when its output does not have the line that the command prints last. */
+async function runStep(run: (command: string) => Promise<string>, commands: readonly string[], step: number, done: string): Promise<string> {
+    const output = await run(commands[step]);
+    if (output.split(/\r?\n/).includes(done)) return output;
+    throw new Error(`step ${step + 1} of ${commands.length} of the copy failed: ${output.trim().slice(-300) || "no output"}`);
+}
+
 /** The commands that look for a good copy and, when there is none, write one. Command n ends with `doneLine(n)`. */
 export function skillCopyCommands(
     skillName: string,
@@ -202,11 +215,9 @@ export function skillCopyCommands(
         batches.at(-1)!.push(line);
         room -= size;
     };
-    // A multiple of three bytes, so that each piece is base64 text of its own.
-    const piece = Math.floor(limit / 4) * 3;
     for (const file of files) {
-        for (let at = 0; at === 0 || at < file.content.length; at += piece) {
-            const line = shell.write(file.path, file.content.subarray(at, at + piece).toString("base64"));
+        for (const piece of base64Pieces(file.content, limit)) {
+            const line = shell.write(file.path, piece);
             add(line, line.length);
         }
         const mark = file.executable ? shell.markExecutable(file.path) : "";
@@ -233,15 +244,86 @@ export async function copySkillFilesToSandbox(input: {
     if (files.length === 0) return null;
     if (!input.run) return { noShell: true };
     const commands = skillCopyCommands(input.skillName, files, input.os, input.callKey);
-    for (const [step, command] of commands.entries()) {
-        const output = await input.run(command);
-        if (!output.split(/\r?\n/).includes(doneLine(step))) {
-            throw new Error(`step ${step + 1} of ${commands.length} of the copy failed: ${output.trim().slice(-300) || "no output"}`);
-        }
-        const folder = FOLDER_LINE.exec(output)?.[1];
+    for (const step of commands.keys()) {
+        const folder = FOLDER_LINE.exec(await runStep(input.run, commands, step, doneLine(step)))?.[1];
         if (folder) return { copiedTo: folder };
     }
     throw new Error("the sandbox did not confirm the copy");
+}
+
+/** The most that one file can have that is written into a sandbox: each command carries only a small piece. */
+export const MAX_FILE_INTO_SANDBOX_BYTES = MAX_SKILL_BYTES;
+
+/**
+ * Writes one file into a Linux sandbox, in steps as above. The pieces go into a private folder in the temporary folder of the
+ * sandbox. Only the last command touches the folder of the target: the new content takes the place of the old one in one step.
+ * The target keeps its mode, and missing folders above it are made. A link in the place of the target is refused. Links in the
+ * folders above it are followed: the shell has the rights of the agent, so the caller decides which paths are allowed.
+ */
+export async function writeFileToSandbox(input: {
+    /** The complete path in the sandbox. */
+    readonly path: string;
+    readonly content: Buffer;
+    readonly os: ToolsSandboxOs;
+    readonly callKey: string;
+    readonly run: (command: string) => Promise<string>;
+}): Promise<void> {
+    if (input.os !== "linux") throw new Error("a file can only be written into a Linux sandbox");
+    if (!/^\/[^\0]*[^/\0]$/.test(input.path)) throw new Error("the path of the file must be a complete path, and must not end with /");
+    if (input.content.length > MAX_FILE_INTO_SANDBOX_BYTES) throw new Error(`the file is larger than ${MAX_FILE_INTO_SANDBOX_BYTES / (1024 * 1024)} MB, and a larger one cannot be written into a sandbox`);
+    const owner = sha256(input.callKey);
+    const token = owner.slice(0, 12);
+    const checksum = sha256(input.content);
+    const shell = linuxShell("", checksum, token);
+    // With the token: a path can have any line in it, and an error of the shell prints the path.
+    const said = (what: number | string) => `PILOTSWARM_FILE_STEP=${token}-${what}`;
+    const start = [
+        `target='${input.path.replace(/'/g, `'\\''`)}'; part="\${TMPDIR:-/tmp}"/.pilotswarm-file-${token}`,
+        // Only the folder of this call is ever used or removed.
+        `own() { [ -d "$part" ] && [ ! -L "$part" ] && [ "$(cat -- "$part"/owner 2>/dev/null)" = ${owner} ]; }`,
+        `clean() { if own; then [ ! -s "$part"/new ] || rm -f -- "$(cat -- "$part"/new)"; rm -rf -- "$part"; fi; }`,
+        `trap '[ $? -eq 0 ] || { clean; echo "${said("failed")}"; }' EXIT`,
+        `check() { if [ -L "$target" ] || { [ -e "$target" ] && [ ! -f "$target" ]; }; then echo "the path is a link or a folder, and only a plain file can be replaced"; exit 1; fi; }`,
+    ].join("\n");
+    const begin = [
+        `check`,
+        `if [ -e "$part" ] || [ -L "$part" ]; then own || { echo "something else has the name $part"; exit 1; }; rm -rf -- "$part"; fi`,
+        `mkdir -m 700 -- "$part"`,
+        `echo ${owner} > "$part"/owner`,
+    ].join("\n");
+    const finish = [
+        `check`,
+        `mkdir -p -- "\${target%/*}/"`,
+        `mode=$(if [ -e "$target" ]; then stat -c %a -- "$target"; else printf %o $((0666 & ~$(umask))); fi)`,
+        `new=$(mktemp -- "\${target%/*}/.part-XXXXXXXXXX")`,
+        `echo "$new" > "$part"/new`,
+        `cat "$part"/file > "$new"`,
+        `[ "$(sha256sum < "$new" | cut -c 1-64)" = ${checksum} ] || { echo "the copy is not equal to the file"; exit 1; }`,
+        `chmod "$mode" "$new"`,
+        `mv -fT -- "$new" "$target"`,
+        `rm -rf -- "$part" || true`,
+    ].join("\n");
+    const pieces = base64Pieces(input.content, MAX_COMMAND_DATA.linux);
+    const commands = pieces.map((piece, step) => shell.wrap([
+        start,
+        step === 0 ? begin : `own || { echo "the files of the steps before are gone"; exit 1; }`,
+        shell.write("file", piece),
+        ...(step === pieces.length - 1 ? [finish] : []),
+    ], said(step)));
+    for (const step of commands.keys()) {
+        let output = "";
+        try {
+            await runStep(async (command) => { output = await input.run(command); return output; }, commands, step, said(step));
+        } catch (error) {
+            const isWritten = `if [ -f "$target" ] && [ ! -L "$target" ] && [ "$(sha256sum < "$target" | cut -c 1-64)" = ${checksum} ]; then echo "${said("written")}"; fi`;
+            const now = (await input.run(shell.wrap([start, "clean", isWritten], said("clean"))).catch(() => "")).split(/\r?\n/);
+            // Before the last step the target is as it was, and a step that failed says so itself.
+            if (step < commands.length - 1 || output.split(/\r?\n/).includes(said("failed"))) throw error;
+            // Only the answer of the last step was lost.
+            if (now.includes(said("written"))) return;
+            throw new Error("the answer of the last step was lost, so nobody knows if the file was written. Look at it before you try again");
+        }
+    }
 }
 
 /** What the agent is told about the files of a skill that it loaded. */

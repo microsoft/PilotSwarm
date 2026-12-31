@@ -41,9 +41,10 @@ import { LiveTurnCoalescer } from "./live-turn.js";
 import { ShellOutputCoalescer } from "./shell-output-coalescer.js";
 import { STREAMING_EVENT_TYPES, TURN_RESULT_EXCLUDED_EVENT_TYPES } from "./turn-result-events.js";
 import { isRequiredWorkspaceExtra, mergeWorkspaceChange, sameWorkspace, validateManagedWorkspaceExtraNames, validateWorkspaceText } from "./workspace-check.js";
-import { attachedFoldersOf, parseSkillFile, readLoadFiles, resolveLoadPath } from "./workspace-loads.js";
+import { attachedFoldersOf, loadsFromSandbox, parseSkillFile, readLoadFiles, resolveLoadPath } from "./workspace-loads.js";
 import { findOverlappingWorkerRoots } from "./tools-sandbox-windows-path.js";
 import { formatLoadSkillResult, sessionCanReadWorkerDisk, SKILL_FOLDER_CAPABILITY_NOTICE } from "./skills.js";
+import { readyNewFolders } from "./tools-sandbox-new-folder.js";
 import { formatSandboxSkillNote } from "./tools-sandbox-skill-files.js";
 import { groupSkipped, parseRepoAgentFile } from "./workspace-repo-agents.js";
 import { SHARED_SANDBOX_FOLDERS_MESSAGE, foldersBusyMessage, isToolsSandboxError, isToolsSandboxProviderError } from "./tools-sandbox.js";
@@ -1139,7 +1140,7 @@ export class ManagedSession {
      * named. It must sit in a folder attached for this turn; it is saved
      * relative to its root, so it survives moves.
      */
-    private async loadByPath(kind: "agent" | "skill", input: unknown): Promise<
+    private async loadByPath(kind: "agent" | "skill", input: unknown, caller: { signal?: AbortSignal; workflowStep?: string }): Promise<
         | { ok: true; name: string; absolute: string; description: string; body: string }
         | { ok: false; error: string }> {
         const services = this.config.capabilityServices;
@@ -1158,7 +1159,7 @@ export class ManagedSession {
         const [read] = await readLoadFiles(
             [{ kind, absolute: where.absolute, folder: where.folder }],
             isManaged
-                ? { strictNoFollow: true, windowsCaseCheck: this.config.toolsSandboxManaged?.sandboxOs === "windows" }
+                ? { strictNoFollow: true, windowsCaseCheck: this.config.toolsSandboxManaged?.sandboxOs === "windows", ...loadsFromSandbox(this.config.toolsSandboxManaged?.artifacts?.sandboxFiles, caller) }
                 : undefined,
         );
         if (!read?.ok) return { ok: false, error: `cannot load ${where.absolute}: ${read?.reason ?? "unreadable"}` };
@@ -3562,6 +3563,7 @@ export class ManagedSession {
                 return JSON.stringify(result);
             },
         });
+        const loadCaller = () => ({ ...(turnState.commands ? { signal: turnState.commands.signal } : {}), ...(opts?.workflowStep ? { workflowStep: opts.workflowStep } : {}) });
         const loadSkillTool = defineTool("load_skill", {
             ...(this.config.workspaceTools ? LOAD_SKILL_WITH_PATH_TOOL_SPEC : LOAD_SKILL_TOOL_SPEC),
             handler: async (args: { name?: string; path?: string; unload?: string }, invocation: any) => {
@@ -3589,7 +3591,7 @@ export class ManagedSession {
                         const dropped = await this.unloadByPath("skill", args.unload);
                         return dropped.ok ? `Unloaded skill "${args.unload}". It is no longer offered from the next turn.` : `Error: ${dropped.error}`;
                     }
-                    const loaded = await this.loadByPath("skill", args.path);
+                    const loaded = await this.loadByPath("skill", args.path, loadCaller());
                     if (!loaded.ok) return `Error: ${loaded.error}`;
                     return `[SKILL: ${loaded.name}]\n${loaded.description ? `${loaded.description}\n\n` : ""}${loaded.body}\n\n`
                         + `(Loaded from ${loaded.absolute}. It stays loaded in this session and wins over a repo or personal skill of the same name.)`;
@@ -4789,6 +4791,18 @@ export class ManagedSession {
                 }
             }
             const changedExtras = [...merged.added, ...merged.replaced];
+            // Of this turn: a session that stays open can have got a clone since it was opened.
+            const sandboxFiles = sandbox?.artifacts?.sandboxFiles;
+            if (sandboxFiles && next) {
+                const problem = await readyNewFolders(sandboxFiles, [
+                    ...(merged.changesWorkingFolder && next.root ? [{ root: next.root, folder: next.folder }] : []),
+                    ...changedExtras.map((name) => ({ extra: name, root: next.extra![name].root, folder: next.extra![name].folder })),
+                ], loadCaller()).catch((error: any) => {
+                    if (turnState.commands?.signal.aborted) throw error;
+                    return `WORKSPACE_UNAVAILABLE: ${error?.message ?? error}`;
+                });
+                if (problem) return refuse(`Error: ${problem}`);
+            }
             if (merged.changesWorkingFolder) {
                 let path: string | null = null;
                 let extraPaths: Record<string, string> = {};
@@ -4904,7 +4918,7 @@ export class ManagedSession {
                             forceContinuePrompt: `The agent "${args.unload}" was unloaded; the task tool no longer offers it. Continue the user's task.` });
                         return `Unloaded agent "${args.unload}".\n${acknowledgeTurnBoundary("load_agent")}`;
                     }
-                    const loaded = await this.loadByPath("agent", args?.path);
+                    const loaded = await this.loadByPath("agent", args?.path, loadCaller());
                     if (!loaded.ok) return `Error: ${loaded.error}`;
                     const native = this.canAdmitNativeTask();
                     turnState.pendingActions.push({ type: "completed", content: `Loaded agent ${loaded.name}.`,
@@ -7194,6 +7208,8 @@ export class ManagedSession {
         // handle outlives changes of them, and its tools must see the record
         // this turn runs with (section 4.10).
         this.config.workspace = config.workspace;
+        // And where the tools for artifacts find these folders, here and in the sandbox: as one, so that no part is of an earlier turn.
+        if (this.config.toolsSandboxManaged && config.toolsSandboxManaged) this.config.toolsSandboxManaged.artifacts = config.toolsSandboxManaged.artifacts;
         if (config.workspaceAdoption !== undefined) this.config.workspaceAdoption = config.workspaceAdoption;
         if (Object.prototype.hasOwnProperty.call(config, "reasoningEffort")) this.config.reasoningEffort = config.reasoningEffort;
         if (Object.prototype.hasOwnProperty.call(config, "contextTier")) this.config.contextTier = config.contextTier;
