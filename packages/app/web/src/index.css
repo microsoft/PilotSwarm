@@ -15317,7 +15317,7 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   --clay-d-well-border: #d8c4b0;
   --clay-d-well-head-bg: #e7d6c4;
   --clay-d-well-head-fg: #692710;
-  --clay-d-input-border: #bfc8be;
+  --clay-d-input-border: #6c7971;
   --clay-d-foot-bg: #e5ece5;
   --clay-d-foot-border: #bbc8bc;
   --clay-d-btn-bg: #fcfbf8;
@@ -15393,7 +15393,7 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   --clay-d-well-border: #b7c8be;
   --clay-d-well-head-bg: #d6e3db;
   --clay-d-well-head-fg: #193229;
-  --clay-d-input-border: #ccbcb0;
+  --clay-d-input-border: #7b665a;
   --clay-d-foot-bg: #efe7dc;
   --clay-d-foot-border: #d4c2b2;
   --clay-d-btn-bg: #fffdf9;
@@ -15736,14 +15736,12 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   color: var(--clay-d-head-muted);
 }
 
-/* Header close buttons */
+/* Header close buttons (preserve 44x44 phone touch targets by leaving min-width/min-height to base/phone rules) */
 :root:is([data-ps-theme="clay"], [data-ps-theme="clay-1"], [data-ps-theme="clay-2"], [data-ps-theme="clay-3"]) :is(.ps-modal-header .ps-modal-close, .ps-share-modal-head .ps-modal-close, .ps-canvas-share-title > .ps-mini-button, .ps-moa-dialog > header .ps-modal-close) {
   background: var(--clay-d-close-bg);
   border: 1px solid var(--clay-d-close-border);
   color: var(--clay-d-close-fg);
   border-radius: 8px;
-  min-width: 30px;
-  min-height: 30px;
   font-weight: 600;
 }
 @media (hover: hover) and (pointer: fine) {
@@ -15864,15 +15862,15 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   margin-top: 10px;
 }
 
-/* Dialog inputs, sandbox summary strip, and field labels */
-:root:is([data-ps-theme="clay"], [data-ps-theme="clay-1"], [data-ps-theme="clay-2"], [data-ps-theme="clay-3"]) :is(.ps-modal-input, .ps-share-add-input, .ps-share-add-select, .ps-budget-input:not(.is-static), .ps-wf-dialog-body .ps-workflow-input, .ps-canvas-share-url) {
+/* Dialog inputs, sandbox summary strip, and field labels (>= 3:1 border contrast; preserve invalid-field error borders) */
+:root:is([data-ps-theme="clay"], [data-ps-theme="clay-1"], [data-ps-theme="clay-2"], [data-ps-theme="clay-3"]) :is(.ps-modal-input, .ps-share-add-input, .ps-share-add-select, .ps-budget-input:not(.is-static), .ps-wf-dialog-body .ps-workflow-input, .ps-canvas-share-url):not(.is-invalid):not([aria-invalid="true"]) {
   background: #ffffff;
   border: 1px solid var(--clay-d-input-border);
   border-radius: 9px;
   color: var(--ps-modal-foreground);
   box-shadow: inset 0 1px 2px rgba(24, 20, 16, 0.04);
 }
-:root:is([data-ps-theme="clay"], [data-ps-theme="clay-1"], [data-ps-theme="clay-2"], [data-ps-theme="clay-3"]) :is(.ps-modal-input, .ps-share-add-input, .ps-share-add-select, .ps-budget-input:not(.is-static), .ps-wf-dialog-body .ps-workflow-input):focus {
+:root:is([data-ps-theme="clay"], [data-ps-theme="clay-1"], [data-ps-theme="clay-2"], [data-ps-theme="clay-3"]) :is(.ps-modal-input, .ps-share-add-input, .ps-share-add-select, .ps-budget-input:not(.is-static), .ps-wf-dialog-body .ps-workflow-input):not(.is-invalid):not([aria-invalid="true"]):focus {
   border-color: var(--clay-d-cta-bg);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--clay-d-cta-bg) 18%, transparent);
   outline: none;

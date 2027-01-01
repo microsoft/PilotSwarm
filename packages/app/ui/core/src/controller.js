@@ -3455,6 +3455,9 @@ export class PilotSwarmUiController {
         if (!session || session.isGroup) return false;
         const status = String(session.status || "").toLowerCase();
         if (ACTIVE_DETAIL_SYNC_STATUSES.has(status)) return true;
+        if (session.pendingQuestion && getPendingQuestionOrigin(session.pendingQuestion)?.statusVersion == null) {
+            return true;
+        }
         // A restart changes the sandbox and not the session, so nothing else brings its state to the open details.
         if (["stopping", "starting"].includes(session.toolsSandbox?.computeState) || this.getState().admin?.sandboxes?.restarts?.[sessionId]?.pending) return true;
         if (!this._lastDetailSyncedStamp || !this._lastDetailSyncedStamp.has(sessionId)) return true;
@@ -9478,6 +9481,7 @@ export class PilotSwarmUiController {
         const currentSessionTime = timestampMs(questionSession?.updatedAt);
         if (event.eventType === "session.input_required_started" && event.data?.question
             && (!questionEventTime || !currentSessionTime || questionEventTime >= currentSessionTime)) {
+            this._lastDetailSyncedStamp?.delete(sessionId);
             this.dispatch({
                 type: "sessions/merged",
                 session: {

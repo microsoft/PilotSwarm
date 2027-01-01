@@ -768,6 +768,12 @@ test("Graphite selected rows and Clay toolbar hover maintain perceptible surface
     assert.ok(luminance(hexToRgb(clayHbtnActiveBg)) > luminance(hexToRgb(clayHbtnActiveHoverBg)), "Clay header active:hover steps darker than active");
     const clayCtaBg = css.match(/--clay-d-cta-bg:\s*(#[0-9a-f]{6})/i)?.[1];
     assert.ok(clayCtaBg && contrast("#ffffff", clayCtaBg) >= 4.5, `Clay dialog primary CTA ${clayCtaBg} holds >= 4.5:1 with #ffffff`);
+    const clayInputBorder = css.match(/--clay-d-input-border:\s*(#[0-9a-f]{6})/i)?.[1];
+    const clay2InputBorder = css.match(/:root\[data-ps-theme="clay-2"\][\s\S]*?--clay-d-input-border:\s*(#[0-9a-f]{6})/i)?.[1];
+    assert.ok(clayInputBorder && contrast(clayInputBorder, "#f5f2ea") >= 3 && contrast(clayInputBorder, "#ffffff") >= 3, "Clay/Clay-1/Clay-3 dialog input border holds >= 3:1 against dialog and white field");
+    assert.ok(clay2InputBorder && contrast(clay2InputBorder, "#f8f4ed") >= 3 && contrast(clay2InputBorder, "#ffffff") >= 3, "Clay-2 dialog input border holds >= 3:1 against dialog and white field");
+    const clayCloseRule = css.match(/\/\* Header close buttons[\s\S]*?\{([^}]*)\}/)?.[1] || "";
+    assert.ok(!/min-(?:width|height)\s*:\s*30px/i.test(clayCloseRule), "Clay close button rule must not override 44x44 phone touch target");
 });
 
 test("Holistic B1 & N1: answered questions retire on equal-version catalog/detail transitions, stubborn rows do not starve clear #5, and 15s overlap skips idle group fetches", async () => {

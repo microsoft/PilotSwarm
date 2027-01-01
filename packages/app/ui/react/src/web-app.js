@@ -14338,7 +14338,7 @@ export function ModalLayer({ controller }) {
                 ),
                 // One body (review D7): the message and Regenerate's options scroll together, never as two regions.
                 React.createElement("div", { className: "ps-modal-body ps-modal-stack" },
-                    React.createElement("p", { id: messageId, style: { color: "#94a3b8", margin: 0 } }, modalState.confirm.message),
+                    React.createElement("p", { id: messageId, style: { color: "var(--ps-modal-muted, #94a3b8)", margin: 0 } }, modalState.confirm.message),
                 isRegen
                     ? React.createElement("div", { className: "ps-modal-fields" },
                         React.createElement("label", { className: "ps-modal-field-label" },
@@ -14671,7 +14671,7 @@ export function ModalLayer({ controller }) {
                 ),
                 // One body (review D7): the question and its choices scroll together.
                 React.createElement("div", { className: "ps-modal-body ps-modal-stack is-choices" },
-                    React.createElement("p", { style: { color: "#94a3b8", margin: 0 } }, bodyText),
+                    React.createElement("p", { style: { color: "var(--ps-modal-muted, #94a3b8)", margin: 0 } }, bodyText),
                 React.createElement("div", {
                     className: "ps-modal-fields",
                     style: { gap: 8 },
