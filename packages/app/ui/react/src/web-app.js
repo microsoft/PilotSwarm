@@ -4817,23 +4817,37 @@ const AssistantPreviewCard = React.memo(function AssistantPreviewCard({ line, th
     const contentRef = React.useRef(null);
     const followRef = React.useRef(true);
     const expanded = open || line.final;
+    const previewIdentity = `${line.sessionId || ""}\u0000${line.id || line.turnId || line.liveId || ""}`;
     const [renderedSnapshot, setRenderedSnapshot] = React.useState(() => (expanded ? line : null));
     const latestLineRef = React.useRef(line);
     latestLineRef.current = line;
     const liveTimerRef = React.useRef(null);
     const lastCommitAtRef = React.useRef(0);
+    const prevExpandedRef = React.useRef(expanded);
+    const prevIdentityRef = React.useRef(previewIdentity);
     React.useLayoutEffect(() => {
         // A live preview can become a saved update in the same card.
         if (line.text === "Agent update") setOpen(true);
     }, [line.text]);
     // Keep already-mounted markdown/disclosures when closed, and coalesce
     // rapid live-streaming deltas to ~60ms while open so parseMarkdownLines
-    // does not re-parse the full body on every token. Final/non-live states
-    // flush immediately with zero delay.
+    // does not re-parse the full body on every token. Final/non-live states,
+    // card reopen, and identity changes flush immediately with zero delay.
     React.useEffect(() => {
-        if (!expanded) return undefined;
+        const reopened = !prevExpandedRef.current && expanded;
+        const identityChanged = prevIdentityRef.current !== previewIdentity;
+        prevExpandedRef.current = expanded;
+        prevIdentityRef.current = previewIdentity;
+        if (!expanded) {
+            if (liveTimerRef.current) {
+                clearTimeout(liveTimerRef.current);
+                liveTimerRef.current = null;
+            }
+            if (identityChanged) setRenderedSnapshot(null);
+            return undefined;
+        }
         const now = Date.now();
-        if (line.final || !line.isLive || !renderedSnapshot || now - lastCommitAtRef.current >= 60) {
+        if (line.final || !line.isLive || reopened || identityChanged || !renderedSnapshot || now - lastCommitAtRef.current >= 60) {
             if (liveTimerRef.current) {
                 clearTimeout(liveTimerRef.current);
                 liveTimerRef.current = null;
@@ -4851,14 +4865,17 @@ const AssistantPreviewCard = React.memo(function AssistantPreviewCard({ line, th
             }, remaining);
         }
         return undefined;
-    }, [expanded, line]);
+    }, [expanded, line, previewIdentity]);
     React.useEffect(() => () => {
         if (liveTimerRef.current) {
             clearTimeout(liveTimerRef.current);
             liveTimerRef.current = null;
         }
     }, []);
-    const snapshot = expanded ? ((line.final || !line.isLive) ? line : (renderedSnapshot ?? line)) : renderedSnapshot;
+    const immediateCatchUp = (expanded && !prevExpandedRef.current) || prevIdentityRef.current !== previewIdentity;
+    const snapshot = expanded
+        ? ((line.final || !line.isLive || immediateCatchUp) ? line : (renderedSnapshot ?? line))
+        : (prevIdentityRef.current !== previewIdentity ? null : renderedSnapshot);
 
     React.useEffect(() => {
         if (line.final || revealed) return undefined;
@@ -12067,6 +12084,12 @@ function PromptComposer({ controller, mobile, compact = false, active = true, on
     const singleRowHeightRef = React.useRef({ key: "", heightPx: 0 });
     const fontStyleKeyRef = React.useRef(fontStyleKey);
     fontStyleKeyRef.current = fontStyleKey;
+    const prevFontStyleKeyRef = React.useRef(fontStyleKey);
+    const invalidateStyleMetrics = React.useCallback(() => {
+        emptyHeightCacheRef.current = { key: "", heightPx: 0 };
+        singleRowHeightRef.current = { key: "", heightPx: 0 };
+        lastHeightPxRef.current = 0;
+    }, []);
     const measureSingleRowHeight = React.useCallback((node, width, styleKey) => {
         const cacheKey = `${width}|${styleKey}`;
         if (singleRowHeightRef.current.key === cacheKey && singleRowHeightRef.current.heightPx > 0) {
@@ -12126,6 +12149,9 @@ function PromptComposer({ controller, mobile, compact = false, active = true, on
         }
     }, [measureSingleRowHeight]);
     React.useLayoutEffect(() => {
+        const styleChanged = prevFontStyleKeyRef.current !== fontStyleKey;
+        prevFontStyleKeyRef.current = fontStyleKey;
+        if (styleChanged) invalidateStyleMetrics();
         const length = String(promptState.value || "").length;
         // Equal length can still drop a wrapped line (a selection replaced by
         // as many characters), so only strict growth takes the cheap path.
@@ -12133,11 +12159,33 @@ function PromptComposer({ controller, mobile, compact = false, active = true, on
         // wrapped to more lines than the text needs.
         const mayHaveShrunk = length <= lastPromptLengthRef.current || lastPromptLengthRef.current === 0;
         lastPromptLengthRef.current = length;
-        growInput(mayHaveShrunk || length === 0);
+        growInput(styleChanged || mayHaveShrunk || length === 0);
         // Empty textareas measure their placeholder too. Send briefly shows
         // the long outbox hint; acknowledgement shortens it without changing
         // the value or width, so neither input nor ResizeObserver will fire.
-    }, [growInput, promptState.value, placeholder, fontStyleKey]);
+    }, [growInput, invalidateStyleMetrics, promptState.value, placeholder, fontStyleKey]);
+    React.useEffect(() => {
+        // Re-measure after parent effects have applied document-level theme,
+        // font, and touch-scale attributes so a child layoutEffect never leaves
+        // pre-theme metrics cached under the new fontStyleKey (B5).
+        invalidateStyleMetrics();
+        growInput(true);
+    }, [fontStyleKey, growInput, invalidateStyleMetrics]);
+    React.useEffect(() => {
+        if (typeof document === "undefined" || !document.fonts) return undefined;
+        let disposed = false;
+        const onFontsSettled = () => {
+            if (disposed) return;
+            invalidateStyleMetrics();
+            growInput(true);
+        };
+        document.fonts.addEventListener?.("loadingdone", onFontsSettled);
+        document.fonts.ready?.then?.(onFontsSettled, () => {});
+        return () => {
+            disposed = true;
+            document.fonts?.removeEventListener?.("loadingdone", onFontsSettled);
+        };
+    }, [growInput, invalidateStyleMetrics]);
     React.useEffect(() => {
         // Only width changes re-wrap content. Vertical-only resizes (such as
         // iOS soft-keyboard animation frames) do not change wrapping and must
@@ -16981,7 +17029,8 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
         return undefined;
     }, [controller, state.moa, state.activeSessionId, state.activityPaneAdjust, state.agentPickerUsage, state.canvasOpen, state.canvasPaneAdjust, state.canvasPrefs, state.canvasZen, state.sidePaneTab, state.collapsedSessionIds, state.openTerminatedSessionIds, state.diagnosticsOpen, state.diagnosticsPaneAdjust, state.diagnosticsSplitAdjust, state.ownerFilter, state.paneAdjust, state.manualOrder, state.sessionSortMode, state.sessionUsedAt, state.pinnedIds, state.portalSessionColumnAdjust, state.rightPaneMode, state.sessionDetailCollapsed, state.sessionPaneAdjust, state.sessionViews, state.themeId, state.touchScale, state.chatReading, state.themeSound, state.themeSoundMobile, state.codeFont, state.workflowLayouts, state.workflowPanelHeights, state.workflowPanelWidths]);
 
-    React.useEffect(() => {
+    const useIsomorphicLayoutEffect = typeof window !== "undefined" ? React.useLayoutEffect : React.useEffect;
+    useIsomorphicLayoutEffect(() => {
         applyDocumentTheme(state.themeId, state.codeFont);
         applyTouchScale(state.touchScale);
     }, [state.themeId, state.touchScale, state.codeFont]);
@@ -17135,8 +17184,11 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
         && !(state.canvasZen && state.canvasOpen && !state.activeSessionIsWorkflow);
     // Tell the controller whether the Inspector pane is actually visible so
     // session switches and polls skip orchestration-stats/inspector REST traffic
-    // while Diagnostics is closed, and hydrate on demand when opened.
-    const inspectorVisible = mobile ? (mobilePane === "inspector") : (diagnosticsActive || filesFullscreenActive);
+    // while Diagnostics is closed or covered, and hydrate on demand when shown.
+    const inspectorVisible = !suspended
+        && !state.adminVisible
+        && !state.budgetOpen
+        && (mobile ? (mobilePane === "inspector") : (diagnosticsActive || filesFullscreenActive));
     const prevInspectorVisibleRef = React.useRef(null);
     React.useLayoutEffect(() => {
         const prev = prevInspectorVisibleRef.current;
@@ -17206,9 +17258,9 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
     const [artifactFullScreen, setArtifactFullScreen] = React.useState(false);
     React.useEffect(() => { if (!artifactPaneActive) setArtifactFullScreen(false); }, [artifactPaneActive]);
     const artifactMaximized = artifactPaneActive && artifactFullScreen;
-    const sessionListVisible = mobile
+    const sessionListVisible = !suspended && (mobile
         ? (mobilePane === "workspace" && mobileSessionsOpen && !state.budgetOpen && !state.adminVisible)
-        : (!zenActive && !canvasMaximized && !artifactMaximized && !filesFullscreenActive && !state.budgetOpen && !state.adminVisible);
+        : (!zenActive && !canvasMaximized && !artifactMaximized && !filesFullscreenActive && !state.budgetOpen && !state.adminVisible));
     const prevSessionListVisibleRef = React.useRef(null);
     React.useLayoutEffect(() => {
         const prev = prevSessionListVisibleRef.current;

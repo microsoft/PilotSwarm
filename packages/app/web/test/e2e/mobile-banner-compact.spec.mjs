@@ -229,11 +229,94 @@ test("long names clip without shrinking short brand, and relocated Settings card
         });
         try {
             await expect(page.locator(".portal-header-email")).toBeVisible();
+            await expect(page.locator(".portal-header-version")).toBeVisible();
             await page.locator("[data-mobile-settings]").click();
             await expect(page.locator("[data-mobile-portal-identity]")).toBeHidden();
         } finally {
             await context.close();
         }
+    }
+});
+
+test("Holistic B5: mounted fixed-width composer remeasures after in-place touchScale/theme typography switches without caching stale pre-effect height", async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 1024, height: 768 }, isMobile: false, hasTouch: false, deviceScaleFactor: 2 });
+    const page = await context.newPage();
+    try {
+        await page.emulateMedia({ reducedMotion: "reduce" });
+        let settings = { themeId: "duroxide", codeFont: "system", touchScale: false, touchScaleMobile: false };
+        let remoteOverride = null;
+        await page.route("**/api/v1/**", (route) => {
+            const path = new URL(route.request().url()).pathname;
+            if (path.endsWith("/me/profile/settings")) {
+                const posted = route.request().postDataJSON()?.settings || {};
+                settings = remoteOverride ? { ...posted, ...remoteOverride } : posted;
+                return route.fulfill({ json: { ok: true, result: { profileSettings: settings } } });
+            }
+            if (path.endsWith("/me/profile")) {
+                const merged = remoteOverride ? { ...settings, ...remoteOverride } : settings;
+                return route.fulfill({
+                    json: { ok: true, result: { isAdmin: true, profileSettings: merged } },
+                });
+            }
+            return route.fallback();
+        });
+        await page.goto(`http://127.0.0.1:${stub.port}/?session=11111110-2222-3333-4444-555555555550`, { waitUntil: "networkidle" });
+        await expect(page.locator("html")).toHaveAttribute("data-ps-theme", "duroxide");
+        await expect(page.locator("html")).not.toHaveAttribute("data-ps-touch", "1");
+        // Let initial post-hydration 400ms profile PATCH complete cleanly before testing live remote wake.
+        await page.waitForTimeout(650);
+
+        const input = page.locator("textarea.ps-prompt-input");
+        await expect(input).toBeVisible();
+        await input.evaluate((el) => { window.__psMountedComposer = el; });
+
+        const baseEmptyH = (await input.boundingBox()).height;
+        // Find the exact 1-line boundary on the mounted textarea so touchScale=true (13.5px -> 15.5px)
+        // deterministically wraps 1 -> 2 lines at constant width in both Chromium and WebKit.
+        let prevDraft = "test ";
+        let probe = "test word ";
+        while (probe.length < 400) {
+            await input.fill(probe);
+            if ((await input.boundingBox()).height > baseEmptyH + 4) break;
+            prevDraft = probe;
+            probe += "word ";
+        }
+        const draft = prevDraft.trim();
+        await input.fill(draft);
+        const hBeforeScale = (await input.boundingBox()).height;
+        expect(Math.abs(hBeforeScale - baseEmptyH)).toBeLessThanOrEqual(3);
+
+        // Flip touchScale=true + codeFont="geist" via live profile wake while composer stays continuously mounted!
+        remoteOverride = { themeId: "graphite", codeFont: "geist", touchScale: true };
+        await expect.poll(async () => {
+            await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+            return await page.locator("html").getAttribute("data-ps-touch");
+        }).toBe("1");
+        await expect(page.locator("html")).toHaveAttribute("data-ps-theme", "graphite");
+        expect(await input.evaluate((el) => el === window.__psMountedComposer)).toBe(true);
+
+        await expect.poll(async () => (await input.boundingBox()).height).toBeGreaterThan(hBeforeScale + 8);
+        const internalOverflowScaled = await input.evaluate((el) => el.scrollHeight - el.clientHeight);
+        expect(internalOverflowScaled).toBeLessThanOrEqual(2);
+
+        // Clear draft while scaled, then flip touchScale back to false in-place -> empty & draft heights must shrink back!
+        await input.fill("");
+        const scaledEmptyH = (await input.boundingBox()).height;
+        expect(scaledEmptyH).toBeGreaterThanOrEqual(baseEmptyH);
+
+        remoteOverride = { themeId: "duroxide", codeFont: "system", touchScale: false };
+        await expect.poll(async () => {
+            await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+            return await page.locator("html").getAttribute("data-ps-touch");
+        }).toBeNull();
+        await expect(page.locator("html")).toHaveAttribute("data-ps-theme", "duroxide");
+        expect(await input.evaluate((el) => el === window.__psMountedComposer)).toBe(true);
+
+        await expect.poll(async () => Math.abs((await input.boundingBox()).height - baseEmptyH)).toBeLessThanOrEqual(2);
+        await input.fill(draft);
+        await expect.poll(async () => Math.abs((await input.boundingBox()).height - hBeforeScale)).toBeLessThanOrEqual(2);
+    } finally {
+        await context.close();
     }
 });
 

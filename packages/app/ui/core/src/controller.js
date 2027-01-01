@@ -87,6 +87,7 @@ import {
     sessionListHighlightedId,
 } from "./selectors.js";
 import { findArtifactEntry, normalizeArtifactEntries } from "./state.js";
+import { getPendingQuestionOrigin } from "./reducer.js";
 import { isOwnerOnlyArtifact, isReservedCanvasArtifact } from "pilotswarm-sdk/api";
 import { isTerminatedRowId, isVirtualSessionRowId, terminatedRowParentId } from "./terminated-group.js";
 import {
@@ -696,14 +697,16 @@ function buildSessionMergePatch(previousSession, nextSession) {
         changed = true;
     }
 
-    if (nextSession.pendingQuestion === undefined && previousSession?.pendingQuestion && nextSession.status !== "input_required"
-        && !isSameOrOlderSessionUpdate(previousSession, nextSession)) {
-        // Only a genuinely newer update may clear a pending question. A stale or
-        // in-flight detail-sync that raced the input_required_started event (and
-        // so still reports the pre-question status with no pendingQuestion) must
-        // not wipe the question the user is looking at.
-        patch.pendingQuestion = null;
-        changed = true;
+    if (nextSession.pendingQuestion === undefined && previousSession?.pendingQuestion && nextSession.status !== "input_required") {
+        const questionOrigin = getPendingQuestionOrigin(previousSession.pendingQuestion) || previousSession;
+        if (!isSameOrOlderSessionUpdate(questionOrigin, nextSession)
+            || !isSameOrOlderSessionUpdate(previousSession, nextSession)) {
+            // Only a genuinely newer update (relative to when the question was
+            // recorded or the current row) may clear a pending question. A stale
+            // detail-sync that raced input_required_started must not wipe it.
+            patch.pendingQuestion = null;
+            changed = true;
+        }
     }
     const preserveWaitingVisual = shouldPreserveStaleWaitingVisual(previousSession, nextSession);
     if (preserveWaitingVisual) {
@@ -3298,6 +3301,9 @@ export class PilotSwarmUiController {
         }
         this._visibilityChangeHandler = null;
         this._lastDetailSyncedAt?.clear();
+        this._lastQuestionDetailKey?.clear();
+        this._lastQuestionClearKey?.clear();
+        this._questionClearAttempts?.clear();
         if (this.activeSessionDetailTimer) clearTimeout(this.activeSessionDetailTimer);
         this.activeSessionDetailTimer = null;
         this.activeSessionDetailSessionId = null;
@@ -3363,6 +3369,9 @@ export class PilotSwarmUiController {
         this._knownPromptArtifactNames?.delete(sessionId);
         this._reservedPromptArtifactNames?.delete(sessionId);
         this._lastDetailSyncedAt?.delete(sessionId);
+        this._lastQuestionDetailKey?.delete(sessionId);
+        this._lastQuestionClearKey?.delete(sessionId);
+        this._questionClearAttempts?.delete(sessionId);
         this._unreadEvents.delete(sessionId);
         // Also prompts of an earlier page that this one never showed.
         const owner = this._sentPromptOwner();
@@ -3480,25 +3489,44 @@ export class PilotSwarmUiController {
 
         if (canDeltaSync) {
             const updatedAfter = Math.max(1, Number(this.catalogHighWaterMs) - 15_000);
-            const deltaRaw = await loadSessionCatalog(this.transport, {
-                includeDeleted: true,
-                updatedAfter,
-            });
+            const fetchGroupsList = () => Promise.resolve()
+                .then(() => this.transport.listSessionGroups())
+                .then((groups) => (Array.isArray(groups) ? groups : []).map(sessionGroupToRow).filter(Boolean))
+                .catch((error) => {
+                    console.warn(`[PilotSwarmUi] session-group fetch failed, keeping the known folders: ${error?.message || error}`);
+                    return null;
+                });
+            const mustFetchGroupsUpfront = typeof this.transport.listSessionGroups === "function"
+                && (refreshGroups || !this.sessionGroupsLoadedOnce);
+            const [deltaRaw, upfrontGroupRows] = await Promise.all([
+                loadSessionCatalog(this.transport, {
+                    includeDeleted: true,
+                    updatedAfter,
+                }),
+                mustFetchGroupsUpfront ? fetchGroupsList() : Promise.resolve(null),
+            ]);
             const deltaSessions = deltaRaw.map(normalizeSessionListRow);
             if (refreshSeq !== this.sessionRefreshSeq) return;
-            // Skip idle session-group polling on empty steady-state delta ticks
-            // once folders have loaded; the first delta tick after boot, any
-            // non-empty delta, and full ticks (every 6th = 24s) still refresh.
-            const shouldFetchDeltaGroups = typeof this.transport.listSessionGroups === "function"
-                && (refreshGroups || !this.sessionGroupsLoadedOnce || deltaSessions.length > 0);
-            const pendingGroupRows = shouldFetchDeltaGroups
-                ? await Promise.resolve().then(() => this.transport.listSessionGroups())
-                    .then(groups => (Array.isArray(groups) ? groups : []).map(sessionGroupToRow).filter(Boolean))
-                    .catch(error => {
-                        console.warn(`[PilotSwarmUi] session-group fetch failed, keeping the known folders: ${error?.message || error}`);
-                        return null;
-                    })
-                : null;
+            const previousById = this.getState().sessions.byId || {};
+            const hasEffectiveDeltaChange = deltaSessions.some((row) => {
+                const id = row?.sessionId;
+                if (!id) return false;
+                const prev = previousById[id];
+                if (row.deletedAt != null || row.deleted === true) return Boolean(prev);
+                if (!prev) return true;
+                return this._sessionVersionOrNull(row) !== this._sessionVersionOrNull(prev)
+                    || sessionUpdatedAtMs(row) !== sessionUpdatedAtMs(prev)
+                    || row.status !== prev.status
+                    || row.title !== prev.title
+                    || row.groupId !== prev.groupId;
+            });
+            // Skip idle session-group polling when the 15s watermark overlap only
+            // returned already-known unchanged rows; boot, explicit refreshGroups,
+            // genuine session changes, and full ticks (every 24s) still refresh.
+            const pendingGroupRows = upfrontGroupRows
+                || (typeof this.transport.listSessionGroups === "function" && hasEffectiveDeltaChange
+                    ? await fetchGroupsList()
+                    : null);
             if (refreshSeq !== this.sessionRefreshSeq) return;
             this.recordCatalogHighWater(deltaSessions);
             const deletedActive = previousActive
@@ -3811,27 +3839,22 @@ export class PilotSwarmUiController {
     async _finalizePostCatalogRefresh({ previousActive, previousNavigationGeneration, isSteadyPoll = false, forceActiveDetailSync = false }) {
         const selected = this.getState().sessions.activeSessionId;
         const syncedIds = new Set();
-        if (selected) {
+        if (selected && !isVirtualSessionRowId(selected)) {
             if (selected !== previousActive) {
-                if (!isVirtualSessionRowId(selected)) {
-                    const selectedIntent = this.getState().sessions.navigationIntent;
-                    if (selectedIntent && selectedIntent.sessionId === selected && selectedIntent.status !== "failed") {
-                        try {
-                            await this.loadSession(selected, { keepWorkflowRow: true });
-                        } catch (error) {
-                            this.dispatch({
-                                type: "sessions/navigationIntentFailed",
-                                sessionId: selected,
-                                errorKind: classifyNavigationLoadError(error),
-                            });
-                        }
-                    } else {
+                const selectedIntent = this.getState().sessions.navigationIntent;
+                if (selectedIntent && selectedIntent.sessionId === selected && selectedIntent.status !== "failed") {
+                    try {
                         await this.loadSession(selected, { keepWorkflowRow: true });
+                    } catch (error) {
+                        this.dispatch({
+                            type: "sessions/navigationIntentFailed",
+                            sessionId: selected,
+                            errorKind: classifyNavigationLoadError(error),
+                        });
                     }
+                } else {
+                    await this.loadSession(selected, { keepWorkflowRow: true });
                 }
-                return;
-            }
-            if (isVirtualSessionRowId(selected)) {
                 return;
             }
             const existingHistory = this.getState().history.bySessionId.get(selected);
@@ -3874,12 +3897,13 @@ export class PilotSwarmUiController {
                 for (const sessionId of siblingIds) syncedIds.add(sessionId);
             }
         }
+        this._pruneQuestionSyncCaches(this.getState().sessions.byId);
         if (this.getState().ui.sessionListVisible !== false) {
             await this.syncVisibleSessionDetails(syncedIds, { onlyChangedOrActive: isSteadyPoll }).catch(() => {});
         } else {
             await this.syncPendingQuestionDetails(syncedIds).catch(() => {});
         }
-        if (this.getState().ui.inspectorVisible !== false) {
+        if (this.getState().ui.inspectorVisible !== false && selected && !isVirtualSessionRowId(selected)) {
             this.ensureInspectorData().catch(() => {});
         }
         this.evictStaleSessionState();
@@ -4015,12 +4039,82 @@ export class PilotSwarmUiController {
         await Promise.all(sessionIds.map((sessionId) => this.syncSessionDetail(sessionId).catch(() => {})));
     }
 
+    _sessionVersionOrNull(session) {
+        const value = session?.statusVersion;
+        if (value == null || value === "" || typeof value === "boolean") return null;
+        const number = Number(value);
+        return Number.isSafeInteger(number) && number > 0 ? number : null;
+    }
+
+    _questionHydrateStamp(session) {
+        if (!session || session.status !== "input_required") return null;
+        const v = this._sessionVersionOrNull(session);
+        const t = sessionUpdatedAtMs(session);
+        if (v == null && t <= 0) return null;
+        return `${v ?? "nv"}:${t}`;
+    }
+
+    _questionClearStamp(session) {
+        if (!session || !session.pendingQuestion?.question || session.status === "input_required") return null;
+        const v = this._sessionVersionOrNull(session);
+        const t = sessionUpdatedAtMs(session);
+        if (v == null && t <= 0) return null;
+        return `${session.status || ""}:${v ?? "nv"}:${t}`;
+    }
+
+    _isDetailCurrentForExpected(expectedSession, returnedSession) {
+        if (!returnedSession || typeof returnedSession !== "object") return false;
+        const ev = this._sessionVersionOrNull(expectedSession);
+        const rv = this._sessionVersionOrNull(returnedSession);
+        if (ev != null) return rv != null && rv >= ev;
+        const et = sessionUpdatedAtMs(expectedSession);
+        if (et > 0) {
+            const rt = sessionUpdatedAtMs(returnedSession);
+            return rt >= et;
+        }
+        return true;
+    }
+
+    _pruneQuestionSyncCaches(byId = {}) {
+        if (this._lastQuestionDetailKey) {
+            for (const [sessionId, savedStamp] of this._lastQuestionDetailKey.entries()) {
+                const current = byId?.[sessionId];
+                if (!current || current.isGroup || current.status !== "input_required"
+                    || current.pendingQuestion?.question
+                    || this._questionHydrateStamp(current) !== savedStamp) {
+                    this._lastQuestionDetailKey.delete(sessionId);
+                }
+            }
+        }
+        if (this._lastQuestionClearKey) {
+            for (const [sessionId, savedStamp] of this._lastQuestionClearKey.entries()) {
+                const current = byId?.[sessionId];
+                if (!current || current.isGroup || !current.pendingQuestion?.question
+                    || current.status === "input_required"
+                    || this._questionClearStamp(current) !== savedStamp) {
+                    this._lastQuestionClearKey.delete(sessionId);
+                    this._questionClearAttempts?.delete(sessionId);
+                }
+            }
+        }
+        if (this._questionClearAttempts) {
+            for (const [sessionId, entry] of this._questionClearAttempts.entries()) {
+                const current = byId?.[sessionId];
+                if (!current || current.isGroup || !current.pendingQuestion?.question
+                    || current.status === "input_required"
+                    || this._questionClearStamp(current) !== entry.stamp) {
+                    this._questionClearAttempts.delete(sessionId);
+                }
+            }
+        }
+    }
+
     /**
      * While the session list itself is hidden (e.g. phone slide-over closed),
      * skip general visible-row detail polling, but still hydrate pendingQuestion
-     * for owner-visible rows in input_required (bounded per tick, once per
-     * status/updatedAt) and clear stale pendingQuestion entries when a session
-     * leaves input_required so the mobile toolbar waiting dot stays accurate.
+     * for owner-visible rows in input_required (bounded per tick, round-robin
+     * fair, recorded only on accepted non-stale responses) and clear stale
+     * pendingQuestion entries when a session leaves input_required.
      */
     async syncPendingQuestionDetails(excludedIds = new Set()) {
         if (typeof this.transport.getSession !== "function") return;
@@ -4028,6 +4122,9 @@ export class PilotSwarmUiController {
         const byId = state.sessions.byId || {};
         const activeSessionId = state.sessions.activeSessionId || null;
         if (!this._lastQuestionDetailKey) this._lastQuestionDetailKey = new Map();
+        if (!this._lastQuestionClearKey) this._lastQuestionClearKey = new Map();
+        if (!this._questionClearAttempts) this._questionClearAttempts = new Map();
+        this._pruneQuestionSyncCaches(byId);
 
         const MAX_HYDRATE_PER_TICK = 4;
         const MAX_CLEAR_PER_TICK = 4;
@@ -4037,41 +4134,58 @@ export class PilotSwarmUiController {
         const queuedIds = new Set();
 
         // Hydrate candidates come strictly from the bounded, owner-filtered
-        // visible session window — never other owners' hidden rows or all 400+
-        // catalog sessions at once.
+        // visible session window — rotated round-robin so transient failures or
+        // stale reads at the front never starve later rows.
         const visibleRows = this.getVisibleSessionRowsForSync(state);
-        let hydrateCount = 0;
+        const hydratePool = [];
         for (const row of visibleRows) {
-            if (hydrateCount >= MAX_HYDRATE_PER_TICK) break;
             const sessionId = row?.sessionId;
             if (!sessionId || isVirtualSessionRowId(sessionId) || sessionId === activeSessionId) continue;
-            if (excludedIds.has(sessionId) || queuedIds.has(sessionId)) continue;
+            if (excludedIds.has(sessionId)) continue;
             const session = byId[sessionId];
             if (!session || session.isGroup) continue;
             if (session.status !== "input_required" || session.pendingQuestion?.question) continue;
-            const checkKey = `${session.status}:${sessionUpdatedAtMs(session)}`;
-            if (this._lastQuestionDetailKey.get(sessionId) === checkKey) continue;
-            queuedIds.add(sessionId);
-            toSync.push({ sessionId, checkKey, isInputRequired: true });
-            hydrateCount += 1;
+            const stamp = this._questionHydrateStamp(session);
+            if (stamp && this._lastQuestionDetailKey.get(sessionId) === stamp) continue;
+            hydratePool.push({ sessionId, expected: session });
+        }
+        if (hydratePool.length > 0) {
+            const startIdx = (this._questionHydrateCursor || 0) % hydratePool.length;
+            const count = Math.min(MAX_HYDRATE_PER_TICK, hydratePool.length);
+            for (let offset = 0; offset < count; offset += 1) {
+                const candidate = hydratePool[(startIdx + offset) % hydratePool.length];
+                if (queuedIds.has(candidate.sessionId)) continue;
+                queuedIds.add(candidate.sessionId);
+                toSync.push({ ...candidate, isInputRequired: true });
+            }
+            this._questionHydrateCursor = (startIdx + count) % hydratePool.length;
         }
 
-        // Clear path covers any session in byId that already holds a stale
-        // pendingQuestion after moving off input_required.
-        let clearCount = 0;
+        // Clear path covers any session in byId still holding a pendingQuestion
+        // after moving off input_required, rotated round-robin and fenced per
+        // (status, statusVersion, updatedAt) so stubborn stale server reads
+        // neither loop every tick nor starve later clearable rows.
+        const clearPool = [];
         for (const session of Object.values(byId)) {
             const sessionId = session?.sessionId;
             if (!sessionId || session.isGroup || isVirtualSessionRowId(sessionId)) continue;
-            if (session.status !== "input_required" && this._lastQuestionDetailKey.has(sessionId)) {
-                this._lastQuestionDetailKey.delete(sessionId);
-            }
-            if (clearCount >= MAX_CLEAR_PER_TICK) continue;
             if (excludedIds.has(sessionId) || queuedIds.has(sessionId)) continue;
             if (session.pendingQuestion?.question && session.status !== "input_required") {
-                queuedIds.add(sessionId);
-                toSync.push({ sessionId, checkKey: "", isInputRequired: false });
-                clearCount += 1;
+                const clearStamp = this._questionClearStamp(session);
+                if (clearStamp && this._lastQuestionClearKey.get(sessionId) === clearStamp) continue;
+                clearPool.push({ sessionId, expected: session });
             }
+        }
+        if (clearPool.length > 0) {
+            const startIdx = (this._questionClearCursor || 0) % clearPool.length;
+            const count = Math.min(MAX_CLEAR_PER_TICK, clearPool.length);
+            for (let offset = 0; offset < count; offset += 1) {
+                const candidate = clearPool[(startIdx + offset) % clearPool.length];
+                if (queuedIds.has(candidate.sessionId)) continue;
+                queuedIds.add(candidate.sessionId);
+                toSync.push({ ...candidate, isInputRequired: false });
+            }
+            this._questionClearCursor = (startIdx + count) % clearPool.length;
         }
 
         if (toSync.length === 0) return;
@@ -4080,12 +4194,45 @@ export class PilotSwarmUiController {
         const worker = async () => {
             while (cursor < toSync.length) {
                 const item = toSync[cursor++];
+                const seqBefore = this.sessionRefreshSeq || 0;
                 try {
-                    await this.syncSessionDetail(item.sessionId);
-                    if (item.isInputRequired) this._lastQuestionDetailKey.set(item.sessionId, item.checkKey);
-                    else this._lastQuestionDetailKey.delete(item.sessionId);
+                    const outcome = await this.syncSessionDetail(item.sessionId);
+                    if (this._stopped) continue;
+                    const liveNow = this.getState().sessions.byId?.[item.sessionId];
+                    if (!liveNow || liveNow.isGroup) continue;
+                    // Reject late writes if the session was removed and recreated across a refresh bump.
+                    if ((this.sessionRefreshSeq || 0) !== seqBefore
+                        && (this.getState().sessions.goneIds || []).includes(item.sessionId)) {
+                        continue;
+                    }
+                    const currentForExpected = Boolean(outcome?.accepted)
+                        && this._isDetailCurrentForExpected(item.expected, outcome.session);
+                    if (item.isInputRequired) {
+                        if (!currentForExpected) continue;
+                        const nextStamp = this._questionHydrateStamp(liveNow);
+                        if (nextStamp && !liveNow.pendingQuestion?.question) {
+                            this._lastQuestionDetailKey.set(item.sessionId, nextStamp);
+                        }
+                    } else if (liveNow.pendingQuestion?.question && liveNow.status !== "input_required") {
+                        const nextClearStamp = this._questionClearStamp(liveNow);
+                        if (nextClearStamp) {
+                            if (currentForExpected) {
+                                this._lastQuestionClearKey.set(item.sessionId, nextClearStamp);
+                                this._questionClearAttempts.delete(item.sessionId);
+                            } else {
+                                const prevAttempt = this._questionClearAttempts.get(item.sessionId);
+                                const count = prevAttempt?.stamp === nextClearStamp ? prevAttempt.count + 1 : 1;
+                                if (count >= 2) {
+                                    this._lastQuestionClearKey.set(item.sessionId, nextClearStamp);
+                                    this._questionClearAttempts.delete(item.sessionId);
+                                } else {
+                                    this._questionClearAttempts.set(item.sessionId, { stamp: nextClearStamp, count });
+                                }
+                            }
+                        }
+                    }
                 } catch {
-                    // Retry on next poll if transient.
+                    // Retry fairly via round-robin on later polls.
                 }
             }
         };
@@ -9492,27 +9639,38 @@ export class PilotSwarmUiController {
     }
 
     async syncSessionDetail(sessionId) {
-        if (typeof this.transport.getSession !== "function" || !sessionId) return;
-        if (isVirtualSessionRowId(sessionId)) return;
+        if (typeof this.transport.getSession !== "function" || !sessionId) {
+            return { accepted: false, session: null };
+        }
+        if (isVirtualSessionRowId(sessionId)) {
+            return { accepted: false, session: null };
+        }
         let session = null;
         try {
             session = await this.transport.getSession(sessionId);
         } catch (error) {
             if (isSessionGoneError(error)) {
                 this.handleSessionGone(sessionId);
-                return;
+                return { accepted: false, gone: true, session: null };
             }
             throw error;
         }
-        if (!session) return;
+        if (!session || this._stopped) {
+            return { accepted: false, session: null };
+        }
         const previousSession = this.getState().sessions.byId[sessionId] || null;
-        if (!this._lastDetailSyncedAt) this._lastDetailSyncedAt = new Map();
-        this._lastDetailSyncedAt.set(sessionId, Math.max(sessionUpdatedAtMs(previousSession), sessionUpdatedAtMs(session)));
+        const currentEnough = !previousSession || this._isDetailCurrentForExpected(previousSession, session);
         const patch = buildSessionMergePatch(previousSession, session);
         if (patch || previousSession?.rowVisualStatusCandidate) {
             this.dispatch({ type: "sessions/merged", session: patch || { sessionId } });
         }
+        if (currentEnough) {
+            if (!this._lastDetailSyncedAt) this._lastDetailSyncedAt = new Map();
+            const storedAfter = this.getState().sessions.byId[sessionId] || session;
+            this._lastDetailSyncedAt.set(sessionId, sessionUpdatedAtMs(storedAfter));
+        }
         this.maybeFlushQueuedOutbox(sessionId, session);
+        return { accepted: currentEnough, session };
     }
 
     async openCreatedSession(created, options = {}) {

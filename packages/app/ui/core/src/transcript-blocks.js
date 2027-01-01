@@ -553,22 +553,36 @@ function getMessageEntry(message, sessionId, buildOptions, contextKey, msgKey) {
 
 const TRANSCRIPT_BLOCKS_MEMO_MAX = 4;
 let transcriptBlocksMemo = [];
-const mergedChatCallGroupMemo = new WeakMap();
+const mergedCallRunMemo = new WeakMap();
 
-function mergeChatCallGroupBlocks(prev, next) {
-    let byNext = mergedChatCallGroupMemo.get(prev);
-    if (byNext) {
-        const cached = byNext.get(next);
-        if (cached) return cached;
-    } else {
-        byNext = new WeakMap();
-        mergedChatCallGroupMemo.set(prev, byNext);
+function finalizeChatCallGroupRun(firstWithKey, parts) {
+    if (parts.length === 1) return firstWithKey;
+    const anchor = parts[0];
+    const cachedList = mergedCallRunMemo.get(anchor);
+    if (cachedList) {
+        for (const cached of cachedList) {
+            if (cached.key === firstWithKey.key
+                && cached.parts.length === parts.length
+                && cached.parts.every((part, idx) => part === parts[idx])) {
+                return cached.merged;
+            }
+        }
+    }
+    const calls = [];
+    for (const part of parts) {
+        if (Array.isArray(part.calls)) calls.push(...part.calls);
     }
     const merged = {
-        ...prev,
-        calls: [...prev.calls, ...next.calls],
+        ...firstWithKey,
+        calls,
     };
-    byNext.set(next, merged);
+    // Keep at most 2 variants per run-head block (e.g. normal vs key-deduped)
+    // and overwrite in place as a live run appends calls — O(n) retained slots,
+    // zero intermediate prefix retention.
+    const nextList = cachedList
+        ? [{ key: firstWithKey.key, parts: parts.slice(), merged }, ...cachedList.filter((c) => c.key !== firstWithKey.key)].slice(0, 2)
+        : [{ key: firstWithKey.key, parts: parts.slice(), merged }];
+    mergedCallRunMemo.set(anchor, nextList);
     return merged;
 }
 
@@ -636,6 +650,12 @@ export function selectTranscriptBlocks(state, options = {}) {
 
     const blocks = [];
     const usedKeys = new Set();
+    let pendingCallRun = null;
+    const flushPendingCallRun = () => {
+        if (!pendingCallRun) return;
+        blocks[pendingCallRun.index] = finalizeChatCallGroupRun(pendingCallRun.firstWithKey, pendingCallRun.parts);
+        pendingCallRun = null;
+    };
     const pushBlock = (block) => {
         let key = block.key || `b:${blocks.length}`;
         if (usedKeys.has(key)) {
@@ -657,17 +677,27 @@ export function selectTranscriptBlocks(state, options = {}) {
 
         for (const block of entry.blocks) {
             // Merge adjacent chatCallGroup blocks across consecutive chat-call
-            // messages so activity runs stay grouped identically to parseStructuredChatBlocks.
-            if (block.type === "chatCallGroup" && blocks.length > 0 && blocks[blocks.length - 1].type === "chatCallGroup") {
-                const prev = blocks[blocks.length - 1];
-                blocks[blocks.length - 1] = mergeChatCallGroupBlocks(prev, block);
+            // messages in a single O(k) pass per run without retaining prefixes.
+            if (block.type === "chatCallGroup") {
+                if (pendingCallRun) {
+                    pendingCallRun.parts.push(block);
+                } else {
+                    pushBlock(block);
+                    pendingCallRun = {
+                        index: blocks.length - 1,
+                        firstWithKey: blocks[blocks.length - 1],
+                        parts: [block],
+                    };
+                }
             } else {
+                flushPendingCallRun();
                 pushBlock(block);
             }
         }
 
         const nextMessage = messages[index + 1];
         if (nextMessage && shouldInsertChatSpacer(message, nextMessage) && entry.lastRawNonEmpty) {
+            flushPendingCallRun();
             const blank = createBlankLine();
             pushBlock({
                 key: `spacer:${msgKey}`,
@@ -676,6 +706,7 @@ export function selectTranscriptBlocks(state, options = {}) {
             });
         }
     }
+    flushPendingCallRun();
 
     if (blocks.length === 0) {
         return memoize([{ key: "empty:no-messages", type: "line", line: { kind: "text", text: "No messages yet.", color: "gray" } }]);

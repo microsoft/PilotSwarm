@@ -80,6 +80,7 @@ export class ApiClient {
         this.socket = null;
         this.socketOpenPromise = null;
         this.reconnectTimer = null;
+        this.reconnectForceRefresh = false;
         this.authPaused = false;
         this.resumeSocket = () => {
             this.authPaused = false;
@@ -303,18 +304,22 @@ export class ApiClient {
             clearTimeout(this.reconnectTimer);
             this.reconnectTimer = null;
         }
-        void this.ensureSocket().catch(() => {});
+        const forceRefresh = this.reconnectForceRefresh;
+        this.reconnectForceRefresh = false;
+        void this.ensureSocket(forceRefresh).catch(() => {});
     }
 
     async start() {
         this.stopped = false;
         this.authPaused = false;
+        this.reconnectForceRefresh = false;
         this.attachBrowserWakeListeners();
     }
 
     async stop() {
         this.stopped = true;
         this.hasConnected = false;
+        this.reconnectForceRefresh = false;
         this.detachBrowserWakeListeners();
         if (this.reconnectTimer) {
             clearTimeout(this.reconnectTimer);
@@ -339,12 +344,16 @@ export class ApiClient {
     }
 
     scheduleReconnect(forceRefresh = false) {
-        if (this.stopped || this.reconnectTimer) return;
+        if (this.stopped || this.authPaused) return;
         if (!this.hasActiveSocketSubscriptions()) return;
+        if (forceRefresh) this.reconnectForceRefresh = true;
+        if (this.reconnectTimer) return;
         this.attachBrowserWakeListeners();
         this.reconnectTimer = setTimeout(() => {
             this.reconnectTimer = null;
-            this.ensureSocket(forceRefresh).catch(() => {});
+            const nextForce = this.reconnectForceRefresh;
+            this.reconnectForceRefresh = false;
+            this.ensureSocket(nextForce).catch(() => {});
         }, RECONNECT_DELAY_MS);
     }
 
@@ -366,6 +375,7 @@ export class ApiClient {
                 token = await this.requestToken(forceRefresh);
                 if (this.socketOpenPromise !== opening) return null;
                 this.authPaused = false;
+                this.reconnectForceRefresh = false;
                 const socketUrl = toWebSocketUrl(this.apiUrl);
                 socket = token
                     // A subprotocol value must be an RFC 6455 token: no ":"
@@ -380,6 +390,11 @@ export class ApiClient {
                 // No close event will fire. Pause on an exhausted renewal,
                 // but keep ordinary network failures on the reconnect path.
                 if (error.status === 401) {
+                    if (this.reconnectTimer) {
+                        clearTimeout(this.reconnectTimer);
+                        this.reconnectTimer = null;
+                    }
+                    this.reconnectForceRefresh = false;
                     this.authPaused = true;
                     this.onUnauthorized(this.resumeSocket);
                 } else {
@@ -462,6 +477,7 @@ export class ApiClient {
                 if (event.code === 4401 || event.code === 4403) {
                     clearTimeout(this.reconnectTimer);
                     this.reconnectTimer = null;
+                    this.reconnectForceRefresh = false;
                 }
                 // The server may reject credentials AFTER the open event.
                 // Keep the retry budget on the replacement socket itself.

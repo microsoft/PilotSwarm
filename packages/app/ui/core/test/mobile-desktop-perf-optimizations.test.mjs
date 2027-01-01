@@ -93,9 +93,11 @@ test("pinnedIds and collapsedIds keep === identity across unchanged deltaLoaded/
     assert.strictEqual(state.sessions.collapsedIds, collapsedAfterLoad, "collapsedIds Set reference stays stable on sessions/loaded");
 });
 
-test("selectSessionRows preserves === row identity across 1,500 sessions when 1 session updates or selection moves", () => {
+test("selectSessionRows preserves === row identity across 1,500 sessions when 1 session updates or selection moves", (t) => {
     const count = 1500;
-    const now = Date.now();
+    const frozenNow = 1_700_000_000_000;
+    t.mock.method(Date, "now", () => frozenNow);
+    const now = frozenNow;
     const sessions = Array.from({ length: count }, (_, i) => ({
         sessionId: `sess-${String(i).padStart(4, "0")}`,
         title: `Session ${i}`,
@@ -290,9 +292,9 @@ test("R2-B1: hidden session list still hydrates and clears pendingQuestion for i
     assert.equal(detailCalls.includes("s-bg-q"), true, "newly input_required session is hydrated even while list is hidden");
     assert.equal(store.getState().sessions.hasWaitingSession, true, "hasWaitingSession flips true for background question");
 
-    // Background session answers and returns to running: server wire detail
-    // omits pendingQuestion and advances updatedAt/statusVersion, so base
-    // buildSessionMergePatch clears the stale pendingQuestion naturally.
+    // Background session answers and returns to running with a provably newer
+    // updatedAt (30_000 > 20_000): the catalog action retires pendingQuestion
+    // immediately without even needing an extra background getSession RPC!
     detailCalls.length = 0;
     catalog = catalog.map((s) => (s.sessionId === "s-bg-q" ? { ...s, status: "running", updatedAt: 30_000 } : s));
     detailsById["s-bg-q"] = {
@@ -300,12 +302,12 @@ test("R2-B1: hidden session list still hydrates and clears pendingQuestion for i
         title: "BG Question",
         status: "running",
         statusVersion: 2,
-        updatedAt: 31_000,
+        updatedAt: 30_000,
     };
     await controller.refreshSessions({ mode: "full" });
-    assert.equal(detailCalls.includes("s-bg-q"), true, "answered background session syncs detail to clear stale pendingQuestion");
+    assert.equal(detailCalls.includes("s-bg-q"), false, "provably newer catalog transition retires pendingQuestion without extra detail RPC");
     assert.equal(detailCalls.includes("s-bg-run"), false, "unrelated running session still skipped");
-    assert.equal(store.getState().sessions.hasWaitingSession, false, "hasWaitingSession clears once newer running detail omits pendingQuestion");
+    assert.equal(store.getState().sessions.hasWaitingSession, false, "hasWaitingSession clears immediately on newer running catalog transition");
 });
 
 test("S-B1: stale running list row + stale detail read without pendingQuestion must not wipe a live question", async () => {
@@ -749,6 +751,8 @@ test("Graphite selected rows and Clay toolbar hover maintain perceptible surface
     assert.match(sessionSelMatch[1], /box-shadow:\s*inset\s+0\s+0\s+0\s+1px\s+#787878/i);
     const sessionBg = sessionSelMatch[1].match(/background:\s*(#[0-9a-f]{6})/i)?.[1];
     assert.ok(sessionBg && contrast("#a3a3a3", sessionBg) >= 4.5, `Graphite muted text #a3a3a3 on selected session row ${sessionBg} must hold >= 4.5:1`);
+    const sessionSelHoverBg = css.match(/:root\[data-ps-theme="graphite"\]\s+\.ps-session-pane\s+\.ps-session-list-button\.is-selected:hover\s*\{[^}]*background:\s*(#[0-9a-f]{6})/is)?.[1];
+    assert.ok(sessionSelHoverBg && contrast("#a3a3a3", sessionSelHoverBg) >= 4.5, `Graphite muted text #a3a3a3 on selected-hover ${sessionSelHoverBg} must hold >= 4.5:1`);
 
     // T-B2 & T-N2: Clay toolbar monotonic brightness ladder: header (#efede4) > hover (#dfd8c7) > active (#d6ceba) > active:hover (#cbc2ac).
     const clayHoverBg = css.match(/:root\[data-ps-theme="clay"\]\s+\.ps-toolbar-button:hover:not\(:disabled\)\s*\{[^}]*background:\s*(#[0-9a-f]{6})/is)?.[1];
@@ -760,4 +764,331 @@ test("Graphite selected rows and Clay toolbar hover maintain perceptible surface
     assert.ok(luminance(hexToRgb(clayHoverBg)) > luminance(hexToRgb(clayActiveBg)), "Clay active is darker than plain hover");
     assert.ok(luminance(hexToRgb(clayActiveBg)) > luminance(hexToRgb(clayActiveHoverBg)), "Clay active:hover is darker than active");
 });
+
+test("Holistic B1 & N1: answered questions retire on equal-version catalog/detail transitions, stubborn rows do not starve clear #5, and 15s overlap skips idle group fetches", async () => {
+    const T0 = 1_700_000_000_000;
+    // 1. Versioned (v7 -> v8 at equal timestamp) and unversioned (T0 -> T0+1000 at equal list/detail timestamp)
+    // across both sessions/deltaLoaded and sessions/loaded retire pendingQuestion cleanly.
+    for (const actionType of ["sessions/deltaLoaded", "sessions/loaded"]) {
+        let state = createInitialState({ mode: "remote" });
+        state = appReducer(state, {
+            type: "sessions/loaded",
+            sessions: [
+                { sessionId: "s-ver", title: "Ver", status: "input_required", statusVersion: 7, updatedAt: T0, pendingQuestion: { question: "Q1?" } },
+                { sessionId: "s-ts", title: "Ts", status: "input_required", updatedAt: T0, pendingQuestion: { question: "Q2?" } },
+            ],
+        });
+        assert.equal(state.sessions.hasWaitingSession, true);
+
+        state = appReducer(state, {
+            type: actionType,
+            sessions: [
+                { sessionId: "s-ver", title: "Ver", status: "running", statusVersion: 8, updatedAt: T0 },
+                { sessionId: "s-ts", title: "Ts", status: "running", updatedAt: T0 + 1_000 },
+            ],
+        });
+        assert.equal(state.sessions.byId["s-ver"].pendingQuestion, null, `${actionType}: newer statusVersion retires pendingQuestion`);
+        assert.equal(state.sessions.byId["s-ts"].pendingQuestion, null, `${actionType}: newer unversioned updatedAt retires pendingQuestion`);
+        assert.equal(state.sessions.hasWaitingSession, false);
+    }
+
+    // 2. Four stubborn stale-detail rows ahead of a 5th clearable row + 15s watermark overlap on delta ticks.
+    let groupCalls = 0;
+    const detailCalls = [];
+    const catalogRows = [
+        { sessionId: "active", title: "Active", status: "idle", statusVersion: 1, updatedAt: T0 + 20_000 },
+        ...[1, 2, 3, 4].map((i) => ({ sessionId: `stub-${i}`, title: `Stub ${i}`, status: "idle", statusVersion: 1, updatedAt: T0 + 1_000 })),
+        { sessionId: "clear-5", title: "Clear 5", status: "idle", statusVersion: 1, updatedAt: T0 + 1_000 },
+    ];
+    const transport = {
+        async start() {},
+        async stop() {},
+        async listSessionsPage({ updatedAfter } = {}) {
+            // Simulate real 15s watermark overlap: always returns the newest unchanged row!
+            if (updatedAfter) return { sessions: [catalogRows[0]], hasMore: false };
+            return { sessions: catalogRows, hasMore: false };
+        },
+        async listSessionGroups() {
+            groupCalls += 1;
+            return [{ groupId: "g1", name: "Folder" }];
+        },
+        async getSession(id) {
+            detailCalls.push(id);
+            if (id.startsWith("stub-")) {
+                // Stale pre-question server read (v1 <= v2): cannot clear, must not loop forever or starve clear-5!
+                return { sessionId: id, title: id, status: "running", statusVersion: 1, updatedAt: T0 + 1_000 };
+            }
+            if (id === "clear-5") {
+                return { sessionId: id, title: "Clear 5", status: "running", statusVersion: 3, updatedAt: T0 + 6_000 };
+            }
+            return catalogRows[0];
+        },
+        async getSessionEvents() { return []; },
+        subscribeSession: () => () => {},
+    };
+
+    const store = createStore(appReducer, createInitialState({ mode: "remote" }));
+    store.dispatch({ type: "ui/sessionListVisible", visible: false });
+    const controller = new PilotSwarmUiController({ store, transport });
+    await controller.refreshSessions({ mode: "full" });
+    assert.equal(groupCalls, 1);
+
+    // Seed all 5 background sessions with pendingQuestion at v2, T0+5000, then unversioned live running patch (unproven transition).
+    for (const id of ["stub-1", "stub-2", "stub-3", "stub-4", "clear-5"]) {
+        store.dispatch({
+            type: "sessions/merged",
+            session: { sessionId: id, status: "input_required", statusVersion: 2, updatedAt: T0 + 5_000, pendingQuestion: { question: `Ask ${id}?` } },
+        });
+        store.dispatch({
+            type: "sessions/merged",
+            session: { sessionId: id, status: "running", updatedAt: T0 + 5_000 },
+        });
+    }
+    assert.equal(store.getState().sessions.byId["clear-5"].pendingQuestion?.question, "Ask clear-5?");
+
+    // Delta tick 1: overlap-only catalog response skips listSessionGroups, checks 4 rows.
+    detailCalls.length = 0;
+    await controller.refreshSessions({ mode: "delta" });
+    assert.equal(groupCalls, 1, "15s watermark overlap with unchanged row must skip listSessionGroups");
+
+    // Delta tick 2: round-robin reaches clear-5 and clears its question!
+    await controller.refreshSessions({ mode: "delta" });
+    assert.equal(store.getState().sessions.byId["clear-5"].pendingQuestion, null, "5th clearable row is not starved by 4 stubborn rows");
+
+    // Delta tick 3 finishes 2nd retry for the remaining stubborn row, then tick 4 issues 0 redundant stub-* calls!
+    await controller.refreshSessions({ mode: "delta" });
+    detailCalls.length = 0;
+    await controller.refreshSessions({ mode: "delta" });
+    assert.deepEqual(detailCalls.filter((id) => id.startsWith("stub-")), [], "stubborn stale rows back off until their catalog stamp changes");
+});
+
+test("Holistic B2: stale, null, error, version-only, gone/recreated, and visible-oscillation transitions never suppress real background questions", async () => {
+    const T0 = 1_700_000_000_000;
+    const responses = new Map();
+    const calls = [];
+    let catalog = [
+        { sessionId: "active", title: "Active", status: "idle", statusVersion: 1, updatedAt: T0 + 1_000 },
+        { sessionId: "fail-1", title: "F1", status: "input_required", statusVersion: 2, updatedAt: T0 + 2_000 },
+        { sessionId: "fail-2", title: "F2", status: "input_required", statusVersion: 2, updatedAt: T0 + 2_000 },
+        { sessionId: "stale-3", title: "S3", status: "input_required", statusVersion: 12, updatedAt: T0 + 3_000 },
+        { sessionId: "null-4", title: "N4", status: "input_required", statusVersion: 5, updatedAt: T0 + 4_000 },
+        { sessionId: "valid-5", title: "V5", status: "input_required", statusVersion: 3, updatedAt: T0 + 5_000 },
+    ];
+    responses.set("fail-1", () => { throw new Error("transient 502"); });
+    responses.set("fail-2", () => { throw new Error("transient 502"); });
+    // Stale v11 when catalog is already at v12!
+    responses.set("stale-3", () => ({ sessionId: "stale-3", title: "S3", status: "input_required", statusVersion: 11, updatedAt: T0 + 2_500 }));
+    responses.set("null-4", () => null);
+    responses.set("valid-5", () => ({
+        sessionId: "valid-5", title: "V5", status: "input_required", statusVersion: 3, updatedAt: T0 + 5_000,
+        pendingQuestion: { question: "Fifth row question?" },
+    }));
+
+    const transport = {
+        async start() {},
+        async stop() {},
+        async listSessionsPage() { return { sessions: catalog, hasMore: false }; },
+        async getSession(id) {
+            calls.push(id);
+            const fn = responses.get(id);
+            return fn ? fn() : { sessionId: id, title: id, status: "idle", statusVersion: 1, updatedAt: T0 + 1_000 };
+        },
+        async getSessionEvents() { return []; },
+        subscribeSession: () => () => {},
+    };
+
+    const store = createStore(appReducer, createInitialState({ mode: "remote" }));
+    store.dispatch({ type: "ui/sessionListVisible", visible: false });
+    const controller = new PilotSwarmUiController({ store, transport });
+    store.dispatch({ type: "sessions/selected", sessionId: "active" });
+
+    // Tick 1: first 4 candidates fail / return stale v11 / return null. None may be marked settled!
+    await controller.refreshSessions({ mode: "full" });
+    assert.equal(store.getState().sessions.hasWaitingSession, false);
+
+    // Fix server responses for stale-3 (now v12 with question) and null-4 (now v5 without question).
+    // Tick 2: round-robin reaches valid-5 AND retries un-settled stale-3 / null-4!
+    responses.set("stale-3", () => ({
+        sessionId: "stale-3", title: "S3", status: "input_required", statusVersion: 12, updatedAt: T0 + 3_000,
+        pendingQuestion: { question: "Recovered from stale v11?" },
+    }));
+    responses.set("null-4", () => ({
+        sessionId: "null-4", title: "N4", status: "input_required", statusVersion: 5, updatedAt: T0 + 4_000,
+    }));
+    await controller.refreshSessions({ mode: "full" });
+    await controller.refreshSessions({ mode: "full" });
+    assert.equal(store.getState().sessions.byId["valid-5"].pendingQuestion?.question, "Fifth row question?");
+    assert.equal(store.getState().sessions.byId["stale-3"].pendingQuestion?.question, "Recovered from stale v11?");
+
+    // Version-only bump on null-4 at the EXACT same updatedAt (v5 -> v6 at T0+4000) must re-check and hydrate!
+    catalog = catalog.map((s) => (s.sessionId === "null-4" ? { ...s, statusVersion: 6 } : s));
+    responses.set("null-4", () => ({
+        sessionId: "null-4", title: "N4", status: "input_required", statusVersion: 6, updatedAt: T0 + 4_000,
+        pendingQuestion: { question: "Same-ms version bump?" },
+    }));
+    responses.set("fail-1", () => ({ sessionId: "fail-1", title: "F1", status: "input_required", statusVersion: 2, updatedAt: T0 + 2_000 }));
+    responses.set("fail-2", () => ({ sessionId: "fail-2", title: "F2", status: "input_required", statusVersion: 2, updatedAt: T0 + 2_000 }));
+    await controller.refreshSessions({ mode: "full" });
+    assert.equal(store.getState().sessions.byId["null-4"].pendingQuestion?.question, "Same-ms version bump?");
+
+    // Same-ID removal + recreation (fail-1 had no question at v2; gone -> recreated at v2 with question):
+    controller.handleSessionGone("fail-1");
+    responses.set("fail-1", () => ({
+        sessionId: "fail-1", title: "F1", status: "input_required", statusVersion: 2, updatedAt: T0 + 2_000,
+        pendingQuestion: { question: "Recreated question?" },
+    }));
+    await controller.refreshSessions({ mode: "full" });
+    assert.equal(store.getState().sessions.byId["fail-1"].pendingQuestion?.question, "Recreated question?");
+});
+
+test("Holistic B3 & N3: browser wake preserves forceRefresh=true across interrupted 4401 renewal, and 401 cancels pending reconnect timer", async () => {
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const docTarget = new EventTarget();
+    docTarget.visibilityState = "visible";
+    const winTarget = new EventTarget();
+    globalThis.document = docTarget;
+    globalThis.window = winTarget;
+
+    try {
+        const forceRefreshArgs = [];
+        const sockets = [];
+        class FakeWS extends EventTarget {
+            static CONNECTING = 0;
+            static OPEN = 1;
+            static CLOSED = 3;
+            constructor(url, protocols) {
+                super();
+                this.url = url;
+                this.protocols = protocols;
+                this.readyState = FakeWS.CONNECTING;
+                sockets.push(this);
+            }
+            send() {}
+            close() { this.readyState = FakeWS.CLOSED; }
+        }
+
+        let tokenMode = "ok-1";
+        let unauthCalls = 0;
+        const client = new ApiClient({
+            apiUrl: "http://example.invalid",
+            WebSocketImpl: FakeWS,
+            getAccessToken: async ({ forceRefresh } = {}) => {
+                forceRefreshArgs.push(Boolean(forceRefresh));
+                if (tokenMode === "network-err") {
+                    const err = new Error("offline");
+                    err.code = "SIGN_IN_NETWORK";
+                    throw err;
+                }
+                if (tokenMode === "401") {
+                    const err = new Error("unauthorized");
+                    err.status = 401;
+                    throw err;
+                }
+                // Percent-dot JWT shape so canRenew(token) === true (`eyJ...`).
+                return `eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1MSIsIm1vZGUiOiI${forceRefresh ? "m" : "u"}${forceRefreshArgs.length}In0.sig`;
+            },
+            onUnauthorized: () => { unauthCalls += 1; },
+        });
+
+        await client.start();
+        const unsub = client.subscribeSession("s-1", () => {});
+        await new Promise((r) => setTimeout(r, 10));
+        assert.equal(sockets.length, 1);
+        sockets[0].readyState = FakeWS.OPEN;
+        sockets[0].dispatchEvent(new Event("open"));
+        await new Promise((r) => setTimeout(r, 10));
+        assert.deepEqual(forceRefreshArgs, [false]);
+
+        // Server rejects socket with 4401 -> triggers ensureSocket(true), which hits SIGN_IN_NETWORK!
+        tokenMode = "network-err";
+        sockets[0].readyState = FakeWS.CLOSED;
+        const close4401 = new Event("close");
+        close4401.code = 4401;
+        sockets[0].dispatchEvent(close4401);
+        await new Promise((r) => setTimeout(r, 10));
+        assert.deepEqual(forceRefreshArgs, [false, true], "4401 triggers forced token refresh");
+        assert.ok(client.reconnectTimer !== null, "SIGN_IN_NETWORK schedules delayed forced retry");
+
+        // Before the timer fires, network comes back ("online" wake event): MUST preserve forceRefresh=true!
+        tokenMode = "ok-2";
+        winTarget.dispatchEvent(new Event("online"));
+        await new Promise((r) => setTimeout(r, 10));
+        assert.deepEqual(forceRefreshArgs, [false, true, true], "browser wake must preserve forceRefresh=true from interrupted renewal");
+        assert.equal(sockets.length, 2);
+        sockets[1].readyState = FakeWS.OPEN;
+        sockets[1].dispatchEvent(new Event("open"));
+        await new Promise((r) => setTimeout(r, 10));
+
+        // Ordinary network drop after recovery must revert to forceRefresh=false, and 401 must clear timers & pause wake!
+        tokenMode = "401";
+        sockets[1].readyState = FakeWS.CLOSED;
+        const close1006 = new Event("close");
+        close1006.code = 1006;
+        sockets[1].dispatchEvent(close1006);
+        assert.ok(client.reconnectTimer !== null);
+        winTarget.dispatchEvent(new Event("online"));
+        await new Promise((r) => setTimeout(r, 10));
+        assert.equal(forceRefreshArgs[3], false, "ordinary wake reconnect uses forceRefresh=false");
+        assert.equal(client.authPaused, true, "401 sets authPaused=true");
+        assert.equal(client.reconnectTimer, null, "401 clears pending reconnectTimer");
+        assert.equal(unauthCalls, 1);
+
+        // Further wake events while authPaused=true do NOT call getAccessToken!
+        const lenBefore = forceRefreshArgs.length;
+        winTarget.dispatchEvent(new Event("online"));
+        await new Promise((r) => setTimeout(r, 10));
+        assert.equal(forceRefreshArgs.length, lenBefore, "wake while authPaused=true issues zero token calls");
+
+        unsub();
+        await client.stop();
+    } finally {
+        globalThis.document = prevDoc;
+        globalThis.window = prevWin;
+    }
+});
+
+test("Holistic B4: 1,000-call run merges in linear single pass, preserves === identity on tail stream, and invalidates on middle-call update", () => {
+    const baseState = createInitialState({ mode: "remote" });
+    const sessionId = "s-1000";
+    const calls = Array.from({ length: 1000 }, (_, i) => ({
+        id: `call-${i}`,
+        kind: "chat-call",
+        role: "activity",
+        category: "Tool",
+        title: `tool-${i}`,
+        text: `tool-${i}`,
+        status: "Done",
+        body: "ok",
+        createdAt: 1_000 + i,
+    }));
+    const buildState = (chatList) => ({
+        ...baseState,
+        sessions: {
+            ...baseState.sessions,
+            activeSessionId: sessionId,
+            byId: { [sessionId]: { sessionId, title: "Long Run", status: "running", updatedAt: 5_000 } },
+        },
+        history: {
+            bySessionId: new Map([[sessionId, { events: [], chat: chatList }]]),
+        },
+    });
+
+    const b1 = selectTranscriptBlocks(buildState([...calls, { id: "m1", role: "assistant", content: "A", streaming: true, createdAt: 9_000 }]));
+    const b2 = selectTranscriptBlocks(buildState([...calls, { id: "m1", role: "assistant", content: "AB", streaming: true, createdAt: 9_000 }]));
+    const run1 = b1.find((b) => b.type === "chatCallGroup");
+    const run2 = b2.find((b) => b.type === "chatCallGroup");
+    assert.equal(run1.calls.length, 1000);
+    assert.strictEqual(run1, run2, "1,000-call completed run keeps === identity across tail streaming");
+
+    // Mutate middle call #500 -> merged run must invalidate and reflect updated middle call!
+    const updatedCalls = calls.slice();
+    updatedCalls[500] = { ...updatedCalls[500], status: "Failed", error: "boom" };
+    const b3 = selectTranscriptBlocks(buildState([...updatedCalls, { id: "m1", role: "assistant", content: "ABC", streaming: true, createdAt: 9_000 }]));
+    const run3 = b3.find((b) => b.type === "chatCallGroup");
+    assert.notStrictEqual(run3, run2, "middle-call update invalidates run memo");
+    assert.equal(run3.calls.length, 1000);
+    assert.match(run3.calls[500].body, /boom/);
+});
+
 

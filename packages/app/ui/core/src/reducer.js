@@ -686,7 +686,37 @@ const SESSION_STATUS_FIELDS = new Set([
     "pendingQuestion", "waitReason", "waitKind", "signalWait", "pauseState", "error", "result",
 ]);
 
+const pendingQuestionOrigin = new WeakMap();
+
+export function getPendingQuestionOrigin(pendingQuestion) {
+    return pendingQuestion && typeof pendingQuestion === "object"
+        ? (pendingQuestionOrigin.get(pendingQuestion) || null)
+        : null;
+}
+
+function recordPendingQuestionOrigin(pendingQuestion, session) {
+    if (!pendingQuestion || typeof pendingQuestion !== "object") return;
+    if (pendingQuestionOrigin.has(pendingQuestion)) return;
+    pendingQuestionOrigin.set(pendingQuestion, {
+        statusVersion: sessionStatusVersion(session),
+        updatedAt: sessionUpdateTimestampMs(session),
+    });
+}
+
+function isProvablyNewerSessionTransition(referenceSession, nextSession) {
+    const refVersion = sessionStatusVersion(referenceSession);
+    const nextVersion = sessionStatusVersion(nextSession);
+    if (refVersion != null && nextVersion != null) return nextVersion > refVersion;
+    if (refVersion != null && nextVersion == null) return false;
+    const refAt = sessionUpdateTimestampMs(referenceSession);
+    const nextAt = sessionUpdateTimestampMs(nextSession);
+    return refAt > 0 && nextAt > 0 && nextAt > refAt;
+}
+
 function mergeDefinedSessionFields(previousSession = {}, nextSession = {}) {
+    if (previousSession?.pendingQuestion) {
+        recordPendingQuestionOrigin(previousSession.pendingQuestion, previousSession);
+    }
     let merged = previousSession || {};
     const preserveStatus = shouldPreserveSessionStatus(previousSession, nextSession);
     const previousVersion = sessionStatusVersion(previousSession);
@@ -708,6 +738,12 @@ function mergeDefinedSessionFields(previousSession = {}, nextSession = {}) {
             merged.pendingQuestion = null;
             continue;
         }
+        if (key === "pendingQuestion" && value && typeof value === "object") {
+            recordPendingQuestionOrigin(value, {
+                statusVersion: sessionStatusVersion(nextSession) ?? previousVersion,
+                updatedAt: sessionUpdateTimestampMs(nextSession) || sessionUpdateTimestampMs(previousSession),
+            });
+        }
         if (areStructuredValuesEqual(previousSession?.[key], value)) continue;
         if (merged === previousSession) {
             merged = { ...(previousSession || {}) };
@@ -719,6 +755,16 @@ function mergeDefinedSessionFields(previousSession = {}, nextSession = {}) {
         if (merged === previousSession) merged = { ...(previousSession || {}) };
         merged.waitKind = undefined;
         merged.signalWait = null;
+    }
+    if (!preserveStatus && nextSession?.pendingQuestion === undefined && merged.pendingQuestion
+        && nextSession?.status && nextSession.status !== "input_required") {
+        const origin = getPendingQuestionOrigin(merged.pendingQuestion) || previousSession;
+        if (TERMINAL_SESSION_STATUSES.has(nextSession.status)
+            || isProvablyNewerSessionTransition(origin, nextSession)
+            || isProvablyNewerSessionTransition(previousSession, nextSession)) {
+            if (merged === previousSession) merged = { ...(previousSession || {}) };
+            merged.pendingQuestion = null;
+        }
     }
     return merged;
 }
