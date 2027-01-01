@@ -72,7 +72,8 @@ describe.skipIf(!HAS_DB)("migrations (MG1–MG6)", () => {
             [names.schema]);
         assert.ok(trig.some((r) => r.tgname === "facts_touch"), "facts_touch trigger installed");
 
-        const { rows: g } = await pool.query(`SELECT 1 FROM ag_catalog.ag_graph WHERE name = $1`, [names.graph]);
+        const { rows: [{ reg }] } = await pool.query(`SELECT to_regclass('ag_catalog.ag_graph') AS reg`);
+        const g = reg ? (await pool.query(`SELECT 1 FROM ag_catalog.ag_graph WHERE name = $1`, [names.graph])).rows : [];
         assert.equal(g.length, 0, "facts migrations do not create the AGE graph");
 
         const { rows: idx } = await pool.query(
