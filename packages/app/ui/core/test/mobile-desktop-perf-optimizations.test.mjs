@@ -1909,4 +1909,6 @@ test("UX & Adversarial Swarm fixes: 23-theme MoA/Zen status >= 4.5:1, splitter >
     for (const sel of [".ps-agent-picker-search", ".ps-admin-add__field input", ".ps-modal :is(.ps-wh-input, .ps-wh-select, .ps-wh-textarea)", ".ps-link-input", ".ps-sandbox-field :is(input, select, textarea)"]) {
         assert.ok(indexCss.includes(sel), `Clay >=3:1 dialog input border rule covers ${sel}`);
     }
+    assert.ok(!/\.ps-chat-panel\s+\.ps-panel-bottom-sticky\s*\{\s*box-shadow:/s.test(indexCss), "no unconditional upward drop-shadow smudge on .ps-panel-bottom-sticky");
+    assert.match(indexCss, /\.ps-panel-bottom-sticky\s*\{\s*background:\s*transparent;\s*border-top-color:\s*transparent;\s*box-shadow:\s*none;/, "non-beveled themes render .ps-panel-bottom-sticky flush without cold box tint or shadow");
 });

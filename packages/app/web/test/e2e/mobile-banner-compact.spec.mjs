@@ -470,6 +470,14 @@ test("Option C desktop flush resets: Admin Console fits viewport without 8px bot
             expect(paneStyle.boxShadow).toBe("none");
             expect(paneStyle.seamBefore).toBe("none");
 
+            const footerStyle = await page.locator(".ps-chat-panel .ps-panel-bottom-sticky").first().evaluate((el) => {
+                const cs = getComputedStyle(el);
+                return { boxShadow: cs.boxShadow, backgroundColor: cs.backgroundColor, borderTopColor: cs.borderTopColor };
+            });
+            expect(footerStyle.boxShadow).toBe("none");
+            expect(footerStyle.backgroundColor).toBe("rgba(0, 0, 0, 0)");
+            expect(footerStyle.borderTopColor).toBe("rgba(0, 0, 0, 0)");
+
             // 2. Open right-hand Workflow/Canvas pane (.ps-artifact-pane) and verify 0px border & radius.
             const wfToggle = page.getByRole("button", { name: /Workflow|Canvas/i }).first();
             if (await wfToggle.count() > 0) {
