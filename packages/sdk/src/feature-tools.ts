@@ -1,4 +1,5 @@
 import { defineTool } from "@github/copilot-sdk";
+import { declareBuiltinToolIdentities } from "./identity-registry.js";
 import type { FeatureMutation, FeatureStore, FeatureViewer } from "./feature-store.js";
 
 export const FEATURE_OPERATION_SPECS = [
@@ -39,10 +40,15 @@ export function runFeatureStoreOperation(store: FeatureStore, spec: FeatureOpera
     if (spec.kind === "users") return store.users(viewer, args.query);
     return store.mutate(viewer, spec.scope, args as FeatureMutation, spec.kind === "unset", userId);
 }
-export function createFeatureTools(store: FeatureStore, resolveViewer: () => Promise<FeatureViewer>) {
+function createFeatureToolsUnscoped(store: FeatureStore, resolveViewer: () => Promise<FeatureViewer>) {
     return FEATURE_OPERATION_SPECS.map(spec => defineTool(spec.name, {
         description: spec.description,
         parameters: featureToolParameters(spec),
         handler: async (args: Record<string, any>) => JSON.stringify(await runFeatureStoreOperation(store, spec, await resolveViewer(), args)),
     }));
+}
+
+/** PilotSwarm built-ins: they run as the default identity, callable from it unless toolScopeOverrides says otherwise (identity-registry.ts). */
+export function createFeatureTools(...args: Parameters<typeof createFeatureToolsUnscoped>): ReturnType<typeof createFeatureToolsUnscoped> {
+    return declareBuiltinToolIdentities(createFeatureToolsUnscoped(...args));
 }

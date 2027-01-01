@@ -124,6 +124,7 @@ describe("a new Windows session starts in its owner's Windows folder", () => {
 
     beforeAll(async () => {
         env = createTestEnv("tsbx-win-start");
+        await env.ready();
         tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ps-win-start-")));
         roots = Object.fromEntries(["git", "home", "shared", "wintrial"].map((name) => [name, path.join(tmp, name)]));
         for (const root of Object.values(roots)) {

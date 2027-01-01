@@ -315,16 +315,19 @@ describe("Perf: Spawn", () => {
 
     it("Single Spawn", { timeout: TIMEOUT * 2 }, async () => {
         const env = createTestEnv("spawn-perf");
+        await env.ready();
         try { await measureSingleSpawn(env); } finally { await env.cleanup(); }
     });
 
     it("Sequential Spawns", { timeout: TIMEOUT * 3 }, async () => {
         const env = createTestEnv("spawn-perf");
+        await env.ready();
         try { await measureSequentialSpawns(env); } finally { await env.cleanup(); }
     });
 
     it("Same-Turn Fanout", { timeout: TIMEOUT * 3 }, async () => {
         const env = createTestEnv("spawn-perf");
+        await env.ready();
         try { await measureSameTurnFanout(env); } finally { await env.cleanup(); }
     });
 });

@@ -16,6 +16,7 @@ import { createCatalog } from "../helpers/cms-helpers.js";
 import { withClient } from "../helpers/local-workers.js";
 import { FilesystemArtifactStore, publishAgentPackageDir } from "../../src/index.ts";
 import { SKILL_FOLDER_CAPABILITY_NOTICE } from "../../src/skills.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const ALICE = { provider: "test", subject: "alice-issue-569", email: null, displayName: "Alice" };
@@ -164,7 +165,7 @@ describe("issue #569: load_skill returns the skill folder", () => {
             }, async (_client, worker) => {
                 stubCopilotClient(worker, env.sessionStateDir);
                 const sessionId = randomUUID();
-                await catalog.createSession(sessionId, { owner: ALICE, model: "fixture-provider:fixture-model" });
+                await catalog.createSession(sessionId, { owner: ALICE, model: "fixture-provider:fixture-model", ...rootBinding() });
                 const managed = await worker.sessionManager.getOrCreate(sessionId, {
                     model: "fixture-provider:fixture-model",
                 }, { turnIndex: 0 });
@@ -198,7 +199,7 @@ describe("issue #569: load_skill returns the skill folder", () => {
 
                 // I4: Restricted sessions without worker disk tools get no folder path
                 const excludedSessionId = randomUUID();
-                await catalog.createSession(excludedSessionId, { owner: ALICE, model: "fixture-provider:fixture-model" });
+                await catalog.createSession(excludedSessionId, { owner: ALICE, model: "fixture-provider:fixture-model", ...rootBinding() });
                 const excludedManaged = await worker.sessionManager.getOrCreate(excludedSessionId, {
                     model: "fixture-provider:fixture-model",
                     excludedTools: ["builtin:*"],
@@ -213,7 +214,7 @@ describe("issue #569: load_skill returns the skill folder", () => {
                 expect("notice" in excludedByRef).toBe(false);
 
                 const limitedSessionId = randomUUID();
-                await catalog.createSession(limitedSessionId, { owner: ALICE, model: "fixture-provider:fixture-model" });
+                await catalog.createSession(limitedSessionId, { owner: ALICE, model: "fixture-provider:fixture-model", ...rootBinding() });
                 const limitedManaged = await worker.sessionManager.getOrCreate(limitedSessionId, {
                     model: "fixture-provider:fixture-model",
                     workflowToolLimit: ["load_skill", "read_facts"],
@@ -313,7 +314,7 @@ describe("issue #569: load_skill returns the skill folder", () => {
 
                 // I2: Deployment plugin dir + inline skillDirectories
                 const aliceSessionId = randomUUID();
-                await catalog.createSession(aliceSessionId, { owner: ALICE, model: "fixture-provider:fixture-model" });
+                await catalog.createSession(aliceSessionId, { owner: ALICE, model: "fixture-provider:fixture-model", ...rootBinding() });
                 const aliceManaged = await worker.sessionManager.getOrCreate(aliceSessionId, {
                     model: "fixture-provider:fixture-model",
                 }, { turnIndex: 0 });
@@ -343,7 +344,7 @@ describe("issue #569: load_skill returns the skill folder", () => {
 
                 // I3: Bob cannot load Alice's user-scope skill or get its folder path
                 const bobSessionId = randomUUID();
-                await catalog.createSession(bobSessionId, { owner: BOB, model: "fixture-provider:fixture-model" });
+                await catalog.createSession(bobSessionId, { owner: BOB, model: "fixture-provider:fixture-model", ...rootBinding() });
                 const bobManaged = await worker.sessionManager.getOrCreate(bobSessionId, {
                     model: "fixture-provider:fixture-model",
                 }, { turnIndex: 0 });
@@ -495,7 +496,7 @@ describe("issue #569: load_skill returns the skill folder", () => {
 
                 // Package agent session with disk access
                 const sid1 = randomUUID();
-                await catalog.createSession(sid1, { owner: ALICE, model: "fixture-provider:fixture-model", agentId: "preloaded-runner" });
+                await catalog.createSession(sid1, { owner: ALICE, model: "fixture-provider:fixture-model", agentId: "preloaded-runner", ...rootBinding() });
                 await worker1.sessionManager.getOrCreate(sid1, {
                     model: "fixture-provider:fixture-model",
                     boundAgentName: "preloaded-runner",
@@ -508,7 +509,7 @@ describe("issue #569: load_skill returns the skill folder", () => {
 
                 // Deployment plugin agent session with disk access
                 const deploySid = randomUUID();
-                await catalog.createSession(deploySid, { owner: ALICE, model: "fixture-provider:fixture-model", agentId: "deploy-runner" });
+                await catalog.createSession(deploySid, { owner: ALICE, model: "fixture-provider:fixture-model", agentId: "deploy-runner", ...rootBinding() });
                 await worker1.sessionManager.getOrCreate(deploySid, {
                     model: "fixture-provider:fixture-model",
                     boundAgentName: "deploy-runner",
@@ -520,7 +521,7 @@ describe("issue #569: load_skill returns the skill folder", () => {
 
                 // Disk-restricted session bound to the same package agent omits the folder line
                 const blockedSid = randomUUID();
-                await catalog.createSession(blockedSid, { owner: ALICE, model: "fixture-provider:fixture-model", agentId: "preloaded-runner" });
+                await catalog.createSession(blockedSid, { owner: ALICE, model: "fixture-provider:fixture-model", agentId: "preloaded-runner", ...rootBinding() });
                 const blockedManaged = await worker1.sessionManager.getOrCreate(blockedSid, {
                     model: "fixture-provider:fixture-model",
                     boundAgentName: "preloaded-runner",
@@ -535,7 +536,7 @@ describe("issue #569: load_skill returns the skill folder", () => {
 
                 // Disk-restricted Base V2 session bound to deployment agent declaring Bob's shared skill must NOT leak Bob's skill
                 const foreignBlockedSid = randomUUID();
-                await catalog.createSession(foreignBlockedSid, { owner: ALICE, model: "fixture-provider:fixture-model", agentId: "deploy-foreign-decl" });
+                await catalog.createSession(foreignBlockedSid, { owner: ALICE, model: "fixture-provider:fixture-model", agentId: "deploy-foreign-decl", ...rootBinding() });
                 const foreignBlockedManaged = await worker1.sessionManager.getOrCreate(foreignBlockedSid, {
                     model: "fixture-provider:fixture-model",
                     boundAgentName: "deploy-foreign-decl",
@@ -562,7 +563,7 @@ describe("issue #569: load_skill returns the skill folder", () => {
                 const calls2 = [];
                 stubWithCapture(worker2, env.sessionStateDir, calls2);
                 const sid2 = randomUUID();
-                await catalog.createSession(sid2, { owner: ALICE, model: "fixture-provider:fixture-model", agentId: "preloaded-runner" });
+                await catalog.createSession(sid2, { owner: ALICE, model: "fixture-provider:fixture-model", agentId: "preloaded-runner", ...rootBinding() });
                 await worker2.sessionManager.getOrCreate(sid2, {
                     model: "fixture-provider:fixture-model",
                     boundAgentName: "preloaded-runner",

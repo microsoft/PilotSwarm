@@ -10,6 +10,7 @@ import { useSuiteEnv } from "../helpers/local-env.js";
 import { createCatalog } from "../helpers/cms-helpers.js";
 import { assert, assertEqual } from "../helpers/assertions.js";
 import { canvasTenSlotsMigration } from "../../src/migrations/canvas-ten-slots-0095.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 120_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -47,7 +48,7 @@ describe("migration 0095: ten canvas slots", () => {
         const catalog = await createCatalog(env);
         try {
             const sid = `ten-slots-${env.runId}`;
-            await catalog.createSession(sid, { model: "m" });
+            await catalog.createSession(sid, { model: "m", ...rootBinding() });
             assertEqual(await catalog.mintCanvasRev(sid, 10, 0), 1, "slot 10 is a canvas");
             let code = null;
             try {

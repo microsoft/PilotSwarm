@@ -7,7 +7,7 @@
  *   - session cleanup when a session is deleted
  */
 
-import { runFactsMigrations } from "./facts-migrator.js";
+import { verifyFactsStore } from "./store-lifecycle.js";
 
 export interface FactRecord {
     /**
@@ -630,7 +630,8 @@ export class PgFactStore implements FactStore {
 
     async initialize(): Promise<void> {
         if (this.initialized) return;
-        await runFactsMigrations(this.pool, this.sql.schema);
+        // Runtime never creates or migrates the facts store (store-lifecycle.ts): its exact history is checked read-only.
+        await verifyFactsStore(this.pool, this.sql.schema);
         this.initialized = true;
     }
 

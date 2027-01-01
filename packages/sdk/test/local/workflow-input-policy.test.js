@@ -40,6 +40,7 @@ import { parseTestFixtures } from "../../src/workflow/test-mode.ts";
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
 import { openWorkflowStore } from "../helpers/workflow-request-fixture.js";
 import { INTAKE_NATIVE_VARIANTS, INTAKE_NATIVE_TIMEOUT } from "../helpers/workflow-intake-native-fixture.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -142,7 +143,7 @@ describe("workflow agent states: lineage and the human-input chokepoints", () =>
         const h = await openWorkflowStore(getEnv());
         try {
             const P = randomUUID();
-            await h.catalog.createSession(P, {});
+            await h.catalog.createSession(P, { ...rootBinding() });
             const C = randomUUID();
             const { workflowSessionId: W, nodeExecutionId } = await agentStateOf(h, P, C);
             await h.catalog.createSession(C, { parentSessionId: W });
@@ -168,12 +169,12 @@ describe("workflow agent states: lineage and the human-input chokepoints", () =>
             // A cycle or a missing parent has no level.
             const X = randomUUID();
             const Y = randomUUID();
-            await h.catalog.createSession(X, {});
+            await h.catalog.createSession(X, { ...rootBinding() });
             await h.catalog.createSession(Y, { parentSessionId: X });
             await h.q("UPDATE SCHEMA.sessions SET parent_session_id = $2 WHERE session_id = $1", [X, Y]);
             expect(await h.store.readWorkflowLineage(X)).toEqual({ sessionId: X, level: null, hasWorkflow: false, agentRoot: null, deleted: false });
             const Z = randomUUID();
-            await h.catalog.createSession(Z, {});
+            await h.catalog.createSession(Z, { ...rootBinding() });
             await h.q("UPDATE SCHEMA.sessions SET parent_session_id = $2 WHERE session_id = $1", [Z, randomUUID()]);
             expect(await h.store.readWorkflowLineage(Z)).toEqual({ sessionId: Z, level: null, hasWorkflow: false, agentRoot: null, deleted: false });
         } finally {
@@ -190,7 +191,7 @@ describe("workflow agent states: lineage and the human-input chokepoints", () =>
         try {
             const owner = { provider: "test", subject: `input-${randomUUID()}` };
             const P = randomUUID();
-            await h.catalog.createSession(P, { owner });
+            await h.catalog.createSession(P, { owner, ...rootBinding() });
             const C = randomUUID();
             const { workflowSessionId: W } = await agentStateOf(h, P, C, owner);
             await h.catalog.createSession(C, { parentSessionId: W, owner });
@@ -254,7 +255,7 @@ describe.each(INTAKE_NATIVE_VARIANTS)("workflow agent states: a real native $ver
         await intakeNativeCase(getEnv(), "agent state child turn", script, {}, async h => {
             // The fixture's session becomes an agent state's child: a workflow of another parent admitted it.
             const P = randomUUID();
-            await h.catalog.createSession(P, {});
+            await h.catalog.createSession(P, { ...rootBinding() });
             const { nodeExecutionId, runId } = await agentStateOf(h, P, h.sessionId);
             await h.start();
             await h.until(({ history }) => history.some(event => event.kind === "QueueSubscribed"), "the session waits for its messages");
@@ -295,7 +296,7 @@ describe.each(INTAKE_NATIVE_VARIANTS)("workflow agent states: a real native $ver
         };
         await intakeNativeCase(getEnv(), "real-agent test child turn", script, {}, async h => {
             const P = randomUUID();
-            await h.catalog.createSession(P, {});
+            await h.catalog.createSession(P, { ...rootBinding() });
             const { nodeExecutionId, runId } = await realTestAgentStateOf(h, P, h.sessionId);
             await h.start();
             await h.until(({ history }) => history.some(event => event.kind === "QueueSubscribed"), "the session waits for its messages");

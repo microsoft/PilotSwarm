@@ -9,7 +9,7 @@ import { killProcessGroup, killProcessTree } from "../process-tree.js";
 import { errorText, ScriptAnswers, type RunScriptNodeResult, type ScriptToolCall, type WorkflowScriptState } from "./script-answers.js";
 import { ToolsSandboxError } from "../tools-sandbox.js";
 
-export { SCRIPT_NODE_MAX_TOOL_CALLS } from "./script-answers.js";
+export { failedToolResult, SCRIPT_NODE_MAX_TOOL_CALLS } from "./script-answers.js";
 export type { RunScriptNodeResult, ScriptResultSource, ScriptToolCall, ScriptToolCallRecord, WorkflowScriptState } from "./script-answers.js";
 
 export class WorkflowExecutionError extends Error {
@@ -209,16 +209,31 @@ async function __psPost(route, body) {
     if (!payload.ok) {
         const error = new Error(payload.error);
         if (typeof payload.code === "string") error.code = payload.code;
+        if (__psHasOwn(payload, "status")) error.status = payload.status;
+        if (__psHasOwn(payload, "result")) error.result = payload.result;
         if (payload.toolChange) error.toolChange = payload.toolChange;
         if (typeof payload.failureId === "string") __psApply(__psFailureSet, __psFailures, [error, payload.failureId]);
         throw error;
     }
     return payload.result;
 }
-async function callTool(name, args = {}) {
+async function callTool(name, args = {}, options = undefined) {
     if (typeof name !== "string") throw new TypeError("callTool needs a tool name string");
     if (args === null || typeof args !== "object" || __psIsArray(args)) throw new TypeError("arguments must be a JSON object");
-    return __psPost("/tool", '{"name":' + __psStringify(name) + ',"arguments":' + __psEncode(args, "arguments", 0) + "}");
+    let allowFailure = false;
+    let throwOnFailure = false;
+    if (options !== undefined) {
+        if (options === null || typeof options !== "object" || __psIsArray(options)) throw new TypeError("callTool options must be an object");
+        const value = options.allowFailure;
+        if (value !== undefined && typeof value !== "boolean") throw new TypeError("callTool options.allowFailure must be true or false");
+        allowFailure = value === true;
+        const throwValue = options.throwOnFailure;
+        if (throwValue !== undefined && typeof throwValue !== "boolean") throw new TypeError("callTool options.throwOnFailure must be true or false");
+        throwOnFailure = throwValue === true && !allowFailure;
+    }
+    return __psPost("/tool", '{"name":' + __psStringify(name) + ',"arguments":' + __psEncode(args, "arguments", 0)
+        + (allowFailure ? ',"allowFailure":true' : "")
+        + (throwOnFailure ? ',"throwOnFailure":true' : "") + "}");
 }
 function __psProblem(error) {
     // A script's trap or getter may throw anything, even an empty message;

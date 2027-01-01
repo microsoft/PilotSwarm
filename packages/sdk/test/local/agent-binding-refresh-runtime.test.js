@@ -6,6 +6,12 @@ import { randomUUID } from "node:crypto";
 import { SessionManager } from "../../src/session-manager.ts";
 import { ModelProviderRegistry } from "../../src/model-providers.ts";
 import { createNativeCopilotProvider } from "../helpers/native-copilot-provider.mjs";
+import { markPackageTool } from "../../src/identity-registry.ts";
+import { declarePackageToolRows } from "../helpers/tool-rows-src.js";
+
+// IDENT-MANIFEST: a tool or MCP method without an identity row is offered to nobody. Declare the rows a deployment declares.
+declarePackageToolRows("shared-package", "catalog", "search_catalog");
+declarePackageToolRows("pkg-startup", "load_v1", "load_v2");
 
 const MODEL = "gpt-5.6-terra";
 const systemPrompt = body => body.messages.filter(m => m.role === "system").map(m =>
@@ -36,10 +42,10 @@ describe("named-agent binding refresh (real Copilot SDK/CLI, scripted local infe
         };
         function publish(version, name, prompt) {
             lookup.analyst = { prompt, kind: "app-agent", packageId: "shared-package", packageScope: "shared", toolNames: [name] };
-            const tool = {
+            const tool = markPackageTool({
                 name, description: "Inspect the fixture catalog", parameters: { type: "object", properties: {} },
                 handler: async () => { executed.push(version); return `HANDLER_${version}`; },
-            };
+            }, "shared-package");
             manager.setToolRegistry(new Map([[name, tool]]), {
                 byPackage: new Map([["shared-package", new Map([[name, tool]])]]), staticNames: new Set(),
             });
@@ -120,10 +126,10 @@ describe("queued named startup across package republish (real Copilot SDK/CLI)",
         // before any worker creates the child SDK session.
         lookup.analyst = { ...lookup.analyst, prompt: "REPUBLISHED_DEFINITION",
             toolNames: preserved ? ["load_v1", "load_v2"] : ["load_v2"], initialRequiredTool: "load_v2" };
-        const exports = lookup.analyst.toolNames.map(name => ({ name,
+        const exports = lookup.analyst.toolNames.map(name => markPackageTool({ name,
             description: `Run ${name}`, parameters: { type: "object", properties: {} },
             handler: async () => { called.push(name); return `${name}_EXECUTED`; },
-        }));
+        }, "pkg-startup"));
         manager.setToolRegistry(new Map(exports.map(tool => [tool.name, tool])), {
             byPackage: new Map([["pkg-startup", new Map(exports.map(tool => [tool.name, tool]))]]), staticNames: new Set(),
         });

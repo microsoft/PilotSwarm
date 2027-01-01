@@ -3,9 +3,10 @@
  */
 
 import { describe, it } from "vitest";
-import { useSuiteEnv } from "../helpers/local-env.js";
+import { useSuiteEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { assert, assertEqual, assertGreaterOrEqual } from "../helpers/assertions.js";
 import { PgSessionCatalogProvider } from "../../src/index.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 180_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -31,6 +32,7 @@ async function directQuery(env, sql, params = []) {
 describe("CMS read bounds", () => {
     it("pages sessions by updated_at/session_id in bounded slices", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
 
         try {
@@ -38,7 +40,7 @@ describe("CMS read bounds", () => {
 
             const sessionIds = ["s-001", "s-002", "s-003", "s-004", "s-005"];
             for (const sessionId of sessionIds) {
-                await catalog.createSession(sessionId, { model: "gpt-5.4" });
+                await catalog.createSession(sessionId, { model: "gpt-5.4", ...rootBinding() });
             }
 
             await catalog.updateSession("s-001", { state: "running" });
@@ -67,13 +69,14 @@ describe("CMS read bounds", () => {
 
     it("clamps oversized latest-event reads in SQL", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
 
         try {
             await catalog.initialize();
 
             const sessionId = `events-${Date.now()}`;
-            await catalog.createSession(sessionId, { model: "gpt-5.4" });
+            await catalog.createSession(sessionId, { model: "gpt-5.4", ...rootBinding() });
             await directQuery(
                 env,
                 `INSERT INTO "${env.cmsSchema}".session_events (session_id, event_type, data, worker_node_id)
@@ -101,13 +104,14 @@ describe("CMS read bounds", () => {
 
     it("clamps oversized older-event reads in SQL", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
 
         try {
             await catalog.initialize();
 
             const sessionId = `events-before-${Date.now()}`;
-            await catalog.createSession(sessionId, { model: "gpt-5.4" });
+            await catalog.createSession(sessionId, { model: "gpt-5.4", ...rootBinding() });
             await directQuery(
                 env,
                 `INSERT INTO "${env.cmsSchema}".session_events (session_id, event_type, data, worker_node_id)
@@ -144,6 +148,7 @@ describe("CMS read bounds", () => {
 
     it("returns bounded top event emitter diagnostics", async () => {
         const env = getEnv();
+        await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
 
         try {
@@ -151,8 +156,8 @@ describe("CMS read bounds", () => {
 
             const sessionA = `emit-a-${Date.now()}`;
             const sessionB = `emit-b-${Date.now()}`;
-            await catalog.createSession(sessionA);
-            await catalog.createSession(sessionB);
+            await catalog.createSession(sessionA, { ...rootBinding() });
+            await catalog.createSession(sessionB, { ...rootBinding() });
 
             await catalog.recordEvents(sessionA, makeEvents(12, "tool"), "worker-hot");
             await catalog.recordEvents(sessionB, makeEvents(4, "tool"), "worker-cold");

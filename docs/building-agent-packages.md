@@ -304,7 +304,7 @@ export default {
 ## 6. MCP servers — `.mcp.json` + `mcp-servers/`
 
 `.mcp.json` maps server names to configs. Each server needs `command`
-(stdio) **or** `url` (http/sse):
+(stdio) **or** `url` (http; a legacy SSE server is not offered):
 
 ```json
 {
@@ -314,7 +314,7 @@ export default {
         "tools": ["*"]
     },
     "remote-api": {
-        "url": "https://mcp.example.com/sse"
+        "url": "https://mcp.example.com/mcp"
     }
 }
 ```
@@ -332,6 +332,11 @@ export default {
   with `use_package`. An MCP-only package needs no agent file. Activation
   remains subject to the session's actual identity and deployment policy;
   consulting an allowed agent's instructions never acquires its access.
+- A package server's methods are offered only with identity rows: the
+  deployment declares them per method under the server's canonical id
+  `pkg:<packageId>/<name>` (`declareMcpToolIdentities`). The SDK grants none
+  by name, and a package server never takes a deployment server's rows. A
+  `"tools"` list is transport configuration, not a grant.
 - A reference to a server the package does not define is a warning
   (`unknown_mcp_server`): it must exist in the deployment catalog, or the
   reference is dropped at load.

@@ -37,6 +37,7 @@ import { compileWorkflow } from "../../src/workflow/compiler.ts";
 import { WORKFLOW_HUMAN_INPUT_DENIED } from "../../src/workflow/input-policy.ts";
 import { WORKFLOW_CONTROLLER_VERSION, workflowLiveControllerInstanceId } from "../../src/workflow/runtime.ts";
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -120,7 +121,7 @@ describe("workflow: a person's workflow command (direct management client, inact
         try {
             const store = catalog.workflowStore();
             const parent = randomUUID();
-            await catalog.createSession(parent, { owner: PERSON });
+            await catalog.createSession(parent, { owner: PERSON, ...rootBinding() });
             const draft = await workflowOf(catalog, parent, YAML("person-draft"));
             // Reading: only a client that takes a person's commands says which ones the workflow takes.
             expect(Object.hasOwn(await plain.readWorkflow(draft.workflowSessionId), "personCommands")).toBe(false);
@@ -203,7 +204,7 @@ describe("workflow: a person's workflow command (direct management client, inact
         const mgmt = await commandsClient(env, {});
         try {
             const parent = randomUUID();
-            await catalog.createSession(parent, { owner: PERSON });
+            await catalog.createSession(parent, { owner: PERSON, ...rootBinding() });
             // Drafts made with the notification off (workflowOf), as spawn_workflow with notify_on_completion false makes them.
             const on = await workflowOf(catalog, parent, YAML("person-notify-on"));
             expect((await mgmt.readWorkflow(on.workflowSessionId)).definition.notifyOnCompletion).toBe(false);
@@ -236,7 +237,7 @@ describe("workflow: a person's workflow command (direct management client, inact
         try {
             const store = catalog.workflowStore();
             const parent = randomUUID();
-            await catalog.createSession(parent, { owner: PERSON });
+            await catalog.createSession(parent, { owner: PERSON, ...rootBinding() });
             // The container: a workflow of the person's agent whose agent state was admitted with its child C.
             const container = await workflowOf(catalog, parent, AGENT_YAML, { start: true,
                 controllerVersion: WORKFLOW_CONTROLLER_VERSION });

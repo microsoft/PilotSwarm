@@ -14,6 +14,7 @@ import { compileWorkflow } from "../../src/workflow/compiler.ts";
 import { WORKFLOW_CONTROLLER_VERSION, workflowLiveControllerInstanceId } from "../../src/workflow/runtime.ts";
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
 import { workflowAgentChildSessionId, workflowAgentSessionId } from "../../src/workflow/agent-ids.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -39,7 +40,7 @@ async function runOf(h) {
     const compiled = compileWorkflow(YAML);
     expect(compiled.valid, JSON.stringify(compiled.diagnostics)).toBe(true);
     const parent = randomUUID();
-    await h.catalog.createSession(parent, { owner: OWNER });
+    await h.catalog.createSession(parent, { owner: OWNER, ...rootBinding() });
     const workflowSessionId = randomUUID();
     const runId = randomUUID();
     expect(await h.catalog.createWorkflowSession(workflowSessionId, { parentSessionId: parent, owner: OWNER,

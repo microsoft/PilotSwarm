@@ -1,9 +1,11 @@
 import { requireWorkflowRerun, sendsWorkflowRerun, type ApiClient } from "pilotswarm-sdk/api";
+import type { ListBindableIdentitiesResult } from "../identity-registry.js";
 import {
     PilotSwarmWebOptions,
     createApiClientFromOptions,
     webModeUnsupported,
 } from "./api-connection.js";
+import { callNamedCreate, readSenderSelection } from "./named-create.js";
 import { createManagementOps, type ManagementOps } from "./generated-op-methods.js";
 import type { FeatureViewer, FeatureMutation, FeatureView, FeatureMutationResult } from "../feature-store.js";
 import type { MotdCreateInput, MotdViewer } from "../motd-store.js";
@@ -313,6 +315,51 @@ export class WebPilotSwarmManagementClient {
         throw webModeUnsupported("resolveCanvasShareTokenHash", "the share-token resolve is a server-internal door; tokens are validated only where the doors live");
     }
 
+    /** Identity bindings are a server-internal authz input — never a wire operation. */
+    getSessionIdentity(): never {
+        throw webModeUnsupported("getSessionIdentity", "identity bindings are checked server-side by the session access gate");
+    }
+
+    getSessionIdentities(): never {
+        throw webModeUnsupported("getSessionIdentities", "identity bindings are checked server-side by the session access gate");
+    }
+
+    getIdentityTokenRequest(): never {
+        throw webModeUnsupported("getIdentityTokenRequest", "token approval requests are read server-side by the portal (submitIdentityToken)");
+    }
+
+    writeIdentityTokenHandoff(): never {
+        throw webModeUnsupported("writeIdentityTokenHandoff", "the portal validates and seals the token server-side (submitIdentityToken)");
+    }
+
+    listOwnerIdentityTokens(): never {
+        throw webModeUnsupported("listOwnerIdentityTokens", "use the listIdentityTokens operation; the portal binds it to the signed-in owner");
+    }
+
+    listOwnerIdentityTokenRequests(): never {
+        throw webModeUnsupported("listOwnerIdentityTokenRequests", "use the listIdentityTokenRequests operation; the portal binds it to the signed-in owner");
+    }
+
+    listOwnerIdentityTokenWaiting(): never {
+        throw webModeUnsupported("listOwnerIdentityTokenWaiting", "use the listIdentityTokenRequests operation; the portal binds it to the signed-in owner");
+    }
+
+    clearIdentityTokenWaiting(): never {
+        throw webModeUnsupported("clearIdentityTokenWaiting", "the portal clears the flag when the owner sends the session a message");
+    }
+
+    revokeIdentityTokens(): never {
+        throw webModeUnsupported("revokeIdentityTokens", "use the revokeIdentityToken or revokeAllIdentityTokens operation");
+    }
+
+    sweepRevokedIdentityTokens(): never {
+        throw webModeUnsupported("sweepRevokedIdentityTokens", "the portal sweeps after a revoke");
+    }
+
+    getOwnerIdentityTokenRevokeStatus(): never {
+        throw webModeUnsupported("getOwnerIdentityTokenRevokeStatus", "use the getIdentityTokenRevokeStatus operation; the portal binds it to the signed-in owner");
+    }
+
     async getTopEventEmitters(opts: { since: Date; limit?: number }): Promise<any[]> {
         return this._api.call("getTopEventEmitters", { since: toIso(opts.since), limit: opts.limit });
     }
@@ -449,9 +496,19 @@ export class WebPilotSwarmManagementClient {
         return this._api.call("listCreatableWorkflows", {});
     }
 
+    /**
+     * The identities the signed-in caller may bind a new session to (display only; create checks again). The server
+     * binds the bearer's principal: a principal argument is never sent.
+     */
+    async listBindableIdentities(_principal?: unknown, _ctx?: unknown): Promise<ListBindableIdentitiesResult> {
+        return this._api.call("listBindableIdentities", {});
+    }
+
     /** Phase 4: create a coordinating session for a package Workflow Definition (createSessionForWorkflow, session:create). */
-    async createSessionForWorkflow(ref: string, options: { model?: string; reasoningEffort?: string; contextTier?: string; groupId?: string | null; visibility?: string | null; originatingSessionId?: string | null; toolsSandbox?: import("../tools-sandbox.js").ToolsSandboxSelection } = {}): Promise<any> {
-        return this._api.call("createSessionForWorkflow", {
+    async createSessionForWorkflow(ref: string, options: { model?: string; reasoningEffort?: string; contextTier?: string; groupId?: string | null; visibility?: string | null; originatingSessionId?: string | null; toolsSandbox?: import("../tools-sandbox.js").ToolsSandboxSelection; identity?: string; /** @deprecated Use identity. */ identityId?: string } = {}): Promise<any> {
+        // START-ID: an explicit name only on the named operation (one request, echo checked); omission only on the ordinary one.
+        const { identityId: identity } = readSenderSelection(options);
+        const body = {
             ref,
             ...(options.model !== undefined ? { model: options.model } : {}),
             ...(options.reasoningEffort !== undefined ? { reasoningEffort: options.reasoningEffort } : {}),
@@ -460,7 +517,10 @@ export class WebPilotSwarmManagementClient {
             ...(options.visibility !== undefined ? { visibility: options.visibility } : {}),
             ...(typeof options.originatingSessionId === "string" ? { originatingSessionId: options.originatingSessionId } : {}),
             ...(options.toolsSandbox !== undefined ? { toolsSandbox: options.toolsSandbox } : {}),
-        });
+        };
+        return identity !== undefined
+            ? callNamedCreate(() => this._api.call("createSessionForWorkflowWithIdentity", { ...body, identity }), identity)
+            : this._api.call("createSessionForWorkflow", body);
     }
 
     /** Phase 4: read Workflow skills packaged with this deployment (readWorkflowSkills, authed). */
@@ -785,6 +845,10 @@ export class WebPilotSwarmManagementClient {
 
     async listAgentWorkerState(): Promise<any[]> {
         return this.ops.listAgentWorkerState();
+    }
+
+    async readRunAsMeEligibility(): Promise<unknown | null> {
+        throw webModeUnsupported("readRunAsMeEligibility", "the portal reads the published snapshot server-side; each creatable agent row carries its runAsMe state");
     }
 
     async listWorkers(): Promise<any[]> {
@@ -1431,6 +1495,10 @@ export class WebPilotSwarmManagementClient {
 
     listSessionsVisible(): never {
         throw webModeUnsupported("listSessionsVisible", "listSessions is already viewer-scoped by the server in web mode");
+    }
+
+    getSessionIdentityFeatures(): never {
+        throw webModeUnsupported("getSessionIdentityFeatures", "the portal resolves a session's identity policy server-side");
     }
 
     recordAuthzAudit(): never {

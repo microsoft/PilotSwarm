@@ -96,7 +96,8 @@ describe("session group placement migration (0034 backfill)", () => {
         const { default: pg } = await import("pg");
         pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
 
-        const migrations = CMS_MIGRATIONS(SCHEMA);
+        // Rows written before the identity migrations: the one-time upgrade binds them to the default, as the catalog does.
+        const migrations = CMS_MIGRATIONS(SCHEMA, { identityUpgrade: { identity: "default" } });
         const cutoff = migrations.findIndex((m) => m.version === "0034");
         expect(cutoff).toBeGreaterThan(0);
         await runMigrations(pool, SCHEMA, migrations.slice(0, cutoff), CMS_LOCK_SEED);
@@ -187,7 +188,8 @@ describe("session group placement migration (0034 backfill)", () => {
     });
 
     it("re-running the migration list is idempotent, including a forced 0034 re-apply", async () => {
-        const migrations = CMS_MIGRATIONS(SCHEMA);
+        // Rows written before the identity migrations: the one-time upgrade binds them to the default, as the catalog does.
+        const migrations = CMS_MIGRATIONS(SCHEMA, { identityUpgrade: { identity: "default" } });
 
         // Plain second run: 0034 already recorded, nothing re-executes.
         await runMigrations(pool, SCHEMA, migrations, CMS_LOCK_SEED);

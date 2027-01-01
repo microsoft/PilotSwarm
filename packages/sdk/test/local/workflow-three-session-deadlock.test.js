@@ -28,6 +28,7 @@ import { describe, it, expect } from "vitest";
 import pg from "pg";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { openWorkflowStore } from "../helpers/workflow-request-fixture.js";
+import { defaultRootIdentity } from "../helpers/root-identity-sql.mjs";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 180_000;
@@ -58,7 +59,7 @@ describe("FB-028: three ordinary sessions can form a lock cycle with no hand-ove
             // Three ordinary rows are enough: the cycle is about row locks and their order, not Workflow state.
             for (const id of [W1, X, A]) {
                 await pool.query(
-                    `INSERT INTO ${sessions} (session_id, state) VALUES ($1, 'running') ON CONFLICT (session_id) DO NOTHING`, [id]);
+                    `INSERT INTO ${sessions} (session_id, state) SELECT $1, 'running' FROM ${defaultRootIdentity("$1")} ON CONFLICT (session_id) DO NOTHING`, [id]);
             }
             const present = await pool.query(`SELECT count(*)::int AS n FROM ${sessions} WHERE session_id = ANY($1::text[])`, [[W1, X, A]]);
             expect(present.rows[0].n, "all three rows exist, so every lock below really takes one").toBe(3);

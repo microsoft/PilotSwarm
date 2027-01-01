@@ -72,11 +72,12 @@ describe("SessionManager session lock", () => {
 
         try {
             const first = harness.manager.getOrCreate(sessionId, { toolNames: [] }, { turnIndex: 1 });
-            await Promise.resolve();
-            expect(harness.fakeClient.resumeCalls.length).toBe(1);
+            // Opening a session takes several asynchronous steps before the CLI resume, so wait until it is reached.
+            await vi.waitFor(() => expect(harness.fakeClient.resumeCalls.length).toBe(1));
 
             const second = harness.manager.getOrCreate(sessionId, { toolNames: [] }, { turnIndex: 1 });
-            await Promise.resolve();
+            // Give the second open the time an unserialized one needs to reach its own resume.
+            await new Promise((resolve) => setTimeout(resolve, 100));
             expect(harness.fakeClient.resumeCalls.length).toBe(1);
 
             releaseResume();

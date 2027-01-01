@@ -12,6 +12,7 @@
  * @internal
  */
 
+import { declareBuiltinToolIdentities } from "./identity-registry.js";
 import { defineTool } from "@github/copilot-sdk";
 import type { SessionCatalog } from "./cms.js";
 import type { FactStore } from "./facts-store.js";
@@ -25,7 +26,7 @@ import { SWEEPER_ENDED_SESSION_STATES } from "./workflow/store.js";
  * Call this after the worker has initialized the catalog and duroxide provider,
  * then register the returned tools via `worker.registerTools(tools)`.
  */
-export function createSweeperTools(opts: {
+function createSweeperToolsUnscoped(opts: {
     catalog: SessionCatalog;
     duroxideClient: any;
     factStore?: FactStore | null;
@@ -699,4 +700,9 @@ export function createSweeperTools(opts: {
     });
 
     return [scanTool, cleanupTool, pruneTool, statsTool];
+}
+
+/** PilotSwarm built-ins: they run as the default identity, callable from it unless toolScopeOverrides says otherwise (identity-registry.ts). */
+export function createSweeperTools(...args: Parameters<typeof createSweeperToolsUnscoped>): ReturnType<typeof createSweeperToolsUnscoped> {
+    return declareBuiltinToolIdentities(createSweeperToolsUnscoped(...args));
 }

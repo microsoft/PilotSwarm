@@ -22,6 +22,10 @@ import {
 } from "../helpers/cms-helpers.js";
 import { ONEWORD_CONFIG } from "../helpers/fixtures.js";
 import { answersFor, useScriptedModel } from "../helpers/scripted-suite.mjs";
+import { declareToolRows } from "../helpers/tool-rows-src.js";
+
+// A deployment tool without an identity row is offered to nobody.
+declareToolRows("reliability_add");
 
 const TIMEOUT = 180_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -47,6 +51,7 @@ function makeWorker(env, nodeId) {
         githubToken: process.env.GITHUB_TOKEN,
         duroxideSchema: env.duroxideSchema,
         cmsSchema: env.cmsSchema,
+        factsSchema: env.factsSchema,
         sessionStateDir: env.sessionStateDir,
         workerNodeId: nodeId,
         disableManagementAgents: true,
@@ -58,6 +63,7 @@ function makeClient(env) {
         store: env.store,
         duroxideSchema: env.duroxideSchema,
         cmsSchema: env.cmsSchema,
+        factsSchema: env.factsSchema,
     });
 }
 

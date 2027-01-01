@@ -12,6 +12,7 @@ import { authenticateToken } from "../../../app/web/auth/index.js";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { fileURLToPath } from "node:url";
+import { rootBinding } from "../helpers/identity-root.mjs";
 
 const ALICE = { provider: "dev", subject: "alice", email: "alice@dev.local", displayName: "Alice" };
 const ADMIN = { provider: "dev", subject: "admin", email: "admin@dev.local", displayName: "Admin" };
@@ -34,6 +35,7 @@ describe("admin-scope catalog and portal integration", () => {
     const call = (method, params = {}, who = ADMIN, role = "admin") => runtime.call(method, params, auth(who, role));
     beforeAll(async () => {
         env = createTestEnv("admin_scope");
+        await env.ready();
         for (const [key, value] of Object.entries({
             PILOTSWARM_CMS_SCHEMA: env.cmsSchema, PILOTSWARM_DUROXIDE_SCHEMA: env.duroxideSchema,
             PILOTSWARM_FACTS_SCHEMA: env.factsSchema, HORIZON_FACTS_SCHEMA: env.factsSchema,
@@ -55,7 +57,7 @@ describe("admin-scope catalog and portal integration", () => {
             ["own", { owner: ADMIN }],
             ["shared", { owner: ALICE, visibility: "shared_read" }],
             ["system", { isSystem: true }],
-        ]) await catalog.createSession(id, { model: "test:model", ...opts });
+        ]) await catalog.createSession(id, { model: "test:model", ...opts, ...(opts.parentSessionId ? {} : rootBinding()) });
         await catalog.updateSession("foreign", { title: CANARY });
         adminId = await catalog.providers.lookupUserId(ADMIN);
         aliceId = await catalog.providers.lookupUserId(ALICE);
@@ -260,7 +262,7 @@ describe("admin-scope catalog and portal integration", () => {
         }
     });
 
-    it("ordinary and recurring admin agents receive the same restrictions, with one batch list check", async () => {
+    it("ordinary and recurring admin agents receive the same restrictions, with constant batch list checks", async () => {
         const viewer = { ...ADMIN, isAdmin: true, isSystemPrincipal: false, adminScope: "cluster" };
         const tools = createInspectTools({ catalog, sessionId: "own", agentIdentity: "agent-manager", resolveViewer: () => viewer });
         expect(await tools.find((t) => t.name === "read_session_info").handler({ session_id: "foreign" })).toHaveProperty("error");
@@ -269,11 +271,13 @@ describe("admin-scope catalog and portal integration", () => {
         catalog.pool.query = (...args) => { calls++; return original(...args); };
         try {
             expect((await catalog.filterVisibleSessionIds(["foreign", "child", "own", "shared", "system"], ADMIN, true)).sort()).toEqual(["own", "shared", "system"]);
-            expect(calls).toBe(1);
+            // One batch for visibility and one that hides private identities' sessions: never one per row.
+            expect(calls).toBe(2);
             calls = 0;
             const listed = await tools.find((t) => t.name === "list_all_sessions").handler({});
             expect(listed.sessions.map((s) => s.sessionId).sort()).toEqual(["own", "shared", "system"]);
-            expect(calls).toBe(1, "authorized paged listing has no per-row authorization queries");
+            // The page, then the two constant checks above, whatever the number of rows.
+            expect(calls).toBe(3, "authorized paged listing has no per-row authorization queries");
         } finally { catalog.pool.query = original; }
         const packages = createAgentManagerTools({ catalog, sessionId: "own", resolveViewer: async () => viewer });
         expect(JSON.stringify(await packages.find((t) => t.name === "list_agent_packages").handler({}))).not.toContain("private-kit");

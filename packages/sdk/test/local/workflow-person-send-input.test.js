@@ -19,6 +19,7 @@ import { readWorkflowView } from "../../src/workflow/tools.ts";
 import { registerWorkflow, WORKFLOW_CONTROLLER_VERSION, workflowLiveControllerInstanceId } from "../../src/workflow/runtime.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
 import { canonicalJson, sha256Hex } from "../../src/workflow/json.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -252,7 +253,7 @@ describe("workflow: person typed input (store, service, human-commands)", () => 
         try {
             const store = catalog.workflowStore();
             const parent = randomUUID();
-            await catalog.createSession(parent, { owner: { provider: "entra", subject: "user-1" } });
+            await catalog.createSession(parent, { owner: { provider: "entra", subject: "user-1" }, ...rootBinding() });
             const { workflowSessionId, runId } = await createPublishedRun(catalog, parent, OPEN_RECEIVE_YAML, {
                 inputsText: canonicalJson({ ticketId: "T-0" }),
             });
@@ -276,7 +277,7 @@ describe("workflow: person typed input (store, service, human-commands)", () => 
         const h = await runtimeHarness(env);
         try {
             const parent = randomUUID();
-            await h.catalog.createSession(parent, { owner: { provider: "entra", subject: "user-1", displayName: "Ada Lovelace" } });
+            await h.catalog.createSession(parent, { owner: { provider: "entra", subject: "user-1", displayName: "Ada Lovelace" }, ...rootBinding() });
             // 1. Immediate claim while waiting at correlated receive.
             const created = (await createWorkflow(h.host, {
                 workflowSessionId: randomUUID(), parentSessionId: parent, yaml: OPEN_RECEIVE_YAML, actor: SYSTEM_ACTOR,
@@ -391,7 +392,7 @@ describe("workflow: person typed input (store, service, human-commands)", () => 
             const store = catalog.workflowStore();
             const host = { catalog, store, duroxideClient: { enqueueEvent: async () => {} } };
             const parent = randomUUID();
-            await catalog.createSession(parent, { owner: { provider: "entra", subject: "user-1" } });
+            await catalog.createSession(parent, { owner: { provider: "entra", subject: "user-1" }, ...rootBinding() });
 
             // Contract only on from: parent receive -> 409 UNSUPPORTED_CONTRACT.
             const parentOnly = await createPublishedRun(catalog, parent, PARENT_ONLY_YAML);
@@ -446,7 +447,7 @@ describe("workflow: person typed input (store, service, human-commands)", () => 
             const store = catalog.workflowStore();
             const host = { catalog, store, duroxideClient: { enqueueEvent: async () => {} } };
             const parent = randomUUID();
-            await catalog.createSession(parent, { owner: { provider: "entra", subject: "user-1" } });
+            await catalog.createSession(parent, { owner: { provider: "entra", subject: "user-1" }, ...rootBinding() });
 
             // Race 1: person send vs enterNode(receive) — message claimed exactly once.
             const wf1 = await createPublishedRun(catalog, parent, OPEN_RECEIVE_YAML, {
@@ -509,7 +510,7 @@ describe("workflow: person typed input (store, service, human-commands)", () => 
             const store = catalog.workflowStore();
             const baseHost = { catalog, store, duroxideClient: { enqueueEvent: async () => {} } };
             const parent = randomUUID();
-            await catalog.createSession(parent, { owner: { provider: "entra", subject: "user-1" } });
+            await catalog.createSession(parent, { owner: { provider: "entra", subject: "user-1" }, ...rootBinding() });
 
             const wf = await createPublishedRun(catalog, parent, CHILD_ENDED_YAML);
             const send = (input, opts = {}) => sendWorkflowInputForPerson(input, {
@@ -604,7 +605,7 @@ describe("workflow: person typed input (store, service, human-commands)", () => 
         try {
             const store = catalog.workflowStore();
             const parent = randomUUID();
-            await catalog.createSession(parent, { owner: { provider: "entra", subject: "user-1" } });
+            await catalog.createSession(parent, { owner: { provider: "entra", subject: "user-1" }, ...rootBinding() });
             const wf = await createPublishedRun(catalog, parent, OPEN_RECEIVE_YAML, {
                 inputsText: canonicalJson({ ticketId: "MGMT-1" }),
             });

@@ -16,6 +16,7 @@ import { SYSTEM_OWNER_KEY, isSessionListed, ownerKeyForOwner, selectSessionRows 
 import { systemSessionSortOrder } from "./system-titles.js";
 import { createMotdState, createMotdAdminState, canReadMotd, motdPrincipal } from "./motd.js";
 import { positiveEventSeq } from "./canvas-actions.js";
+import { identitySelectable } from "./identity-ui.js";
 import {
     normalizeWorkflowPanelHeights, normalizeWorkflowPanelWidths, selectWorkflowTabContext, WORKFLOW_SIDE_TAB, workflowAncestorOf, workflowDefinitionName, workflowNodeStateOfSession, workflowOwnerId,
     workflowSelectionTarget,
@@ -1526,6 +1527,39 @@ function baseReducer(state, action) {
                 ui: {
                     ...state.ui,
                     statusText: action.text,
+                    // The server's refusal code, kept for diagnostics next to the plain text.
+                    statusCode: action.code ?? null,
+                },
+            };
+
+        case "ui/modalIdentity": {
+            // The Identity picker: only an identity the highlighted row may use can be chosen.
+            const modal = state.ui.modal;
+            if (!modal || modal.type !== "sessionAgentPicker" || !modal.identity) return state;
+            if (!identitySelectable(modal.identity, modal.items?.[modal.selectedIndex], action.identityId)) return state;
+            return {
+                ...state,
+                ui: { ...state.ui, modal: { ...modal, identity: { ...modal.identity, selectedId: action.identityId } } },
+            };
+        }
+
+        case "ui/modalIdentityState": {
+            // The Identity section's load: a start (open or Retry) takes a new sequence; a result lands only on the
+            // load it answers, so a late answer never overwrites a newer Retry or another picker.
+            const modal = state.ui.modal;
+            const next = action.identity;
+            if (!modal || modal.type !== "sessionAgentPicker" || !modal.identity || !next) return state;
+            if (!action.start && next.seq !== modal.identity.seq) return state;
+            return { ...state, ui: { ...state.ui, modal: { ...modal, identity: next } } };
+        }
+
+        case "identities/bindable":
+            return {
+                ...state,
+                bindableIdentities: {
+                    ...state.bindableIdentities,
+                    ...(Array.isArray(action.items) ? { items: action.items, fetchedAt: Date.now() } : {}),
+                    error: action.error ?? null,
                 },
             };
 
@@ -2132,6 +2166,7 @@ function baseReducer(state, action) {
             }
             const nextIndex = Math.max(0, Math.min(action.index ?? 0, modal.items.length - 1));
             const previewThemeId = modal.type === "themePicker" ? modal.items[nextIndex]?.id : null;
+            // The chosen identity never changes with the row: a row that cannot use it shows why (identityPickerView).
             return {
                 ...state,
                 ui: {
@@ -4246,8 +4281,9 @@ function baseReducer(state, action) {
             };
         }
         case "admin/section": {
-            const section = ["providers", "sandboxes", "packages", "workers", "features", "appearance", "webhooks", "motd", "ghcp"].includes(action.section) ? action.section : "ghcp";
+            const section = ["providers", "sandboxes", "packages", "workers", "features", "appearance", "webhooks", "motd", "connected", "ghcp"].includes(action.section) ? action.section : "ghcp";
             if (section === "motd" && !canReadMotd(state)) return state;
+            if (section === "connected" && state.admin?.connectedSessions?.available !== true) return state;
             return { ...state, admin: { ...state.admin, section } };
         }
         case "admin/sandboxes/patch": {
@@ -4283,6 +4319,14 @@ function baseReducer(state, action) {
                 },
             };
         }
+        case "identityApprovals/queue":
+            return { ...state, identityApprovals: { ...state.identityApprovals, queue: Array.isArray(action.queue) ? action.queue : [] } };
+        case "identityApprovals/parked":
+            return { ...state, identityApprovals: { ...state.identityApprovals, parked: Array.isArray(action.parked) ? action.parked : [] } };
+        case "identityApprovals/waiting":
+            return { ...state, identityApprovals: { ...state.identityApprovals, waiting: Array.isArray(action.waiting) ? action.waiting : [] } };
+        case "admin/connectedSessions":
+            return { ...state, admin: { ...state.admin, connectedSessions: { ...state.admin?.connectedSessions, ...action.patch } } };
         case "motd/patch":
             return { ...state, motd: { ...state.motd, ...action.patch } };
         case "motd/dismiss": {
@@ -4829,6 +4873,17 @@ function baseReducer(state, action) {
         case "ui/workflowTestMode": {
             const on = action.on === true;
             return state.ui.workflowTestMode === on ? state : { ...state, ui: { ...state.ui, workflowTestMode: on } };
+        }
+
+        // The server's word on which identities run owner-bound canvas scripts (bootstrap userSessions.canvasScriptIdentities):
+        // only non-empty string ids count; anything else is none.
+        case "ui/canvasScriptIdentities": {
+            const ids = Array.isArray(action.ids)
+                ? [...new Set(action.ids.filter((id) => typeof id === "string" && id !== ""))].sort()
+                : [];
+            const current = Array.isArray(state.ui.canvasScriptIdentities) ? state.ui.canvasScriptIdentities : [];
+            return current.length === ids.length && current.every((id, i) => id === ids[i])
+                ? state : { ...state, ui: { ...state.ui, canvasScriptIdentities: ids } };
         }
 
         case "ui/workflowDecision": {

@@ -4,7 +4,7 @@ import { z } from "zod";
 import { compileWorkflow, scriptToolRequirements, workflowTestModeFromEnv } from "pilotswarm-sdk";
 import { sessionIdShape } from "../session-id.js";
 import type { ServerContext } from "../context.js";
-import { cacheSessionHandle } from "./sessions.js";
+import { cacheSessionHandle, createWithheld, identityCreateResult, identitySelectorShape, readIdentityForCreate } from "./sessions.js";
 import { resolveDirectModeOwner, toolsSandboxSelectionZod } from "./tools-sandbox.js";
 import { jsonResult, errorResult, withToolErrors, type ToolResult } from "../util/respond.js";
 
@@ -288,7 +288,8 @@ export function registerWorkflowTools(server: McpServer, ctx: ServerContext): vo
                 + "call workflow_definition start with name: '<package>/<name>' and inputs on the returned session. "
                 + "Attaches the exact prepared package version, sets the session title, and sends a bootstrap kickoff message. "
                 + "Non-idempotent: calling twice creates two sessions.",
-            inputSchema: {
+            // Passthrough, as create_session: the identity selector is read on the arguments as they arrived.
+            inputSchema: z.object({
                 ref: z.string().min(1).describe("Package Workflow reference '<package>/<name>' from list_creatable_workflows"),
                 model: z.string().optional().describe("Optional qualified provider:model override for the coordinating session"),
                 reasoning_effort: z.string().optional().describe("Optional reasoning effort (low, medium, high, xhigh, max)"),
@@ -296,11 +297,15 @@ export function registerWorkflowTools(server: McpServer, ctx: ServerContext): vo
                 group_id: z.string().optional().describe("Optional viewer session group ID to place the created session into"),
                 originating_session_id: z.string().optional()
                     .describe("When proxied for an agent session, that session's ID; refused inside a Workflow (403 WORKFLOW_DEFINITION_TOOLS_REFUSED)"),
+                ...identitySelectorShape,
                 toolsSandbox: toolsSandboxSelectionZod().optional(),
-            },
+            }).passthrough(),
         },
-        withToolErrors(async ({ ref, model, reasoning_effort, context_tier, group_id, originating_session_id, toolsSandbox }) => {
+        withToolErrors(async (args) => {
+            const { ref, model, reasoning_effort, context_tier, group_id, originating_session_id, toolsSandbox } = args;
             try {
+                const selected = await readIdentityForCreate(ctx, args);
+                if ("refused" in selected) return selected.refused;
                 const originatingSessionId = ctx.originatingSessionId ?? originating_session_id;
                 if (originatingSessionId !== undefined && isOlderPortalWithoutPhase4Definitions(ctx)) {
                     return errorResult(
@@ -310,15 +315,20 @@ export function registerWorkflowTools(server: McpServer, ctx: ServerContext): vo
                 }
                 const directOwner = !ctx.webMode && toolsSandbox !== undefined ? resolveDirectModeOwner(ctx) : undefined;
                 const created = await ctx.mgmt.createSessionForWorkflow(ref, {
+                    ...selected.identity,
                     ...(model !== undefined ? { model } : {}),
                     ...(reasoning_effort !== undefined ? { reasoningEffort: reasoning_effort } : {}),
                     ...(context_tier !== undefined ? { contextTier: context_tier } : {}),
                     ...(group_id !== undefined ? { groupId: group_id } : {}),
                     ...(directOwner ? { owner: directOwner } : {}),
                     ...(originatingSessionId !== undefined ? { originatingSessionId } : {}),
+                    // Direct mode names the MCP surface to the writer: MCP never binds an owner-bound identity. Web mode
+                    // goes through the portal, which stamps the verified caller's own context.
                     ...(toolsSandbox !== undefined ? { toolsSandbox: toolsSandbox as any } : {}),
-                    ...(!ctx.webMode ? { client: ctx.client, onSession: (s) => cacheSessionHandle(s) } : {}),
+                    ...(!ctx.webMode ? { client: ctx.client, onSession: (s) => cacheSessionHandle(ctx, s),
+                        identityBindContext: { surface: "mcp" as const, route: "workflow" as const } } : {}),
                 });
+                if (!(await selected.callerHolds())) return createWithheld(["create"]);
                 const createdSandbox = (created as any)?.toolsSandbox ?? null;
                 if (toolsSandbox !== undefined && !createdSandbox) {
                     // Clean up any session returned without its pinned binding.
@@ -341,6 +351,8 @@ export function registerWorkflowTools(server: McpServer, ctx: ServerContext): vo
                     kickoff_sent: true,
                 });
             } catch (err: unknown) {
+                const bound = await identityCreateResult(ctx, err);
+                if (bound) return bound;
                 return refusal(err);
             }
         }),

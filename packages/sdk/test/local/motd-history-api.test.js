@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import express from "express";
@@ -15,6 +16,7 @@ describe.skipIf(!url)("authenticated MoTD history through HTTP and the real CMS 
         const pool = new pg.Pool({ connectionString: url });
         let catalog, server;
         try {
+            await ensureTestCatalogSchema(schema, { store: url });
             catalog = await PgSessionCatalog.create(url, schema); await catalog.initialize();
             const admin = { principal: { provider: "test", subject: "admin" }, isAdmin: true };
             const previous = await catalog.motds.create(admin, { fromAt: "2020-01-01T00:00:00Z", toAt: "2090-01-01T00:00:00Z",

@@ -20,6 +20,10 @@ import { createNativeCopilotProvider } from "../helpers/native-copilot-provider.
 import { copilotRuntimeChildPids } from "../helpers/kill-harness.js";
 import { makeRunTurnHarness } from "../helpers/run-turn-activity-harness.mjs";
 import { makeSessionLayout } from "../helpers/snapshot-conformance.js";
+// IDENT-MANIFEST: a deployment tool without an identity row is offered to nobody (TOOL_UNDECLARED). The fixture declares
+// the rows its deployment would and binds them to its registered inventory, as a worker does at start.
+import { declareToolIdentity, resetIdentityRegistryForTests, sealIdentityRegistry, validateToolIdentityDeclarations } from "../../src/identity-registry.ts";
+import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../src/builtin-tool-names.ts";
 
 const OWNER = { provider: "test", subject: "composition-rebuild" };
 const context = { traceInfo() {}, isCancelled: () => false, orchestrationVersion: DURABLE_SESSION_LATEST_VERSION };
@@ -32,6 +36,7 @@ async function withParent(run, { lineage = null, limit = null, row = {}, storeFa
         toolNames: ["allowed_tool", "blocked_tool"], toolCeiling: ["allowed_tool"] };
     const handlers = new Map();
     const catalog = {
+        getSessionIdentity: async id => ({ mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" }),
         getSession: async id => ({ sessionId: id, owner: OWNER, parentSessionId: null, isSystem: false,
             currentIteration: 0, transcriptEpoch: 0, ...row }),
         getSessionCreationConfig: async () => config,
@@ -65,6 +70,11 @@ async function withParent(run, { lineage = null, limit = null, row = {}, storeFa
         }] }),
     }, join(home, stateDirName));
     manager.setToolRegistry(new Map(tools), { staticNames: new Set(tools.map(([name]) => name)) });
+    resetIdentityRegistryForTests();
+    for (const [name] of tools) declareToolIdentity(`tool:${name}`, { runAs: "inherit" });
+    sealIdentityRegistry();
+    validateToolIdentityDeclarations({ builtins: [...new Set([...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])],
+        tools: tools.map(([name]) => name) });
     manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }) });
     manager.setSessionCatalog(catalog);
     registerActivities({ registerActivity: (name, handler) => handlers.set(name, handler) }, manager, sessionStore,

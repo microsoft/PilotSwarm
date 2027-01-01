@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { PilotSwarmClient } from "../../dist/client.js";
 import { PilotSwarmManagementClient } from "../../dist/management-client.js";
+import { DEFAULT_IDENTITY } from "../helpers/no-sandbox-catalog.mjs";
 
 const REFUSED = { message: "Session root is a terminal orchestration and cannot accept new messages." };
 
@@ -10,7 +11,7 @@ function world(status) {
     const x = { status, updates: [], messages: [], starts: 0 };
     // A root session: its row does not say that it ended, or says "completed", which stops only a sub-agent.
     const row = { sessionId: "root", state: "completed", status: "completed", parentSessionId: null };
-    const catalog = { getSession: async () => row, updateSession: async (_id, changes) => { x.updates.push(changes); }, getSessionCreationConfig: async () => ({}) };
+    const catalog = { ...DEFAULT_IDENTITY, getSession: async () => row, updateSession: async (_id, changes) => { x.updates.push(changes); }, getSessionCreationConfig: async () => ({}) };
     const duroxide = {
         getStatus: async () => { if (x.status === "unreadable") throw new Error("connection ended"); return { status: x.status }; },
         startOrchestrationVersioned: async () => { x.starts += 1; },

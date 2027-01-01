@@ -31,6 +31,7 @@ import {
 import { NodeSdkTransport } from "../../../app/host/src/node-sdk-transport.js";
 import { PortalRuntime } from "../../../app/web/runtime.js";
 import { createApiRouter } from "../../../app/web/api/router.js";
+import { DEFAULT_IDENTITY } from "../helpers/no-sandbox-catalog.mjs";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -456,7 +457,7 @@ describe("ToolsSandbox Unit 5 — Real PG16 Management & Web API Integration", (
             await expect(client.createSession({
                 parentSessionId: orphanParent,
                 owner: ANA_PRINCIPAL,
-            })).rejects.toSatisfy((e) => isToolsSandboxError(e) && e.code === "SANDBOX_BINDING_MISSING");
+            })).rejects.toThrow(/parent session .* does not exist/);
         } finally {
             await client.stop();
             await catalog.close();
@@ -610,6 +611,7 @@ describe("ToolsSandbox Unit 5 — Real PG16 Management & Web API Integration", (
             // N2: A catalog lacking sandbox methods MUST refuse child spawn loudly (never fall back to Worker).
             const stubClient = new PilotSwarmClient({ waitThreshold: 30 });
             stubClient._catalog = {
+                ...DEFAULT_IDENTITY,
                 createSession: async () => {},
                 getSession: async () => ({ sessionId: "p-stub", state: "pending" }),
                 getSessionCreationConfig: async () => null,
@@ -620,12 +622,12 @@ describe("ToolsSandbox Unit 5 — Real PG16 Management & Web API Integration", (
                 parentSessionId: "p-stub",
             })).rejects.toSatisfy((e) => isToolsSandboxError(e) && e.code === "SANDBOX_BINDING_MISSING");
 
-            // n14: createWorkflowSession with a missing parent row fails closed with SANDBOX_BINDING_MISSING.
+            // n14: createWorkflowSession with a missing parent row fails closed: the identity of the parent is read first.
             await expect(catalog.createWorkflowSession(`wf-orphan-${randomUUID().slice(0, 8)}`, {
                 parentSessionId: `no-such-parent-${randomUUID().slice(0, 8)}`,
                 owner: ANA_PRINCIPAL,
                 creationConfig: { workflow: { name: "orphan" } },
-            })).rejects.toSatisfy((e) => isToolsSandboxError(e) && e.code === "SANDBOX_BINDING_MISSING");
+            })).rejects.toThrow(/does not exist; no session is created/);
 
             // M2 + n11 + n8: Create an existing session, then forcibly strip its binding row in PG16.
             const brokenId = `broken-${randomUUID().slice(0, 8)}`;

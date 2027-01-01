@@ -39,6 +39,7 @@ import {
     workflowAgentSessionId,
     workflowLiveControllerInstanceId,
 } from "../../src/workflow/runtime.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -107,7 +108,7 @@ function makeRecordingDuroxide() {
 
 async function setupOuterTree(h, { sessionMode = "new" } = {}) {
     const parent = randomUUID();
-    await h.catalog.createSession(parent, { owner: OWNER });
+    await h.catalog.createSession(parent, { owner: OWNER, ...rootBinding() });
     await recordSessionRanATurn(h.catalog, parent);
 
     const outerWf = randomUUID();

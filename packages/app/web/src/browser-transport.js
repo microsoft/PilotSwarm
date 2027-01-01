@@ -84,7 +84,7 @@ async function openUrlInDefaultBrowser(targetUrl) {
 const ADO_RESOURCE_ID = "499b84ac-1321-427f-aa17-267ca6975798";
 
 export class BrowserPortalTransport extends HttpApiTransport {
-    constructor({ getAccessToken, getResourceToken, onUnauthorized, onForbidden } = {}) {
+    constructor({ getAccessToken, getResourceToken, getDelegatedValue, onUnauthorized, onForbidden } = {}) {
         super({
             apiUrl: window.location.origin,
             getAccessToken,
@@ -98,6 +98,19 @@ export class BrowserPortalTransport extends HttpApiTransport {
             },
         });
         this.getResourceTokenImpl = typeof getResourceToken === "function" ? getResourceToken : null;
+        this.getDelegatedValueImpl = typeof getDelegatedValue === "function" ? getDelegatedValue : null;
+    }
+
+    /**
+     * Identity sessions: the signed-in user's delegated value for one target (silent, popup when interactive).
+     * The target names its credential provider and carries that provider's opaque request.
+     */
+    async acquireIdentityToken({ provider = null, request = null, scope, interactive = false, forceRefresh = false } = {}) {
+        if (typeof this.getDelegatedValueImpl !== "function") {
+            throw Object.assign(new Error("Sign-in is not enabled on this portal"), { errorCode: "sign_in_unavailable" });
+        }
+        const opaqueRequest = request ?? { scope };
+        return this.getDelegatedValueImpl({ provider, request: opaqueRequest }, { interactive: interactive === true, forceRefresh: forceRefresh === true });
     }
 
     /**

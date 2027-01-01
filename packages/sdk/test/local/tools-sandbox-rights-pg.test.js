@@ -19,6 +19,7 @@ describe("who joins a Shared sandbox", () => {
 
     beforeAll(async () => {
         env = createTestEnv("tsbx-rights");
+        await env.ready();
         catalog = await createCatalog(env);
     }, TIMEOUT);
     afterAll(async () => {

@@ -164,6 +164,14 @@ test("fleet-wide aggregates refuse a plain user", async () => {
     }
 });
 
+test("the list of orchestrations by status names every owner's sessions: administrators only", async () => {
+    const duroxideClient = { listInstancesByStatus: async () => [{ instanceId: "session-bob-private", status: "Running" }] };
+    const list = (viewer) => createInspectTools({ catalog: fakeCatalog(), agentIdentity: "agent-tuner", resolveViewer: () => viewer, duroxideClient })
+        .find((tool) => tool.name === "list_orchestrations_by_status").handler({ status: "Running" });
+    assert.match((await list(asUser(ALICE))).error, /administrators only/i);
+    for (const viewer of [asAdmin(ALICE), asSystem()]) assert.equal((await list(viewer)).instances[0].sessionId, "bob-private");
+});
+
 test("fleet aggregates serve an admin", async () => {
     const { byName } = toolsFor(asAdmin(ALICE));
     const result = await byName.get("read_fleet_stats").handler({});

@@ -17,6 +17,7 @@
  * - T21: startup error logged when a provider runs while `disableManagementAgents` is true
  * - T21: `gracefulShutdown()` and `stop()` abort in-flight cleanup passes via the pass signal
  */
+import "../helpers/prepared-stores.js";
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import crypto from "node:crypto";
 import fs from "node:fs";

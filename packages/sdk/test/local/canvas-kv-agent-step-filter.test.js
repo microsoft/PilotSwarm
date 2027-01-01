@@ -47,6 +47,7 @@ import { NodeSdkTransport } from "../../../app/host/src/node-sdk-transport.js";
 import { canvasArtifactFilename } from "../../api/src/canvas-slots.js";
 import { writeCanvasKv } from "../../dist/canvas-kv.js";
 import { createCanvasOperations } from "../../dist/canvas-operations.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 120_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -64,7 +65,7 @@ describe("canvas KV: agent steps do not read rows a person typed", () => {
             const P = randomUUID();
             const W = randomUUID();
             const S = randomUUID();
-            await catalog.createSession(P, { model: "m", owner: ALICE });
+            await catalog.createSession(P, { model: "m", owner: ALICE, ...rootBinding() });
             assertEqual((await catalog.createWorkflowSession(W, {
                 parentSessionId: P, owner: null, creationConfig: { workflow: { requestSha256: "kv-agent-step-filter" } },
             })).created, true);
@@ -148,7 +149,7 @@ describe("canvas KV: agent steps do not read rows a person typed", () => {
             const P = randomUUID();
             const S = randomUUID();
             const C = randomUUID();
-            await catalog.createSession(P, { model: "m", owner: ALICE });
+            await catalog.createSession(P, { model: "m", owner: ALICE, ...rootBinding() });
             const { workflowSessionId: W, nodeExecutionId } = await agentStateOf(catalog, P, S);
             await catalog.createSession(S, { model: "m", parentSessionId: W });
             await catalog.createSession(C, { model: "m", parentSessionId: S });
@@ -282,7 +283,7 @@ describe("canvas KV: agent steps do not read rows a person typed", () => {
             const P = randomUUID();
             const S = randomUUID();
             const C = randomUUID();
-            await catalog.createSession(P, { model: "m", owner: ALICE });
+            await catalog.createSession(P, { model: "m", owner: ALICE, ...rootBinding() });
             const { workflowSessionId: W } = await agentStateOf(catalog, P, S);
             await catalog.createSession(S, { model: "m", parentSessionId: W });
             await catalog.createSession(C, { model: "m", parentSessionId: S });

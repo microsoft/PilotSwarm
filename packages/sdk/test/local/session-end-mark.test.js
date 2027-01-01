@@ -11,6 +11,7 @@ import { useSuiteEnv } from "../helpers/local-env.js";
 import { PilotSwarmManagementClient } from "../helpers/local-workers.js";
 import { PgSessionCatalog } from "../../src/cms.ts";
 import { createWorkflow } from "../../src/workflow/service.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = (await import("node:module")).createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -56,14 +57,14 @@ describe("an end's mark is recorded only when its command is sent (G1 residual)"
         try {
             // A system session: refused, no mark.
             const system = randomUUID();
-            await catalog.createSession(system, { isSystem: true });
+            await catalog.createSession(system, { isSystem: true, ...rootBinding() });
             await expect(mgmt.completeSession(system, "no", { wait: false })).rejects.toMatchObject({ code: "SYSTEM_SESSION_PROTECTED" });
             await expect(mgmt.cancelSession(system, "no")).rejects.toMatchObject({ code: "SYSTEM_SESSION_PROTECTED" });
             expect(await marks(system)).toEqual([]);
 
             // A session with an active Workflow and a live orchestration: not refused; marked, then its done is queued.
             const session = randomUUID();
-            await catalog.createSession(session, { owner: OWNER });
+            await catalog.createSession(session, { owner: OWNER, ...rootBinding() });
             const host = { catalog, store: catalog.workflowStore(), duroxideClient: { startOrchestrationVersioned: async () => {}, getStatus: async () => ({ status: "Running" }),
                 enqueueEvent: async () => {} } };
             const created = await createWorkflow(host, { workflowSessionId: randomUUID(), parentSessionId: session, owner: OWNER, yaml: HOLD,
@@ -76,13 +77,13 @@ describe("an end's mark is recorded only when its command is sent (G1 residual)"
 
             // No live orchestration: nothing can be queued, no mark.
             const idle = randomUUID();
-            await catalog.createSession(idle, { owner: OWNER });
+            await catalog.createSession(idle, { owner: OWNER, ...rootBinding() });
             await expect(mgmt.completeSession(idle, "no", { wait: false })).rejects.toThrow(/is not started/);
             expect(await marks(idle)).toEqual([]);
 
             // A live session: marked, then its command queued.
             const live = randomUUID();
-            await catalog.createSession(live, { owner: OWNER });
+            await catalog.createSession(live, { owner: OWNER, ...rootBinding() });
             await client.startOrchestrationVersioned(`session-${live}`, "end-mark-listener", {}, "1.0.0");
             for (let waited = 0; waited < 10_000 && (await client.getStatus(`session-${live}`)).status !== "Running"; waited += 50) await new Promise(r => setTimeout(r, 50));
             await mgmt.completeSession(live, "done by a person", { wait: false });
@@ -124,7 +125,7 @@ describe("an end's mark is recorded only when its command is sent (G1 residual)"
                 ["cancel", (id) => mgmt.cancelSession(id, "cancelled by a person")],
             ]) {
                 const id = randomUUID();
-                await catalog.createSession(id, { owner: OWNER });
+                await catalog.createSession(id, { owner: OWNER, ...rootBinding() });
                 await client.startOrchestrationVersioned(`session-${id}`, "end-mark-ender", {}, "1.0.0");
                 expect(await settle(`session-${id}`, ["Running"])).toBe("Running");
                 // Right after the mark is recorded, the Workflow's carried end lands and the session ends.

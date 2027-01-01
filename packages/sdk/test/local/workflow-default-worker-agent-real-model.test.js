@@ -287,6 +287,7 @@ async function realModelSession(key, ask, check, { workflowsOn = false, worker: 
         model: { ref: plan.model.ref, effort: plan.effort ?? "the model's default" }, ask, steps: {}, verdict: null,
         earlierCases: earlierCases.map(item => ({ ...item })) };
     const env = createTestEnv(test);
+    await env.ready();
     receipt.fixture = { id: env.runId, isolation: "fresh schemas and session-state directory for this case",
         workflowScripts: workerOptions.workflowScripts?.enabled ?? null };
     try {

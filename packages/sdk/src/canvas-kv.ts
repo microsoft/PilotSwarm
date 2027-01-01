@@ -154,7 +154,8 @@ export function resolveCanvasKvViewer(
         ?? (visibility === "shared_write" ? "write" : visibility === "shared_read" ? "read" : null);
     const relation: CanvasKvRelation = isOwner ? "owner" : isAdmin ? "admin" : share ? "collaborator" : "viewer";
     const privileged = isOwner || isAdmin || share === "write";
-    const admitted = (policy === "readers" || policy === "link") && manifestKv?.write === "viewers";
+    // An identity that shares to read only: a reader writes nothing, whatever the canvas says.
+    const admitted = snapshot?.sharing !== "read" && (policy === "readers" || policy === "link") && manifestKv?.write === "viewers";
     const canWrite = privileged || (share === "read" && admitted);
     return { me: { ...by, relation, canWrite }, policy, manifestKv, privileged };
 }

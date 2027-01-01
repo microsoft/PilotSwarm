@@ -3,6 +3,7 @@
  * Real PostgreSQL, real client and management service, a fake provider. One test per rule:
  * docs/sandboxes/user-guide.md, "Turn tool sandboxes on".
  */
+import "../helpers/prepared-stores.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -100,6 +101,7 @@ describe("tool sandboxes are off until a person turns them on", () => {
 
     beforeAll(async () => {
         env = createTestEnv("tsbx-opt-in");
+        await env.ready();
         catalog = await createCatalog(env);
         freshClusterRow = (await catalog.features.snapshot([FLAG])).settings.find((one) => one.scope === "cluster");
         schema = `"${env.cmsSchema}"`;

@@ -7,6 +7,7 @@ import { readWorkflowView } from "../../src/workflow/tools.ts";
 import { captureWorkflowAgentStepBinding, workflowAgentToolOffer } from "../../src/workflow/agent-tools.ts";
 import { workflowAgentStepBinding, readWorkflowToolBinding } from "../../src/workflow/tool-policy.ts";
 import { compileWorkflow } from "../../src/workflow/compiler.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const yaml = (required = "fixture_lookup", tools = "fixture_lookup") => `apiVersion: pilotswarm.dev/v1
@@ -32,7 +33,7 @@ describe("FB-020 agent tools at admission", () => {
         try {
             const session = randomUUID();
             const owner = { provider: "test", subject: session };
-            await h.catalog.createSession(session, { owner });
+            await h.catalog.createSession(session, { owner, ...rootBinding() });
             const parentSource = { id: "static:fixture", name: "parent-tools", revision: "one", source: "static", scope: "shared",
                 artifacts: [], tools: new Map([["parent_lookup", { name: "parent_lookup" }]]), mcpServers: {} };
             const foreign = { id: "foreign-package", name: "foreign-tools", revision: "foreign-one", source: "published", scope: "shared",
@@ -129,7 +130,7 @@ states:
         try {
             const session = randomUUID();
             const owner = { provider: "test", subject: session };
-            await h.catalog.createSession(session, { owner });
+            await h.catalog.createSession(session, { owner, ...rootBinding() });
             const source = { id: "static:fixture", name: "fixture-tools", revision: "one", source: "static", scope: "shared",
                 artifacts: [{ kind: "tool", name: "fixture_lookup" }],
                 tools: new Map([["fixture_lookup", { name: "fixture_lookup" }]]), mcpServers: {} };
@@ -169,7 +170,7 @@ states:
         try {
             const session = randomUUID();
             const owner = { provider: "test", subject: session };
-            await h.catalog.createSession(session, { owner });
+            await h.catalog.createSession(session, { owner, ...rootBinding() });
             const binding = { policy: "node-parent-tools-v1", parentSessionId: session, owner, config: {},
                 capabilities: { revision: 1, selections: [{ sourceId: "fixture", tools: ["fixture_lookup"], mcpServers: [] }] },
                 tools: [{ name: "fixture_lookup", schemaHash: "fixture" }], sourceRevisions: { fixture: "v1" },
@@ -212,7 +213,7 @@ states:
         const h = await openWorkflowStore(getEnv());
         try {
             const session = randomUUID();
-            await h.catalog.createSession(session, { owner: { provider: "test", subject: session } });
+            await h.catalog.createSession(session, { owner: { provider: "test", subject: session }, ...rootBinding() });
             const host = { catalog: h.catalog, store: h.store, duroxideClient: {
                 startOrchestrationVersioned: async () => {}, getStatus: async () => ({ status: "Running" }), enqueueEvent: async () => {},
             }, describeAgentTools: async node => ({ offered: ["read_facts"],

@@ -5,6 +5,11 @@ import { SessionManager } from "../../dist/session-manager.js";
 import { createWorkflowToolExecutor } from "../../dist/workflow/tool-executor.js";
 import { captureWorkflowTools } from "../../dist/workflow/tool-policy.js";
 import { registerWorkflow, WORKFLOW_ACTIVITIES } from "../../dist/workflow/runtime.js";
+import { declareToolIdentity } from "../../dist/identity-registry.js";
+
+// The deployment declares its tool (a tool without a declaration is refused for every caller): visible to every
+// configured identity, run as the caller.
+declareToolIdentity("tool:observe", { runAs: "inherit" });
 
 const provenance = (node = "node-1") => ({
     kind: "script", workflowSessionId: "workflow", runId: "run-1", nodeExecutionId: node, stateId: "publish",
@@ -327,7 +332,8 @@ test("runtime supplies the stored run and exact script execution, never script i
             enterScript: async (_id, start) => { start(1); return { entered: true }; },
         };
         registerWorkflow({ registerActivity: (name, fn) => activities.set(name, fn), registerOrchestrationVersioned: () => {} }, {
-            store, catalog: {}, enabled: () => true,
+            // The worker's catalog answers each session's identity (managed outside a Run-as-me tree); a script runs only on that answer.
+            store, catalog: { getSessionIdentity: async (id) => ({ mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" }) }, enabled: () => true,
             resolveToolBinding: async () => ({ tools: captureWorkflowTools([
                 { name: "observe", description: "Observe host context", input_schema: { type: "object" } },
             ]) }),

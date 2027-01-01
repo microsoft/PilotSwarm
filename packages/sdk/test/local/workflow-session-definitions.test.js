@@ -42,6 +42,7 @@ import { startSessionWorkflowTest } from "../../src/workflow/definition-test.ts"
 import { compileWorkflow } from "../../src/workflow/compiler.ts";
 import { canonicalJson, sha256Hex } from "../../src/workflow/json.ts";
 import { WORKFLOW_CHILD_BUDGET_MAX } from "../../src/child-budget.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 
@@ -112,7 +113,7 @@ async function harness() {
         },
     };
     const session = randomUUID();
-    await h.catalog.createSession(session, { owner: OWNER });
+    await h.catalog.createSession(session, { owner: OWNER, ...rootBinding() });
     return { h, host, session, dispatched };
 }
 
@@ -342,7 +343,7 @@ describe("a definition belongs to the session (stage 2.1)", () => {
             // Each terminal state of a session ends its Workflows' runs (the trigger, in the same transaction).
             for (const state of ["cancelled", "failed", "completed"]) {
                 const other = randomUUID();
-                await h.catalog.createSession(other, { owner: OWNER });
+                await h.catalog.createSession(other, { owner: OWNER, ...rootBinding() });
                 const otherId = (await save(host, other, YAML(30), null)).receipt.definitionId;
                 const workflow = await start(host, other, otherId);
                 await h.q("UPDATE SCHEMA.sessions SET state = $2 WHERE session_id = $1", [other, state]);
@@ -442,8 +443,8 @@ describe("a definition belongs to the session (stage 2.1)", () => {
         try {
             const deletedOwner = randomUUID();
             const none = randomUUID();
-            await h.catalog.createSession(deletedOwner, { owner: OWNER });
-            await h.catalog.createSession(none, { owner: OWNER });
+            await h.catalog.createSession(deletedOwner, { owner: OWNER, ...rootBinding() });
+            await h.catalog.createSession(none, { owner: OWNER, ...rootBinding() });
             await save(host, session, YAML(30), null);
             const gone = (await save(host, deletedOwner, YAML(30), null)).receipt.definitionId;
             await deleteSessionWorkflowDefinition(host, { ownerSessionId: deletedOwner, definitionId: gone, actor: PERSON, operationId: "delete-owner-flag" });
@@ -543,7 +544,7 @@ states:
             expect(Object.hasOwn((await readWorkflowModel(agentsHost, plain.workflowId, {}, "tool")).run, "agentModels")).toBe(false);
             // At spawn, over the real session rows: a node left out inherits the session's model, effort AND context tier.
             const parent = randomUUID();
-            await h.catalog.createSession(parent, { owner: OWNER, model: "test:chat-model", reasoningEffort: "medium", contextTier: "long_context" });
+            await h.catalog.createSession(parent, { owner: OWNER, model: "test:chat-model", reasoningEffort: "medium", contextTier: "long_context", ...rootBinding() });
             const created = [];
             const agents = createWorkflowAgentNodeHost({ getSession: id => h.catalog.getSession(id), resolveAgent: async () => null,
                 createChild: async spec => { created.push(spec); } });
@@ -801,7 +802,7 @@ states:
     it("workflow_definition delete: own definitions, DEFINITION_IN_USE naming active Workflows, package refusal, cross-session refusal, operation_id replay, DEFINITION_DELETED, list omits deleted, inside-Workflow refusal", { timeout: TIMEOUT }, async () => {
         const { h, host, session } = await harness();
         const otherSession = randomUUID();
-        await h.catalog.createSession(otherSession, { owner: OWNER });
+        await h.catalog.createSession(otherSession, { owner: OWNER, ...rootBinding() });
         try {
             const callTool = (caller, args, toolCallId = `call-${randomUUID()}`) =>
                 workflowDefinitionFromTool(args, { callerSessionId: caller, host, toolCallId, owner: OWNER, binding: async () => null })
@@ -983,7 +984,7 @@ states:
     it("delete refused with DEFINITION_IN_USE when an active Workflow's spawn state names the target (by name, by id, parallel lanes, spawned child Workflow, person delete, concurrent Start, allowed after end)", { timeout: TIMEOUT }, async () => {
         const { h, host, session } = await harness();
         const otherSession = randomUUID();
-        await h.catalog.createSession(otherSession, { owner: OWNER });
+        await h.catalog.createSession(otherSession, { owner: OWNER, ...rootBinding() });
         const mgmt = await createManagementClient(getEnv(), { workflowCommands: {} });
         const callTool = (caller, args, toolCallId = `call-${randomUUID()}`) =>
             workflowDefinitionFromTool(args, { callerSessionId: caller, host, toolCallId, owner: OWNER, binding: async () => null })

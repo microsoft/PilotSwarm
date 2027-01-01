@@ -26,6 +26,7 @@
  * @internal
  */
 
+import { declareBuiltinToolIdentities } from "./identity-registry.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -70,6 +71,7 @@ import {
 } from "./tools-sandbox-windows-path.js";
 
 export { writeManagedFileAtomicNoFollow } from "./managed-file-write.js";
+import { checkSessionInteraction, IDENTITY_SESSION_DENIED, type SessionIdentityCatalog } from "./identity-sessions.js";
 
 const INLINE_READ_DEFAULT_BYTES = 65_536;
 const INLINE_READ_MAX_BYTES = 262_144;
@@ -334,6 +336,28 @@ function ownerOnlyRefusal(filename: string): string {
 }
 
 /**
+ * Identity sessions: the tool error refusing a target outside the caller's identity tree, or null when allowed.
+ * A failed identity lookup refuses (fail closed).
+ */
+async function identityRefusal(
+    catalog: SessionIdentityCatalog | null | undefined,
+    callerSessionId: string | null | undefined,
+    targetSessionId: string | null | undefined,
+    action: string,
+): Promise<string | null> {
+    if (!targetSessionId || targetSessionId === callerSessionId) return null;
+    try {
+        await checkSessionInteraction(catalog, callerSessionId, String(targetSessionId), { action, kind: /^(read|list)/.test(action) ? "see" : "send" });
+        return null;
+    } catch (err: any) {
+        const message = err?.code === IDENTITY_SESSION_DENIED
+            ? String(err.message)
+            : `${action} refused: the identity check for session ${targetSessionId} failed (${err?.message || String(err)}).`;
+        return toolError(IDENTITY_SESSION_DENIED, message);
+    }
+}
+
+/**
  * Worker-local paths handed to fromFile/toFile are jailed to a set of allowed
  * roots (default: the process working directory and the OS temp dir, where
  * session `bash` work lands), plus the calling session's own folders (its
@@ -378,7 +402,7 @@ function sessionFileRoots(context: any): unknown[] {
  * announced.
  */
 async function announceArtifactChange(
-    catalog: Pick<SessionCatalog, "publishLive"> | null | undefined,
+    catalog: Partial<Pick<SessionCatalog, "publishLive">> | null | undefined,
     sessionId: string,
     filename: unknown,
     sha256: unknown,
@@ -587,10 +611,14 @@ function writeJailedFile(candidate: string, body: Buffer, sessionRoots: readonly
  * Blob (SessionBlobStore) or local filesystem (FilesystemArtifactStore); the
  * `sessionId` for writes is injected via the session context.
  */
-export function createArtifactTools(opts: {
+function createArtifactToolsUnscoped(opts: {
     blobStore: ArtifactStore;
-    /** When given, each write announces `{ [filename]: sha256 }` on the session's "artifacts" live topic. */
-    catalog?: Pick<SessionCatalog, "publishLive"> | null;
+    /**
+     * The worker's session catalog, in two roles. Identity sessions: it resolves session identities for the tree check
+     * on foreign session ids (a catalog without the lookup refuses those). When it has publishLive, each write announces
+     * `{ [filename]: sha256 }` on the session's "artifacts" live topic.
+     */
+    catalog?: (SessionIdentityCatalog & Partial<Pick<SessionCatalog, "publishLive">>) | null;
 }): Tool<any>[] {
     const { blobStore, catalog } = opts;
 
@@ -811,6 +839,8 @@ export function createArtifactTools(opts: {
                     const from = params.fromArtifact;
                     const filename = artifactDestinationName(params.filename, String(from.filename));
                     if (isOwnerOnlyArtifact(filename)) return ownerOnlyRefusal(filename);
+                    const refused = await identityRefusal(catalog, sessionId, from.sessionId, "write_artifact");
+                    if (refused) return refused;
                     // Source session defaults to self: the canonical save-as
                     // ("copy my canvas.html to app-<name>.html") should not
                     // require the model to know its own session id.
@@ -933,6 +963,8 @@ export function createArtifactTools(opts: {
             offset?: number;
         }, context?: any) => {
             if (isOwnerOnlyArtifact(params.filename)) return ownerOnlyRefusal(params.filename);
+            const refused = await identityRefusal(catalog, context?.durableSessionId, params.sessionId, "read_artifact");
+            if (refused) return refused;
             if ([params.metaOnly, params.manifestOnly, params.toFile].filter(Boolean).length > 1) {
                 return toolError(
                     "EXCLUSIVE_MODE",
@@ -1315,6 +1347,8 @@ export function createArtifactTools(opts: {
             if (!targetId) {
                 return toolError("NO_SESSION_CONTEXT", "No session ID provided or available from context.");
             }
+            const refused = await identityRefusal(catalog, context?.durableSessionId, targetId, "list_artifacts");
+            if (refused) return refused;
 
             try {
                 const files = await blobStore.listArtifacts(targetId);
@@ -1339,4 +1373,9 @@ export function createArtifactTools(opts: {
     Object.assign(listTool, { sandboxTrustedControl: true });
 
     return [writeTool, readTool, listTool];
+}
+
+/** PilotSwarm built-ins: they run as the default identity, callable from it unless toolScopeOverrides says otherwise (identity-registry.ts). */
+export function createArtifactTools(...args: Parameters<typeof createArtifactToolsUnscoped>): ReturnType<typeof createArtifactToolsUnscoped> {
+    return declareBuiltinToolIdentities(createArtifactToolsUnscoped(...args));
 }

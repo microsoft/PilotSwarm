@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import pg from "pg";
 import { randomUUID } from "node:crypto";
+import "../helpers/prepared-stores.js";
 import { testTime, useSuiteEnv } from "../helpers/local-env.js";
 import { withClient } from "../helpers/local-workers.js";
 import { compileWorkflow } from "../../src/workflow/compiler.ts";

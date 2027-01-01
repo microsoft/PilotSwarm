@@ -24,6 +24,7 @@ import { WorkflowStoreError, type WorkflowActor } from "./store.js";
 import { compileWorkflow } from "./compiler.js";
 import type { WorkflowHost } from "./service.js";
 import { requireWorkflowScripts } from "./scripts-gate.js";
+import { requireWorkflowStepKinds } from "./step-kind-policy.js";
 import {
     deleteSessionWorkflowDefinition, listSessionWorkflowDefinitions, readSessionWorkflowDefinition,
     saveSessionWorkflowDefinition, startSessionWorkflowDefinition, type SessionDefinitionView,
@@ -357,6 +358,7 @@ export async function workflowDefinitionFromTool(args: Args, context: WorkflowDe
             // The scripts gate first (d52e5ed2): a host that runs no scripts refuses a script node before anything is read.
             const compiled = yaml.trim() ? compileWorkflow(yaml) : undefined;
             if (compiled) requireWorkflowScripts(context.host, compiled.ir, "save");
+            if (compiled) await requireWorkflowStepKinds(context.host, compiled.ir, session, "save");
             const expectedRevision = intArg(args, "expected_revision");
             let expected: { definitionId: string; revision: number } | null = null;
             if (ref.definitionId || expectedRevision !== null) {
@@ -565,6 +567,7 @@ export async function spawnWorkflowCompatFromTool(
         // session's tool binding is captured, its owner read or its definitions read), in the words of what was asked (a save,
         // or a save and a start).
         requireWorkflowScripts(context.host, compiled.ir, args.start === true ? "start" : "save");
+        await requireWorkflowStepKinds(context.host, compiled.ir, session, args.start === true ? "start" : "save");
         // OF-S2-7: agent node models are for a start, checked against this YAML before anything is saved (the start checks them
         // again against the revision it starts, and against this session's catalog).
         const hasAgentModels = args.agent_models !== undefined && args.agent_models !== null;

@@ -15,6 +15,7 @@ import pg from "pg";
 import http from "node:http";
 import express from "express";
 import { randomUUID } from "node:crypto";
+import "../helpers/prepared-stores.js";
 import { createTestEnv } from "../helpers/local-env.js";
 import { PortalRuntime } from "../../../app/web/runtime.js";
 import { createApiRouter } from "../../../app/web/api/router.js";

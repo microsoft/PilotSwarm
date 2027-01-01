@@ -23,6 +23,7 @@ import { PilotSwarmWorker, PilotSwarmClient } from "../helpers/local-workers.js"
 import { assert, assertEqual } from "../helpers/assertions.js";
 import { createCatalog, waitForSessionState } from "../helpers/cms-helpers.js";
 import { systemAgentUUID, systemChildAgentUUID } from "../../src/index.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 300_000;
 
@@ -43,6 +44,7 @@ async function testTokenManagerNewSessions(env) {
         githubToken: process.env.GITHUB_TOKEN,
         duroxideSchema: env.duroxideSchema,
         cmsSchema: env.cmsSchema,
+        factsSchema: env.factsSchema,
         sessionStateDir: env.sessionStateDir,
         workerNodeId: "test-token-manager",
         disableManagementAgents: false,
@@ -51,6 +53,7 @@ async function testTokenManagerNewSessions(env) {
         store: env.store,
         duroxideSchema: env.duroxideSchema,
         cmsSchema: env.cmsSchema,
+        factsSchema: env.factsSchema,
     });
     const sql = new pg.Client({ connectionString: env.store });
 
@@ -58,7 +61,7 @@ async function testTokenManagerNewSessions(env) {
         await sql.connect();
         for (const one of [...NEW_SESSIONS, OLD_SESSION]) {
             const sessionId = randomUUID();
-            await catalog.createSession(sessionId, { model: "test:model", owner: one.owner });
+            await catalog.createSession(sessionId, { model: "test:model", owner: one.owner, ...rootBinding() });
             await catalog.updateSession(sessionId, { title: one.title });
             one.sessionId = sessionId;
         }
@@ -153,6 +156,7 @@ describe("Token Manager: new sessions", () => {
     beforeAll(async () => {
         await preflightChecks();
         env = createTestEnv("token-manager-new-sessions");
+        await env.ready();
     });
     afterAll(async () => { await env?.cleanup(); });
 

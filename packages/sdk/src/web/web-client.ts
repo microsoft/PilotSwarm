@@ -10,6 +10,7 @@ import {
     createApiClientFromOptions,
     webModeUnsupported,
 } from "./api-connection.js";
+import { callNamedCreate, readSenderSelection } from "./named-create.js";
 
 const WAIT_SLICE_MS = 10_000;
 const EVENT_POLL_LIMIT = 200;
@@ -68,15 +69,27 @@ export class WebPilotSwarmClient {
                 throw webModeUnsupported(`createSession({ ${key} })`, "agent-bound sessions use createSessionForAgent; worker-side options are direct-mode only");
             }
         }
-        const view = await this._api.call("createSession", {
+        // START-ID: the selector is read first; a retired, mixed or malformed one sends nothing.
+        const { identityId: identity } = readSenderSelection(config);
+        const body = {
             model: config?.model,
             reasoningEffort: config?.reasoningEffort,
             contextTier: config?.contextTier,
             groupId: config?.groupId,
             ...(config?.workspace != null ? { workspace: config.workspace } : {}),
             ...(config?.toolsSandbox !== undefined ? { toolsSandbox: config.toolsSandbox } : {}),
-        });
+            // The Web API binds the bearer's principal; an owner is never sent.
+        };
+        // An explicit name only on the named operation; omission only on the ordinary one. One request either way.
+        const view = identity !== undefined
+            ? await callNamedCreate(() => this._api.call("createSessionWithIdentity", { ...body, identity }), identity)
+            : await this._api.call("createSession", body);
         return new WebPilotSwarmSession(view.sessionId, this._api, config?.onUserInputRequest, view.toolsSandbox ?? null);
+    }
+
+    /** The identities the signed-in caller may bind a new session to (display only; create checks again). */
+    async listBindableIdentities(): Promise<{ identities: Array<Record<string, unknown>> }> {
+        return this._api.call("listBindableIdentities", {});
     }
 
     async createSessionForAgent(agentName: string, opts?: {
@@ -92,9 +105,14 @@ export class WebPilotSwarmClient {
         workspace?: { root: string; folder?: string } | null;
         /** Optional ToolsSandbox placement selection. */
         toolsSandbox?: import("../tools-sandbox.js").ToolsSandboxSelection;
+        /** START-ID: the registered logical identity to bind (an explicit "default" is that literal name); omit for the default. */
+        identity?: string;
+        /** @deprecated Use identity. Sent as the named operation's identity. */
+        identityId?: string;
         onUserInputRequest?: UserInputHandler;
     }): Promise<WebPilotSwarmSession> {
-        const view = await this._api.call("createSessionForAgent", {
+        const { identityId: identity } = readSenderSelection(opts);
+        const body = {
             agentName,
             model: opts?.model,
             reasoningEffort: opts?.reasoningEffort,
@@ -106,7 +124,12 @@ export class WebPilotSwarmClient {
             groupId: opts?.groupId,
             ...(opts?.workspace != null ? { workspace: opts.workspace } : {}),
             ...(opts?.toolsSandbox !== undefined ? { toolsSandbox: opts.toolsSandbox } : {}),
-        });
+        };
+        // The named operation sends initialPrompt only after the server's own bound-row check; the sender releases the
+        // reference only when the echo is exactly the requested name.
+        const view = identity !== undefined
+            ? await callNamedCreate(() => this._api.call("createSessionForAgentWithIdentity", { ...body, identity }), identity)
+            : await this._api.call("createSessionForAgent", body);
         return new WebPilotSwarmSession(view.sessionId, this._api, opts?.onUserInputRequest, view.toolsSandbox ?? null);
     }
 

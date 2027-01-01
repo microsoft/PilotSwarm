@@ -60,6 +60,7 @@ describe("workflow_definition delete behavioral checks on a real model", () => {
             verdict: null,
         };
         const env = createTestEnv("wf-def-delete-pos");
+        await env.ready();
         try {
             const worker = { workflowScripts: { enabled: true }, logLevel: "warning" };
             await withClient(env, { worker }, async (client) => {
@@ -137,6 +138,7 @@ describe("workflow_definition delete behavioral checks on a real model", () => {
             verdict: null,
         };
         const env = createTestEnv("wf-def-delete-neg");
+        await env.ready();
         let mgmt = null;
         try {
             const worker = { workflowScripts: { enabled: true }, logLevel: "warning" };
@@ -244,6 +246,7 @@ describe("workflow_definition delete behavioral checks on a real model", () => {
             verdict: null,
         };
         const env = createTestEnv("wf-def-delete-spawn-ref");
+        await env.ready();
         let mgmt = null;
         try {
             const worker = { workflowScripts: { enabled: true }, logLevel: "warning" };

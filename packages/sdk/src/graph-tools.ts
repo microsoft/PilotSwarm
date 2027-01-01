@@ -1,8 +1,10 @@
 import { defineTool } from "@github/copilot-sdk";
+import { declareBuiltinToolIdentities } from "./identity-registry.js";
 import type { Tool } from "@github/copilot-sdk";
 import type { AccessContext, FactStore } from "./facts-store.js";
 import { isToolOnlyFactKey, normalizeToolOnlyPrefixes } from "./facts-tools.js";
 import type { GraphStore } from "./graph-store.js";
+import { disableFactsToolHandlers, dropIdentitySessionFacts, type SessionIdentityCatalog } from "./identity-sessions.js";
 
 // Roles that may run the privileged crawl work queue (`facts_read_uncrawled` /
 // `facts_set_crawled`, which read facts across ALL scopes). The app assigns the
@@ -76,6 +78,10 @@ export interface CreateGraphToolsOptions {
      * digest) for tuner forensics (07 P4 observability). Errors swallowed.
      */
     recordEvent?: (sessionId: string, eventType: string, data: unknown) => Promise<void>;
+    /** Identity session tree with facts off (the identity's declared policy.features.facts). Every tool is built but refuses with IDENTITY_FACTS_DISABLED. */
+    factsDisabled?: boolean;
+    /** Session identity lookup: the crawl queue never returns an owner-bound session's facts. */
+    catalog?: SessionIdentityCatalog | null;
 }
 
 /**
@@ -89,7 +95,7 @@ export interface CreateGraphToolsOptions {
  * ACL); `graph_stats` (read-only) goes to facts-manager + agent-tuner.
  * agent-tuner never gets a mutating tool.
  */
-export function createGraphTools(opts: CreateGraphToolsOptions): Tool<any>[] {
+function createGraphToolsUnscoped(opts: CreateGraphToolsOptions): Tool<any>[] {
     const { graphStore, factStore, agentIdentity, recordEvent } = opts;
     // Keys under `tools/` (and host-reserved prefixes) belong to tools: the
     // crawl queue reads across ALL scopes and would otherwise hand their
@@ -403,7 +409,12 @@ export function createGraphTools(opts: CreateGraphToolsOptions): Tool<any>[] {
                 const result: any = await factStore.readUncrawledFacts({ keyPrefix, limit: a.limit });
                 const rows = Array.isArray(result) ? result : result?.facts;
                 if (!Array.isArray(rows)) return result;
-                const facts = rows.filter((f: any) => !isToolOnlyFactKey(String(f?.key || ""), toolOnly));
+                let facts = rows.filter((f: any) => !isToolOnlyFactKey(String(f?.key || ""), toolOnly));
+                try {
+                    facts = await dropIdentitySessionFacts(opts.catalog, facts);
+                } catch {
+                    return { error: "facts_read_uncrawled refused: the session identity check failed; no facts were returned." };
+                }
                 return Array.isArray(result) ? facts : { ...result, facts, count: facts.length };
             },
         }));
@@ -561,7 +572,7 @@ export function createGraphTools(opts: CreateGraphToolsOptions): Tool<any>[] {
     // ── Graph write / delete — every session EXCEPT the read-only agent-tuner ─
     // The shared knowledge graph is writable by any agent that can run tools;
     // graph population is app-owned and is not a facts-manager-only job.
-    if (!canWriteGraph) return tools;
+    if (!canWriteGraph) return opts.factsDisabled === true ? disableFactsToolHandlers(tools) : tools;
 
     tools.push(defineTool("graph_upsert_node", {
         description:
@@ -662,5 +673,10 @@ export function createGraphTools(opts: CreateGraphToolsOptions): Tool<any>[] {
         handler: async (a: any) => ({ deleted: await graphStore.deleteGraphEdge(a.fromKey, a.toKey, a.predicateKey, { namespace: a.namespace }) }),
     }));
 
-    return tools;
+    return opts.factsDisabled === true ? disableFactsToolHandlers(tools) : tools;
+}
+
+/** PilotSwarm built-ins: they run as the default identity, callable from it unless toolScopeOverrides says otherwise (identity-registry.ts). */
+export function createGraphTools(...args: Parameters<typeof createGraphToolsUnscoped>): ReturnType<typeof createGraphToolsUnscoped> {
+    return declareBuiltinToolIdentities(createGraphToolsUnscoped(...args));
 }

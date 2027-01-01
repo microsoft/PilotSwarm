@@ -30,7 +30,46 @@ function cacheFileForOrigin(apiUrl: string): string {
     return path.join(AUTH_CACHE_DIR, `${origin}.json`);
 }
 
-async function silentTokenProviderFromCache(apiUrl: string, client: { clientId: string; authority: string }): Promise<(() => Promise<string | null>) | null> {
+/** A personal token source bound to one account (REQ16 Finding 1). */
+export interface PinnedAccountTokenProvider {
+    getAccessToken: () => Promise<string | null>;
+    /** The pinned account's key (MSAL homeAccountId, oid.tid) while the cache still holds it; null otherwise. */
+    accountKey: () => Promise<string | null>;
+}
+
+/**
+ * Pin the first cached account and take every token from that account only. Once it leaves the cache there is no
+ * token at all: the provider never follows the cache to another account, so nothing is ever sent as someone else.
+ */
+export function pinnedAccountTokenProvider(cache: {
+    getAllAccounts: () => Promise<Array<{ homeAccountId?: string }>>;
+    acquire: (account: any) => Promise<string | null>;
+}): PinnedAccountTokenProvider {
+    let pinned: string | null = null;
+    const find = async (): Promise<any | null> => {
+        const accounts = await cache.getAllAccounts();
+        if (pinned === null) {
+            const first = accounts[0]?.homeAccountId;
+            if (typeof first !== "string" || first === "") return null;
+            pinned = first;
+        }
+        return accounts.find((account) => account?.homeAccountId === pinned) ?? null;
+    };
+    return {
+        getAccessToken: async () => {
+            const account = await find();
+            if (!account) return null;
+            try { return (await cache.acquire(account)) || null; } catch { return null; }
+        },
+        accountKey: async () => {
+            if (pinned === null) return null;
+            const accounts = await cache.getAllAccounts();
+            return accounts.some((account) => account?.homeAccountId === pinned) ? pinned : null;
+        },
+    };
+}
+
+async function silentTokenProviderFromCache(apiUrl: string, client: { clientId: string; authority: string }): Promise<PinnedAccountTokenProvider | null> {
     let msal: any;
     try {
         msal = await import("@azure/msal-node");
@@ -56,17 +95,10 @@ async function silentTokenProviderFromCache(apiUrl: string, client: { clientId: 
         },
     });
     const scopes = [`${client.clientId}/.default`];
-    return async () => {
-        const accounts = await app.getTokenCache().getAllAccounts();
-        const account = accounts[0];
-        if (!account) return null;
-        try {
-            const result = await app.acquireTokenSilent({ account, scopes });
-            return result?.accessToken || null;
-        } catch {
-            return null;
-        }
-    };
+    return pinnedAccountTokenProvider({
+        getAllAccounts: () => app.getTokenCache().getAllAccounts(),
+        acquire: async (account) => (await app.acquireTokenSilent({ account, scopes }))?.accessToken || null,
+    });
 }
 
 /**
@@ -75,18 +107,30 @@ async function silentTokenProviderFromCache(apiUrl: string, client: { clientId: 
  * deployment has no usable credential.
  */
 export async function createApiTokenProvider(apiUrl: string): Promise<(() => Promise<string | null>) | null> {
+    return (await createApiCredential(apiUrl)).getAccessToken;
+}
+
+/**
+ * The Web API credential and which path it came from. `personalLogin` is true only for the cached user token of
+ * `pilotswarm auth login` (REQ16 section M): a static PILOTSWARM_API_TOKEN wins first and is never personal, whatever
+ * its claims, and a no-auth deployment has no person. `deps` is for tests.
+ */
+export async function createApiCredential(
+    apiUrl: string,
+    deps: { silentTokenProviderFromCache?: typeof silentTokenProviderFromCache } = {},
+): Promise<{ getAccessToken: (() => Promise<string | null>) | null; personalLogin: boolean; accountKey?: () => Promise<string | null> }> {
     const api = new ApiClient({ apiUrl });
     const authConfig: any = await api.getAuthConfig();
 
     if (!authConfig?.enabled || authConfig?.provider === "none") {
-        return null;
+        return { getAccessToken: null, personalLogin: false };
     }
 
     // A static bearer is provider-agnostic: it must win before the provider
     // gate, or the binary cannot target dev-auth deployments at all.
     const staticToken = String(process.env.PILOTSWARM_API_TOKEN || "").trim();
     if (staticToken) {
-        return async () => staticToken;
+        return { getAccessToken: async () => staticToken, personalLogin: false };
     }
 
     if (authConfig.provider !== "entra") {
@@ -95,11 +139,11 @@ export async function createApiTokenProvider(apiUrl: string): Promise<(() => Pro
 
     const client = authConfig.client;
     if (client?.clientId && client?.authority) {
-        const provider = await silentTokenProviderFromCache(apiUrl, client);
+        const provider = await (deps.silentTokenProviderFromCache ?? silentTokenProviderFromCache)(apiUrl, client);
         if (provider) {
             // Verify the cache actually yields a token; fail fast otherwise.
-            const token = await provider();
-            if (token) return provider;
+            const token = await provider.getAccessToken();
+            if (token) return { getAccessToken: provider.getAccessToken, personalLogin: true, accountKey: provider.accountKey };
         }
     }
 

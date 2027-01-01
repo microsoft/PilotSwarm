@@ -20,6 +20,7 @@ import { compileWorkflow } from "../../src/workflow/compiler.ts";
 import { controlWorkflowRun } from "../../src/workflow/service.ts";
 import { readWorkflowFromTool, updateWorkflowFromTool } from "../../src/workflow/tools.ts";
 import { WORKFLOW_CONTROLLER_VERSION, workflowLiveControllerInstanceId } from "../../src/workflow/runtime.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -52,7 +53,7 @@ async function sessionWorkflow(env, label) {
     const store = catalog.workflowStore();
     const owner = { provider: "test", subject: `${label}-${randomUUID()}` };
     const session = randomUUID();
-    await catalog.createSession(session, { owner });
+    await catalog.createSession(session, { owner, ...rootBinding() });
     const workflowSessionId = randomUUID();
     const runId = randomUUID();
     const compiled = compileWorkflow(YAML);

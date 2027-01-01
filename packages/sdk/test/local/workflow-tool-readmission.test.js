@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { openWorkflowStore } from "../helpers/workflow-request-fixture.js";
 import { toolBindingHarness } from "../helpers/tool-binding-harness.mjs";
+import { rootBinding } from "../helpers/identity-root-src.js";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
 import { SessionManager } from "../../src/session-manager.ts";
 import { saveSessionWorkflowDefinition, startSessionWorkflowDefinition } from "../../src/workflow/session-definitions.ts";
@@ -60,7 +61,7 @@ const script = (key = "address") => ({
 
 async function job(h, doc, client, bindingOf = grant) {
     const parent = randomUUID();
-    await h.catalog.createSession(parent, { owner });
+    await h.catalog.createSession(parent, { ...rootBinding(), owner });
     const queued = [];
     const host = { store: h.store, catalog: h.catalog, duroxideClient: client ?? {
         startOrchestrationVersioned: async () => {}, getStatus: async () => ({ status: "Running" }),

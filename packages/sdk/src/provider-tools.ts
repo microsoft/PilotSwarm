@@ -29,6 +29,7 @@
  * @module
  * @internal
  */
+import { declareBuiltinToolIdentities } from "./identity-registry.js";
 import { defineTool } from "@github/copilot-sdk";
 import type { Tool } from "@github/copilot-sdk";
 import type { SessionCatalog } from "./cms.js";
@@ -549,7 +550,7 @@ function buildProviderTools(handlerFor: (spec: ProviderToolSpec) => ProviderTool
  * model at session-create time. The handlers that actually run are registered
  * for the turn; see the two-place trap at the top of this file.
  */
-export function providerToolDefs(): Tool<any>[] {
+function providerToolDefsUnscoped(): Tool<any>[] {
     return buildProviderTools(() => async () => "stub");
 }
 
@@ -565,7 +566,7 @@ export function providerToolsUnavailable(reason: string): Tool<any>[] {
     return buildProviderTools((spec) => async () => ({ error: `${spec.name}: ${reason}` }));
 }
 
-export function createProviderTools(opts: CreateProviderToolsOptions): Tool<any>[] {
+function createProviderToolsUnscoped(opts: CreateProviderToolsOptions): Tool<any>[] {
     const { catalog, resolveViewer } = opts;
 
     /** Fail closed: an unresolvable viewer reads nothing rather than everything. */
@@ -900,4 +901,14 @@ export function createProviderTools(opts: CreateProviderToolsOptions): Tool<any>
         if (!handler) throw new Error(`provider tool ${spec.name} is declared but has no handler`);
         return handler;
     });
+}
+
+/** PilotSwarm built-ins: they run as the default identity, callable from it unless toolScopeOverrides says otherwise (identity-registry.ts). */
+export function providerToolDefs(...args: Parameters<typeof providerToolDefsUnscoped>): ReturnType<typeof providerToolDefsUnscoped> {
+    return declareBuiltinToolIdentities(providerToolDefsUnscoped(...args));
+}
+
+/** PilotSwarm built-ins: they run as the default identity, callable from it unless toolScopeOverrides says otherwise (identity-registry.ts). */
+export function createProviderTools(...args: Parameters<typeof createProviderToolsUnscoped>): ReturnType<typeof createProviderToolsUnscoped> {
+    return declareBuiltinToolIdentities(createProviderToolsUnscoped(...args));
 }

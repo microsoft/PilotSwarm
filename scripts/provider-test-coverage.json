@@ -155,6 +155,7 @@
     "test/local/ui-null-guards.test.js",
     "test/local/theme-picker-ui.test.js",
     "test/local/theme-registry-hacker-x.test.js",
+    "test/local/tool-identity-hooks-cli.test.js",
     "test/local/tool-name-collisions.test.js",
     "test/local/transcript-selection.test.js",
     "test/local/turn-control-convert-live.test.js",

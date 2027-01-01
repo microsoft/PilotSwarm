@@ -17,6 +17,7 @@ import { useSuiteEnv } from "../helpers/local-env.js";
 import { createCatalog } from "../helpers/cms-helpers.js";
 import { assert, assertEqual } from "../helpers/assertions.js";
 import { CANVAS_LIVE_STATE_MAX_BYTES } from "../../src/canvas-support.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 60_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -33,7 +34,7 @@ async function withCatalog(fn) {
 
 async function freshSession(catalog) {
     const sessionId = randomUUID();
-    await catalog.createSession(sessionId, {});
+    await catalog.createSession(sessionId, { ...rootBinding() });
     return sessionId;
 }
 

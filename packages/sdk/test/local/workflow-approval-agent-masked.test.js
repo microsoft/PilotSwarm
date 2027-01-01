@@ -16,6 +16,7 @@ import { readWorkflowFromTool, updateWorkflowFromTool } from "../../src/workflow
 import { registerWorkflow } from "../../src/workflow/runtime.ts";
 import { nodeExecutionIdFor } from "../../src/workflow/store-primitives.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -84,7 +85,7 @@ describe("an approval answered by the controlling session, with masked reads", (
         const schema = `"${env.cmsSchema.replace(/"/g, '""')}"`;
         try {
             const parentId = randomUUID(), workflowId = randomUUID();
-            await catalog.createSession(parentId, { owner: OWNER });
+            await catalog.createSession(parentId, { owner: OWNER, ...rootBinding() });
             const created = await createWorkflow(host, { workflowSessionId: workflowId, parentSessionId: parentId, yaml: CONSENT,
                 actor: { kind: "system", name: "workflow-approval-agent-masked-test" }, operationId: "start", start: { inputs: { build: "1.2.3" } } });
             const { runId } = created.receipt.run;

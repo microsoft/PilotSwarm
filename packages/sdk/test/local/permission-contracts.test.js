@@ -169,15 +169,16 @@ describe("Permission handler contracts", () => {
 
             const sessionConfig = harness.fakeClient.createdSessionConfigs[0];
             assertNotNull(sessionConfig, "SDK session config should be captured");
-            assertEqual(sessionConfig.onPermissionRequest, customHandler, "custom permission handler should be forwarded unchanged");
-
-            const result = await sessionConfig.onPermissionRequest({
-                kind: "shell",
-                fullCommandText: "echo permission-probe",
-            }, { sessionId: "custom-permission-session" });
+            // The handler sits behind the MCP server's identity check, so it is no longer the same function; everything else
+            // reaches it with the same request and invocation objects.
+            const request = { kind: "shell", fullCommandText: "echo permission-probe" };
+            const invocation = { sessionId: "custom-permission-session" };
+            const result = await sessionConfig.onPermissionRequest(request, invocation);
 
             assertEqual(result.kind, "approve-once", "custom permission handler result should be returned unchanged");
             assertEqual(seenRequests.length, 1, "custom permission handler should see the shell request");
+            assertEqual(seenRequests[0].request === request, true, "request should be forwarded unchanged");
+            assertEqual(seenRequests[0].invocation === invocation, true, "invocation should be forwarded unchanged");
             assertEqual(seenRequests[0].request.kind, "shell", "request kind should be preserved");
             assertEqual(seenRequests[0].invocation.sessionId, "custom-permission-session", "invocation session id should be preserved");
         } finally {

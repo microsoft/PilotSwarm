@@ -8,13 +8,14 @@ import { describe, it, expect } from "vitest";
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { useSuiteEnv } from "../helpers/local-env.js";
+import { useSuiteEnv, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { PgSessionCatalog } from "../../src/cms.ts";
 import { registerWorkflow } from "../../src/workflow/runtime.ts";
 import { saveSessionWorkflowDefinition } from "../../src/workflow/session-definitions.ts";
 import { startSessionWorkflowTest, waitSessionWorkflowTest } from "../../src/workflow/definition-test.ts";
 import { parseTestFixtures } from "../../src/workflow/test-mode.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -61,6 +62,7 @@ describe("Child Workflows test mode (T22)", () => {
         const env = getEnv();
         const provider = await PostgresProvider.connectWithSchema(env.store, duroxideSchema);
         const client = new Client(provider);
+        await ensureTestCatalogSchema(cmsSchema, { store: env.store });
         const catalog = await PgSessionCatalog.create(env.store, cmsSchema);
         await catalog.initialize();
         const store = catalog.workflowStore();
@@ -83,7 +85,7 @@ describe("Child Workflows test mode (T22)", () => {
         await runtime.start();
         try {
             const chat = randomUUID();
-            await catalog.createSession(chat, { owner: OWNER });
+            await catalog.createSession(chat, { owner: OWNER, ...rootBinding() });
             const saved = await saveSessionWorkflowDefinition(host, {
                 ownerSessionId: chat, name: "monitor-parent", yaml: PARENT_YAML, expected: null,
                 actor: { kind: "session", sessionId: chat }, operationId: "save-parent", by: "session",

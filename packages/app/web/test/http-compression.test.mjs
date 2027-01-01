@@ -478,3 +478,57 @@ test("packages/app/package.json files and deploy/Dockerfile.portal both ship web
         "deploy/Dockerfile.portal COPY must include packages/app/web/compression.js",
     );
 });
+
+test("every web module server.js loads is shipped by package.json files and deploy/Dockerfile.portal", () => {
+    const testDir = path.dirname(new URL(import.meta.url).pathname);
+    const webDir = path.resolve(testDir, "..");
+    const appPkg = JSON.parse(fs.readFileSync(path.resolve(webDir, "../package.json"), "utf8"));
+    const dockerfilePortal = fs.readFileSync(path.resolve(webDir, "../../../deploy/Dockerfile.portal"), "utf8");
+    const seen = new Set();
+    const queue = ["server.js"];
+    while (queue.length) {
+        const rel = queue.shift();
+        if (seen.has(rel)) continue;
+        seen.add(rel);
+        const src = fs.readFileSync(path.join(webDir, rel), "utf8");
+        for (const m of src.matchAll(/(?:^|\n)\s*(?:import|export)\b[^;]*?from\s+["'](\.{1,2}\/[^"']+)["']/g)) {
+            const next = path.relative(webDir, path.resolve(path.dirname(path.join(webDir, rel)), m[1]));
+            if (!next.startsWith("..")) queue.push(next);
+        }
+    }
+    const topLevel = [...seen].filter((f) => !f.includes("/")).sort();
+    assert.ok(topLevel.includes("identity-credential-providers.js"));
+    const missingPkg = topLevel.filter((f) => !appPkg.files.includes(`web/${f}`));
+    assert.deepEqual(missingPkg, [], "packages/app/package.json files must list these web modules");
+    const missingDocker = topLevel.filter((f) => !dockerfilePortal.includes(`packages/app/web/${f}`));
+    assert.deepEqual(missingDocker, [], "deploy/Dockerfile.portal must COPY these web modules");
+});
+
+test("deploy/Dockerfile.portal copies only web paths that exist, and every web directory server.js loads", () => {
+    const testDir = path.dirname(new URL(import.meta.url).pathname);
+    const webDir = path.resolve(testDir, "..");
+    const repoRoot = path.resolve(webDir, "../../..");
+    const dockerfilePortal = fs.readFileSync(path.join(repoRoot, "deploy/Dockerfile.portal"), "utf8");
+    const sources = dockerfilePortal.split("\n")
+        .filter((line) => /^COPY\s/.test(line) && !/--from=/.test(line))
+        .flatMap((line) => line.trim().split(/\s+/).slice(1, -1))
+        .filter((src) => src.startsWith("packages/app/web/"));
+    const missing = sources.filter((src) => !fs.existsSync(path.join(repoRoot, src)));
+    assert.deepEqual(missing, [], "deploy/Dockerfile.portal COPYs web paths that do not exist");
+    const seen = new Set();
+    const queue = ["server.js"];
+    while (queue.length) {
+        const rel = queue.shift();
+        if (seen.has(rel)) continue;
+        seen.add(rel);
+        const src = fs.readFileSync(path.join(webDir, rel), "utf8");
+        for (const m of src.matchAll(/(?:^|\n)\s*(?:import|export)\b[^;]*?from\s+["'](\.{1,2}\/[^"']+)["']/g)) {
+            const next = path.relative(webDir, path.resolve(path.dirname(path.join(webDir, rel)), m[1]));
+            if (!next.startsWith("..")) queue.push(next);
+        }
+    }
+    const dirs = [...new Set([...seen].filter((f) => f.includes("/")).map((f) => f.split("/")[0]))].sort();
+    assert.ok(dirs.includes("identity-providers"));
+    const uncopied = dirs.filter((dir) => !sources.includes(`packages/app/web/${dir}/`));
+    assert.deepEqual(uncopied, [], "deploy/Dockerfile.portal must COPY these web directories");
+});

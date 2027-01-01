@@ -1,5 +1,6 @@
 import { isToolsSandboxError, isToolsSandboxProviderError } from "../tools-sandbox.js";
 import { resolveEffectiveSpawnOwner, SESSION_DELETED } from "../cms.js";
+import { IdentitySessionError } from "../identity-base.js";
 import { workflowAgentModelWords } from "./agent-models.js";
 import type { SessionOwnerInfo, SessionWorkspace, WorkspaceDefaultsRecord } from "../types.js";
 import { readWorkflowWorkspace } from "../workspace.js";
@@ -9,6 +10,7 @@ import { effectiveLevel, SESSION_MAX_NESTING_LEVEL, type SessionLevelNode } from
 import type { WorkflowLineage } from "./store.js";
 import { pinnedAgentPackageId } from "../agent-package-pins.js";
 import type { JsonValue } from "./json.js";
+import { WORKFLOW_STEP_PARENT } from "../identity-sessions.js";
 
 /**
  * Workflow agent states (design 03 agent node, R09 to R11, R16):
@@ -186,18 +188,26 @@ export function createWorkflowAgentNodeHost(deps: WorkflowAgentHostDeps): Workfl
             }
             let parentLifetimeId: string | null = null;
             let parentToolsSandboxKind: "null" | "dedicated" | "shared" | null = null;
-            const owner = await resolveEffectiveSpawnOwner(async (id) => {
-                const r = await deps.getSession(id);
-                if (id === request.workflowSessionId) {
-                    if (typeof r?.lifetimeId === "string" && r.lifetimeId.length > 0) {
-                        parentLifetimeId = r.lifetimeId;
+            // The step's owner is its Workflow lineage's: a parent that cannot be read or is not there refuses the step,
+            // before anything is created (never an ownerless child).
+            let owner: Awaited<ReturnType<typeof resolveEffectiveSpawnOwner>>;
+            try {
+                owner = await resolveEffectiveSpawnOwner(async (id) => {
+                    const r = await deps.getSession(id);
+                    if (id === request.workflowSessionId) {
+                        if (typeof r?.lifetimeId === "string" && r.lifetimeId.length > 0) {
+                            parentLifetimeId = r.lifetimeId;
+                        }
+                        if (r?.toolsSandboxKind === "null" || r?.toolsSandboxKind === "dedicated" || r?.toolsSandboxKind === "shared") {
+                            parentToolsSandboxKind = r.toolsSandboxKind;
+                        }
                     }
-                    if (r?.toolsSandboxKind === "null" || r?.toolsSandboxKind === "dedicated" || r?.toolsSandboxKind === "shared") {
-                        parentToolsSandboxKind = r.toolsSandboxKind;
-                    }
-                }
-                return r;
-            }, request.workflowSessionId);
+                    return r;
+                }, request.workflowSessionId);
+            } catch (error) {
+                if (!(error instanceof IdentitySessionError)) throw error;
+                return { refused: { code: "unavailable" as const, message: error.message } };
+            }
             if (parentToolsSandboxKind && deps.noteSessionSandboxKind) {
                 deps.noteSessionSandboxKind(request.workflowSessionId, parentLifetimeId, parentToolsSandboxKind);
             }
@@ -337,6 +347,8 @@ export interface WorkflowAgentSessionClient {
         /** Inherited ToolsSandbox placement persisted atomically with the child session. */
         toolsSandbox?: import("../tools-sandbox.js").ToolsSandboxSelection;
         resolvedToolsSandboxProfile?: import("../cms.js").ResolvedToolsSandboxProfileRef | null;
+        /** This is an agent step of `parentSessionId` (a Workflow); see identity-sessions.ts. */
+        [WORKFLOW_STEP_PARENT]?: true;
     }): Promise<{ send(prompt: string, opts: {
         clientMessageIds: string[]; sender: MessageSender; requiredTool?: string;
     }): Promise<void> }>;
@@ -370,7 +382,7 @@ export function clientWorkflowAgentChildCreator(
         try {
             const session = await client.createSession({
                 sessionId: spec.sessionId, parentSessionId: spec.parentSessionId, nestingLevel: spec.nestingLevel, owner: spec.owner,
-                refuseDeleted: true,
+                refuseDeleted: true, [WORKFLOW_STEP_PARENT]: true,
                 ...(spec.model ? { model: spec.model } : {}),
                 ...(spec.reasoningEffort ? { reasoningEffort: spec.reasoningEffort } : {}),
                 ...(spec.contextTier ? { contextTier: spec.contextTier } : {}),

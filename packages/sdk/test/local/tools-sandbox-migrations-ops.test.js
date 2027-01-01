@@ -1,10 +1,8 @@
 /**
  * Real-PG16 operational test suite for the migrations review and the delete UX:
- *   - MG-m1: verifyToolsSandboxBackfill runs full scan ONLY in the process that just
- *            applied 0115 (or when fullScan:true is explicitly requested); subsequent
- *            worker starts check ONLY the 0115 completion marker (0 scan on sessions /
- *            session_sandbox_bindings), and a missing marker on a migrated schema refuses
- *            startup with SANDBOX_BINDING_MISSING.
+ *   - MG-m1: verifyToolsSandboxBackfill only reads: worker starts check ONLY the 0115 completion marker (0 scan on
+ *            sessions / session_sandbox_bindings, unless fullScan:true is requested), and a missing marker on a migrated
+ *            schema refuses startup with SANDBOX_BINDING_MISSING.
  *   - MG-m3: 0115 steps 1, 3, 5, 6, 10a, 10b are conditional on catalog state so reruns
  *            NEVER retake ACCESS EXCLUSIVE on `sessions` while live readers hold ACCESS SHARE;
  *            interrupted 0115 runs resume cleanly.
@@ -89,30 +87,18 @@ describe("ToolsSandbox migrations operational fixes (MG-m1, MG-m3, MG-M1) & SAND
         expect(text).toMatch(/profile/i);
     });
 
-    it("MG-m1: full backfill scan runs ONLY when this process just applied 0115; subsequent starts check marker with ZERO sessions scan, and missing marker refuses startup", { timeout: TIMEOUT }, async () => {
+    it("MG-m1: a worker checks the marker with ZERO sessions scan and writes nothing; a missing marker refuses startup", { timeout: TIMEOUT }, async () => {
         const schema = makeSchema("mgm1");
         schemasToDrop.push(schema);
 
-        // 1. Fresh DB up through 0110, seed two sessions, then upgrade with PgSessionCatalog.initialize()
+        // 1. Fresh DB up through 0110, seed two sessions, then upgrade as the store job does
         const preMigrations = CMS_MIGRATIONS(schema).filter((m) => m.version <= "0110");
         await runMigrations(adminPool, schema, preMigrations, 0x63_6D_73);
         const s1 = crypto.randomUUID();
         const s2 = crypto.randomUUID();
         await adminPool.query(`INSERT INTO ${qId(schema)}.sessions (session_id, state) VALUES ($1, 'idle'), ($2, 'completed')`, [s1, s2]);
 
-        const upgrader = await PgSessionCatalog.create(STORE, schema);
-        try {
-            const spy1 = instrumentQueries(upgrader.pool);
-            await upgrader.initialize();
-            spy1.reset();
-            const check1 = await upgrader.verifyToolsSandboxBackfill();
-            spy1.restore();
-            expect(check1).toEqual({ ok: true, missingLifetimeIds: 0, missingBindings: 0 });
-            // The process that JUST applied 0115 ran the full verification scan!
-            expect(spy1.queries.some((q) => q.includes("LEFT JOIN") && q.includes("session_sandbox_bindings"))).toBe(true);
-        } finally {
-            await upgrader.close();
-        }
+        await runCmsMigrations(adminPool, schema, { identityUpgrade: { identity: "default" } });
 
         // Verify the completion marker row exists!
         const { rows: markerRows } = await adminPool.query(
@@ -134,60 +120,18 @@ describe("ToolsSandbox migrations operational fixes (MG-m1, MG-m3, MG-M1) & SAND
             await secondStart.close();
         }
 
-        // 3. MD-M1: Schema migrated by an earlier draft (0115 recorded, bindings complete, NO marker table or row):
-        //    Drop the marker table completely, then run TWO fresh starts:
-        //    - Start 1 acquires migration lock, scans ONCE, verifies bindings complete, writes marker, and succeeds!
-        //    - Start 2 sees the marker and performs ZERO sessions/bindings scan!
+        // 3. 0115 recorded and bindings complete, but no marker table or row (a pre-release draft of 0115): refused, nothing written.
         await adminPool.query(`DROP TABLE ${qId(schema)}.tools_sandbox_migration_markers`);
-
-        const upgradeDraft1 = await PgSessionCatalog.create(STORE, schema);
+        const draft = await PgSessionCatalog.create(STORE, schema);
         try {
-            await upgradeDraft1.initialize();
-            const spyDraft1 = instrumentQueries(upgradeDraft1.pool);
-            // Instrument pool.connect too because the migration-lock check runs on a dedicated checked-out client!
-            const clientQueries1 = [];
-            const origConnect1 = upgradeDraft1.pool.connect.bind(upgradeDraft1.pool);
-            upgradeDraft1.pool.connect = function (...args) {
-                if (typeof args[0] === "function") return origConnect1(...args);
-                return origConnect1(...args).then((c) => {
-                    const origQ = c.query.bind(c);
-                    c.query = function (...qargs) {
-                        const sql = typeof qargs[0] === "string" ? qargs[0] : (qargs[0]?.text ?? "");
-                        clientQueries1.push(sql.replace(/\s+/g, " ").trim());
-                        return origQ(...qargs);
-                    };
-                    return c;
-                });
-            };
-            const checkDraft1 = await upgradeDraft1.verifyToolsSandboxBackfill();
-            spyDraft1.restore();
-            upgradeDraft1.pool.connect = origConnect1;
-            expect(checkDraft1).toEqual({ ok: true, missingLifetimeIds: 0, missingBindings: 0 });
-            const allDraft1 = [...spyDraft1.queries, ...clientQueries1];
-            expect(allDraft1.some((q) => q.includes("pg_try_advisory_lock"))).toBe(true);
-            expect(allDraft1.filter((q) => q.includes("LEFT JOIN") && q.includes("session_sandbox_bindings"))).toHaveLength(1);
+            await draft.initialize();
+            expect(await draft.verifyToolsSandboxBackfill()).toEqual({ ok: false, missingLifetimeIds: 0, missingBindings: 0, missingMarker: true });
         } finally {
-            await upgradeDraft1.close();
+            await draft.close();
         }
-
-        // Marker table + row must now exist!
-        const { rows: repairedMarker } = await adminPool.query(
-            `SELECT marker_key FROM ${qId(schema)}.tools_sandbox_migration_markers WHERE marker_key = '0115_backfill_complete'`,
-        );
-        expect(repairedMarker).toHaveLength(1);
-
-        // Start 2 on the repaired schema: ZERO sessions/bindings scan and ZERO advisory lock!
-        const upgradeDraft2 = await PgSessionCatalog.create(STORE, schema);
-        try {
-            await upgradeDraft2.initialize();
-            const spyDraft2 = instrumentQueries(upgradeDraft2.pool);
-            const checkDraft2 = await upgradeDraft2.verifyToolsSandboxBackfill();
-            spyDraft2.restore();
-            expect(checkDraft2).toEqual({ ok: true, missingLifetimeIds: 0, missingBindings: 0 });
-            expect(spyDraft2.queries.some((q) => q.includes("LEFT JOIN") || q.includes("pg_try_advisory_lock"))).toBe(false);
-        } finally {
-            await upgradeDraft2.close();
-        }
+        const { rows: [marker] } = await adminPool.query("SELECT to_regclass($1) AS relation", [`${qId(schema)}.tools_sandbox_migration_markers`]);
+        expect(marker.relation).toBeNull();
+        await adminPool.query(`CREATE TABLE ${qId(schema)}.tools_sandbox_migration_markers (marker_key TEXT PRIMARY KEY, completed_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
 
         // 4. Marker missing + INCOMPLETE bindings (unbound session): full check refuses and NEVER writes the marker!
         await adminPool.query(`DELETE FROM ${qId(schema)}.session_sandbox_bindings WHERE session_id = $1`, [s1]);
@@ -239,7 +183,7 @@ describe("ToolsSandbox migrations operational fixes (MG-m1, MG-m3, MG-M1) & SAND
         await adminPool.query(`INSERT INTO ${qId(schema)}.sessions (session_id, state) VALUES ($1, 'idle')`, [gapSession]);
 
         // Resume via runCmsMigrations -> must complete cleanly and backfill all 3 sessions + write marker!
-        const applied = await runCmsMigrations(adminPool, schema);
+        const applied = await runCmsMigrations(adminPool, schema, { identityUpgrade: { identity: "default" } });
         expect(applied).toContain("0115");
 
         const cat = await PgSessionCatalog.create(STORE, schema);

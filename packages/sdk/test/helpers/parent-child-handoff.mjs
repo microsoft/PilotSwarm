@@ -13,6 +13,10 @@ import { handleSubAgentAction as frozenHandleSubAgentAction } from '../../src/or
 import { createAgentDiscoveryTool } from '../../src/agent-discovery.ts';
 import { resolveEffectiveSpawnOwner } from '../../src/cms.ts';
 import { createNativeCopilotProvider } from './native-copilot-provider.mjs';
+// IDENT-MANIFEST: a deployment or package tool without an identity row is offered to nobody (TOOL_UNDECLARED). The harness
+// declares the rows its deployment would and binds them to its registered inventory, as a worker does at start.
+import { declareToolIdentity, resetIdentityRegistryForTests, sealIdentityRegistry, validateToolIdentityDeclarations } from '../../src/identity-registry.ts';
+import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from '../../src/builtin-tool-names.ts';
 
 export const ALICE = { provider: 'fixture', subject: 'alice', email: 'alice@example.test', displayName: null };
 export const BOB = { provider: 'fixture', subject: 'bob', email: 'bob@example.test', displayName: null };
@@ -89,6 +93,7 @@ export async function handoffHarness(transport, options, run) {
     manager.setToolRegistry(flat, { byPackage, staticNames });
     manager.setFactStore({ readFacts: async () => ({ facts: [], count: 0 }), storeFact: async () => ({}), deleteFact: async () => ({}) });
     const catalog = {
+        getSessionIdentity: async id => ({ mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" }),
         getSession: async id => rows.get(id) ?? null,
         getSessionCreationConfig: async id => JSON.parse(JSON.stringify(id === parentId ? parentConfig : rows.get(id) ?? null)),
         updateSession: async (id, patch) => Object.assign(rows.get(id) ?? {}, patch),
@@ -104,6 +109,11 @@ export async function handoffHarness(transport, options, run) {
     };
     manager.setSessionCatalog(catalog);
     await options.configure?.({ manager, catalog, flat, byPackage, staticNames, lookup, makeTool, parentId, rows });
+    resetIdentityRegistryForTests();
+    const registered = new Set([...flat.keys(), ...(options.workerDefaults?.getCapabilitySources?.() ?? []).flatMap(source => [...source.tools.keys()])]);
+    for (const name of registered) declareToolIdentity(`tool:${name}`, { runAs: 'inherit' });
+    sealIdentityRegistry();
+    validateToolIdentityDeclarations({ builtins: [...new Set([...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])], tools: [...registered] });
     const discoveryTool = createAgentDiscoveryTool({
         getUserAgents: () => definitions,
         getSystemAgents: () => options.systemAgents ?? [],

@@ -19,6 +19,7 @@ import {
     assertGreaterOrEqual,
     assertNotNull,
 } from "../helpers/assertions.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 60_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -34,7 +35,7 @@ function findTool(tools, name) {
 }
 
 async function seedSession(catalog, sessionId, opts = {}) {
-    await catalog.createSession(sessionId, opts);
+    await catalog.createSession(sessionId, { ...opts, ...(opts?.parentSessionId ? {} : rootBinding()) });
     await catalog.updateSession(sessionId, { state: "running" });
 }
 

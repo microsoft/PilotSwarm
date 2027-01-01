@@ -371,6 +371,7 @@ describe("portal authz", () => {
                 groups: [],
                 roles: [],
             },
+            personSignedIn: false,
             authorization: {
                 allowed: true,
                 role: "admin",
@@ -399,6 +400,7 @@ describe("portal authz", () => {
                 groups: [],
                 roles: [],
             },
+            personSignedIn: false,
             authorization: {
                 allowed: false,
                 role: null,
@@ -426,6 +428,7 @@ describe("portal authz", () => {
         const out = getPublicAuthContext({ principal: null, authorization });
         const expected = {
             principal: null,
+            personSignedIn: false,
             authorization: {
                 allowed: true,
                 role: "anonymous",
@@ -454,6 +457,7 @@ describe("portal authz", () => {
                 groups: [],
                 roles: ["admin"],
             },
+            personSignedIn: false,
             authorization: {
                 allowed: true,
                 role: "admin",

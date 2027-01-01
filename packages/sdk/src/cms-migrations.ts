@@ -53,13 +53,45 @@ import { toolsSandboxCleanupRunGenerationMigration } from "./migrations/tools-sa
 import { toolsSandboxFlagMigration } from "./migrations/tools-sandbox-flag-0123.js";
 import { toolsSandboxOverMigration } from "./migrations/tools-sandbox-over-0124.js";
 import { extensionStorageMigration } from "./migrations/extension-storage-0125.js";
+import { readerFloorMigration } from "./migrations/reader-floor-0126.js";
+import { logicalIdentitiesMigration, type IdentityUpgradeDefault } from "./migrations/logical-identities-0127.js";
+import { identityTokenStoreMigration } from "./migrations/identity-token-store-0128.js";
+import { identityEligibilityMigration } from "./migrations/identity-eligibility-0129.js";
+import { identitySharingLevelsMigration } from "./migrations/identity-sharing-levels-0130.js";
+import { identitySandboxGuardMigration } from "./migrations/identity-sandbox-guard-0131.js";
+
+export type { IdentityUpgradeDefault } from "./migrations/logical-identities-0127.js";
+
+/** The last migration main shipped before the identity migrations: the upgrade starts from exactly this history. */
+export const MAIN_LAST_MIGRATION = "0125";
+/**
+ * The migrations after main, in order (version, name): the store reader floor, then the identity migrations. A database
+ * that recorded another name at one of these versions is mixed history.
+ */
+export const IDENTITY_MIGRATIONS: ReadonlyArray<readonly [string, string]> = Object.freeze([
+    Object.freeze(["0126", "reader_floor"] as const),
+    Object.freeze(["0127", "logical_identities"] as const),
+    Object.freeze(["0128", "identity_token_store"] as const),
+    Object.freeze(["0129", "identity_eligibility"] as const),
+    Object.freeze(["0130", "identity_sharing_levels"] as const),
+    Object.freeze(["0131", "identity_sandbox_guard"] as const),
+]);
+
+export interface CmsMigrationOptions {
+    /**
+     * The compatibility default a populated main-0125 database is bound to, once (migration 0127). Omitted or null:
+     * none, so a fresh schema migrates and a populated main database stops before any change.
+     */
+    identityUpgrade?: IdentityUpgradeDefault | null;
+}
 
 /**
- * Return the ordered list of CMS migrations for a given schema.
- * Migrations are idempotent (CREATE IF NOT EXISTS / ADD COLUMN IF NOT EXISTS).
+ * Return the ordered list of CMS migrations for a given schema: main's (0001-0125), the store reader floor (0126, its
+ * own transaction, before any identity migration), then the identity migrations (0127-0130). Main's migrations are idempotent (CREATE IF NOT EXISTS / ADD COLUMN IF NOT EXISTS); 0127 runs only on a
+ * proven main-0125 history (logical-identities-0127.ts).
  */
-export function CMS_MIGRATIONS(schema: string): MigrationEntry[] {
-    return [
+export function CMS_MIGRATIONS(schema: string, options: CmsMigrationOptions = {}): MigrationEntry[] {
+    const main: MigrationEntry[] = [
         {
             version: "0001",
             name: "baseline",
@@ -487,6 +519,32 @@ export function CMS_MIGRATIONS(schema: string): MigrationEntry[] {
         { version: "0124", name: "tools_sandbox_over", sql: toolsSandboxOverMigration(schema) },
         { version: "0125", name: "extension_storage", sql: extensionStorageMigration(schema) },
     ];
+    // 0127's proof: main's history through 0125, then the reader floor (0126, committed in its own transaction first).
+    const history = [...main.map((entry) => [entry.version, entry.name] as const), IDENTITY_MIGRATIONS[0]];
+    const logicalIdentities = logicalIdentitiesMigration(schema, history, options.identityUpgrade ?? null);
+    const sql: Record<string, string> = {
+        "0126": readerFloorMigration(schema),
+        "0127": logicalIdentities,
+        "0128": identityTokenStoreMigration(schema),
+        "0129": identityEligibilityMigration(schema),
+        "0130": identitySharingLevelsMigration(schema, logicalIdentities),
+        "0131": identitySandboxGuardMigration(schema),
+    };
+    // From 0127 on every session needs a stored identity, which an older build does not write: it refuses the store.
+    return [...main, ...IDENTITY_MIGRATIONS.map(([version, name]) => ({
+        version, name, sql: sql[version], ...(version === "0127" ? { minCompatibleVersion: "0127" } : {}),
+    }))];
+}
+
+/**
+ * Mixed history: from 0112 on, a recorded version whose name is not this build's (an interim build's identity migrations took
+ * numbers that main uses now). Such a database is refused before any migration runs.
+ */
+export function mixedIdentityHistory(applied: ReadonlyArray<{ version: string; name: string }>): string[] {
+    const expected = new Map(CMS_MIGRATIONS("names_only").map(({ version, name }) => [version, name]));
+    return applied
+        .filter((row) => row.version >= "0112" && expected.get(row.version) !== row.name)
+        .map((row) => `${row.version}:${row.name}`);
 }
 
 /** Additive page filter used by the portal's independent system-session load. */

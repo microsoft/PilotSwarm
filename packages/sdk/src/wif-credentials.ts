@@ -37,6 +37,7 @@
  */
 
 import { foundryBearerTokenProvider } from "./foundry-credentials.js";
+import { assertNoStampCredentialInIdentityTree } from "./identity-stamp-guard.js";
 import type { ProviderType, ResolvedProvider } from "./model-providers.js";
 
 /** Where the identity token that proves who this worker is comes from. */
@@ -255,6 +256,7 @@ export class AnthropicWifCredentials {
 
     /** A valid Anthropic access token, minted or from cache. */
     async getToken(): Promise<string> {
+        assertNoStampCredentialInIdentityTree("Anthropic workload identity");
         const cached = this.access;
         if (cached && this.now() < cached.expiresAtMs) return cached.token;
         if (this.inflight) return this.inflight;

@@ -27,6 +27,10 @@ import {
     MANAGED_SANDBOX_READ_OUTPUT_TOOL,
 } from "../../dist/tools-sandbox-routing.js";
 import { SessionManager } from "../../dist/session-manager.js";
+import { declareTestTools } from "../helpers/identity-registry.mjs";
+
+// The deployment tool of these tests needs an identity row, as every deployment tool does.
+declareTestTools("custom_trusted_ctrl");
 
 const ALL_SANDBOX_AND_CONTROL_NAMES = [
     MANAGED_SANDBOX_READ_OUTPUT_TOOL,

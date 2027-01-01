@@ -27,6 +27,7 @@ import { openWorkflowStore } from "../helpers/workflow-request-fixture.js";
 import { WAITS_ON_LOCK_OF_1 } from "../helpers/lock-waits.mjs";
 import { saveSessionWorkflowDefinition, startSessionWorkflowDefinition } from "../../src/workflow/session-definitions.ts";
 import { WORKFLOW_INBOX_LIMITS } from "../../src/workflow/service.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 180_000;
@@ -72,7 +73,7 @@ describe("FB-028: a typed input that loses a deadlock is retried, not failed bac
                 duroxideClient: { startOrchestrationVersioned: async () => {}, getStatus: async () => ({ status: "Running" }), enqueueEvent: async () => {} },
             };
             const parent = randomUUID();
-            await h.catalog.createSession(parent, { owner: OWNER });
+            await h.catalog.createSession(parent, { owner: OWNER, ...rootBinding() });
             const saved = (await saveSessionWorkflowDefinition(host, {
                 ownerSessionId: parent, name: "taker", yaml: YAML, expected: null,
                 actor: { kind: "session", sessionId: parent }, operationId: "save-1", by: "session",

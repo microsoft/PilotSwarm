@@ -1,4 +1,5 @@
 import React from "react";
+import { browserDelegatedCredentialAdapter } from "pilotswarm/ui-core";
 import { ApiClient, ApiError } from "pilotswarm-sdk/api";
 import { createNoBrowserAuthProvider } from "./providers/none.js";
 import { createDevBrowserAuthProvider } from "./providers/dev.js";
@@ -81,6 +82,19 @@ export function usePortalAuth(authConfig) {
             return {
                 getAccessToken,
                 getResourceToken: async resource => attached() ? provider.getResourceToken?.(resource) ?? null : null,
+                /**
+                 * Identity sessions: the delegated value for one target, for an identity session's tool call. Only the
+                 * signed-in provider can produce it: a target owned by another provider refuses.
+                 */
+                async getDelegatedValue(target, options) {
+                    const adapter = browserDelegatedCredentialAdapter(target?.provider);
+                    if (adapter) return adapter(target, options);
+                    if (!initial.authEnabled || !attached() || typeof provider.getDelegatedValue !== "function"
+                        || !target?.provider || target.provider !== initial.provider) {
+                        throw Object.assign(new Error("Sign-in is not enabled on this portal"), { errorCode: "sign_in_unavailable" });
+                    }
+                    return provider.getDelegatedValue(target, options);
+                },
                 handleUnauthorized(resume) {
                     if (!attached() || current.forbidden) return;
                     if (initial.provider !== "entra") {

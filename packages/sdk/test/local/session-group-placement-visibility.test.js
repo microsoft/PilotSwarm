@@ -25,7 +25,9 @@
  */
 
 import { describe, it, beforeAll, afterAll, expect } from "vitest";
+import { ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { PgSessionCatalog } from "../../dist/cms.js";
+import { rootBinding } from "../helpers/identity-root.mjs";
 
 const DATABASE_URL = process.env.PS_TEST_DATABASE_URL
     || process.env.TEST_DATABASE_URL
@@ -52,6 +54,7 @@ describe("session group placement visibility parity (0034)", () => {
     const gDave = `g-dave-${Date.now()}`;
 
     beforeAll(async () => {
+        await ensureTestCatalogSchema(SCHEMA, { store: DATABASE_URL });
         catalog = await PgSessionCatalog.create(DATABASE_URL, SCHEMA);
         await catalog.initialize();
         const { default: pg } = await import("pg");
@@ -63,9 +66,9 @@ describe("session group placement visibility parity (0034)", () => {
         privateChildA = `${privateRoot}-childA`;
         privateChildB = `${privateRoot}-childB`;
 
-        await catalog.createSession(sharedReadRoot, { model: "m", owner: ALICE, visibility: "shared_read" });
-        await catalog.createSession(sharedWriteRoot, { model: "m", owner: ALICE, visibility: "shared_write" });
-        await catalog.createSession(privateRoot, { model: "m", owner: ALICE });
+        await catalog.createSession(sharedReadRoot, { model: "m", owner: ALICE, visibility: "shared_read", ...rootBinding() });
+        await catalog.createSession(sharedWriteRoot, { model: "m", owner: ALICE, visibility: "shared_write", ...rootBinding() });
+        await catalog.createSession(privateRoot, { model: "m", owner: ALICE, ...rootBinding() });
         await catalog.createSession(privateChildA, { model: "m", parentSessionId: privateRoot, owner: ALICE });
         await catalog.createSession(privateChildB, { model: "m", parentSessionId: privateRoot, owner: ALICE });
 

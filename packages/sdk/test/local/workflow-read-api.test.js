@@ -21,6 +21,7 @@ import { WORKFLOW_CONTROLLER_VERSION, workflowLiveControllerInstanceId, workflow
 import { formattedWorkflowYaml, readWorkflowFromTool, readWorkflowModel, readWorkflowDefinitionRevision, readWorkflowStepInput, readWorkflowView,
     workflowReaderView } from "../../src/workflow/tools.ts";
 import { buildResultJson } from "../../src/session-proxy.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -55,7 +56,7 @@ async function liveWorkflow(catalog, label, { testRunId = null } = {}) {
     const store = catalog.workflowStore();
     const owner = { provider: "test", subject: `${label}-${randomUUID()}` };
     const parent = randomUUID();
-    await catalog.createSession(parent, { owner });
+    await catalog.createSession(parent, { owner, ...rootBinding() });
     const workflowSessionId = randomUUID();
     const runId = randomUUID();
     const compiled = compileWorkflow(YAML);
@@ -183,7 +184,7 @@ describe("workflow readWorkflow (direct management client)", () => {
             const owner = { provider: "test", subject: `read-ordinary-${randomUUID()}` };
             const parent = randomUUID();
             const child = randomUUID();
-            await catalog.createSession(parent, { owner });
+            await catalog.createSession(parent, { owner, ...rootBinding() });
             await catalog.createSession(child, { parentSessionId: parent, owner });
             const ordinary = buildResultJson({ kind: "workflow", verdict: "success", summary: "ordinary child" },
                 { sessionId: child, parentSessionId: parent }, null, null, "success");
@@ -209,7 +210,7 @@ describe("workflow readWorkflow (direct management client)", () => {
             const store = catalog.workflowStore();
             const owner = { provider: "test", subject: `read-${randomUUID()}` };
             const parent = randomUUID();
-            await catalog.createSession(parent, { owner });
+            await catalog.createSession(parent, { owner, ...rootBinding() });
             const workflowSessionId = randomUUID();
             const runId = randomUUID();
             const compiled = compileWorkflow(YAML);
@@ -498,7 +499,7 @@ describe("workflow readWorkflow (direct management client)", () => {
             const store = catalog.workflowStore();
             const owner = { provider: "test", subject: `pages-${randomUUID()}` };
             const parent = randomUUID();
-            await catalog.createSession(parent, { owner });
+            await catalog.createSession(parent, { owner, ...rootBinding() });
             const workflowSessionId = randomUUID();
             const runId = randomUUID();
             const compiled = compileWorkflow(YAML);
@@ -807,7 +808,7 @@ describe("workflow readWorkflow (direct management client)", () => {
             const store = catalog.workflowStore();
             const owner = { provider: "test", subject: `revisions-${randomUUID()}` };
             const parent = randomUUID();
-            await catalog.createSession(parent, { owner });
+            await catalog.createSession(parent, { owner, ...rootBinding() });
             const workflowSessionId = randomUUID();
             const asJson = JSON.stringify({ apiVersion: "pilotswarm.dev/v1", kind: "Workflow", metadata: { name: "read-api", version: "1.0.0" },
                 initial: "pause", states: { pause: { type: "wait", seconds: 1, transition: { next: { elapsed: "done" } } },
@@ -870,7 +871,7 @@ describe("workflow readWorkflow (direct management client)", () => {
             const store = catalog.workflowStore();
             const owner = { provider: "test", subject: `step-input-${randomUUID()}` };
             const parent = randomUUID();
-            await catalog.createSession(parent, { owner });
+            await catalog.createSession(parent, { owner, ...rootBinding() });
             const workflowSessionId = randomUUID();
             const yaml = [
                 "apiVersion: pilotswarm.dev/v1",
@@ -1017,7 +1018,7 @@ describe("workflow readWorkflow (direct management client)", () => {
             const store = catalog.workflowStore();
             const owner = { provider: "test", subject: `step-input-parser-${randomUUID()}` };
             const parent = randomUUID();
-            await catalog.createSession(parent, { owner });
+            await catalog.createSession(parent, { owner, ...rootBinding() });
             const workflowSessionId = randomUUID();
             const yaml = [
                 "apiVersion: pilotswarm.dev/v1",

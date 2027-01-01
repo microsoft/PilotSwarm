@@ -15,6 +15,7 @@
  * Run:
  *   npm run build && node --env-file=../../.env ../../node_modules/vitest/vitest.mjs run test/local/tools-sandbox-cleanup-durable.test.js
  */
+import "../helpers/prepared-stores.js";
 import { describe, it, expect } from "vitest";
 import pg from "pg";
 import { randomUUID } from "node:crypto";
@@ -90,6 +91,7 @@ function assertNoLeaks(payload, secrets = []) {
 
 async function setupDurableEnv(label) {
     const env = createTestEnv(label);
+    await env.ready();
     const mgmt = new PilotSwarmManagementClient({
         store: env.store,
         cmsSchema: env.cmsSchema,

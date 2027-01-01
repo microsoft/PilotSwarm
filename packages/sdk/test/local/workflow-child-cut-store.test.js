@@ -28,6 +28,7 @@ import { branchScopeId, parallelBranchStates } from "../../src/workflow/parallel
 import {
     nodeExecutionIdFor, typedInputRequestSha256, WORKFLOW_INBOX_LIMITS, WORKFLOW_INPUT_TTL_SECONDS,
 } from "../../src/workflow/store.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -193,7 +194,7 @@ async function setupFixture(env) {
     };
     const host = { catalog: h.catalog, store: h.store, duroxideClient };
     const chat = randomUUID();
-    await h.catalog.createSession(chat, { owner: OWNER });
+    await h.catalog.createSession(chat, { owner: OWNER, ...rootBinding() });
     for (const [name, yaml] of [
         ["cut-child", CHILD_YAML],
         ["parent-named-fork", NAMED_FORK_YAML],

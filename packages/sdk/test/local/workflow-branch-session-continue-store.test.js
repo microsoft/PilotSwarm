@@ -15,6 +15,7 @@ import {
 } from "../../src/workflow/runtime.ts";
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
 import { branchScopeId } from "../../src/workflow/parallel.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -75,7 +76,7 @@ describe("I8 store composite visit ordering (p.ordinal, n.ordinal)", () => {
             expect(compiled.valid, JSON.stringify(compiled.diagnostics)).toBe(true);
 
             const parent = randomUUID();
-            await catalog.createSession(parent, {});
+            await catalog.createSession(parent, { ...rootBinding() });
             const workflowSessionId = randomUUID();
             const runId = randomUUID();
             await catalog.createWorkflowSession(workflowSessionId, {
@@ -195,7 +196,7 @@ describe("I8 store composite visit ordering (p.ordinal, n.ordinal)", () => {
             expect(compiled.valid, JSON.stringify(compiled.diagnostics)).toBe(true);
 
             const parent = randomUUID();
-            await catalog.createSession(parent, {});
+            await catalog.createSession(parent, { ...rootBinding() });
             const workflowSessionId = randomUUID();
             const runId = randomUUID();
             await catalog.createWorkflowSession(workflowSessionId, {

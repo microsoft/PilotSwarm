@@ -17,6 +17,7 @@ import { PilotSwarmClient, PilotSwarmWorker, PilotSwarmManagementClient, defineT
  * @param {Function} fn     - async (client, worker) => { ... }
  */
 export async function withClient(env, opts, fn) {
+    await env.ready?.();
     if (typeof opts === "function") {
         fn = opts;
         opts = {};
@@ -77,6 +78,7 @@ export async function withClient(env, opts, fn) {
  * @param {Function} fn   - async (client, workerA, workerB) => { ... }
  */
 export async function withTwoWorkers(env, opts, fn) {
+    await env.ready?.();
     if (typeof opts === "function") {
         fn = opts;
         opts = {};
@@ -137,6 +139,7 @@ export async function withTwoWorkers(env, opts, fn) {
  * Create and start a management client with the same schemas as the test env.
  */
 export async function createManagementClient(env) {
+    await env.ready?.();
     const mgmt = new PilotSwarmManagementClient({
         store: env.store,
         duroxideSchema: env.duroxideSchema,

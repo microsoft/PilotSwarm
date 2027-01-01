@@ -789,7 +789,7 @@ It exposes six Workflow tools (and projects `session_kind: "agent" | "workflow"`
 | Tool | What it does |
 |---|---|
 | `list_creatable_workflows` | List ready-made packaged Workflows (`<package>/<name>`) available to start on this deployment. |
-| `create_session_for_workflow` | Create a coordinating chat agent session for a packaged `<package>/<name>` Workflow (greets and asks for inputs; call `workflow_definition` `start` with `name: "<package>/<name>"` and `inputs` on the returned session to start directly). |
+| `create_session_for_workflow` | Create a coordinating chat agent session for a packaged `<package>/<name>` Workflow (greets and asks for inputs; call `workflow_definition` `start` with `name: "<package>/<name>"` and `inputs` on the returned session to start directly). `identity` names the logical identity of the session, as on `create_session`. |
 | `read_workflow_skill` | List packaged Workflow authoring skills (omit `name`) or read one skill's Markdown guide by `name` (start with `workflow-authoring`). |
 | `workflow_definition` | Validate (`validate`, no session or DB write needed), `list`, `read`, inspect package `card`, `save`, `start`, `delete`, or `copy` session Workflow Definitions on an `owner_session_id` (created via `create_session`). Pass `key` (preferred) or `operation_id` on `start`, a fresh `operation_id` on `save`/`delete`/`copy`, and `workspace: "none"` when starting on a fresh 0-turn session. |
 | `read_workflow` | Read a Workflow: `session_id` (the Workflow's), and optionally `run_id`, `limit` and `cursor` for older pages, or `rerun_plan` alone for what a re-run from a step would do. |
@@ -816,6 +816,8 @@ Operators can change these:
 | Setting | Effect |
 |---|---|
 | `PILOTSWARM_WORKFLOW_SCRIPTS=0` (also `false`, `no`, `off`), or the worker option `workflowScripts.enabled: false` | Turns off script steps. Saving, starting or running a definition with scripts is refused (`WORKFLOW_SCRIPTS_DISABLED`). |
+| `PILOTSWARM_WORKFLOW_STEP_KINDS`, for example `default=agent,script,decision,spawn` | Limits the step kinds every session may run, whatever its identity. Unset: all kinds. A forbidden kind is refused at save, test and Start, and before the step runs (`WORKFLOW_STEP_KIND_NOT_ALLOWED`). |
+| The identity's `policy.features.workflows` | Whether that identity's owner-bound sessions may use Workflows (default `true`). |
 | `PILOTSWARM_WORKER_CONCURRENCY` | A worker's slots. Each running script holds one, so it limits how many scripts run at once. |
 | The worker option `agentPackages` | Installs agent packages. Package Workflows need it; it is off unless the host sets it. |
 | `PILOTSWARM_WORKFLOW_TEST_MODE` | Extra test controls for developers. Leave it unset. |
@@ -1135,7 +1137,9 @@ more of them) the run's output with no mapping in between. The
 ### What a script may call
 
 A script step calls tools with `await callTool(name, args)` and finishes with
-`await setResult(outcome, output)`. It may call the tools its session could
+`await setResult(outcome, output)`. When a tool answers `ok: false`, `callTool`
+throws with the tool's message, so the step fails instead of reading an empty
+answer; pass `{ allowFailure: true }` as a third argument to check `.ok` yourself. It may call the tools its session could
 use when the Workflow started, except the controls: scheduling, sub-agents,
 sessions, messages to other sessions, and every Workflow tool but
 `child_workflows`, which reaches only its own child Workflows. A script never
@@ -1146,6 +1150,18 @@ In a session with a sandbox, the script runs in the sandbox. It has at most
 script that needs more fails with an error that names the limit. Work on large
 data with a shell tool instead. See [Tools sandbox](../sandboxes/user-guide.md) for the
 other differences.
+
+In an owner-bound session, a script's call to a tool that acts as you (one
+that declares `identityCredential: "user"`) uses your delegated token, the same as an agent step. The
+only approval is the normal Allow prompt for that service and session tree;
+there is no separate approval per step or per tool. If no token is cached, the
+call waits for the prompt. A denied or expired prompt fails the call, and
+there is never a fallback to the deployment's managed identity.
+The deployment can turn Workflows off for an owner-bound identity with
+`policy.features.workflows: false` in its registration. Step kinds are limited for every
+identity alike (`PILOTSWARM_WORKFLOW_STEP_KINDS`); a child Workflow you spawn
+runs as you too. A Decision state uses the same Decision models as any other
+Workflow: your identity does not change which models or providers it can use.
 
 ### Package tools for Agent Smith
 

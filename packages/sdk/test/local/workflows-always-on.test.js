@@ -22,6 +22,7 @@ import { WORKFLOW_CONTROLLER_VERSION, workflowLiveControllerInstanceId } from ".
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
 import { openWorkflowStore } from "../helpers/workflow-request-fixture.js";
 import { INTAKE_NATIVE_VARIANTS, INTAKE_NATIVE_TIMEOUT } from "../helpers/workflow-intake-native-fixture.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -83,7 +84,7 @@ describe("Workflows always on: the management client and the client", () => {
         try {
             const owner = { provider: "test", subject: `switch-${randomUUID()}` };
             const P = randomUUID();
-            await h.catalog.createSession(P, { owner });
+            await h.catalog.createSession(P, { owner, ...rootBinding() });
             const C = randomUUID();
             const { workflowSessionId: W } = await agentStateOf(h, P, C, owner);
             await h.catalog.createSession(C, { parentSessionId: W, owner });

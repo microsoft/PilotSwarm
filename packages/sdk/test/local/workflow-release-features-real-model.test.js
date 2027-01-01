@@ -151,6 +151,7 @@ async function liveCase(key, options, run) {
     if (plan.state === "blocked") throw new Error(`BLOCKED: ${plan.reason}`);
     if (plan.target !== "local") throw new Error("BLOCKED: no usable model: release-feature witnesses require the local target.");
     const env = createTestEnv(`release-live-${key}`);
+    await env.ready();
     const receipt = { test: "workflow-release-features-real-model", case: key, samples: 1,
         model: plan.model.ref, effort: plan.effort, startedAt: new Date().toISOString(), verdict: null };
     let mgmt;

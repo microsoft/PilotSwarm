@@ -28,6 +28,7 @@ function activities({ row = { sessionId: "parent", title: "Old", owner }, lineag
     const h = makeRunTurnHarness({
         turn,
         catalogExtras: {
+            getSessionIdentity: async id => ({ mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" }),
             getSession: vi.fn(async id => id === "parent" ? row : null),
             workflowStore: () => ({
                 readWorkflowLineage: async () => lineage,
@@ -45,6 +46,9 @@ function activities({ row = { sessionId: "parent", title: "Old", owner }, lineag
         managerExtras: {
             resolveModelSwitchConfigForSession: vi.fn(async (_id, model) => ({ model, reasoningEffort: null, contextTier: null })),
             normalizeModelRef: model => model,
+            // Since 811c45db2 a named spawn asks the manager whether the agent may run as the parent's identity; for these
+            // default-identity trees production returns without a refusal (SessionManager.assertRunAsMeChildAgent).
+            assertRunAsMeChildAgent: vi.fn(async () => {}),
         },
     });
     registerActivities({ registerActivity: (name, fn) => { h.handlers[name] = fn; } },
@@ -58,6 +62,7 @@ function mockClient() {
     const send = vi.fn(async () => {});
     vi.spyOn(PilotSwarmClient.prototype, "start").mockImplementation(async function () {
         this.duroxideClient = { enqueueEvent };
+        this._catalog = { getSessionIdentity: async id => ({ mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" }) };
     });
     vi.spyOn(PilotSwarmClient.prototype, "stop").mockResolvedValue(undefined);
     vi.spyOn(PilotSwarmClient.prototype, "listSessions").mockResolvedValue([]);
@@ -638,7 +643,7 @@ describe("one-shot Copilot tool boundaries", () => {
             await runRegenDistill({
                 artifactStore, catalog, trace: vi.fn(),
                 resolveModelOptions: vi.fn(() => ({ model: "fixture-model" })),
-            }, { sessionId: "source-session", epoch: 1, attemptId: "attempt-1", distillerModel: "fixture:model" });
+            }, { sessionId: "source-session", epoch: 1, attemptId: "attempt-1", distillerModel: "fixture:model", requestedMode: "llm" });
             const expectedTextOnly = copilotClient.textOnlyCopilotSessionOptions(
                 (await import("../../src/copilot-sdk-version.ts")).resolveCopilotSdkVersion(),
             );

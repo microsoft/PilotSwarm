@@ -42,6 +42,7 @@ import { preflightChecks, useSuiteEnv } from "../helpers/local-env.js";
 import { createCatalog } from "../helpers/cms-helpers.js";
 import { createSweeperTools } from "../../src/sweeper-tools.ts";
 import { assertEqual, assertNotNull } from "../helpers/assertions.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 60_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -96,7 +97,7 @@ async function testRefusesLiveRoot(env) {
 
         // The incident shape: a live root (recurring crawler) with two stale,
         // completed children hanging off it.
-        await catalog.createSession(rootId, { agentId: "generic-crawler" });
+        await catalog.createSession(rootId, { agentId: "generic-crawler", ...rootBinding() });
         await catalog.createSession(childA, { parentSessionId: rootId });
         await catalog.createSession(childB, { parentSessionId: rootId });
 
@@ -132,7 +133,7 @@ async function testCleansTerminalTarget(env) {
         // A genuinely completed root is still cleanable — the guard must not
         // over-block legitimate cleanup.
         const rootId = randomUUID();
-        await catalog.createSession(rootId);
+        await catalog.createSession(rootId, { ...rootBinding() });
 
         const status = new Map([[`session-${rootId}`, { status: "Completed" }]]);
         const tools = createSweeperTools({ catalog, duroxideClient: makeStubDuroxide(status), factStore: null });
@@ -154,7 +155,7 @@ async function testCleanupOnlyCleansTerminalChildren(env) {
         const rootId = randomUUID();
         const childA = randomUUID();
         const childB = randomUUID();
-        await catalog.createSession(rootId, { agentId: "generic-crawler" });
+        await catalog.createSession(rootId, { agentId: "generic-crawler", ...rootBinding() });
         await catalog.createSession(childA, { parentSessionId: rootId });
         await catalog.createSession(childB, { parentSessionId: rootId });
 
@@ -194,7 +195,7 @@ async function testBatchGatesEachTarget(env) {
         const rootId = randomUUID();
         const childA = randomUUID();
         const childB = randomUUID();
-        await catalog.createSession(rootId, { agentId: "generic-crawler" });
+        await catalog.createSession(rootId, { agentId: "generic-crawler", ...rootBinding() });
         await catalog.createSession(childA, { parentSessionId: rootId });
         await catalog.createSession(childB, { parentSessionId: rootId });
 
@@ -238,7 +239,7 @@ async function testBatchCleansAllEligibleAndDedupes(env) {
     const catalog = await createCatalog(env);
     try {
         const ids = [randomUUID(), randomUUID(), randomUUID()];
-        for (const id of ids) await catalog.createSession(id); // standalone terminal roots
+        for (const id of ids) await catalog.createSession(id, { ...rootBinding() }); // standalone terminal roots
         const status = new Map(ids.map(id => [`session-${id}`, { status: "Completed" }]));
         const tools = createSweeperTools({ catalog, duroxideClient: makeStubDuroxide(status), factStore: null });
         const cleanup = findTool(tools, "cleanup_session");
@@ -298,7 +299,7 @@ async function testWorkflowSessionsByTheirControllers(env) {
     const schema = `"${env.cmsSchema}"`;
     try {
         const owner = randomUUID();
-        await catalog.createSession(owner);
+        await catalog.createSession(owner, { ...rootBinding() });
         // A live Workflow (its controller session-<id> runs), a finished one (its controller is gone), a running test bench
         // (wft-<run> runs), an ended bench (its wft-<run> is gone), and a Workflow with no run yet (a draft).
         const live = await makeWorkflow(catalog, db, schema, { parent: owner, runs: [{ mode: "live", status: "running" }] });
@@ -382,7 +383,7 @@ async function testWorkflowStoreReadFailureDeletesNothing(env) {
     const schema = `"${env.cmsSchema}"`;
     try {
         const owner = randomUUID();
-        await catalog.createSession(owner);
+        await catalog.createSession(owner, { ...rootBinding() });
         const finished = await makeWorkflow(catalog, db, schema, { parent: owner, runs: [{ mode: "live", status: "completed" }] });
         await ageSessions(env, [finished.id], 60);
         // The catalog answers, but its Workflow store's read of the runs fails.
@@ -412,7 +413,7 @@ async function testWorkflowWithOwnerCleanup(env) {
     try {
         // A finished owner session removes its Workflow sessions with it, as any descendant.
         const owner = randomUUID();
-        await catalog.createSession(owner);
+        await catalog.createSession(owner, { ...rootBinding() });
         const bench = await makeWorkflow(catalog, db, schema, { parent: owner, bench: true, runs: [{ mode: "test", status: "completed" }] });
         const active = await makeWorkflow(catalog, db, schema, { parent: owner, runs: [{ mode: "live", status: "running" }] });
         const finished = await makeWorkflow(catalog, db, schema, { parent: owner, runs: [{ mode: "live", status: "completed" }] });
@@ -454,7 +455,7 @@ async function testFailedReadDeletesNothing(env) {
         const unreadable = randomUUID();
         const gone = randomUUID();
         const live = randomUUID();
-        for (const id of [unreadable, gone, live]) await catalog.createSession(id);
+        for (const id of [unreadable, gone, live]) await catalog.createSession(id, { ...rootBinding() });
         await ageSessions(env, [unreadable, gone, live], 60);
         const status = new Map([
             [`session-${unreadable}`, new Error("connection terminated unexpectedly")],
@@ -498,7 +499,7 @@ async function testPruneKeepsRecentNotFound(env) {
     try {
         // A session created a moment ago has no orchestration until its first turn: NotFound, but not older than the cutoff.
         const fresh = randomUUID();
-        await catalog.createSession(fresh);
+        await catalog.createSession(fresh, { ...rootBinding() });
         const tools = createSweeperTools({ catalog, duroxideClient: makeStubDuroxide(new Map([[`session-${fresh}`, { status: "NotFound" }]]),
             { status: "Running" }), factStore: null });
         const pruned = await findTool(tools, "prune_orchestrations").handler({ deleteTerminalOlderThanMinutes: 5 });
@@ -522,7 +523,7 @@ async function testActiveRunIsNeverCleaned(env) {
     const schema = `"${env.cmsSchema}"`;
     try {
         const owner = randomUUID();
-        await catalog.createSession(owner);
+        await catalog.createSession(owner, { ...rootBinding() });
         const admitted = await makeWorkflow(catalog, db, schema, { parent: owner, runs: [{ mode: "live", status: "admitted" }] });
         const pausedBeforeBegin = await makeWorkflow(catalog, db, schema, { parent: owner, runs: [{ mode: "live", status: "paused", pausedFrom: "admitted" }] });
         const runningGone = await makeWorkflow(catalog, db, schema, { parent: owner, runs: [{ mode: "live", status: "running" }] });
@@ -571,7 +572,7 @@ async function testEndedBenchCleanupDeletesItsController(env) {
     const schema = `"${env.cmsSchema}"`;
     try {
         const owner = randomUUID();
-        await catalog.createSession(owner);
+        await catalog.createSession(owner, { ...rootBinding() });
         const bench = await makeWorkflow(catalog, db, schema, { parent: owner, bench: true, runs: [{ mode: "test", status: "completed" }] });
         await ageSessions(env, [bench.id], 60);
         const controller = bench.runs[0].controller;
@@ -599,7 +600,7 @@ async function testAllRunsEndedLatestControllerDecides(env) {
     const schema = `"${env.cmsSchema}"`;
     try {
         const owner = randomUUID();
-        await catalog.createSession(owner);
+        await catalog.createSession(owner, { ...rootBinding() });
         const ended = status => ({ mode: "test", status });
         // A test bench: every run is its own, oldest first; the eighth is the latest.
         const bench = await makeWorkflow(catalog, db, schema, { parent: owner, bench: true, runs: [
@@ -679,7 +680,7 @@ async function testAdmissionBetweenReadAndDeleteRefuses(env) {
     const schema = `"${env.cmsSchema}"`;
     try {
         const owner = randomUUID();
-        await catalog.createSession(owner);
+        await catalog.createSession(owner, { ...rootBinding() });
         const store = catalog.workflowStore();
         const admitTest = async benchId => {
             const runId = randomUUID();

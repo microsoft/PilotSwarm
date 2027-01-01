@@ -37,7 +37,8 @@ async function cmsPoolConfig(options, env = {}) {
 
 /** Drop the fields only a pool has, and the CMS pool's own connect timeout. */
 function connectionPart(config) {
-    const { max: _max, connectionTimeoutMillis: _timeout, password: _password, ...rest } = config;
+    // onConnect is a pool hook (it marks the pool's own connections); a LISTEN client has none.
+    const { max: _max, connectionTimeoutMillis: _timeout, password: _password, onConnect: _onConnect, ...rest } = config;
     return rest;
 }
 

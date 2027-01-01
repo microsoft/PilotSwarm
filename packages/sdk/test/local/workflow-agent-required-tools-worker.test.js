@@ -8,6 +8,7 @@ import { capabilityRef } from "../../src/capability-catalog.ts";
 import { createWorkflow } from "../../src/workflow/service.ts";
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
 import { resolveWorkflowCapabilitySnapshot } from "../../src/workflow/package-pins.ts";
+import { bindPackageSources } from "../helpers/tool-rows-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const OWNER = { provider: "test", subject: "required-tools-worker" };
@@ -65,6 +66,7 @@ describe("FB-020 required tools through the real worker and CLI", () => {
                     tools: ["read_note"],
                 } },
             };
+            bindPackageSources(worker, source);
             manager.workerDefaults.getCapabilitySources = () => [source];
             const packageFixture = { packageId: source.id, name: source.name, scope: source.scope, owner: OWNER,
                 enabled: true, active: { sha256: source.revision, semver: "1.0.0" } };

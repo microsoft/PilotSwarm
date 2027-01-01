@@ -20,7 +20,8 @@ describe("legacy GitHub Copilot provider migration (0058)", () => {
 
     beforeAll(async () => {
         pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
-        const migrations = CMS_MIGRATIONS(SCHEMA);
+        // The rows below predate the identity migrations: the one-time upgrade binds them to the default, as the catalog does.
+        const migrations = CMS_MIGRATIONS(SCHEMA, { identityUpgrade: { identity: "default" } });
         const cutoff = migrations.findIndex((migration) => migration.version === "0058");
         expect(cutoff).toBeGreaterThan(0);
         await runMigrations(pool, SCHEMA, migrations.slice(0, cutoff), CMS_LOCK_SEED);

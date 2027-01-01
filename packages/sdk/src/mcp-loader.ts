@@ -69,6 +69,13 @@ export interface MCPLocalServerConfig {
      * worker before configs reach the Copilot CLI. Ignored in package dirs.
      */
     allowedAgents?: string[];
+    /**
+     * PilotSwarm-only deployment tag: the identity token target
+     * (PILOTSWARM_IDENTITY_TOKEN_RESOURCES key) an owner-bound session's server
+     * process uses through the worker's identity relay. It never receives a
+     * token, and the method rows still decide who may call. Stripped by the worker; refused in package dirs.
+     */
+    credentialTarget?: string;
 }
 
 export interface MCPRemoteServerConfig {
@@ -93,6 +100,23 @@ export interface MCPRemoteServerConfig {
      * worker before configs reach the Copilot CLI. Ignored in package dirs.
      */
     allowedAgents?: string[];
+}
+
+// ─── Credential target ──────────────────────────────────────────
+
+const CREDENTIAL_TARGET = /^[a-z][a-z0-9_-]{0,31}$/;
+
+/**
+ * The server's credential target, or undefined. A value that is not a valid target key throws: the catalog is refused.
+ * It grants nothing: only a method that runs as an identity with a credential uses it.
+ */
+export function mcpCredentialTarget(name: string, cfg: unknown): string | undefined {
+    const value = cfg && typeof cfg === "object" ? (cfg as { credentialTarget?: unknown }).credentialTarget : undefined;
+    if (value === undefined) return undefined;
+    if (typeof value !== "string" || !CREDENTIAL_TARGET.test(value)) {
+        throw new Error(`MCP server "${name}": credentialTarget must be an identity token target key; got ${JSON.stringify(value)}.`);
+    }
+    return value;
 }
 
 // ─── Allowlist ──────────────────────────────────────────────────

@@ -101,6 +101,7 @@ import {
     BRANCH_ROUTE, branchScopeId, registerWorkflow, sessionQueueTransport, WORKFLOW_ACTIVITIES, WORKFLOW_CONTROLLER_VERSION, workflowEffectInstanceId, workflowLiveControllerInstanceId,
 } from "../../src/workflow/runtime.ts";
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const R = WORKFLOW_ACTIVITIES;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -120,7 +121,7 @@ const decisionOf = row => ({ outcome: row.outcome, value: canonicalJson(row.outp
 /** A published workflow of `doc` with an admitted live run (no controller), as the join tests' storedRun. */
 async function storedRun(h, doc) {
     const parent = randomUUID();
-    await h.catalog.createSession(parent, {});
+    await h.catalog.createSession(parent, { ...rootBinding() });
     const yaml = yamlOf(doc);
     const compiled = compileWorkflow(yaml);
     expect(compiled.valid, JSON.stringify(compiled.diagnostics)).toBe(true);
@@ -965,7 +966,7 @@ describe("J3 robust joins, part 2: the store (no controller)", () => {
                 notifyParent: async () => { throw new Error("These workflows notify no parent."); },
                 deleteSession: async sessionId => base.catalog.softDeleteSession(sessionId),
                 wakeBackstopMs: 500, 
-                sessionQueue: { ...sessionQueueTransport(base.client), version: async () => "1.0.83" },
+                sessionQueue: { ...sessionQueueTransport(base.client), version: async () => "1.0.91" },
             });
             const ctx = { getClient: () => base.client, traceWarn: () => {}, traceInfo: () => {} };
             const call = (name, input) => handlers.get(name)(ctx, input);

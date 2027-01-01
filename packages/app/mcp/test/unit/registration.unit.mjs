@@ -28,7 +28,8 @@ function record(name, ok, detail = "") {
 function baseMgmt() {
     return {
         async listSessions() { return []; },
-        async getSession() { return null; },
+        // An ordinary (managed) session for any id: the identity guard answers a missing id itself.
+        async getSession(id) { return id ? { sessionId: id, identityMode: "default" } : null; },
         async getDefaultModel() { return "mock:model"; },
     };
 }
@@ -252,6 +253,45 @@ async function main() {
                 && payload.code === "SYSTEM_SESSION_PROTECTED"
                 && payload.status === 409
                 && payload.session_id === SYSTEM_ID);
+        }
+    }
+
+    // 6a. Row 9b: a share refused by the session identity's policy keeps its typed decision and identity in the tool
+    // result, in direct mode (the catalog's SharingDisabledError) and in Web mode (the real ApiClient over the 403 body).
+    {
+        const { SharingDisabledError } = await import("pilotswarm-sdk");
+        const { ApiClient } = await import("pilotswarm-sdk/api");
+        const reason = "Sharing is off for chats that run as you.";
+        const sharing = { allowed: false, reasonCode: "SHARING_DISABLED_BY_IDENTITY_POLICY", reason };
+        const SESSION_ID = "6f1c2b9e-4b8a-4c3d-9e2f-1a2b3c4d5e6f";
+        for (const web of [false, true]) {
+            const mode = web ? "web" : "direct";
+            const ctx = makeCtx({ web });
+            if (web) {
+                ctx.api = new ApiClient({
+                    apiUrl: "https://portal.example.com", getAccessToken: async () => null,
+                    fetchImpl: async () => ({ ok: false, status: 403, statusText: "403",
+                        json: async () => ({ ok: false, code: sharing.reasonCode, error: reason, identityId: "as-me", identityLabel: "As Me", sharing }) }),
+                });
+            } else {
+                const refusal = () => new SharingDisabledError("as-me", "As Me", sharing);
+                ctx.mgmt.setSessionVisibility = async () => { throw refusal(); };
+                ctx.mgmt.grantSessionShare = async () => { throw refusal(); };
+            }
+            for (const [tool, args] of [
+                ["set_session_visibility", { session_id: SESSION_ID, visibility: "shared_read" }],
+                ["grant_session_share", { session_id: SESSION_ID, provider: "dev", subject: "bob", access: "read" }],
+            ]) {
+                const result = await callTool(ctx, tool, args);
+                const payload = JSON.parse(result.content[0].text);
+                record(`${mode}: ${tool} keeps the typed sharing refusal`, result.isError === true
+                    && payload.code === "SHARING_DISABLED_BY_IDENTITY_POLICY"
+                    && payload.error === reason
+                    && payload.identity_id === "as-me"
+                    && payload.identity_label === "As Me"
+                    && JSON.stringify(payload.sharing) === JSON.stringify(sharing)
+                    && payload.session_id === SESSION_ID, JSON.stringify(payload));
+            }
         }
     }
 

@@ -1,3 +1,4 @@
+import "../helpers/prepared-stores.js";
 import { describe, it, expect, vi } from "vitest";
 import pg from "pg";
 import { randomUUID } from "node:crypto";

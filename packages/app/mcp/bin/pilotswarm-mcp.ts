@@ -6,6 +6,7 @@ import { Buffer } from "node:buffer";
 import { createContext } from "../src/context.js";
 import { createMcpServer } from "../src/server.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { guardStdin, personalSignInRequired, rawHttpRefusal } from "../src/raw-input.js";
 
 const { values } = parseArgs({
     options: {
@@ -64,11 +65,16 @@ const ctx = await createContext({
     modelProvidersPath: values["model-providers"],
     pluginDirs: values.plugin,
     agentMgmt,
+    // Identity sessions need one person per process: the shared-key HTTP transport never qualifies, and
+    // its identity-session calls go through the per-request user-auth step (src/identity-guard.ts).
+    transport: values.transport,
 });
 
 if (values.transport === "stdio") {
     const server = createMcpServer(ctx);
-    const transport = new StdioServerTransport();
+    // START-ID SEC-3: create_session's raw arguments are checked for repeated selectors before the SDK parses a line.
+    // r3: an unconfirmed or changed personal login hears the sign-in refusal first.
+    const transport = new StdioServerTransport(guardStdin(process.stdin, process.stdout, { signInRequired: () => personalSignInRequired(ctx) }), process.stdout);
     await server.connect(transport);
 
     const shutdown = async (signal: string) => {
@@ -209,7 +215,8 @@ if (values.transport === "stdio") {
     }));
 
     // Bearer token auth middleware — constant-time comparison to avoid leaking
-    // the token via timing side-channels.
+    // the token via timing side-channels. The shared key admits the connection;
+    // it never authorizes an identity session.
     app.use("/mcp", async (c, next) => {
         const auth = c.req.header("authorization") ?? "";
         const authBuf = Buffer.from(auth);
@@ -223,6 +230,9 @@ if (values.transport === "stdio") {
     });
 
     app.post("/mcp", async (c) => {
+        // START-ID SEC-3: a create_session call whose raw arguments repeat a selector is answered before the transport parses it.
+        const refused = await rawHttpRefusal(c.req.raw, { signInRequired: () => personalSignInRequired(ctx) });
+        if (refused) return refused;
         const sessionId = c.req.header("mcp-session-id");
 
         if (sessionId && sessions.has(sessionId)) {

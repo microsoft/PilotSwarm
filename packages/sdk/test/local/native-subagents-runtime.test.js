@@ -8,6 +8,56 @@ import { ModelProviderRegistry } from "../../src/model-providers.ts";
 import { createNativeCopilotProvider } from "../helpers/native-copilot-provider.mjs";
 
 import { createFeaturePolicy } from "../helpers/feature-policy.mjs";
+import { waitForProcessGone } from "../helpers/process-gone.mjs";
+import { createServer } from "node:http";
+import {
+    ambientProvider, declareMcpToolIdentities, declareNoInteractionPolicy, declareToolIdentity, mcpTransportBindingOf,
+    publishMcpToolPolicy, registerIdentity, resetIdentityRegistryForTests, sealIdentityRegistry, validateMcpToolIdentities,
+    validateToolIdentityDeclarations,
+} from "../../src/identity-registry.ts";
+import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../src/builtin-tool-names.ts";
+
+// IDENT-MANIFEST: a tool or MCP method without an identity row is offered to nobody. The harness declares the rows a
+// deployment declares and validates them as a real worker does: the worker's registered inventory lists no per-session
+// tool, so ps_marker, repo_read and repo_write are offered only through the session's own binding (SESSION-TOOL-BIND);
+// each MCP server's methods are validated against the loaded catalog and published.
+function deploymentRows(mcpServers = {}) {
+    resetIdentityRegistryForTests();
+    registerIdentity({ id: "default", label: "Default", provider: ambientProvider(), default: true });
+    declareNoInteractionPolicy();
+    for (const name of ["ps_marker", "repo_read", "repo_write"]) declareToolIdentity(`tool:${name}`, { runAs: "inherit" });
+    declareMcpToolIdentities(Object.fromEntries(Object.entries(mcpServers).map(([server, definition]) =>
+        [server, { tools: Object.fromEntries(definition.tools.map(method => [method, { runAs: "inherit" }])) }])));
+    sealIdentityRegistry({ env: {} });
+    validateToolIdentityDeclarations({ builtins: [...new Set([...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])], tools: [] });
+    validateMcpToolIdentities(Object.fromEntries(Object.entries(mcpServers).map(([server, definition]) =>
+        [server, { transport: definition.type === "http" ? "http" : "stdio" }])));
+    publishMcpToolPolicy({ catalog: Object.fromEntries(Object.entries(mcpServers).map(([server, definition]) =>
+        [server, mcpTransportBindingOf(definition)])) });
+}
+
+/** A local HTTP MCP server (JSON responses) with search and fetch; every request it sees. */
+async function httpUpstream() {
+    const seen = [];
+    const server = createServer((req, res) => {
+        let body = "";
+        req.on("data", (c) => { body += c; });
+        req.on("end", () => {
+            if (req.method !== "POST") { res.writeHead(405).end(); return; }
+            const message = JSON.parse(body || "{}");
+            seen.push({ method: message.method, tool: message.params?.name ?? null });
+            if (message.id === undefined) { res.writeHead(202).end(); return; }
+            const result = message.method === "initialize"
+                ? { protocolVersion: message.params?.protocolVersion ?? "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "web", version: "1" } }
+                : message.method === "tools/list" ? { tools: ["search", "fetch"].map((name) => ({ name, description: name, inputSchema: { type: "object", properties: {} } })) }
+                : message.method === "tools/call" ? { content: [{ type: "text", text: `HTTP_${String(message.params?.name).toUpperCase()}_RESULT` }] } : {};
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
+        });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    return { url: `http://127.0.0.1:${server.address().port}/mcp`, seen, close: () => new Promise((resolve) => server.close(resolve)) };
+}
 
 const MODEL = "gpt-5.6-terra";
 const parentRequest = body => body.tools?.some(t => t.function?.name === "ps_marker");
@@ -36,6 +86,7 @@ const assertNativeIsolation = requests => {
 };
 
 async function harness(respond, run, mode = "sync", options = {}) {
+    deploymentRows(options.workerDefaults?.baseMcpServers);
     const home = mkdtempSync(join(tmpdir(), "ps-native-runtime-"));
     const server = await createNativeCopilotProvider((body, index) => respond(body, index, home));
     const registry = new ModelProviderRegistry({ providers: [{ id: "fixture", type: "openai", baseUrl: server.baseUrl, apiKey: "synthetic", models: [MODEL] }] });
@@ -62,6 +113,7 @@ async function harness(respond, run, mode = "sync", options = {}) {
         await policy.cache.stop();
         await server.close();
         rmSync(home, { recursive: true, force: true });
+        resetIdentityRegistryForTests();
     }
 }
 
@@ -73,7 +125,7 @@ describe("native subagents (real Copilot SDK/CLI, scripted local inference)", ()
         let profile="swarm-explore", revoked=false;
         await harness(body=>{
             if(parentRequest(body)) return body.messages.at(-1).role === "tool" ? {content:"DONE"} : {tools:[nativeTask({agent_type:profile})]};
-            const names=body.tools.map(t=>t.function.name);
+            const names=body.tools.map(t=>t.function?.name ?? t.custom?.name);
             if (revoked) {
                 expect(names).not.toContain("repo_read");expect(names).not.toContain("repo_write");
                 return {content:"TOOLS_REVOKED"};
@@ -100,25 +152,51 @@ describe("native subagents (real Copilot SDK/CLI, scripted local inference)", ()
             }
         },"sync",{tools,workerDefaults:{agentPromptLookup:{fixture:{prompt:"Use native tasks",kind:"app-agent",nativeTaskTools:policy}}}});
     });
-    it("inherits only allowlisted MCP operations in a real native task", {timeout:45_000}, async()=>{
+    it("a real native task gets no STDIO MCP server, not even an allowlisted method", {timeout:45_000}, async()=>{
         const proof=join(tmpdir(),`native-mcp-${randomUUID()}.txt`);
         const policy={"swarm-explore":["notes/read_note"]};
+        // 3d3e3f355: a native task's MCP servers never include a STDIO server; the parent keeps it.
+        const nativeOffers=[];
         try { await harness(body=>{
             if(parentRequest(body)) return body.messages.at(-1).role === "tool" ? {content:"DONE"} : {tools:[nativeTask()]};
-            const names=body.tools.map(t=>t.function.name);
-            const read=names.find(n=>n.includes('read_note'));
-            expect(read).toBeTruthy();expect(names.some(n=>n.includes('write_note'))).toBe(false);
-            return body.messages.at(-1).role==='tool' ? {content:body.messages.at(-1).content} : {tools:[{name:read,args:{}}]};
+            const names=body.tools.map(t=>t.function?.name ?? t.custom?.name);
+            nativeOffers.push(names);
+            expect(names.some(n=>n.includes('read_note')||n.includes('write_note'))).toBe(false);
+            return {content:'NO_STDIO_MCP'};
         },async({config,sessionId,createManager})=>{
             config.boundAgentName='fixture';
             const manager=createManager();
             const managed=await manager.getOrCreate(sessionId,config,{turnIndex:0});
             const result=await managed.runTurn('Read notes using a native task'); expect(result.type).toBe('completed');
-            expect(readFileSync(proof,'utf8')).toBe('read_note\n');
+            expect(nativeOffers.length).toBeGreaterThan(0);
+            expect(existsSync(proof)).toBe(false);
         },'sync',{workerDefaults:{
             agentPromptLookup:{fixture:{kind:'app-agent',prompt:'Use native tasks',nativeTaskTools:policy}},
             baseMcpServers:{notes:{command:process.execPath,args:[new URL('../helpers/native-task-mcp.mjs',import.meta.url).pathname,proof],tools:['read_note','write_note']}}
         }}); } finally { rmSync(proof,{force:true}); }
+    });
+    it("a real native task reaches an allowlisted HTTP MCP method through its own gate endpoint, and only that method", {timeout:45_000}, async()=>{
+        const up=await httpUpstream();
+        const policy={"swarm-explore":["web/search"]};
+        const nativeOffers=[];
+        try { await harness(body=>{
+            if(parentRequest(body)) return body.messages.at(-1).role === "tool" ? {content:"DONE"} : {tools:[nativeTask()]};
+            const names=body.tools.map(t=>t.function?.name ?? t.custom?.name);
+            nativeOffers.push(names);
+            const search=names.find(n=>n.endsWith('search'));
+            expect(search).toBeTruthy();expect(names.some(n=>n.endsWith('-fetch'))).toBe(false);
+            return body.messages.at(-1).role==='tool' ? {content:body.messages.at(-1).content} : {tools:[{name:search,args:{}}]};
+        },async({config,sessionId,createManager})=>{
+            config.boundAgentName='fixture';
+            const manager=createManager();
+            const managed=await manager.getOrCreate(sessionId,config,{turnIndex:0});
+            const result=await managed.runTurn('Search using a native task'); expect(result.type).toBe('completed');
+            expect(nativeOffers.length).toBeGreaterThan(0);
+            expect(up.seen.filter(r=>r.method==='tools/call').map(r=>r.tool)).toEqual(['search']);
+        },'sync',{workerDefaults:{
+            agentPromptLookup:{fixture:{kind:'app-agent',prompt:'Use native tasks',nativeTaskTools:policy}},
+            baseMcpServers:{web:{type:'http',url:up.url,tools:['search','fetch']}}
+        }}); } finally { await up.close(); }
     });
     it("blocks guessed parent and durable tools from an opted-in native task", {timeout:30_000}, async()=>{
         let childStage=0, parentStage=0;
@@ -128,7 +206,7 @@ describe("native subagents (real Copilot SDK/CLI, scripted local inference)", ()
                 if(parentStage===2) return {tools:[{name:'ps_marker',args:{}}]};
                 return {content:'DONE'};
             }
-            const names=body.tools.map(t=>t.function.name);
+            const names=body.tools.map(t=>t.function?.name ?? t.custom?.name);
             expect(names).not.toContain('ps_marker');expect(names).not.toContain('spawn_agent');
             const name=['ps_marker','spawn_agent','manage_schedule'][childStage++];
             return name ? {tools:[{name,args:{task:'must not run',command:'must not run'}}]} : {content:'BLOCKED'};
@@ -179,7 +257,7 @@ describe("native subagents (real Copilot SDK/CLI, scripted local inference)", ()
             await policy.set(false);
             const configuredManager = () => {
                 const manager = createManager();
-                if (scope === "user") manager.setSessionCatalog({ getSession: async () => ({ owner }), recordEvents: async () => {}, getUserRole: async () => ({ role: "user", seenAt: new Date() }) });
+                if (scope === "user") manager.setSessionCatalog({ getSession: async () => ({ owner }), getSessionIdentity: async id => ({ mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" }), recordEvents: async () => {}, getUserRole: async () => ({ role: "user", seenAt: new Date() }) });
                 return manager;
             };
             let manager = configuredManager();
@@ -503,7 +581,8 @@ describe("native subagents (real Copilot SDK/CLI, scripted local inference)", ()
             await harness((body, index, home) => {
                 if (index > 8) throw new Error("Unexpected tool loop");
                 if (parentRequest(body)) return body.messages.at(-1).role === "tool" ? { content: "PARENT_DONE" } : { tools: [nativeTask({ agent_type: "swarm-task" })] };
-                const code = `require('fs').writeFileSync(${JSON.stringify(join(home, "child.pid"))},String(process.pid));setTimeout(()=>{},20000)`;
+                // The child outlives the test unless it is killed: it never exits on its own within the 40 s test timeout.
+                const code = `require('fs').writeFileSync(${JSON.stringify(join(home, "child.pid"))},String(process.pid));setTimeout(()=>{},300000)`;
                 const quote = s => "'" + s.replaceAll("'", "'\\''") + "'";
                 return body.messages.at(-1).role === "tool" ? { content: "CHILD_DONE" }
                     : { tools: [{ name: "bash", args: { command: `${quote(process.execPath)} -e ${quote(code)}`, description: "Run cancellation fixture", mode: "sync" } }] };
@@ -518,12 +597,19 @@ describe("native subagents (real Copilot SDK/CLI, scripted local inference)", ()
                 while (!existsSync(join(home, "child.pid")) && Date.now() < deadline) await new Promise(r => setTimeout(r, 25));
                 expect(existsSync(join(home, "child.pid"))).toBe(true);
                 pid = Number(readFileSync(join(home, "child.pid"), "utf8"));
+                // The product's Stop: session-manager.ts abortTurn calls requestStop, then managed.abort() (copilotSession.abort).
+                const stoppedAt = Date.now();
                 managed.requestStop("user");
                 await managed.getCopilotSession().abort();
                 expect((await turn).type).toBe("stopped");
                 expect((await managed.getCopilotSession().rpc.tasks.list()).tasks.filter(t => t.type === "agent")).toEqual([]);
-                // The process must be gone, not merely absent from task metadata.
-                expect(() => process.kill(pid, 0)).toThrow();
+                // The process must be gone, not merely absent from task metadata. A killed child its parent has not
+                // collected yet is a zombie: it runs nothing, though kill(pid, 0) still succeeds on it (ZOMBIE-603).
+                const probe = await waitForProcessGone(pid, 2_000);
+                expect(probe.gone, `child ${pid} is still running after stop (last /proc state ${probe.state})`).toBe(true);
+                // The Stop itself ends the child, well before the 25 s turn timeout would (whose timeout path also kills it).
+                const stopMs = Date.now() - stoppedAt;
+                expect(stopMs, `the stop took ${stopMs} ms to settle the turn and end the child`).toBeLessThan(5_000);
                 pid = undefined;
             });
         } finally { if (pid) { try { process.kill(pid, "SIGKILL"); } catch {} } }

@@ -25,6 +25,7 @@ import {
     workflowNotifyInstanceId,
 } from "../../src/workflow/runtime.ts";
 import { openWorkflowStore } from "../helpers/workflow-request-fixture.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -75,7 +76,7 @@ function hostOf(h) {
 /** A parent session and a workflow child of `doc`, created as a draft by `host`. */
 async function draftOf(h, host, doc) {
     const parentSessionId = randomUUID();
-    await h.catalog.createSession(parentSessionId, {});
+    await h.catalog.createSession(parentSessionId, { ...rootBinding() });
     const workflowSessionId = randomUUID();
     const created = await createWorkflow(host, { workflowSessionId, parentSessionId, yaml: yamlOf(doc), actor: ACTOR, operationId: "create" });
     expect(created.receipt.valid, JSON.stringify(created.receipt.diagnostics)).toBe(true);
@@ -106,7 +107,7 @@ describe("workflow version fence: admission (design 02 compatibility; T121)", ()
 /** A published workflow whose live run the store admitted for `controllerVersion` (undefined: none recorded). */
 async function storedRunOf(h, controllerVersion) {
     const parentSessionId = randomUUID();
-    await h.catalog.createSession(parentSessionId, {});
+    await h.catalog.createSession(parentSessionId, { ...rootBinding() });
     const workflowSessionId = randomUUID();
     const runId = randomUUID();
     const yaml = yamlOf(WAIT_DOC);

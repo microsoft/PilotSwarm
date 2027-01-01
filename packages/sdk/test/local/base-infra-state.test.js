@@ -13,6 +13,7 @@ import { preflightChecks, useSuiteEnv } from "../helpers/local-env.js";
 import { createCatalog } from "../helpers/cms-helpers.js";
 import { createManagementClient } from "../helpers/local-workers.js";
 import { assert, assertEqual, assertNotNull, assertThrows } from "../helpers/assertions.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 120_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -37,7 +38,7 @@ async function testCatalogGroupsSummariesAndInheritance(env) {
             owner,
             metadata: { source: "test" },
         });
-        await catalog.createSession(parentId, { model: "test-model", groupId, owner });
+        await catalog.createSession(parentId, { model: "test-model", groupId, owner, ...rootBinding() });
         await catalog.createSession(childId, { parentSessionId: parentId });
 
         const parent = await catalog.getSession(parentId, viewer);
@@ -51,7 +52,7 @@ async function testCatalogGroupsSummariesAndInheritance(env) {
         assertEqual(parentWithoutViewer.groupId, null, "Reads without a placement viewer should not see a group");
 
         const ownerlessId = `ownerless-${env.runId}`;
-        await catalog.createSession(ownerlessId, { model: "test-model", groupId });
+        await catalog.createSession(ownerlessId, { model: "test-model", groupId, ...rootBinding() });
         const ownerless = await catalog.getSession(ownerlessId, viewer);
         assertNotNull(ownerless, "Ownerless grouped create should still create the session");
         assertEqual(ownerless.groupId, null, "Ownerless create has no creator to place for, so no placement");
@@ -111,7 +112,7 @@ async function testManagementGroupAndSummaryReadApis(env) {
     const viewer = { provider: owner.provider, subject: owner.subject };
     try {
         const sessionId = `managed-${env.runId}`;
-        await catalog.createSession(sessionId, { model: "test-model" });
+        await catalog.createSession(sessionId, { model: "test-model", ...rootBinding() });
 
         const group = await mgmt.createSessionGroup({
             groupId: `mgmt-group-${env.runId}`,
@@ -122,7 +123,7 @@ async function testManagementGroupAndSummaryReadApis(env) {
         assertEqual(group.title, "Managed Group", "Management group title should persist");
 
         const memberId = `member-${env.runId}`;
-        await catalog.createSession(memberId, { groupId: group.groupId, owner });
+        await catalog.createSession(memberId, { groupId: group.groupId, owner, ...rootBinding() });
         const updated = await mgmt.updateSessionGroup(group.groupId, {
             title: "Managed Group Updated",
             metadataPatch: { mode: "updated" },
@@ -131,7 +132,7 @@ async function testManagementGroupAndSummaryReadApis(env) {
         assertEqual(updated.metadata.mode, "updated", "Metadata patch should merge");
 
         const assignedId = `assigned-${env.runId}`;
-        await catalog.createSession(assignedId, { owner });
+        await catalog.createSession(assignedId, { owner, ...rootBinding() });
         await mgmt.moveSessionsToGroup(group.groupId, [assignedId]);
 
         const groupSessions = await mgmt.listGroupSessions(group.groupId, viewer);
@@ -215,8 +216,8 @@ async function testGroupOwnerEnforcement(env) {
 
         const ownedA = `owned-a-${env.runId}`;
         const ownedB = `owned-b-${env.runId}`;
-        await catalog.createSession(ownedA, { owner: ownerA });
-        await catalog.createSession(ownedB, { owner: ownerB });
+        await catalog.createSession(ownedA, { owner: ownerA, ...rootBinding() });
+        await catalog.createSession(ownedB, { owner: ownerB, ...rootBinding() });
 
         await mgmt.moveSessionsToGroup(group.groupId, [ownedA]);
         const movedA = await catalog.getSession(ownedA, viewerA);
@@ -237,7 +238,7 @@ async function testGroupOwnerEnforcement(env) {
         assertEqual((await catalog.getSession(ownedB, viewerB))?.groupId, null, "The session owner's own view is untouched by a foreign placement");
 
         await assertThrows(
-            () => catalog.createSession(`bad-create-${env.runId}`, { owner: ownerB, groupId: group.groupId }),
+            () => catalog.createSession(`bad-create-${env.runId}`, { owner: ownerB, groupId: group.groupId, ...rootBinding() }),
             /not found or is not owned/i,
             "Catalog create should reject a group the creator does not own",
         );
@@ -252,7 +253,7 @@ async function testGroupOwnerEnforcement(env) {
         const ownerlessGroup = (await mgmt.listSessionGroups()).find((candidate) => candidate.groupId === ownerlessGroupId);
         assertEqual(ownerlessGroup?.owner ?? null, null, "Unowned group should start without an owner");
         const orphanTarget = `adopt-session-${env.runId}`;
-        await catalog.createSession(orphanTarget, { owner: ownerA });
+        await catalog.createSession(orphanTarget, { owner: ownerA, ...rootBinding() });
 
         await assertThrows(
             () => mgmt.moveSessionsToGroup(ownerlessGroup.groupId, [orphanTarget]),
@@ -281,7 +282,7 @@ async function testChildOutcomeUpserts(env) {
     try {
         const parentId = `outcome-parent-${env.runId}`;
         const childId = `outcome-child-${env.runId}`;
-        await catalog.createSession(parentId);
+        await catalog.createSession(parentId, { ...rootBinding() });
         await catalog.createSession(childId, { parentSessionId: parentId });
 
         const contractJson = {

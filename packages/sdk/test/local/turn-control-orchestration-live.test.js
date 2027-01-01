@@ -10,6 +10,12 @@ import { stopTurnQueueName } from "../../src/types.ts";
 import { makeRunTurnHarness } from "../helpers/run-turn-activity-harness.mjs";
 import { handleTurnResult } from "../../src/orchestration/turn.ts";
 import { createInitialState, deriveOptions } from "../../src/orchestration/state.ts";
+import { declareToolIdentity } from "../../src/identity-registry.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
+
+// IDENT-MANIFEST: a registered deployment tool without an identity row is offered to nobody (TOOL_UNDECLARED). Declare
+// the row a deployment declares for the fixture's blocking tool; the worker binds it at start.
+declareToolIdentity("tool:tc_b_block", { runAs: "inherit" });
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 180_000;
@@ -54,7 +60,7 @@ async function closings(catalog, sessionId) {
 
 async function carriedFixture(catalog) {
     const sessionId = randomUUID();
-    await catalog.createSession(sessionId, { model: "fixture" });
+    await catalog.createSession(sessionId, { model: "fixture", ...rootBinding() });
     await catalog.turnStart(sessionId, 0);
     const accepted = await catalog.turnControlAdd(sessionId, "steer", "B2 carried protocol guidance", randomUUID(), null);
     const ended = await catalog.turnEnd(sessionId, 0, 0, "other", []);

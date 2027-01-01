@@ -3,6 +3,7 @@ import { createEntraAuthProvider } from "./providers/entra.js";
 import { createDevAuthProvider } from "./providers/dev.js";
 import { createProxyAuthProvider } from "./providers/proxy.js";
 import { authorizePrincipal } from "./authz/engine.js";
+import { honourNonPersonalRequest } from "./client-restriction.js";
 import { loadAuthorizationPolicy, resolveAuthProviderId, resolvePluginAuthConfigFromPluginDirs } from "./config.js";
 
 const PROVIDERS = {
@@ -112,6 +113,8 @@ export async function authenticateToken(token, req) {
         }
 
         const principal = await validateToken(token, req);
+        // REQ16 section M: a static or shared connection's self-downgrade; it only ever restricts.
+        honourNonPersonalRequest(principal, req);
         if (!principal) {
             return buildDeniedResult({
                 status: 401,

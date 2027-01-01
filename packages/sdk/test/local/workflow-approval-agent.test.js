@@ -19,6 +19,7 @@ import { childWorkflowsFromTool, readWorkflowFromTool, updateWorkflowFromTool, w
 import { registerWorkflow } from "../../src/workflow/runtime.ts";
 import { nodeExecutionIdFor } from "../../src/workflow/store-primitives.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -142,7 +143,7 @@ async function harness(env) {
 /** A controlling session owned by OWNER, its Workflow started with `input`, and the approval once it is open. */
 async function openApproval(h, input = { build: "1.2.3" }, yaml = CONSENT) {
     const parentId = randomUUID();
-    await h.host.catalog.createSession(parentId, { owner: OWNER });
+    await h.host.catalog.createSession(parentId, { owner: OWNER, ...rootBinding() });
     const context = { callerSessionId: parentId, host: h.host };
     const workflowId = randomUUID();
     const created = await createWorkflow(h.host, { workflowSessionId: workflowId, parentSessionId: parentId, yaml,
@@ -326,7 +327,7 @@ describe("workflow approval answered by the controlling session", () => {
         await mgmt.start();
         try {
             const parentId = randomUUID();
-            await h.host.catalog.createSession(parentId, { owner: OWNER });
+            await h.host.catalog.createSession(parentId, { owner: OWNER, ...rootBinding() });
             const context = { callerSessionId: parentId, host: h.host };
             const workflowId = randomUUID();
             await createWorkflow(h.host, { workflowSessionId: workflowId, parentSessionId: parentId, yaml: BRANCHED,
@@ -378,7 +379,7 @@ describe("workflow approval answered by the controlling session", () => {
         await off.start();
         try {
             const parentId = randomUUID();
-            await h.host.catalog.createSession(parentId, { owner: OWNER });
+            await h.host.catalog.createSession(parentId, { owner: OWNER, ...rootBinding() });
             const context = { callerSessionId: parentId, host: h.host };
             const workflowId = randomUUID();
             await createWorkflow(h.host, { workflowSessionId: workflowId, parentSessionId: parentId, yaml: BRANCHED,
@@ -453,7 +454,7 @@ describe("workflow approval answered by the controlling session", () => {
         const readDeadlines = WorkflowStore.prototype.readNodeDeadlines;
         try {
             const parentId = randomUUID();
-            await h.host.catalog.createSession(parentId, { owner: OWNER });
+            await h.host.catalog.createSession(parentId, { owner: OWNER, ...rootBinding() });
             const context = { callerSessionId: parentId, host: h.host };
             const workflowId = randomUUID();
             await createWorkflow(h.host, { workflowSessionId: workflowId, parentSessionId: parentId, yaml: BRANCHED,

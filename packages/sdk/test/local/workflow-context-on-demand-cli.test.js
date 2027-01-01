@@ -34,6 +34,7 @@ async function harness(respond, run) {
     const saves = [];
     const row = { sessionId, owner, isSystem: false, parentSessionId: null, rootSessionId: sessionId };
     const catalog = {
+        getSessionIdentity: async id => ({ mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" }),
         getSession: async id => (id === sessionId ? row : null),
         getUserRole: async () => ({ role: "user", seenAt: new Date() }),
         recordEvents: async () => {},

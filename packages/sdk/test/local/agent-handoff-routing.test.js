@@ -37,6 +37,7 @@ async function untilParked(client, instanceId) {
 
 async function withStore(body) {
     const env = createTestEnv("handoff_routing");
+    await env.ready();
     const provider = await PostgresProvider.connectWithSchema(env.store, env.duroxideSchema);
     const client = new Client(provider);
     const runtimes = [];

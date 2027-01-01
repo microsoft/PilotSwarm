@@ -50,6 +50,37 @@ test("admin-scope: open subscriptions revalidate once per session, revoke privat
     }
 });
 
+test("with ownership enforcement off, an open subscription to an owner-bound session still ends when its share is removed", async () => {
+    const previous = process.env.PILOTSWARM_SESSION_REVALIDATE_MS;
+    process.env.PILOTSWARM_SESSION_REVALIDATE_MS = "10";
+    const checks = { personal: 0, ordinary: 0 };
+    const subscribed = [];
+    let shared = true;
+    let ended;
+    const end = new Promise((resolve) => { ended = resolve; });
+    const h = await harness({ authz: { enforce: false },
+        authorizeSessionSubscribe: async (id) => {
+            checks[id]++;
+            if (id === "personal" && !shared) throw new Error("not shared");
+            return { ownerBound: id === "personal", showEvent: (event) => ({ ...event, shown: true }) };
+        },
+        subscribeSession: (id, deliver) => { subscribed.push(id); deliver({ seq: 1 }); return () => ended(id); },
+    });
+    try {
+        for (const sessionId of ["ordinary", "personal", "personal"]) h.ws.emit("message", JSON.stringify({ type: "subscribeSession", sessionId }));
+        await tick();
+        assert.ok(h.ws.sent.some((m) => m.type === "sessionEvent" && m.event.shown), "the event as this viewer may see it");
+        shared = false;
+        const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error("the subscription stayed open")), 1000).unref());
+        assert.equal(await Promise.race([end, timeout]), "personal");
+        assert.equal(subscribed.filter((id) => id === "personal").length, 1, "two messages at once make one subscription");
+        assert.equal(checks.ordinary, 1, "an ordinary session is not checked again while enforcement is off");
+    } finally {
+        h.ws.emit("close");
+        if (previous == null) delete process.env.PILOTSWARM_SESSION_REVALIDATE_MS; else process.env.PILOTSWARM_SESSION_REVALIDATE_MS = previous;
+    }
+});
+
 async function harness(overrides = {}) {
     let callback = null;
     let unsubscribeCount = 0;

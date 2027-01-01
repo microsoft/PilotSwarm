@@ -25,6 +25,7 @@ import { loadModelProviders } from "../../src/index.ts";
 import { PgSessionCatalog } from "../../src/cms.ts";
 import { createWorkflow } from "../../src/workflow/service.ts";
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const OWNER = { provider: "test", subject: "workflow-agent-models-real-model", email: null, displayName: null };
 const ACTOR = { kind: "system", name: "workflow-agent-models-real-model-test" };
@@ -94,6 +95,7 @@ describe("OF-S2-7: per-node models on a real model (local target)", () => {
             chosen: node.choice, run: null, child: null, failures: [] };
         const fail = text => receipt.failures.push(text);
         const env = createTestEnv("wf-agent-models-real");
+        await env.ready();
         try {
             const catalog = await PgSessionCatalog.create(env.store, env.cmsSchema);
             await catalog.initialize();
@@ -105,7 +107,7 @@ describe("OF-S2-7: per-node models on a real model (local target)", () => {
                     const host = { catalog, store, duroxideClient: client._getDuroxideClient(),
                         checkAgentModel: client._workflowAgentModelCheck() };
                     const parent = randomUUID();
-                    await catalog.createSession(parent, { owner: OWNER, model: plan.model.ref, ...(plan.effort ? { reasoningEffort: plan.effort } : {}) });
+                    await catalog.createSession(parent, { owner: OWNER, model: plan.model.ref, ...(plan.effort ? { reasoningEffort: plan.effort } : {}), ...rootBinding() });
                     const workflowSessionId = randomUUID();
                     const created = await createWorkflow(host, {
                         workflowSessionId, parentSessionId: parent, yaml: YAML, actor: ACTOR, operationId: "create", publish: true, notifyParent: false,

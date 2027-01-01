@@ -8,6 +8,7 @@ import { createCatalog } from "../helpers/cms-helpers.js";
 import { assertEqual } from "../helpers/assertions.js";
 import { withClient } from "../helpers/local-workers.js";
 import { ONEWORD_CONFIG } from "../helpers/fixtures.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 60_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -20,7 +21,7 @@ async function withCatalog(fn) {
 
 async function freshSession(catalog) {
     const sessionId = randomUUID();
-    await catalog.createSession(sessionId, {});
+    await catalog.createSession(sessionId, { ...rootBinding() });
     return sessionId;
 }
 

@@ -10,6 +10,7 @@ import { FilesystemArtifactStore, publishAgentPackageDir } from "../../src/index
 import { capabilityRef } from "../../src/capability-catalog.ts";
 import { sendTypedWorkflowInput } from "../../src/workflow/service.ts";
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
+import { declarePackageToolRows } from "../helpers/tool-rows-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const OWNER = { provider: "test", subject: "watch-drain-fixture" };
@@ -163,6 +164,8 @@ async function scenario(options, run) {
     };
     try {
         const release = await publish("1.0.0");
+        // IDENT-MANIFEST: a package tool without an identity row is offered to nobody; declare it as a deployment does.
+        declarePackageToolRows(release.packageId, TOOL);
         await withScriptedModel(env, {
             respond, worker: { pluginDirs: [pluginDir], logLevel: "warning", workflowScripts: { enabled: true },
                 agentPackages: { cacheDir: join(env.baseDir, "package-cache"), refreshIntervalMs: 0 } },

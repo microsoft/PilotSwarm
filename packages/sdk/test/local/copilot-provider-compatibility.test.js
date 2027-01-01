@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,8 @@ import { ModelProviderRegistry, applyReasoningEffortToProviderConfig } from "../
 import { attachWorkloadIdentity } from "../../src/wif-credentials.ts";
 import { SessionManager } from "../../src/session-manager.ts";
 import { buildRuntimeRegistry, loadProviderTypes } from "../../src/provider-catalog.ts";
+import { declareToolIdentity, resetIdentityRegistryForTests, sealIdentityRegistry, validateToolIdentityDeclarations } from "../../src/identity-registry.ts";
+import { COPILOT_CLI_BUILTIN_TOOL_NAMES, PILOTSWARM_BUILTIN_TOOL_NAMES } from "../../src/builtin-tool-names.ts";
 import { createCopilotProviderServer } from "../helpers/copilot-provider-server.mjs";
 
 const MODEL = "gpt-5.6-terra";
@@ -49,6 +51,16 @@ async function harness(run, serverOptions) {
         rmSync(home, { recursive: true, force: true });
     }
 }
+
+// A deployment tool without an identity row is offered to nobody, so the fixture declares its tools as a worker does at start.
+beforeAll(() => {
+    const names = largeCatalogTools(async () => "").map((tool) => tool.name);
+    resetIdentityRegistryForTests();
+    for (const name of names) declareToolIdentity(`tool:${name}`, { runAs: "inherit" });
+    sealIdentityRegistry();
+    validateToolIdentityDeclarations({ builtins: [...new Set([...PILOTSWARM_BUILTIN_TOOL_NAMES, ...COPILOT_CLI_BUILTIN_TOOL_NAMES])], tools: names });
+});
+afterAll(resetIdentityRegistryForTests);
 
 describe.concurrent("Copilot provider wire compatibility (real SDK/CLI, synthetic HTTP)", () => {
     it("a shared BYOK client applies catalog opt-in to a primitive model across model switches", { timeout: 60_000 }, async () => {

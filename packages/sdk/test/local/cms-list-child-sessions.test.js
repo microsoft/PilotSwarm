@@ -4,6 +4,7 @@
 
 import { describe, it, expect } from "vitest";
 import { useSuiteEnv } from "../helpers/local-env.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 import { PgSessionCatalogProvider } from "../../src/index.ts";
 
 const TIMEOUT = 180_000;
@@ -27,8 +28,8 @@ describe("PgSessionCatalog.listChildSessions", () => {
             const grandchildA1 = `${prefix}-gc-a1`;
             const childB1 = `${prefix}-b1`;
 
-            await catalog.createSession(parentA, { model: "gpt-5.4", owner });
-            await catalog.createSession(parentB, { model: "gpt-5.4", owner });
+            await catalog.createSession(parentA, { ...rootBinding(), model: "gpt-5.4", owner });
+            await catalog.createSession(parentB, { ...rootBinding(), model: "gpt-5.4", owner });
             await catalog.createSession(childA1, { model: "gpt-5.4", parentSessionId: parentA, agentId: "worker-a" });
             await catalog.createSession(childA2, { model: "gpt-5.4", parentSessionId: parentA, isSystem: false, serviceKind: "workflow-test" });
             await catalog.createSession(childADeleted, { model: "gpt-5.4", parentSessionId: parentA });
@@ -36,7 +37,7 @@ describe("PgSessionCatalog.listChildSessions", () => {
             await catalog.createSession(grandchildA1, { model: "gpt-5.4", parentSessionId: childA1 });
             await catalog.createSession(childB1, { model: "gpt-5.4", parentSessionId: parentB });
             for (let i = 0; i < 10; i++) {
-                await catalog.createSession(`${prefix}-unrelated-${i}`, { model: "gpt-5.4" });
+                await catalog.createSession(`${prefix}-unrelated-${i}`, { ...rootBinding(), model: "gpt-5.4" });
             }
 
             // Ensure childA1 has a strictly newer updated_at than childA2.
@@ -112,11 +113,11 @@ describe("PgSessionCatalog.listChildSessions", () => {
             const parent = `${prefix}-parent`;
             const c1 = `${prefix}-c1`;
             const c2 = `${prefix}-c2`;
-            await catalog.createSession(parent, { model: "gpt-5.4" });
+            await catalog.createSession(parent, { ...rootBinding(), model: "gpt-5.4" });
             await catalog.createSession(c1, { model: "gpt-5.4", parentSessionId: parent });
             await catalog.createSession(c2, { model: "gpt-5.4", parentSessionId: parent });
             for (let i = 0; i < 200; i++) {
-                await catalog.createSession(`${prefix}-root-${i}`, { model: "gpt-5.4" });
+                await catalog.createSession(`${prefix}-root-${i}`, { ...rootBinding(), model: "gpt-5.4" });
             }
 
             const rows = await catalog.listChildSessions(parent);

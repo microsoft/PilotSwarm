@@ -25,6 +25,7 @@ import {
 } from "../../dist/index.js";
 import { NodeSdkTransport } from "../../../app/host/src/node-sdk-transport.js";
 import { createMcpServer } from "../../../app/mcp/dist/src/server.js";
+import { DEFAULT_IDENTITY } from "../helpers/no-sandbox-catalog.mjs";
 
 test("f14: deleteSession returns undefined (void) for both existing and missing sessions across SDK, Web clients, and NodeSdkTransport", async () => {
     // 1. PilotSwarmManagementClient.deleteSession -> undefined on missing session AND existing session
@@ -32,6 +33,7 @@ test("f14: deleteSession returns undefined (void) for both existing and missing 
     const mgmt = Object.create(PilotSwarmManagementClient.prototype);
     mgmt._ensureStarted = () => {};
     mgmt._catalog = {
+        ...DEFAULT_IDENTITY,
         getDescendantSessionIds: async () => [],
         getSession: async (id) => (id === "sess-live" ? { sessionId: id, state: "pending", isSystem: false } : null),
         updateSession: async () => {},
@@ -83,6 +85,7 @@ test("f14: MCP delete_session returns exact main body { deleted: true } without 
             listSessions: async () => [],
             getSession: async (id) => ({
                 sessionId: id,
+                identityMode: "default",
                 status: "idle",
                 orchestrationStatus: "Running",
                 isSystem: false,

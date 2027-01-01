@@ -10,6 +10,7 @@ function makeTransport({ currentUser } = {}) {
     });
     const calls = [];
     transport.mgmt = {
+        _catalog: { getSessionIdentity: async () => null },
         placeSessionsInGroup: async (viewer, sessionIds, groupId) => {
             calls.push({ name: "placeSessionsInGroup", viewer, sessionIds, groupId });
             return sessionIds.map((id) => ({ rootSessionId: id, placed: true, reason: null }));

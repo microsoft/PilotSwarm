@@ -7,6 +7,7 @@ import { runMigrations } from "../../src/pg-migrator.ts";
 import { registerActivities } from "../../src/session-proxy.ts";
 import * as copilotClient from "../../src/copilot-client.ts";
 import { useSuiteEnv } from "../helpers/local-env.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -26,7 +27,7 @@ describe("atomic CMS summary titles", () => {
                 ["system", { title: "System", isSystem: true }],
                 ["deleted", { title: "Deleted" }],
             ]) {
-                await catalog.createSession(id);
+                await catalog.createSession(id, { ...rootBinding() });
                 await catalog.updateSession(id, patch);
             }
             await db.query(`UPDATE "${env.cmsSchema}".sessions SET deleted_at = now() WHERE session_id = 'deleted'`);
@@ -57,10 +58,13 @@ describe("atomic CMS summary titles", () => {
     it("migration 0093 upgrades an existing catalog and can be reapplied without changing explicit titles", { timeout: TIMEOUT }, async () => {
         const env = getEnv();
         const db = new pg.Pool({ connectionString: env.store, max: 1 });
-        const entries = CMS_MIGRATIONS(env.cmsSchema);
+        // The row below predates the identity migrations: the one-time upgrade binds it to the default, as the catalog does.
+        const entries = CMS_MIGRATIONS(env.cmsSchema, { identityUpgrade: { identity: "default" } });
         const migration = entries.find(entry => entry.version === "0093");
         try {
             expect(migration?.name).toBe("session_summary_title_guard");
+            // An existing pre-0093 catalog: the suite's schema starts absent here (the suite helper initialized a current one).
+            await db.query(`DROP SCHEMA IF EXISTS "${env.cmsSchema}" CASCADE`);
             await runMigrations(db, env.cmsSchema, entries.filter(entry => entry.version < "0093"), 0x63_6D_73);
             await db.query(`INSERT INTO "${env.cmsSchema}".sessions(session_id, title, title_locked) VALUES ('retained', 'Keep', true)`);
             await runMigrations(db, env.cmsSchema, entries, 0x63_6D_73);
@@ -85,7 +89,7 @@ describe("atomic CMS summary titles", () => {
         try {
             await catalog.initialize();
             const id = randomUUID();
-            await catalog.createSession(id);
+            await catalog.createSession(id, { ...rootBinding() });
             await catalog.updateSession(id, { title: "Old" });
             await first.connect();
             await second.connect();

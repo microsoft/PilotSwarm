@@ -42,6 +42,17 @@ Migrations `0115` and `0117` to `0125` add the tool sandboxes, and what their
 clean-up needs from the Workflow tables. See
 [Tool sandboxes](#tool-sandboxes-migrations-0115-to-0125).
 
+Migrations `0126` to `0131` add the logical identities:
+
+| Migration | Adds |
+|---|---|
+| `0126` `reader_floor` | `store_reader_floor`: the oldest build generation that may read the store |
+| `0127` `logical_identities` | The identity name, the provider pin and the owner pair of each session, and the guards on them. Its `minCompatibleVersion` is `0127`, so an older build refuses the store |
+| `0128` `identity_token_store` | The encrypted tokens of the owner-token broker |
+| `0129` `identity_eligibility` | The eligibility records of tools for owner-bound identities |
+| `0130` `identity_sharing_levels` | The sharing levels `private`, `read` and `allowed`, in the guards on shares |
+| `0131` `identity_sandbox_guard` | A trigger on `session_sandbox_bindings`: an owner-bound session has no sandbox |
+
 ## Table: `sessions`
 
 One row per session (top-level or sub-agent). Baseline columns plus the
@@ -80,7 +91,8 @@ delegates to eight. `cms_create_workflow_session` remains insert-only.
 
 Both SQL creation functions lock a supplied parent row `FOR SHARE` before
 reading its root or group. An existing soft-deleted parent is refused with
-`PARENT_DELETED`. An absent parent remains allowed for system-agent bootstrap.
+`PARENT_DELETED`. An absent parent is refused too (migration `0127`): a system
+agent whose configured parent never existed starts as a root.
 The catalog already enforced this rule; direct SQL now does so too.
 This includes a direct SQL call whose own row is already live: naming a
 deleted parent now refuses that call instead of leaving the row unchanged.

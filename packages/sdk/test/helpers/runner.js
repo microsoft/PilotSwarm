@@ -42,6 +42,7 @@ export async function runSuite(suiteName, tests, opts = {}) {
 
         try {
             console.log(`\n═══ ${name} ═══`);
+            await env.ready();
             await fn(env);
             passed++;
         } catch (err) {

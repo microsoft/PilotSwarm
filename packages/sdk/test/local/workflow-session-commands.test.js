@@ -41,6 +41,7 @@ import { registerActivities } from "../../src/session-proxy.ts";
 import { controlWorkflowRun, createWorkflow, SESSION_COMMAND_OPERATION_PREFIX } from "../../src/workflow/service.ts";
 import { registerWorkflow, workflowLiveControllerInstanceId } from "../../src/workflow/runtime.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const { Runtime, Client, PostgresProvider } = createRequire(import.meta.url)("duroxide");
 const getEnv = useSuiteEnv(import.meta.url);
@@ -160,7 +161,7 @@ describe("a parent session's lifecycle commands to a workflow child", () => {
         try {
             await db.connect();
             const parentId = randomUUID();
-            await h.catalog.createSession(parentId, {});
+            await h.catalog.createSession(parentId, { ...rootBinding() });
             // Admitted runs whose dispatch is lost: no controller instance exists for any of them.
             const undispatched = { ...h.host, duroxideClient: { ...h.host.duroxideClient, startOrchestrationVersioned: async () => undefined } };
             const child = async (parent = parentId) => {
@@ -241,7 +242,7 @@ describe("a parent session's lifecycle commands to a workflow child", () => {
 
             // Another session, even one naming the parent as requestedBy, may not command the parent's child.
             const other = randomUUID();
-            await h.catalog.createSession(other, {});
+            await h.catalog.createSession(other, { ...rootBinding() });
             const d = await child();
             const refused = await h.send(other, [
                 { sessionId: d.id, command: lifecycle("cancel", "cancel-9-dddd", parentId, "spoofed") },
@@ -265,7 +266,7 @@ describe("a parent session's lifecycle commands to a workflow child", () => {
         try {
             await db.connect();
             const parentId = randomUUID();
-            await h.catalog.createSession(parentId, {});
+            await h.catalog.createSession(parentId, { ...rootBinding() });
             // A begun child, waiting in its wait state.
             const begunId = randomUUID();
             const begun = (await createWorkflow(h.host, { workflowSessionId: begunId, parentSessionId: parentId, yaml: LONG_WAIT,
@@ -330,7 +331,7 @@ describe("a parent session's lifecycle commands to a workflow child", () => {
         try {
             await db.connect();
             const parentId = randomUUID();
-            await h.catalog.createSession(parentId, {});
+            await h.catalog.createSession(parentId, { ...rootBinding() });
             const begunChild = async (yaml) => {
                 const id = randomUUID();
                 const run = (await createWorkflow(h.host, { workflowSessionId: id, parentSessionId: parentId, yaml, actor: ACTOR,
@@ -460,7 +461,7 @@ describe("a parent session's lifecycle commands to a workflow child", () => {
             // its facts cleanup; the retry continues, finds the child deleted when the store takes its session lock, and
             // completes the cleanup under the same receipt.
             const parentId = randomUUID();
-            await h.catalog.createSession(parentId, {});
+            await h.catalog.createSession(parentId, { ...rootBinding() });
             const child = await begunChild(parentId);
             const command = lifecycle("delete", "delete-7-aaaa", parentId);
             const gate = gateFor(child.id);
@@ -482,7 +483,7 @@ describe("a parent session's lifecycle commands to a workflow child", () => {
 
             // The same race with a changed request under that command id: the retry is refused, and nothing changes.
             const otherParentId = randomUUID();
-            await h.catalog.createSession(otherParentId, {});
+            await h.catalog.createSession(otherParentId, { ...rootBinding() });
             const other = await begunChild(otherParentId);
             const changedGate = gateFor(other.id);
             const changed = h.redeliver(otherParentId, { sessionId: other.id, command: lifecycle("delete", "delete-7-bbbb", otherParentId, "another reason") });

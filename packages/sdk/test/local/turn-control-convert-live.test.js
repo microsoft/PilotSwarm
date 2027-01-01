@@ -19,6 +19,10 @@ import { withScriptedModel } from "../helpers/scripted-workers.js";
 import { defineTool } from "../helpers/local-workers.js";
 import { armFaultHold } from "../../src/fault-injection.ts";
 import { TURN_CONTROL_ORCHESTRATION, until, deferred } from "../helpers/turn-control-harness.mjs";
+import { declareToolRows } from "../helpers/tool-rows-src.js";
+
+// A deployment tool without an identity row is offered to nobody; the worker binds this row at start.
+declareToolRows("tc_cv_block");
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 300_000;

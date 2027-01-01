@@ -5,6 +5,7 @@ import { openWorkflowStore } from "../helpers/workflow-request-fixture.js";
 import { saveSessionWorkflowDefinition, startSessionWorkflowDefinition } from "../../src/workflow/session-definitions.ts";
 import { workflowDefinitionFromTool } from "../../src/workflow/definition-tool.ts";
 import { workflowToolGrant } from "../../src/workflow/tool-policy.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const OWNER = { provider: "test", subject: "workflow-tool-requirements" };
@@ -34,7 +35,7 @@ describe("Workflow start tool preflight (FB-009 and FB-014)", () => {
                 getStatus: async () => ({ status: "Running" }), enqueueEvent: async () => {},
             } };
             const session = randomUUID();
-            await h.catalog.createSession(session, { owner: OWNER });
+            await h.catalog.createSession(session, { owner: OWNER, ...rootBinding() });
             const binding = { policy: "node-parent-tools-v1", parentSessionId: session, owner: OWNER, config: {},
                 capabilities: { revision: 0, selections: [] }, tools: [workflowToolGrant({ name: "wait", input_schema: {} })],
                 sourceRevisions: {}, excludedTools: [], boundAgentFingerprint: "fixture" };
@@ -62,7 +63,7 @@ describe("Workflow start tool preflight (FB-009 and FB-014)", () => {
                 startOrchestrationVersioned: async () => {}, getStatus: async () => ({ status: "Running" }), enqueueEvent: async () => {},
             } };
             const session = randomUUID();
-            await h.catalog.createSession(session, { owner: OWNER });
+            await h.catalog.createSession(session, { owner: OWNER, ...rootBinding() });
             const context = { callerSessionId: session, host, owner: OWNER, toolCallId: randomUUID(), binding: async () => null };
             const invalid = JSON.parse(await workflowDefinitionFromTool({ operation: "save", name: "poller", yaml: yaml("return;") }, context));
             expect(invalid).toMatchObject({ ok: true, valid: false, errors: [{ code: "WORKFLOW_SCRIPT_SYNTAX", path: "states.poll.source" }] });
@@ -91,7 +92,7 @@ describe("Workflow start tool preflight (FB-009 and FB-014)", () => {
                 getStatus: async () => ({ status: "Running" }), enqueueEvent: async () => {},
             } };
             const session = randomUUID();
-            await h.catalog.createSession(session, { owner: OWNER });
+            await h.catalog.createSession(session, { owner: OWNER, ...rootBinding() });
             const binding = { policy: "node-parent-tools-v1", parentSessionId: session, owner: OWNER, config: {},
                 capabilities: { revision: 0, selections: [] }, tools: [], sourceRevisions: {}, excludedTools: [], boundAgentFingerprint: "fixture" };
             const context = { callerSessionId: session, host, owner: OWNER, toolCallId: randomUUID(), binding: async () => binding };
@@ -127,7 +128,7 @@ describe("Workflow start tool preflight (FB-009 and FB-014)", () => {
                 startOrchestrationVersioned: async id => { dispatched.push(id); }, getStatus: async () => ({ status: "Running" }), enqueueEvent: async () => {},
             } };
             const session = randomUUID();
-            await h.catalog.createSession(session, { owner: OWNER });
+            await h.catalog.createSession(session, { owner: OWNER, ...rootBinding() });
             const binding = { policy: "node-parent-tools-v1", parentSessionId: session, owner: OWNER, config: {},
                 capabilities: { revision: 0, selections: [] },
                 tools: ["update_canvas", "publish_canvas_app"].map(name => workflowToolGrant({ name, input_schema: {} })),

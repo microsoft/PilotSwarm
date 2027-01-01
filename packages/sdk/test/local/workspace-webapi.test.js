@@ -56,6 +56,7 @@ async function mcpClient(ctx) {
 describe("session workspaces over the Web API", () => {
     beforeAll(async () => {
         env = createTestEnv("ws-webapi");
+        await env.ready();
         root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ps-ws-webapi-")));
         for (const folder of ["repo-x", "repo-y", "notes"]) fs.mkdirSync(path.join(root, folder));
         model = await startScriptedModel({ respond: pwdEveryTurn });

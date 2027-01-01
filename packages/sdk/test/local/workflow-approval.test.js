@@ -10,6 +10,7 @@ import { canonicalJson, sha256Hex } from "../../src/workflow/json.ts";
 import { readWorkflowFromTool, readWorkflowModel, readWorkflowView } from "../../src/workflow/tools.ts";
 import * as controllerFeatures from "../../src/workflow/controller-features.ts";
 import { workflowTimeTitle } from "../../../app/ui/core/src/workflow-words.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const OWNER = { provider: "test", subject: "approval-owner", displayName: "Approval Owner" };
@@ -39,7 +40,7 @@ async function harness({ owner = OWNER, controllerVersion = "1.1.0", forbidden =
     const sql = new pg.Pool({ connectionString: connection.toString(), max: 3 });
     const schema = `"${env.cmsSchema.replace(/"/g, '""')}"`;
     const parent = randomUUID(), workflowSessionId = randomUUID(), runId = randomUUID();
-    await catalog.createSession(parent, { owner });
+    await catalog.createSession(parent, { owner, ...rootBinding() });
     await catalog.createWorkflowSession(workflowSessionId, { parentSessionId: parent, owner,
         creationConfig: { workflow: { requestSha256: "approval" } } });
     const yaml = YAML.replace("timeoutSeconds: 172800", `timeoutSeconds: ${timeoutSeconds}`);
@@ -385,7 +386,7 @@ describe("owner-only approval transactions", () => {
         try {
             await h.enter();
             const snapshot = await proposal(h);
-            await h.catalog.createSession(randomUUID(), { owner: { provider: "test", subject: "replacement-owner" } });
+            await h.catalog.createSession(randomUUID(), { owner: { provider: "test", subject: "replacement-owner" }, ...rootBinding() });
             await h.sql.query(`UPDATE ${h.schema}.session_owners SET user_id=(SELECT user_id FROM ${h.schema}.users WHERE provider='test' AND subject='replacement-owner')
                 WHERE session_id=$1`, [h.workflowSessionId]);
             await expect(h.store.approvals.respond(h.workflowSessionId, answer(h, snapshot.contextSha256), ACTOR)).rejects.toMatchObject({ code: "FORBIDDEN" });

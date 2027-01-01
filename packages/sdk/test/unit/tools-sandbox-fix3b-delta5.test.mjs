@@ -24,7 +24,7 @@ import {
 
 const linuxOnly = process.platform !== "linux" && "the strict no-follow reader and private snapshot folders need Linux";
 
-test("N5-1: Worker turn with failed best-effort getSession runs normally (as on main); Managed turn in the same state is refused by the SessionManager strict gate", async (t) => {
+test("N5-1: Worker turn whose session row cannot be read is refused before it runs (its identity is unknown); Managed turn in the same state is refused by the SessionManager strict gate", async (t) => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tsbx-n5-1-"));
     t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
     const root = path.join(tmp, "root");
@@ -36,8 +36,8 @@ test("N5-1: Worker turn with failed best-effort getSession runs normally (as on 
         ensureAttached: async () => ({ ok: true, path: workDir }),
     };
 
-    // 1. Worker session: best-effort getSession throws -> runTurn MUST NOT hold with "Could not verify session sandbox placement";
-    //    it attaches and reaches getOrCreate -> runTurn cleanly, identically to main!
+    // 1. Worker session: the row names the identity the turn runs as, so an unreadable row refuses the turn. It is not held
+    //    with "Could not verify session sandbox placement", and no session is opened.
     {
         const activities = new Map();
         const fakeRuntime = { registerActivity: (name, fn) => activities.set(name, fn) };
@@ -65,8 +65,9 @@ test("N5-1: Worker turn with failed best-effort getSession runs normally (as on 
             config: { workspace: { schema: 1, root: "git", folder: "work" } },
             turnIndex: 0,
         });
-        assert.equal(res.type, "completed", `N5-1: Worker turn must run as on main when best-effort getSession fails, got ${JSON.stringify(res)}`);
-        assert.equal(reachedRunTurn, 1);
+        assert.equal(res.type, "error");
+        assert.match(res.message, /its identity cannot be established; the turn is refused/);
+        assert.equal(reachedRunTurn, 0);
     }
 
     // 2. Managed session in the same state (untagged attach reaching real SessionManager.getOrCreate):

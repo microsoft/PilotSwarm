@@ -13,8 +13,9 @@
 import { describe, it, beforeAll, afterAll, expect } from "vitest";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { DATABASE_URL, TEST_SCHEMA_PREFIX } from "../helpers/local-env.js";
+import { DATABASE_URL, TEST_SCHEMA_PREFIX, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { PgSessionCatalogProvider } from "../../src/index.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 120_000;
 const NX1 = "nx-1111111111111111111111111111111111111111";
@@ -34,13 +35,14 @@ async function outcomes(sessionId) {
 
 async function startedTurn(turn = 5) {
     const s = sid();
-    await catalog.createSession(s, { model: "m" });
+    await catalog.createSession(s, { model: "m", ...rootBinding() });
     expect(await catalog.turnStart(s, turn)).toMatchObject({ stopped: false });
     return s;
 }
 
 beforeAll(async () => {
     env = { store: DATABASE_URL, cmsSchema: `${TEST_SCHEMA_PREFIX}_turn_end_fence_${randomUUID().replaceAll("-", "").slice(0, 12)}` };
+    await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
     catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
     await catalog.initialize();
     pool = new pg.Pool({ connectionString: env.store, max: 4 });

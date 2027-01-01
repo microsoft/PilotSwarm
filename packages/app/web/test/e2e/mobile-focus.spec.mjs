@@ -148,6 +148,13 @@ async function mockCreation(page, { fail = false } = {}) {
         if (path.endsWith("/providers")) return answer({ providers: [{ name: "test", typeId: "test", class: "shared", hasCredential: true, usableByMe: true }] });
         if (path.endsWith("/providers/status")) return answer({ providers: [] });
         if (path.endsWith("/defaults")) return answer({});
+        if (path.endsWith("/identities/bindable")) return answer({ identities: [{ id: "default", label: "Default", default: true }] });
+        if (path.endsWith("/sessions/with-identity") && req.method() === "POST") {
+            expect(req.postDataJSON().identity).toBe("default");
+            creates.push(req.postDataJSON());
+            return fail ? route.fulfill({ status: 500, json: { ok: false, error: { message: "Creation failed in test" } } })
+                : answer({ sessionId: freshId, identityId: "default" });
+        }
         if (path.endsWith("/sessions") && req.method() === "POST") {
             creates.push(req.postDataJSON());
             return fail ? route.fulfill({ status: 500, json: { ok: false, error: { message: "Creation failed in test" } } }) : answer({ sessionId: freshId });
@@ -186,6 +193,8 @@ test('Zen shared picker searches, cancels, fits keyboard and creates without los
     await picker.getByRole('button', { name: 'Create New Session', exact: true }).click();
     await expect(page.getByText('Select model for new session', { exact: true })).toBeVisible();
     await page.keyboard.press('Enter');
+    await expect(page.locator('.ps-identity-readonly')).toContainText('Default');
+    await page.getByRole('button', { name: 'Create Session', exact: true }).click();
     await expect(page.locator('.ps-mobile-session-name')).toContainText('Fresh MoA session');
     await expect(input).toHaveValue('');
     expect(creates).toHaveLength(1);

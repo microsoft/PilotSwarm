@@ -9,6 +9,7 @@ import { PgSessionCatalog } from "../../src/cms.ts";
 import { controlWorkflowRun, createWorkflow } from "../../src/workflow/service.ts";
 import { readWorkflowFromTool, readWorkflowView } from "../../src/workflow/tools.ts";
 import pg from "pg";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const SENTINEL = "s3nt1nel-Secr3t";
@@ -21,7 +22,7 @@ describe("workflow event redaction", () => {
         try {
             const store = catalog.workflowStore();
             const id = randomUUID();
-            await catalog.createSession(id, {});
+            await catalog.createSession(id, { ...rootBinding() });
             await store.recordSessionEvents(id, [{ eventType: "workflow.test_notice_failed", data: {
                 runId: "run-1", interceptionId: "nx-1/call-1",
                 error: `notify failed: postgres://app:${SENTINEL}@db/wf {"authorization":"Bearer ${SENTINEL}"} token=${SENTINEL}`,
@@ -44,7 +45,7 @@ describe("workflow event redaction", () => {
         try {
             const store = catalog.workflowStore();
             const parent = randomUUID();
-            await catalog.createSession(parent, {});
+            await catalog.createSession(parent, { ...rootBinding() });
             const id = randomUUID();
             const host = { catalog, store, duroxideClient: { startOrchestrationVersioned: async () => {}, getStatus: async () => ({ status: "Running" }), enqueueEvent: async () => {} } };
             const yaml = [
@@ -77,7 +78,7 @@ describe("workflow event redaction", () => {
         try {
             const store = catalog.workflowStore();
             const parent = randomUUID();
-            await catalog.createSession(parent, {});
+            await catalog.createSession(parent, { ...rootBinding() });
             // No controller starts: each run stays admitted (not begun), on the Workflow controller.
             const host = { catalog, store,
                 duroxideClient: { startOrchestrationVersioned: async () => {}, getStatus: async () => ({ status: "NotFound" }), enqueueEvent: async () => {} } };
@@ -149,7 +150,7 @@ describe("workflow event redaction", () => {
         try {
             const store = catalog.workflowStore();
             const parent = randomUUID();
-            await catalog.createSession(parent, {});
+            await catalog.createSession(parent, { ...rootBinding() });
             const host = { catalog, store,
                 duroxideClient: { startOrchestrationVersioned: async () => {}, getStatus: async () => ({ status: "NotFound" }), enqueueEvent: async () => {} } };
             const yaml = [

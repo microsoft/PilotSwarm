@@ -77,6 +77,7 @@ test("packed SDK telemetry preload exports actual worker turn usage without repo
             PilotSwarmClient,
             PilotSwarmManagementClient,
             PilotSwarmWorker,
+            initializeNewStore,
         } from "pilotswarm-sdk";
         import { shutdownTelemetry } from "pilotswarm-sdk/telemetry";
         import { metrics } from "@opentelemetry/api";
@@ -122,6 +123,12 @@ test("packed SDK telemetry preload exports actual worker turn usage without repo
         let worker;
         let client;
         try {
+            // A new store is created explicitly; no process creates it at its start.
+            await initializeNewStore({
+                cms: { connectionString: store, schema: storage.cmsSchema },
+                facts: { connectionString: store, schema: storage.factsSchema },
+                queue: { connectionString: store, schema: storage.duroxideSchema },
+            });
             management = new PilotSwarmManagementClient({ store, modelProvidersPath, disableManagementAgents: true, ...storage });
             await management.start();
             await management.createProvider(admin, {

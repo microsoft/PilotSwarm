@@ -29,6 +29,7 @@ import { PgSessionCatalog } from "../../src/cms.ts";
 import { createWorkflow } from "../../src/workflow/service.ts";
 import { branchScopeId } from "../../src/workflow/runtime.ts";
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const OWNER = { provider: "test", subject: "workflow-named-branches-real-model", email: null, displayName: null };
 const ACTOR = { kind: "system", name: "workflow-named-branches-real-model-test" };
@@ -116,6 +117,7 @@ describe("named branches on a real model, two branches on two models (local targ
             chosen: { quick: branches.quick.choice, careful: branches.careful.choice }, run: null, children: {}, failures: [] };
         const fail = text => receipt.failures.push(text);
         const env = createTestEnv("wf-named-branches-real");
+        await env.ready();
         try {
             const catalog = await PgSessionCatalog.create(env.store, env.cmsSchema);
             await catalog.initialize();
@@ -128,7 +130,7 @@ describe("named branches on a real model, two branches on two models (local targ
                     const host = { catalog, store, duroxideClient: client._getDuroxideClient(),
                         checkAgentModel: client._workflowAgentModelCheck() };
                     const parent = randomUUID();
-                    await catalog.createSession(parent, { owner: OWNER, model: plan.model.ref, ...(plan.effort ? { reasoningEffort: plan.effort } : {}) });
+                    await catalog.createSession(parent, { owner: OWNER, model: plan.model.ref, ...(plan.effort ? { reasoningEffort: plan.effort } : {}), ...rootBinding() });
                     const workflowSessionId = randomUUID();
                     const created = await createWorkflow(host, {
                         workflowSessionId, parentSessionId: parent, yaml: YAML, actor: ACTOR, operationId: "create", publish: true, notifyParent: false,

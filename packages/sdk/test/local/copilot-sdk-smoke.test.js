@@ -18,6 +18,10 @@ import {
     copilotSessionOptionsForTest,
     expectedCopilotRuntimeStatus,
 } from "../helpers/copilot-sdk-test-options.mjs";
+import { declareToolRows } from "../helpers/tool-rows-src.js";
+
+// IDENT-MANIFEST: a tool or MCP method without an identity row is offered to nobody. Declare the rows a deployment declares.
+declareToolRows("smoke_echo");
 
 const MODEL = "gpt-5.6-terra";
 

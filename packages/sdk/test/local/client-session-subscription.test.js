@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { it, expect, vi } from "vitest";
 import { PilotSwarmClient } from "../../src/client.ts";
 import { useSuiteEnv } from "../helpers/local-env.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 
@@ -13,7 +14,7 @@ it.each(["workflow", "conversation"])("shares one poll and cursor for %s subscri
     try {
         const catalog = client._getCatalog();
         const sessionId = randomUUID();
-        await catalog.createSession(sessionId, kind === "workflow" ? { sessionKind: kind } : {});
+        await catalog.createSession(sessionId, kind === "workflow" ? { sessionKind: kind, ...rootBinding() } : { ...rootBinding() });
         const session = kind === "workflow" ? null : await client.resumeSession(sessionId);
         const failure = kind === "workflow" ? "workflow.state_failed" : "assistant.message";
         const end = kind === "workflow" ? "workflow.failed" : "session.idle";

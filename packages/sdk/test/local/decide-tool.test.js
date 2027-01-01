@@ -16,6 +16,7 @@ import { createDecisionCatalogReader, runDecide, DECIDE_LEDGER_PURPOSE } from ".
 import { createDecisionProvider } from "../../src/decision-provider.ts";
 import { resolveRuntimeDecisionProvider } from "../../src/provider-catalog.ts";
 import { useSuiteEnv } from "../helpers/local-env.js";
+import { rootBinding } from "../helpers/identity-root.mjs";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -66,7 +67,7 @@ async function withDecide(fn, { body = BODY } = {}) {
             },
         };
         const sessionId = `decide-${randomUUID()}`;
-        await mgmt._catalog.createSession(sessionId, { owner: alice, model: "unused:chat", agentId: "triage-agent" });
+        await mgmt._catalog.createSession(sessionId, { owner: alice, model: "unused:chat", agentId: "triage-agent", ...rootBinding() });
         const options = { sessionId, agentId: "triage-agent", host, readCatalog: createDecisionCatalogReader(host, { ttlMs: 0 }) };
         const ledger = async () => (await db.query(
             `SELECT operation_id, attempt, capability, purpose, session_id, workflow_run_id, agent_id, provider_name, model_qualified,
@@ -138,7 +139,7 @@ describe("agent decide tool on PostgreSQL", () => {
     it("a system session is charged as system and still ledgered", { timeout: TIMEOUT }, async () => {
         await withDecide(async ({ options, mgmt, db, env }) => {
             const systemId = `decide-system-${randomUUID()}`;
-            await mgmt._catalog.createSession(systemId, { isSystem: true, agentId: "sweeper" });
+            await mgmt._catalog.createSession(systemId, { isSystem: true, agentId: "sweeper", ...rootBinding() });
             const result = await runDecide({ ...options, sessionId: systemId, agentId: "sweeper" }, { question: CHOICE }, { toolCallId: "call_pg_sys" });
             expect(result.ok, JSON.stringify(result)).toBe(true);
             const rows = (await db.query(`SELECT charge_class, agent_id FROM "${env.cmsSchema}".provider_inference_operations WHERE session_id = $1`,

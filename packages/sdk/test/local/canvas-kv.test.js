@@ -15,6 +15,7 @@ import { useSuiteEnv } from "../helpers/local-env.js";
 import { createCatalog } from "../helpers/cms-helpers.js";
 import { assert, assertEqual } from "../helpers/assertions.js";
 import { readCanvasKv, writeCanvasKv, CANVAS_KV_VALUE_MAX_BYTES } from "../../dist/canvas-kv.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 120_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -28,7 +29,7 @@ const put = (key, value, extra = {}) => ({ op: "put", key, value, ...extra });
 
 async function setup(catalog, env) {
     const sid = `kv-${env.runId}`;
-    await catalog.createSession(sid, { model: "m", owner: ALICE });
+    await catalog.createSession(sid, { model: "m", owner: ALICE, ...rootBinding() });
     await catalog.grantSessionShare(sid, BOB, "read");
     await catalog.grantSessionShare(sid, CAROL, "write");
     return sid;

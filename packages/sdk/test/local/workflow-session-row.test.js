@@ -27,6 +27,7 @@ import { PilotSwarmManagementClient } from "../../src/management-client.ts";
 import { compileWorkflow } from "../../src/workflow/compiler.ts";
 import { canonicalJson } from "../../src/workflow/json.ts";
 import { WORKFLOW_CONTROLLER_VERSION, workflowLiveControllerInstanceId, workflowTestControllerInstanceId } from "../../src/workflow/runtime.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -72,7 +73,7 @@ async function fixture(env) {
         async workflow(label, { live = null } = {}) {
             const owner = { provider: "test", subject: `${label}-${randomUUID()}` };
             const parent = randomUUID();
-            await catalog.createSession(parent, { owner });
+            await catalog.createSession(parent, { owner, ...rootBinding() });
             const workflowSessionId = randomUUID();
             expect((await catalog.createWorkflowSession(workflowSessionId, { parentSessionId: parent, owner,
                 creationConfig: { workflow: { requestSha256: label } } })).created).toBe(true);
@@ -465,7 +466,7 @@ describe("workflow: a workflow session's row follows its live run (review B1)", 
             expect(await h.store.recordControllerFailed({ workflowSessionId: draft, message: "late" })).toEqual({ written: false });
             expect((await h.catalog.getSession(draft)).state).toBe("running");
             const session = randomUUID();
-            await h.catalog.createSession(session, {});
+            await h.catalog.createSession(session, { ...rootBinding() });
             expect(await h.store.recordControllerFailed({ workflowSessionId: session, message: "late" })).toEqual({ written: false });
         } finally {
             await h.close();

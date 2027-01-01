@@ -121,6 +121,8 @@ test("Start: publishing and starting, or starting, a stored definition with a sc
     for (const scripts of [true, undefined]) {
         const host = { ...at(true), ...(scripts === undefined ? {} : { scripts }) };
         host.store.readOperationReceipt = async () => null;
+        // A Start reads the session's identity before the store writes (none: not an identity session).
+        host.catalog = { getSessionIdentity: async () => null };
         if (scripts === undefined) delete host.scripts;
         const error = await refusal(applyWorkflowUpdate(host, "w1", { operation: "start", definitionHash, inputs: {} }, context));
         assert.equal(error?.message, "startLive was reached", String(scripts));

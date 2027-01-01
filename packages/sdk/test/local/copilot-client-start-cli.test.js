@@ -20,6 +20,10 @@ import { randomUUID } from "node:crypto";
 import { ModelProviderRegistry } from "../../src/model-providers.ts";
 import { SessionManager } from "../../src/session-manager.ts";
 import { createCopilotProviderServer } from "../helpers/copilot-provider-server.mjs";
+import { declareToolRows } from "../helpers/tool-rows-src.js";
+
+// IDENT-MANIFEST: a tool or MCP method without an identity row is offered to nobody. Declare the rows a deployment declares.
+declareToolRows("compat_echo");
 
 const SESSIONS = 3;
 const MODEL = "anthropic:claude-sonnet-5";

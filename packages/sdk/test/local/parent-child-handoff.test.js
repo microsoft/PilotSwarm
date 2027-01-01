@@ -8,6 +8,7 @@ import { describe, it, expect, vi } from 'vitest';
 const transport = vi.hoisted(() => ({ active: null }));
 vi.mock('../../src/client.js', () => ({ PilotSwarmClient: class {
     systemSessions = new Set();
+    _catalog = { getSessionIdentity: async id => ({ mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" }) };
     async start() {} async stop() {}
     async listSessions() { return [...transport.active.rows.values()]; }
     async _getSessionInfo(id) { return transport.active.rows.get(id); }

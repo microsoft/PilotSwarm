@@ -19,6 +19,7 @@ import {
     terminalYaml, pendingCascadeNode, cascadeControllerEnded, cascadeRunEnded, assertNoActiveCascadeRuns, assertActiveCascadeRuns, assertCancelledCascadeNodes,
 } from "./workflow-owner-cascade-fixture.js";
 import { openWorkflowStore } from "../helpers/workflow-request-fixture.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const OWNER_ENDED_REASON = "The session that owns this Workflow ended, so the Workflow was canceled.";
 const PARENT_DONE_REASON = "Completed by parent";
@@ -49,7 +50,7 @@ describe("completing an owner cancels active Workflows and preserves ended Workf
         const h = await openOwnerCascadeRuntime(getEnv());
         try {
             const owner = randomUUID();
-            await h.catalog.createSession(owner, { owner: CASCADE_OWNER });
+            await h.catalog.createSession(owner, { owner: CASCADE_OWNER, ...rootBinding() });
             const run = await startCascadeBench(h.host, owner, "active-bench");
             await pendingCascadeNode(h.store, run);
             await assertActiveCascadeRuns(h.q, [run.workflowId], [run.runId]);
@@ -75,7 +76,7 @@ describe("completing an owner cancels active Workflows and preserves ended Workf
         const h = await openOwnerCascadeRuntime(getEnv());
         try {
             const owner = randomUUID();
-            await h.catalog.createSession(owner, { owner: CASCADE_OWNER });
+            await h.catalog.createSession(owner, { owner: CASCADE_OWNER, ...rootBinding() });
             const runs = [];
             for (const status of ["completed", "failed", "cancelled"]) {
                 const name = `ended-${status}`;

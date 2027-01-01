@@ -12,6 +12,7 @@ import {
     isEnhancedFactStore,
     horizonConfigFromEnv,
     workflowScriptsOptionFromEnv,
+    workflowStepKindsOptionFromEnv,
     loadModelProviders,
     ModelProviderRegistry,
     loadSkills,
@@ -24,8 +25,10 @@ import {
     type SerializableAdminContribution,
     type ToolsSandboxCallerPrincipal,
 } from "pilotswarm-sdk";
+import { sealIdentityRegistry } from "pilotswarm-sdk";
 import { ApiClient } from "pilotswarm-sdk/api";
-import { createApiTokenProvider } from "./auth.js";
+import { createApiCredential } from "./auth.js";
+import { currentPersonalCaller, mcpPersonalMode } from "./personal.js";
 
 type AgentConfig = ReturnType<typeof loadAgentFiles>[number];
 
@@ -122,6 +125,22 @@ interface ServerContextBase {
     authz: { ownershipEnforced: boolean; defaultVisibility: string; systemVisibility: string; adminScope?: string; policyVersion?: number };
     /** True when running over the Web API (`--api-url`); false in direct mode. */
     webMode: boolean;
+    /**
+     * REQ16 section M: the verified caller whose own owner-bound sessions this server may reach, or null (MCP's owner-bound
+     * restriction stays). Set only for a personal `pilotswarm auth login` in Web API mode over stdio, confirmed by the
+     * portal's /auth/me personSignedIn (mcpPersonalMode).
+     */
+    personalCaller?: { provider: string; subject: string } | null;
+    /**
+     * START-ID SEC-3: this process runs a personal `pilotswarm auth login` in Web API mode over stdio (the connection is
+     * meant to be one person's), whether or not its pinned account is confirmed now. A personal connection without a
+     * confirmed caller is refused on create with the missing-login refusal; it never falls back to nonpersonal.
+     */
+    personalConnection?: boolean;
+    /** Finding 1: the account /auth/me confirmed (oid.tid); the lift holds only while the credential is on it. */
+    personalAccountKey?: string | null;
+    /** Finding 1: the personal credential's current account, read on every request (currentPersonalCaller). */
+    credentialAccountKey?: (() => Promise<string | null>) | null;
     models: ModelProviderRegistry | null;
     skills: Array<{ name: string; description: string; prompt: string }>;
     /**
@@ -174,6 +193,10 @@ export interface CreateContextOptions {
      * update_workflow, and in direct mode no person's commands (a test).
      */
     workflowCommands?: { testMode?: boolean } | null;
+    /** The MCP transport this context serves ("stdio" when omitted). */
+    transport?: string;
+    /** Tests only: the Web API credential instead of createApiCredential(apiUrl). */
+    apiCredential?: { getAccessToken: (() => Promise<string | null>) | null; personalLogin: boolean; accountKey?: () => Promise<string | null> };
 }
 
 /** The session an MCP server acts for (PILOTSWARM_ORIGINATING_SESSION_ID, trimmed), or null when it was not started for one. */
@@ -204,6 +227,8 @@ export function createDirectArtifactStore(env: Record<string, string | undefined
 }
 
 export async function createContext(opts: CreateContextOptions): Promise<ServerContext> {
+    // The identity registry is sealed before any client, MCP server or request: a later registration throws.
+    sealIdentityRegistry();
     let client: PilotSwarmClient;
     let mgmt: SharedManagementSurface;
     // One value, so the api/web pair can only ever be set together.
@@ -215,16 +240,29 @@ export async function createContext(opts: CreateContextOptions): Promise<ServerC
     let ctxAuthz = { ownershipEnforced: false, defaultVisibility: "private", systemVisibility: "read", adminScope: "unrestricted", policyVersion: 0 };
     let workflowsAdvert: Record<string, unknown> | null = null;
     let webAgents: AgentConfig[] | null = null;
+    let personalCaller: { provider: string; subject: string } | null = null;
+    let personalConnection = false;
+    let personalAccountKey: string | null = null;
+    let credentialAccountKey: (() => Promise<string | null>) | null = null;
 
     if (opts.apiUrl) {
         // Web API mode (supported): no database credentials in this process.
-        const getAccessToken = await createApiTokenProvider(opts.apiUrl) ?? undefined;
-        client = new PilotSwarmClient({ apiUrl: opts.apiUrl, getAccessToken } as any);
+        const credential = opts.apiCredential ?? await createApiCredential(opts.apiUrl);
+        const getAccessToken = credential.getAccessToken ?? undefined;
+        // REQ16 section M: anything but a personal login over stdio asks the portal to treat it as no person.
+        const { nonPersonal: staticOrShared } = mcpPersonalMode({ webMode: true, personalLogin: credential.personalLogin, transport: opts.transport, me: null });
+        personalConnection = !staticOrShared;
+        // Finding 1: a personal connection binds every request to the confirmed account. While the credential is not
+        // on it (before confirmation, after a change, or on any error) the request carries the downgrade, so the
+        // portal itself treats it as no person.
+        const personalState: Parameters<typeof currentPersonalCaller>[0] = {};
+        const nonPersonal = staticOrShared ? true : async () => !(await currentPersonalCaller(personalState));
+        client = new PilotSwarmClient({ apiUrl: opts.apiUrl, getAccessToken, nonPersonal } as any);
         await client.start();
         // ONE connection and token pipeline for the whole process: the
         // management client, the fact/graph stores, and ctx.api all share
         // this ApiClient.
-        const api = new ApiClient({ apiUrl: opts.apiUrl, getAccessToken });
+        const api = new ApiClient({ apiUrl: opts.apiUrl, getAccessToken, nonPersonal });
         const web = createManagementClient({ apiUrl: opts.apiUrl, getAccessToken, api });
         handles = { api, web };
         await web.start();
@@ -244,10 +282,18 @@ export async function createContext(opts: CreateContextOptions): Promise<ServerC
         // admin role, or "anonymous" on a no-auth deployment (binary
         // admission = full access).
         try {
-            const me: any = await api.getAuthContext();
+            // The confirmation probe itself never carries the downgrade (it asks the portal who this token is).
+            const me: any = staticOrShared ? await api.getAuthContext() : await new ApiClient({ apiUrl: opts.apiUrl, getAccessToken }).getAuthContext();
             const role = me?.authorization?.role;
             admin = role === "admin" || role === "anonymous";
             ctxRole = typeof role === "string" ? role : null;
+            // Finding 1: confirm the credential's pinned account itself; every request checks it is still that account.
+            let accountKey: string | null = null;
+            try { accountKey = credential.personalLogin && credential.accountKey ? await credential.accountKey() : null; } catch { accountKey = null; }
+            personalCaller = mcpPersonalMode({ webMode: true, personalLogin: credential.personalLogin, transport: opts.transport, accountKey, me }).personalCaller;
+            personalAccountKey = personalCaller ? accountKey : null;
+            credentialAccountKey = personalCaller && credential.accountKey ? credential.accountKey : null;
+            Object.assign(personalState, { personalCaller, personalAccountKey, credentialAccountKey });
         } catch {
             admin = false;
         }
@@ -304,6 +350,7 @@ export async function createContext(opts: CreateContextOptions): Promise<ServerC
             artifactStore,
             ...(opts.workflowCommands !== undefined ? { workflowCommands: opts.workflowCommands } : {}),
             ...workflowScriptsOptionFromEnv(),
+            ...workflowStepKindsOptionFromEnv(),
         });
         await mgmt.start();
 
@@ -445,6 +492,10 @@ export async function createContext(opts: CreateContextOptions): Promise<ServerC
         // The session this server acts for, when it was started for one (review SF-2).
         ...(originatingSessionIdFromEnv() ? { originatingSessionId: originatingSessionIdFromEnv()! } : {}),
         webMode: Boolean(opts.apiUrl),
+        personalCaller,
+        personalConnection,
+        personalAccountKey,
+        credentialAccountKey,
         models,
         skills,
         registeredAgents,

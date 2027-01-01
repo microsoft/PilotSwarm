@@ -14,6 +14,7 @@ import {
     CASCADE_OWNER, CASCADE_TIMEOUT, WORKFLOW_SESSION_END_STATE, openOwnerCascadeRuntime, startCascadeLive, startCascadeBench, pendingCascadeNode,
     cascadeControllerEnded, cascadeControllerRunning, assertNoActiveCascadeRuns, assertActiveCascadeRuns, assertCancelledCascadeNodes,
 } from "./workflow-owner-cascade-fixture.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const FAILED_REASON = "The session that owns this Workflow ended, so the Workflow was canceled.";
 const DELETED_REASON = "The workflow session was deleted.";
@@ -59,7 +60,7 @@ describe("failed and deleted owners retain their existing cascades", () => {
         const h = await openOwnerCascadeRuntime(getEnv());
         try {
             const owner = randomUUID();
-            await h.catalog.createSession(owner, { owner: CASCADE_OWNER });
+            await h.catalog.createSession(owner, { owner: CASCADE_OWNER, ...rootBinding() });
             const run = await startCascadeBench(h.host, owner, "failed-owner-bench");
             await pendingCascadeNode(h.store, run);
             await assertActiveCascadeRuns(h.q, [run.workflowId], [run.runId]);

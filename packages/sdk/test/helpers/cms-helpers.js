@@ -15,6 +15,7 @@ import { createManagementClient } from "./local-workers.js";
  * Create a CMS catalog provider connected to the test environment.
  */
 export async function createCatalog(env) {
+    await env.ready?.();
     const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
     await catalog.initialize();
     return catalog;
@@ -119,6 +120,7 @@ export function assertStrictlyIncreasingSeq(events, label = "") {
  * @returns {object} { cmsRow, events, orchStatus, latestResponse }
  */
 export async function validateSessionAfterTurn(env, sessionId, opts = {}) {
+    await env.ready?.();
     const {
         expectedCmsStates = ["idle"],
         minIteration = 1,
@@ -268,6 +270,7 @@ export async function validateSessionAfterTurn(env, sessionId, opts = {}) {
  *   2. Session does not appear in listSessions
  */
 export async function validateSessionDeleted(env, sessionId) {
+    await env.ready?.();
     const catalog = await createCatalog(env);
     try {
         const row = await catalog.getSession(sessionId);

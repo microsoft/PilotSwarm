@@ -71,6 +71,8 @@ const RemoteAgentUsagePane = React.lazy(() => import("./usage-summary-panes.js")
 const RemoteClusterSummaryPane = React.lazy(() => import("./usage-summary-panes.js").then((m) => ({ default: m.ClusterSummaryPane })));
 const RemoteProviderDayChart = React.lazy(() => import("./provider-budget-detail.js").then((m) => ({ default: m.ProviderDayChart })));
 const RemoteProviderSystemSpend = React.lazy(() => import("./provider-budget-detail.js").then((m) => ({ default: m.ProviderSystemSpend })));
+const RemoteConnectedSessionsPane = React.lazy(() => import("./connected-sessions-pane.js").then((m) => ({ default: m.ConnectedSessionsPane })));
+const RemoteHtmlArtifactSourcePanel = React.lazy(() => import("./html-artifact-source-panel.js").then((m) => ({ default: m.HtmlArtifactSourcePanel })));
 const RemoteProviderBudgetView = React.lazy(() => import("./provider-budget-view.js").then((m) => ({ default: m.ProviderBudgetView })));
 const RemoteWebhookPanel = React.lazy(() => import("./webhook-panel.js").then((m) => ({ default: m.WebhookPanel })));
 
@@ -183,6 +185,24 @@ export function ProviderSystemSpend(props) {
         LazySurfaceErrorBoundary,
         { label: "System spend" },
         React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteProviderSystemSpend, props)),
+    );
+}
+
+// Owner-bound sessions only: the owner's connected sessions list loads when Settings opens it.
+export function ConnectedSessionsPane(props) {
+    return React.createElement(
+        LazySurfaceErrorBoundary,
+        { label: "Connected sessions" },
+        React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteConnectedSessionsPane, props)),
+    );
+}
+
+// The source view of an HTML artifact: only when the owner switches to Source (or the file must be shown as text).
+export function HtmlArtifactSourcePanel(props) {
+    return React.createElement(
+        LazySurfaceErrorBoundary,
+        { label: "Source view" },
+        React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteHtmlArtifactSourcePanel, props)),
     );
 }
 

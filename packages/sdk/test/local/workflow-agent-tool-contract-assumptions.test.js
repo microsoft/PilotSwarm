@@ -11,6 +11,9 @@ import { workflowAgentSelections } from "../../src/workflow/agent-tools.ts";
 import { createNativeCopilotProvider } from "../helpers/native-copilot-provider.mjs";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { openWorkflowStore } from "../helpers/workflow-request-fixture.js";
+import { rootBinding } from "../helpers/identity-root-src.js";
+import { markPackageTool, mcpTransportBindingOf, publishMcpToolPolicy } from "../../src/identity-registry.ts";
+import { bindToolInventory, declareMcpRows, declarePackageToolRows, declareToolRows } from "../helpers/tool-rows-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const OWNER = { provider: "test", subject: "fb020-contract-fixture" };
@@ -77,7 +80,7 @@ describe("capability activation and Workflow delegation collision contracts", ()
             const home = mkdtempSync(join(tmpdir(), "ps-fb020-events-"));
             const proof = join(home, "mcp-proof.txt");
             const model = "gpt-5.6-terra";
-            const packageTool = fixtureTool("fb020_event_package");
+            const packageTool = markPackageTool(fixtureTool("fb020_event_package"), "fb020-events-package");
             const deploymentTool = fixtureTool("fb020_event_deployment");
             const script = [packageTool.name, deploymentTool.name, "view", "mcp"];
             let phase = 0;
@@ -99,6 +102,17 @@ describe("capability activation and Workflow delegation collision contracts", ()
             const registry = new ModelProviderRegistry({ providers: [{
                 id: "fixture", type: "openai", baseUrl: server.baseUrl, apiKey: "synthetic", models: [model],
             }] });
+            const notes = {
+                command: process.execPath,
+                args: [new URL("../helpers/native-task-mcp.mjs", import.meta.url).pathname, proof],
+                tools: ["read_note"],
+            };
+            // IDENT-MANIFEST: declare the rows, bind the inventory and publish the MCP catalog, as a worker does at start.
+            declarePackageToolRows("fb020-events-package", packageTool.name);
+            declareToolRows(deploymentTool.name);
+            declareMcpRows({ notes: notes.tools });
+            bindToolInventory({ tools: [deploymentTool.name], packageTools: { "fb020-events-package": [packageTool.name] } });
+            publishMcpToolPolicy({ catalog: { notes: mcpTransportBindingOf(notes) } });
             const manager = new SessionManager(undefined, null, {
                 modelProviders: registry, nativeSubagents: "off", turnTimeoutMs: 20_000,
                 agentPromptLookup: { fixture_events: {
@@ -106,11 +120,7 @@ describe("capability activation and Workflow delegation collision contracts", ()
                     packageId: "fb020-events-package", packageScope: "shared",
                     toolNames: [packageTool.name, deploymentTool.name],
                 } },
-                baseMcpServers: { notes: {
-                    command: process.execPath,
-                    args: [new URL("../helpers/native-task-mcp.mjs", import.meta.url).pathname, proof],
-                    tools: ["read_note"],
-                } },
+                baseMcpServers: { notes },
             }, join(home, "sessions"));
             manager.setSessionCatalog(h.catalog);
             manager.setFactStore({
@@ -124,7 +134,7 @@ describe("capability activation and Workflow delegation collision contracts", ()
             try {
                 const parent = randomUUID();
                 const child = randomUUID();
-                await h.catalog.createSession(parent, { owner: OWNER });
+                await h.catalog.createSession(parent, { owner: OWNER, ...rootBinding() });
                 await h.catalog.createSession(child, { parentSessionId: parent, owner: OWNER });
                 const managed = await manager.getOrCreate(child, {
                     model: `fixture:${model}`, workingDirectory: home, boundAgentName: "fixture_events",

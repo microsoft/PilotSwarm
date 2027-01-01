@@ -24,6 +24,7 @@ import { createCatalog } from "../helpers/cms-helpers.js";
 import { assert, assertEqual } from "../helpers/assertions.js";
 import { FilesystemArtifactStore, PgFactStore, publishCanvasApp, findCanvasApp, writeCanvasKv, readCanvasKv } from "../../src/index.ts";
 import { extractCanvasAppManifest } from "../../src/canvas-app-manifest.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 120_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -70,8 +71,8 @@ describe("canvas app catalog", () => {
         const a = `cat-a-${env.runId}`;
         const b = `cat-b-${env.runId}`;
         try {
-            await catalog.createSession(a, { model: "m", owner: ALICE });
-            await catalog.createSession(b, { model: "m", owner: BOB });
+            await catalog.createSession(a, { model: "m", owner: ALICE, ...rootBinding() });
+            await catalog.createSession(b, { model: "m", owner: BOB, ...rootBinding() });
 
             // A draws and publishes.
             const doc = html(MANIFEST);

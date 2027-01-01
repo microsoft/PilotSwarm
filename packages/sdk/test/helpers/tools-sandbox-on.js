@@ -4,6 +4,7 @@
  * after the migration; tools-sandbox-opt-in-pg.test.js covers that state and does not import this file.
  */
 import { PgSessionCatalog } from "../../src/cms.ts";
+import "./prepared-stores.js";
 import { PgSessionCatalog as BuiltPgSessionCatalog } from "../../dist/cms.js";
 
 for (const Catalog of [PgSessionCatalog, BuiltPgSessionCatalog]) {

@@ -9,6 +9,7 @@ import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
 import { readWorkflowFromTool } from "../../src/workflow/tools.ts";
 import { workflowDefinitionFromTool } from "../../src/workflow/definition-tool.ts";
 import { PilotSwarmManagementClient } from "../../src/index.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 /**
  * Phase 3 I7 Task 7: read_workflow's rerun_plan, reused and supplied provenance, run.rerunOf and view.reruns, and
@@ -93,7 +94,7 @@ async function seedEnded(host, opts = {}) {
     const s = `"${getEnv().cmsSchema.replace(/"/g, '""')}"`;
     const ownerSessionId = opts.ownerSessionId ?? randomUUID();
     try {
-        if (!(await host.catalog.getSession(ownerSessionId))) await host.catalog.createSession(ownerSessionId, { owner: OWNER });
+        if (!(await host.catalog.getSession(ownerSessionId))) await host.catalog.createSession(ownerSessionId, { owner: OWNER, ...rootBinding() });
         const yaml = opts.yaml ?? REV1_YAML;
         const name = yaml.match(/name:\s*([A-Za-z0-9._-]+)/)[1];
         const saved = await saveSessionWorkflowDefinition(host, { ownerSessionId, name, yaml, expected: null, actor: OWNER_ACTOR,
@@ -329,7 +330,7 @@ describe("I7 Task 7: rerun_plan, reused/supplied provenance and workflow_definit
                 const h = deferHost(client);
                 const ancestor = randomUUID();
                 const ownerSessionId = randomUUID();
-                await h.catalog.createSession(ancestor, { owner: OWNER });
+                await h.catalog.createSession(ancestor, { owner: OWNER, ...rootBinding() });
                 await h.catalog.createSession(ownerSessionId, { owner: OWNER, parentSessionId: ancestor });
                 const src = await seedEnded(h, { ownerSessionId });
 

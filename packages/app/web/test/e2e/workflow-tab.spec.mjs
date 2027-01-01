@@ -30,7 +30,7 @@ const SHOTS = process.env.PS_E2E_SHOT_DIR || null;
 
 const now = Date.now();
 const SESSIONS = [
-    { sessionId: AGENT_ID, title: "Release triage agent", status: "idle", model: "test:test-model", createdAt: now - 60_000, updatedAt: now - 60_000 },
+    { sessionId: AGENT_ID, title: "Release triage agent", status: "idle", model: "test:test-model", identityMode: "default", createdAt: now - 60_000, updatedAt: now - 60_000 },
     {
         sessionId: WORKFLOW_ID, title: "Workflow: nightly-report", status: "completed", sessionKind: "workflow",
         parentSessionId: AGENT_ID, createdAt: now - 30_000, updatedAt: now - 20_000,

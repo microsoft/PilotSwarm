@@ -10,6 +10,7 @@ import { useSuiteEnv } from "../helpers/local-env.js";
 import { withScriptedModel } from "../helpers/scripted-workers.js";
 import { readWorkflowPackagePins } from "../../src/workflow/package-pins.ts";
 import { readWorkflowModel } from "../../src/workflow/tools.ts";
+import { declarePackageToolRows } from "../helpers/tool-rows-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const OWNER = { provider: "test", subject: "fb032-pins-fixture-owner" };
@@ -69,6 +70,9 @@ describe("Workflow tool package pins", () => {
         try {
             let a = await publish("a", "1.0.0");
             const b = await publish("b", "1.0.0");
+            // IDENT-MANIFEST: a package tool without an identity row is offered to nobody; declare them as a deployment does.
+            declarePackageToolRows(a.packageId, TOOLS.a);
+            declarePackageToolRows(b.packageId, TOOLS.b);
             if (mutation === "rollback A") a = await publish("a", "1.1.0");
             await withScriptedModel(env, {
                 worker: { logLevel: "warning", agentPackages: {

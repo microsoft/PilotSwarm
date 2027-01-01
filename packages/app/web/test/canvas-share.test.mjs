@@ -19,6 +19,9 @@ function runtimeWith(transportOverrides) {
     const runtime = new PortalRuntime({ store: "sqlite::memory:", mode: "local" });
     runtime.transport = {
         resolveCanvasShareTokenHash: async () => null,
+        // An identity-compatible transport: these sessions are ordinary (managed) ones.
+        getSessionAccess: async () => null,
+        getSessionIdentities: async () => new Map(),
         downloadArtifactBinary: async () => { throw new Error("no artifact"); },
         getCanvasLive: async () => [],
         ...transportOverrides,

@@ -16,6 +16,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import pg from "pg";
 import { randomBytes } from "node:crypto";
 import { runCmsMigrations } from "../../src/cms-migrator.ts";
+import { defaultRootIdentity } from "../helpers/root-identity-sql.mjs";
 
 const DATABASE_URL = process.env.PS_TEST_DATABASE_URL
     || process.env.TEST_DATABASE_URL
@@ -49,7 +50,7 @@ async function makeUser(subject) {
 }
 async function makeSession(sessionId, { model = null, userId = null, isSystem = false, state = "idle" } = {}) {
     await sql(`INSERT INTO @sessions (session_id, model, is_system, state)
-               VALUES ($1,$2,$3,$4) ON CONFLICT (session_id) DO UPDATE
+               SELECT $1,$2,$3,$4 FROM ${defaultRootIdentity("$1")} ON CONFLICT (session_id) DO UPDATE
                SET model = EXCLUDED.model, state = EXCLUDED.state`,
         [sessionId, model, isSystem, state]);
     if (userId !== null) {

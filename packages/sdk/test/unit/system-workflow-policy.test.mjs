@@ -44,6 +44,7 @@ import { compileWorkflow } from "../../dist/workflow/compiler.js";
 import { canonicalJson, jsonSha256 } from "../../dist/workflow/json.js";
 import { CMS_MIGRATIONS } from "../../dist/cms-migrations.js";
 import { runMigrations } from "../../dist/pg-migrator.js";
+import { DEFAULT_IDENTITY } from "../helpers/no-sandbox-catalog.mjs";
 
 const MARKER = TOOLS_SANDBOX_CLEANUP_REF;
 
@@ -1652,12 +1653,13 @@ test("_sendLifecycleCommand refuses a shell-only marked workflow before recordin
 
 test("a message and its answer to an ordinary session do not read the marker of the target again", async () => {
     const { sendInternalSessionMessage, replyInternalSessionMessage } = await import("../../dist/session-messages.js");
+    const { DURABLE_SESSION_LATEST_VERSION } = await import("../../dist/orchestration-version.js");
     const reads = [], sent = [];
     const rows = new Map([["msg-a", { systemRef: null }], ["msg-b", { systemRef: null }], ["msg-old", {}], ["msg-marked", { systemRef: "tools-sandbox-cleanup" }]]
         .map(([sessionId, more]) => [sessionId, { sessionId, state: "running", parentSessionId: null, isSystem: false, ...more }]));
     const runtime = {
-        catalog: { getSession: async id => rows.get(id) ?? null, workflowStore: () => ({ async readSessionSystemRef(id) { reads.push(id); return null; } }) },
-        duroxideClient: { getStatus: async () => ({ status: "Running" }), enqueueEvent: async id => { sent.push(id); } },
+        catalog: { ...DEFAULT_IDENTITY, getSession: async id => rows.get(id) ?? null, workflowStore: () => ({ async readSessionSystemRef(id) { reads.push(id); return null; } }) },
+        duroxideClient: { getStatus: async () => ({ status: "Running" }), getInstanceInfo: async () => ({ orchestrationVersion: DURABLE_SESSION_LATEST_VERSION }), enqueueEvent: async id => { sent.push(id); } },
     };
     const { requestId } = await sendInternalSessionMessage(runtime, { fromSessionId: "msg-a", toSessionId: "msg-b", subject: "s", body: "b" });
     await replyInternalSessionMessage(runtime, { requestId, fromSessionId: "msg-b", toSessionId: "msg-a", body: "b" });

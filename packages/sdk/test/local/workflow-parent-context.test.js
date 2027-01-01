@@ -46,6 +46,7 @@ function fixture() {
     let state = { revision: 0, selections: [] };
     const row = { sessionId: "parent-context-session", owner, isSystem: false, parentSessionId: null, rootSessionId: "parent-context-session" };
     const catalog = {
+        getSessionIdentity: async id => ({ mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" }),
         getSession: async id => (id === row.sessionId ? row : null),
         getUserRole: async () => ({ role: "user", seenAt: new Date() }),
         recordEvents: async () => {},

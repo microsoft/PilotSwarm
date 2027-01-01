@@ -13,6 +13,7 @@ import { useSuiteEnv } from "../helpers/local-env.js";
 import { PgSessionCatalog } from "../../src/cms.ts";
 import { compileWorkflow, parseWorkflowIr, WORKFLOW_API_VERSION } from "../../src/workflow/compiler.ts";
 import { createWorkflow, WORKFLOW_CREATE_FINGERPRINT } from "../../src/workflow/service.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -62,7 +63,7 @@ describe("a Workflow's creation claim and stored IR", () => {
         });
         try {
             const parentId = randomUUID();
-            await catalog.createSession(parentId, { owner: OWNER });
+            await catalog.createSession(parentId, { owner: OWNER, ...rootBinding() });
             const g1 = { ...grant(["read_facts"]), parentSessionId: parentId };
             const g2 = { ...grant(["read_facts", "store_fact"]), parentSessionId: parentId };
 

@@ -55,6 +55,7 @@ async function testTitleUpdate(env) {
         store: env.store,
         duroxideSchema: env.duroxideSchema,
         cmsSchema: env.cmsSchema,
+        factsSchema: env.factsSchema,
     });
     await mgmt.start();
 

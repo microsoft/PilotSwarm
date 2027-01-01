@@ -148,6 +148,7 @@ describe("Wait at-least-once delivery", () => {
             { timeout: TIMEOUT },
             async () => {
                 const env = createTestEnv(`wait-at-least-once-${scenario.id}`);
+                await env.ready();
                 try {
                     const result = await runScenario(env, scenario);
                     console.log(

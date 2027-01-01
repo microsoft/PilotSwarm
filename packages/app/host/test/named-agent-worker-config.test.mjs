@@ -8,6 +8,7 @@ import { FeatureFlagCache } from "../../../sdk/dist/feature-flag-cache.js";
 import { FEATURE_FLAGS } from "../../../sdk/dist/feature-flags.js";
 import { getPluginDirsFromEnv } from "../src/plugin-config.js";
 import { loadSessionCreationMetadataFromPluginDirs } from "../src/node-sdk-transport.js";
+import { declareBundledMcpToolIdentities } from "../src/mcp-identities.js";
 
 test("local portal and native-enabled worker agree on named agents and preserve bound MCP", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "ps-native-named-agents-"));
@@ -20,6 +21,8 @@ test("local portal and native-enabled worker agree on named agents and preserve 
         delete process.env.PLUGIN_DIRS;
         const pluginDirs = getPluginDirsFromEnv();
         const metadata = loadSessionCreationMetadataFromPluginDirs(pluginDirs);
+        // The bundled app declares its own DeepWiki methods, as embedded-workers.js does before creating its workers.
+        assert.deepEqual(declareBundledMcpToolIdentities(pluginDirs), ["deepwiki"]);
         const modelProvidersPath = path.join(root, "models.json");
         fs.writeFileSync(modelProvidersPath, JSON.stringify({ providers: [{
             id: "test-copilot", type: "github", githubToken: "fixture-token",
@@ -75,7 +78,14 @@ test("local portal and native-enabled worker agree on named agents and preserve 
         }
         assert.equal(configs[0].mcpServers?.deepwiki, undefined, "generic sessions do not inherit named MCP grants");
         assert.deepEqual(Object.keys(configs[1].mcpServers), ["deepwiki"]);
-        assert.equal(configs[1].mcpServers.deepwiki.url, "https://mcp.deepwiki.com/mcp");
+        // The CLI gets the session's local gate endpoint; it stands for the published DeepWiki upstream (no header).
+        assert.match(configs[1].mcpServers.deepwiki.url, /^http:\/\/127\.0\.0\.1:\d+\/mcp\//);
+        assert.equal(configs[1].mcpServers.deepwiki.headers, undefined);
+        const launch = worker.sessionManager.describeMcpLaunch(configs[1].mcpServers.deepwiki);
+        assert.equal(launch?.url, "https://mcp.deepwiki.com/mcp");
+        assert.equal(launch?.headers, undefined, "a public server carries no configured header");
+        // T4.7: the named session is offered exactly the app's three declared DeepWiki methods (no "*", no other method).
+        assert.deepEqual([...configs[1].mcpServers.deepwiki.tools].sort(), ["ask_question", "read_wiki_contents", "read_wiki_structure"]);
         assert.ok(worker.allowedAgentNames.includes("deepwiki"), "SDK local task profiles must not replace durable blueprints");
     } finally {
         await worker?.sessionManager.shutdown();

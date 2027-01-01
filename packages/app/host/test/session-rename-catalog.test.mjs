@@ -8,11 +8,12 @@ for (const isAdmin of [false, true]) {
         const viewer = { provider: "dev", subject: "rename-owner" };
         const calls = [];
         transport.mgmt = {
+            _catalog: { getSessionIdentity: async () => null },
             getSession: async (id) => {
                 assert.equal(id, "session");
                 return { agentId: "fleet-watcher" };
             },
-            renameSession: async (...args) => calls.push(args),
+            renameSession: async (id, title, { identityAccess: _identityAccess, ...rest } = {}) => calls.push([id, title, rest]),
         };
         transport.listCreatableAgents = async (...args) => {
             assert.deepEqual(args, [viewer, isAdmin]);
@@ -32,8 +33,9 @@ test("a failed catalog lookup still renames with no catalog titles", async () =>
     const transport = new NodeSdkTransport({ store: "sqlite::memory:", mode: "local" });
     const calls = [];
     transport.mgmt = {
+        _catalog: { getSessionIdentity: async () => null },
         getSession: async () => ({ agentId: "ops" }),
-        renameSession: async (...args) => calls.push(args),
+        renameSession: async (id, title, { identityAccess: _identityAccess, ...rest } = {}) => calls.push([id, title, rest]),
     };
     transport.listCreatableAgents = async () => { throw new Error("catalog unavailable"); };
     await transport.renameSession("session", "nightly");

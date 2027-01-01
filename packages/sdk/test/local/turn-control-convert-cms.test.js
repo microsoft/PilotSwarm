@@ -13,12 +13,13 @@
 import { describe, it, beforeAll, afterAll, expect } from "vitest";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { DATABASE_URL, TEST_SCHEMA_PREFIX } from "../helpers/local-env.js";
+import { DATABASE_URL, TEST_SCHEMA_PREFIX, ensureTestCatalogSchema } from "../helpers/local-env.js";
 import { PgSessionCatalogProvider } from "../../src/index.ts";
 import { CMS_MIGRATIONS } from "../../src/cms-migrations.ts";
 import { runMigrations } from "../../src/pg-migrator.ts";
 import { runCmsMigrations } from "../../src/cms-migrator.ts";
 import { makeRunTurnHarness } from "../helpers/run-turn-activity-harness.mjs";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const TIMEOUT = 120_000;
 
@@ -32,7 +33,7 @@ const alice = { kind: "user", provider: "dev", subject: "alice" };
 
 async function newSession() {
     const id = sid();
-    await catalog.createSession(id, { model: "m" });
+    await catalog.createSession(id, { model: "m", ...rootBinding() });
     return id;
 }
 
@@ -52,6 +53,7 @@ async function promptRecords(s) {
 
 beforeAll(async () => {
     env = { store: DATABASE_URL, cmsSchema: `${TEST_SCHEMA_PREFIX}_tc_convert_${randomUUID().replaceAll("-", "").slice(0, 12)}` };
+    await ensureTestCatalogSchema(env.cmsSchema, { store: env.store });
     catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
     await catalog.initialize();
     pool = new pg.Pool({ connectionString: env.store, max: 4 });
@@ -142,7 +144,7 @@ describe("a steer that replaces a queued message (migration 0083)", () => {
         const revived = await newSession();
         await catalog.turnStart(revived, 0, [prompt("old lifetime", ["x5"])], "w");
         await catalog.softDeleteSession(revived);
-        await catalog.createSession(revived, { model: "m" });
+        await catalog.createSession(revived, { model: "m", ...rootBinding() });
         await catalog.turnStart(revived, 0, [prompt("new lifetime", ["y5"])], "w");
         expect(await convert(revived, "x5")).toEqual({ refused: "already_received" });
     }, TIMEOUT);
@@ -255,7 +257,8 @@ describe("upgrade from 0082", () => {
             await q("SELECT SCHEMA.cms_turn_start($1, 3)", ["v4"]);
             await q("SELECT SCHEMA.cms_set_active_turn_index($1, 6)", ["legacy"]);
 
-            await runCmsMigrations(pool, schema);
+            // The rows predate the identity migrations: the one-time upgrade binds them to the default, as the catalog does.
+            await runCmsMigrations(pool, schema, { identityUpgrade: { identity: "default" } });
             const upgraded = await PgSessionCatalogProvider.create(env.store, schema);
             await upgraded.initialize();
             try {

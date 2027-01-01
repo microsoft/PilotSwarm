@@ -20,6 +20,7 @@ import {
     saveSessionWorkflowDefinition, startSessionWorkflowDefinition, WORKFLOW_START_MAX_RUNNING_CHILDREN,
 } from "../../src/workflow/session-definitions.ts";
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;
@@ -74,7 +75,7 @@ describe("Child Workflows store & Start function (C5, C1 race, A2, B1)", () => {
                 duroxideClient: { startOrchestrationVersioned: async () => {}, getStatus: async () => ({ status: "Running" }), enqueueEvent: async () => {} },
             };
             const chat = randomUUID();
-            await h.catalog.createSession(chat, { owner: OWNER });
+            await h.catalog.createSession(chat, { owner: OWNER, ...rootBinding() });
 
             const parentDef = (await saveSessionWorkflowDefinition(host, {
                 ownerSessionId: chat, name: "parent-wf", yaml: PARENT_YAML, expected: null,
@@ -310,7 +311,7 @@ describe("Child Workflows store & Start function (C5, C1 race, A2, B1)", () => {
             // D2 ancestor-delete race: deleting an ancestor chat where a child Workflow commits AFTER the initial
             // getDescendantSessionIds(chat) scan and BEFORE the parent Workflow's soft-delete -> child IS deleted.
             const chatD2 = randomUUID();
-            await h.catalog.createSession(chatD2, { owner: OWNER });
+            await h.catalog.createSession(chatD2, { owner: OWNER, ...rootBinding() });
             const pDefD2 = (await saveSessionWorkflowDefinition(host, {
                 ownerSessionId: chatD2, name: "parent-wf", yaml: PARENT_YAML, expected: null,
                 actor: { kind: "session", sessionId: chatD2 }, operationId: "save-p-d2", by: "session",

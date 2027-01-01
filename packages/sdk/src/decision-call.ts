@@ -16,6 +16,7 @@ import {
     type DecisionQuestion, type DecisionUsage,
 } from "./decision-provider.js";
 import type { DecisionProviderAdmission, ProviderStore } from "./provider-store.js";
+import { runAtInferenceBoundary } from "./identity-stamp-guard.js";
 import { runtimeMetrics } from "./runtime-metrics.js";
 import { workflowErrorMessage } from "./workflow/commands.js";
 import type { JsonValue } from "./workflow/json.js";
@@ -152,7 +153,10 @@ export async function executeDecisionCall(host: DecisionCallHost, request: Decis
 
     let provider: DecisionProvider | null;
     try {
-        provider = await host.providerFor(request.qualified, admission.providerInstanceId, admission.providerUpdatedAt);
+        // Provider resolution reads the provider's own credential: at the inference boundary, never in an identity tree.
+        const instanceId = admission.providerInstanceId;
+        const updatedAt = admission.providerUpdatedAt;
+        provider = await runAtInferenceBoundary(() => host.providerFor(request.qualified, instanceId, updatedAt));
     } catch (error) {
         return error instanceof DecisionProviderError
             ? failure(error.code, "provider_error", error.message)
@@ -198,10 +202,12 @@ export async function executeDecisionCall(host: DecisionCallHost, request: Decis
         try {
             const timeoutMs = request.deadlineAt === undefined ? request.timeoutMs
                 : Math.max(1, Math.min(request.timeoutMs, Math.ceil(request.deadlineAt - performance.now())));
-            response = await provider.decide({
+            const resolvedProvider = provider;
+            // The send (and the provider's own token request) at the inference boundary; the continuation is back in the tree.
+            response = await runAtInferenceBoundary(() => resolvedProvider.decide({
                 model: request.deployment, state: request.state, question: request.question,
                 timeoutMs, signal: request.signal,
-            });
+            }));
             latencyMs = Math.max(0, Math.round(performance.now() - callStarted));
             usage = response.usage;
             const httpStatusClass = decisionHttpStatusClassOf(response);

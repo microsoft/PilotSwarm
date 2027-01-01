@@ -193,6 +193,7 @@ async function createWebHarness({ withContribution = true } = {}) {
             invokeAdminOperation: (viewer, input, signal) => service.invokeAdminOperation(viewer, input, signal),
             getAdminContributionRegistry: () => adminRegistry,
             getSession: async (sessionId) => sessions.get(sessionId) ?? null,
+            getSessionIdentities: async (ids) => new Map(ids.map((id) => [id, { mode: "default", provider: null, subject: null, rootSessionId: id, identity: "default", binding: "ambient" }])),
             deleteSession: async (sessionId) => {
                 sessions.delete(sessionId);
             },
@@ -211,6 +212,7 @@ async function createWebHarness({ withContribution = true } = {}) {
             if (!s) return null;
             return {
                 rootSessionId: sessionId,
+                identityMode: "default",
                 isSystem: false,
                 visibility: s.visibility || "private",
                 owner: s.owner,
@@ -225,7 +227,7 @@ async function createWebHarness({ withContribution = true } = {}) {
             const sessionId = `sess-${sessions.size + 1}`;
             const principal = { ...(owner || USERS.ana.principal), isAdmin: false, adminScope: "unrestricted", roles: ["user"] };
             const bound = await service.bindNewSession(principal, { sessionId, visibility, toolsSandbox });
-            const view = { sessionId, model: model || "m1", owner, visibility: visibility || "private", toolsSandbox: bound };
+            const view = { sessionId, identityMode: "default", model: model || "m1", owner, visibility: visibility || "private", toolsSandbox: bound };
             sessions.set(sessionId, view);
             return view;
         },

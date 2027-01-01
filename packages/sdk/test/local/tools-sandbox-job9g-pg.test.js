@@ -46,6 +46,10 @@ import { createCatalog } from "../helpers/cms-helpers.js";
 import { createFeaturePolicy } from "../helpers/feature-policy.mjs";
 import { createNativeCopilotProvider } from "../helpers/native-copilot-provider.mjs";
 import { SupervisedProcessToolsSandboxProvider } from "../helpers/supervised-process-tools-sandbox.mjs";
+import { declareTestTools } from "../helpers/identity-registry.mjs";
+
+// Every deployment tool has an identity row.
+declareTestTools("append_counter");
 
 const TIMEOUT = 60_000;
 const MODEL = "gpt-5.6-terra";

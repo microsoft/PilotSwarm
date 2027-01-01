@@ -244,7 +244,7 @@ test("the regen LLM distiller starts its runtime with the id only when the model
         resolveModelOptions: () => resolved,
         resolveSdkVersion: () => sdkVersion,
         trace: () => {},
-    }, { sessionId: "regen-session", epoch: 1, attemptId, handoff: "keep going" });
+    }, { sessionId: "regen-session", epoch: 1, attemptId, handoff: "keep going", requestedMode: "llm" });
 
     for (const sdkVersion of ["v1", "v2"]) {
         await run(sdkVersion, { model: "early-model", providerId: "copilot-cli", gitHubToken: "tok", copilotIntegrationId: ID }, `with-${sdkVersion}`);

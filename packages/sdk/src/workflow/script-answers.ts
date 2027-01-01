@@ -94,6 +94,27 @@ function plainJsonProblem(value: unknown, path: string): string | null {
     }
 }
 
+/**
+ * A tool result that reports its own failure: a JSON object (not an array) whose own `ok` is `false`.
+ * A script's callTool throws it unless the call passes `{ allowFailure: true }`.
+ */
+export function failedToolResult(name: string, result: unknown): { message: string; code?: string; status: unknown } | null {
+    if (result === null || typeof result !== "object" || Array.isArray(result)) return null;
+    const record = result as Record<string, unknown>;
+    if (!Object.prototype.hasOwnProperty.call(record, "ok") || record.ok !== false) return null;
+    const error = record.error;
+    const errorRecord = error !== null && typeof error === "object" && !Array.isArray(error) ? error as Record<string, unknown> : null;
+    const code = typeof errorRecord?.code === "string" && errorRecord.code ? errorRecord.code
+        : typeof record.error_class === "string" && record.error_class ? record.error_class : undefined;
+    const status = record.status === undefined ? null : record.status;
+    const message = typeof errorRecord?.message === "string" && errorRecord.message ? errorRecord.message
+        : typeof error === "string" && error ? error
+            : code ? code
+                : typeof status === "number" ? `${name} failed with status ${status}`
+                    : `${name} failed: ${JSON.stringify(result)}`;
+    return { message, ...(code ? { code } : {}), status };
+}
+
 /** How the process of a script ended. */
 export interface ScriptEnd {
     exitCode: number | null;
@@ -163,6 +184,11 @@ export class ScriptAnswers {
                 const normalized = toJsonSafe(result);
                 const oversized = oversizedToolResult(name, JSON.stringify(normalized));
                 if (oversized) throw new Error(oversized);
+                const failure = body?.throwOnFailure === true ? failedToolResult(name, normalized) : null;
+                if (failure) {
+                    this.toolCalls.push({ name, ok: false, durationMs: Date.now() - callStarted, error: failure.message });
+                    return { status: 200, body: { ok: false, error: failure.message, ...(failure.code ? { code: failure.code } : {}), status: failure.status, result: normalized } };
+                }
                 this.toolCalls.push({ name, ok: true, durationMs: Date.now() - callStarted });
                 return { status: 200, body: { ok: true, result: normalized } };
             } catch (error) {

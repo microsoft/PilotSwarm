@@ -167,6 +167,11 @@ export function isBuiltInToolName(name: string): boolean {
 /** The native task that never changes files, so it never gets a tool that runs as a writer. */
 export const READ_ONLY_NATIVE_TASK = "swarm-explore";
 
+/** The name of a method of an MCP server among the tools of a sandbox. */
+export function sandboxMcpToolName(serverName: string, method: string): string {
+    return method.includes("-") || method.includes("/") ? method.replace("/", "-") : `${serverName}-${method}`;
+}
+
 /** The names that a list of tools can use for one tool of an MCP server. */
 export function mcpToolNames(serverName: string, toolName: string): string[] {
     const method = toolName.startsWith(`${serverName}-`) || toolName.startsWith(`${serverName}/`)
@@ -682,9 +687,7 @@ export function buildToolsSandboxRoutingTable(
             : [];
         const cfgAllowsAll = cfgTools.length === 0 || cfgTools.includes("*");
         const cfgExplicitSet = new Set(cfgTools.filter((t) => t !== "*"));
-        const explicitToolName = (method: string) => method.includes("-") || method.includes("/")
-            ? method.replace("/", "-")
-            : `${serverName}-${method}`;
+        const explicitToolName = (method: string) => sandboxMcpToolName(serverName, method);
         // With a wildcard, the names of an absent server are not known: a ceiling then counts if it names any tool of it.
         const mayUseServer = cfgAllowsAll
             ? toolLimit === null || [...toolLimit].map((name) => name.replace(/^custom:/, ""))

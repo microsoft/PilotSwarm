@@ -58,6 +58,7 @@ function createWorkerWithSystemAgents(env, nodeId = "test-sysagent") {
         githubToken: process.env.GITHUB_TOKEN,
         duroxideSchema: env.duroxideSchema,
         cmsSchema: env.cmsSchema,
+        factsSchema: env.factsSchema,
         sessionStateDir: env.sessionStateDir,
         workerNodeId: nodeId,
         disableManagementAgents: false,
@@ -380,6 +381,7 @@ describe("System Agent Lifecycle Tests", () => {
     beforeAll(async () => {
         await preflightChecks();
         env = createTestEnv("system-agents");
+        await env.ready();
     });
     afterAll(async () => { await env?.cleanup(); });
 

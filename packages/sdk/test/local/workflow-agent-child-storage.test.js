@@ -16,6 +16,7 @@ import { withScriptedModel } from "../helpers/scripted-workers.js";
 import { PilotSwarmClient } from "../../src/client.ts";
 import { PgSessionCatalog } from "../../src/cms.ts";
 import { createWorkflow } from "../../src/workflow/service.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 300_000;
@@ -58,7 +59,7 @@ describe("a Workflow agent step's child client borrows the worker's storage (rev
                     const store = catalog.workflowStore();
                     const duroxide = client._getDuroxideClient();
                     const parent = randomUUID();
-                    await catalog.createSession(parent, { owner: OWNER });
+                    await catalog.createSession(parent, { owner: OWNER, ...rootBinding() });
                     const own = vi.spyOn(PilotSwarmClient.prototype, "start");
                     const borrowed = vi.spyOn(PilotSwarmClient.prototype, "_startOnShared");
                     const before = await connections();

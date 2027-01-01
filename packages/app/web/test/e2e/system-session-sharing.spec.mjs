@@ -15,6 +15,18 @@ test("system sharing hides expansion controls but preserves undo, revocation, an
     const revocations = [];
     const expansionWrites = [];
     let failNextShareList = false;
+    await page.route("**/api/v1/management/sessions*", async route => {
+        const response = await route.fetch();
+        const body = await response.json();
+        for (const session of body.result.sessions) session.sharing = { allowed: true };
+        await route.fulfill({ response, json: body });
+    });
+    await page.route(`**/api/v1/sessions/${id}`, async route => {
+        const response = await route.fetch();
+        const body = await response.json();
+        body.result.sharing = { allowed: true };
+        await route.fulfill({ response, json: body });
+    });
     await page.route("**/api/v1/bootstrap", route => route.fulfill({ json: { ok: true, result: {
         auth: { principal: { provider: "none", subject: "test" }, authorization: { role: "admin", allowed: true } },
     } } }));

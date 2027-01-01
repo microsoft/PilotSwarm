@@ -13,6 +13,7 @@
  * @internal
  */
 
+import { declareBuiltinToolIdentities } from "./identity-registry.js";
 import { parseEpochSnapshotName } from "./session-store.js";
 import { defineTool } from "@github/copilot-sdk";
 import { execSync } from "node:child_process";
@@ -67,7 +68,7 @@ export function classifyBlobName(name: string): BlobClassification {
 /**
  * Create resource manager tools bound to the given dependencies.
  */
-export function createResourceManagerTools(opts: {
+function createResourceManagerToolsUnscoped(opts: {
     catalog: SessionCatalog;
     duroxideClient: any;
     blobStore: SessionBlobStore | null;
@@ -726,4 +727,9 @@ export function createResourceManagerTools(opts: {
         scaleWorkersTool,
         forceTerminateTool,
     ];
+}
+
+/** PilotSwarm built-ins: they run as the default identity, callable from it unless toolScopeOverrides says otherwise (identity-registry.ts). */
+export function createResourceManagerTools(...args: Parameters<typeof createResourceManagerToolsUnscoped>): ReturnType<typeof createResourceManagerToolsUnscoped> {
+    return declareBuiltinToolIdentities(createResourceManagerToolsUnscoped(...args));
 }

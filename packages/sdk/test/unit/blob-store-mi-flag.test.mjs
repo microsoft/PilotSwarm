@@ -135,6 +135,8 @@ for (const entrypoint of ["packages/sdk/examples/worker.js", "packages/app/host/
                 import { mock } from "node:test";
                 mock.module(${JSON.stringify(sdkUrl)}, { namedExports: {
                     horizonConfigFromEnv: () => ({}),
+                    // The app host declares its bundled MCP methods before creating workers.
+                    declareMcpToolIdentities: () => {},
                     // Both entry points load extension modules before start.
                     loadExtensionModules: async () => [],
                     parseExtensionModules: () => [],
@@ -188,6 +190,7 @@ for (const [entrypoint, embeddedTestOptions, expected] of [
             import { mock } from "node:test";
             mock.module(${JSON.stringify(sdkUrl)}, { namedExports: {
                 horizonConfigFromEnv: () => ({}), loadExtensionModules: async () => [], parseExtensionModules: () => [],
+                declareMcpToolIdentities: () => {},
                 PilotSwarmWorker: class {
                     constructor(options) { this.options = options; }
                     async start() {

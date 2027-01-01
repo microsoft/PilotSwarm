@@ -23,6 +23,7 @@
  */
 
 import { describe, it, beforeAll, afterAll } from "vitest";
+import { ensureTestFactsSchema } from "../helpers/local-env.js";
 import { assert, assertEqual } from "../helpers/assertions.js";
 import {
     PgFactStore,
@@ -114,6 +115,7 @@ describe("Tier 1: base fact store ONLY (through the tool layer)", () => {
 
     beforeAll(async () => {
         ({ schema } = uniqueNames("base"));
+        await ensureTestFactsSchema(schema, { store: PG_URL });
         factStore = await PgFactStore.create(PG_URL, schema);
         await factStore.initialize();
     }, 60_000);
@@ -160,6 +162,7 @@ describe.skipIf(!HAS_HDB)("Tier 2: base fact store + graph store (super basic ha
 
     beforeAll(async () => {
         names = uniqueNames("basegraph");
+        await ensureTestFactsSchema(names.schema, { store: PG_URL });
         factStore = await PgFactStore.create(PG_URL, names.schema);
         await factStore.initialize();
         graphStore = await createGraphStoreForUrl(HDB_URL, names.graph);

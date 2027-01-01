@@ -150,6 +150,7 @@ describe("ToolsSandbox Compute Stop: running -> stopping -> stopped (real PG16 +
 
     beforeAll(async () => {
         env = createTestEnv("tsbx-compute-stop");
+        await env.ready();
         cmsSchema = env.cmsSchema;
         modelProvidersPath = await seedOfflineModelProvider(env, cmsSchema);
 

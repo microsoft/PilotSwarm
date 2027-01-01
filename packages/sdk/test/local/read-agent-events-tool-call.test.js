@@ -13,6 +13,7 @@ import { describe, expect, it } from "vitest";
 import { createInspectTools } from "../../dist/inspect-tools.js";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { createCatalog } from "../helpers/cms-helpers.js";
+import { rootBinding } from "../helpers/identity-root.mjs";
 
 const TIMEOUT = 120_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -24,7 +25,7 @@ async function withChildEvents(events, run) {
     try {
         const parentId = `parent-${env.runId}`;
         const childId = `child-${env.runId}`;
-        await catalog.createSession(parentId, { model: "m" });
+        await catalog.createSession(parentId, { model: "m", ...rootBinding() });
         await catalog.createSession(childId, { model: "m", parentSessionId: parentId });
         await catalog.recordEvents(childId, events);
         const tool = createInspectTools({ catalog }).find((t) => t.name === "read_agent_events");

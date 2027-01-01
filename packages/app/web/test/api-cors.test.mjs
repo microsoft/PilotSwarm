@@ -61,8 +61,9 @@ before(async () => {
         io.starts++;
         this.started = true;
         this.transport = {
+            getSessionIdentities: async () => new Map(),
             getSessionAccess: async (sessionId, owner) => ({
-                rootSessionId: sessionId, isSystem: false, visibility: sessionId === "shared" ? "shared_read" : "private",
+                identityMode: "default", rootSessionId: sessionId, isSystem: false, visibility: sessionId === "shared" ? "shared_read" : "private",
                 owner: { provider: "dev", subject: "alice", displayName: "Alice" },
                 viewerIsOwner: owner.subject === "alice", viewerShareAccess: sessionId === "shared" ? "read" : null,
             }),
@@ -139,6 +140,13 @@ test("real startServer installation: OPTIONS precedes parsing, authentication an
         }
         assert.deepEqual(io, beforeIo, "preflight performs no runtime or sign-in operations");
     }
+});
+test("a client of the non-personal option may send its header", async () => {
+    const response = await request("/api/v1/sessions/private/messages", { method: "OPTIONS", headers: {
+        "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "authorization,content-type,x-pilotswarm-non-personal" } });
+    assert.equal(response.status, 204);
+    allowed(response);
+    assert.deepEqual(response.headers.get("access-control-allow-headers").split(","), ["Authorization", "Content-Type", "x-pilotswarm-non-personal"]);
 });
 test("negative preflights grant no permission and perform no operations", async () => {
     for (const headers of [

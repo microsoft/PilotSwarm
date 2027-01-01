@@ -10,6 +10,7 @@ import path from "node:path";
 import { ManagedSession } from "../../dist/managed-session.js";
 import { SessionManager } from "../../dist/session-manager.js";
 import { validateAgentPackageDir } from "../../dist/agent-package-format.js";
+import { declareTestMcpMethods, publishTestMcpCatalog } from "../helpers/identity-registry.mjs";
 import {
     WORKFLOW_DECISION_GUIDANCE,
     WORKFLOW_INSIDE_GUIDANCE,
@@ -119,6 +120,10 @@ test("ManagedSession handlers inside a Workflow forward workflow_definition, upd
 test("SessionManager gives inside-Workflow sessions normal Workflow guidance and scheduling hints while preserving set_session_workspace hiding and MCP filters", async (t) => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ps-issue570-sm-"));
     const opened = [];
+    // Identity manifest: a base MCP server is offered only with its per-method rows, and only a published binding is
+    // served (declareTestMcpMethods, publishTestMcpCatalog). The rows for the two methods this test names.
+    declareTestMcpMethods({ pilotswarm: { workflow_definition: { runAs: "inherit" }, update_workflow: { runAs: "inherit" } } });
+    publishTestMcpCatalog({ pilotswarm: { type: "http", url: "http://127.0.0.1:9/mcp", tools: ["*"] } });
     const manager = new SessionManager(
         undefined,
         null,

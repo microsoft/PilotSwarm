@@ -35,6 +35,7 @@ import { useSuiteEnv } from "../helpers/local-env.js";
 import { withScriptedModel } from "../helpers/scripted-workers.js";
 import { PgSessionCatalog } from "../../src/cms.ts";
 import { registerActivities } from "../../src/session-proxy.ts";
+import { rootBinding } from "../helpers/identity-root-src.js";
 
 const RUN = process.env.PS_SESSION_LEAK_REPRO === "1";
 const STEPS = (process.env.PS_SESSION_LEAK_STEPS || "0,50,100,200").split(",").map(value => Number(value.trim())).filter(Number.isFinite);
@@ -160,7 +161,7 @@ describe.skipIf(!RUN)("per-session memory on one worker (opt-in repro)", () => {
                 const duroxide = client._getDuroxideClient();
                 const manager = worker.sessionManager;
                 const parent = randomUUID();
-                await catalog.createSession(parent, { owner: OWNER });
+                await catalog.createSession(parent, { owner: OWNER, ...rootBinding() });
                 let done = 0;
                 const settle = async () => {
                     for (let waited = 0; waited < 120_000 && manager.sessions.size > 0; waited += 500) await pause(500);

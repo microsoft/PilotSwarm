@@ -45,6 +45,7 @@ vi.mock("../../../app/web/auth.js", () => ({
     authenticateRequest: async () => ({ ok: true, status: 200, principal: { rawClaims: {} } }),
     extractToken: () => null,
     getAuthConfig: async () => ({ enabled: false, provider: "none", client: null }),
+    getAuthProvider: () => ({ id: "none", enabled: false }),
     authenticateToken: async () => ({ ok: false, status: 401, error: "Unauthorized" }),
 }));
 

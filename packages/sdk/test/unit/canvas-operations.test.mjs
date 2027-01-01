@@ -10,6 +10,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { createCanvasOperations } from "../../dist/canvas-operations.js";
+import { identityFixture } from "../helpers/identity-mode.mjs";
 import { CANVAS_LIVE_STATE_MAX_BYTES } from "../../dist/canvas-support.js";
 
 let seq = 0;
@@ -72,7 +73,7 @@ function canvasWorld() {
         },
     };
     return {
-        catalog,
+        catalog: identityFixture(catalog),
         artifactStore,
         calls,
         livePayload: (sid, slot = 1) => live.get(at(sid, slot))?.payload,

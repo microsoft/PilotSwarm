@@ -26,6 +26,13 @@ import { CANVAS_LIVE_STATE_MAX_BYTES, CANVAS_SLOT_ERROR, WORKFLOW_SCRIPT_MUST_NA
 import { CANVAS_EVENT_WINDOW } from "../api/src/canvas-slots.js";
 import { isOwnerOnlyArtifact } from "../api/src/session-authz.js";
 import { ARTIFACT_OWNER_ONLY, ownerOnlyArtifactMessage } from "./artifact-tools.js";
+import { checkSessionInteraction, DEFAULT_IDENTITY_MODE, IDENTITY_SESSION_DENIED, runAsMeRegistered, type SessionIdentityMode } from "./identity-sessions.js";
+import { identityRouteRefusal } from "./identity-tool-policy.js";
+import { sessionIdentityFeatures } from "./identity-features.js";
+import type { IdentityFeatures } from "./identity-registry.js";
+
+/** An owner-bound canvas call outside the tree, or not display-only. */
+const IDENTITY_CANVAS_FORBIDDEN = "FORBIDDEN";
 
 export interface CanvasOperationDeps {
     catalog: SessionCatalog | null;
@@ -210,6 +217,36 @@ function workflowHasNoCanvas(sessionId: string): string {
  * Workflow session is never a target, and a script (mode "script") must
  * name one.
  */
+/**
+ * Identity protection is active when the catalog can read session identities
+ * or the sealed registry lists an owner-bound identity. Then every lineage link and identity
+ * must be known: a missing one refuses instead of passing as default.
+ */
+export function canvasIdentityProtectionActive(catalog: unknown): boolean {
+    return typeof (catalog as any)?.getSessionIdentity === "function" || runAsMeRegistered();
+}
+
+/**
+ * The canvas identity class, like Workflows: "default", a well-formed "user" (provider and subject set), or null for
+ * a missing, malformed or unknown identity, which refuses. The mode is read first, on its own and in try/catch: a known
+ * "user" whose provider or subject cannot be read refuses, and so does a mode that cannot be read.
+ */
+export function canvasIdentityClass(identity: unknown): SessionIdentityMode | null {
+    if (!identity || typeof identity !== "object") return null;
+    let mode: unknown;
+    try { mode = (identity as { mode?: unknown }).mode; } catch { return null; }
+    if (mode === DEFAULT_IDENTITY_MODE) return DEFAULT_IDENTITY_MODE;
+    if (mode !== "user") return null;
+    let provider: unknown, subject: unknown;
+    try { ({ provider, subject } = identity as { provider?: unknown; subject?: unknown }); } catch { return null; }
+    return typeof provider === "string" && provider && typeof subject === "string" && subject ? "user" : null;
+}
+
+/** Fail-closed: under identity protection an ancestor with no catalog row cannot be checked for its owner, so it is refused. */
+export function canvasUnverifiedSessionRefusal(id: string): string {
+    return `session_id ${id} could not be verified: the catalog has no record of that session. Nothing was done.`;
+}
+
 export async function resolveCanvasTarget(deps: CanvasOperationDeps, requested: unknown): Promise<{ target: string; crossSession: boolean } | { error: string }> {
     const writer = deps.writerSessionId;
     const requestedId = String(requested ?? "").trim();
@@ -219,8 +256,8 @@ export async function resolveCanvasTarget(deps: CanvasOperationDeps, requested: 
     }
 
     // The writer, then each ancestor by parentSessionId. A link to a row the
-    // catalog no longer has still counts as an ancestor id (row null), as it
-    // always did; the walk stops there.
+    // catalog no longer has still counts as an ancestor id (row null) and the
+    // walk stops there; with identity protection active it is not a target.
     const chain: Array<{ id: string; row: any }> = [];
     const visited = new Set<string>();
     let cursor: string | null = writer;
@@ -247,6 +284,9 @@ export async function resolveCanvasTarget(deps: CanvasOperationDeps, requested: 
             return { error: `session_id ${id} is not an ancestor of this session — canvas tools may target only your parent chain (parent, grandparent, root)` };
         }
         if (isWorkflow(ancestor.row)) return { error: workflowHasNoCanvas(id) };
+        if (!ancestor.row && canvasIdentityProtectionActive(deps.catalog)) {
+            return { error: canvasUnverifiedSessionRefusal(id) };
+        }
         return { target: id, crossSession: true };
     };
 
@@ -374,6 +414,142 @@ export type CanvasOperations = Pick<ReturnType<typeof createCanvasOperations>,
 
 export function createCanvasOperations(deps: CanvasOperationDeps) {
     const { catalog, artifactStore, factStore, workerNodeId } = deps;
+    /** Identity sessions: refusal for a session outside the writer's identity tree, or null. Fails closed. */
+    const identityRefusal = async (targetSessionId: string, action: string): Promise<{ error: string; code: string } | null> => {
+        if (!targetSessionId || targetSessionId === deps.writerSessionId) return null;
+        try {
+            await checkSessionInteraction(catalog, deps.writerSessionId, targetSessionId, { action, kind: "send" });
+            return null;
+        } catch (err: any) {
+            return {
+                error: err?.code === IDENTITY_SESSION_DENIED
+                    ? `${err.message} Nothing was drawn.`
+                    : `${action} refused: the identity check for session ${targetSessionId} failed (${err?.message || String(err)}). Nothing was drawn.`,
+                code: IDENTITY_SESSION_DENIED,
+            };
+        }
+    };
+    // Owner-bound canvas (display-only, inside the tree). The writer's identity is fixed at create, so it is read once.
+    let writerIdentityLookup: Promise<{ provider: string; subject: string; treeRoot: string; features: IdentityFeatures } | null> | undefined;
+    const protectionActive = canvasIdentityProtectionActive(catalog);
+    const lookupWriterIdentity = async () => {
+        if (typeof (catalog as any)?.getSessionIdentity !== "function") {
+            if (protectionActive) throw new Error("identity lookup unavailable");
+            return null;
+        }
+        const identity = await (catalog as any).getSessionIdentity(deps.writerSessionId);
+        const kind = canvasIdentityClass(identity);
+        if (!kind) throw new Error("writer identity unknown or malformed");
+        if (kind === DEFAULT_IDENTITY_MODE) return null;
+        return {
+            provider: String(identity.provider ?? ""),
+            subject: String(identity.subject ?? ""),
+            treeRoot: String(identity.rootSessionId || deps.writerSessionId),
+            // What the writer's bound identity declares it may use (unresolved: nothing).
+            features: sessionIdentityFeatures(identity),
+        };
+    };
+    /**
+     * A session's stored logical identity (its mode class and stored identity name, as written at create) and tree root
+     * (CMS: root ?? session id) from its trusted identity row, or null when the row is missing or malformed. Compared as
+     * stored: one tree has one identity, so a difference is a different tree or an inconsistent record.
+     */
+    const bindingOf = (identity: any, sessionId: string): { id: string; root: string } | null => {
+        const kind = canvasIdentityClass(identity);
+        if (!kind) return null;
+        let name: unknown;
+        try { name = identity.identity; } catch { return null; }
+        if (name !== undefined && name !== null && typeof name !== "string") return null;
+        return { id: JSON.stringify([kind, name ?? null]), root: String(identity.rootSessionId || sessionId) };
+    };
+    let writerBindingLookup: Promise<{ id: string; root: string } | null> | undefined;
+    /** The writer's binding, read once (it cannot change); null when it cannot be read. Never cached on failure. */
+    const writerBinding = async (): Promise<{ id: string; root: string } | null> => {
+        try {
+            writerBindingLookup ??= (async () => bindingOf(await (catalog as any).getSessionIdentity(deps.writerSessionId), deps.writerSessionId))();
+            const binding = await writerBindingLookup;
+            if (!binding) writerBindingLookup = undefined;
+            return binding;
+        } catch {
+            writerBindingLookup = undefined;
+            return null;
+        }
+    };
+    const treeRefusal = (action: string, tail = "Nothing was drawn.") => ({
+        error: `${action} refused: this session can use only its own canvas or an ancestor's in its tree. ${tail}`,
+        code: IDENTITY_CANVAS_FORBIDDEN,
+    });
+    /** The writer's identity (null for a managed session), or a refusal when the lookup fails. Never cached on failure. */
+    const writerIdentity = async (action: string): Promise<{ identity: { provider: string; subject: string; treeRoot: string; features: IdentityFeatures } | null } | { refusal: { error: string; code: string } }> => {
+        try {
+            writerIdentityLookup ??= lookupWriterIdentity();
+            return { identity: await writerIdentityLookup };
+        } catch {
+            writerIdentityLookup = undefined;
+            return { refusal: treeRefusal(action, "The identity check failed. Nothing was done.") };
+        }
+    };
+    /**
+     * The tree rule on a resolved target, after resolveCanvasTarget and before any read or write. An owner-bound writer
+     * reaches only a user-mode session of the same provider, subject and tree root; a managed writer never reaches an
+     * owner-bound session's canvas. A failed lookup refuses; with identity protection active, so do a missing lookup
+     * and a missing target identity. The writer's own canvas gets the same check (no self short-circuit).
+     */
+    const targetRefusal = async (writer: { provider: string; subject: string; treeRoot: string } | null, target: string, action: string, tail?: string) => {
+        if (typeof (catalog as any)?.getSessionIdentity !== "function") {
+            return protectionActive ? { ...treeRefusal(action, tail), error: `${action} refused: session identities cannot be checked here. ${tail ?? "Nothing was drawn."}` } : null;
+        }
+        let identity: any;
+        try {
+            identity = await (catalog as any).getSessionIdentity(target);
+        } catch {
+            return treeRefusal(action, tail);
+        }
+        const kind = canvasIdentityClass(identity);
+        if (!kind) return { ...treeRefusal(action, tail), error: `${action} refused: the target session's identity could not be verified. ${tail ?? "Nothing was drawn."}` };
+        if (!writer) {
+            if (kind === "user") return treeRefusal(action, tail);
+        } else {
+            const sameTree = kind === "user"
+                && String(identity.provider ?? "") === writer.provider
+                && String(identity.subject ?? "") === writer.subject
+                && String(identity.rootSessionId || target) === writer.treeRoot;
+            if (!sameTree) return treeRefusal(action, tail);
+        }
+        // Then every writer: the target is in the writer's own tree under the same logical identity, from trusted rows.
+        // Messaging permission never widens this.
+        const own = await writerBinding();
+        const other = bindingOf(identity, target);
+        if (!own || !other || own.id !== other.id || own.root !== other.root) {
+            return {
+                error: `${action} refused: session ${target} is not in this session's tree under the same identity, or that could not be verified. ${tail ?? "Nothing was drawn."}`,
+                code: IDENTITY_CANVAS_FORBIDDEN,
+            };
+        }
+        return null;
+    };
+    /**
+     * The policy's refusal for an owner-bound writer whose identity does not declare the feature (canvasKv or canvasApps):
+     * one text for the tool layer and this layer.
+     */
+    const notSupported = (action: "canvas_kv" | "publish_canvas_app") => {
+        const refusal = identityRouteRefusal(action, action === "canvas_kv" ? "refuse-flag-canvas-kv" : "refuse-flag-canvas-apps")!;
+        return { error: refusal.message, code: refusal.code };
+    };
+    /**
+     * A write's target, resolved and authorized in one step: the tree rule runs before a tick takes any budget or
+     * queue place on the target. Draw and tick both come through here, so their queue order is still call order.
+     */
+    const resolveWriteTarget = async (
+        requested: unknown,
+        writer: { provider: string; subject: string; treeRoot: string } | null,
+        action: string,
+        tail?: string,
+    ): Promise<{ target: string; crossSession: boolean } | { error: string; code?: string }> => {
+        const resolved = await resolveCanvasTarget(deps, requested);
+        if ("error" in resolved) return { error: resolved.error };
+        return (await targetRefusal(writer, resolved.target, action, tail)) ?? resolved;
+    };
     return {
         // ATOMICITY: drawCanvas persists the canvas_updated event HERE,
         // awaited, immediately after the byte write — derive, write, and
@@ -389,16 +565,35 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
             if (args.fromArtifact && isOwnerOnlyArtifact(args.fromArtifact.filename)) {
                 return { error: `${ARTIFACT_OWNER_ONLY}: ${ownerOnlyArtifactMessage(args.fromArtifact.filename)} Nothing was drawn.` };
             }
+            const drawWriter = await writerIdentity("draw_canvas");
+            if ("refusal" in drawWriter) return drawWriter.refusal;
+            if (drawWriter.identity) {
+                // Display-only unless the identity declares canvasActions, and only the session's own artifacts: refused before anything is read.
+                if (args.responseContract !== undefined && drawWriter.identity.features.canvasActions !== true) {
+                    return { error: "draw_canvas refused: this session's identity has display-only canvases, so they take no responseContract. Nothing was drawn.", code: IDENTITY_CANVAS_FORBIDDEN };
+                }
+                if (args.fromArtifact?.sessionId && String(args.fromArtifact.sessionId) !== deps.writerSessionId) {
+                    return { error: "draw_canvas refused: an owner-bound session draws only its own artifacts. Nothing was drawn.", code: IDENTITY_CANVAS_FORBIDDEN };
+                }
+            }
+            // Identity sessions: no artifact is pulled across an identity tree boundary.
+            if (args.fromArtifact?.sessionId) {
+                const refused = await identityRefusal(String(args.fromArtifact.sessionId), "draw_canvas");
+                if (refused) return refused;
+            }
             const slot = normalizeCanvasSlot(args.slot);
             if (slot === null) return { error: CANVAS_SLOT_ERROR };
             const rawName = args.name === undefined ? undefined : String(args.name).trim();
             if (rawName !== undefined && rawName.length > 60) {
                 return { error: "name must be 60 characters or fewer" };
             }
-            const resolved = await resolveCanvasTarget(deps, args.session_id);
-            if ("error" in resolved) return { error: resolved.error };
+            const resolved = await resolveWriteTarget(args.session_id, drawWriter.identity, "draw_canvas");
+            if ("error" in resolved) return resolved;
             const { target, crossSession } = resolved;
             const run = enqueueCanvasWrite(target, async () => {
+                // The tree rule again, first in the target's queue (nothing is awaited before the enqueue), before any read or write.
+                const drawRefused = await targetRefusal(drawWriter.identity, target, "draw_canvas");
+                if (drawRefused) return drawRefused;
                 // Source resolution. fromArtifact pulls bytes store-side —
                 // the same trust stance as read_artifact/write_artifact's
                 // cross-session paths (the artifact layer is worker-trusted);
@@ -445,7 +640,19 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
                 // manifest's, revalidated by the same normalizer; an invalid
                 // embedded contract with no explicit override fails the draw
                 // closed rather than arming nothing silently).
-                const extraction = html ? extractCanvasAppManifest(html) : { manifest: null };
+                const extraction: ReturnType<typeof extractCanvasAppManifest> = html ? extractCanvasAppManifest(html) : { manifest: null };
+                // A manifest asking for what the owner-bound identity does not declare (canvasActions for actions and a
+                // workspace, both canvasActions and canvasKv for KV), or one that cannot be checked, is refused before any
+                // revision, upload or event.
+                const features = drawWriter.identity?.features;
+                const undeclared = features && (extraction.error || extraction.interactiveKeys?.some((key) =>
+                    features.canvasActions !== true || (key === "kv" && features.canvasKv !== true)));
+                if (undeclared) {
+                    return {
+                        error: "draw_canvas refused: this page's CANVAS-APP-MANIFEST asks for actions, a workspace or KV that this session's identity does not allow (or it cannot be checked). Nothing was drawn.",
+                        code: IDENTITY_CANVAS_FORBIDDEN,
+                    };
+                }
                 let effectiveContract = args.responseContract;
                 let manifestWarning: string | undefined;
                 if (!effectiveContract && html) {
@@ -583,10 +790,12 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
         },
         updateCanvas: async (args: { data?: Record<string, any>; patch?: Record<string, any>; note?: string; slot?: number; session_id?: string }) => {
             if (!catalog) return { error: "canvas requires the CMS catalog" };
+            const writer = await writerIdentity("update_canvas");
+            if ("refusal" in writer) return writer.refusal;
             const slot = normalizeCanvasSlot(args.slot);
             if (slot === null) return { error: CANVAS_SLOT_ERROR };
-            const resolved = await resolveCanvasTarget(deps, args.session_id);
-            if ("error" in resolved) return { error: resolved.error };
+            const resolved = await resolveWriteTarget(args.session_id, writer.identity, "update_canvas", "Nothing was sent.");
+            if ("error" in resolved) return resolved;
             const { target, crossSession } = resolved;
             const isPatch = args.patch !== undefined;
             const body = isPatch ? args.patch : args.data;
@@ -604,6 +813,9 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
             }
             const run = enqueueCanvasWrite(target, async () => {
                 if (deps.mode === "script") await waitForScriptTickTurn(tickKey, deps.tickClock);
+                // The tree rule again, first in the target's queue, before any read or tick.
+                const refused = await targetRefusal(writer.identity, target, "update_canvas", "Nothing was sent.");
+                if (refused) return refused;
                 if ((await latestCanvasRev(catalog, target, slot)) === 0) {
                     return { error: `no canvas has been drawn in slot ${slot} — draw_canvas first; ticks patch an existing page` };
                 }
@@ -688,11 +900,15 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
         // draw uses (active session, freshness, per-slot opt-out).
         showCanvas: async (args: { slot?: number; session_id?: string }) => {
             if (!catalog) return { error: "canvas requires the CMS catalog" };
+            const writer = await writerIdentity("show_canvas");
+            if ("refusal" in writer) return writer.refusal;
             const slot = normalizeCanvasSlot(args.slot);
             if (slot === null) return { error: CANVAS_SLOT_ERROR };
             const resolved = await resolveCanvasTarget(deps, args.session_id);
             if ("error" in resolved) return { error: resolved.error };
             const { target, crossSession } = resolved;
+            const refused = await targetRefusal(writer.identity, target, "show_canvas", "Nothing was shown.");
+            if (refused) return refused;
             const rev = await latestCanvasRev(catalog, target, slot);
             if (rev === 0) {
                 return { error: `nothing has been drawn in slot ${slot} — draw_canvas first; show_canvas only presents an existing canvas` };
@@ -713,11 +929,17 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
         canvasKv: async (args: { op: "get" | "put" | "list" | "delete"; key?: string; value?: unknown; prefix?: string; limit?: number; after?: string; ifMatch?: number; slot?: number; session_id?: string }) => {
             if (!catalog) return { error: "canvas KV requires the CMS catalog" };
             if (typeof (catalog as any).canvasKvWrite !== "function") return { error: "this deployment's catalog predates the canvas KV store (migration 0064)" };
+            const writer = await writerIdentity("canvas_kv");
+            if ("refusal" in writer) return writer.refusal;
+            // An owner-bound writer uses canvas KV only when its bound identity declares canvasKv; the tree rule below still applies.
+            if (writer.identity && writer.identity.features.canvasKv !== true) return notSupported("canvas_kv");
             const slot = normalizeCanvasSlot(args.slot);
             if (slot === null) return { error: CANVAS_SLOT_ERROR };
             const resolved = await resolveCanvasTarget(deps, args.session_id);
             if ("error" in resolved) return { error: resolved.error };
             const { target } = resolved;
+            const refused = await targetRefusal(writer.identity, target, "canvas_kv", "Nothing was read or written.");
+            if (refused) return refused;
             const principal = { kind: "agent" as const, sessionId: deps.writerSessionId };
             const store = catalog as any;
             try {
@@ -772,8 +994,16 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
         publishCanvasApp: async (args: { name?: string; description?: string; tags?: string[]; slot?: number; session_id?: string }) => {
             const slot = normalizeCanvasSlot(args.slot);
             if (slot === null) return { error: CANVAS_SLOT_ERROR };
+            // Identity sessions: publishing writes a shared catalog fact and a public app. An owner-bound writer publishes
+            // only when its bound identity declares canvasApps, and only a canvas of its own tree. A failed lookup refuses.
+            const writer = await writerIdentity("publish_canvas_app");
+            if ("refusal" in writer) return writer.refusal;
+            if (writer.identity && writer.identity.features.canvasApps !== true) return notSupported("publish_canvas_app");
             const resolved = await resolveCanvasTarget(deps, args.session_id);
             if ("error" in resolved) return { error: resolved.error };
+            // A managed writer never publishes an owner-bound session's canvas; an owner-bound writer only its own tree's.
+            const refused = await targetRefusal(writer.identity, resolved.target, "publish_canvas_app", "Nothing was published.");
+            if (refused) return refused;
             return publishCanvasApp(
                 {
                     artifactStore, catalog, factStore, sessionId: deps.writerSessionId, agentIdentity: deps.agentIdentity, workerNodeId,
@@ -785,11 +1015,15 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
         readCanvas: async (args: { offset?: number; maxBytes?: number; manifestOnly?: boolean; includeData?: boolean; slot?: number; session_id?: string }) => {
             if (!artifactStore) return { error: "this worker has no artifact store" };
             if (!catalog) return { error: "canvas requires the CMS catalog" };
+            const writer = await writerIdentity("read_canvas");
+            if ("refusal" in writer) return writer.refusal;
             const slot = normalizeCanvasSlot(args.slot);
             if (slot === null) return { error: CANVAS_SLOT_ERROR };
             const resolved = await resolveCanvasTarget(deps, args.session_id);
             if ("error" in resolved) return { error: resolved.error };
             const { target } = resolved;
+            const refused = await targetRefusal(writer.identity, target, "read_canvas", "Nothing was read.");
+            if (refused) return refused;
             // D9: an agent step's subtree reads only a document a draw wrote.
             const visibility = await agentStepReadMode(deps);
             if (visibility.mode === "fail") return { error: visibility.error };
