@@ -292,10 +292,10 @@
     order: 1; flex: 1 0 100%; max-width: 100%;
   }
   .ps-moa-panel > header:has(> .ps-moa-stale) > .ps-mobile-session-status {
-    flex: 1 1 calc(100% - 96px); min-width: 0; max-width: none;
+    flex: 1 1 calc(100% - 101px); min-width: 0; max-width: none; min-height: 18px;
   }
   .ps-moa-panel > header > .ps-moa-stale {
-    order: 2; flex: 0 0 auto; max-width: 91px;
+    order: 2; flex: 0 0 auto; max-width: 96px;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     height: 18px; line-height: 18px; padding: 0 5px; box-sizing: border-box;
   }
