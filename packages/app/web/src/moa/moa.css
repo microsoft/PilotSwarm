@@ -358,11 +358,11 @@
   .ps-moa-dialog :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) { font-size: max(16px, 1em); }
 }
 
-/* Seamless Flush Pane Splits (Option C) for Master of Agents across all non-beveled themes. */
+/* Seamless Flush Pane Splits (Option C) & Theme-Matched MoA Headers across all non-beveled themes. */
 :root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-moa-layout {
   padding: 0;
 }
-:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) :is(.ps-moa-workspace, .ps-moa-panel) {
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) :is(.ps-moa-workspace, .ps-moa-panel, .ps-mobile-zen) {
   background: var(--ps-surface);
 }
 :root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-moa-panel {
@@ -380,14 +380,25 @@
 }
 :root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-moa-panel > header,
 :root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-moa-panel.is-focused > header {
-  background: var(--ps-moa-head, var(--ps-chrome));
+  background: var(--ps-moa-head, color-mix(in srgb, var(--ps-surface) 84%, var(--ps-foreground)));
   border-bottom-color: transparent;
   box-shadow: none;
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-mobile-focus-header {
+  box-sizing: border-box;
+  background: var(--ps-moa-head, color-mix(in srgb, var(--ps-surface) 84%, var(--ps-foreground)));
+  border-bottom-color: transparent;
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-mobile-focus-header .ps-mobile-session-name {
+  font-weight: 700;
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) :is(.ps-moa-panel > header, .ps-mobile-focus-header) :is(.ps-mobile-session-status, .ps-mobile-queue) {
+  color: var(--ps-muted);
 }
 :root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) :is(.ps-moa-toolbar, .ps-moa-mobile-dashboard-bar) {
   border-bottom: 1px solid color-mix(in srgb, var(--ps-border) 50%, transparent);
 }
-:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) :is(.ps-moa-pane-composer, .ps-moa-composer-strip) {
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) :is(.ps-moa-pane-composer, .ps-moa-composer-strip, .ps-mobile-zen-composer) {
   border-top-color: transparent;
   background: var(--ps-surface);
 }
@@ -405,6 +416,7 @@
 }
 :root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) :is(
   .ps-moa-panel > header .ps-moa-icon-button:not([aria-pressed="true"]),
+  .ps-mobile-focus-header .ps-mini-button:not(.is-active):not([aria-pressed="true"]):not([aria-expanded="true"]),
   .ps-moa-toolbar .ps-mini-button:not([aria-pressed="true"])
 ) {
   background: transparent;
@@ -414,10 +426,128 @@
 @media (hover: hover) and (pointer: fine) {
   :root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) :is(
     .ps-moa-panel > header .ps-moa-icon-button:not([aria-pressed="true"]),
+    .ps-mobile-focus-header .ps-mini-button:not(.is-active):not([aria-pressed="true"]):not([aria-expanded="true"]),
     .ps-moa-toolbar .ps-mini-button:not([aria-pressed="true"])
   ):hover:not(:disabled) {
     background: color-mix(in srgb, var(--ps-foreground) 9%, var(--ps-chrome));
     border-color: color-mix(in srgb, var(--ps-border) 65%, transparent);
   }
+}
+
+/* ── Theme-specific MoA & Mobile Focus/Zen header contrast ────────────────── */
+
+/* Clay: Desktop MoA tiles wear glazed celadon-sage headers below the pine banner;
+   Mobile MoA & Mobile Zen (where .portal-header hides) wear the full glazed
+   botanical-pine banner + 2px terracotta horizon rule so top-of-screen contrast holds. */
+:root[data-ps-theme="clay"] .ps-moa-panel > header :is(.ps-mobile-session-status, .ps-mobile-queue) {
+  color: #42564d;
+}
+@media (hover: hover) and (pointer: fine) {
+  :root[data-ps-theme="clay"] .ps-moa-panel > header .ps-moa-icon-button:not([aria-pressed="true"]):hover:not(:disabled) {
+    background: #bfd0c1;
+    border-color: #93ab96;
+    color: var(--clay-v-sec-fg);
+  }
+}
+:root[data-ps-theme="clay"] .ps-mobile-focus-header {
+  background: var(--clay-v-header-bg);
+  border-bottom: var(--clay-v-header-border);
+  box-shadow: 0 2px 10px rgba(24, 18, 14, 0.08);
+  color: var(--clay-v-header-name);
+}
+:root[data-ps-theme="clay"] .ps-mobile-focus-header :is(.ps-mobile-session-name, .ps-moa-panel-title),
+:root[data-ps-theme="clay"] .ps-mobile-focus-header :is(.ps-mobile-session-name, .ps-moa-panel-title) > span:first-child {
+  color: var(--clay-v-header-name) !important;
+  font-weight: 700 !important;
+}
+:root[data-ps-theme="clay"] .ps-mobile-focus-header :is(.ps-mobile-session-status, .ps-mobile-queue, .ps-mobile-select-chevron) {
+  color: var(--clay-v-header-muted);
+}
+:root[data-ps-theme="clay"] .ps-mobile-focus-header .ps-mini-button {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: var(--clay-v-hbtn-fg);
+  box-shadow: none;
+}
+:root[data-ps-theme="clay"] .ps-mobile-focus-header .ps-mini-button:is(.is-active, [aria-pressed="true"], [aria-expanded="true"]) {
+  background: var(--clay-v-hbtn-active-bg);
+  border-color: var(--clay-v-hbtn-active-border);
+  color: var(--clay-v-hbtn-active-fg);
+}
+@media (hover: hover) and (pointer: fine) {
+  :root[data-ps-theme="clay"] .ps-mobile-focus-header .ps-mini-button:not(.is-active):not([aria-pressed="true"]):not([aria-expanded="true"]):hover:not(:disabled) {
+    background: var(--clay-v-hbtn-hover-bg);
+    border-color: var(--clay-v-hbtn-hover-border);
+    color: var(--clay-v-hbtn-fg);
+  }
+}
+
+/* Graphite: darker #181818 header band off #212121 chat surface on both Desktop & Mobile MoA. */
+:root[data-ps-theme="graphite"] :is(.ps-moa-workspace, .ps-moa-panel, .ps-mobile-zen, .ps-moa-pane-composer, .ps-moa-composer-strip, .ps-mobile-zen-composer) {
+  background: #212121;
+}
+:root[data-ps-theme="graphite"] :is(.ps-moa-panel > header, .ps-moa-panel.is-focused > header, .ps-mobile-focus-header) {
+  background: #181818;
+  border-bottom-color: transparent;
+}
+:root[data-ps-theme="graphite"] .ps-mobile-focus-header :is(.ps-mobile-session-name, .ps-moa-panel-title) {
+  color: #ececec !important;
+}
+:root[data-ps-theme="graphite"] :is(.ps-moa-panel > header, .ps-mobile-focus-header) :is(.ps-mobile-session-status, .ps-mobile-queue, .ps-mobile-select-chevron) {
+  color: #a3a3a3;
+}
+:root[data-ps-theme="graphite"] :is(.ps-moa-panel > header, .ps-mobile-focus-header) .ps-mini-button {
+  color: #d4d4d4;
+}
+
+/* Rust: milled-iron header gradient & warm cream title across Desktop & Mobile MoA. */
+:root[data-ps-theme="rust"] :is(.ps-moa-panel > header, .ps-moa-panel.is-focused > header, .ps-mobile-focus-header) {
+  background: linear-gradient(180deg, var(--rust-face, #2a2522) 0%, #221e1b 100%);
+  border-bottom: 1px solid var(--rust-edge, #4a4038);
+}
+:root[data-ps-theme="rust"] :is(.ps-moa-panel > header, .ps-mobile-focus-header) :is(.ps-moa-panel-title, .ps-mobile-session-name) {
+  color: var(--rust-cream-hi, #ffeadf) !important;
+}
+:root[data-ps-theme="rust"] :is(.ps-moa-panel > header, .ps-mobile-focus-header) :is(.ps-mobile-session-status, .ps-mobile-queue, .ps-mobile-select-chevron) {
+  color: #b8aba0;
+}
+
+/* Horizon Dawn: pre-dawn navy headers with crisp starlight titles. */
+:root[data-ps-theme="horizon-dawn"] :is(.ps-moa-panel > header, .ps-moa-panel.is-focused > header) {
+  background: #152941;
+}
+:root[data-ps-theme="horizon-dawn"] .ps-mobile-focus-header {
+  background: linear-gradient(180deg, #071322 0%, #0d2038 58%, #132842 100%);
+  border-bottom: 1px solid #304b67;
+}
+:root[data-ps-theme="horizon-dawn"] .ps-mobile-focus-header :is(.ps-mobile-session-name, .ps-moa-panel-title) {
+  color: #f1fbff !important;
+}
+:root[data-ps-theme="horizon-dawn"] :is(.ps-moa-panel > header, .ps-mobile-focus-header) :is(.ps-mobile-session-status, .ps-mobile-queue, .ps-mobile-select-chevron) {
+  color: #a9bfd8;
+}
+:root[data-ps-theme="horizon-dawn"] .ps-mobile-focus-header .ps-mini-button {
+  color: #e2f1ff;
+}
+
+/* Duroxide & Hearth: match warm oxide/walnut header tones across MoA & Mobile Zen. */
+:root[data-ps-theme="duroxide"] :is(.ps-moa-panel > header, .ps-moa-panel.is-focused > header, .ps-mobile-focus-header) {
+  background: #252222;
+}
+:root[data-ps-theme="duroxide"] .ps-mobile-focus-header {
+  border-bottom: 1px solid color-mix(in srgb, var(--ps-accent) 45%, transparent);
+}
+:root[data-ps-theme="duroxide"] .ps-moa-panel > header .ps-moa-panel-title {
+  font-family: var(--ps-ui-font);
+}
+:root[data-ps-theme="hearth"] :is(.ps-moa-panel > header, .ps-moa-panel.is-focused > header, .ps-mobile-focus-header) {
+  background: linear-gradient(180deg, #2b1e15 0%, #221710 100%);
+}
+:root[data-ps-theme="hearth"] .ps-mobile-focus-header {
+  border-bottom: 1px solid rgba(192, 138, 62, 0.45);
+}
+:root[data-ps-theme="github-light"] :is(.ps-moa-panel > header, .ps-moa-panel.is-focused > header, .ps-mobile-focus-header) {
+  background: #eaeef2;
 }
 

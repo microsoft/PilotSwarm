@@ -786,6 +786,8 @@ test("Graphite selected rows and Clay toolbar hover maintain perceptible surface
     assert.match(css, /:root:not\(:where\(\[data-ps-theme="win95"\],\s*\[data-ps-theme="ms-dos"\],\s*\[data-ps-theme="doom"\],\s*\[data-ps-theme="winamp"\]\)\)\s+\.portal-main\s*\{\s*padding:\s*0;/);
     assert.match(css, /:root:not\(:where\(\[data-ps-theme="win95"\],\s*\[data-ps-theme="ms-dos"\],\s*\[data-ps-theme="doom"\],\s*\[data-ps-theme="winamp"\]\)\)\s+\.ps-panel:not\(\.ps-chat-focus-pane\)\s*\{[^}]*border-width:\s*0;[^}]*border-radius:\s*0;[^}]*box-shadow:\s*none;/s);
     assert.ok(!/:root\[data-ps-theme="clay"\]\s+\.ps-panel\s*\{[^}]*border-radius:/s.test(css), "Clay .ps-panel has no rounded corners that expose page background");
+    const moaCss = fs.readFileSync(new URL("../../../web/src/moa/moa.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    assert.match(moaCss, /:root\[data-ps-theme="clay"\]\s+\.ps-mobile-focus-header\s*\{[^}]*background:\s*var\(--clay-v-header-bg\);[^}]*border-bottom:\s*var\(--clay-v-header-border\);/s, "Clay mobile MoA/Zen header uses themed glazed-pine banner and terracotta rule");
 });
 
 test("Holistic B1 & N1: answered questions retire on equal-version catalog/detail transitions, stubborn rows do not starve clear #5, and 15s overlap skips idle group fetches", async () => {
