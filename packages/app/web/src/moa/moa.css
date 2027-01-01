@@ -237,6 +237,8 @@
   .ps-moa-initial-panel > header > .ps-moa-split-action { display: inline-flex; }
 }
 @media (max-width: 920px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
+  .ps-moa-dialog > header > button,
+  .ps-moa-dialog :is(.ps-moa-icon-button, .ps-mini-button) { min-width: 44px; min-height: 44px; }
   .ps-moa-dialog .ps-moa-dashboard-item .ps-moa-icon-button { width: 44px; height: 44px; }
   .ps-moa-dialog .ps-moa-dashboard-picker > .ps-moa-icon-button { width: 44px; height: 44px; }
 }
@@ -264,9 +266,15 @@
 
 /* Keep activity inline on wide panes; give it its own row before the
    fixed-size pane controls run out of room. Full details remain on hover. */
+.ps-moa-workspace:not(.is-mobile) .ps-moa-panel > header > .ps-moa-panel-title {
+  flex: 0 1 auto;
+}
 .ps-moa-panel > header > .ps-mobile-session-status {
-  flex: 0 1 40%; max-width: 40%; height: auto;
+  flex: 0 1 auto; max-width: 40%; height: auto;
   font-size: var(--ps-font-size-dense); line-height: var(--ps-line-height-dense);
+}
+.ps-moa-workspace:not(.is-mobile) .ps-moa-panel > header > button:first-of-type {
+  margin-left: auto;
 }
 .ps-moa-panel > header > .ps-moa-panel-title { min-width: 3em; }
 @container moa-panel (max-width: 640px) {
@@ -392,8 +400,8 @@
 :root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-mobile-focus-header .ps-mobile-session-name {
   font-weight: 700;
 }
-:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) :is(.ps-moa-panel > header, .ps-mobile-focus-header) :is(.ps-mobile-session-status, .ps-mobile-queue) {
-  color: var(--ps-muted);
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-moa-panel > header .ps-moa-stale {
+  color: var(--ps-foreground);
 }
 :root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) :is(.ps-moa-toolbar, .ps-moa-mobile-dashboard-bar) {
   border-bottom: 1px solid color-mix(in srgb, var(--ps-border) 50%, transparent);
@@ -403,16 +411,16 @@
   background: var(--ps-surface);
 }
 :root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-moa-divider {
-  background: linear-gradient(90deg, var(--ps-surface) calc(50% - 0.5px), var(--ps-border) calc(50% - 0.5px), var(--ps-border) calc(50% + 0.5px), var(--ps-surface) calc(50% + 0.5px));
+  background: linear-gradient(90deg, var(--ps-surface) 0, var(--ps-surface) 1px, var(--ps-control-border, var(--ps-border)) 1px, var(--ps-control-border, var(--ps-border)) 2px);
 }
 :root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) :is(.ps-moa-divider[aria-orientation="horizontal"], .ps-moa-split.column > .ps-moa-divider) {
-  background: linear-gradient(180deg, var(--ps-surface) calc(50% - 0.5px), var(--ps-border) calc(50% - 0.5px), var(--ps-border) calc(50% + 0.5px), var(--ps-surface) calc(50% + 0.5px));
+  background: linear-gradient(180deg, var(--ps-surface) 0, var(--ps-surface) 1px, var(--ps-control-border, var(--ps-border)) 1px, var(--ps-control-border, var(--ps-border)) 2px);
 }
 :root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-moa-divider:is(:hover, :focus-visible) {
-  background: linear-gradient(90deg, var(--ps-surface) calc(50% - 1px), var(--ps-accent) calc(50% - 1px), var(--ps-accent) calc(50% + 1px), var(--ps-surface) calc(50% + 1px));
+  background: var(--ps-accent);
 }
 :root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) :is(.ps-moa-divider[aria-orientation="horizontal"], .ps-moa-split.column > .ps-moa-divider):is(:hover, :focus-visible) {
-  background: linear-gradient(180deg, var(--ps-surface) calc(50% - 1px), var(--ps-accent) calc(50% - 1px), var(--ps-accent) calc(50% + 1px), var(--ps-surface) calc(50% + 1px));
+  background: var(--ps-accent);
 }
 :root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) :is(
   .ps-moa-panel > header .ps-moa-icon-button:not([aria-pressed="true"]),
@@ -439,11 +447,11 @@
 /* Clay: Desktop MoA tiles wear glazed celadon-sage headers below the pine banner;
    Mobile MoA & Mobile Zen (where .portal-header hides) wear the full glazed
    botanical-pine banner + 2px terracotta horizon rule so top-of-screen contrast holds. */
-:root[data-ps-theme="clay"] .ps-moa-panel > header :is(.ps-mobile-session-status, .ps-mobile-queue) {
+:root[data-ps-theme="clay"] .ps-moa-panel > header :is(.ps-mobile-session-status, .ps-mobile-queue, .ps-moa-stale) {
   color: #42564d;
 }
 @media (hover: hover) and (pointer: fine) {
-  :root[data-ps-theme="clay"] .ps-moa-panel > header .ps-moa-icon-button:not([aria-pressed="true"]):hover:not(:disabled) {
+  :root[data-ps-theme="clay"] .ps-moa-panel > header .ps-moa-icon-button:not(.is-active):not([aria-pressed="true"]):not([aria-expanded="true"]):hover:not(:disabled) {
     background: #bfd0c1;
     border-color: #93ab96;
     color: var(--clay-v-sec-fg);
@@ -534,8 +542,6 @@
 /* Duroxide & Hearth: match warm oxide/walnut header tones across MoA & Mobile Zen. */
 :root[data-ps-theme="duroxide"] :is(.ps-moa-panel > header, .ps-moa-panel.is-focused > header, .ps-mobile-focus-header) {
   background: #252222;
-}
-:root[data-ps-theme="duroxide"] .ps-mobile-focus-header {
   border-bottom: 1px solid color-mix(in srgb, var(--ps-accent) 45%, transparent);
 }
 :root[data-ps-theme="duroxide"] .ps-moa-panel > header .ps-moa-panel-title {
@@ -543,8 +549,6 @@
 }
 :root[data-ps-theme="hearth"] :is(.ps-moa-panel > header, .ps-moa-panel.is-focused > header, .ps-mobile-focus-header) {
   background: linear-gradient(180deg, #2b1e15 0%, #221710 100%);
-}
-:root[data-ps-theme="hearth"] .ps-mobile-focus-header {
   border-bottom: 1px solid rgba(192, 138, 62, 0.45);
 }
 :root[data-ps-theme="github-light"] :is(.ps-moa-panel > header, .ps-moa-panel.is-focused > header, .ps-mobile-focus-header) {

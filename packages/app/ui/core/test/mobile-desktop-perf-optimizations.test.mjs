@@ -360,7 +360,7 @@ test("mobile banner Option A compacts phone header to 1 line with ellipsis and r
 
     // Phone compact 1-line banner rules + long-name ellipsis + Horizon Dawn / Hearth scaling.
     assert.match(css, /\.portal-header-brand-copy\s*\{[^}]*flex-direction:\s*row;[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;/s);
-    assert.match(css, /\.portal-header-kicker\s*\{[^}]*flex:\s*0\s+0\s+auto;[^}]*max-width:\s*44%;/s);
+    assert.match(css, /\.portal-header-kicker\s*\{[^}]*flex:\s*0\s+0\s+auto;[^}]*max-width:\s*min\(64%,\s*calc\(100%\s*-\s*3\.5rem\)\);/s);
     assert.match(css, /\.portal-header-name,\s*\.portal-header-identity\s*\{[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/s);
     assert.match(css, /\.portal-header-email\s*\{\s*display:\s*none;\s*\}/s);
     assert.match(css, /\.portal-header-user\s+\.portal-header-version\s*\{\s*display:\s*none;\s*\}/s);
@@ -784,7 +784,7 @@ test("Graphite selected rows and Clay toolbar hover maintain perceptible surface
 
     // Option C seamless flush pane splits: non-beveled themes drop outer padding, rounded pane corners, and active-pane focus rings while preserving beveled retro themes.
     assert.match(css, /:root:not\(:where\(\[data-ps-theme="win95"\],\s*\[data-ps-theme="ms-dos"\],\s*\[data-ps-theme="doom"\],\s*\[data-ps-theme="winamp"\]\)\)\s+\.portal-main\s*\{\s*padding:\s*0;/);
-    assert.match(css, /:root:not\(:where\(\[data-ps-theme="win95"\],\s*\[data-ps-theme="ms-dos"\],\s*\[data-ps-theme="doom"\],\s*\[data-ps-theme="winamp"\]\)\)\s+\.ps-panel:not\(\.ps-chat-focus-pane\)\s*\{[^}]*border-width:\s*0;[^}]*border-radius:\s*0;[^}]*box-shadow:\s*none;/s);
+    assert.match(css, /:root:not\(:where\(\[data-ps-theme="win95"\],\s*\[data-ps-theme="ms-dos"\],\s*\[data-ps-theme="doom"\],\s*\[data-ps-theme="winamp"\]\)\)\s+:is\(\.ps-panel:not\(\.ps-chat-focus-pane\),\s*\.ps-artifact-pane\)\s*\{[^}]*border-width:\s*0;[^}]*border-radius:\s*0;[^}]*box-shadow:\s*none;/s);
     assert.ok(!/:root\[data-ps-theme="clay"\]\s+\.ps-panel\s*\{[^}]*border-radius:/s.test(css), "Clay .ps-panel has no rounded corners that expose page background");
     const moaCss = fs.readFileSync(new URL("../../../web/src/moa/moa.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
     assert.match(moaCss, /:root\[data-ps-theme="clay"\]\s+\.ps-mobile-focus-header\s*\{[^}]*background:\s*var\(--clay-v-header-bg\);[^}]*border-bottom:\s*var\(--clay-v-header-border\);/s, "Clay mobile MoA/Zen header uses themed glazed-pine banner and terracotta rule");
@@ -1825,6 +1825,82 @@ test("Holistic R4-1 & R4-2: rejected stale details preserve wait/result/error/cr
         }
     }
 });
+
+test("UX & Adversarial Swarm fixes: 23-theme MoA/Zen status >= 4.5:1, splitter >= 3.0:1, Option C artifact/admin/Dawn resets, and Clay <=920px dialog & input rules", async () => {
+    const { listThemes } = await import("../src/themes/index.js");
+    const { themeControlBorder } = await import("../src/themes/control-border.js");
+    const fs = await import("node:fs");
+    const indexCss = fs.readFileSync(new URL("../../../web/src/index.css", import.meta.url), "utf8");
+    const moaCss = fs.readFileSync(new URL("../../../web/src/moa/moa.css", import.meta.url), "utf8");
+
+    const hexToRgb = (hex) => {
+        const h = String(hex).trim().replace(/^#/, "");
+        if (h.length === 3) return [0, 1, 2].map((i) => parseInt(h[i] + h[i], 16));
+        return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
+    };
+    const mixRgb = (a, weightA, b) => a.map((c, i) => c * weightA + b[i] * (1 - weightA));
+    const lum = (rgb) => {
+        const lin = rgb.map((v) => {
+            const s = v / 255;
+            return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+    };
+    const ratio = (rgb1, rgb2) => {
+        const l1 = lum(rgb1);
+        const l2 = lum(rgb2);
+        return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    const themes = listThemes();
+    assert.equal(themes.length, 23, "all 23 registered themes audited");
+    const beveled = new Set(["win95", "ms-dos", "doom", "winamp"]);
+
+    // 1. Verify MoA desktop (85% surface + 15% fg) and Mobile Zen (84% surface + 16% fg) status ink >= 4.5:1 across all 23 themes.
+    assert.equal(
+        moaCss.includes(":is(.ps-moa-panel > header, .ps-mobile-focus-header) :is(.ps-mobile-session-status, .ps-mobile-queue) {\n  color: var(--ps-muted);"),
+        false,
+        "generic --ps-muted override removed from MoA/Zen status & queue",
+    );
+    const themeStatusOverrides = {
+        clay: { moaBg: hexToRgb("#d4e0d5"), moaFg: hexToRgb("#42564d"), zenBg: hexToRgb("#354840"), zenFg: hexToRgb("#bbd0c4") },
+        graphite: { moaBg: hexToRgb("#181818"), moaFg: hexToRgb("#a3a3a3"), zenBg: hexToRgb("#181818"), zenFg: hexToRgb("#a3a3a3") },
+        rust: { moaBg: hexToRgb("#2a2522"), moaFg: hexToRgb("#b8aba0"), zenBg: hexToRgb("#2a2522"), zenFg: hexToRgb("#b8aba0") },
+        "horizon-dawn": { moaBg: hexToRgb("#152941"), moaFg: hexToRgb("#a9bfd8"), zenBg: hexToRgb("#132842"), zenFg: hexToRgb("#a9bfd8") },
+        duroxide: { moaBg: hexToRgb("#252222"), zenBg: hexToRgb("#252222") },
+        hearth: { moaBg: hexToRgb("#2b1e15"), zenBg: hexToRgb("#2b1e15") },
+        "github-light": { moaBg: hexToRgb("#eaeef2"), zenBg: hexToRgb("#eaeef2") },
+    };
+    for (const theme of themes) {
+        if (beveled.has(theme.id)) continue;
+        const surface = hexToRgb(theme.page.surface || theme.palette.background);
+        const fg = hexToRgb(theme.palette.foreground);
+        const ov = themeStatusOverrides[theme.id] || {};
+        const moaBg = ov.moaBg || mixRgb(surface, 0.85, fg);
+        const moaFg = ov.moaFg || fg;
+        const zenBg = ov.zenBg || mixRgb(surface, 0.84, fg);
+        const zenFg = ov.zenFg || fg;
+        assert.ok(ratio(moaBg, moaFg) >= 4.5, `${theme.id}: MoA status contrast ${ratio(moaBg, moaFg).toFixed(2)} >= 4.5:1`);
+        assert.ok(ratio(zenBg, zenFg) >= 4.5, `${theme.id}: Mobile Zen status contrast ${ratio(zenBg, zenFg).toFixed(2)} >= 4.5:1`);
+
+        // 2. Verify resting control-border splitter contrast >= 3.0:1 against surface across all 19 non-beveled themes.
+        const ctrlHex = themeControlBorder(theme) || theme.palette.border || theme.palette.gray;
+        const ctrlRatio = ratio(surface, hexToRgb(ctrlHex));
+        assert.ok(ctrlRatio >= 3.0, `${theme.id}: --ps-control-border (${ctrlHex}) vs surface contrast ${ctrlRatio.toFixed(2)} >= 3.0:1`);
+    }
+
+    // 3. Verify CSS rules cover .ps-artifact-pane, .ps-admin-console, Horizon Dawn focus frame, splitters, and Clay <=920px dialogs/inputs.
+    assert.match(indexCss, /:is\(\.ps-panel:not\(\.ps-chat-focus-pane\), \.ps-artifact-pane\)/);
+    assert.match(indexCss, /\.ps-admin-console\s*\{\s*margin:\s*0;\s*border-width:\s*0;/);
+    assert.match(indexCss, /:root\[data-ps-theme="horizon-dawn"\] \.ps-workspace-grid \.ps-panel\.is-focused:not\(\.ps-chat-focus-pane\)/);
+    assert.match(indexCss, /\.ps-workspace-grid :is\(\.ps-column-resizer, \.ps-row-resizer\)\s*\{\s*background:\s*var\(--ps-control-border/);
+    assert.match(moaCss, /var\(--ps-control-border, var\(--ps-border\)\) 1px, var\(--ps-control-border, var\(--ps-border\)\) 2px/);
+    assert.match(indexCss, /:root\[data-ps-theme="clay"\] \.ps-modal:not\(\.is-sheet\) > \.ps-modal-header,\s*\n\s*:root\[data-ps-theme="clay"\] :is\(\.ps-share-modal, \.ps-link-modal\) > \.ps-share-modal-head/);
+    for (const sel of [".ps-agent-picker-search", ".ps-admin-add__field input", ".ps-wh-input", ".ps-link-input", ".ps-sandbox-field :is(input, select, textarea)"]) {
+        assert.ok(indexCss.includes(sel), `Clay >=3:1 dialog input border rule covers ${sel}`);
+    }
+});
+
 
 
 

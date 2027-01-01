@@ -36,8 +36,8 @@
 }
 
 /* Geist Mono v1.10.0, subset from the two variable webfonts using the
-   same Unicode ranges as JetBrains Mono, with 94% optical size-adjust so its
-   x-height and advance width match system monospace across themes. SIL OFL 1.1, see THIRD-PARTY-NOTICES. */
+   same Unicode ranges as JetBrains Mono, with 94% size-adjust to tighten
+   glyph scale by 6% in Clay and Graphite for screen-estate parity. SIL OFL 1.1, see THIRD-PARTY-NOTICES. */
 @font-face {
   font-family: "PS Geist Mono";
   font-style: normal;
@@ -12754,13 +12754,18 @@ textarea.ps-link-input {
 
 [data-mobile-settings] { display: none; }
 @media (max-width: 920px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
-  [data-mobile-settings] {
+  [data-mobile-settings],
+  .portal-header-user > button[aria-label="Sign out"] {
     display: inline-flex; position: relative; overflow: visible; cursor: pointer;
   }
-  /* Expand into the header's free space, not the adjacent Sign out button. */
+  /* Expand Settings cog symmetrically into the 8px gap, and Sign out from its left edge to the header edge. */
   [data-mobile-settings]::before {
     content: ""; position: absolute; top: 0; left: 50%; transform: translateX(-50%);
     width: max(100%, 44px); height: max(100%, 44px);
+  }
+  .portal-header-user > button[aria-label="Sign out"]::before {
+    content: ""; position: absolute; top: 0; left: 0; right: -10px;
+    height: max(100%, 44px);
   }
   .portal-header-user > .portal-secondary-button.is-icon > svg { width: 16px; height: 16px; }
   .ps-budget-sheet.is-phone-fullscreen { position: fixed; inset: 0; width: 100%; height: 100dvh; max-width: none; max-height: none; padding-top: env(safe-area-inset-top, 0px); border-radius: 0; box-sizing: border-box; overflow: hidden; }
@@ -12773,7 +12778,7 @@ textarea.ps-link-input {
     padding: 6px 10px; border-bottom: 1px solid var(--ps-border);
   }
   .ps-admin-mobile-header h2 { margin: 0; font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .ps-admin-back { min-height: 44px; padding: 8px; border: 0; background: transparent; color: var(--ps-accent); font: inherit; cursor: pointer; }
+  .ps-admin-back { display: inline-flex; align-items: center; flex-shrink: 0; white-space: nowrap; min-height: 44px; padding: 8px; border: 0; background: transparent; color: var(--ps-accent); font: inherit; cursor: pointer; }
   .ps-admin-mobile-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
   /* Hidden on 601-920px tablets where .portal-header still shows full identity + version;
      enabled in the phone media block where the 1-line banner hides them. */
@@ -14612,13 +14617,19 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   }
   .portal-header-kicker {
     flex: 0 0 auto;
-    max-width: 44%;
+    max-width: min(64%, calc(100% - 3.5rem));
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     font-size: 0.78rem;
     line-height: 1.25;
+  }
+  .portal-header-brand-copy:not(:has(.portal-header-identity-stack, .portal-header-identity)) .portal-header-kicker {
+    max-width: 100%;
+  }
+  .portal-header:has(.portal-header-refresh) .portal-header-kicker {
+    max-width: min(58%, calc(100% - 3.25rem));
   }
   :root[data-ps-theme="duroxide"] .portal-header-kicker {
     padding-bottom: 0;
@@ -14632,7 +14643,7 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
     flex-direction: row;
     align-items: baseline;
     gap: 0;
-    flex: 1 1 auto;
+    flex: 1 1 0%;
     min-width: 0;
     overflow: hidden;
   }
@@ -15163,8 +15174,15 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
 }
 :root[data-ps-theme="graphite"] .ps-prompt-input::placeholder { color: #9b9b9b; }
 :root[data-ps-theme="graphite"] .ps-prompt-input:focus {
-  border-color: #5c5c5c;
-  box-shadow: none;
+  border-color: #8c8c8c;
+  box-shadow: 0 0 0 2px rgba(236, 236, 236, 0.16);
+}
+:root[data-ps-theme="graphite"] .ps-session-search {
+  background: transparent;
+  border-top-color: transparent;
+}
+:root[data-ps-theme="graphite"] .ps-artifact-pane-bar:not(.is-rev-strip) {
+  background-color: #1a1a1a;
 }
 :root[data-ps-theme="graphite"] .ps-send-button {
   min-width: 40px;
@@ -15460,9 +15478,13 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   border-color: var(--clay-v-accent-strong);
   box-shadow: none;
 }
-:root[data-ps-theme="clay"] :is(.ps-session-find-controls, .ps-session-detail-box) {
+:root[data-ps-theme="clay"] :is(.ps-session-find-controls, .ps-session-detail-box, .ps-session-search) {
   background: var(--clay-v-sec-bg);
   border-top-color: transparent;
+}
+:root[data-ps-theme="clay"] .ps-artifact-pane-bar:not(.is-rev-strip) {
+  background-color: var(--clay-v-sec-bg);
+  color: var(--clay-v-sec-fg);
 }
 :root[data-ps-theme="clay"] .ps-session-search-fields {
   background: #ffffff;
@@ -15630,10 +15652,20 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   color: var(--clay-d-head-fg);
 }
 @media (max-width: 920px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
+  :root[data-ps-theme="clay"] .ps-modal:not(.is-sheet) > .ps-modal-header,
   :root[data-ps-theme="clay"] :is(.ps-share-modal, .ps-link-modal) > .ps-share-modal-head {
     margin: -12px -12px 10px;
     padding: 11px 12px;
   }
+  :root[data-ps-theme="clay"] .ps-budget-sheet.is-phone-fullscreen {
+    padding-top: 0;
+  }
+  :root[data-ps-theme="clay"] .ps-budget-sheet.is-phone-fullscreen > .ps-budget-sheet-top {
+    padding-top: calc(12px + env(safe-area-inset-top, 0px));
+  }
+}
+:root[data-ps-theme="clay"] .ps-modal.ps-wh-modal > .ps-modal-header {
+  margin-bottom: 0;
 }
 :root[data-ps-theme="clay"] .ps-canvas-share-dialog > .ps-canvas-share-title {
   margin: -16px -18px 2px;
@@ -15643,13 +15675,16 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   box-shadow: var(--clay-d-head-rim);
   color: var(--clay-d-head-fg);
 }
-:root[data-ps-theme="clay"] :is(.ps-budget-sheet > .ps-budget-sheet-top, .ps-moa-dialog > header) {
+:root[data-ps-theme="clay"] :is(.ps-budget-sheet > .ps-budget-sheet-top, .ps-moa-dialog > header, .ps-moa-dialog > .ps-moa-session-picker > .ps-panel-header) {
   background: var(--clay-d-head-bg);
   border-bottom: var(--clay-d-head-border);
   box-shadow: var(--clay-d-head-rim);
   color: var(--clay-d-head-fg);
 }
-:root[data-ps-theme="clay"] :is(.ps-modal-header .ps-modal-title, .ps-share-modal-head, .ps-canvas-share-title, .ps-budget-sheet-title, .ps-moa-dialog > header :is(h2, h3, strong, span:first-child)) {
+:root[data-ps-theme="clay"] .ps-moa-dialog > .ps-moa-session-picker > .ps-panel-header {
+  padding: 10px 14px;
+}
+:root[data-ps-theme="clay"] :is(.ps-modal-header .ps-modal-title, .ps-share-modal-head, .ps-canvas-share-title, .ps-budget-sheet-title, .ps-moa-dialog > header :is(h2, h3, strong, span:first-child), .ps-moa-dialog > .ps-moa-session-picker > .ps-panel-header .ps-panel-title) {
   color: var(--clay-d-head-fg);
   letter-spacing: 0.01em;
 }
@@ -15658,7 +15693,7 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
 }
 
 /* Header close buttons (preserve 44x44 phone touch targets by leaving min-width/min-height to base/phone rules) */
-:root[data-ps-theme="clay"] :is(.ps-modal-header .ps-modal-close, .ps-share-modal-head .ps-modal-close, .ps-canvas-share-title > .ps-mini-button, .ps-moa-dialog > header .ps-modal-close) {
+:root[data-ps-theme="clay"] :is(.ps-modal-header .ps-modal-close, .ps-share-modal-head .ps-modal-close, .ps-canvas-share-title > .ps-mini-button, .ps-moa-dialog > header > :is(.ps-modal-close, .ps-mini-button), .ps-moa-dialog > .ps-moa-session-picker > .ps-panel-header .ps-mini-button[aria-label="Close"]) {
   background: var(--clay-d-close-bg);
   border: 1px solid var(--clay-d-close-border);
   color: var(--clay-d-close-fg);
@@ -15666,7 +15701,7 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   font-weight: 600;
 }
 @media (hover: hover) and (pointer: fine) {
-  :root[data-ps-theme="clay"] :is(.ps-modal-header .ps-modal-close, .ps-share-modal-head .ps-modal-close, .ps-canvas-share-title > .ps-mini-button, .ps-moa-dialog > header .ps-modal-close):hover:not(:disabled) {
+  :root[data-ps-theme="clay"] :is(.ps-modal-header .ps-modal-close, .ps-share-modal-head .ps-modal-close, .ps-canvas-share-title > .ps-mini-button, .ps-moa-dialog > header > :is(.ps-modal-close, .ps-mini-button), .ps-moa-dialog > .ps-moa-session-picker > .ps-panel-header .ps-mini-button[aria-label="Close"]):hover:not(:disabled) {
     background: var(--clay-d-close-hover-bg);
     border-color: var(--clay-d-close-fg);
     color: var(--clay-d-close-fg);
@@ -15784,14 +15819,44 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
 }
 
 /* Dialog inputs, sandbox summary strip, and field labels (>= 3:1 border contrast; preserve invalid-field error borders) */
-:root[data-ps-theme="clay"] :is(.ps-modal-input, .ps-share-add-input, .ps-share-add-select, .ps-budget-input:not(.is-static), .ps-wf-dialog-body .ps-workflow-input, .ps-canvas-share-url):not(.is-invalid):not([aria-invalid="true"]) {
+:root[data-ps-theme="clay"] :is(
+  .ps-modal-input,
+  .ps-agent-picker-search,
+  .ps-admin-add__field input,
+  .ps-wh-input,
+  .ps-wh-select,
+  .ps-wh-textarea,
+  .ps-link-input,
+  .ps-share-add-input,
+  .ps-share-add-select,
+  .ps-budget-input:not(.is-static),
+  .ps-wf-dialog-body .ps-workflow-input,
+  .ps-canvas-share-url,
+  .ps-moa-dialog :is(input, select, textarea):not([type="checkbox"]):not([type="radio"]),
+  .ps-sandbox-field :is(input, select, textarea)
+):not(.is-invalid):not([aria-invalid="true"]) {
   background: #ffffff;
   border: 1px solid var(--clay-d-input-border);
   border-radius: 9px;
   color: var(--ps-modal-foreground);
   box-shadow: inset 0 1px 2px rgba(24, 20, 16, 0.04);
 }
-:root[data-ps-theme="clay"] :is(.ps-modal-input, .ps-share-add-input, .ps-share-add-select, .ps-budget-input:not(.is-static), .ps-wf-dialog-body .ps-workflow-input):not(.is-invalid):not([aria-invalid="true"]):focus {
+:root[data-ps-theme="clay"] :is(
+  .ps-modal-input,
+  .ps-agent-picker-search,
+  .ps-admin-add__field input,
+  .ps-wh-input,
+  .ps-wh-select,
+  .ps-wh-textarea,
+  .ps-link-input,
+  .ps-share-add-input,
+  .ps-share-add-select,
+  .ps-budget-input:not(.is-static),
+  .ps-wf-dialog-body .ps-workflow-input,
+  .ps-canvas-share-url,
+  .ps-moa-dialog :is(input, select, textarea):not([type="checkbox"]):not([type="radio"]),
+  .ps-sandbox-field :is(input, select, textarea)
+):not(.is-invalid):not([aria-invalid="true"]):focus {
   border-color: var(--clay-d-cta-bg);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--clay-d-cta-bg) 18%, transparent);
   outline: none;
@@ -15827,17 +15892,30 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   border-top: 1px solid var(--clay-d-foot-border);
 }
 @media (max-width: 920px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
+  :root[data-ps-theme="clay"] .ps-modal:not(.is-sheet) > :is(.ps-modal-footer, .ps-wf-dialog-foot, .ps-wh-modal-footer),
   :root[data-ps-theme="clay"] :is(.ps-share-modal, .ps-link-modal) > :is(.ps-modal-footer, .ps-manage-apply-bar.is-footer) {
     margin: 10px -12px -12px;
     padding: 10px 12px;
   }
 }
+:root[data-ps-theme="clay"] .ps-modal.ps-wh-modal > .ps-wh-modal-footer {
+  margin-top: 0;
+}
 :root[data-ps-theme="clay"] :is(.ps-budget-sheet > .ps-budget-sheet-foot, .ps-motd-dialog .ps-motd-footer) {
   background: var(--clay-d-foot-bg);
   border-top: 1px solid var(--clay-d-foot-border);
 }
+:root[data-ps-theme="clay"] .ps-motd-dialog .ps-motd-window {
+  color: #56615c;
+}
+:root[data-ps-theme="clay"] :is(.ps-moa-map-list button[aria-current], .ps-moa-dashboard-choice[aria-current="true"]) {
+  background: var(--ps-modal-selected-background);
+  color: var(--ps-modal-selected-foreground);
+  border-color: var(--ps-modal-selected-border);
+  box-shadow: inset 3.5px 0 0 var(--ps-modal-selected-border);
+}
 
-:root[data-ps-theme="clay"] :is(.ps-modal-button:not(.is-primary):not(.is-danger), :is(.ps-modal, .ps-share-modal, .ps-link-modal, .ps-canvas-share-dialog, .ps-budget-sheet) .ps-mini-button:not(.is-primary):not(.is-danger), .ps-ws-dialog .ps-ws-btn:not(.is-primary):not(.is-danger)) {
+:root[data-ps-theme="clay"] :is(.ps-modal-button:not(.is-primary):not(.is-danger), :is(.ps-modal, .ps-share-modal, .ps-link-modal, .ps-canvas-share-dialog, .ps-budget-sheet, .ps-moa-dialog) .ps-mini-button:not(.is-primary):not(.is-danger):not([aria-label="Close"]), .ps-ws-dialog .ps-ws-btn:not(.is-primary):not(.is-danger)) {
   background: var(--clay-d-btn-bg);
   border: 1px solid var(--clay-d-btn-border);
   color: var(--clay-d-btn-fg);
@@ -15846,13 +15924,13 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   box-shadow: 0 1px 2px rgba(24, 20, 16, 0.05);
 }
 @media (hover: hover) and (pointer: fine) {
-  :root[data-ps-theme="clay"] :is(.ps-modal-button:not(.is-primary):not(.is-danger), :is(.ps-modal, .ps-share-modal, .ps-link-modal, .ps-canvas-share-dialog, .ps-budget-sheet) .ps-mini-button:not(.is-primary):not(.is-danger), .ps-ws-dialog .ps-ws-btn:not(.is-primary):not(.is-danger)):hover:not(:disabled) {
+  :root[data-ps-theme="clay"] :is(.ps-modal-button:not(.is-primary):not(.is-danger), :is(.ps-modal, .ps-share-modal, .ps-link-modal, .ps-canvas-share-dialog, .ps-budget-sheet, .ps-moa-dialog) .ps-mini-button:not(.is-primary):not(.is-danger):not([aria-label="Close"]), .ps-ws-dialog .ps-ws-btn:not(.is-primary):not(.is-danger)):hover:not(:disabled) {
     background: var(--clay-d-btn-hover-bg);
     border-color: var(--clay-d-btn-hover-border);
     color: var(--clay-d-btn-fg);
   }
 }
-:root[data-ps-theme="clay"] :is(.ps-modal-button.is-primary, :is(.ps-modal, .ps-share-modal, .ps-link-modal, .ps-canvas-share-dialog, .ps-budget-sheet) :is(.ps-primary-button, .ps-mini-button.is-primary), .ps-motd-dialog .ps-motd-button, .ps-ws-dialog .ps-ws-btn.is-primary) {
+:root[data-ps-theme="clay"] :is(.ps-modal-button.is-primary, :is(.ps-modal, .ps-share-modal, .ps-link-modal, .ps-canvas-share-dialog, .ps-budget-sheet, .ps-moa-dialog) :is(.ps-primary-button, .ps-mini-button.is-primary), .ps-motd-dialog .ps-motd-button, .ps-ws-dialog .ps-ws-btn.is-primary) {
   background: var(--clay-d-cta-bg);
   border: 1px solid var(--clay-d-cta-border);
   color: var(--clay-d-cta-fg);
@@ -15861,7 +15939,7 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   box-shadow: 0 1px 3px rgba(24, 18, 14, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 @media (hover: hover) and (pointer: fine) {
-  :root[data-ps-theme="clay"] :is(.ps-modal-button.is-primary, :is(.ps-modal, .ps-share-modal, .ps-link-modal, .ps-canvas-share-dialog, .ps-budget-sheet) :is(.ps-primary-button, .ps-mini-button.is-primary), .ps-motd-dialog .ps-motd-button, .ps-ws-dialog .ps-ws-btn.is-primary):hover:not(:disabled) {
+  :root[data-ps-theme="clay"] :is(.ps-modal-button.is-primary, :is(.ps-modal, .ps-share-modal, .ps-link-modal, .ps-canvas-share-dialog, .ps-budget-sheet, .ps-moa-dialog) :is(.ps-primary-button, .ps-mini-button.is-primary), .ps-motd-dialog .ps-motd-button, .ps-ws-dialog .ps-ws-btn.is-primary):hover:not(:disabled) {
     background: var(--clay-d-cta-hover-bg);
     border-color: var(--clay-d-cta-hover-bg);
     color: var(--clay-d-cta-fg);
@@ -17093,13 +17171,21 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
   border-radius: 0;
   box-shadow: none;
 }
-:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-panel:not(.ps-chat-focus-pane) {
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) :is(.ps-panel:not(.ps-chat-focus-pane), .ps-artifact-pane) {
   border-width: 0;
   border-style: none;
   border-radius: 0;
   box-shadow: none;
 }
-:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-panel.is-focused:not(.ps-chat-focus-pane) {
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-admin-console {
+  margin: 0;
+  border-width: 0;
+  border-style: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-panel.is-focused:not(.ps-chat-focus-pane),
+:root[data-ps-theme="horizon-dawn"] .ps-workspace-grid .ps-panel.is-focused:not(.ps-chat-focus-pane) {
   border-width: 0;
   border-style: none;
   border-color: var(--ps-accent);
@@ -17107,6 +17193,15 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 }
 :root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-panel.is-focused > .ps-panel-header {
   box-shadow: none;
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-workspace-grid :is(.ps-column-resizer, .ps-row-resizer) {
+  background: var(--ps-control-border, var(--ps-border));
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-workspace-grid :is(.ps-column-resizer, .ps-row-resizer):is(:hover, :focus-visible, .is-dragging) {
+  background: var(--ps-accent);
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-session-sort-controls button:focus-visible {
+  outline-color: var(--ps-accent);
 }
 :root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-toolbar.is-mobile {
   padding: 4px 8px;
@@ -17122,17 +17217,20 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
   border-top: 0;
   border-bottom: 0;
   border-left: 0;
-  border-right: 1px solid var(--ps-border);
+  border-right: 1px solid var(--ps-control-border, var(--ps-border));
 }
 :root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-chat-focus-rail {
   border-width: 0 0 1px 0;
   border-radius: 0;
 }
-:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-admin-workspace {
-  border-top: 0;
-}
 :root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) :is(.ps-panel-header, .ps-workflow-side-bar) {
   border-bottom-color: transparent;
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-moa-dialog > .ps-moa-session-picker > .ps-panel-header {
+  border-bottom-color: var(--ps-border);
+}
+:root[data-ps-theme="clay"] .ps-moa-dialog > .ps-moa-session-picker > .ps-panel-header {
+  border-bottom: var(--clay-d-head-border);
 }
 :root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) :is(.ps-session-find-controls, .ps-session-detail-box, .ps-chat-composer) {
   border-top-color: transparent;

@@ -122,16 +122,21 @@ test("horizon-dawn: medium and 60-char names clip cleanly before Orion's stars a
             try {
                 const geom = await page.evaluate(() => {
                     const header = document.querySelector(".portal-header").getBoundingClientRect();
+                    const kicker = document.querySelector(".portal-header-kicker");
                     const name = document.querySelector(".portal-header-name").getBoundingClientRect();
                     // orion-phone.svg (width 120, stars x=46..74.3) scaled to 66x55 at right 78px:
                     // tile spans [header.right - 144, header.right - 78]; stars span [header.right - 118.7, header.right - 103.1].
                     const firstStarLeft = header.right - 118.7;
                     return {
+                        kickerClipped: kicker.scrollWidth > kicker.clientWidth,
                         nameRight: name.right,
                         firstStarLeft,
                         scrollWidth: document.documentElement.scrollWidth,
                     };
                 });
+                if (displayName === "(*) Bob") {
+                    expect(geom.kickerClipped).toBe(false);
+                }
                 expect(geom.nameRight).toBeLessThanOrEqual(geom.firstStarLeft - 2);
                 expect(geom.scrollWidth).toBeLessThanOrEqual(width);
             } finally {
@@ -386,5 +391,115 @@ test("horizon-dawn: auth-disabled at 340px and stale-build reload pill on phone 
             await context.close();
         }
     }
+
+    // 3. Horizon Dawn with default "PilotSwarm" brand + "Bob Baker" at 340x740 & 390x844:
+    // brand stays unclipped, and both Settings cog & Sign-out expose non-overlapping 44px-tall hit targets.
+    for (const width of [340, 390]) {
+        const { context, page } = await openPhonePortal(browser, {
+            themeId: "horizon-dawn",
+            width,
+            admin: false,
+            brandTitle: "PilotSwarm",
+            persona: { id: "bob", displayName: "Bob Baker", email: "bob@example.com" },
+        });
+        try {
+            const check = await page.evaluate(() => {
+                const kicker = document.querySelector(".portal-header-kicker");
+                const cog = document.querySelector("[data-mobile-settings]");
+                const signOut = document.querySelector('.portal-header-user > button[aria-label="Sign out"]');
+                const cogRect = cog.getBoundingClientRect();
+                const signOutRect = signOut.getBoundingClientRect();
+                const cogCx = cogRect.left + cogRect.width / 2;
+                const signOutCx = signOutRect.left + signOutRect.width / 2;
+                return {
+                    kickerText: kicker.textContent,
+                    kickerClipped: kicker.scrollWidth > kicker.clientWidth,
+                    gap: Math.round(signOutRect.left - cogRect.right),
+                    cogHitRightEdge: document.elementFromPoint(cogCx + 20, cogRect.top + 40)?.closest("[data-mobile-settings]") === cog,
+                    signOutHitLeftEdge: document.elementFromPoint(signOutRect.left + 1, signOutRect.top + 40)?.closest('button[aria-label="Sign out"]') === signOut,
+                    signOutHitRightMargin: document.elementFromPoint(signOutRect.right + 6, signOutRect.top + 40)?.closest('button[aria-label="Sign out"]') === signOut,
+                    signOutHitBottom: document.elementFromPoint(signOutCx, signOutRect.top + 42)?.closest('button[aria-label="Sign out"]') === signOut,
+                    scrollWidth: document.documentElement.scrollWidth,
+                };
+            });
+            expect(check.kickerText).toBe("PilotSwarm");
+            expect(check.kickerClipped).toBe(false);
+            expect(check.gap).toBe(8);
+            expect(check.cogHitRightEdge).toBe(true);
+            expect(check.signOutHitLeftEdge).toBe(true);
+            expect(check.signOutHitRightMargin).toBe(true);
+            expect(check.signOutHitBottom).toBe(true);
+            expect(check.scrollWidth).toBeLessThanOrEqual(width);
+        } finally {
+            await context.close();
+        }
+    }
 });
+
+test("Option C desktop flush resets: Admin Console fits viewport without 8px bottom clipping, right-hand Canvas/Workflow pane is borderless, and Horizon Dawn drops focused pane shadow", async ({ browser }) => {
+    for (const themeId of ["clay", "horizon-dawn"]) {
+        const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, isMobile: false, hasTouch: false });
+        const page = await context.newPage();
+        try {
+            await page.emulateMedia({ reducedMotion: "reduce" });
+            await page.route("**/api/v1/**", (route) => {
+                const path = new URL(route.request().url()).pathname;
+                if (path.endsWith("/me/profile")) {
+                    return route.fulfill({ json: { ok: true, result: { isAdmin: true, profileSettings: { themeId } } } });
+                }
+                if (path.endsWith("/me/profile/settings")) {
+                    return route.fulfill({ json: { ok: true, result: { profileSettings: { themeId } } } });
+                }
+                return route.fallback();
+            });
+            await page.goto(`http://127.0.0.1:${stub.port}/?session=11111110-2222-3333-4444-555555555550`, { waitUntil: "networkidle" });
+            await expect(page.locator("html")).toHaveAttribute("data-ps-theme", themeId);
+
+            // 1. Focused workspace pane has 0px border and no box-shadow (including Horizon Dawn).
+            const chatPane = page.locator(".ps-workspace-grid .ps-chat-panel");
+            await chatPane.click({ position: { x: 40, y: 40 } });
+            const paneStyle = await page.locator(".ps-workspace-grid .ps-panel.is-focused").first().evaluate((el) => {
+                const cs = getComputedStyle(el);
+                return { borderTopWidth: cs.borderTopWidth, borderRadius: cs.borderTopLeftRadius, boxShadow: cs.boxShadow };
+            });
+            expect(paneStyle.borderTopWidth).toBe("0px");
+            expect(paneStyle.borderRadius).toBe("0px");
+            expect(paneStyle.boxShadow).toBe("none");
+
+            // 2. Open right-hand Workflow/Canvas pane (.ps-artifact-pane) and verify 0px border & radius.
+            const wfToggle = page.getByRole("button", { name: /Workflow|Canvas/i }).first();
+            if (await wfToggle.count() > 0) {
+                await wfToggle.click();
+                const art = page.locator(".ps-artifact-pane").first();
+                if (await art.count() > 0) {
+                    const artStyle = await art.evaluate((el) => {
+                        const cs = getComputedStyle(el);
+                        return { borderTopWidth: cs.borderTopWidth, borderRadius: cs.borderTopLeftRadius };
+                    });
+                    expect(artStyle.borderTopWidth).toBe("0px");
+                    expect(artStyle.borderRadius).toBe("0px");
+                }
+            }
+
+            // 3. Open Admin Console / Settings on desktop and verify 0px margin/border and bottom <= 900 (no 8px bottom cut-off).
+            const adminBtn = page.getByRole("button", { name: /Admin Console|Settings/i }).first();
+            await adminBtn.click();
+            const consoleEl = page.locator(".ps-admin-console").first();
+            await expect(consoleEl).toBeVisible();
+            const consoleGeom = await consoleEl.evaluate((el) => {
+                const cs = getComputedStyle(el);
+                const r = el.getBoundingClientRect();
+                return { marginTop: cs.marginTop, borderTopWidth: cs.borderTopWidth, borderRadius: cs.borderTopLeftRadius, bottom: r.bottom };
+            });
+            expect(consoleGeom.marginTop).toBe("0px");
+            expect(consoleGeom.borderTopWidth).toBe("0px");
+            expect(consoleGeom.borderRadius).toBe("0px");
+            expect(consoleGeom.bottom).toBeLessThanOrEqual(900.5);
+        } finally {
+            await context.close();
+        }
+    }
+});
+
+
 
