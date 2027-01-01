@@ -33,6 +33,9 @@ import {
     materializeManagedAdoptionSnapshot,
     sweepManagedAdoptionSnapshots,
 } from "../../dist/workspace-repo-agents.js";
+import { dropInheritedGitConfig } from "../helpers/git-fixture.mjs";
+
+dropInheritedGitConfig();
 
 const linuxOnly = process.platform !== "linux" && "strict reads, snapshot permissions and sandbox checkouts need Linux";
 

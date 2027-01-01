@@ -12,10 +12,12 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createGitFixture } from "../helpers/git-fixture.mjs";
+import { createGitFixture, dropInheritedGitConfig } from "../helpers/git-fixture.mjs";
 import { MARKER_FILE, createRepoService } from "../../examples/repo-workspaces/repo-service.mjs";
 import { createRepoWorkspaceProvider } from "../../examples/repo-workspaces/provider.mjs";
 import { describeWorkspaceForSandbox, releaseWorkspaceForSandbox, retainWorkspaceForSandbox } from "../../dist/index.js";
+
+dropInheritedGitConfig();
 
 const linuxOnly = process.platform !== "linux" && "sandbox checkouts need Linux";
 const OWNER = { provider: "idp", subject: "user-ana", displayName: "Ana" };

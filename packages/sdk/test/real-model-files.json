@@ -41,6 +41,7 @@
     "test/local/system-agents.test.js",
     "test/local/terminal-child-status.test.js",
     "test/local/token-manager-new-sessions.test.js",
+    "test/local/tools-sandbox-sdk-v2-real-model.test.js",
     "test/local/transcript-selection.test.js",
     "test/local/turn-control-management.test.js",
     "test/local/wait-content-leak.test.js",
