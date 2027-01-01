@@ -300,8 +300,9 @@ data or reveals anyone else's grouping.
 | searchFacts | `POST /api/v1/facts/search` | query (body), opts (body) | Retrieval over facts (lexical \| semantic \| hybrid). [enhanced] |
 | similarFacts | `POST /api/v1/facts/similar` | scopeKey (body), opts (body) | Semantic nearest-neighbours of a known fact. [enhanced] |
 | getEmbedderStatus | `GET /api/v1/facts/embedder` | — | Durable embedder status. [enhanced] |
-| startFactsEmbedder **[admin]** | `POST /api/v1/facts/embedder/start` | intervalSeconds (body), batch (body) | Start the durable embedder loop. [enhanced, admin] |
-| stopFactsEmbedder **[admin]** | `POST /api/v1/facts/embedder/stop` | reason (body) | Stop the durable embedder loop. [enhanced, admin] |
+| startFactsEmbedder **[admin]** | `POST /api/v1/facts/embedder/start` | intervalSeconds (body), batch (body) | Start the durable embedder loops. [enhanced, admin] |
+| stopFactsEmbedder **[admin]** | `POST /api/v1/facts/embedder/stop` | reason (body) | Stop the durable embedder loops. [enhanced, admin] |
+| requeueEmbedFailures **[admin]** | `POST /api/v1/facts/embedder/requeue` | codes (body) | Put facts whose embedding failed back in the embed queue; optional error codes. [enhanced, admin] |
 | forcePurgeFacts **[admin]** | `POST /api/v1/facts/purge` | input (body) | Force-purge soft-deleted facts (ForcePurgeFactsInput). [admin] |
 
 ### Graph

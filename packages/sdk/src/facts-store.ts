@@ -297,8 +297,19 @@ export interface ScoredFact extends FactRecord {
 
 export interface SearchResult {
     count: number;
+    /** The mode the caller asked for (see `degraded` for what actually ran). */
     mode: SearchMode;
     facts: ScoredFact[];
+    /**
+     * Present when an embedder is configured but the query could not be
+     * embedded, so the semantic signal was dropped and the hits are lexical.
+     */
+    degraded?: SearchDegraded;
+}
+
+export interface SearchDegraded {
+    reason: "embedding_failed";
+    effectiveMode: "lexical";
 }
 
 export interface EmbedderStatus {
@@ -306,6 +317,66 @@ export interface EmbedderStatus {
     instanceId?: string;
     status?: string;
     loops?: EmbedderLoopStatus[];
+    /** While set and in the future, both loops skip provider calls (rate limit, auth or transport failure). */
+    pausedUntil?: string | null;
+    consecutiveFailures?: number;
+    /** Reduced batch size after ambiguous batch failures; null when the configured batch is in use. */
+    batchLimit?: number | null;
+    lastError?: EmbedderLastError | null;
+    lastSuccessAt?: string | null;
+    /** Live facts waiting for a first or refreshed embedding. */
+    pending?: number;
+    /** Live facts in the single-row retry lane. */
+    retryQueued?: number;
+    /** Live facts with a terminal embedding error, by `last_embed_error` code. */
+    failed?: Record<string, number>;
+    /**
+     * Set only while the loops run: true when an older embedder workflow
+     * started them. `startEmbedder()` restarts them on the current one.
+     */
+    workflowUpgradeRequired?: boolean;
+    /**
+     * Set only while the loops run: whether they keep looping after a failed
+     * pass. False on a pg_durable without `df.loop(..., continue_on_failure)`.
+     */
+    continueOnFailure?: boolean;
+    /** Which embedder the stored configuration selects. */
+    provider?: "http" | "managed";
+    /**
+     * Managed mode: why the database cannot embed with the configured alias
+     * (missing `ai.embed`, unregistered alias, dimension mismatch). Search
+     * falls back to lexical while it is set; null when the check passed.
+     */
+    configError?: string | null;
+    /** Managed mode: tokens charged against the budget in the last 60 seconds. */
+    tokensLastMinute?: number;
+    /** Managed mode: the tokens-per-minute budget the loop paces against. */
+    tpmBudget?: number;
+    /** Managed mode: the catalog check that `configureEmbedder` ran. */
+    check?: EmbedderConfigCheck;
+}
+
+/** Result of the managed embedder's configure-time check. */
+export interface EmbedderConfigCheck {
+    ok: boolean;
+    /** The database has the managed embedding function (HorizonDB: `ai.embed(text[])`). */
+    managedEmbedAvailable: boolean;
+    /** The alias is in the model registry; null when the registry cannot be read. */
+    aliasRegistered: boolean | null;
+    /** Dimension of the embedding column. */
+    columnDim: number | null;
+    /** Embedded facts whose model label differs and will therefore be re-embedded. */
+    relabelRows: number;
+    /** Outcome of the optional live call; null when it was not requested. */
+    verified: boolean | null;
+    errors: string[];
+}
+
+export interface EmbedderLastError {
+    code: number;
+    label: string;
+    at: string | null;
+    detail: string | null;
 }
 
 export interface EmbedderLoopStatus {
@@ -316,8 +387,10 @@ export interface EmbedderLoopStatus {
     status?: string;
 }
 
-/** OpenAI/Azure-OpenAI-compatible embeddings endpoint (database-agnostic). */
-export interface EmbeddingEndpointConfig {
+/** OpenAI/Azure-OpenAI-compatible embeddings endpoint called over HTTP (database-agnostic). */
+export interface HttpEmbeddingEndpointConfig {
+    /** Omitted or "http". */
+    provider?: "http";
     url: string;
     model: string;
     dim: number;
@@ -329,11 +402,39 @@ export interface EmbeddingEndpointConfig {
     timeoutMs?: number;
 }
 
+/**
+ * Keyless embeddings computed inside the database through a managed model
+ * alias (HorizonDB AI model management, `ai.embed`). The database holds the
+ * model credentials, so there is no URL or key.
+ */
+export interface ManagedEmbeddingEndpointConfig {
+    provider: "managed";
+    /** Model-registry alias, for example "default-embedding". */
+    alias: string;
+    /** Model label stored with each vector. Facts embedded under another label are re-embedded. */
+    model: string;
+    /** Vector dimension; must match the embedding column. */
+    dim: number;
+    /** Tokens per minute the embed loops may spend (default 60000). */
+    tpmBudget?: number;
+}
+
+export type EmbeddingEndpointConfig = HttpEmbeddingEndpointConfig | ManagedEmbeddingEndpointConfig;
+
+/** Does this endpoint select the keyless in-database (managed) embedder? */
+export function isManagedEmbeddingConfig(
+    config: EmbeddingEndpointConfig | null | undefined,
+): config is ManagedEmbeddingEndpointConfig {
+    return config?.provider === "managed";
+}
+
 /** Capability descriptor advertised by an EnhancedFactStore. Graph is NOT here
  * — it is the separate `graphStore` injection (enhancedfactstore 07 D2). */
 export interface FactsCapabilities {
     search: boolean;
     embedder: boolean;
+    /** `configureEmbedder` accepts `provider: "managed"`. Absent means http only. */
+    managedEmbedder?: boolean;
 }
 
 /**
@@ -352,14 +453,24 @@ export interface EnhancedFactStore extends FactStore {
      * existing-but-inaccessible anchor returns empty (≡ unknown key). */
     similarFacts(scopeKey: string, opts?: SimilarOpts, access?: AccessContext): Promise<SearchResult>;
 
-    /** Record/replace the embedding endpoint; restarts a running loop. */
-    configureEmbedder(endpoint: EmbeddingEndpointConfig, opts?: { restartIfRunning?: boolean }): Promise<EmbedderStatus>;
+    /**
+     * Record/replace the embedding endpoint; restarts a running loop. In
+     * managed mode `verify` adds one live embedding call to the catalog check.
+     */
+    configureEmbedder(endpoint: EmbeddingEndpointConfig, opts?: { restartIfRunning?: boolean; verify?: boolean }): Promise<EmbedderStatus>;
     /** Start the durable batch and single-row retry loops. Idempotent. */
     startEmbedder(opts?: { intervalSeconds?: number; batch?: number }): Promise<EmbedderStatus>;
     /** Cancel the durable batch/retry loops. No-op if already stopped. */
     stopEmbedder(reason?: string): Promise<EmbedderStatus>;
     /** Current lifecycle state. */
     embedderStatus(): Promise<EmbedderStatus>;
+    /**
+     * Put facts with a failed embedding back in the batch queue. Default codes:
+     * every retryable code and 1001; 1400 and the retry lane (-1) only when
+     * named. Does not change etag or crawl state, and does not end an endpoint
+     * pause. Optional: older providers lack it.
+     */
+    requeueEmbedFailures?(opts?: { codes?: number[] }): Promise<{ requeued: number }>;
 }
 
 /**

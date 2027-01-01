@@ -103,11 +103,17 @@ HORIZON_FACTS_SCHEMA=horizon_facts
 HORIZON_GRAPH_DATABASE_URL=postgres://<user>:<pass>@<horizon-host>:5432/<db>?sslmode=require
 HORIZON_GRAPH_SCHEMA=horizon_graph
 
-# Optional durable embed loop
-HORIZON_EMBED_ENDPOINT=
+# Optional durable embed loop (http: an embeddings endpoint and key)
+HORIZON_EMBED_URL=
 HORIZON_EMBED_MODEL=text-embedding-3-small
 HORIZON_EMBED_DIM=1536
 HORIZON_EMBED_API_KEY=
+# ...or keyless: HorizonDB embeds through ai.embed() and a model-registry
+# alias (AI model management enabled on the cluster). URL/key are ignored, and
+# MODEL/DIM default to text-embedding-3-small/1536 for the default alias.
+# HORIZON_EMBED_PROVIDER=managed
+# HORIZON_EMBED_ALIAS=default-embedding
+# HORIZON_EMBED_TPM_BUDGET=60000
 ```
 
 The facts and graph schemas must be distinct when they share one HorizonDB

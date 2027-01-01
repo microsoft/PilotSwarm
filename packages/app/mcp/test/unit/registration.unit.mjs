@@ -41,6 +41,7 @@ function mockEnhancedFacts() {
         async embedderStatus() { return { running: false }; },
         async startEmbedder() { return { running: true }; },
         async stopEmbedder() { return { running: false }; },
+        async requeueEmbedFailures(opts) { return { requeued: opts?.codes?.length ?? 3 }; },
     };
 }
 
@@ -119,7 +120,7 @@ async function callTool(ctx, name, args) {
 // ── Assertions ──────────────────────────────────────────────────────────────
 
 const ENHANCED_TOOLS = ["search_facts", "similar_facts", "embedder_status"];
-const EMBEDDER_ADMIN = ["start_embedder", "stop_embedder"];
+const EMBEDDER_ADMIN = ["start_embedder", "stop_embedder", "requeue_embed_failures"];
 const GRAPH_TOOLS = [
     "graph_search_nodes", "graph_search_edges", "graph_neighbourhood", "graph_stats",
     "graph_upsert_node", "graph_upsert_edge", "graph_delete_node", "graph_delete_edge",
@@ -269,6 +270,50 @@ async function main() {
             && payload.details?.version === "1.0.64"
             && payload.details?.archiveBranch === "waldemort/archive-tui-and-legacy-orchestrations"
             && payload.details?.buildGuide === "docs/developer/legacy-orchestration-build.md");
+    }
+
+    // 6c. requeue_embed_failures forwards optional codes; omitting them uses the store default.
+    {
+        const ctx = makeCtx({ enhanced: true, admin: true });
+        const calls = [];
+        ctx.enhancedFacts.requeueEmbedFailures = async (opts) => { calls.push(opts); return { requeued: 2 }; };
+        const withCodes = JSON.parse((await callTool(ctx, "requeue_embed_failures", { codes: [1429, 1500] })).content[0].text);
+        const bare = JSON.parse((await callTool(ctx, "requeue_embed_failures", {})).content[0].text);
+        record("requeue_embed_failures forwards codes",
+            withCodes.requeued === 2 && calls[0]?.codes?.join(",") === "1429,1500");
+        record("requeue_embed_failures without codes uses the store default",
+            bare.requeued === 2 && calls[1]?.codes === undefined);
+    }
+
+    // 6d. embedder_status keeps the provider error text for admins only; codes and counts stay visible.
+    {
+        const status = () => ({
+            running: true,
+            failed: { 1400: 2 },
+            lastError: { code: 1401, label: "provider_auth_failed", at: "2026-12-16T00:00:00.000Z", detail: "401 Unauthorized: key rejected" },
+            configError: "ai.embed XX000: Unauthorized: key rejected",
+        });
+        const userCtx = makeCtx({ enhanced: true, admin: false });
+        userCtx.enhancedFacts.embedderStatus = async () => status();
+        const adminCtx = makeCtx({ enhanced: true, admin: true });
+        adminCtx.enhancedFacts.embedderStatus = async () => status();
+        const asUser = JSON.parse((await callTool(userCtx, "embedder_status", {})).content[0].text);
+        const asAdmin = JSON.parse((await callTool(adminCtx, "embedder_status", {})).content[0].text);
+        record("embedder_status hides lastError.detail from non-admins",
+            asUser.lastError?.detail === null && asUser.lastError?.code === 1401 && asUser.failed?.["1400"] === 2);
+        record("embedder_status keeps lastError.detail for admins",
+            asAdmin.lastError?.detail === "401 Unauthorized: key rejected");
+        record("embedder_status hides configError text from non-admins",
+            typeof asUser.configError === "string" && !/ai\.embed|Unauthorized/.test(asUser.configError));
+        record("embedder_status keeps configError for admins",
+            asAdmin.configError === "ai.embed XX000: Unauthorized: key rejected");
+
+        const configOnly = makeCtx({ enhanced: true, admin: false });
+        configOnly.enhancedFacts.embedderStatus = async () => ({ running: false, lastError: null, configError: "model alias x is not registered" });
+        const asUserConfigOnly = JSON.parse((await callTool(configOnly, "embedder_status", {})).content[0].text);
+        record("embedder_status hides configError without a lastError",
+            asUserConfigOnly.lastError === null && typeof asUserConfigOnly.configError === "string"
+                && !/alias x/.test(asUserConfigOnly.configError));
     }
 
     // 7. Task 4: Direct-mode createDirectArtifactStore falls back to filesystem and fails fast on broken blob config.

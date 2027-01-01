@@ -6,6 +6,22 @@ This version-controlled log records prompt behavior changes that affect shipped
 PilotSwarm agents. Model-specific compatibility measurements remain in
 `docs/models/` when a formal evaluation sweep is run.
 
+## 2026-12-16 — Embedder failures, requeue and degraded search
+
+- **Agents:** `facts-manager` `1.9.0` to `1.10.0`; Horizon Harvester sample
+  `librarian` `1.1.0` to `1.2.0`.
+- **Model tested:** none; the change describes new tool behavior (#408).
+- **Observed behavior:** the Facts Manager prompt described a `failures`
+  action that `manage_embedder` never had, and neither prompt said what a
+  `degraded` search result means.
+- **Expected behavior:** the Facts Manager reads the pause, last error and
+  per-code counts from `status`, uses `requeue_failed` after an endpoint fix
+  (knowing it does not end a pause), and leaves endpoint failures to recover
+  on their own. The librarian treats a `degraded` result as lexical-only hits
+  and says when an answer may be incomplete.
+- **Validation:** prompt contract and tool-gating suites only; no live model
+  test.
+
 ## 2026-11-24 — Background shells end with the session's warm state
 
 - **Agent:** `default` (base v1) `1.24.0` to `1.25.0`, and the base v2 prompt.

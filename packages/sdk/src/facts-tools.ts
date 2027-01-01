@@ -1,7 +1,8 @@
 import { defineTool } from "@github/copilot-sdk";
 import type { Tool } from "@github/copilot-sdk";
 import { createHash } from "node:crypto";
-import type { EnhancedFactStore, FactStore } from "./facts-store.js";
+import type { EmbeddingEndpointConfig, EnhancedFactStore, FactStore } from "./facts-store.js";
+import { DEFAULT_MANAGED_EMBED_ALIAS } from "./embedding-env.js";
 import type { ArtifactStore } from "./session-store.js";
 import { isOwnerOnlyArtifact } from "../api/src/session-authz.js";
 import { ARTIFACT_OWNER_ONLY, ownerOnlyArtifactMessage } from "./artifact-tools.js";
@@ -1013,7 +1014,8 @@ export function createFactTools(opts: {
                 "than read_facts, which only matches literal keys. Mode selection is independent of graph namespace " +
                 "discovery: semantic = natural-language questions; hybrid = a one-shot recheck when semantic hits " +
                 "are weak; lexical = exact identifiers, error codes, proper nouns, quoted phrases, or single exact terms. " +
-                "If a namespace is already known, pass it here. Returned scopeKey values can seed graph_search_nodes.",
+                "If a namespace is already known, pass it here. Returned scopeKey values can seed graph_search_nodes. " +
+                "A result with `degraded` means the query could not be embedded, so its hits are lexical only.",
             parameters: {
                 type: "object" as const,
                 properties: {
@@ -1040,6 +1042,7 @@ export function createFactTools(opts: {
                     limit: a.limit ?? 20,
                     resultCount: Number(result?.count ?? result?.facts?.length ?? 0),
                     durationMs: Date.now() - startedAt,
+                    ...(result?.degraded ? { degraded: result.degraded.reason } : {}),
                 });
                 return result;
             },
@@ -1125,6 +1128,7 @@ export function createFactTools(opts: {
                             const v = typeof f.value === "string" ? safeParse(f.value) : f.value;
                             return { key: f.key, name: v?.name ?? f.key, description: v?.description ?? "", score: f.score };
                         }),
+                        ...(res.degraded ? { degraded: res.degraded } : {}),
                     };
                     recordRetrievalEvent(ctx?.sessionId, "skills.searched", {
                         operation: "search_skills",
@@ -1134,6 +1138,7 @@ export function createFactTools(opts: {
                         limit: a.limit ?? 8,
                         resultCount: Number(out.count ?? 0),
                         durationMs: Date.now() - startedAt,
+                        ...(res.degraded ? { degraded: res.degraded.reason } : {}),
                     });
                     return out;
                 },
@@ -1155,23 +1160,48 @@ export function createFactTools(opts: {
         enhancedFactStore.capabilities.embedder &&
         agentIdentity === FACTS_MANAGER_AGENT_ID
     ) {
+        // Managed mode is offered only by stores that advertise it; any other
+        // store sees the http-only schema and a managed configure is refused.
+        const managedEmbedder = enhancedFactStore.capabilities.managedEmbedder === true;
+        const managedEndpointProps = managedEmbedder ? {
+            alias: { type: "string", description: "managed only: model-registry alias (default 'default-embedding')." },
+            tpmBudget: {
+                type: "number",
+                maximum: 2_147_483_647,
+                description: "managed only: tokens per minute the loops may spend (default 60000).",
+            },
+        } : {};
+        const managedToolProps = managedEmbedder ? {
+            verify: {
+                type: "boolean",
+                description: "configure only, managed: also make one live embedding call to prove the alias works.",
+            },
+        } : {};
         enhancedTools.push(defineTool("manage_embedder", {
             description:
                 "Inspect and control the durable embedding loop that powers semantic/hybrid facts_search and " +
                 "facts_similar. This is a SHARED, fleet-wide resource (one loop per facts schema) — changes affect " +
-                "all agents and all sessions, so use it deliberately. Actions: 'status' (current running state — " +
-                "always safe), 'start' (idempotently ensure the loop is running; optionally tune batch size / poll " +
+                "all agents and all sessions, so use it deliberately. Actions: 'status' (running state, any pause " +
+                "after a provider failure with the last error, and pending/retry/failed counts — always safe), " +
+                "'start' (idempotently ensure the loop is running; optionally tune batch size / poll " +
                 "interval), 'stop' (halt embedding fleet-wide — semantic search degrades to lexical until restarted), " +
+                "'requeue_failed' (put facts whose embedding failed back in the queue; by default every retryable " +
+                "code and 1001, while 1400 and the retry lane -1 need `codes`; it does not end a pause), " +
                 "'configure' (replace the embedding endpoint; rejects a model whose vector dimension differs from the " +
-                "column, since that needs a schema migration + full re-embed). Prefer 'status' first; only 'stop' when " +
+                "column, since that needs a schema migration + full re-embed" +
+                (managedEmbedder
+                    ? "; `endpoint.provider: 'managed'` selects keyless in-database embeddings through a " +
+                      "model-registry alias, and `verify: true` adds one live embedding call to its check). "
+                    : "). ") +
+                "Prefer 'status' first; only 'stop' when " +
                 "an operator explicitly asks, because new and updated facts stop getting embeddings while it is stopped.",
             parameters: {
                 type: "object" as const,
                 properties: {
                     action: {
                         type: "string",
-                        enum: ["status", "start", "stop", "configure"],
-                        description: "status = read-only; start/stop = lifecycle; configure = replace endpoint.",
+                        enum: ["status", "start", "stop", "requeue_failed", "configure"],
+                        description: "status = read-only; start/stop = lifecycle; requeue_failed = retry failed rows; configure = replace endpoint.",
                     },
                     intervalSeconds: {
                         type: "number",
@@ -1185,30 +1215,55 @@ export function createFactTools(opts: {
                         type: "string",
                         description: "stop only: human-readable reason recorded for the cancellation.",
                     },
+                    codes: {
+                        type: "array",
+                        items: { type: "integer" },
+                        description:
+                            "requeue_failed only: last_embed_error codes to requeue, for example [1429, 1500]. " +
+                            "Omit for the default set; 1400 (rejected input) and -1 (the retry lane) are only requeued when named.",
+                    },
                     endpoint: {
                         type: "object",
                         description:
-                            "configure only: OpenAI/Azure-compatible embeddings endpoint. `dim` MUST match the " +
-                            "column dimension fixed at migration time.",
+                            "configure only: an OpenAI/Azure-compatible embeddings endpoint (`url`, `model`, `dim`)" +
+                            (managedEmbedder
+                                ? ", or `provider: 'managed'` with `alias`, `model`, `dim` for keyless in-database embeddings. "
+                                : ". ") +
+                            "`dim` MUST match the column dimension fixed at migration time.",
                         properties: {
-                            url: { type: "string", description: "Embeddings endpoint URL." },
-                            model: { type: "string", description: "Model / deployment name." },
+                            provider: {
+                                type: "string",
+                                enum: managedEmbedder ? ["http", "managed"] : ["http"],
+                                description: managedEmbedder
+                                    ? "'http' (default) calls `url`; 'managed' embeds inside the database through `alias`."
+                                    : "'http' (default) calls `url`.",
+                            },
+                            url: { type: "string", description: "http only: embeddings endpoint URL." },
+                            model: { type: "string", description: "Model / deployment name; the label stored with each vector." },
                             dim: { type: "number", description: "Vector dimension (must match the column)." },
-                            apiKey: { type: "string", description: "API key (optional)." },
-                            apiKeyHeader: { type: "string", description: "Auth header name (default 'api-key')." },
-                            bearer: { type: "boolean", description: "Send the key as 'Bearer <key>' (default false)." },
+                            apiKey: { type: "string", description: "http only: API key (optional)." },
+                            apiKeyHeader: { type: "string", description: "http only: auth header name (default 'api-key')." },
+                            bearer: { type: "boolean", description: "http only: send the key as 'Bearer <key>' (default false)." },
+                            ...managedEndpointProps,
                         },
-                        required: ["url", "model", "dim"] as const,
+                        required: ["model", "dim"] as const,
                     },
+                    ...managedToolProps,
                 },
                 required: ["action"] as const,
             },
             handler: async (a: {
-                action: "status" | "start" | "stop" | "configure";
+                action: "status" | "start" | "stop" | "requeue_failed" | "configure";
                 intervalSeconds?: number;
                 batch?: number;
                 reason?: string;
-                endpoint?: { url: string; model: string; dim: number; apiKey?: string; apiKeyHeader?: string; bearer?: boolean };
+                codes?: number[];
+                endpoint?: {
+                    provider?: "http" | "managed";
+                    url?: string; model: string; dim: number; apiKey?: string; apiKeyHeader?: string; bearer?: boolean;
+                    alias?: string; tpmBudget?: number;
+                };
+                verify?: boolean;
             }) => {
                 try {
                     switch (a.action) {
@@ -1224,17 +1279,49 @@ export function createFactTools(opts: {
                             };
                         case "stop":
                             return { action: "stop", ...(await enhancedFactStore.stopEmbedder(a.reason)) };
+                        case "requeue_failed": {
+                            if (!enhancedFactStore.requeueEmbedFailures) {
+                                return { error: "requeue_failed is not supported by this fact store." };
+                            }
+                            return {
+                                action: "requeue_failed",
+                                ...(await enhancedFactStore.requeueEmbedFailures(a.codes ? { codes: a.codes } : {})),
+                            };
+                        }
                         case "configure": {
-                            if (!a.endpoint) {
-                                return { error: "configure requires an 'endpoint' object with url, model, and dim." };
+                            const e = a.endpoint;
+                            if (!e) {
+                                return {
+                                    error: "configure requires an 'endpoint' object: {url, model, dim} for http" +
+                                        (managedEmbedder ? ", or {provider: 'managed', alias, model, dim}." : "."),
+                                };
+                            }
+                            if (e.provider === "managed" && !managedEmbedder) {
+                                return { error: "this fact store does not support the managed embedder; configure an http endpoint." };
+                            }
+                            let endpoint: EmbeddingEndpointConfig;
+                            if (e.provider === "managed") {
+                                endpoint = {
+                                    provider: "managed",
+                                    alias: e.alias ?? DEFAULT_MANAGED_EMBED_ALIAS,
+                                    model: e.model,
+                                    dim: e.dim,
+                                    ...(e.tpmBudget !== undefined ? { tpmBudget: e.tpmBudget } : {}),
+                                };
+                            } else {
+                                if (!e.url) return { error: "an http endpoint requires url, model, and dim." };
+                                endpoint = e as EmbeddingEndpointConfig;
                             }
                             return {
                                 action: "configure",
-                                ...(await enhancedFactStore.configureEmbedder(a.endpoint, { restartIfRunning: true })),
+                                ...(await enhancedFactStore.configureEmbedder(endpoint, {
+                                    restartIfRunning: true,
+                                    ...(managedEmbedder && a.verify ? { verify: true } : {}),
+                                })),
                             };
                         }
                         default:
-                            return { error: `Unknown action '${a.action}'. Use status, start, stop, or configure.` };
+                            return { error: `Unknown action '${a.action}'. Use status, start, stop, requeue_failed, or configure.` };
                     }
                 } catch (err) {
                     // Surface the provider's error to the agent (e.g. dim mismatch on

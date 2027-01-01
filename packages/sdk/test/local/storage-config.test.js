@@ -123,6 +123,23 @@ describe("storage config resolver", () => {
             registrySchema: "legacy_graph_registry",
         });
     });
+
+    it("reads managed embeddings from PILOTSWARM_EMBED_* and from HORIZON_EMBED_* on a horizondb runtime", () => {
+        const fromNew = resolveStorageConfig({
+            env: { PILOTSWARM_EMBED_PROVIDER: "managed", PILOTSWARM_EMBED_ALIAS: "default-embedding" },
+            options: { store: STORE },
+        });
+        expect(fromNew.runtime.embedding).toEqual({
+            provider: "managed", alias: "default-embedding", model: "text-embedding-3-small", dim: 1536,
+        });
+        const fromLegacy = resolveStorageConfig({
+            env: { HORIZON_DATABASE_URL: "postgresql://hdb.example.test/facts", HORIZON_EMBED_PROVIDER: "managed", HORIZON_EMBED_TPM_BUDGET: "20000" },
+            options: { store: STORE },
+        });
+        expect(fromLegacy.runtime.embedding).toMatchObject({ provider: "managed", tpmBudget: 20000 });
+        expect(() => resolveStorageConfig({ env: { PILOTSWARM_EMBED_PROVIDER: "bogus" }, options: { store: STORE } }))
+            .toThrow(/PILOTSWARM_EMBED_PROVIDER must be "http" or "managed"/);
+    });
 });
 
 describe("storage provider registries", () => {

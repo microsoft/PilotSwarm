@@ -71,6 +71,20 @@ test("GitHub configuration stays in private files and overrides stale local path
   assert.equal(JSON.parse(readFileSync(join(writeDir, "model_providers.json"), "utf8")).providers[0].wireApi, "responses");
 });
 
+test("only http embeddings need a Foundry embedding deployment", (t) => {
+  const writeDir = mkdtempSync(join(tmpdir(), "ps-gh-managed-"));
+  t.after(() => rmSync(writeDir, { recursive: true, force: true }));
+  const chatOnly = JSON.stringify([{ name: "model", model: { name: "gpt-5.6-terra", version: "fixture" } }]);
+  assert.throws(() => prepareGithubEnv(input({ foundryText: chatOnly })), /requires text-embedding-3-small/);
+  assert.throws(() => prepareGithubEnv(input({ foundryText: chatOnly, envText: envText + "HORIZON_EMBED_PROVIDER=http\n" })),
+    /requires text-embedding-3-small/);
+  prepareGithubEnv(input({ foundryText: chatOnly, envText: envText + "HORIZON_EMBED_PROVIDER=managed\n", writeDir }));
+  assert.match(readFileSync(join(writeDir, ".env"), "utf8"), /^HORIZON_EMBED_PROVIDER=managed$/m);
+  const noChat = JSON.stringify([{ name: "embedding", model: { name: "text-embedding-3-small", version: "fixture" } }]);
+  assert.throws(() => prepareGithubEnv(input({ foundryText: noChat, envText: envText + "HORIZON_EMBED_PROVIDER=managed\n" })),
+    /requires gpt-5.6-terra/, "chat still needs Foundry");
+});
+
 test("Terra deployment rejects Chat Completions and an omitted API format", () => {
   for (const wireApi of [undefined, "completions"]) {
     const models = JSON.parse(modelText);

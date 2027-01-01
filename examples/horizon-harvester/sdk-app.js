@@ -96,7 +96,7 @@ console.log("📚 Horizon Harvester (SDK)");
 console.log(`   Store: ${STORE.startsWith("postgres") ? "PostgreSQL" : STORE}`);
 console.log(`   Enhanced facts: HorizonDB`);
 console.log(`   Knowledge graph: ${horizon.graphDatabaseUrl === horizon.enhancedFactsDatabaseUrl ? "shared HorizonDB" : "separate target"}`);
-console.log(`   Embedder: ${horizon.horizonEmbed ? "on (semantic + hybrid search)" : "off (lexical-only)"}`);
+console.log(`   Embedder: ${horizon.horizonEmbed ? `on${horizon.horizonEmbed.provider === "managed" ? ", managed" : ""} (semantic + hybrid search)` : "off (lexical-only)"}`);
 console.log(`   Scenario: ${SCENARIO}\n`);
 
 if (!horizon.horizonEmbed) {
@@ -105,7 +105,8 @@ if (!horizon.horizonEmbed) {
         "     loop will NOT run, so the facts.embedding column stays empty and the\n" +
         "     harvester's facts_similar resolve step returns nothing (search is\n" +
         "     lexical-only). Set HORIZON_EMBED_URL / _MODEL / _DIM (and a key if your\n" +
-        "     endpoint needs one) in .env to populate embeddings. See the README.\n",
+        "     endpoint needs one), or HORIZON_EMBED_PROVIDER=managed for keyless\n" +
+        "     HorizonDB ai.embed, in .env.horizondb to populate embeddings. See the README.\n",
     );
 }
 

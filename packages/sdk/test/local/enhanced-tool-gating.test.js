@@ -26,9 +26,10 @@ import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { mkdtempSync, rmSync } from "node:fs";
 import { SessionManager } from "../../src/session-manager.ts";
-import { createInspectTools, isEnhancedFactStore } from "../../src/index.ts";
+import { createFactTools } from "../../src/facts-tools.ts";
+import { createInspectTools, isEnhancedFactStore, isManagedEmbeddingConfig, PilotSwarmManagementClient } from "../../src/index.ts";
 import { assert, assertEqual } from "../helpers/assertions.js";
-import { TEST_ADMIN_VIEWER } from "../helpers/inspect-viewer.js";
+import { TEST_ADMIN_VIEWER, TEST_SYSTEM_VIEWER, testUserViewer } from "../helpers/inspect-viewer.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -152,6 +153,7 @@ async function register({ factStore, graphStore, agentIdentity, isCrawler, isHar
     return {
         names: new Set(toolNames),
         toolNames,
+        tools: cfg.tools ?? [],
         systemMessage: cfg.systemMessage,
     };
 }
@@ -374,6 +376,204 @@ describe("manage_embedder gating (capability × role)", () => {
             const { names } = await register({ factStore: fakeBaseStore(), agentIdentity: role });
             assert(!names.has(EMBEDDER_TOOL), `${role}: a base FactStore exposes no embedder control`);
         }
+    });
+});
+
+// ─── Embedder failure surfaces (#408): status detail, requeue, unsupported ──
+describe("embedder status and requeue surfaces", () => {
+    const LAST_ERROR = { code: 1401, label: "provider_auth_failed", at: "2026-12-16T00:00:00.000Z", detail: "401 Unauthorized: key rejected" };
+    const pausedStatus = () => ({
+        running: true,
+        pausedUntil: "2026-12-16T00:05:00.000Z",
+        consecutiveFailures: 2,
+        batchLimit: 32,
+        lastError: { ...LAST_ERROR },
+        pending: 7,
+        retryQueued: 1,
+        failed: { 1001: 1 },
+        workflowUpgradeRequired: false,
+        continueOnFailure: true,
+    });
+    function storeWith(extra = {}) {
+        return { ...fakeEnhancedStore(), async embedderStatus() { return pausedStatus(); }, ...extra };
+    }
+    async function manageEmbedder(factStore) {
+        const { tools } = await register({ factStore, agentIdentity: "facts-manager" });
+        const tool = tools.find((t) => t.name === "manage_embedder");
+        assert(tool, "facts-manager gets manage_embedder");
+        return tool;
+    }
+    function mgmtWith(factStore) {
+        const mgmt = new PilotSwarmManagementClient({ store: "postgres://unused" });
+        mgmt._started = true;
+        mgmt._factStore = factStore;
+        return mgmt;
+    }
+
+    it("manage_embedder status returns the pause, counts and the provider error detail", async () => {
+        const tool = await manageEmbedder(storeWith());
+        const out = await tool.handler({ action: "status" });
+        assertEqual(out.action, "status");
+        assertEqual(out.lastError?.detail, LAST_ERROR.detail, "the Facts Manager keeps the error detail");
+        assertEqual(out.pausedUntil, "2026-12-16T00:05:00.000Z");
+        assertEqual(out.pending, 7);
+        assertEqual(out.failed?.["1001"], 1);
+        assertEqual(out.workflowUpgradeRequired, false);
+    });
+
+    it("manage_embedder requeue_failed forwards codes, leaves the default to the store, and reports a missing method", async () => {
+        const calls = [];
+        const tool = await manageEmbedder(storeWith({ async requeueEmbedFailures(opts) { calls.push(opts); return { requeued: 3 }; } }));
+        const named = await tool.handler({ action: "requeue_failed", codes: [-1, 1400] });
+        const bare = await tool.handler({ action: "requeue_failed" });
+        assertEqual(named.requeued, 3);
+        assertEqual(JSON.stringify(calls[0]), JSON.stringify({ codes: [-1, 1400] }), "named codes forwarded");
+        assertEqual(JSON.stringify(calls[1]), "{}", "no codes → the store default");
+        assertEqual(bare.action, "requeue_failed");
+
+        const unsupported = await manageEmbedder(storeWith());
+        const out = await unsupported.handler({ action: "requeue_failed" });
+        assert(/not supported/.test(out.error ?? ""), "a store without requeueEmbedFailures reports unsupported");
+    });
+
+    it("read_embedder_status returns the widened status with the error detail", async () => {
+        const tools = createInspectTools({ resolveViewer: TEST_ADMIN_VIEWER, catalog: noopCatalog(), factStore: storeWith(), agentIdentity: "agent-tuner" });
+        const tool = tools.find((t) => t.name === "read_embedder_status");
+        assert(tool, "tuner gets read_embedder_status");
+        const out = await tool.handler({});
+        assertEqual(out.supported, true);
+        assertEqual(out.lastError?.detail, LAST_ERROR.detail, "the tuner keeps the error detail");
+        assertEqual(out.consecutiveFailures, 2);
+        assertEqual(out.batchLimit, 32);
+        assertEqual(out.retryQueued, 1);
+        assertEqual(out.continueOnFailure, true);
+    });
+
+    it("read_embedder_status hides the provider error text from a session owned by an ordinary user", async () => {
+        const CONFIG_ERROR = "embedding alias 'default-embedding' is not registered (42704)";
+        const status = () => ({ ...pausedStatus(), provider: "managed", configError: CONFIG_ERROR });
+        const statusTool = (resolveViewer, agentIdentity) => createInspectTools({
+            resolveViewer, catalog: noopCatalog(), factStore: storeWith({ async embedderStatus() { return status(); } }), agentIdentity,
+        }).find((t) => t.name === "read_embedder_status");
+
+        for (const agentIdentity of ["agent-manager", "generic-superagent"]) {
+            const tool = statusTool(testUserViewer(), agentIdentity);
+            assert(tool, `${agentIdentity} gets read_embedder_status`);
+            const out = await tool.handler({});
+            assertEqual(out.lastError?.detail, null, `${agentIdentity}: detail hidden`);
+            assertEqual(out.lastError?.code, LAST_ERROR.code, `${agentIdentity}: code kept`);
+            assertEqual(out.lastError?.label, LAST_ERROR.label, `${agentIdentity}: label kept`);
+            assert(out.configError && out.configError !== CONFIG_ERROR && !/42704|default-embedding/.test(out.configError),
+                `${agentIdentity}: configError replaced by a generic message`);
+            assertEqual(out.pending, 7, `${agentIdentity}: counts kept`);
+        }
+
+        const nobody = await statusTool(undefined, "agent-manager").handler({});
+        assertEqual(nobody.lastError?.detail, null, "an unresolved viewer fails closed");
+
+        for (const [label, viewer] of [["admin", TEST_ADMIN_VIEWER], ["System principal", TEST_SYSTEM_VIEWER]]) {
+            const out = await statusTool(viewer, "agent-manager").handler({});
+            assertEqual(out.lastError?.detail, LAST_ERROR.detail, `${label}: detail kept`);
+            assertEqual(out.configError, CONFIG_ERROR, `${label}: configError kept`);
+        }
+    });
+
+    it("management client requeueEmbedFailures forwards codes and reports a missing method as FACTS_ENHANCED_UNSUPPORTED", async () => {
+        const calls = [];
+        const supported = mgmtWith(storeWith({ async requeueEmbedFailures(opts) { calls.push(opts); return { requeued: 2 }; } }));
+        assertEqual((await supported.requeueEmbedFailures({ codes: [1429] })).requeued, 2);
+        assertEqual(JSON.stringify(calls[0]), JSON.stringify({ codes: [1429] }));
+        assertEqual((await supported.getEmbedderStatus()).lastError?.detail, LAST_ERROR.detail, "direct management status keeps the detail");
+
+        for (const [label, store] of [["enhanced store without the method", storeWith()], ["base store", fakeBaseStore()]]) {
+            let error;
+            try { await mgmtWith(store).requeueEmbedFailures(); } catch (err) { error = err; }
+            assertEqual(error?.code, "FACTS_ENHANCED_UNSUPPORTED", `${label}: capability error code`);
+        }
+        let error;
+        try { await mgmtWith(storeWith()).requeueEmbedFailures(); } catch (err) { error = err; }
+        assert(/Requeueing embed failures is not supported/.test(error?.message ?? ""), "operation-specific message");
+    });
+});
+
+// ─── manage_embedder configure: http and keyless managed endpoints ───────────
+describe("manage_embedder configure (http and managed)", () => {
+    function configureTool(caps = { search: true, embedder: true, managedEmbedder: true }) {
+        const calls = [];
+        const store = {
+            ...fakeEnhancedStore(caps),
+            async configureEmbedder(endpoint, opts) {
+                calls.push({ endpoint, opts });
+                return { running: true, provider: endpoint.provider ?? "http" };
+            },
+        };
+        const tool = createFactTools({ factStore: store, enhancedFactStore: store, agentIdentity: "facts-manager" })
+            .find((t) => t.name === "manage_embedder");
+        assert(tool, "manage_embedder is registered for the facts-manager");
+        return { tool, calls };
+    }
+
+    it("passes a managed endpoint through, defaulting the alias, and forwards verify", async () => {
+        const { tool, calls } = configureTool();
+        const result = await tool.handler({
+            action: "configure",
+            endpoint: { provider: "managed", model: "text-embedding-3-small", dim: 1536, tpmBudget: 30000 },
+            verify: true,
+        }, { sessionId: "fm" });
+        assertEqual(result.action, "configure");
+        assertEqual(result.provider, "managed");
+        assertEqual(JSON.stringify(calls[0].endpoint), JSON.stringify({
+            provider: "managed", alias: "default-embedding", model: "text-embedding-3-small", dim: 1536, tpmBudget: 30000,
+        }));
+        assertEqual(JSON.stringify(calls[0].opts), JSON.stringify({ restartIfRunning: true, verify: true }));
+        assert(isManagedEmbeddingConfig(calls[0].endpoint), "the store sees a managed endpoint");
+    });
+
+    it("keeps the http path: url is required and the endpoint is passed unchanged", async () => {
+        const { tool, calls } = configureTool();
+        const missing = await tool.handler({ action: "configure", endpoint: { model: "m", dim: 1536 } }, { sessionId: "fm" });
+        assert(/requires url, model, and dim/.test(missing.error), "an http endpoint without url is refused");
+        assertEqual(calls.length, 0);
+
+        const endpoint = { url: "https://embed.example/v1/embeddings", model: "m", dim: 1536, apiKey: "k" };
+        const snapshot = JSON.stringify(endpoint);
+        await tool.handler({ action: "configure", endpoint: { ...endpoint } }, { sessionId: "fm" });
+        assertEqual(JSON.stringify(calls[0].endpoint), snapshot, "the http endpoint reaches the store field for field");
+        assertEqual(JSON.stringify(calls[0].opts), JSON.stringify({ restartIfRunning: true }));
+        assert(!isManagedEmbeddingConfig(calls[0].endpoint), "an endpoint without provider is http");
+    });
+
+    it("caps the managed TPM budget at the SQL int maximum in the schema", async () => {
+        const { tool } = configureTool();
+        const props = tool.parameters.properties.endpoint.properties;
+        assertEqual(props.tpmBudget.maximum, 2147483647);
+        assertEqual(JSON.stringify(props.provider.enum), JSON.stringify(["http", "managed"]));
+        assert(tool.parameters.properties.verify, "verify is offered with managed mode");
+    });
+
+    it("a store that does not advertise managedEmbedder gets the http-only tool and refuses managed", async () => {
+        const { tool, calls } = configureTool({ search: true, embedder: true });
+        const props = tool.parameters.properties;
+        assertEqual(JSON.stringify(props.endpoint.properties.provider.enum), JSON.stringify(["http"]));
+        assertEqual(props.endpoint.properties.alias, undefined);
+        assertEqual(props.endpoint.properties.tpmBudget, undefined);
+        assertEqual(props.verify, undefined);
+        assert(!/managed/.test(tool.description), "the description does not offer managed mode");
+
+        const out = await tool.handler({
+            action: "configure",
+            endpoint: { provider: "managed", model: "text-embedding-3-small", dim: 1536 },
+            verify: true,
+        }, { sessionId: "fm" });
+        assert(/does not support the managed embedder/.test(out.error ?? ""), "a managed configure is refused");
+        assertEqual(calls.length, 0, "nothing reaches the store");
+
+        await tool.handler({
+            action: "configure",
+            endpoint: { url: "https://embed.example/v1/embeddings", model: "m", dim: 1536 },
+            verify: true,
+        }, { sessionId: "fm" });
+        assertEqual(JSON.stringify(calls[0].opts), JSON.stringify({ restartIfRunning: true }), "verify is not forwarded");
     });
 });
 

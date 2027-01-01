@@ -72,7 +72,14 @@ For a HorizonDB stamp, set `HORIZONDB_ENABLED=true`,
 `DEPLOY_POSTGRES=false`, `PILOTSWARM_USE_MANAGED_IDENTITY=0`,
 `FOUNDRY_ENABLED=true`, and both database URL `*_SECRET_NAME` settings to
 `horizondb-url` in its ignored local env. Add an embedding model deployment
-to its Foundry deployments JSON. Run the full `all`
+to its Foundry deployments JSON, unless the stamp sets
+`HORIZON_EMBED_PROVIDER=managed`: managed embeddings run inside HorizonDB
+through a model-registry alias (`HORIZON_EMBED_ALIAS`, default
+`default-embedding`), so they need AI model management enabled on the cluster
+with that alias registered, and no Foundry embedding deployment, URL or key. A
+custom alias also needs `HORIZON_EMBED_MODEL` and `HORIZON_EMBED_DIM`. Chat
+still runs on Foundry, so `FOUNDRY_ENABLED` stays `true` for the managed
+GitHub Actions environment. Run the full `all`
 pipeline for first bring-up: base infrastructure seeds the HorizonDB admin
 password, the HorizonDB service creates the cluster and firewall and stores
 the app URL, then worker and portal mount the versioned URL. Database

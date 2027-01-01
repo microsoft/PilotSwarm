@@ -1,4 +1,5 @@
 import type { EmbeddingEndpointConfig } from "./facts-store.js";
+import { embeddingEndpointFromEnv } from "./embedding-env.js";
 
 export const DEFAULT_RUNTIME_STORAGE_PROVIDER = "postgres";
 export const DEFAULT_DUROXIDE_STORAGE_PROVIDER = "postgres";
@@ -97,25 +98,7 @@ function parseNonNegativeNumber(value: string | undefined, name: string): number
 }
 
 function embeddingFromEnv(env: Record<string, string | undefined>, prefix: "PILOTSWARM" | "HORIZON"): EmbeddingEndpointConfig | undefined {
-    const stem = prefix === "PILOTSWARM" ? "PILOTSWARM_EMBED" : "HORIZON_EMBED";
-    const url = trimmed(env[`${stem}_URL`]);
-    const model = trimmed(env[`${stem}_MODEL`]);
-    const dimRaw = trimmed(env[`${stem}_DIM`]);
-    const dim = Number.parseInt(dimRaw ?? "", 10);
-    if (!url || !model || !Number.isFinite(dim) || dim <= 0) return undefined;
-
-    const embedding: EmbeddingEndpointConfig = { url, model, dim };
-    const apiKey = trimmed(env[`${stem}_API_KEY`]);
-    if (apiKey) embedding.apiKey = apiKey;
-    const apiKeyHeader = trimmed(env[`${stem}_API_KEY_HEADER`]);
-    if (apiKeyHeader) embedding.apiKeyHeader = apiKeyHeader;
-    const bearerRaw = trimmed(env[`${stem}_BEARER`])?.toLowerCase();
-    if (bearerRaw !== undefined) {
-        embedding.bearer = TRUE_VALUES.has(bearerRaw);
-    } else if (apiKeyHeader?.toLowerCase() === "authorization") {
-        embedding.bearer = true;
-    }
-    return embedding;
+    return embeddingEndpointFromEnv(env, prefix === "PILOTSWARM" ? "PILOTSWARM_EMBED" : "HORIZON_EMBED");
 }
 
 /**

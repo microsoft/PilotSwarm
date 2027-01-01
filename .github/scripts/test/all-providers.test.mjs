@@ -82,6 +82,37 @@ test("successful live coverage runs the full public runner with the validated co
     assert.equal(existsSync(join(input.cwd, "pilotswarm-horizondb.env")), false);
 });
 
+test("inherited embedder variables never reach the HorizonDB phases", t => {
+    const input = fixture(t);
+    Object.assign(input.env, { PILOTSWARM_EMBED_PROVIDER: "managed", HORIZON_EMBED_PROVIDER: "managed", HORIZON_EMBED_ALIAS: "shell-alias" });
+    const embedKeys = env => Object.keys(env).filter(key => /^(?:HORIZON|PILOTSWARM)_EMBED_/.test(key));
+    let calls = 0;
+    runAllProviders({ ...input, run(command, args, options) {
+        calls++;
+        assert.deepEqual(embedKeys(options.env), [], `call ${calls}`);
+        if (calls === 1) writeFileSync(join(input.cwd, "pilotswarm-horizondb-preflight.json"), JSON.stringify(report()));
+        return { status: 0 };
+    } });
+    assert.equal(calls, 2);
+
+    // Settings in HORIZONDB_TEST_ENV itself still reach the phase that reads it.
+    const managed = fixture(t);
+    managed.env.HORIZONDB_TEST_ENV = config + "HORIZON_EMBED_PROVIDER=managed\n";
+    managed.env.PILOTSWARM_EMBED_PROVIDER = "http";
+    calls = 0;
+    runAllProviders({ ...managed, run(command, args, options) {
+        calls++;
+        if (calls === 1) {
+            assert.equal(options.env.HORIZON_EMBED_PROVIDER, "managed", "the preflight gets the config's embedder");
+            assert.equal(options.env.PILOTSWARM_EMBED_PROVIDER, undefined);
+            writeFileSync(join(managed.cwd, "pilotswarm-horizondb-preflight.json"), JSON.stringify(report()));
+        } else {
+            assert.deepEqual(embedKeys(options.env), [], "run-tests.sh loads the config file itself");
+        }
+        return { status: 0 };
+    } });
+});
+
 test("failure during the full pass remains a failure", t => {
     const input = fixture(t);
     let calls = 0;

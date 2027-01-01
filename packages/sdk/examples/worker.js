@@ -23,7 +23,9 @@
  *   PILOTSWARM_WORKER_CONCURRENCY   — Duroxide worker/activity slots (default: 2)
  *   HORIZON_DATABASE_URL            — Optional EnhancedFactStore (HorizonDB); enables multi-signal search
  *   HORIZON_GRAPH_DATABASE_URL      — Optional knowledge graph (Apache AGE) target (opt-in)
- *   HORIZON_EMBED_URL/MODEL/DIM     — Optional durable in-DB embedder endpoint
+ *   HORIZON_EMBED_URL/MODEL/DIM     — Optional durable in-DB embedder endpoint (http mode)
+ *   HORIZON_EMBED_PROVIDER          — "managed" uses HorizonDB ai.embed with no URL or key
+ *   HORIZON_EMBED_ALIAS             — Managed model alias (default: "default-embedding")
  *   PS_MODEL_PROVIDERS_PATH         — Explicit model provider config path
  *   POD_NAME                        — K8s pod name (default: hostname)
  *   PLUGIN_DIRS                     — Comma-separated plugin directories (default: /app/plugin)
@@ -81,7 +83,8 @@ if (process.env.PILOTSWARM_ORCHESTRATION_CONCURRENCY) console.log(`[worker] Orch
 if (process.env.PILOTSWARM_WORKER_CONCURRENCY) console.log(`[worker] Worker concurrency: ${process.env.PILOTSWARM_WORKER_CONCURRENCY}`);
 if (process.env.HORIZON_DATABASE_URL) {
     const graph = process.env.HORIZON_GRAPH_DATABASE_URL ? "on" : "off";
-    const embedder = process.env.HORIZON_EMBED_URL ? "on" : "off";
+    const managed = process.env.HORIZON_EMBED_PROVIDER?.trim().toLowerCase() === "managed";
+    const embedder = managed ? "managed" : process.env.HORIZON_EMBED_URL ? "on" : "off";
     console.log(`[worker] Enhanced facts: HorizonDB (graph=${graph}, embedder=${embedder})`);
 }
 if (process.env.PS_MODEL_PROVIDERS_PATH || process.env.MODEL_PROVIDERS_PATH) {

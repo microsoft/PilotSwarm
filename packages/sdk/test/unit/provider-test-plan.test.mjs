@@ -78,11 +78,13 @@ test('shell routing treats quotes and substitutions in URLs as literal data', ()
 // Execute the actual shell dispatcher in a disposable workspace. Substitute
 // process boundaries only; the mode parser, environment routing and coverage
 // selection are real. A missing/misdirected phase cannot hide behind a grep.
-function runnerFixture(t, { hdbGithub = true } = {}) {
+function runnerFixture(t, { hdbGithub = true, hdbExtra = '' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'provider-dispatch-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const root = fileURLToPath(new URL('../../../../', import.meta.url));
-  for (const sub of ['scripts', 'bin', 'packages/sdk/test/local', 'packages/app', 'packages/horizon-store']) mkdirSync(join(dir, sub), { recursive: true });
+  for (const sub of ['scripts', 'bin', 'packages/sdk/test/local', 'packages/app', 'packages/horizon-store/test/integration', 'packages/horizon-store/test/managed-live']) mkdirSync(join(dir, sub), { recursive: true });
+  writeFileSync(join(dir, 'packages/horizon-store/test/integration/embedder-outcomes.test.mjs'), '');
+  writeFileSync(join(dir, 'packages/horizon-store/test/managed-live/managed-tick.test.mjs'), '');
   for (const f of ['run-tests.sh', 'test-provider-plan.mjs', 'provider-test-coverage.json']) copyFileSync(join(root, 'scripts', f), join(dir, 'scripts', f));
   chmodSync(join(dir, 'scripts/run-tests.sh'), 0o755);
   for (const f of readdirSync(join(root, 'packages/sdk/test/local'), { recursive: true }).filter(f => f.endsWith('.test.js'))) {
@@ -91,7 +93,7 @@ function runnerFixture(t, { hdbGithub = true } = {}) {
     writeFileSync(target, '');
   }
   writeFileSync(join(dir, '.env'), `DATABASE_URL=${pg}\nGITHUB_TOKEN=fixture\n`);
-  writeFileSync(join(dir, '.env.horizondb'), `DATABASE_URL=${pg}\nHORIZON_DATABASE_URL=${hdb}\n${hdbGithub ? "GITHUB_TOKEN=fixture\n" : "PS_MODEL_PROVIDERS_PATH=.model_providers.json\n"}`);
+  writeFileSync(join(dir, '.env.horizondb'), `DATABASE_URL=${pg}\nHORIZON_DATABASE_URL=${hdb}\n${hdbGithub ? "GITHUB_TOKEN=fixture\n" : "PS_MODEL_PROVIDERS_PATH=.model_providers.json\n"}${hdbExtra}`);
   const fake = `const fs = require('node:fs'), cp = require('node:child_process'), path = require('node:path');
 const args = process.argv.slice(2), tool = path.basename(process.argv[1], '.cjs');
 if (tool === 'node' && (args[0]?.endsWith('test-provider-plan.mjs') || args[0] === '-' || (args[0] === '-e' && !args[1].includes('show max_connections')))) {
@@ -99,7 +101,8 @@ if (tool === 'node' && (args[0]?.endsWith('test-provider-plan.mjs') || args[0] =
 }
 if (tool === 'node' && args[0] === '-e') { console.log('1500'); process.exit(0); }
 if (args[0]?.endsWith('test-model-summary.mjs')) process.exit(0);
-fs.appendFileSync(process.env.TRACE, JSON.stringify({tool,args,cwd:process.cwd(),db:process.env.DATABASE_URL,hdb:process.env.HORIZON_DATABASE_URL,workers:process.env.PS_TEST_MAX_WORKERS})+'\\n');
+fs.appendFileSync(process.env.TRACE, JSON.stringify({tool,args,cwd:process.cwd(),db:process.env.DATABASE_URL,hdb:process.env.HORIZON_DATABASE_URL,workers:process.env.PS_TEST_MAX_WORKERS,
+  embed:Object.fromEntries(Object.entries(process.env).filter(([k])=>/^(HORIZON|PILOTSWARM)_EMBED_/.test(k)))})+'\\n');
 const output = args.find(a=>a.startsWith('--outputFile='));
 if(output) fs.writeFileSync(output.slice('--outputFile='.length), JSON.stringify({success:true,numTotalTests:1,numPassedTests:1,numFailedTests:0,testResults:[{name:'test/local/smoke-basic.test.js',status:'passed',assertionResults:[{status:'passed'}]}]}));
 `;
@@ -112,11 +115,11 @@ if(output) fs.writeFileSync(output.slice('--outputFile='.length), JSON.stringify
     chmodSync(join(dir, 'bin', command), 0o755);
   }
   const trace = join(dir, 'trace');
-  return (args) => {
+  return (args, inherited = {}) => {
     writeFileSync(trace, '');
     execFileSync('bash', [join(dir, 'scripts/run-tests.sh'), ...args], {
       cwd: dir, encoding: 'utf8', env: { PATH: `${join(dir, 'bin')}:${process.env.PATH}`, HOME: process.env.HOME,
-        TRACE: trace, PS_TEST_SKIP_STALE_CLEANUP: '1' },
+        TRACE: trace, PS_TEST_SKIP_STALE_CLEANUP: '1', ...inherited },
     });
     return readFileSync(trace, 'utf8').trim().split('\n').map(s => JSON.parse(s));
   };
@@ -142,6 +145,39 @@ test('all-providers accepts a configured BYOK model without a GitHub credential'
   const sdk = calls.filter(c => c.tool === 'npx');
   assert.equal(sdk.length, 2);
   assert.equal(sdk[1].db, sdk[1].hdb);
+});
+
+const horizonStoreRuns = calls => calls.filter(c => c.cwd.endsWith(join('packages', 'horizon-store')) && c.args.some(a => a.startsWith('test/')));
+
+test('a managed HDB config also runs the live ai.embed suite; http configs never do', t => {
+  const managed = runnerFixture(t, { hdbExtra: 'HORIZON_EMBED_PROVIDER=managed\n' });
+  let [store] = horizonStoreRuns(managed(['--with-horizondb']));
+  assert.deepEqual(store.args.filter(a => a.startsWith('test/')), ['test/integration', 'test/managed-live']);
+  [store] = horizonStoreRuns(managed(['--with-horizondb', '--suite=managed-tick']));
+  assert.deepEqual(store.args.filter(a => a.startsWith('test/')), ['test/managed-live/managed-tick.test.mjs'], 'suite filters match managed-live files');
+
+  for (const extra of ['', 'HORIZON_EMBED_PROVIDER=http\n']) {
+    const run = runnerFixture(t, { hdbExtra: extra });
+    [store] = horizonStoreRuns(run(['--with-horizondb']));
+    assert.deepEqual(store.args.filter(a => a.startsWith('test/')), ['test/integration'], `${extra || 'default'} runs no managed-live`);
+    assert.throws(() => run(['--with-horizondb', '--suite=managed-tick']), e => /no test files matched/.test(e.stdout), 'managed-live files are not matched');
+  }
+});
+
+test('inherited embedder variables never reach the standalone HDB phase', t => {
+  const leaked = { PILOTSWARM_EMBED_PROVIDER: 'managed', PILOTSWARM_EMBED_ALIAS: 'shell-alias', HORIZON_EMBED_PROVIDER: 'managed', HORIZON_EMBED_URL: 'https://shell.invalid' };
+  // The shell says managed; the http standalone config wins, so no managed-live run and no shell values.
+  let calls = runnerFixture(t, { hdbExtra: 'HORIZON_EMBED_PROVIDER=http\n' })(['--with-horizondb'], leaked);
+  assert.deepEqual(horizonStoreRuns(calls)[0].args.filter(a => a.startsWith('test/')), ['test/integration']);
+  for (const call of calls.filter(c => c.hdb)) assert.deepEqual(call.embed, { HORIZON_EMBED_PROVIDER: 'http' }, call.tool);
+
+  // The other direction: the standalone config is managed and the shell says http.
+  calls = runnerFixture(t, { hdbExtra: 'PILOTSWARM_EMBED_PROVIDER=managed\nHORIZON_EMBED_PROVIDER=managed\n' })(['--with-horizondb'],
+    { PILOTSWARM_EMBED_PROVIDER: 'http', HORIZON_EMBED_PROVIDER: 'http', HORIZON_EMBED_ALIAS: 'shell-alias' });
+  assert.deepEqual(horizonStoreRuns(calls)[0].args.filter(a => a.startsWith('test/')), ['test/integration', 'test/managed-live']);
+  for (const call of calls.filter(c => c.hdb)) {
+    assert.deepEqual(call.embed, { PILOTSWARM_EMBED_PROVIDER: 'managed', HORIZON_EMBED_PROVIDER: 'managed' }, call.tool);
+  }
 });
 
 test('both full-HDB spellings run the entire SDK suite on HDB, including CMS', t => {
