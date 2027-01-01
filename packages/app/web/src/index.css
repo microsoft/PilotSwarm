@@ -15492,7 +15492,11 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
 }
 :root[data-ps-theme="clay"] .ps-session-search-fields {
   background: #ffffff;
-  border-color: var(--clay-v-sec-border);
+  border-color: var(--clay-d-input-border);
+}
+:root[data-ps-theme="clay"] .ps-session-search-fields:focus-within {
+  border-color: var(--clay-d-cta-bg);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--clay-d-cta-bg) 18%, transparent);
 }
 
 /* Session rows & selection. */
@@ -15667,9 +15671,6 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   :root[data-ps-theme="clay"] .ps-budget-sheet.is-phone-fullscreen > .ps-budget-sheet-top {
     padding-top: calc(12px + env(safe-area-inset-top, 0px));
   }
-  :root[data-ps-theme="clay"] .ps-moa-dialog > .ps-moa-session-picker > .ps-panel-header {
-    min-height: 56px;
-  }
 }
 :root[data-ps-theme="clay"] .ps-modal.ps-wh-modal > .ps-modal-header {
   margin-bottom: 0;
@@ -15688,12 +15689,19 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   box-shadow: var(--clay-d-head-rim);
   color: var(--clay-d-head-fg);
 }
-:root[data-ps-theme="clay"] .ps-moa-dialog > .ps-moa-session-picker > .ps-panel-header {
+.ps-moa-dialog > .ps-moa-session-picker > .ps-panel-header {
   height: auto;
   min-height: 46px;
   max-height: none;
   flex: 0 0 auto;
+}
+:root[data-ps-theme="clay"] .ps-moa-dialog > .ps-moa-session-picker > .ps-panel-header {
   padding: 8px 14px;
+}
+@media (max-width: 920px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
+  .ps-moa-dialog > .ps-moa-session-picker > .ps-panel-header {
+    min-height: 56px;
+  }
 }
 :root[data-ps-theme="clay"] :is(.ps-modal-header .ps-modal-title, .ps-share-modal-head, .ps-canvas-share-title, .ps-budget-sheet-title, .ps-moa-dialog > header :is(h2, h3, strong, span:first-child), .ps-moa-dialog > .ps-moa-session-picker > .ps-panel-header .ps-panel-title) {
   color: var(--clay-d-head-fg);
@@ -17290,4 +17298,3 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
     border-color: #9bb09f;
   }
 }
-

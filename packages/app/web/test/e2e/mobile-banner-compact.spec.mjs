@@ -504,6 +504,3 @@ test("Option C desktop flush resets: Admin Console fits viewport without 8px bot
         }
     }
 });
-
-
-

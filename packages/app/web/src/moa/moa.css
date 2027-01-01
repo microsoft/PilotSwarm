@@ -291,6 +291,14 @@
   .ps-moa-panel > header > .ps-mobile-session-status {
     order: 1; flex: 1 0 100%; max-width: 100%;
   }
+  .ps-moa-panel > header:has(> .ps-moa-stale) > .ps-mobile-session-status {
+    flex: 1 1 calc(100% - 96px); min-width: 0; max-width: none;
+  }
+  .ps-moa-panel > header > .ps-moa-stale {
+    order: 2; flex: 0 0 auto; max-width: 91px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    height: 18px; line-height: 18px; padding: 0 5px; box-sizing: border-box;
+  }
 }
 .ps-moa-drag-label { position: fixed; z-index: 22; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 6px 10px; border: 1px solid var(--ps-border); background: var(--ps-selection-background); color: var(--ps-selection-foreground); border-radius: 3px; box-shadow: 0 2px 6px #0005; }
 :root[data-ps-theme="win95"] .ps-moa-preview-pane > span { background: var(--w95-face); color: #000; }
@@ -564,4 +572,3 @@
 :root[data-ps-theme="github-light"] :is(.ps-moa-panel > header, .ps-moa-panel.is-focused > header, .ps-mobile-focus-header) {
   background: #eaeef2;
 }
-

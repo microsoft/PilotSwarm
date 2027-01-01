@@ -1863,7 +1863,7 @@ test("UX & Adversarial Swarm fixes: 23-theme MoA/Zen status >= 4.5:1, splitter >
         "generic --ps-muted override removed from MoA/Zen status & queue",
     );
     const themeStatusOverrides = {
-        clay: { moaBg: hexToRgb("#d4e0d5"), moaFg: hexToRgb("#42564d"), zenBg: hexToRgb("#354840"), zenFg: hexToRgb("#bbd0c4") },
+        clay: { moaBg: hexToRgb("#d4e0d5"), moaFg: hexToRgb("#42564d"), zenBg: hexToRgb("#354840"), zenFg: hexToRgb("#c6d8cd") },
         graphite: { moaBg: hexToRgb("#181818"), moaFg: hexToRgb("#a3a3a3"), zenBg: hexToRgb("#181818"), zenFg: hexToRgb("#a3a3a3") },
         rust: { moaBg: hexToRgb("#2a2522"), moaFg: hexToRgb("#b8aba0"), zenBg: hexToRgb("#2a2522"), zenFg: hexToRgb("#b8aba0") },
         "horizon-dawn": { moaBg: hexToRgb("#152941"), moaFg: hexToRgb("#a9bfd8"), zenBg: hexToRgb("#132842"), zenFg: hexToRgb("#a9bfd8") },
@@ -1872,9 +1872,13 @@ test("UX & Adversarial Swarm fixes: 23-theme MoA/Zen status >= 4.5:1, splitter >
         "github-light": { moaBg: hexToRgb("#eaeef2"), zenBg: hexToRgb("#eaeef2") },
     };
     for (const theme of themes) {
-        if (beveled.has(theme.id)) continue;
         const surface = hexToRgb(theme.palette.surface || theme.palette.background);
         const fg = hexToRgb(theme.palette.foreground);
+        if (beveled.has(theme.id)) {
+            const mobileChrome = mixRgb(surface, 0.94, fg);
+            assert.ok(ratio(mobileChrome, fg) >= 4.5, `${theme.id}: retro mobile status contrast >= 4.5:1`);
+            continue;
+        }
         const ov = themeStatusOverrides[theme.id] || {};
         const moaBg = ov.moaBg || mixRgb(surface, 0.85, fg);
         const moaFg = ov.moaFg || fg;
@@ -1902,7 +1906,3 @@ test("UX & Adversarial Swarm fixes: 23-theme MoA/Zen status >= 4.5:1, splitter >
         assert.ok(indexCss.includes(sel), `Clay >=3:1 dialog input border rule covers ${sel}`);
     }
 });
-
-
-
-
