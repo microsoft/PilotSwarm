@@ -472,11 +472,43 @@ test("Option C desktop flush resets: Admin Console fits viewport without 8px bot
 
             const footerStyle = await page.locator(".ps-chat-panel .ps-panel-bottom-sticky").first().evaluate((el) => {
                 const cs = getComputedStyle(el);
-                return { boxShadow: cs.boxShadow, backgroundColor: cs.backgroundColor, borderTopColor: cs.borderTopColor };
+                const scroller = el.parentElement.querySelector(".ps-scroll-panel");
+                return {
+                    boxShadow: cs.boxShadow,
+                    backgroundColor: cs.backgroundColor,
+                    borderTopWidth: cs.borderTopWidth,
+                    borderTopColor: cs.borderTopColor,
+                    scrollerScrolledUp: scroller.classList.contains("is-scrolled-up"),
+                };
             });
             expect(footerStyle.boxShadow).toBe("none");
-            expect(footerStyle.backgroundColor).toBe("rgba(0, 0, 0, 0)");
-            expect(footerStyle.borderTopColor).toBe("rgba(0, 0, 0, 0)");
+            expect(footerStyle.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+            expect(footerStyle.borderTopWidth).toBe("1px");
+            expect(footerStyle.borderTopColor).not.toBe("rgba(0, 0, 0, 0)");
+            expect(footerStyle.scrollerScrolledUp).toBe(false);
+
+            // Scrolling up slightly inside bottom padding/margin (last message still fully visible) must NOT diffuse.
+            const unclippedScrollCheck = await page.locator(".ps-chat-panel .ps-scroll-panel").first().evaluate(async (el) => {
+                const maxScroll = el.scrollHeight - el.clientHeight;
+                if (maxScroll < 20) return { tested: false, scrolledUpInPadding: false };
+                el.scrollTop = maxScroll - 6;
+                el.dispatchEvent(new Event("scroll"));
+                await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+                const scrolledUpInPadding = el.classList.contains("is-scrolled-up");
+                el.scrollTop = Math.max(0, maxScroll - 120);
+                el.dispatchEvent(new Event("scroll"));
+                await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+                const scrolledUpWhenClipped = el.classList.contains("is-scrolled-up");
+                el.scrollTop = maxScroll;
+                el.dispatchEvent(new Event("scroll"));
+                await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+                return { tested: true, scrolledUpInPadding, scrolledUpWhenClipped, backAtBottom: el.classList.contains("is-scrolled-up") };
+            });
+            if (unclippedScrollCheck.tested) {
+                expect(unclippedScrollCheck.scrolledUpInPadding).toBe(false);
+                expect(unclippedScrollCheck.scrolledUpWhenClipped).toBe(true);
+                expect(unclippedScrollCheck.backAtBottom).toBe(false);
+            }
 
             // 2. Open right-hand Workflow/Canvas pane (.ps-artifact-pane) and verify 0px border & radius.
             const wfToggle = page.getByRole("button", { name: /Workflow|Canvas/i }).first();

@@ -5466,8 +5466,20 @@ function ScrollLinesPanel({ title, titleRight = null, color, focused, actions, l
     const scrollShadowRafRef = React.useRef(0);
     const updateScrollShadow = React.useCallback((el) => {
         if (!el) return;
-        const up = el.scrollHeight - el.scrollTop - el.clientHeight > 4;
-        const down = el.scrollTop > 4;
+        let up = el.scrollHeight - el.scrollTop - el.clientHeight > 4;
+        if (up) {
+            const last = el.lastElementChild;
+            if (!last || last.getBoundingClientRect().bottom <= el.getBoundingClientRect().bottom + 1) {
+                up = false;
+            }
+        }
+        let down = el.scrollTop > 4;
+        if (down) {
+            const first = el.firstElementChild;
+            if (!first || first.getBoundingClientRect().top >= el.getBoundingClientRect().top - 1) {
+                down = false;
+            }
+        }
         setScrollShadow((cur) => (cur.up === up && cur.down === down ? cur : { up, down }));
     }, []);
     const scheduleScrollShadow = React.useCallback((el) => {
@@ -5494,7 +5506,7 @@ function ScrollLinesPanel({ title, titleRight = null, color, focused, actions, l
     // this ran on each keystroke's re-render of the pane.
     React.useEffect(() => {
         updateScrollShadow(ref.current);
-    }, [updateScrollShadow, normalizedLines, normalizedBottomSticky, normalizedSticky]);
+    }, [updateScrollShadow, normalizedLines, normalizedBottomSticky, normalizedSticky, scrollOffset, scrollMode, scrollTailKey]);
     // A column drag or a window resize changes clientHeight with no new
     // content; the shadow has to follow that too.
     React.useEffect(() => {

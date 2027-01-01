@@ -1527,6 +1527,7 @@ body.is-resizing-pane-y iframe {
   padding: 4px 10px 8px;
   border-top: 1px solid color-mix(in srgb, var(--ps-border) 45%, transparent);
   background: var(--ps-chrome);
+  box-shadow: none;
   font-size: var(--ps-font-size-dense);
   line-height: var(--ps-line-height-dense);
   scrollbar-gutter: stable both-edges;
@@ -3935,16 +3936,16 @@ button.ps-session-detail-value.ps-session-detail-link:focus-visible { outline: 2
    the BOTTOM fades when scrolled up from the live tail. Content that fits —
    or the pinned newest line — stays fully crisp. */
 .ps-chat-panel .ps-scroll-panel.is-scrolled-down {
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 100%);
-  mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 8px, #000 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 8px, #000 100%);
 }
 .ps-chat-panel .ps-scroll-panel.is-scrolled-up {
-  -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 14px), transparent 100%);
-  mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 14px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 8px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 8px), transparent 100%);
 }
 .ps-chat-panel .ps-scroll-panel.is-scrolled-down.is-scrolled-up {
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 14px), transparent 100%);
-  mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 14px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 8px, #000 calc(100% - 8px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 8px, #000 calc(100% - 8px), transparent 100%);
 }
 
 .ps-status-strip {
@@ -15180,6 +15181,10 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
 :root[data-ps-theme="graphite"] .ps-artifact-pane-bar:not(.is-rev-strip) {
   background-color: #1a1a1a;
 }
+:root[data-ps-theme="graphite"] .ps-panel-bottom-sticky {
+  background: #1b1b1b;
+  border-top-color: #2c2c2c;
+}
 :root[data-ps-theme="graphite"] .ps-send-button {
   min-width: 40px;
   padding: 0;
@@ -15485,6 +15490,10 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
 :root[data-ps-theme="clay"] .ps-artifact-pane-bar:not(.is-rev-strip) {
   background-color: var(--clay-v-sec-bg);
   color: var(--clay-v-sec-fg);
+}
+:root[data-ps-theme="clay"] .ps-panel-bottom-sticky {
+  background: #f2efe7;
+  border-top-color: var(--clay-v-panel-border);
 }
 :root[data-ps-theme="clay"] .ps-session-search-fields {
   background: #ffffff;
@@ -17266,11 +17275,6 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 }
 :root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) :is(.ps-session-find-controls, .ps-session-detail-box, .ps-chat-composer) {
   border-top-color: transparent;
-}
-:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-panel-bottom-sticky {
-  background: transparent;
-  border-top-color: transparent;
-  box-shadow: none;
 }
 :root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) :is(
   .ps-panel-header .ps-mini-button:not(.is-active):not([aria-pressed="true"]),
