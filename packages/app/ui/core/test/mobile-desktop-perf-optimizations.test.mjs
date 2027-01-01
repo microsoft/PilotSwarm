@@ -362,7 +362,7 @@ test("mobile banner Option A compacts phone header to 1 line with ellipsis and r
     assert.match(css, /\.portal-header-name,\s*\.portal-header-identity\s*\{[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/s);
     assert.match(css, /\.portal-header-email\s*\{\s*display:\s*none;\s*\}/s);
     assert.match(css, /\.portal-header-user\s+\.portal-header-version\s*\{\s*display:\s*none;\s*\}/s);
-    assert.match(css, /:root\[data-ps-theme="horizon-dawn"\]\s+\.portal-header\s*\{[^}]*min-height:\s*49px;/s);
+    assert.match(css, /:root\[data-ps-theme="horizon-dawn"\]\s+\.portal-header\s*\{[^}]*min-height:\s*50px;/s);
     assert.match(css, /:root\[data-ps-theme="horizon-dawn"\]\s+\.portal-header-brand-copy\s*\{[^}]*padding-right:\s*32px;/s);
     assert.match(css, /:root\[data-ps-theme="hearth"\]\s+\.portal-header\s*\{[^}]*min-height:\s*46px;/s);
 

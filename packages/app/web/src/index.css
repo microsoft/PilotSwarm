@@ -14562,15 +14562,15 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
 
 @media (max-width: 600px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
   /* Phone compact 1-line banner: [mark] [BRAND · clipped Name] … [⚙] [↪].
-     44px header + top-aligned action cluster keeps [data-mobile-settings]::before
-     (44px from cog top) 100% above .ps-toolbar.is-mobile (starts at y >= 49px). */
+     44px header + 34px centred action buttons keep [data-mobile-settings]::before
+     (44px from cog top) 100% above .ps-toolbar.is-mobile (starts at y >= 50px). */
   .portal-header {
     position: relative;
     z-index: 2;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
     gap: 8px;
-    padding: 3px 10px 4px;
+    padding: 4px 10px 5px;
     min-height: 44px;
   }
   .portal-header-brand {
@@ -14675,9 +14675,12 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   }
   .portal-header-user {
     align-items: center;
-    align-self: start;
-    margin-top: 2px;
+    align-self: center;
+    margin-top: 0;
     gap: 8px;
+  }
+  .portal-header-user > .portal-secondary-button.is-icon {
+    min-height: 34px;
   }
   .portal-header-user .portal-header-version {
     display: none;
@@ -14690,9 +14693,9 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
     display: none;
   }
   .portal-header-refresh {
-    min-height: 26px;
-    padding: 3px 8px;
-    font-size: 0.72rem;
+    min-height: 34px;
+    padding: 4px 9px;
+    font-size: 0.74rem;
   }
   .portal-header-refresh__full {
     display: none;
@@ -14797,19 +14800,21 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
     min-height: 46px;
     padding: 4px 10px 15px;
   }
-  :root[data-ps-theme="hearth"] .portal-header-user {
-    margin-top: 1px;
+  :root[data-ps-theme="hearth"] .portal-header-user > .portal-secondary-button.is-icon,
+  :root[data-ps-theme="hearth"] .portal-header-refresh {
+    min-height: 26px;
   }
 
-  /* Horizon Dawn: 49px border-box (48px padding-box) keeps the full 44px cog hit area
-     unclipped inside overflow:hidden, while 32px right sky clearance keeps Orion's
-     stars clear of long names. */
+  /* Horizon Dawn: 50px border-box (49px padding-box) keeps the full 44px cog hit area
+     unclipped inside overflow:hidden with 36px buttons vertically centred on the name,
+     while 32px right sky clearance keeps Orion's stars clear of long names. */
   :root[data-ps-theme="horizon-dawn"] .portal-header {
-    min-height: 49px;
-    padding: 3px 10px 8px;
+    min-height: 50px;
+    padding: 4px 10px 9px;
   }
-  :root[data-ps-theme="horizon-dawn"] .portal-header-user {
-    margin-top: 0;
+  :root[data-ps-theme="horizon-dawn"] .portal-header-user > .portal-secondary-button.is-icon,
+  :root[data-ps-theme="horizon-dawn"] .portal-header-refresh {
+    min-height: 36px;
   }
   :root[data-ps-theme="horizon-dawn"] .portal-header-brand-copy {
     padding-right: 32px;
@@ -14828,6 +14833,9 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
     background-size: 100% 14px, 100% 24px, 66px 55px, 1100px 56px;
     background-position: center bottom, center bottom, right 78px top -8px, center top;
     background-repeat: no-repeat, no-repeat, no-repeat, repeat;
+  }
+  :root[data-ps-theme="horizon-dawn"] .portal-header:not(:has(.portal-header-refresh)):not(:has(button[aria-label="Sign out"]))::before {
+    background-position: center bottom, center bottom, right 36px top -8px, center top;
   }
   :root[data-ps-theme="horizon-dawn"] .portal-header:has(.portal-header-refresh)::before {
     background-image: var(--dawn-mountains-front), var(--dawn-mountains-back), var(--dawn-sky);

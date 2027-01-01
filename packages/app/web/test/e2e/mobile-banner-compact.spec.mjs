@@ -56,7 +56,7 @@ for (const themeId of ["github-light", "duroxide", "win95", "hearth", "horizon-d
         const { context, page } = await openPhonePortal(browser, { themeId });
         try {
             const headerBox = await page.locator(".portal-header").boundingBox();
-            expect(headerBox.height).toBeLessThanOrEqual(50);
+            expect(headerBox.height).toBeLessThanOrEqual(51);
 
             const cog = page.locator("[data-mobile-settings]");
             const cogTarget = await cog.evaluate((node) => {
@@ -81,6 +81,14 @@ for (const themeId of ["github-light", "duroxide", "win95", "hearth", "horizon-d
             expect(cogTarget.width).toBeGreaterThanOrEqual(44);
             expect(cogTarget.height).toBeGreaterThanOrEqual(44);
             expect(cogTarget.hitsCog).toBe(true);
+
+            // Header action buttons stay vertically centred on the single-line brand/name within <= 2px.
+            const centerDelta = await page.evaluate(() => {
+                const cogBox = document.querySelector("[data-mobile-settings]").getBoundingClientRect();
+                const nameBox = document.querySelector(".portal-header-name").getBoundingClientRect();
+                return Math.abs((cogBox.top + cogBox.height / 2) - (nameBox.top + nameBox.height / 2));
+            });
+            expect(centerDelta).toBeLessThanOrEqual(2);
 
             // Verify 2px below the top edge of EVERY visible mobile toolbar button (including Master of Agents)
             // hits that toolbar button, never the header cog above it.
@@ -228,3 +236,72 @@ test("long names clip without shrinking short brand, and relocated Settings card
         }
     }
 });
+
+test("horizon-dawn: auth-disabled at 340px and stale-build reload pill on phone stay clear of Orion", async ({ browser }) => {
+    // 1. Auth-disabled at 340px: no Sign out button, so Orion shifts right to 36px and stays clear of "Auth disabled".
+    {
+        const context = await browser.newContext({ viewport: { width: 340, height: 800 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+        const page = await context.newPage();
+        try {
+            await page.emulateMedia({ reducedMotion: "reduce" });
+            await page.route("**/api/v1/me/profile**", (route) => route.fulfill({
+                json: { ok: true, result: { isAdmin: false, profileSettings: { themeId: "horizon-dawn", touchScale: false } } },
+            }));
+            await page.goto(`http://127.0.0.1:${stub.port}/?session=11111110-2222-3333-4444-555555555550`);
+            await expect(page.locator("html")).toHaveAttribute("data-ps-theme", "horizon-dawn");
+            const geom = await page.evaluate(() => {
+                const header = document.querySelector(".portal-header").getBoundingClientRect();
+                const identity = document.querySelector(".portal-header-identity").getBoundingClientRect();
+                // At right 36px (66x55 tile), stars span [header.right - 76.7, header.right - 61.1].
+                return { identityRight: identity.right, firstStarLeft: header.right - 76.7 };
+            });
+            expect(geom.identityRight).toBeLessThanOrEqual(geom.firstStarLeft - 2);
+        } finally {
+            await context.close();
+        }
+    }
+
+    // 2. Stale-build reload pill: shows compact "↻ Reload" (>=34px tall) and hides Orion in Horizon Dawn.
+    {
+        const { context, page } = await openPhonePortal(browser, { themeId: "horizon-dawn", width: 340 });
+        try {
+            // Serve a synthetic newer asset hash on the next "/" check and trigger visibilitychange after >=60s clock jump.
+            await page.route((url) => url.pathname === "/", (route) => route.fulfill({
+                status: 200,
+                contentType: "text/html",
+                body: '<!doctype html><script type="module" src="/assets/index-NEWERBUILD999.js"></script>',
+            }));
+            await page.evaluate(() => {
+                const origNow = Date.now.bind(Date);
+                Date.now = () => origNow() + 120_000;
+                Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+                document.dispatchEvent(new Event("visibilitychange"));
+            });
+            const refresh = page.locator(".portal-header-refresh");
+            await expect(refresh).toBeVisible();
+            const refreshMetrics = await refresh.evaluate((btn) => {
+                const box = btn.getBoundingClientRect();
+                const full = btn.querySelector(".portal-header-refresh__full");
+                const compact = btn.querySelector(".portal-header-refresh__compact");
+                const headerBg = getComputedStyle(document.querySelector(".portal-header"), "::before").backgroundImage;
+                return {
+                    height: box.height,
+                    fullDisplay: getComputedStyle(full).display,
+                    compactDisplay: getComputedStyle(compact).display,
+                    compactText: compact.textContent,
+                    headerBg,
+                    scrollWidth: document.documentElement.scrollWidth,
+                };
+            });
+            expect(refreshMetrics.height).toBeGreaterThanOrEqual(34);
+            expect(refreshMetrics.fullDisplay).toBe("none");
+            expect(refreshMetrics.compactDisplay).not.toBe("none");
+            expect(refreshMetrics.compactText).toBe("↻ Reload");
+            expect(refreshMetrics.headerBg).not.toMatch(/orion/);
+            expect(refreshMetrics.scrollWidth).toBeLessThanOrEqual(340);
+        } finally {
+            await context.close();
+        }
+    }
+});
+
