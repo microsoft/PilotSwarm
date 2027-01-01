@@ -15478,8 +15478,12 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   border-color: var(--clay-v-accent-strong);
   box-shadow: none;
 }
-:root[data-ps-theme="clay"] :is(.ps-session-find-controls, .ps-session-detail-box, .ps-session-search) {
+:root[data-ps-theme="clay"] :is(.ps-session-find-controls, .ps-session-detail-box) {
   background: var(--clay-v-sec-bg);
+  border-top-color: transparent;
+}
+:root[data-ps-theme="clay"] .ps-session-search {
+  background: transparent;
   border-top-color: transparent;
 }
 :root[data-ps-theme="clay"] .ps-artifact-pane-bar:not(.is-rev-strip) {
@@ -15663,6 +15667,9 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   :root[data-ps-theme="clay"] .ps-budget-sheet.is-phone-fullscreen > .ps-budget-sheet-top {
     padding-top: calc(12px + env(safe-area-inset-top, 0px));
   }
+  :root[data-ps-theme="clay"] .ps-moa-dialog > .ps-moa-session-picker > .ps-panel-header {
+    min-height: 56px;
+  }
 }
 :root[data-ps-theme="clay"] .ps-modal.ps-wh-modal > .ps-modal-header {
   margin-bottom: 0;
@@ -15682,7 +15689,11 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   color: var(--clay-d-head-fg);
 }
 :root[data-ps-theme="clay"] .ps-moa-dialog > .ps-moa-session-picker > .ps-panel-header {
-  padding: 10px 14px;
+  height: auto;
+  min-height: 46px;
+  max-height: none;
+  flex: 0 0 auto;
+  padding: 8px 14px;
 }
 :root[data-ps-theme="clay"] :is(.ps-modal-header .ps-modal-title, .ps-share-modal-head, .ps-canvas-share-title, .ps-budget-sheet-title, .ps-moa-dialog > header :is(h2, h3, strong, span:first-child), .ps-moa-dialog > .ps-moa-session-picker > .ps-panel-header .ps-panel-title) {
   color: var(--clay-d-head-fg);
@@ -15693,7 +15704,13 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
 }
 
 /* Header close buttons (preserve 44x44 phone touch targets by leaving min-width/min-height to base/phone rules) */
-:root[data-ps-theme="clay"] :is(.ps-modal-header .ps-modal-close, .ps-share-modal-head .ps-modal-close, .ps-canvas-share-title > .ps-mini-button, .ps-moa-dialog > header > :is(.ps-modal-close, .ps-mini-button), .ps-moa-dialog > .ps-moa-session-picker > .ps-panel-header .ps-mini-button[aria-label="Close"]) {
+:root[data-ps-theme="clay"] :is(
+  .ps-modal-header .ps-modal-close,
+  .ps-share-modal-head .ps-modal-close,
+  .ps-canvas-share-title > .ps-mini-button,
+  .ps-moa-dialog > header > :is(.ps-modal-close, .ps-mini-button),
+  .ps-moa-dialog > .ps-moa-session-picker > .ps-panel-header .ps-mini-button[aria-label^="Close"]:not([aria-label="Close panel"])
+) {
   background: var(--clay-d-close-bg);
   border: 1px solid var(--clay-d-close-border);
   color: var(--clay-d-close-fg);
@@ -15701,7 +15718,13 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   font-weight: 600;
 }
 @media (hover: hover) and (pointer: fine) {
-  :root[data-ps-theme="clay"] :is(.ps-modal-header .ps-modal-close, .ps-share-modal-head .ps-modal-close, .ps-canvas-share-title > .ps-mini-button, .ps-moa-dialog > header > :is(.ps-modal-close, .ps-mini-button), .ps-moa-dialog > .ps-moa-session-picker > .ps-panel-header .ps-mini-button[aria-label="Close"]):hover:not(:disabled) {
+  :root[data-ps-theme="clay"] :is(
+    .ps-modal-header .ps-modal-close,
+    .ps-share-modal-head .ps-modal-close,
+    .ps-canvas-share-title > .ps-mini-button,
+    .ps-moa-dialog > header > :is(.ps-modal-close, .ps-mini-button),
+    .ps-moa-dialog > .ps-moa-session-picker > .ps-panel-header .ps-mini-button[aria-label^="Close"]:not([aria-label="Close panel"])
+  ):hover:not(:disabled) {
     background: var(--clay-d-close-hover-bg);
     border-color: var(--clay-d-close-fg);
     color: var(--clay-d-close-fg);
@@ -15823,16 +15846,14 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   .ps-modal-input,
   .ps-agent-picker-search,
   .ps-admin-add__field input,
-  .ps-wh-input,
-  .ps-wh-select,
-  .ps-wh-textarea,
+  .ps-modal :is(.ps-wh-input, .ps-wh-select, .ps-wh-textarea),
   .ps-link-input,
   .ps-share-add-input,
   .ps-share-add-select,
   .ps-budget-input:not(.is-static),
   .ps-wf-dialog-body .ps-workflow-input,
   .ps-canvas-share-url,
-  .ps-moa-dialog :is(input, select, textarea):not([type="checkbox"]):not([type="radio"]),
+  .ps-moa-dialog :is(input, select, textarea):not([type="checkbox"]):not([type="radio"]):not(.ps-session-search-fields input),
   .ps-sandbox-field :is(input, select, textarea)
 ):not(.is-invalid):not([aria-invalid="true"]) {
   background: #ffffff;
@@ -15845,16 +15866,14 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   .ps-modal-input,
   .ps-agent-picker-search,
   .ps-admin-add__field input,
-  .ps-wh-input,
-  .ps-wh-select,
-  .ps-wh-textarea,
+  .ps-modal :is(.ps-wh-input, .ps-wh-select, .ps-wh-textarea),
   .ps-link-input,
   .ps-share-add-input,
   .ps-share-add-select,
   .ps-budget-input:not(.is-static),
   .ps-wf-dialog-body .ps-workflow-input,
   .ps-canvas-share-url,
-  .ps-moa-dialog :is(input, select, textarea):not([type="checkbox"]):not([type="radio"]),
+  .ps-moa-dialog :is(input, select, textarea):not([type="checkbox"]):not([type="radio"]):not(.ps-session-search-fields input),
   .ps-sandbox-field :is(input, select, textarea)
 ):not(.is-invalid):not([aria-invalid="true"]):focus {
   border-color: var(--clay-d-cta-bg);
@@ -15915,7 +15934,7 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   box-shadow: inset 3.5px 0 0 var(--ps-modal-selected-border);
 }
 
-:root[data-ps-theme="clay"] :is(.ps-modal-button:not(.is-primary):not(.is-danger), :is(.ps-modal, .ps-share-modal, .ps-link-modal, .ps-canvas-share-dialog, .ps-budget-sheet, .ps-moa-dialog) .ps-mini-button:not(.is-primary):not(.is-danger):not([aria-label="Close"]), .ps-ws-dialog .ps-ws-btn:not(.is-primary):not(.is-danger)) {
+:root[data-ps-theme="clay"] :is(.ps-modal-button:not(.is-primary):not(.is-danger), :is(.ps-modal, .ps-share-modal, .ps-link-modal, .ps-canvas-share-dialog, .ps-budget-sheet, .ps-moa-dialog) .ps-mini-button:not(.is-primary):not(.is-danger):not(.is-active):not([aria-pressed="true"]):not([aria-label="Close"]):not([aria-label="Close dialog"]), .ps-ws-dialog .ps-ws-btn:not(.is-primary):not(.is-danger)) {
   background: var(--clay-d-btn-bg);
   border: 1px solid var(--clay-d-btn-border);
   color: var(--clay-d-btn-fg);
@@ -15924,7 +15943,7 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   box-shadow: 0 1px 2px rgba(24, 20, 16, 0.05);
 }
 @media (hover: hover) and (pointer: fine) {
-  :root[data-ps-theme="clay"] :is(.ps-modal-button:not(.is-primary):not(.is-danger), :is(.ps-modal, .ps-share-modal, .ps-link-modal, .ps-canvas-share-dialog, .ps-budget-sheet, .ps-moa-dialog) .ps-mini-button:not(.is-primary):not(.is-danger):not([aria-label="Close"]), .ps-ws-dialog .ps-ws-btn:not(.is-primary):not(.is-danger)):hover:not(:disabled) {
+  :root[data-ps-theme="clay"] :is(.ps-modal-button:not(.is-primary):not(.is-danger), :is(.ps-modal, .ps-share-modal, .ps-link-modal, .ps-canvas-share-dialog, .ps-budget-sheet, .ps-moa-dialog) .ps-mini-button:not(.is-primary):not(.is-danger):not(.is-active):not([aria-pressed="true"]):not([aria-label="Close"]):not([aria-label="Close dialog"]), .ps-ws-dialog .ps-ws-btn:not(.is-primary):not(.is-danger)):hover:not(:disabled) {
     background: var(--clay-d-btn-hover-bg);
     border-color: var(--clay-d-btn-hover-border);
     color: var(--clay-d-btn-fg);
@@ -17197,8 +17216,17 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 :root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-workspace-grid :is(.ps-column-resizer, .ps-row-resizer) {
   background: var(--ps-control-border, var(--ps-border));
 }
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-workspace-grid :is(.ps-column-resizer, .ps-row-resizer)::before {
+  content: none;
+}
 :root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-workspace-grid :is(.ps-column-resizer, .ps-row-resizer):is(:hover, :focus-visible, .is-dragging) {
   background: var(--ps-accent);
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-workspace-grid .ps-column-resizer:focus-visible {
+  box-shadow: -1px 0 0 var(--ps-accent), 1px 0 0 var(--ps-accent);
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-workspace-grid .ps-row-resizer:focus-visible {
+  box-shadow: 0 -1px 0 var(--ps-accent), 0 1px 0 var(--ps-accent);
 }
 :root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-session-sort-controls button:focus-visible {
   outline-color: var(--ps-accent);

@@ -79,13 +79,15 @@
 :root[data-ps-theme="win95"] .ps-moa-dialog select { background: #fff; color: #000; border-radius: 0; border-color: #808080 #fff #fff #808080; }
 :root[data-ps-theme="win95"] .ps-moa-panel.is-focused > header { background: #000080; color: #fff; }
 :root[data-ps-theme="win95"] .ps-moa-panel.is-focused > header .ps-mobile-session-status,
-:root[data-ps-theme="win95"] .ps-moa-panel.is-focused > header .ps-mobile-queue { color: #fff; }
+:root[data-ps-theme="win95"] .ps-moa-panel.is-focused > header .ps-mobile-queue,
+:root[data-ps-theme="win95"] .ps-moa-panel.is-focused > header .ps-moa-stale { color: #fff; }
 /* Winamp's dark blue selection fill needs a brighter outline on black panes. */
 :root[data-ps-theme="winamp"] .ps-moa-panel.is-focused { border-color: var(--ps-foreground); box-shadow: inset 0 0 0 1px var(--ps-foreground); }
 
 .ps-moa-icon-button { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 36px; height: 34px; padding: 6px; }
 .ps-moa-icon-button svg { display: block; flex-shrink: 0; }
-.ps-moa-stale { flex: none; border: 0; padding: 2px 5px; color: var(--ps-muted); background: transparent; font: 10px var(--ps-mono); cursor: pointer; }
+.ps-moa-stale { flex: none; border: 0; padding: 2px 5px; color: var(--ps-foreground); background: transparent; font: 10px var(--ps-mono); cursor: pointer; }
+.ps-moa-dialog .ps-session-search-fields input { border: 0; background: transparent; padding: 4px 0; }
 .ps-moa-icon-button.ps-moa-zen-exit { width: 36px; height: 26px; padding: 3px 8px; }
 .ps-moa-menu-actions { flex-direction: row; flex-wrap: wrap; }
 
@@ -266,17 +268,25 @@
 
 /* Keep activity inline on wide panes; give it its own row before the
    fixed-size pane controls run out of room. Full details remain on hover. */
-.ps-moa-workspace:not(.is-mobile) .ps-moa-panel > header > .ps-moa-panel-title {
-  flex: 0 1 auto;
-}
 .ps-moa-panel > header > .ps-mobile-session-status {
   flex: 0 1 auto; max-width: 40%; height: auto;
   font-size: var(--ps-font-size-dense); line-height: var(--ps-line-height-dense);
 }
-.ps-moa-workspace:not(.is-mobile) .ps-moa-panel > header > button:first-of-type {
-  margin-left: auto;
-}
 .ps-moa-panel > header > .ps-moa-panel-title { min-width: 3em; }
+@container moa-panel (min-width: 640.02px) {
+  .ps-moa-workspace:not(.is-mobile) .ps-moa-panel > header {
+    flex-wrap: nowrap;
+  }
+  .ps-moa-workspace:not(.is-mobile) .ps-moa-panel > header > .ps-moa-panel-title {
+    flex: 0 1 auto;
+  }
+  .ps-moa-workspace:not(.is-mobile) .ps-moa-panel > header > .ps-mobile-session-status {
+    margin-right: auto;
+  }
+  .ps-moa-workspace:not(.is-mobile) .ps-moa-panel > header > .ps-moa-panel-title:not(:has(+ .ps-mobile-session-status)) {
+    margin-right: auto;
+  }
+}
 @container moa-panel (max-width: 640px) {
   .ps-moa-panel > header > .ps-mobile-session-status {
     order: 1; flex: 1 0 100%; max-width: 100%;

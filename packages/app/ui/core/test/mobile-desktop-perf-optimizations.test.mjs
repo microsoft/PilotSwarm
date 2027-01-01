@@ -1873,7 +1873,7 @@ test("UX & Adversarial Swarm fixes: 23-theme MoA/Zen status >= 4.5:1, splitter >
     };
     for (const theme of themes) {
         if (beveled.has(theme.id)) continue;
-        const surface = hexToRgb(theme.page.surface || theme.palette.background);
+        const surface = hexToRgb(theme.palette.surface || theme.palette.background);
         const fg = hexToRgb(theme.palette.foreground);
         const ov = themeStatusOverrides[theme.id] || {};
         const moaBg = ov.moaBg || mixRgb(surface, 0.85, fg);
@@ -1894,9 +1894,11 @@ test("UX & Adversarial Swarm fixes: 23-theme MoA/Zen status >= 4.5:1, splitter >
     assert.match(indexCss, /\.ps-admin-console\s*\{\s*margin:\s*0;\s*border-width:\s*0;/);
     assert.match(indexCss, /:root\[data-ps-theme="horizon-dawn"\] \.ps-workspace-grid \.ps-panel\.is-focused:not\(\.ps-chat-focus-pane\)/);
     assert.match(indexCss, /\.ps-workspace-grid :is\(\.ps-column-resizer, \.ps-row-resizer\)\s*\{\s*background:\s*var\(--ps-control-border/);
+    assert.match(indexCss, /\.ps-workspace-grid :is\(\.ps-column-resizer, \.ps-row-resizer\)::before\s*\{\s*content:\s*none;/);
+    assert.match(moaCss, /@container moa-panel \(min-width: 640\.02px\)\s*\{\s*\.ps-moa-workspace:not\(\.is-mobile\) \.ps-moa-panel > header\s*\{\s*flex-wrap:\s*nowrap;/);
     assert.match(moaCss, /var\(--ps-control-border, var\(--ps-border\)\) 1px, var\(--ps-control-border, var\(--ps-border\)\) 2px/);
     assert.match(indexCss, /:root\[data-ps-theme="clay"\] \.ps-modal:not\(\.is-sheet\) > \.ps-modal-header,\s*\n\s*:root\[data-ps-theme="clay"\] :is\(\.ps-share-modal, \.ps-link-modal\) > \.ps-share-modal-head/);
-    for (const sel of [".ps-agent-picker-search", ".ps-admin-add__field input", ".ps-wh-input", ".ps-link-input", ".ps-sandbox-field :is(input, select, textarea)"]) {
+    for (const sel of [".ps-agent-picker-search", ".ps-admin-add__field input", ".ps-modal :is(.ps-wh-input, .ps-wh-select, .ps-wh-textarea)", ".ps-link-input", ".ps-sandbox-field :is(input, select, textarea)"]) {
         assert.ok(indexCss.includes(sel), `Clay >=3:1 dialog input border rule covers ${sel}`);
     }
 });

@@ -455,16 +455,20 @@ test("Option C desktop flush resets: Admin Console fits viewport without 8px bot
             await page.goto(`http://127.0.0.1:${stub.port}/?session=11111110-2222-3333-4444-555555555550`, { waitUntil: "networkidle" });
             await expect(page.locator("html")).toHaveAttribute("data-ps-theme", themeId);
 
-            // 1. Focused workspace pane has 0px border and no box-shadow (including Horizon Dawn).
+            // 1. Focused workspace pane has 0px border and no box-shadow (including Horizon Dawn),
+            // and main-grid splitter removes ::before overlay so --ps-control-border paints unobstructed.
             const chatPane = page.locator(".ps-workspace-grid .ps-chat-panel");
             await chatPane.click({ position: { x: 40, y: 40 } });
             const paneStyle = await page.locator(".ps-workspace-grid .ps-panel.is-focused").first().evaluate((el) => {
                 const cs = getComputedStyle(el);
-                return { borderTopWidth: cs.borderTopWidth, borderRadius: cs.borderTopLeftRadius, boxShadow: cs.boxShadow };
+                const seam = document.querySelector(".ps-workspace-grid .ps-column-resizer");
+                const seamBefore = seam ? getComputedStyle(seam, "::before").content : null;
+                return { borderTopWidth: cs.borderTopWidth, borderRadius: cs.borderTopLeftRadius, boxShadow: cs.boxShadow, seamBefore };
             });
             expect(paneStyle.borderTopWidth).toBe("0px");
             expect(paneStyle.borderRadius).toBe("0px");
             expect(paneStyle.boxShadow).toBe("none");
+            expect(paneStyle.seamBefore).toBe("none");
 
             // 2. Open right-hand Workflow/Canvas pane (.ps-artifact-pane) and verify 0px border & radius.
             const wfToggle = page.getByRole("button", { name: /Workflow|Canvas/i }).first();
