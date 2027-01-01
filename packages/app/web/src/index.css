@@ -8472,6 +8472,7 @@ select.ps-workflow-input option:disabled { color: var(--ps-muted); }
 }
 .portal-header-refresh:hover { background: color-mix(in srgb, #d29922 30%, transparent); }
 @keyframes ps-build-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.62; } }
+.portal-header-refresh__compact { display: none; }
 @media (prefers-reduced-motion: reduce) { .portal-header-refresh { animation: none; } }
 
 /* Toolbar icon with a count (e.g. folder + number of selected sessions). */
@@ -12769,37 +12770,9 @@ textarea.ps-link-input {
   .ps-admin-mobile-header h2 { margin: 0; font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .ps-admin-back { min-height: 44px; padding: 8px; border: 0; background: transparent; color: var(--ps-accent); font: inherit; cursor: pointer; }
   .ps-admin-mobile-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
-  .ps-admin-mobile-identity {
-    display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
-    margin: 12px 12px 0; padding: 10px 12px;
-    border: 1px solid var(--ps-border); border-radius: var(--ps-radius-sm, 8px);
-    background: color-mix(in srgb, var(--ps-surface) 88%, transparent);
-  }
-  .ps-admin-mobile-identity__main { min-width: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: 2px; }
-  .ps-admin-mobile-identity__name { font-weight: 700; font-size: 0.92rem; line-height: 1.25; color: var(--ps-foreground); overflow-wrap: anywhere; }
-  .ps-admin-mobile-identity__email { font-size: 0.8rem; line-height: 1.25; color: var(--ps-muted); overflow-wrap: anywhere; }
-  .ps-admin-mobile-identity__badges { flex: 0 0 auto; display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; }
-  .ps-admin-mobile-identity__badge {
-    display: inline-flex; align-items: center; padding: 2px 8px;
-    border: 1px solid var(--ps-border); border-radius: 999px;
-    background: var(--ps-background); color: var(--ps-muted);
-    font-size: 0.72rem; line-height: 1.2; white-space: nowrap;
-  }
-  .ps-admin-mobile-identity__badge.is-role {
-    border-color: color-mix(in srgb, var(--ps-accent) 55%, var(--ps-border));
-    color: var(--ps-foreground); font-weight: 600;
-  }
-  :root[data-ps-theme="win95"] .ps-admin-mobile-identity,
-  :root[data-ps-theme="win95"] .ps-admin-mobile-identity__badge,
-  :root[data-ps-theme="ms-dos"] .ps-admin-mobile-identity,
-  :root[data-ps-theme="ms-dos"] .ps-admin-mobile-identity__badge,
-  :root[data-ps-theme="doom"] .ps-admin-mobile-identity,
-  :root[data-ps-theme="doom"] .ps-admin-mobile-identity__badge,
-  :root[data-ps-theme="winamp"] .ps-admin-mobile-identity,
-  :root[data-ps-theme="winamp"] .ps-admin-mobile-identity__badge {
-    border-radius: 0;
-  }
-  .ps-admin-mobile-identity + .ps-admin-mobile-settings { padding-top: 4px; }
+  /* Hidden on 601-920px tablets where .portal-header still shows full identity + version;
+     enabled in the phone media block where the 1-line banner hides them. */
+  .ps-admin-mobile-identity { display: none; }
   .ps-admin-mobile-settings, .ps-admin-mobile-files, .ps-admin-mobile-danger { padding: 12px; }
   .ps-mobile-setting-row {
     display: flex; align-items: center; justify-content: space-between; gap: 12px;
@@ -14589,18 +14562,20 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
 
 @media (max-width: 600px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
   /* Phone compact 1-line banner: [mark] [BRAND · clipped Name] … [⚙] [↪].
-     Email and build version relocate to the root of Settings / Admin Console. */
+     44px header + top-aligned action cluster keeps [data-mobile-settings]::before
+     (44px from cog top) 100% above .ps-toolbar.is-mobile (starts at y >= 49px). */
   .portal-header {
     position: relative;
     z-index: 2;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
     gap: 8px;
-    padding: 5px 10px;
-    min-height: 38px;
+    padding: 3px 10px 4px;
+    min-height: 44px;
   }
   .portal-header-brand {
     align-items: center;
+    align-self: center;
     gap: 8px;
     min-width: 0;
   }
@@ -14659,20 +14634,31 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   .portal-header-identity-stack::before,
   .portal-header-brand-copy > .portal-header-identity::before {
     content: "·";
+    content: "·" / "";
     flex: 0 0 auto;
     margin-right: 6px;
     color: var(--ps-muted);
-    opacity: 0.8;
+    opacity: 0.85;
   }
   :root[data-ps-theme="win95"] .portal-header-identity-stack::before,
   :root[data-ps-theme="win95"] .portal-header-brand-copy > .portal-header-identity::before {
     color: #d8e6f7;
+    opacity: 0.92;
+  }
+  :root[data-ps-theme="doom"] .portal-header-identity-stack::before,
+  :root[data-ps-theme="doom"] .portal-header-brand-copy > .portal-header-identity::before {
+    color: #c9ab7c;
+    opacity: 0.9;
+  }
+  :root[data-ps-theme="winamp"] .portal-header-identity-stack::before,
+  :root[data-ps-theme="winamp"] .portal-header-brand-copy > .portal-header-identity::before {
+    color: #a0a0ac;
     opacity: 0.9;
   }
   :root[data-ps-theme="horizon-dawn"] .portal-header-identity-stack::before,
   :root[data-ps-theme="horizon-dawn"] .portal-header-brand-copy > .portal-header-identity::before {
     color: #bed0e5;
-    opacity: 0.85;
+    opacity: 0.88;
   }
   .portal-header-name,
   .portal-header-identity {
@@ -14689,7 +14675,8 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   }
   .portal-header-user {
     align-items: center;
-    align-self: center;
+    align-self: start;
+    margin-top: 2px;
     gap: 8px;
   }
   .portal-header-user .portal-header-version {
@@ -14703,27 +14690,132 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
     display: none;
   }
   .portal-header-refresh {
-    padding: 3px 7px;
-    font-size: 0.68rem;
+    min-height: 26px;
+    padding: 3px 8px;
+    font-size: 0.72rem;
+  }
+  .portal-header-refresh__full {
+    display: none;
+  }
+  .portal-header-refresh__compact {
+    display: inline;
   }
   .portal-main {
-    padding: 4px 6px 2px;
+    padding: 6px 6px 2px;
   }
   .ps-web-shell {
     gap: 4px;
   }
 
+  /* Relocated identity, full workspace title, email, and build version card in phone Settings / Admin Console. */
+  .ps-admin-mobile-identity {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 12px 12px 0;
+    padding: 10px 12px;
+    border: 1px solid var(--ps-border);
+    border-radius: var(--ps-radius-sm, 8px);
+    background: color-mix(in srgb, var(--ps-surface) 88%, transparent);
+  }
+  .ps-admin-mobile-identity__top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 10px;
+  }
+  .ps-admin-mobile-identity__kicker {
+    min-width: 0;
+    color: var(--ps-muted);
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    overflow-wrap: anywhere;
+  }
+  .ps-admin-mobile-identity__main {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .ps-admin-mobile-identity__name {
+    font-weight: 700;
+    font-size: 0.92rem;
+    line-height: 1.25;
+    color: var(--ps-foreground);
+    overflow-wrap: anywhere;
+  }
+  .ps-admin-mobile-identity__email {
+    font-size: 0.8rem;
+    line-height: 1.25;
+    color: var(--ps-muted);
+    overflow-wrap: anywhere;
+  }
+  .ps-admin-mobile-identity__badges {
+    flex: 0 0 auto;
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-left: auto;
+  }
+  .ps-admin-mobile-identity__badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border: 1px solid var(--ps-border);
+    border-radius: 999px;
+    background: var(--ps-background);
+    color: var(--ps-muted);
+    font-size: 0.72rem;
+    line-height: 1.2;
+    white-space: nowrap;
+  }
+  .ps-admin-mobile-identity__badge.is-role {
+    border-color: color-mix(in srgb, var(--ps-accent) 55%, var(--ps-border));
+    color: var(--ps-foreground);
+    font-weight: 600;
+  }
+  :root[data-ps-theme="win95"] .ps-admin-mobile-identity,
+  :root[data-ps-theme="win95"] .ps-admin-mobile-identity__badge,
+  :root[data-ps-theme="ms-dos"] .ps-admin-mobile-identity,
+  :root[data-ps-theme="ms-dos"] .ps-admin-mobile-identity__badge,
+  :root[data-ps-theme="doom"] .ps-admin-mobile-identity,
+  :root[data-ps-theme="doom"] .ps-admin-mobile-identity__badge,
+  :root[data-ps-theme="winamp"] .ps-admin-mobile-identity,
+  :root[data-ps-theme="winamp"] .ps-admin-mobile-identity__badge {
+    border-radius: 0;
+  }
+  .ps-admin-mobile-identity + .ps-admin-mobile-settings {
+    padding-top: 4px;
+  }
+
   /* Hearth: compact 1-line row above the brass mantel and garland band. */
   :root[data-ps-theme="hearth"] .portal-header {
     min-height: 46px;
-    padding: 5px 10px 15px;
+    padding: 4px 10px 15px;
+  }
+  :root[data-ps-theme="hearth"] .portal-header-user {
+    margin-top: 1px;
   }
 
-  /* Horizon Dawn: scaled glowing cylinder mark + Orion constellation in open sky
-     above the low mountain band, within a compact 48px horizon strip. */
+  /* Horizon Dawn: 49px border-box (48px padding-box) keeps the full 44px cog hit area
+     unclipped inside overflow:hidden, while 32px right sky clearance keeps Orion's
+     stars clear of long names. */
   :root[data-ps-theme="horizon-dawn"] .portal-header {
-    min-height: 48px;
-    padding: 4px 10px 8px;
+    min-height: 49px;
+    padding: 3px 10px 8px;
+  }
+  :root[data-ps-theme="horizon-dawn"] .portal-header-user {
+    margin-top: 0;
+  }
+  :root[data-ps-theme="horizon-dawn"] .portal-header-brand-copy {
+    padding-right: 32px;
+  }
+  :root[data-ps-theme="horizon-dawn"] .portal-header:has(.portal-header-refresh) .portal-header-brand-copy {
+    padding-right: 0;
   }
   :root[data-ps-theme="horizon-dawn"] .portal-header .portal-logo-frame {
     width: 42px;
@@ -14736,6 +14828,12 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
     background-size: 100% 14px, 100% 24px, 66px 55px, 1100px 56px;
     background-position: center bottom, center bottom, right 78px top -8px, center top;
     background-repeat: no-repeat, no-repeat, no-repeat, repeat;
+  }
+  :root[data-ps-theme="horizon-dawn"] .portal-header:has(.portal-header-refresh)::before {
+    background-image: var(--dawn-mountains-front), var(--dawn-mountains-back), var(--dawn-sky);
+    background-size: 100% 14px, 100% 24px, 1100px 56px;
+    background-position: center bottom, center bottom, center top;
+    background-repeat: no-repeat, no-repeat, repeat;
   }
   :root[data-ps-theme="horizon-dawn"] .ps-panel { border-radius: 12px; background: #101d31; }
 }

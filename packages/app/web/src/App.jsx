@@ -646,7 +646,7 @@ function PortalHeader({ account, authEnabled, isAdmin = false, branding, onSignO
     // Admins are marked with a leading "(*)" so elevated rights are visible at a glance.
     const workspaceTitle = getWorkspaceTitle(branding);
     const baseName = account?.name || account?.username || "Signed in";
-    const name = isAdmin ? `(*) ${baseName}` : baseName;
+    const name = adminUser ? `(*) ${baseName}` : baseName;
     const email = account?.username || account?.idTokenClaims?.preferred_username || "";
     return React.createElement("header", { className: "portal-header" },
         React.createElement(PortalHeaderAccent, { controller }),
@@ -676,8 +676,11 @@ function PortalHeader({ account, authEnabled, isAdmin = false, branding, onSignO
                             type: "button",
                             className: "portal-header-refresh",
                             title: "A newer build is deployed — this tab is still running the one it loaded",
+                            "aria-label": "New build — reload",
                             onClick: () => window.location.reload(),
-                        }, "↻ New build — reload")
+                        },
+                            React.createElement("span", { className: "portal-header-refresh__full" }, "↻ New build — reload"),
+                            React.createElement("span", { className: "portal-header-refresh__compact", "aria-hidden": "true" }, "↻ Reload"))
                         : null,
                     // The header cuts a long status off; the tooltip shows all
                     // of it (a failed workspace change names its reason last).

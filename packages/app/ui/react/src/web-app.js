@@ -15672,30 +15672,36 @@ function AdminMobileSettingsList({ controller, view, navigation, portalIdentity 
             React.createElement("small", null, summaries[row.id])),
         React.createElement("span", { "aria-hidden": true }, "›"));
     const effectiveAdmin = Boolean(portalIdentity?.isAdmin || view.isAdmin);
+    const workspaceTitle = String(portalIdentity?.workspaceTitle || "").trim();
     const baseName = String(portalIdentity?.baseName || "").replace(/^\(\*\)\s*/, "") || "Signed in";
-    const displayName = portalIdentity?.authEnabled
-        ? (effectiveAdmin ? `(*) ${baseName}` : baseName)
-        : "Authentication disabled";
+    const displayName = portalIdentity?.authEnabled ? baseName : "Auth disabled";
     const email = portalIdentity?.authEnabled && portalIdentity.email
-        && portalIdentity.email !== baseName && portalIdentity.email !== displayName
+        && portalIdentity.email !== baseName
         ? portalIdentity.email
         : "";
+    const hasBadges = Boolean((portalIdentity?.authEnabled && effectiveAdmin) || portalIdentity?.versionLabel);
     const identityCard = portalIdentity
         ? React.createElement("div", { className: "ps-admin-mobile-identity", "data-mobile-portal-identity": "true" },
+            (workspaceTitle || hasBadges)
+                ? React.createElement("div", { className: "ps-admin-mobile-identity__top" },
+                    workspaceTitle
+                        ? React.createElement("span", { className: "ps-admin-mobile-identity__kicker" }, workspaceTitle)
+                        : null,
+                    hasBadges
+                        ? React.createElement("div", { className: "ps-admin-mobile-identity__badges" },
+                            portalIdentity.authEnabled && effectiveAdmin
+                                ? React.createElement("span", { className: "ps-admin-mobile-identity__badge is-role" }, "Admin")
+                                : null,
+                            portalIdentity.versionLabel
+                                ? React.createElement("span", { className: "ps-admin-mobile-identity__badge is-version" }, portalIdentity.versionLabel)
+                                : null)
+                        : null)
+                : null,
             React.createElement("div", { className: "ps-admin-mobile-identity__main" },
                 React.createElement("div", { className: "ps-admin-mobile-identity__name" }, displayName),
                 email
                     ? React.createElement("div", { className: "ps-admin-mobile-identity__email" }, email)
-                    : null),
-            ((portalIdentity.authEnabled && effectiveAdmin) || portalIdentity.versionLabel)
-                ? React.createElement("div", { className: "ps-admin-mobile-identity__badges" },
-                    portalIdentity.authEnabled && effectiveAdmin
-                        ? React.createElement("span", { className: "ps-admin-mobile-identity__badge is-role" }, "Admin")
-                        : null,
-                    portalIdentity.versionLabel
-                        ? React.createElement("span", { className: "ps-admin-mobile-identity__badge is-version" }, portalIdentity.versionLabel)
-                        : null)
-                : null)
+                    : null))
         : null;
     return React.createElement(React.Fragment, null,
         identityCard,

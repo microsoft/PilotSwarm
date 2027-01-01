@@ -362,12 +362,14 @@ test("mobile banner Option A compacts phone header to 1 line with ellipsis and r
     assert.match(css, /\.portal-header-name,\s*\.portal-header-identity\s*\{[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/s);
     assert.match(css, /\.portal-header-email\s*\{\s*display:\s*none;\s*\}/s);
     assert.match(css, /\.portal-header-user\s+\.portal-header-version\s*\{\s*display:\s*none;\s*\}/s);
-    assert.match(css, /:root\[data-ps-theme="horizon-dawn"\]\s+\.portal-header\s*\{[^}]*min-height:\s*48px;/s);
+    assert.match(css, /:root\[data-ps-theme="horizon-dawn"\]\s+\.portal-header\s*\{[^}]*min-height:\s*49px;/s);
+    assert.match(css, /:root\[data-ps-theme="horizon-dawn"\]\s+\.portal-header-brand-copy\s*\{[^}]*padding-right:\s*32px;/s);
     assert.match(css, /:root\[data-ps-theme="hearth"\]\s+\.portal-header\s*\{[^}]*min-height:\s*46px;/s);
 
-    // Relocated identity + email + version summary card wired from App.jsx -> PilotSwarmWebApp -> AdminMobileSettingsList.
+    // Relocated identity + workspace title + email + version summary card wired from App.jsx -> PilotSwarmWebApp -> AdminMobileSettingsList.
     assert.match(appJsx, /portalIdentity:\s*\{[\s\S]{0,700}?versionLabel:\s*PILOTSWARM_PORTAL_VERSION_LABEL/);
     assert.match(webAppJs, /ps-admin-mobile-identity/);
+    assert.match(webAppJs, /ps-admin-mobile-identity__kicker/);
     assert.match(webAppJs, /ps-admin-mobile-identity__email/);
     assert.match(webAppJs, /ps-admin-mobile-identity__badge is-version/);
 });

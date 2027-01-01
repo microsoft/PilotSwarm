@@ -1,0 +1,230 @@
+import { test, expect } from "@playwright/test";
+import { startStubServer } from "./stub-server.mjs";
+
+test.use({ browserName: process.env.PS_TEST_BROWSER || "chromium" });
+
+let stub;
+test.beforeAll(async () => { stub = await startStubServer(0, { sessionCount: 2 }); });
+test.afterAll(async () => { await new Promise((resolve) => stub.server.close(resolve)); });
+
+async function openPhonePortal(browser, {
+    themeId = "duroxide",
+    width = 390,
+    height = 844,
+    isMobile = true,
+    hasTouch = true,
+    admin = true,
+    brandTitle = "Waldemort",
+    persona = { id: "u1", displayName: "Affan Dar", email: "affan@example.com" },
+} = {}) {
+    const context = await browser.newContext({ viewport: { width, height }, isMobile, hasTouch, deviceScaleFactor: 2 });
+    const page = await context.newPage();
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.addInitScript((p) => sessionStorage.setItem("pilotswarm.devAuth.persona", JSON.stringify(p)), persona);
+    await page.route("**/api/portal-config", async (route) => {
+        const res = await route.fetch();
+        const body = await res.json();
+        await route.fulfill({
+            json: {
+                ...body,
+                portal: { ...body.portal, branding: { ...(body.portal?.branding || {}), title: brandTitle } },
+                auth: { enabled: true, provider: "dev", client: { users: [persona] } },
+            },
+        });
+    });
+    await page.route("**/api/auth/me", (route) => route.fulfill({
+        json: {
+            ok: true,
+            principal: { provider: "dev", subject: persona.id, email: persona.email, displayName: persona.displayName, groups: [], roles: admin ? ["admin"] : [] },
+            authorization: { allowed: true, role: admin ? "admin" : "user", reason: "test", matchedGroups: [] },
+        },
+    }));
+    await page.route("**/api/v1/me/profile**", (route) => route.fulfill({
+        json: { ok: true, result: { isAdmin: admin, profileSettings: { themeId, touchScale: false } } },
+    }));
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=11111110-2222-3333-4444-555555555550`);
+    await expect(page.locator("html")).toHaveAttribute("data-ps-theme", themeId);
+    const dismiss = page.locator(".portal-mobile-status-dismiss");
+    if (await dismiss.isVisible().catch(() => false)) {
+        await dismiss.click();
+    }
+    return { context, page };
+}
+
+for (const themeId of ["github-light", "duroxide", "win95", "hearth", "horizon-dawn"]) {
+    test(`${themeId}: compact 1-line phone banner preserves full 44px cog target without overlapping Master of Agents`, async ({ browser }) => {
+        const { context, page } = await openPhonePortal(browser, { themeId });
+        try {
+            const headerBox = await page.locator(".portal-header").boundingBox();
+            expect(headerBox.height).toBeLessThanOrEqual(50);
+
+            const cog = page.locator("[data-mobile-settings]");
+            const cogTarget = await cog.evaluate((node) => {
+                const box = node.getBoundingClientRect();
+                const style = getComputedStyle(node, "::before");
+                const width = parseFloat(style.width);
+                const height = parseFloat(style.height);
+                const x = box.x + box.width / 2 - width / 2;
+                const y = box.y + node.clientTop;
+                const points = [
+                    [x + 1, y + 1],
+                    [x + width - 1, y + 1],
+                    [x + 1, y + height - 1],
+                    [x + width - 1, y + height - 1],
+                ];
+                return {
+                    width,
+                    height,
+                    hitsCog: points.every(([px, py]) => document.elementFromPoint(px, py)?.closest("button") === node),
+                };
+            });
+            expect(cogTarget.width).toBeGreaterThanOrEqual(44);
+            expect(cogTarget.height).toBeGreaterThanOrEqual(44);
+            expect(cogTarget.hitsCog).toBe(true);
+
+            // Verify 2px below the top edge of EVERY visible mobile toolbar button (including Master of Agents)
+            // hits that toolbar button, never the header cog above it.
+            const toolbarTopEdgeClean = await page.evaluate(() => {
+                return [...document.querySelectorAll(".ps-toolbar.is-mobile button")]
+                    .filter((btn) => btn.getBoundingClientRect().width > 0)
+                    .every((btn) => {
+                        const b = btn.getBoundingClientRect();
+                        const hit = document.elementFromPoint(b.x + b.width / 2, b.y + 2);
+                        return btn.contains(hit);
+                    });
+            });
+            expect(toolbarTopEdgeClean).toBe(true);
+        } finally {
+            await context.close();
+        }
+    });
+}
+
+test("horizon-dawn: medium and 60-char names clip cleanly before Orion's stars at 390px and 340px", async ({ browser }) => {
+    for (const width of [390, 340]) {
+        for (const displayName of [
+            "(*) Marcus Aurelius",
+            "Alexandria-Bartholomew Wolfeschlegelsteinhausenbergerdorff",
+        ]) {
+            const { context, page } = await openPhonePortal(browser, {
+                themeId: "horizon-dawn",
+                width,
+                persona: { id: "hd", displayName: displayName.replace(/^\(\*\)\s*/, ""), email: "user@example.com" },
+            });
+            try {
+                const geom = await page.evaluate(() => {
+                    const header = document.querySelector(".portal-header").getBoundingClientRect();
+                    const name = document.querySelector(".portal-header-name").getBoundingClientRect();
+                    // orion-phone.svg (width 120, stars x=46..74.3) scaled to 66x55 at right 78px:
+                    // tile spans [header.right - 144, header.right - 78]; stars span [header.right - 118.7, header.right - 103.1].
+                    const firstStarLeft = header.right - 118.7;
+                    return {
+                        nameRight: name.right,
+                        firstStarLeft,
+                        scrollWidth: document.documentElement.scrollWidth,
+                    };
+                });
+                expect(geom.nameRight).toBeLessThanOrEqual(geom.firstStarLeft - 2);
+                expect(geom.scrollWidth).toBeLessThanOrEqual(width);
+            } finally {
+                await context.close();
+            }
+        }
+    }
+});
+
+test("long names clip without shrinking short brand, and relocated Settings card displays full metadata on phone only", async ({ browser }) => {
+    const longName = "Alexandria-Bartholomew Wolfeschlegelsteinhausenbergerdorff";
+    const longBrand = "Azure Horizon Database Enterprise Fleet";
+
+    // 1. Normal brand + long name on phone: brand stays unclipped, name clips, Settings card shows full info.
+    {
+        const { context, page } = await openPhonePortal(browser, {
+            themeId: "duroxide",
+            admin: true,
+            brandTitle: "Waldemort",
+            persona: { id: "long", displayName: longName, email: "alexandria.wolfeschlegel@example.com" },
+        });
+        try {
+            const clipState = await page.evaluate(() => {
+                const kicker = document.querySelector(".portal-header-kicker");
+                const name = document.querySelector(".portal-header-name");
+                return {
+                    kickerClipped: kicker.scrollWidth > kicker.clientWidth,
+                    nameClipped: name.scrollWidth > name.clientWidth,
+                    nameText: name.textContent,
+                    emailVisible: getComputedStyle(document.querySelector(".portal-header-email")).display !== "none",
+                };
+            });
+            expect(clipState.kickerClipped).toBe(false);
+            expect(clipState.nameClipped).toBe(true);
+            expect(clipState.nameText).toBe(`(*) ${longName}`);
+            expect(clipState.emailVisible).toBe(false);
+
+            await page.locator("[data-mobile-settings]").click();
+            const card = page.locator("[data-mobile-portal-identity]");
+            await expect(card).toBeVisible();
+            await expect(card.locator(".ps-admin-mobile-identity__kicker")).toHaveText("Waldemort");
+            await expect(card.locator(".ps-admin-mobile-identity__name")).toHaveText(longName);
+            await expect(card.locator(".ps-admin-mobile-identity__email")).toHaveText("alexandria.wolfeschlegel@example.com");
+            await expect(card.locator(".ps-admin-mobile-identity__badge.is-role")).toHaveText("Admin");
+            await expect(card.locator(".ps-admin-mobile-identity__badge.is-version")).toBeVisible();
+
+            // Drilling into Appearance hides the root card (Appearance remains controls-only).
+            await page.getByRole("button", { name: "Appearance", exact: true }).click();
+            await expect(card).toHaveCount(0);
+        } finally {
+            await context.close();
+        }
+    }
+
+    // 2. Long brand + long name + non-admin: both clip cleanly on 1 line; Settings card shows full brand, no Admin badge.
+    {
+        const { context, page } = await openPhonePortal(browser, {
+            themeId: "clay",
+            admin: false,
+            brandTitle: longBrand,
+            persona: { id: "nonadmin", displayName: longName, email: "nonadmin@example.com" },
+        });
+        try {
+            const bothClipped = await page.evaluate(() => {
+                const kicker = document.querySelector(".portal-header-kicker");
+                const name = document.querySelector(".portal-header-name");
+                return {
+                    kickerClipped: kicker.scrollWidth > kicker.clientWidth,
+                    nameClipped: name.scrollWidth > name.clientWidth,
+                    scrollWidth: document.documentElement.scrollWidth,
+                };
+            });
+            expect(bothClipped.kickerClipped).toBe(true);
+            expect(bothClipped.nameClipped).toBe(true);
+            expect(bothClipped.scrollWidth).toBeLessThanOrEqual(390);
+
+            await page.locator("[data-mobile-settings]").click();
+            const card = page.locator("[data-mobile-portal-identity]");
+            await expect(card).toBeVisible();
+            await expect(card.locator(".ps-admin-mobile-identity__kicker")).toHaveText(longBrand);
+            await expect(card.locator(".ps-admin-mobile-identity__badge.is-role")).toHaveCount(0);
+        } finally {
+            await context.close();
+        }
+    }
+
+    // 3. Portrait tablet (680x900): header still displays email + version, so the phone card stays hidden.
+    {
+        const { context, page } = await openPhonePortal(browser, {
+            themeId: "duroxide",
+            width: 680,
+            height: 900,
+            isMobile: false,
+            hasTouch: true,
+        });
+        try {
+            await expect(page.locator(".portal-header-email")).toBeVisible();
+            await page.locator("[data-mobile-settings]").click();
+            await expect(page.locator("[data-mobile-portal-identity]")).toBeHidden();
+        } finally {
+            await context.close();
+        }
+    }
+});
