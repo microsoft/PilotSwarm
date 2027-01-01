@@ -1426,5 +1426,249 @@ test("Holistic R2-4: new subscription before wake preserves forceRefresh=true, a
     }
 });
 
+test("Holistic R3-1..R3-4: confirmed equal-value questions, repeated-text iterations, stale question mutations, absent/parent lifetimes, and second-4401 budget", async () => {
+    const T0 = 1_700_000_000_000;
+
+    // 1. R3-1: All 4 confirmation paths (catalog equal, catalog + choices, detail equal, detail + choices) upgrade origin to v9
+    // so running v10 at the SAME 3,000ms retires the question!
+    for (const mode of ["catalog-equal", "catalog-choices", "detail-equal", "detail-choices"]) {
+        let currentDetail = null;
+        const store = createStore(appReducer, createInitialState({ mode: "remote" }));
+        const controller = new PilotSwarmUiController({
+            store,
+            transport: { async getSession() { return currentDetail; } },
+        });
+        store.dispatch({
+            type: "sessions/loaded",
+            sessions: [{ sessionId: "s-c", title: "C", status: "running", statusVersion: 7, updatedAt: T0 + 1_000 }],
+        });
+        // Live question at 3,000ms.
+        const liveQ = { question: "Confirm?", askedAt: T0 + 3_000, allowFreeform: true };
+        store.dispatch({
+            type: "sessions/merged",
+            session: { sessionId: "s-c", status: "input_required", pendingQuestion: liveQ },
+        });
+        const confirmedQ = mode.endsWith("choices")
+            ? { ...liveQ, choices: ["Yes", "No"] }
+            : { ...liveQ };
+        if (mode.startsWith("catalog")) {
+            store.dispatch({
+                type: "sessions/deltaLoaded",
+                sessions: [{ sessionId: "s-c", title: "C", status: "input_required", statusVersion: 9, updatedAt: T0 + 3_000, pendingQuestion: confirmedQ }],
+            });
+        } else {
+            currentDetail = { sessionId: "s-c", title: "C", status: "input_required", statusVersion: 9, updatedAt: T0 + 3_000, pendingQuestion: confirmedQ };
+            await controller.syncSessionDetail("s-c");
+        }
+        // Answered at v10, SAME timestamp 3,000ms!
+        store.dispatch({
+            type: "sessions/deltaLoaded",
+            sessions: [{ sessionId: "s-c", title: "C", status: "running", statusVersion: 10, updatedAt: T0 + 3_000 }],
+        });
+        assert.equal(store.getState().sessions.byId["s-c"].pendingQuestion, null, `R3-1 (${mode}): confirmed v9 question retires on running v10 at same timestamp`);
+    }
+
+    // R3-1 reverse case: repeated identical question text in iteration 2 at 3,000ms must NOT inherit iteration 1's v7@1,000ms origin!
+    {
+        let state = createInitialState({ mode: "remote" });
+        state = appReducer(state, {
+            type: "sessions/loaded",
+            sessions: [{
+                sessionId: "s-rep", title: "Rep", status: "input_required", statusVersion: 7, updatedAt: T0 + 1_000,
+                pendingQuestion: { question: "Retry?", iteration: 1, askedAt: T0 + 1_000 },
+            }],
+        });
+        // Iteration 2 live question with identical text at 3,000ms:
+        state = appReducer(state, {
+            type: "sessions/merged",
+            session: {
+                sessionId: "s-rep", status: "input_required",
+                pendingQuestion: { question: "Retry?", iteration: 2, askedAt: T0 + 3_000 },
+            },
+        });
+        // Delayed running v8 at 2,000ms arrives -> must NOT erase iteration 2!
+        state = appReducer(state, {
+            type: "sessions/deltaLoaded",
+            sessions: [{ sessionId: "s-rep", title: "Rep", status: "running", statusVersion: 8, updatedAt: T0 + 2_000 }],
+        });
+        assert.equal(state.sessions.byId["s-rep"].pendingQuestion?.iteration, 2, "R3-1: repeated question text in iteration 2 must survive pre-iteration-2 snapshot");
+    }
+
+    // 2. R3-2: Stale detail with obsolete positive question text OR explicit pendingQuestion: null OR wrong sessionId must not mutate!
+    {
+        let seq = 0;
+        const store = createStore(appReducer, createInitialState({ mode: "remote" }));
+        store.dispatch({ type: "ui/sessionListVisible", visible: false });
+        const controller = new PilotSwarmUiController({
+            store,
+            transport: {
+                async getSession(id) {
+                    if (id !== "s-q2") return null;
+                    seq += 1;
+                    if (seq === 1) {
+                        // Older v12@2000ms carrying obsolete question text!
+                        return { sessionId: "s-q2", title: "Q2", status: "input_required", statusVersion: 12, updatedAt: T0 + 2_000, pendingQuestion: { question: "OBSOLETE" } };
+                    }
+                    if (seq === 2) {
+                        // Current v12@3000ms carrying real question!
+                        return { sessionId: "s-q2", title: "Q2", status: "input_required", statusVersion: 12, updatedAt: T0 + 3_000, pendingQuestion: { question: "CURRENT" } };
+                    }
+                    if (seq === 3) {
+                        // Stale v11 carrying explicit pendingQuestion: null!
+                        return { sessionId: "s-q2", title: "Q2", status: "running", statusVersion: 11, updatedAt: T0 + 1_000, pendingQuestion: null };
+                    }
+                    // Mismatched sessionId!
+                    return { sessionId: "wrong-id", title: "Wrong", status: "idle", statusVersion: 99, updatedAt: T0 + 9_000, pendingQuestion: null };
+                },
+            },
+        });
+        store.dispatch({
+            type: "sessions/loaded",
+            sessions: [
+                { sessionId: "active", title: "Active", status: "idle", statusVersion: 1, updatedAt: T0 + 9_000 },
+                { sessionId: "s-q2", title: "Q2", status: "input_required", statusVersion: 12, updatedAt: T0 + 3_000 },
+            ],
+        });
+        store.dispatch({ type: "sessions/selected", sessionId: "active" });
+
+        await controller.syncPendingQuestionDetails();
+        assert.equal(store.getState().sessions.byId["s-q2"].pendingQuestion, undefined, "R3-2: stale v12@2000ms obsolete question must not populate v12@3000ms row");
+
+        await controller.syncPendingQuestionDetails();
+        assert.equal(store.getState().sessions.byId["s-q2"].pendingQuestion?.question, "CURRENT", "R3-2: second scan hydrates real question");
+
+        await controller.syncSessionDetail("s-q2");
+        assert.equal(store.getState().sessions.byId["s-q2"].pendingQuestion?.question, "CURRENT", "R3-2: stale explicit pendingQuestion: null must not clear live question");
+
+        await controller.syncSessionDetail("s-q2");
+        assert.equal(store.getState().sessions.byId["s-q2"].pendingQuestion?.question, "CURRENT", "R3-2: mismatched sessionId response is ignored");
+    }
+
+    // 3. R3-3: Absent -> present deferred success/404 discarded, and sessions/gone child eviction preserves parent incarnation!
+    {
+        let resAbsent, rejAbsent404, resParent;
+        let step = "absent-ok";
+        const store = createStore(appReducer, createInitialState({ mode: "remote" }));
+        const controller = new PilotSwarmUiController({
+            store,
+            transport: {
+                async getSession(id) {
+                    if (id === "s-abs" && step === "absent-ok") return new Promise((r) => { resAbsent = r; });
+                    if (id === "s-abs" && step === "absent-404") return new Promise((_, rj) => { rejAbsent404 = rj; });
+                    if (id === "p-surv" && step === "parent-read") return new Promise((r) => { resParent = r; });
+                    return null;
+                },
+            },
+        });
+
+        // Start detail read while s-abs is absent, then establish s-abs via catalog before resolving old read!
+        const p1 = controller.syncSessionDetail("s-abs");
+        const p2Step = async () => {
+            step = "absent-404";
+            return controller.syncSessionDetail("s-abs");
+        };
+        const p2 = p2Step();
+        await new Promise((r) => setTimeout(r, 5));
+        store.dispatch({
+            type: "sessions/loaded",
+            sessions: [
+                { sessionId: "p-surv", title: "Parent", status: "idle", statusVersion: 1, updatedAt: T0 + 2_000 },
+                { sessionId: "c-gone", parentSessionId: "p-surv", title: "Child", status: "running", statusVersion: 1, updatedAt: T0 + 2_000 },
+                { sessionId: "s-abs", title: "Established Row", status: "idle", statusVersion: 2, updatedAt: T0 + 2_000 },
+            ],
+        });
+        resAbsent({ sessionId: "s-abs", title: "Stale Pre-Row", status: "idle", statusVersion: 2, updatedAt: T0 + 2_000 });
+        const e404 = new Error("Not found");
+        e404.status = 404;
+        rejAbsent404(e404);
+        await p1;
+        await p2;
+        assert.equal(store.getState().sessions.byId["s-abs"]?.title, "Established Row", "R3-3: absent->present discards stale success and late 404");
+
+        // Start in-flight detail read on surviving parent p-surv, evict running child c-gone (clones p-surv in applyActiveDescendantCounts!),
+        // and verify p-surv's in-flight detail read STILL SUCCEEDS!
+        step = "parent-read";
+        const pParent = controller.syncSessionDetail("p-surv");
+        await new Promise((r) => setTimeout(r, 5));
+        store.dispatch({ type: "sessions/gone", sessionId: "c-gone" });
+        resParent({ sessionId: "p-surv", title: "Parent Updated", status: "idle", statusVersion: 2, updatedAt: T0 + 3_000 });
+        const parentOutcome = await pParent;
+        assert.equal(parentOutcome.accepted, true, "R3-3: child sessions/gone must preserve surviving parent incarnation");
+        assert.equal(store.getState().sessions.byId["p-surv"].title, "Parent Updated");
+    }
+
+    // 4. R3-4: Subscription-before-wake opens forced replacement socket; if that replacement ALSO receives 4401,
+    // canRefresh must be false (using effectiveForce), pausing immediately with 1 onUnauthorized and 0 extra token reads!
+    {
+        const prevDoc = globalThis.document;
+        const prevWin = globalThis.window;
+        const docTarget = new EventTarget();
+        docTarget.visibilityState = "visible";
+        const winTarget = new EventTarget();
+        globalThis.document = docTarget;
+        globalThis.window = winTarget;
+        try {
+            const forceArgs = [];
+            const sockets = [];
+            let unauthCount = 0;
+            class FakeWS extends EventTarget {
+                static CONNECTING = 0;
+                static OPEN = 1;
+                static CLOSED = 3;
+                constructor() { super(); this.readyState = FakeWS.CONNECTING; sockets.push(this); }
+                send() {}
+                close() { this.readyState = FakeWS.CLOSED; }
+            }
+            let mode = "ok";
+            const client = new ApiClient({
+                apiUrl: "http://example.invalid",
+                WebSocketImpl: FakeWS,
+                getAccessToken: async ({ forceRefresh } = {}) => {
+                    forceArgs.push(Boolean(forceRefresh));
+                    if (mode === "net") { const e = new Error("net"); e.code = "SIGN_IN_NETWORK"; throw e; }
+                    return `eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1MSIsIm4iOiI${forceArgs.length}In0.sig`;
+                },
+                onUnauthorized() { unauthCount += 1; },
+            });
+            await client.start();
+            const u1 = client.subscribeSession("s-1", () => {});
+            await new Promise((r) => setTimeout(r, 10));
+            sockets[0].readyState = FakeWS.OPEN;
+            sockets[0].dispatchEvent(new Event("open"));
+            await new Promise((r) => setTimeout(r, 10));
+
+            // First 4401 -> forced renewal hits SIGN_IN_NETWORK.
+            mode = "net";
+            sockets[0].readyState = FakeWS.CLOSED;
+            sockets[0].dispatchEvent(Object.assign(new Event("close"), { code: 4401 }));
+            await new Promise((r) => setTimeout(r, 10));
+
+            // New subscription BEFORE wake opens replacement socket (forced!).
+            mode = "ok";
+            const u2 = client.subscribeSession("s-2", () => {});
+            await new Promise((r) => setTimeout(r, 10));
+            assert.equal(sockets.length, 2);
+            assert.deepEqual(forceArgs, [false, true, true]);
+            sockets[1].readyState = FakeWS.OPEN;
+            sockets[1].dispatchEvent(new Event("open"));
+            await new Promise((r) => setTimeout(r, 10));
+
+            // Replacement socket ALSO gets 4401 -> must NOT retry a 2nd forced renewal; must pause & notify once!
+            sockets[1].readyState = FakeWS.CLOSED;
+            sockets[1].dispatchEvent(Object.assign(new Event("close"), { code: 4401 }));
+            await new Promise((r) => setTimeout(r, 10));
+            assert.equal(forceArgs.length, 3, "R3-4: replacement socket opened via subscription must not spend a second forced renewal on 4401");
+            assert.equal(client.authPaused, true);
+            assert.equal(unauthCount, 1);
+
+            u1(); u2();
+            await client.stop();
+        } finally {
+            globalThis.document = prevDoc;
+            globalThis.window = prevWin;
+        }
+    }
+});
+
 
 

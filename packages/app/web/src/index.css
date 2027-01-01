@@ -15468,7 +15468,7 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   color-scheme: light;
   scrollbar-color: #c7bfb0 transparent;
 }
-:root:is([data-ps-theme="clay-1"], [data-ps-theme="clay-2"], [data-ps-theme="clay-3"], [data-ps-theme="clay-4"]):not([data-ps-mono="jetbrains"]) {
+:root:is([data-ps-theme="clay-1"], [data-ps-theme="clay-2"], [data-ps-theme="clay-3"], [data-ps-theme="clay-4"]):not([data-ps-mono="jetbrains"]):not([data-ps-code-font-explicit="system"]) {
   --ps-mono: "PS Geist Mono", ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, Liberation Mono, monospace;
 }
 
@@ -15734,9 +15734,14 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   color: var(--clay-v-mbtn-fg);
 }
 @media (hover: hover) and (pointer: fine) {
-  :root:is([data-ps-theme="clay-1"], [data-ps-theme="clay-2"], [data-ps-theme="clay-3"], [data-ps-theme="clay-4"]) .ps-toolbar.is-mobile .ps-toolbar-button:hover:not(:disabled) {
+  :root:is([data-ps-theme="clay-1"], [data-ps-theme="clay-2"], [data-ps-theme="clay-3"], [data-ps-theme="clay-4"]) .ps-toolbar.is-mobile .ps-toolbar-button:not(.is-active):hover:not(:disabled) {
     background: var(--clay-v-mbtn-hover-bg);
     border-color: var(--clay-v-mbtn-hover-border);
+  }
+  :root:is([data-ps-theme="clay-1"], [data-ps-theme="clay-2"], [data-ps-theme="clay-3"], [data-ps-theme="clay-4"]) .ps-toolbar.is-mobile .ps-toolbar-button.is-active:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--clay-v-mbtn-active-bg) 86%, #000000);
+    border-color: var(--clay-v-mbtn-active-bg);
+    color: var(--clay-v-mbtn-active-fg);
   }
 }
 :root:is([data-ps-theme="clay-1"], [data-ps-theme="clay-2"], [data-ps-theme="clay-3"], [data-ps-theme="clay-4"]) .ps-toolbar.is-mobile .ps-toolbar-button.is-active {

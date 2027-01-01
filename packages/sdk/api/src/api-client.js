@@ -470,7 +470,7 @@ export class ApiClient {
                 } catch {}
             });
 
-            const canRefresh = canRenew(token) && !forceRefresh;
+            const canRefresh = canRenew(token) && !effectiveForce;
             let recovery;
             socket.addEventListener("close", (event) => {
                 if (this.socket !== socket) return;

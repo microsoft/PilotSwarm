@@ -87,7 +87,7 @@ import {
     sessionListHighlightedId,
 } from "./selectors.js";
 import { findArtifactEntry, normalizeArtifactEntries } from "./state.js";
-import { getPendingQuestionOrigin, getSessionRowIncarnation } from "./reducer.js";
+import { confirmPendingQuestionOrigin, getPendingQuestionOrigin, getSessionRowIncarnation } from "./reducer.js";
 import { isOwnerOnlyArtifact, isReservedCanvasArtifact } from "pilotswarm-sdk/api";
 import { isTerminatedRowId, isVirtualSessionRowId, terminatedRowParentId } from "./terminated-group.js";
 import {
@@ -3447,9 +3447,10 @@ export class PilotSwarmUiController {
     }
 
     _detailSyncStamp(session) {
+        const inc = getSessionRowIncarnation(session);
         const v = this._sessionVersionOrNull(session);
         const t = sessionUpdatedAtMs(session);
-        return `${v ?? "nv"}:${t}`;
+        return `${inc}:${v ?? "nv"}:${t}`;
     }
 
     shouldSyncSessionDetail(sessionId) {
@@ -4119,13 +4120,15 @@ export class PilotSwarmUiController {
         if ((this._controllerLifeEpoch || 0) !== token.ctrlEpoch) return false;
         if ((this._sessionLifetime?.get(sessionId) || 0) !== token.lifeSeq) return false;
         const currentRow = this.getState()?.sessions?.byId?.[sessionId] || null;
-        if (token.hadRow) {
-            if (!currentRow || currentRow.isGroup) return false;
-            if (token.rowIncarnation > 0 && getSessionRowIncarnation(currentRow) !== token.rowIncarnation) {
-                return false;
-            }
+        const hasCurrentRow = Boolean(currentRow && !currentRow.isGroup);
+        if (!token.hadRow) {
+            // Absence at request start is an explicit lifetime state: if another
+            // path established a row while this request was in flight, discard
+            // the stale pre-row response/404 (R3-3).
+            return !hasCurrentRow;
         }
-        return true;
+        if (!hasCurrentRow) return false;
+        return getSessionRowIncarnation(currentRow) === token.rowIncarnation;
     }
 
     _isDetailCurrentForExpected(expectedSession, returnedSession) {
@@ -4168,6 +4171,26 @@ export class PilotSwarmUiController {
     }
 
     _pruneQuestionSyncCaches(byId = {}) {
+        if (this._lastDetailSyncedAt) {
+            for (const sessionId of this._lastDetailSyncedAt.keys()) {
+                if (!byId?.[sessionId] || byId[sessionId].isGroup) {
+                    this._lastDetailSyncedAt.delete(sessionId);
+                }
+            }
+        }
+        if (this._lastDetailSyncedStamp) {
+            for (const [sessionId, savedStamp] of this._lastDetailSyncedStamp.entries()) {
+                const current = byId?.[sessionId];
+                if (!current || current.isGroup) {
+                    this._lastDetailSyncedStamp.delete(sessionId);
+                } else {
+                    const savedInc = Number(String(savedStamp).split(":")[0]) || 0;
+                    if (savedInc > 0 && getSessionRowIncarnation(current) !== savedInc) {
+                        this._lastDetailSyncedStamp.delete(sessionId);
+                    }
+                }
+            }
+        }
         if (this._lastQuestionDetailKey) {
             for (const [sessionId, savedStamp] of this._lastQuestionDetailKey.entries()) {
                 const current = byId?.[sessionId];
@@ -4316,14 +4339,9 @@ export class PilotSwarmUiController {
                     } else if (liveNow.pendingQuestion?.question && liveNow.status !== "input_required") {
                         const nextClearStamp = this._questionClearStamp(liveNow);
                         if (nextClearStamp) {
-                            if (currentForExpected) {
-                                this._lastQuestionClearKey.set(item.sessionId, nextClearStamp);
-                                this._questionClearAttempts.delete(item.sessionId);
-                            } else {
-                                const prevAttempt = this._questionClearAttempts.get(item.sessionId);
-                                const count = prevAttempt?.stamp === nextClearStamp ? prevAttempt.count + 1 : 1;
-                                this._questionClearAttempts.set(item.sessionId, { stamp: nextClearStamp, count });
-                            }
+                            const prevAttempt = this._questionClearAttempts.get(item.sessionId);
+                            const count = prevAttempt?.stamp === nextClearStamp ? prevAttempt.count + 1 : 1;
+                            this._questionClearAttempts.set(item.sessionId, { stamp: nextClearStamp, count });
                         }
                     }
                 } catch {
@@ -9757,9 +9775,30 @@ export class PilotSwarmUiController {
         if (!session || !this._isSessionLifetimeValid(sessionId, lifeToken)) {
             return { accepted: false, staleLifetime: Boolean(session), session: null };
         }
+        if (session.sessionId && session.sessionId !== sessionId) {
+            return { accepted: false, session: null };
+        }
         const previousSession = this.getState().sessions.byId[sessionId] || null;
         const currentEnough = !previousSession || this._isDetailCurrentForExpected(previousSession, session);
-        const patch = buildSessionMergePatch(previousSession, session);
+        if (currentEnough && previousSession?.pendingQuestion && session.status === "input_required" && session.pendingQuestion) {
+            confirmPendingQuestionOrigin(previousSession.pendingQuestion, session, previousSession);
+        }
+        let candidateForMerge = session;
+        if (!currentEnough && previousSession) {
+            // Do not allow an older or status-conflicting detail read to inject
+            // obsolete pendingQuestion text or clear a live question (R3-2).
+            const {
+                status: _s, statusVersion: _sv, updatedAt: _u, orchestrationStatus: _os,
+                pendingQuestion: _pq, waitReason: _wr, waitKind: _wk, signalWait: _sw,
+                pauseState: _ps, error: _err, result: _res,
+                ...nonStatusFields
+            } = session;
+            candidateForMerge = nonStatusFields;
+        }
+        const patch = buildSessionMergePatch(previousSession, candidateForMerge);
+        if (currentEnough && patch?.pendingQuestion && typeof patch.pendingQuestion === "object") {
+            confirmPendingQuestionOrigin(patch.pendingQuestion, session, previousSession);
+        }
         if (patch || previousSession?.rowVisualStatusCandidate) {
             this.dispatch({ type: "sessions/merged", session: patch || { sessionId } });
         }

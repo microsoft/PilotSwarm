@@ -702,10 +702,51 @@ export function getSessionRowIncarnation(session) {
         : 0;
 }
 
+function isSameQuestionInstance(prevQ, nextQ, prevOrigin = null) {
+    if (!prevQ || !nextQ) return false;
+    if (normalizedPendingQuestionText(prevQ) !== normalizedPendingQuestionText(nextQ)) return false;
+    if (prevQ.iteration != null && nextQ.iteration != null && prevQ.iteration !== nextQ.iteration) {
+        return false;
+    }
+    const prevAsked = sessionUpdateTimestampMs({ updatedAt: prevQ.askedAt });
+    const nextAsked = sessionUpdateTimestampMs({ updatedAt: nextQ.askedAt });
+    if (prevAsked > 0 && nextAsked > 0 && prevAsked !== nextAsked) {
+        return false;
+    }
+    if (nextAsked > 0 && prevOrigin?.updatedAt > 0 && nextAsked > prevOrigin.updatedAt && prevOrigin.statusVersion != null) {
+        return false;
+    }
+    return true;
+}
+
+export function confirmPendingQuestionOrigin(pendingQuestion, serverSession, fallbackSession = null) {
+    if (!pendingQuestion || typeof pendingQuestion !== "object") return;
+    const effectiveStatus = serverSession?.status ?? fallbackSession?.status;
+    if (effectiveStatus !== "input_required") return;
+    const serverVersion = sessionStatusVersion(serverSession);
+    const serverAtMs = sessionUpdateTimestampMs(serverSession);
+    const askedAtMs = sessionUpdateTimestampMs({ updatedAt: pendingQuestion.askedAt });
+    const existing = pendingQuestionOrigin.get(pendingQuestion) || null;
+    if (existing) {
+        if (existing.statusVersion == null && serverVersion != null) {
+            pendingQuestionOrigin.set(pendingQuestion, {
+                statusVersion: serverVersion,
+                updatedAt: Math.max(existing.updatedAt || 0, serverAtMs, askedAtMs),
+            });
+        }
+        return;
+    }
+    pendingQuestionOrigin.set(pendingQuestion, {
+        statusVersion: serverVersion,
+        updatedAt: Math.max(askedAtMs, serverAtMs) || sessionUpdateTimestampMs(fallbackSession),
+    });
+}
+
 function recordPendingQuestionOrigin(pendingQuestion, nextSession = null, fallbackSession = null) {
     if (!pendingQuestion || typeof pendingQuestion !== "object") return;
     const askedAtMs = sessionUpdateTimestampMs({ updatedAt: pendingQuestion.askedAt });
-    const confirmedInInputRequired = nextSession?.status === "input_required" && Boolean(nextSession?.pendingQuestion);
+    const effectiveStatus = nextSession?.status ?? fallbackSession?.status;
+    const confirmedInInputRequired = effectiveStatus === "input_required" && Boolean(nextSession?.pendingQuestion);
     const nextVersion = confirmedInInputRequired ? sessionStatusVersion(nextSession) : null;
     const nextAtMs = confirmedInInputRequired ? sessionUpdateTimestampMs(nextSession) : 0;
     const fallbackAtMs = sessionUpdateTimestampMs(fallbackSession);
@@ -767,12 +808,16 @@ function mergeDefinedSessionFields(previousSession = {}, nextSession = {}) {
             continue;
         }
         if (key === "pendingQuestion" && value && typeof value === "object") {
-            // Carry forward and upgrade existing origin when an incoming server
-            // snapshot confirms the same question text at a concrete statusVersion.
             const prevQ = previousSession?.pendingQuestion;
-            if (prevQ && normalizedPendingQuestionText(prevQ) === normalizedPendingQuestionText(value)) {
-                const prevOrigin = getPendingQuestionOrigin(prevQ);
-                if (prevOrigin) pendingQuestionOrigin.set(value, prevOrigin);
+            const prevOrigin = prevQ ? getPendingQuestionOrigin(prevQ) : null;
+            const sameInstance = prevQ && isSameQuestionInstance(prevQ, value, prevOrigin);
+            if (areStructuredValuesEqual(prevQ, value) && sameInstance) {
+                // Retained object is unchanged by value, so upgrade its origin in place before continue (R3-1).
+                recordPendingQuestionOrigin(prevQ, nextSession, previousSession);
+                continue;
+            }
+            if (sameInstance && prevOrigin) {
+                pendingQuestionOrigin.set(value, prevOrigin);
             }
             recordPendingQuestionOrigin(value, nextSession, previousSession);
         }
@@ -937,9 +982,12 @@ function applyActiveDescendantCounts(byId) {
             continue;
         }
         changed = true;
-        next[sessionId] = nextCount > 0
+        const cloned = nextCount > 0
             ? { ...session, activeChildCount: nextCount }
             : { ...session, activeChildCount: undefined };
+        const inc = getSessionRowIncarnation(session);
+        if (inc > 0) sessionRowIncarnation.set(cloned, inc);
+        next[sessionId] = cloned;
     }
     return changed ? next : byId;
 }
