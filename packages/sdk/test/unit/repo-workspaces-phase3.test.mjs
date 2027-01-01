@@ -15,7 +15,9 @@ import { SANDBOX_PRE_RECEIVE_MESSAGES } from "../../examples/repo-workspaces/san
 import { callAttacher, createAttacher, DEFAULT_MOUNT_OPTIONS, isMountedAt, mountAtStart, parseAttacherRoots } from "../../examples/repo-workspaces/attacher.mjs";
 import { createPlainRootProvider } from "../../examples/repo-workspaces/provider.mjs";
 import { createWorkspaceProvider } from "../../examples/repo-workspaces/index.mjs";
-import { createGitFixture, git, tryGit } from "../helpers/git-fixture.mjs";
+import { createGitFixture, dropInheritedGitConfig, git, tryGit } from "../helpers/git-fixture.mjs";
+
+dropInheritedGitConfig();
 
 const REQ = { sessionId: "s1", rootSessionId: "s1", revision: 1, workerNodeId: "worker-a", turnIndex: 1 };
 
