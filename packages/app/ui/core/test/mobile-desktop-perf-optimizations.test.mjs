@@ -769,11 +769,18 @@ test("Graphite selected rows and Clay toolbar hover maintain perceptible surface
     const clayCtaBg = css.match(/--clay-d-cta-bg:\s*(#[0-9a-f]{6})/i)?.[1];
     assert.ok(clayCtaBg && contrast("#ffffff", clayCtaBg) >= 4.5, `Clay dialog primary CTA ${clayCtaBg} holds >= 4.5:1 with #ffffff`);
     const clayInputBorder = css.match(/--clay-d-input-border:\s*(#[0-9a-f]{6})/i)?.[1];
-    const clay2InputBorder = css.match(/:root\[data-ps-theme="clay-2"\][\s\S]*?--clay-d-input-border:\s*(#[0-9a-f]{6})/i)?.[1];
-    assert.ok(clayInputBorder && contrast(clayInputBorder, "#f5f2ea") >= 3 && contrast(clayInputBorder, "#ffffff") >= 3, "Clay/Clay-1/Clay-3 dialog input border holds >= 3:1 against dialog and white field");
-    assert.ok(clay2InputBorder && contrast(clay2InputBorder, "#f8f4ed") >= 3 && contrast(clay2InputBorder, "#ffffff") >= 3, "Clay-2 dialog input border holds >= 3:1 against dialog and white field");
+    assert.ok(clayInputBorder && contrast(clayInputBorder, "#f5f2ea") >= 3 && contrast(clayInputBorder, "#ffffff") >= 3, "Clay dialog input border holds >= 3:1 against dialog and white field");
     const clayCloseRule = css.match(/\/\* Header close buttons[\s\S]*?\{([^}]*)\}/)?.[1] || "";
-    assert.ok(!/min-(?:width|height)\s*:\s*30px/i.test(clayCloseRule), "Clay close button rule must not override 44x44 phone touch target");
+    assert.ok(!/min-(?:width|height)\s*:\s*\d/i.test(clayCloseRule), "Clay close button rule must not override 44x44 phone touch target");
+
+    // Font size & line-height parity across Clay and Graphite vs other themes:
+    assert.ok(!/:root\[data-ps-theme="(?:clay|graphite)"\]\s+\.ps-chat-panel\s+\.ps-line\s*\{[^}]*(?:font-size:\s*1\.04em|line-height:\s*1\.(?:55|6))/is.test(css), "Clay and Graphite must not inflate .ps-chat-panel .ps-line font-size or line-height");
+    const geistFaces = [...css.matchAll(/@font-face\s*\{[^}]*font-family:\s*"PS Geist Mono"[^}]*\}/g)];
+    assert.equal(geistFaces.length, 4, "all 4 PS Geist Mono @font-face declarations exist");
+    for (const [face] of geistFaces) {
+        assert.match(face, /size-adjust:\s*94%/, "PS Geist Mono @font-face normalizes optical glyph size via size-adjust: 94%");
+    }
+    assert.ok(!/data-ps-theme="clay-[1-4]"/.test(css), "temporary clay-1..4 CSS variants removed after shipping Sage & Bisque as canonical Clay");
 });
 
 test("Holistic B1 & N1: answered questions retire on equal-version catalog/detail transitions, stubborn rows do not starve clear #5, and 15s overlap skips idle group fetches", async () => {

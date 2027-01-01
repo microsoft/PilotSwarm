@@ -22,7 +22,6 @@ import hearthTheme from "./hearth.js";
 import horizonDawnTheme from "./horizon-dawn.js";
 import graphiteTheme from "./graphite.js";
 import clayTheme from "./clay.js";
-import { clay1Theme, clay2Theme, clay3Theme } from "./clay-variants.js";
 
 // Themes are ordered by GROUP first, then alphabetically inside it — the
 // picker renders a heading whenever the group changes, so this sort IS the
@@ -64,9 +63,6 @@ const THEMES = Object.freeze([
     horizonDawnTheme,
     graphiteTheme,
     clayTheme,
-    clay1Theme,
-    clay2Theme,
-    clay3Theme,
 ].sort(byGroupThenLabel));
 
 const THEME_MAP = new Map(THEMES.map((theme) => [theme.id, theme]));

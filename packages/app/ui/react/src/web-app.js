@@ -1256,8 +1256,6 @@ function applyDocumentTheme(themeId, codeFont) {
     if (!theme || typeof document === "undefined") return;
     const root = document.documentElement;
     root.dataset.psMono = resolveCodeFont(codeFont, theme);
-    if (codeFont === "system") root.dataset.psCodeFontExplicit = "system";
-    else delete root.dataset.psCodeFontExplicit;
     root.style.setProperty("--ps-page-background", theme.page.background);
     root.style.setProperty("--ps-page-foreground", theme.page.foreground);
     root.style.setProperty("--ps-surface", theme.palette.surface);
