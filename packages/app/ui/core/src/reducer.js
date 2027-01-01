@@ -702,7 +702,7 @@ export function getSessionRowIncarnation(session) {
         : 0;
 }
 
-function isSameQuestionInstance(prevQ, nextQ, prevOrigin = null) {
+export function isSameQuestionInstance(prevQ, nextQ, prevOrigin = null) {
     if (!prevQ || !nextQ) return false;
     if (normalizedPendingQuestionText(prevQ) !== normalizedPendingQuestionText(nextQ)) return false;
     if (prevQ.iteration != null && nextQ.iteration != null && prevQ.iteration !== nextQ.iteration) {
@@ -719,14 +719,40 @@ function isSameQuestionInstance(prevQ, nextQ, prevOrigin = null) {
     return true;
 }
 
+function isSnapshotOlderThanUnconfirmedQuestion(prevQ, prevOrigin, nextSession, candidateQuestion = null) {
+    if (!prevQ || typeof prevQ !== "object") return false;
+    if (prevOrigin?.statusVersion != null) return false;
+    if (candidateQuestion && typeof candidateQuestion === "object") {
+        if (prevQ.iteration != null && candidateQuestion.iteration != null) {
+            if (candidateQuestion.iteration < prevQ.iteration) return true;
+            if (candidateQuestion.iteration > prevQ.iteration) return false;
+        }
+    }
+    const questionAt = sessionUpdateTimestampMs({ updatedAt: prevQ.askedAt }) || prevOrigin?.updatedAt || 0;
+    const candidateAskedAt = candidateQuestion && typeof candidateQuestion === "object"
+        ? sessionUpdateTimestampMs({ updatedAt: candidateQuestion.askedAt })
+        : 0;
+    const snapshotAt = Math.max(candidateAskedAt, sessionUpdateTimestampMs(nextSession));
+    if (questionAt <= 0) return false;
+    const isServerObservation = sessionStatusVersion(nextSession) != null || snapshotAt > 0;
+    if (!isServerObservation) return false;
+    if (candidateQuestion && typeof candidateQuestion === "object") {
+        return snapshotAt <= 0 || snapshotAt < questionAt;
+    }
+    return snapshotAt <= questionAt;
+}
+
 export function confirmPendingQuestionOrigin(pendingQuestion, serverSession, fallbackSession = null) {
     if (!pendingQuestion || typeof pendingQuestion !== "object") return;
     const effectiveStatus = serverSession?.status ?? fallbackSession?.status;
     if (effectiveStatus !== "input_required") return;
+    const serverQ = serverSession?.pendingQuestion;
+    const existing = pendingQuestionOrigin.get(pendingQuestion) || null;
+    if (serverQ && !isSameQuestionInstance(pendingQuestion, serverQ, existing)) return;
     const serverVersion = sessionStatusVersion(serverSession);
     const serverAtMs = sessionUpdateTimestampMs(serverSession);
     const askedAtMs = sessionUpdateTimestampMs({ updatedAt: pendingQuestion.askedAt });
-    const existing = pendingQuestionOrigin.get(pendingQuestion) || null;
+    if (askedAtMs > 0 && serverAtMs > 0 && serverAtMs < askedAtMs) return;
     if (existing) {
         if (existing.statusVersion == null && serverVersion != null) {
             pendingQuestionOrigin.set(pendingQuestion, {
@@ -746,9 +772,13 @@ function recordPendingQuestionOrigin(pendingQuestion, nextSession = null, fallba
     if (!pendingQuestion || typeof pendingQuestion !== "object") return;
     const askedAtMs = sessionUpdateTimestampMs({ updatedAt: pendingQuestion.askedAt });
     const effectiveStatus = nextSession?.status ?? fallbackSession?.status;
-    const confirmedInInputRequired = effectiveStatus === "input_required" && Boolean(nextSession?.pendingQuestion);
+    const nextAtCandidate = sessionUpdateTimestampMs(nextSession);
+    const preQuestionSnapshot = askedAtMs > 0 && nextAtCandidate > 0 && nextAtCandidate < askedAtMs;
+    const confirmedInInputRequired = effectiveStatus === "input_required"
+        && Boolean(nextSession?.pendingQuestion)
+        && !preQuestionSnapshot;
     const nextVersion = confirmedInInputRequired ? sessionStatusVersion(nextSession) : null;
-    const nextAtMs = confirmedInInputRequired ? sessionUpdateTimestampMs(nextSession) : 0;
+    const nextAtMs = confirmedInInputRequired ? nextAtCandidate : 0;
     const fallbackAtMs = sessionUpdateTimestampMs(fallbackSession);
     const existing = pendingQuestionOrigin.get(pendingQuestion) || null;
     if (existing) {
@@ -789,9 +819,19 @@ function mergeDefinedSessionFields(previousSession = {}, nextSession = {}) {
     let merged = previousSession || {};
     const preserveStatus = shouldPreserveSessionStatus(previousSession, nextSession);
     const previousVersion = sessionStatusVersion(previousSession);
+    const prevLiveQ = previousSession?.pendingQuestion || null;
+    const prevLiveOrigin = prevLiveQ ? getPendingQuestionOrigin(prevLiveQ) : null;
+    const isLocalQuestionResolution = Boolean(nextSession?.answeredPendingQuestion || nextSession?.resolvedInputQuestion);
+    const protectUnconfirmedLiveQuestion = Boolean(
+        prevLiveQ
+        && !isLocalQuestionResolution
+        && !TERMINAL_SESSION_STATUSES.has(nextSession?.status)
+        && isSnapshotOlderThanUnconfirmedQuestion(prevLiveQ, prevLiveOrigin, nextSession, nextSession?.pendingQuestion),
+    );
     for (const [key, value] of Object.entries(nextSession || {})) {
         if (value === undefined) continue;
         if (preserveStatus && SESSION_STATUS_FIELDS.has(key)) continue;
+        if (protectUnconfirmedLiveQuestion && (key === "pendingQuestion" || key === "status")) continue;
         // Repeated snapshots of one server version cannot roll its timestamp
         // back and then admit an older unversioned running update.
         if (key === "updatedAt" && previousVersion != null

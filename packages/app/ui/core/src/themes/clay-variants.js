@@ -1,25 +1,25 @@
 import { createTheme, THEME_GROUP_OTHER } from "./helpers.js";
 
-// Temporary Clay design candidates (Clay 1 – Clay 4) for live comparison.
-// Only the winning direction will be folded into the canonical `clay` theme.
+// Temporary Sage & Clay dialog showcase options (Clay 1 – Clay 3) for live
+// comparison. All three share the exact Sage & Clay workspace base; only the
+// dialog architecture differs, and the chosen winner ships as canonical `clay`.
 
-function makeClayVariant({
+function makeSageClayDialogVariant({
     id,
     label,
     description,
-    pageBg,
-    surfaceBg,
-    border,
-    ink,
-    muted,
-    accent,
-    accentBright,
-    selectionBg,
+    modalBg,
+    modalBorder,
     modalSelectedBg,
     modalSelectedBorder,
     modalSelectedFg,
-    userChatLabel,
 }) {
+    const pageBg = "#e1e5de";
+    const surfaceBg = "#fbfaf6";
+    const border = "#c1ccc0";
+    const ink = "#1b221f";
+    const muted = "#56615c";
+    const accent = "#295c4b";
     return createTheme({
         id,
         label,
@@ -28,12 +28,12 @@ function makeClayVariant({
         page: {
             background: pageBg,
             foreground: ink,
-            overlayBackground: "#ffffff",
+            overlayBackground: surfaceBg,
             overlayForeground: ink,
             hintColor: muted,
-            modalBackdrop: "rgba(31, 30, 29, 0.36)",
-            modalBackground: "#ffffff",
-            modalBorder: border,
+            modalBackdrop: "rgba(22, 30, 27, 0.48)",
+            modalBackground: modalBg,
+            modalBorder,
             modalForeground: ink,
             modalMuted: muted,
             modalSelectedBackground: modalSelectedBg,
@@ -45,7 +45,7 @@ function makeClayVariant({
             foreground: ink,
             cursor: accent,
             cursorAccent: "#ffffff",
-            selectionBackground: selectionBg,
+            selectionBackground: "#dce7e1",
             black: ink,
             red: "#b42318",
             green: "#266d42",
@@ -53,24 +53,24 @@ function makeClayVariant({
             blue: "#2b5fa0",
             magenta: "#8446a4",
             cyan: accent,
-            white: "#54524b",
+            white: "#525c57",
             brightBlack: muted,
             brightRed: "#912018",
             brightGreen: "#1f5a36",
             brightYellow: "#6b4700",
             brightBlue: "#224c80",
             brightMagenta: "#6a3784",
-            brightCyan: accentBright,
+            brightCyan: "#1f473a",
             brightWhite: ink,
         },
         palette: {
             surface: surfaceBg,
             border,
-            userChat: "#35332f",
-            userChatLabel,
-            activeHighlightBackground: selectionBg,
+            userChat: "#2f3633",
+            userChatLabel: "#9a4122",
+            activeHighlightBackground: "#dce7e1",
             activeHighlightForeground: ink,
-            selectionBackground: selectionBg,
+            selectionBackground: "#dce7e1",
             selectionForeground: ink,
             promptCursorBackground: accent,
             promptCursorForeground: "#ffffff",
@@ -78,78 +78,38 @@ function makeClayVariant({
     });
 }
 
-// Clay 1 — Fired terracotta top banner, warm bisque section headers, travertine sidebar, crisp ivory chat.
-export const clay1Theme = makeClayVariant({
+// Clay 1 — Dark glazed-pine dialog header + terracotta rule, celadon details well, terracotta CTA.
+export const clay1Theme = makeSageClayDialogVariant({
     id: "clay-1",
-    label: "Clay 1 — Terracotta",
-    description: "Fired terracotta banner, warm stone section headers, and travertine sidebar.",
-    pageBg: "#e5dfd2",
-    surfaceBg: "#fcfbf8",
-    border: "#d4cbb9",
-    ink: "#1f1d1b",
-    muted: "#5c5851",
-    accent: "#963c1d",
-    accentBright: "#7d2f15",
-    selectionBg: "#f5dfd2",
-    modalSelectedBg: "#f6e2d6",
-    modalSelectedBorder: "#a64625",
-    modalSelectedFg: "#692710",
-    userChatLabel: "#87361a",
+    label: "Clay 1 — Kiln Pine Dialogs",
+    description: "Sage & Clay base with dark glazed-pine dialog headers, celadon detail cards, and terracotta CTAs.",
+    modalBg: "#f5f3ec",
+    modalBorder: "#9fb0a4",
+    modalSelectedBg: "#d2e4dc",
+    modalSelectedBorder: "#295c4b",
+    modalSelectedFg: "#153329",
 });
 
-// Clay 2 — Deep roasted-espresso banner with terracotta horizon rule, toasted-almond section headers, warm ivory chat.
-export const clay2Theme = makeClayVariant({
+// Clay 2 — Sun-baked terracotta-bisque dialog header, warm clay row selection, celadon detail card, pine CTA.
+export const clay2Theme = makeSageClayDialogVariant({
     id: "clay-2",
-    label: "Clay 2 — Espresso",
-    description: "Deep roasted-espresso banner, terracotta rule, and warm biscuit section headers.",
-    pageBg: "#e4dfd4",
-    surfaceBg: "#fdfcf9",
-    border: "#d1cab9",
-    ink: "#1c1a18",
-    muted: "#5a5750",
-    accent: "#943b1c",
-    accentBright: "#7a2e14",
-    selectionBg: "#ebe2d1",
-    modalSelectedBg: "#f4e3d7",
-    modalSelectedBorder: "#ab4a28",
-    modalSelectedFg: "#692811",
-    userChatLabel: "#8a381b",
+    label: "Clay 2 — Terracotta Glaze Dialogs",
+    description: "Sage & Clay base with warm terracotta-bisque dialog headers, celadon detail cards, and glazed-pine CTAs.",
+    modalBg: "#f8f4ed",
+    modalBorder: "#ccb2a1",
+    modalSelectedBg: "#f5dfd1",
+    modalSelectedBorder: "#a84320",
+    modalSelectedFg: "#591f0c",
 });
 
-// Clay 3 — Complementary glazed celadon-sage banner & section headers paired with warm ivory chat and terracotta actions.
-export const clay3Theme = makeClayVariant({
+// Clay 3 — Glazed celadon-sage dialog header + terracotta rim, warm bisque-clay detail card, terracotta CTA.
+export const clay3Theme = makeSageClayDialogVariant({
     id: "clay-3",
-    label: "Clay 3 — Sage & Clay",
-    description: "Glazed celadon-sage banner and headers with warm ivory panes and terracotta actions.",
-    pageBg: "#e1e5de",
-    surfaceBg: "#fbfaf6",
-    border: "#c8d0c6",
-    ink: "#1b221f",
-    muted: "#58635e",
-    accent: "#2d6150",
-    accentBright: "#214b3d",
-    selectionBg: "#dce7e1",
-    modalSelectedBg: "#dce8e1",
-    modalSelectedBorder: "#2d6150",
-    modalSelectedFg: "#17382d",
-    userChatLabel: "#9e4424",
-});
-
-// Clay 4 — All-light sunbaked adobe banner, terracotta-bisque section headers, oat sidebar, and cream chat.
-export const clay4Theme = makeClayVariant({
-    id: "clay-4",
-    label: "Clay 4 — Sunbaked",
-    description: "Light sunbaked-adobe banner, terracotta-bisque section headers, and cream panes.",
-    pageBg: "#e9e1d3",
-    surfaceBg: "#fffdf9",
-    border: "#d7c9b6",
-    ink: "#221c18",
-    muted: "#5e544c",
-    accent: "#96391a",
-    accentBright: "#7a2c12",
-    selectionBg: "#f6dfd0",
-    modalSelectedBg: "#f7e0d2",
-    modalSelectedBorder: "#a84422",
-    modalSelectedFg: "#69250e",
-    userChatLabel: "#853216",
+    label: "Clay 3 — Sage & Bisque Dialogs",
+    description: "Sage & Clay base with celadon-sage dialog headers, warm bisque detail cards, and terracotta CTAs.",
+    modalBg: "#f5f2ea",
+    modalBorder: "#b7c3b7",
+    modalSelectedBg: "#d2e4dc",
+    modalSelectedBorder: "#295c4b",
+    modalSelectedFg: "#153329",
 });

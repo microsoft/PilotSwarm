@@ -1,78 +1,77 @@
 import { createTheme, THEME_GROUP_OTHER } from "./helpers.js";
 
-// Clay. A warm, light reading room: ivory panes on a slightly darker paper
-// page, near-black warm text, and a terracotta accent for links, focus, the
-// active pane and the send button. Geist Mono is the default font for the
-// whole screen.
+// Clay. Sage & Clay studio reading room: glazed pine top banner with a fired
+// terracotta horizon rule, celadon-sage section headers, warm unglazed
+// stoneware/ivory panes, and architectural two-tone dialogs. Geist Mono is the
+// default font for the whole screen.
 //
-// Status colours are darkened so they hold 3:1 on ivory; red and green keep
-// their meaning, and the accent is brown-orange, not red, so Failed still
-// reads as Failed.
+// Status colours hold >= 4.5:1 on ivory and stoneware; red and green keep
+// their meaning, and terracotta is distinct from Failed red.
 
-const PAPER = "#efede4";
-const IVORY = "#faf9f5";
-const WHITE = "#ffffff";
-const LINE = "#dedbd0";
-const INK = "#1f1e1d";
-const MUTED = "#66655f";
-const CLAY = "#a94d2b";
+const PAPER = "#e1e5de";
+const IVORY = "#fbfaf6";
+const STONE = "#f5f2ea";
+const LINE = "#c1ccc0";
+const INK = "#1b221f";
+const MUTED = "#56615c";
+const SAGE_ACCENT = "#295c4b";
 
 const clayTheme = createTheme({
     id: "clay",
     label: "Clay",
-    description: "Warm ivory panes, a terracotta accent and Geist Mono.",
+    description: "Glazed celadon-sage & fired terracotta studio with warm stoneware panes and Geist Mono.",
     group: THEME_GROUP_OTHER,
     // Geist Mono for the whole screen unless the person picks another font.
     codeFont: "geist",
     page: {
         background: PAPER,
         foreground: INK,
-        overlayBackground: WHITE,
+        overlayBackground: IVORY,
         overlayForeground: INK,
         hintColor: MUTED,
-        modalBackdrop: "rgba(31, 30, 29, 0.32)",
-        modalBackground: WHITE,
-        modalBorder: LINE,
+        modalBackdrop: "rgba(22, 30, 27, 0.48)",
+        modalBackground: STONE,
+        modalBorder: "#b7c3b7",
         modalForeground: INK,
         modalMuted: MUTED,
-        modalSelectedBackground: "#f6e7df",
-        modalSelectedBorder: CLAY,
-        modalSelectedForeground: "#7a3418",
+        modalSelectedBackground: "#d2e4dc",
+        modalSelectedBorder: SAGE_ACCENT,
+        modalSelectedForeground: "#153329",
     },
     terminal: {
         background: IVORY,
         foreground: INK,
-        cursor: CLAY,
-        cursorAccent: WHITE,
-        selectionBackground: "#f3d9cc",
+        cursor: SAGE_ACCENT,
+        cursorAccent: "#ffffff",
+        selectionBackground: "#dce7e1",
         black: INK,
         red: "#b42318",
-        green: "#2a7548",
-        yellow: "#8a5d00",
-        blue: "#2e64a8",
-        magenta: "#8a4bab",
-        cyan: CLAY,
-        white: "#57564f",
+        green: "#266d42",
+        yellow: "#855800",
+        blue: "#2b5fa0",
+        magenta: "#8446a4",
+        cyan: SAGE_ACCENT,
+        white: "#525c57",
         brightBlack: MUTED,
         brightRed: "#912018",
-        brightGreen: "#22603b",
-        brightYellow: "#6e4a00",
-        brightBlue: "#244f86",
-        brightMagenta: "#6f3b8a",
-        brightCyan: "#8f3f22",
+        brightGreen: "#1f5a36",
+        brightYellow: "#6b4700",
+        brightBlue: "#224c80",
+        brightMagenta: "#6a3784",
+        brightCyan: "#1f473a",
         brightWhite: INK,
     },
     palette: {
         surface: IVORY,
         border: LINE,
-        userChat: "#3d3c38",
-        userChatLabel: "#8f3f22",
-        activeHighlightBackground: "#e9e5d9",
+        userChat: "#2f3633",
+        userChatLabel: "#9a4122",
+        activeHighlightBackground: "#dce7e1",
         activeHighlightForeground: INK,
-        selectionBackground: "#e9e5d9",
+        selectionBackground: "#dce7e1",
         selectionForeground: INK,
-        promptCursorBackground: CLAY,
-        promptCursorForeground: WHITE,
+        promptCursorBackground: SAGE_ACCENT,
+        promptCursorForeground: "#ffffff",
     },
 });
 

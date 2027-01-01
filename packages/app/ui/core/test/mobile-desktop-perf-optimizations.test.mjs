@@ -754,15 +754,20 @@ test("Graphite selected rows and Clay toolbar hover maintain perceptible surface
     const sessionSelHoverBg = css.match(/:root\[data-ps-theme="graphite"\]\s+\.ps-session-pane\s+\.ps-session-list-button\.is-selected:hover\s*\{[^}]*background:\s*(#[0-9a-f]{6})/is)?.[1];
     assert.ok(sessionSelHoverBg && contrast("#a3a3a3", sessionSelHoverBg) >= 4.5, `Graphite muted text #a3a3a3 on selected-hover ${sessionSelHoverBg} must hold >= 4.5:1`);
 
-    // T-B2 & T-N2: Clay toolbar monotonic brightness ladder: header (#efede4) > hover (#dfd8c7) > active (#d6ceba) > active:hover (#cbc2ac).
-    const clayHoverBg = css.match(/:root\[data-ps-theme="clay"\]\s+\.ps-toolbar-button:hover:not\(:disabled\)\s*\{[^}]*background:\s*(#[0-9a-f]{6})/is)?.[1];
-    const clayActiveBg = css.match(/:root\[data-ps-theme="clay"\]\s+\.ps-toolbar-button\.is-active\s*\{[^}]*background:\s*(#[0-9a-f]{6})/is)?.[1];
-    const clayActiveHoverBg = css.match(/:root\[data-ps-theme="clay"\]\s+\.ps-toolbar-button\.is-active:hover:not\(:disabled\)\s*\{[^}]*background:\s*(#[0-9a-f]{6})/is)?.[1];
-    assert.ok(clayHoverBg && clayActiveBg && clayActiveHoverBg, "Clay toolbar hover, active, and active:hover backgrounds exist");
-    assert.ok(luminance(hexToRgb("#efede4")) > luminance(hexToRgb(clayHoverBg)), "Clay hover is darker than #efede4 header");
-    assert.ok(channelDelta("#efede4", clayHoverBg) >= 20, "Clay hover steps >= 20 RGB levels from #efede4 header");
-    assert.ok(luminance(hexToRgb(clayHoverBg)) > luminance(hexToRgb(clayActiveBg)), "Clay active is darker than plain hover");
-    assert.ok(luminance(hexToRgb(clayActiveBg)) > luminance(hexToRgb(clayActiveHoverBg)), "Clay active:hover is darker than active");
+    // T-B2 & T-N2: Clay Sage & Clay header + mobile toolbar + dialog CTA contrast checks.
+    const clayHbtnFg = css.match(/--clay-v-hbtn-fg:\s*(#[0-9a-f]{6})/i)?.[1];
+    const clayHbtnHoverBg = css.match(/--clay-v-hbtn-hover-bg:\s*(#[0-9a-f]{6})/i)?.[1];
+    const clayHbtnActiveBg = css.match(/--clay-v-hbtn-active-bg:\s*(#[0-9a-f]{6})/i)?.[1];
+    const clayHbtnActiveFg = css.match(/--clay-v-hbtn-active-fg:\s*(#[0-9a-f]{6})/i)?.[1];
+    const clayHbtnActiveHoverBg = css.match(/--clay-v-hbtn-active-hover-bg:\s*(#[0-9a-f]{6})/i)?.[1];
+    assert.ok(clayHbtnFg && clayHbtnHoverBg && clayHbtnActiveBg && clayHbtnActiveFg && clayHbtnActiveHoverBg, "Clay Sage & Clay header button tokens exist");
+    assert.ok(contrast(clayHbtnFg, "#2b3b35") >= 7, "Clay header resting button fg holds >= 7:1 on #2b3b35");
+    assert.ok(contrast(clayHbtnFg, clayHbtnHoverBg) >= 6, "Clay header hover button fg holds >= 6:1");
+    assert.ok(contrast(clayHbtnActiveFg, clayHbtnActiveBg) >= 9, "Clay header active button holds >= 9:1");
+    assert.ok(contrast(clayHbtnActiveFg, clayHbtnActiveHoverBg) >= 8, "Clay header active:hover holds >= 8:1");
+    assert.ok(luminance(hexToRgb(clayHbtnActiveBg)) > luminance(hexToRgb(clayHbtnActiveHoverBg)), "Clay header active:hover steps darker than active");
+    const clayCtaBg = css.match(/--clay-d-cta-bg:\s*(#[0-9a-f]{6})/i)?.[1];
+    assert.ok(clayCtaBg && contrast("#ffffff", clayCtaBg) >= 4.5, `Clay dialog primary CTA ${clayCtaBg} holds >= 4.5:1 with #ffffff`);
 });
 
 test("Holistic B1 & N1: answered questions retire on equal-version catalog/detail transitions, stubborn rows do not starve clear #5, and 15s overlap skips idle group fetches", async () => {
@@ -1666,6 +1671,137 @@ test("Holistic R3-1..R3-4: confirmed equal-value questions, repeated-text iterat
         } finally {
             globalThis.document = prevDoc;
             globalThis.window = prevWin;
+        }
+    }
+});
+
+test("Holistic R4-1 & R4-2: rejected stale details preserve wait/result/error/cron fields, and unconfirmed live questions resist pre-question explicit null or earlier-iteration snapshots", async () => {
+    const T0 = 1_700_000_000_000;
+
+    // 1. R4-1: Rejected older detail read must NOT synthesize null deletions of waitReason, result, error, or cron fields,
+    // while an authoritative newer detail read STILL clears obsolete fields (positive control).
+    const r41Cases = [
+        {
+            name: "waiting",
+            row: { sessionId: "s-w", title: "W", status: "waiting", statusVersion: 12, updatedAt: T0 + 3_000, waitReason: "timer 60s" },
+            check: (s) => assert.equal(s.waitReason, "timer 60s", "R4-1: waitReason preserved"),
+        },
+        {
+            name: "completed",
+            row: { sessionId: "s-c", title: "C", status: "completed", statusVersion: 12, updatedAt: T0 + 3_000, result: "Done!" },
+            check: (s) => assert.equal(s.result, "Done!", "R4-1: result preserved"),
+        },
+        {
+            name: "failed",
+            row: { sessionId: "s-f", title: "F", status: "failed", statusVersion: 12, updatedAt: T0 + 3_000, error: "Boom" },
+            check: (s) => assert.equal(s.error, "Boom", "R4-1: error preserved"),
+        },
+        {
+            name: "cron",
+            row: { sessionId: "s-cr", title: "CR", status: "waiting", statusVersion: 12, updatedAt: T0 + 3_000, cronActive: true, cronReason: "poll", cronKind: "interval", cronInterval: 60 },
+            check: (s) => {
+                assert.equal(s.cronReason, "poll", "R4-1: cronReason preserved");
+                assert.equal(s.cronKind, "interval", "R4-1: cronKind preserved");
+                assert.equal(s.cronInterval, 60, "R4-1: cronInterval preserved");
+            },
+        },
+    ];
+    for (const tc of r41Cases) {
+        let detailToReturn = { sessionId: tc.row.sessionId, title: tc.row.title, status: "running", statusVersion: 11, updatedAt: T0 + 2_000 };
+        const store = createStore(appReducer, createInitialState({ mode: "remote" }));
+        const controller = new PilotSwarmUiController({
+            store,
+            transport: { async getSession() { return detailToReturn; } },
+        });
+        store.dispatch({ type: "sessions/loaded", sessions: [tc.row] });
+        const staleOutcome = await controller.syncSessionDetail(tc.row.sessionId);
+        assert.equal(staleOutcome.accepted, false, `R4-1 (${tc.name}): stale detail rejected`);
+        tc.check(store.getState().sessions.byId[tc.row.sessionId]);
+
+        // Positive control on waiting row: authoritative newer v13 running detail DOES clear waitReason!
+        if (tc.name === "waiting") {
+            detailToReturn = { sessionId: tc.row.sessionId, title: tc.row.title, status: "running", statusVersion: 13, updatedAt: T0 + 4_000 };
+            const freshOutcome = await controller.syncSessionDetail(tc.row.sessionId);
+            assert.equal(freshOutcome.accepted, true);
+            assert.equal(store.getState().sessions.byId[tc.row.sessionId].waitReason, null, "R4-1 positive control: newer detail clears obsolete waitReason");
+        }
+    }
+
+    // Missing sessionId on detail response is rejected cleanly without polluting freshness caches!
+    {
+        let calls = 0;
+        const store = createStore(appReducer, createInitialState({ mode: "remote" }));
+        const controller = new PilotSwarmUiController({
+            store,
+            transport: {
+                async getSession() {
+                    calls += 1;
+                    if (calls === 1) return { title: "No ID", status: "idle", statusVersion: 5, updatedAt: T0 + 1_000 };
+                    return { sessionId: "s-noid", title: "Has ID", status: "idle", statusVersion: 5, updatedAt: T0 + 1_000 };
+                },
+            },
+        });
+        store.dispatch({ type: "sessions/loaded", sessions: [{ sessionId: "s-noid", title: "Init", status: "idle", statusVersion: 5, updatedAt: T0 + 1_000 }] });
+        const first = await controller.syncSessionDetail("s-noid");
+        assert.equal(first.accepted, false, "missing sessionId must be rejected");
+        assert.equal(controller.shouldSyncSessionDetail("s-noid"), true, "missing sessionId must not populate freshness cache");
+        const second = await controller.syncSessionDetail("s-noid");
+        assert.equal(second.accepted, true);
+        assert.equal(controller.shouldSyncSessionDetail("s-noid"), false, "valid sessionId populates freshness cache");
+        assert.equal(store.getState().sessions.byId["s-noid"].title, "Has ID");
+    }
+
+    // 2. R4-2: Unconfirmed live question (iteration 2 at 3,000ms on running v7@1,000ms) resists delayed v8@2,000ms
+    // across BOTH catalog and detail merges for: omitted question, explicit pendingQuestion: null, and older iteration 1!
+    for (const delivery of ["detail", "catalog"]) {
+        for (const payloadKind of ["omitted", "explicit-null", "older-iter1"]) {
+            let detailResp = null;
+            const store = createStore(appReducer, createInitialState({ mode: "remote" }));
+            const controller = new PilotSwarmUiController({
+                store,
+                transport: { async getSession() { return detailResp; } },
+            });
+            store.dispatch({
+                type: "sessions/loaded",
+                sessions: [{ sessionId: "s-live", title: "Live", status: "running", statusVersion: 7, updatedAt: T0 + 1_000 }],
+            });
+            store.dispatch({
+                type: "sessions/merged",
+                session: {
+                    sessionId: "s-live",
+                    status: "input_required",
+                    pendingQuestion: { question: "Iter 2?", iteration: 2, askedAt: T0 + 3_000, allowFreeform: true },
+                },
+            });
+
+            const delayedSnap = payloadKind === "omitted"
+                ? { sessionId: "s-live", title: "Live", status: "running", statusVersion: 8, updatedAt: T0 + 2_000 }
+                : payloadKind === "explicit-null"
+                    ? { sessionId: "s-live", title: "Live", status: "running", statusVersion: 8, updatedAt: T0 + 2_000, pendingQuestion: null }
+                    : { sessionId: "s-live", title: "Live", status: "input_required", statusVersion: 8, updatedAt: T0 + 2_000, pendingQuestion: { question: "Iter 1?", iteration: 1, askedAt: T0 + 1_000 } };
+
+            if (delivery === "detail") {
+                detailResp = delayedSnap;
+                await controller.syncSessionDetail("s-live");
+            } else {
+                store.dispatch({ type: "sessions/deltaLoaded", sessions: [delayedSnap] });
+            }
+
+            const afterDelayed = store.getState().sessions.byId["s-live"];
+            assert.equal(afterDelayed.status, "input_required", `R4-2 (${delivery}/${payloadKind}): status stays input_required`);
+            assert.equal(afterDelayed.pendingQuestion?.question, "Iter 2?", `R4-2 (${delivery}/${payloadKind}): live iteration 2 question survives`);
+            assert.equal(afterDelayed.pendingQuestion?.iteration, 2);
+
+            // Valid confirmation at v9@3,000ms, followed by answer at v10@3,000ms (or later v9@4,000ms)!
+            store.dispatch({
+                type: "sessions/deltaLoaded",
+                sessions: [{ sessionId: "s-live", title: "Live", status: "input_required", statusVersion: 9, updatedAt: T0 + 3_000, pendingQuestion: { question: "Iter 2?", iteration: 2 } }],
+            });
+            store.dispatch({
+                type: "sessions/deltaLoaded",
+                sessions: [{ sessionId: "s-live", title: "Live", status: "running", statusVersion: 10, updatedAt: T0 + 3_000, pendingQuestion: null }],
+            });
+            assert.equal(store.getState().sessions.byId["s-live"].pendingQuestion, null, `R4-2 (${delivery}/${payloadKind}): confirmed question retires on v10`);
         }
     }
 });
