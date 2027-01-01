@@ -330,6 +330,8 @@ A real model gets everyday tasks, for example to repair a bug. The test then che
 
 By default, the tools run on the Worker. Put `PS_TEST_PLACE=proc-runtime24` before the command to run them in the stand-in sandbox. [When a test may call a real model](../developer/contributing/local-ci-and-tests.md#when-a-test-may-call-a-real-model) explains when such a test is right.
 
+`tools-sandbox-sdk-v2-real-model.test.js` always uses the stand-in sandbox. A real model runs a command, writes and reads a file, and waits for a background command, once with Copilot SDK 1.0 and once with 2.0. The test stays until 2.0 is the default.
+
 ### HorizonDB tests
 
 First create `.env.horizondb` as described in [Add your own HorizonDB test database](../developer/contributing/local-ci-and-tests.md#4-add-your-own-horizondb-test-database). Then run this command in the root folder of the repository:

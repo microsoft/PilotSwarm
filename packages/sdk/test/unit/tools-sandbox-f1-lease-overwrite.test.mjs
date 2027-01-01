@@ -5,6 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { createRepoService, MARKER_FILE } from "../../examples/repo-workspaces/repo-service.mjs";
+import { dropInheritedGitConfig } from "../helpers/git-fixture.mjs";
+
+dropInheritedGitConfig();
 
 describe("F1: live untagged Worker lease from another worker is never overwritten by a managed attach", () => {
     it("refuses POST /v1/leases with WORKSPACE_BUSY when another worker holds a live untagged lease for the same sessionId, preserving the Worker lease so Dedicated pin still refuses", async () => {
