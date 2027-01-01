@@ -687,6 +687,8 @@ const SESSION_STATUS_FIELDS = new Set([
 ]);
 
 const pendingQuestionOrigin = new WeakMap();
+let nextSessionIncarnationId = 0;
+const sessionRowIncarnation = new WeakMap();
 
 export function getPendingQuestionOrigin(pendingQuestion) {
     return pendingQuestion && typeof pendingQuestion === "object"
@@ -694,28 +696,54 @@ export function getPendingQuestionOrigin(pendingQuestion) {
         : null;
 }
 
-function recordPendingQuestionOrigin(pendingQuestion, session) {
+export function getSessionRowIncarnation(session) {
+    return session && typeof session === "object"
+        ? (sessionRowIncarnation.get(session) || 0)
+        : 0;
+}
+
+function recordPendingQuestionOrigin(pendingQuestion, nextSession = null, fallbackSession = null) {
     if (!pendingQuestion || typeof pendingQuestion !== "object") return;
-    if (pendingQuestionOrigin.has(pendingQuestion)) return;
+    const askedAtMs = sessionUpdateTimestampMs({ updatedAt: pendingQuestion.askedAt });
+    const confirmedInInputRequired = nextSession?.status === "input_required" && Boolean(nextSession?.pendingQuestion);
+    const nextVersion = confirmedInInputRequired ? sessionStatusVersion(nextSession) : null;
+    const nextAtMs = confirmedInInputRequired ? sessionUpdateTimestampMs(nextSession) : 0;
+    const fallbackAtMs = sessionUpdateTimestampMs(fallbackSession);
+    const existing = pendingQuestionOrigin.get(pendingQuestion) || null;
+    if (existing) {
+        // Upgrade an unversioned live-event origin ONLY when a server snapshot
+        // explicitly carrying pendingQuestion in input_required confirms it!
+        if (existing.statusVersion == null && nextVersion != null) {
+            pendingQuestionOrigin.set(pendingQuestion, {
+                statusVersion: nextVersion,
+                updatedAt: Math.max(existing.updatedAt || 0, nextAtMs, askedAtMs),
+            });
+        }
+        return;
+    }
     pendingQuestionOrigin.set(pendingQuestion, {
-        statusVersion: sessionStatusVersion(session),
-        updatedAt: sessionUpdateTimestampMs(session),
+        statusVersion: nextVersion,
+        updatedAt: Math.max(askedAtMs, nextAtMs) || fallbackAtMs,
     });
 }
 
-function isProvablyNewerSessionTransition(referenceSession, nextSession) {
-    const refVersion = sessionStatusVersion(referenceSession);
+function isProvablyNewerThanQuestionOrigin(origin, nextSession) {
+    if (!origin) return false;
+    const originVersion = sessionStatusVersion(origin);
     const nextVersion = sessionStatusVersion(nextSession);
-    if (refVersion != null && nextVersion != null) return nextVersion > refVersion;
-    if (refVersion != null && nextVersion == null) return false;
-    const refAt = sessionUpdateTimestampMs(referenceSession);
+    if (originVersion != null && nextVersion != null) return nextVersion > originVersion;
+    // When either the question origin (e.g. live input_required_started event)
+    // or the incoming row lacks a server statusVersion, require strictly newer
+    // timestamp proof relative to the question itself — never an older prior row.
+    if (originVersion != null && nextVersion == null) return false;
+    const originAt = sessionUpdateTimestampMs(origin);
     const nextAt = sessionUpdateTimestampMs(nextSession);
-    return refAt > 0 && nextAt > 0 && nextAt > refAt;
+    return originAt > 0 && nextAt > 0 && nextAt > originAt;
 }
 
 function mergeDefinedSessionFields(previousSession = {}, nextSession = {}) {
-    if (previousSession?.pendingQuestion) {
-        recordPendingQuestionOrigin(previousSession.pendingQuestion, previousSession);
+    if (previousSession?.pendingQuestion && !pendingQuestionOrigin.has(previousSession.pendingQuestion)) {
+        recordPendingQuestionOrigin(previousSession.pendingQuestion, previousSession, previousSession);
     }
     let merged = previousSession || {};
     const preserveStatus = shouldPreserveSessionStatus(previousSession, nextSession);
@@ -739,10 +767,14 @@ function mergeDefinedSessionFields(previousSession = {}, nextSession = {}) {
             continue;
         }
         if (key === "pendingQuestion" && value && typeof value === "object") {
-            recordPendingQuestionOrigin(value, {
-                statusVersion: sessionStatusVersion(nextSession) ?? previousVersion,
-                updatedAt: sessionUpdateTimestampMs(nextSession) || sessionUpdateTimestampMs(previousSession),
-            });
+            // Carry forward and upgrade existing origin when an incoming server
+            // snapshot confirms the same question text at a concrete statusVersion.
+            const prevQ = previousSession?.pendingQuestion;
+            if (prevQ && normalizedPendingQuestionText(prevQ) === normalizedPendingQuestionText(value)) {
+                const prevOrigin = getPendingQuestionOrigin(prevQ);
+                if (prevOrigin) pendingQuestionOrigin.set(value, prevOrigin);
+            }
+            recordPendingQuestionOrigin(value, nextSession, previousSession);
         }
         if (areStructuredValuesEqual(previousSession?.[key], value)) continue;
         if (merged === previousSession) {
@@ -758,10 +790,15 @@ function mergeDefinedSessionFields(previousSession = {}, nextSession = {}) {
     }
     if (!preserveStatus && nextSession?.pendingQuestion === undefined && merged.pendingQuestion
         && nextSession?.status && nextSession.status !== "input_required") {
-        const origin = getPendingQuestionOrigin(merged.pendingQuestion) || previousSession;
+        const origin = getPendingQuestionOrigin(merged.pendingQuestion) || {
+            statusVersion: sessionStatusVersion(previousSession),
+            updatedAt: Math.max(
+                sessionUpdateTimestampMs({ updatedAt: merged.pendingQuestion?.askedAt }),
+                sessionUpdateTimestampMs(previousSession),
+            ),
+        };
         if (TERMINAL_SESSION_STATUSES.has(nextSession.status)
-            || isProvablyNewerSessionTransition(origin, nextSession)
-            || isProvablyNewerSessionTransition(previousSession, nextSession)) {
+            || isProvablyNewerThanQuestionOrigin(origin, nextSession)) {
             if (merged === previousSession) merged = { ...(previousSession || {}) };
             merged.pendingQuestion = null;
         }
@@ -918,7 +955,13 @@ function applyRowVisualStatuses(previousById = {}, nextById = {}, nowMs) {
     let changed = false;
     const out = {};
     for (const [sessionId, session] of Object.entries(nextById)) {
-        const merged = mergeSessionRowVisualStatus(previousById[sessionId], session, nowMs);
+        const prevRow = previousById[sessionId];
+        const merged = mergeSessionRowVisualStatus(prevRow, session, nowMs);
+        const incarnation = prevRow
+            ? (getSessionRowIncarnation(prevRow) || ++nextSessionIncarnationId)
+            : ++nextSessionIncarnationId;
+        sessionRowIncarnation.set(merged, incarnation);
+        sessionRowIncarnation.set(session, incarnation);
         out[sessionId] = merged;
         if (merged !== session) changed = true;
     }

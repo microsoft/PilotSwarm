@@ -87,7 +87,7 @@ import {
     sessionListHighlightedId,
 } from "./selectors.js";
 import { findArtifactEntry, normalizeArtifactEntries } from "./state.js";
-import { getPendingQuestionOrigin } from "./reducer.js";
+import { getPendingQuestionOrigin, getSessionRowIncarnation } from "./reducer.js";
 import { isOwnerOnlyArtifact, isReservedCanvasArtifact } from "pilotswarm-sdk/api";
 import { isTerminatedRowId, isVirtualSessionRowId, terminatedRowParentId } from "./terminated-group.js";
 import {
@@ -698,12 +698,35 @@ function buildSessionMergePatch(previousSession, nextSession) {
     }
 
     if (nextSession.pendingQuestion === undefined && previousSession?.pendingQuestion && nextSession.status !== "input_required") {
-        const questionOrigin = getPendingQuestionOrigin(previousSession.pendingQuestion) || previousSession;
-        if (!isSameOrOlderSessionUpdate(questionOrigin, nextSession)
-            || !isSameOrOlderSessionUpdate(previousSession, nextSession)) {
-            // Only a genuinely newer update (relative to when the question was
-            // recorded or the current row) may clear a pending question. A stale
-            // detail-sync that raced input_required_started must not wipe it.
+        const questionOrigin = getPendingQuestionOrigin(previousSession.pendingQuestion) || {
+            statusVersion: previousSession?.statusVersion,
+            updatedAt: Math.max(
+                timestampMs(previousSession.pendingQuestion?.askedAt),
+                timestampMs(previousSession?.updatedAt),
+            ),
+        };
+        const originVersion = (() => {
+            const v = questionOrigin?.statusVersion;
+            if (v == null || v === "" || typeof v === "boolean") return null;
+            const n = Number(v);
+            return Number.isSafeInteger(n) && n > 0 ? n : null;
+        })();
+        const nextVersion = (() => {
+            const v = nextSession?.statusVersion;
+            if (v == null || v === "" || typeof v === "boolean") return null;
+            const n = Number(v);
+            return Number.isSafeInteger(n) && n > 0 ? n : null;
+        })();
+        const originAt = timestampMs(questionOrigin?.updatedAt);
+        const nextAt = timestampMs(nextSession?.updatedAt);
+        const provablyNewer = isTerminalSessionStatus(nextSession?.status)
+            || (originVersion != null && nextVersion != null
+                ? nextVersion > originVersion
+                : (originVersion == null && originAt > 0 && nextAt > 0 && nextAt > originAt));
+        if (provablyNewer) {
+            // Only a provably newer update relative to the question's own
+            // origin (never an older prior running row) may retire a pending
+            // question (R2-1).
             patch.pendingQuestion = null;
             changed = true;
         }
@@ -3218,6 +3241,7 @@ export class PilotSwarmUiController {
 
     async start({ initialSessionId = null } = {}) {
         this._stopped = false;
+        this._controllerLifeEpoch = (this._controllerLifeEpoch || 0) + 1;
         await this.transport.start();
         const authContext = typeof this.transport.getAuthContext === "function"
             ? this.transport.getAuthContext()
@@ -3285,6 +3309,7 @@ export class PilotSwarmUiController {
 
     async stop() {
         this._stopped = true;
+        this._controllerLifeEpoch = (this._controllerLifeEpoch || 0) + 1;
         this._featureRefreshSerial = (this._featureRefreshSerial || 0) + 1;
         this._featureUserSerial = (this._featureUserSerial || 0) + 1;
         this._catalogBackfillSeq = (this._catalogBackfillSeq || 0) + 1;
@@ -3301,9 +3326,11 @@ export class PilotSwarmUiController {
         }
         this._visibilityChangeHandler = null;
         this._lastDetailSyncedAt?.clear();
+        this._lastDetailSyncedStamp?.clear();
         this._lastQuestionDetailKey?.clear();
         this._lastQuestionClearKey?.clear();
         this._questionClearAttempts?.clear();
+        this._sessionLifetime?.clear();
         if (this.activeSessionDetailTimer) clearTimeout(this.activeSessionDetailTimer);
         this.activeSessionDetailTimer = null;
         this.activeSessionDetailSessionId = null;
@@ -3369,9 +3396,11 @@ export class PilotSwarmUiController {
         this._knownPromptArtifactNames?.delete(sessionId);
         this._reservedPromptArtifactNames?.delete(sessionId);
         this._lastDetailSyncedAt?.delete(sessionId);
+        this._lastDetailSyncedStamp?.delete(sessionId);
         this._lastQuestionDetailKey?.delete(sessionId);
         this._lastQuestionClearKey?.delete(sessionId);
         this._questionClearAttempts?.delete(sessionId);
+        this._bumpSessionLifetime(sessionId);
         this._unreadEvents.delete(sessionId);
         // Also prompts of an earlier page that this one never showed.
         const owner = this._sentPromptOwner();
@@ -3417,6 +3446,12 @@ export class PilotSwarmUiController {
             && sessionUpdatedAtMs(this.getState().sessions.byId[sessionId]) !== this._silentStreamReadAt;
     }
 
+    _detailSyncStamp(session) {
+        const v = this._sessionVersionOrNull(session);
+        const t = sessionUpdatedAtMs(session);
+        return `${v ?? "nv"}:${t}`;
+    }
+
     shouldSyncSessionDetail(sessionId) {
         if (!sessionId || isVirtualSessionRowId(sessionId)) return false;
         const session = this.getState().sessions.byId[sessionId];
@@ -3425,8 +3460,8 @@ export class PilotSwarmUiController {
         if (ACTIVE_DETAIL_SYNC_STATUSES.has(status)) return true;
         // A restart changes the sandbox and not the session, so nothing else brings its state to the open details.
         if (["stopping", "starting"].includes(session.toolsSandbox?.computeState) || this.getState().admin?.sandboxes?.restarts?.[sessionId]?.pending) return true;
-        if (!this._lastDetailSyncedAt || !this._lastDetailSyncedAt.has(sessionId)) return true;
-        return this._lastDetailSyncedAt.get(sessionId) !== sessionUpdatedAtMs(session);
+        if (!this._lastDetailSyncedStamp || !this._lastDetailSyncedStamp.has(sessionId)) return true;
+        return this._lastDetailSyncedStamp.get(sessionId) !== this._detailSyncStamp(session);
     }
 
     async pollCatalogTick() {
@@ -3837,6 +3872,7 @@ export class PilotSwarmUiController {
     }
 
     async _finalizePostCatalogRefresh({ previousActive, previousNavigationGeneration, isSteadyPoll = false, forceActiveDetailSync = false }) {
+        this._pruneQuestionSyncCaches(this.getState().sessions.byId);
         const selected = this.getState().sessions.activeSessionId;
         const syncedIds = new Set();
         if (selected && !isVirtualSessionRowId(selected)) {
@@ -4062,15 +4098,71 @@ export class PilotSwarmUiController {
         return `${session.status || ""}:${v ?? "nv"}:${t}`;
     }
 
+    _bumpSessionLifetime(sessionId) {
+        if (!sessionId) return;
+        if (!this._sessionLifetime) this._sessionLifetime = new Map();
+        this._sessionLifetime.set(sessionId, (this._sessionLifetime.get(sessionId) || 0) + 1);
+    }
+
+    _captureSessionLifetimeToken(sessionId) {
+        const row = this.getState()?.sessions?.byId?.[sessionId] || null;
+        return {
+            ctrlEpoch: this._controllerLifeEpoch || 0,
+            lifeSeq: this._sessionLifetime?.get(sessionId) || 0,
+            hadRow: Boolean(row && !row.isGroup),
+            rowIncarnation: row && !row.isGroup ? getSessionRowIncarnation(row) : 0,
+        };
+    }
+
+    _isSessionLifetimeValid(sessionId, token) {
+        if (!token || this._stopped) return false;
+        if ((this._controllerLifeEpoch || 0) !== token.ctrlEpoch) return false;
+        if ((this._sessionLifetime?.get(sessionId) || 0) !== token.lifeSeq) return false;
+        const currentRow = this.getState()?.sessions?.byId?.[sessionId] || null;
+        if (token.hadRow) {
+            if (!currentRow || currentRow.isGroup) return false;
+            if (token.rowIncarnation > 0 && getSessionRowIncarnation(currentRow) !== token.rowIncarnation) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     _isDetailCurrentForExpected(expectedSession, returnedSession) {
         if (!returnedSession || typeof returnedSession !== "object") return false;
+        if (expectedSession?.sessionId && returnedSession.sessionId && returnedSession.sessionId !== expectedSession.sessionId) {
+            return false;
+        }
         const ev = this._sessionVersionOrNull(expectedSession);
         const rv = this._sessionVersionOrNull(returnedSession);
-        if (ev != null) return rv != null && rv >= ev;
         const et = sessionUpdatedAtMs(expectedSession);
+        const rt = sessionUpdatedAtMs(returnedSession);
+        if (ev != null) {
+            if (rv == null || rv < ev) return false;
+            if (rv > ev) return true;
+            // Same statusVersion (rv === ev): reject conflicting non-terminal
+            // statuses and older timestamps that the reducer itself rejects (R2-2).
+            if (expectedSession?.status && returnedSession.status
+                && expectedSession.status !== returnedSession.status
+                && !isTerminalSessionStatus(returnedSession.status)) {
+                return false;
+            }
+            if (et > 0 && (rt <= 0 || rt < et)) return false;
+            return true;
+        }
         if (et > 0) {
-            const rt = sessionUpdatedAtMs(returnedSession);
-            return rt >= et;
+            if (rt <= 0 || rt < et) return false;
+            if (rt === et && expectedSession?.status && returnedSession.status
+                && expectedSession.status !== returnedSession.status
+                && !isTerminalSessionStatus(returnedSession.status)) {
+                return false;
+            }
+            return true;
+        }
+        if (expectedSession?.status && returnedSession.status
+            && expectedSession.status !== returnedSession.status
+            && !isTerminalSessionStatus(returnedSession.status)) {
+            return false;
         }
         return true;
     }
@@ -4173,6 +4265,15 @@ export class PilotSwarmUiController {
             if (session.pendingQuestion?.question && session.status !== "input_required") {
                 const clearStamp = this._questionClearStamp(session);
                 if (clearStamp && this._lastQuestionClearKey.get(sessionId) === clearStamp) continue;
+                if (clearStamp && this._questionClearAttempts?.has(sessionId)) {
+                    const attempt = this._questionClearAttempts.get(sessionId);
+                    if (attempt.stamp === clearStamp && attempt.count >= 2) {
+                        // Bounded periodic recheck every 8th scan so a recovered
+                        // server eventually settles without polling every tick (R2-N1).
+                        attempt.skips = (attempt.skips || 0) + 1;
+                        if (attempt.skips % 8 !== 0) continue;
+                    }
+                }
                 clearPool.push({ sessionId, expected: session });
             }
         }
@@ -4192,26 +4293,25 @@ export class PilotSwarmUiController {
 
         let cursor = 0;
         const worker = async () => {
-            while (cursor < toSync.length) {
+            while (!this._stopped && cursor < toSync.length) {
                 const item = toSync[cursor++];
-                const seqBefore = this.sessionRefreshSeq || 0;
+                const lifeToken = this._captureSessionLifetimeToken(item.sessionId);
                 try {
                     const outcome = await this.syncSessionDetail(item.sessionId);
-                    if (this._stopped) continue;
+                    if (!this._isSessionLifetimeValid(item.sessionId, lifeToken)) continue;
                     const liveNow = this.getState().sessions.byId?.[item.sessionId];
                     if (!liveNow || liveNow.isGroup) continue;
-                    // Reject late writes if the session was removed and recreated across a refresh bump.
-                    if ((this.sessionRefreshSeq || 0) !== seqBefore
-                        && (this.getState().sessions.goneIds || []).includes(item.sessionId)) {
-                        continue;
-                    }
                     const currentForExpected = Boolean(outcome?.accepted)
                         && this._isDetailCurrentForExpected(item.expected, outcome.session);
                     if (item.isInputRequired) {
                         if (!currentForExpected) continue;
-                        const nextStamp = this._questionHydrateStamp(liveNow);
-                        if (nextStamp && !liveNow.pendingQuestion?.question) {
-                            this._lastQuestionDetailKey.set(item.sessionId, nextStamp);
+                        if (outcome.session?.status !== "input_required" || outcome.session?.pendingQuestion?.question) {
+                            continue;
+                        }
+                        const confirmedStamp = this._questionHydrateStamp(outcome.session);
+                        const liveStamp = this._questionHydrateStamp(liveNow);
+                        if (confirmedStamp && confirmedStamp === liveStamp && !liveNow.pendingQuestion?.question) {
+                            this._lastQuestionDetailKey.set(item.sessionId, confirmedStamp);
                         }
                     } else if (liveNow.pendingQuestion?.question && liveNow.status !== "input_required") {
                         const nextClearStamp = this._questionClearStamp(liveNow);
@@ -4222,12 +4322,7 @@ export class PilotSwarmUiController {
                             } else {
                                 const prevAttempt = this._questionClearAttempts.get(item.sessionId);
                                 const count = prevAttempt?.stamp === nextClearStamp ? prevAttempt.count + 1 : 1;
-                                if (count >= 2) {
-                                    this._lastQuestionClearKey.set(item.sessionId, nextClearStamp);
-                                    this._questionClearAttempts.delete(item.sessionId);
-                                } else {
-                                    this._questionClearAttempts.set(item.sessionId, { stamp: nextClearStamp, count });
-                                }
+                                this._questionClearAttempts.set(item.sessionId, { stamp: nextClearStamp, count });
                             }
                         }
                     }
@@ -9639,24 +9734,28 @@ export class PilotSwarmUiController {
     }
 
     async syncSessionDetail(sessionId) {
-        if (typeof this.transport.getSession !== "function" || !sessionId) {
+        if (typeof this.transport.getSession !== "function" || !sessionId || this._stopped) {
             return { accepted: false, session: null };
         }
         if (isVirtualSessionRowId(sessionId)) {
             return { accepted: false, session: null };
         }
+        const lifeToken = this._captureSessionLifetimeToken(sessionId);
         let session = null;
         try {
             session = await this.transport.getSession(sessionId);
         } catch (error) {
+            if (!this._isSessionLifetimeValid(sessionId, lifeToken)) {
+                return { accepted: false, staleLifetime: true, session: null };
+            }
             if (isSessionGoneError(error)) {
                 this.handleSessionGone(sessionId);
                 return { accepted: false, gone: true, session: null };
             }
             throw error;
         }
-        if (!session || this._stopped) {
-            return { accepted: false, session: null };
+        if (!session || !this._isSessionLifetimeValid(sessionId, lifeToken)) {
+            return { accepted: false, staleLifetime: Boolean(session), session: null };
         }
         const previousSession = this.getState().sessions.byId[sessionId] || null;
         const currentEnough = !previousSession || this._isDetailCurrentForExpected(previousSession, session);
@@ -9666,8 +9765,10 @@ export class PilotSwarmUiController {
         }
         if (currentEnough) {
             if (!this._lastDetailSyncedAt) this._lastDetailSyncedAt = new Map();
+            if (!this._lastDetailSyncedStamp) this._lastDetailSyncedStamp = new Map();
             const storedAfter = this.getState().sessions.byId[sessionId] || session;
             this._lastDetailSyncedAt.set(sessionId, sessionUpdatedAtMs(storedAfter));
+            this._lastDetailSyncedStamp.set(sessionId, this._detailSyncStamp(storedAfter));
         }
         this.maybeFlushQueuedOutbox(sessionId, session);
         return { accepted: currentEnough, session };

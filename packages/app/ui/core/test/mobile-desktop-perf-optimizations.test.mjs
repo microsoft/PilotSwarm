@@ -1091,4 +1091,340 @@ test("Holistic B4: 1,000-call run merges in linear single pass, preserves === id
     assert.match(run3.calls[500].body, /boom/);
 });
 
+test("Holistic R2-1: live input_required_started event at 3,000ms survives delayed 2,000ms catalog/detail responses and retires on 4,000ms answer", async () => {
+    const T0 = 1_700_000_000_000;
+    for (const versioned of [true, false]) {
+        let detailPayload = {
+            sessionId: "s-live",
+            title: "Live",
+            status: "running",
+            ...(versioned ? { statusVersion: 8 } : {}),
+            updatedAt: T0 + 2_000,
+        };
+        const store = createStore(appReducer, createInitialState({ mode: "remote" }));
+        const controller = new PilotSwarmUiController({
+            store,
+            transport: {
+                async start() {},
+                async stop() {},
+                async getSession() { return detailPayload; },
+                async getSessionEvents() { return []; },
+                subscribeSession: () => () => {},
+            },
+        });
+
+        // 1. Known running row at v7 / 1,000ms.
+        store.dispatch({
+            type: "sessions/loaded",
+            sessions: [{
+                sessionId: "s-live",
+                title: "Live",
+                status: "running",
+                ...(versioned ? { statusVersion: 7 } : {}),
+                updatedAt: T0 + 1_000,
+            }],
+        });
+
+        // 2. Live input_required_started event arrives at 3,000ms (askedAt only; no statusVersion or updatedAt on patch).
+        store.dispatch({
+            type: "sessions/merged",
+            session: {
+                sessionId: "s-live",
+                status: "input_required",
+                pendingQuestion: { question: "Approve live?", askedAt: T0 + 3_000 },
+            },
+        });
+        assert.equal(store.getState().sessions.byId["s-live"].pendingQuestion?.question, "Approve live?");
+        assert.equal(store.getState().sessions.hasWaitingSession, true);
+
+        // 3. Delayed pre-event catalog full/delta AND detail at v8 / 2,000ms arrive WITHOUT pendingQuestion: MUST NOT erase!
+        for (const actionType of ["sessions/deltaLoaded", "sessions/loaded"]) {
+            store.dispatch({
+                type: actionType,
+                sessions: [{
+                    sessionId: "s-live",
+                    title: "Live",
+                    status: "running",
+                    ...(versioned ? { statusVersion: 8 } : {}),
+                    updatedAt: T0 + 2_000,
+                }],
+            });
+            assert.equal(store.getState().sessions.byId["s-live"].pendingQuestion?.question, "Approve live?", `${actionType} (${versioned ? "ver" : "unver"}) must keep newer live question`);
+        }
+        await controller.syncSessionDetail("s-live");
+        assert.equal(store.getState().sessions.byId["s-live"].pendingQuestion?.question, "Approve live?", `detail (${versioned ? "ver" : "unver"}) must keep newer live question`);
+
+        // 4. Genuinely newer running update at 4,000ms (> askedAt 3,000ms) retires the question!
+        store.dispatch({
+            type: "sessions/deltaLoaded",
+            sessions: [{
+                sessionId: "s-live",
+                title: "Live",
+                status: "running",
+                ...(versioned ? { statusVersion: 10 } : {}),
+                updatedAt: T0 + 4_000,
+            }],
+        });
+        assert.equal(store.getState().sessions.byId["s-live"].pendingQuestion, null);
+        assert.equal(store.getState().sessions.hasWaitingSession, false);
+    }
+});
+
+test("Holistic R2-2 & R2-3: equal-version older/conflicting details do not negatively cache, shouldSyncSessionDetail tracks version, and deferred old responses cannot overwrite recreated sessions", async () => {
+    const T0 = 1_700_000_000_000;
+
+    // Part A (R2-2): equal-version older timestamp (v12, 2000ms) and conflicting status (v12, 3000ms, running) must NOT suppress question hydration!
+    for (const firstDetail of [
+        { sessionId: "s-r2", title: "R2", status: "input_required", statusVersion: 12, updatedAt: T0 + 2_000 },
+        { sessionId: "s-r2", title: "R2", status: "running", statusVersion: 12, updatedAt: T0 + 3_000 },
+        { sessionId: "s-r2", title: "R2", status: "running", statusVersion: 12, updatedAt: T0 + 2_000 },
+    ]) {
+        let callNum = 0;
+        const store = createStore(appReducer, createInitialState({ mode: "remote" }));
+        store.dispatch({ type: "ui/sessionListVisible", visible: false });
+        const controller = new PilotSwarmUiController({
+            store,
+            transport: {
+                async start() {},
+                async stop() {},
+                async listSessionsPage() {
+                    return {
+                        sessions: [
+                            { sessionId: "active", title: "Active", status: "idle", statusVersion: 1, updatedAt: T0 + 9_000 },
+                            { sessionId: "s-r2", title: "R2", status: "input_required", statusVersion: 12, updatedAt: T0 + 3_000 },
+                        ],
+                        hasMore: false,
+                    };
+                },
+                async getSession(id) {
+                    if (id !== "s-r2") return { sessionId: id, title: "Active", status: "idle", statusVersion: 1, updatedAt: T0 + 9_000 };
+                    callNum += 1;
+                    if (callNum === 1) return firstDetail;
+                    return {
+                        sessionId: "s-r2",
+                        title: "R2",
+                        status: "input_required",
+                        statusVersion: 12,
+                        updatedAt: T0 + 3_000,
+                        pendingQuestion: { question: "Hydrated on scan 2?" },
+                    };
+                },
+                async getSessionEvents() { return []; },
+                subscribeSession: () => () => {},
+            },
+        });
+        await controller.refreshSessions({ mode: "full" });
+        // Before scan 2, opening drawer must still say shouldSyncSessionDetail("s-r2") === true!
+        assert.equal(controller.shouldSyncSessionDetail("s-r2"), true, "rejected first detail must not mark visible detail fresh");
+        await controller.refreshSessions({ mode: "full" });
+        assert.equal(callNum, 2, "rejected first detail must retry on scan 2");
+        assert.equal(store.getState().sessions.byId["s-r2"].pendingQuestion?.question, "Hydrated on scan 2?");
+    }
+
+    // Version-only bump at same ms triggers visible shouldSyncSessionDetail:
+    {
+        const store = createStore(appReducer, createInitialState({ mode: "remote" }));
+        const controller = new PilotSwarmUiController({
+            store,
+            transport: {
+                async getSession(id) {
+                    return { sessionId: id, title: "Ver", status: "idle", statusVersion: 5, updatedAt: T0 + 4_000 };
+                },
+            },
+        });
+        store.dispatch({ type: "sessions/loaded", sessions: [{ sessionId: "s-v", title: "Ver", status: "idle", statusVersion: 5, updatedAt: T0 + 4_000 }] });
+        await controller.syncSessionDetail("s-v");
+        assert.equal(controller.shouldSyncSessionDetail("s-v"), false);
+        store.dispatch({ type: "sessions/deltaLoaded", sessions: [{ sessionId: "s-v", title: "Ver", status: "idle", statusVersion: 6, updatedAt: T0 + 4_000 }] });
+        assert.equal(controller.shouldSyncSessionDetail("s-v"), true, "same-ms version bump requires visible detail sync");
+    }
+
+    // Part B (R2-3): deferred old detail response across removal + same-ID recreation must NOT overwrite title, evict on late 404, or suppress new question!
+    {
+        let deferredResolve;
+        let deferred404Reject;
+        let phase = "defer-success";
+        const store = createStore(appReducer, createInitialState({ mode: "remote" }));
+        store.dispatch({ type: "ui/sessionListVisible", visible: false });
+        const controller = new PilotSwarmUiController({
+            store,
+            transport: {
+                async start() {},
+                async stop() {},
+                async getSession(id) {
+                    if (id === "s-recreate") {
+                        if (phase === "defer-success") {
+                            return new Promise((res) => { deferredResolve = res; });
+                        }
+                        if (phase === "defer-404") {
+                            return new Promise((_, rej) => { deferred404Reject = rej; });
+                        }
+                        return {
+                            sessionId: "s-recreate",
+                            title: "New Incarnation",
+                            status: "input_required",
+                            statusVersion: 1,
+                            updatedAt: T0 + 1_000,
+                            pendingQuestion: { question: "New incarnation question?" },
+                        };
+                    }
+                    return null;
+                },
+            },
+        });
+
+        store.dispatch({
+            type: "sessions/loaded",
+            sessions: [
+                { sessionId: "active", title: "Active", status: "idle", statusVersion: 1, updatedAt: T0 + 9_000 },
+                { sessionId: "s-recreate", title: "Old Incarnation", status: "input_required", statusVersion: 1, updatedAt: T0 + 1_000 },
+            ],
+        });
+        store.dispatch({ type: "sessions/selected", sessionId: "active" });
+
+        // Start hidden scan #1 (in-flight on Old Incarnation).
+        const inFlightScan = controller.syncPendingQuestionDetails();
+        await new Promise((r) => setTimeout(r, 5));
+
+        // Remove and recreate s-recreate with identical ID, version, and timestamp (no remaining goneIds tombstone after full load!).
+        controller.handleSessionGone("s-recreate");
+        store.dispatch({
+            type: "sessions/loaded",
+            sessions: [
+                { sessionId: "active", title: "Active", status: "idle", statusVersion: 1, updatedAt: T0 + 9_000 },
+                { sessionId: "s-recreate", title: "New Incarnation", status: "input_required", statusVersion: 1, updatedAt: T0 + 1_000 },
+            ],
+        });
+
+        // Resolve stale Old Incarnation detail (no question, old title) -> MUST be discarded!
+        deferredResolve({ sessionId: "s-recreate", title: "Old Incarnation", status: "input_required", statusVersion: 1, updatedAt: T0 + 1_000 });
+        await inFlightScan;
+        assert.equal(store.getState().sessions.byId["s-recreate"].title, "New Incarnation", "stale incarnation response must not overwrite recreated row");
+
+        // Also test late 404 from an older incarnation -> must NOT evict recreated row!
+        phase = "defer-404";
+        const inFlight404 = controller.syncSessionDetail("s-recreate");
+        await new Promise((r) => setTimeout(r, 5));
+        store.dispatch({ type: "sessions/gone", sessionId: "s-recreate" });
+        store.dispatch({
+            type: "sessions/deltaLoaded",
+            sessions: [{ sessionId: "s-recreate", title: "New Incarnation", status: "input_required", statusVersion: 1, updatedAt: T0 + 1_000 }],
+        });
+        const err404 = new Error("Not found");
+        err404.status = 404;
+        deferred404Reject(err404);
+        await inFlight404;
+        assert.ok(store.getState().sessions.byId["s-recreate"], "late 404 from prior incarnation must not evict recreated row");
+
+        // Next hidden scan reads New Incarnation's question!
+        phase = "live-new";
+        await controller.syncPendingQuestionDetails();
+        assert.equal(store.getState().sessions.byId["s-recreate"].pendingQuestion?.question, "New incarnation question?");
+    }
+});
+
+test("Holistic R2-4: new subscription before wake preserves forceRefresh=true, and subscriptions during 401/4403 authPaused do not bypass pause", async () => {
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const docTarget = new EventTarget();
+    docTarget.visibilityState = "visible";
+    const winTarget = new EventTarget();
+    globalThis.document = docTarget;
+    globalThis.window = winTarget;
+
+    try {
+        const forceArgs = [];
+        const sockets = [];
+        class FakeWS extends EventTarget {
+            static CONNECTING = 0;
+            static OPEN = 1;
+            static CLOSED = 3;
+            constructor(url, protocols) {
+                super();
+                this.url = url;
+                this.protocols = protocols;
+                this.readyState = FakeWS.CONNECTING;
+                sockets.push(this);
+            }
+            send() {}
+            close() { this.readyState = FakeWS.CLOSED; }
+        }
+
+        let mode = "ok";
+        const client = new ApiClient({
+            apiUrl: "http://example.invalid",
+            WebSocketImpl: FakeWS,
+            getAccessToken: async ({ forceRefresh } = {}) => {
+                forceArgs.push(Boolean(forceRefresh));
+                if (mode === "net") {
+                    const e = new Error("offline");
+                    e.code = "SIGN_IN_NETWORK";
+                    throw e;
+                }
+                if (mode === "401") {
+                    const e = new Error("unauth");
+                    e.status = 401;
+                    throw e;
+                }
+                return `eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1MSIsIm4iOiI${forceArgs.length}In0.sig`;
+            },
+            onUnauthorized() {},
+            onForbidden() {},
+        });
+
+        await client.start();
+        const u1 = client.subscribeSession("s-1", () => {});
+        await new Promise((r) => setTimeout(r, 10));
+        sockets[0].readyState = FakeWS.OPEN;
+        sockets[0].dispatchEvent(new Event("open"));
+        await new Promise((r) => setTimeout(r, 10));
+        assert.deepEqual(forceArgs, [false]);
+
+        // 4401 -> forced renewal hits SIGN_IN_NETWORK -> pending forced retry.
+        mode = "net";
+        sockets[0].readyState = FakeWS.CLOSED;
+        sockets[0].dispatchEvent(Object.assign(new Event("close"), { code: 4401 }));
+        await new Promise((r) => setTimeout(r, 10));
+        assert.deepEqual(forceArgs, [false, true]);
+
+        // User switches sessions BEFORE online wake -> announceSubscription calls ensureSocket()!
+        // Must inherit pending reconnectForceRefresh=true instead of starting an unforced token read!
+        mode = "ok";
+        const u2 = client.subscribeSession("s-2", () => {});
+        winTarget.dispatchEvent(new Event("online"));
+        await new Promise((r) => setTimeout(r, 10));
+        assert.equal(forceArgs[2], true, "new subscription during pending forced retry must preserve forceRefresh=true");
+        sockets[1].readyState = FakeWS.OPEN;
+        sockets[1].dispatchEvent(new Event("open"));
+        await new Promise((r) => setTimeout(r, 10));
+
+        // 4403 pause -> new subscription while authPaused=true must NOT enter token acquisition!
+        sockets[1].readyState = FakeWS.CLOSED;
+        sockets[1].dispatchEvent(Object.assign(new Event("close"), { code: 4403, reason: "Forbidden" }));
+        assert.equal(client.authPaused, true);
+        const before4403Sub = forceArgs.length;
+        const u3 = client.subscribeSession("s-3", () => {});
+        await new Promise((r) => setTimeout(r, 10));
+        assert.equal(forceArgs.length, before4403Sub, "subscribeSession during 4403 authPaused must not request token");
+
+        // Resume + 401 pause -> new subscription during 401 authPaused must also NOT request token!
+        mode = "401";
+        client.resumeSocket();
+        winTarget.dispatchEvent(new Event("online"));
+        await new Promise((r) => setTimeout(r, 10));
+        assert.equal(client.authPaused, true);
+        const before401Sub = forceArgs.length;
+        const u4 = client.subscribeSession("s-4", () => {});
+        await new Promise((r) => setTimeout(r, 10));
+        assert.equal(forceArgs.length, before401Sub, "subscribeSession during 401 authPaused must not request token");
+
+        u1(); u2(); u3(); u4();
+        await client.stop();
+    } finally {
+        globalThis.document = prevDoc;
+        globalThis.window = prevWin;
+    }
+});
+
+
 

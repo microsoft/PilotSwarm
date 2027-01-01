@@ -304,9 +304,9 @@ export class ApiClient {
             clearTimeout(this.reconnectTimer);
             this.reconnectTimer = null;
         }
-        const forceRefresh = this.reconnectForceRefresh;
-        this.reconnectForceRefresh = false;
-        void this.ensureSocket(forceRefresh).catch(() => {});
+        // Keep reconnectForceRefresh set until ensureSocket actually consumes
+        // it in a forced requestToken(true) call (R2-4).
+        void this.ensureSocket(this.reconnectForceRefresh).catch(() => {});
     }
 
     async start() {
@@ -351,14 +351,13 @@ export class ApiClient {
         this.attachBrowserWakeListeners();
         this.reconnectTimer = setTimeout(() => {
             this.reconnectTimer = null;
-            const nextForce = this.reconnectForceRefresh;
-            this.reconnectForceRefresh = false;
-            this.ensureSocket(nextForce).catch(() => {});
+            this.ensureSocket(this.reconnectForceRefresh).catch(() => {});
         }, RECONNECT_DELAY_MS);
     }
 
     async ensureSocket(forceRefresh = false) {
-        if (this.stopped) return null;
+        if (this.stopped || this.authPaused) return null;
+        if (forceRefresh) this.reconnectForceRefresh = true;
         this.attachBrowserWakeListeners();
         const WebSocketImpl = this.WebSocketImpl;
         if (!WebSocketImpl) throw new Error("No WebSocket implementation available");
@@ -366,16 +365,20 @@ export class ApiClient {
             return this.socket;
         }
         if (this.socketOpenPromise) {
+            // If an unforced open is already in flight when forced renewal is
+            // requested, reconnectForceRefresh remains true until a forced
+            // acquisition runs.
             return this.socketOpenPromise;
         }
 
+        const effectiveForce = Boolean(forceRefresh || this.reconnectForceRefresh);
         const opening = (async () => {
             let socket, token;
             try {
-                token = await this.requestToken(forceRefresh);
+                token = await this.requestToken(effectiveForce);
                 if (this.socketOpenPromise !== opening) return null;
                 this.authPaused = false;
-                this.reconnectForceRefresh = false;
+                if (effectiveForce) this.reconnectForceRefresh = false;
                 const socketUrl = toWebSocketUrl(this.apiUrl);
                 socket = token
                     // A subprotocol value must be an RFC 6455 token: no ":"
@@ -398,7 +401,7 @@ export class ApiClient {
                     this.authPaused = true;
                     this.onUnauthorized(this.resumeSocket);
                 } else {
-                    this.scheduleReconnect(forceRefresh && error.code === "SIGN_IN_NETWORK");
+                    this.scheduleReconnect(effectiveForce && error.code === "SIGN_IN_NETWORK");
                 }
                 throw error;
             }
