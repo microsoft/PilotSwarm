@@ -15368,7 +15368,7 @@ function AppearanceSettingsPane({ controller, mobile = false }) {
             React.createElement(CodeFontControl, { value: codeFont, onChange: setCodeFont })));
 }
 
-function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
+function AdminConsolePanel({ controller, mobile = false, navigation = null, portalIdentity = null }) {
     const view = useControllerSelector(controller, selectAdminConsole, shallowEqualObject);
     const features = useControllerSelector(controller, state => state.admin.features);
     const motds = useControllerSelector(controller, state => state.admin.motds);
@@ -15560,7 +15560,7 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
             : mobilePage?.kind === "package" ? "Packages" : mobilePath.length > 1 ? "Settings" : "Sessions";
         let body;
         if (mobilePath.length <= 1) {
-            body = React.createElement(AdminMobileSettingsList, { controller, view, navigation });
+            body = React.createElement(AdminMobileSettingsList, { controller, view, navigation, portalIdentity });
         } else if (mobilePage?.kind === "file") {
             body = React.createElement(AdminPackageWorkspacePane, { controller, view, mobile: true, previewOnly: true });
         } else if (mobilePage?.kind === "package") {
@@ -15653,7 +15653,7 @@ function highlightPackageQuery(text, query) {
     ];
 }
 
-function AdminMobileSettingsList({ controller, view, navigation }) {
+function AdminMobileSettingsList({ controller, view, navigation, portalIdentity = null }) {
     const summaries = { appearance: "Touch size and theme", providers: "Your model connections and defaults",
         sandboxes: "Named sandboxes and defaults",
         features: "Deployment capabilities", webhooks: "Connectors, bindings, signals, and receipts",
@@ -15671,10 +15671,38 @@ function AdminMobileSettingsList({ controller, view, navigation }) {
         React.createElement("span", null, React.createElement("strong", null, row.label),
             React.createElement("small", null, summaries[row.id])),
         React.createElement("span", { "aria-hidden": true }, "›"));
-    return React.createElement("nav", { className: "ps-admin-mobile-settings", "aria-label": "Settings sections" },
-        rows.filter(row => !deployment(row)).map(render),
-        rows.some(deployment) ? React.createElement("h3", null, "Deployment") : null,
-        rows.filter(deployment).map(render));
+    const effectiveAdmin = Boolean(portalIdentity?.isAdmin || view.isAdmin);
+    const baseName = String(portalIdentity?.baseName || "").replace(/^\(\*\)\s*/, "") || "Signed in";
+    const displayName = portalIdentity?.authEnabled
+        ? (effectiveAdmin ? `(*) ${baseName}` : baseName)
+        : "Authentication disabled";
+    const email = portalIdentity?.authEnabled && portalIdentity.email
+        && portalIdentity.email !== baseName && portalIdentity.email !== displayName
+        ? portalIdentity.email
+        : "";
+    const identityCard = portalIdentity
+        ? React.createElement("div", { className: "ps-admin-mobile-identity", "data-mobile-portal-identity": "true" },
+            React.createElement("div", { className: "ps-admin-mobile-identity__main" },
+                React.createElement("div", { className: "ps-admin-mobile-identity__name" }, displayName),
+                email
+                    ? React.createElement("div", { className: "ps-admin-mobile-identity__email" }, email)
+                    : null),
+            ((portalIdentity.authEnabled && effectiveAdmin) || portalIdentity.versionLabel)
+                ? React.createElement("div", { className: "ps-admin-mobile-identity__badges" },
+                    portalIdentity.authEnabled && effectiveAdmin
+                        ? React.createElement("span", { className: "ps-admin-mobile-identity__badge is-role" }, "Admin")
+                        : null,
+                    portalIdentity.versionLabel
+                        ? React.createElement("span", { className: "ps-admin-mobile-identity__badge is-version" }, portalIdentity.versionLabel)
+                        : null)
+                : null)
+        : null;
+    return React.createElement(React.Fragment, null,
+        identityCard,
+        React.createElement("nav", { className: "ps-admin-mobile-settings", "aria-label": "Settings sections" },
+            rows.filter(row => !deployment(row)).map(render),
+            rows.some(deployment) ? React.createElement("h3", null, "Deployment") : null,
+            rows.filter(deployment).map(render)));
 }
 
 function AdminSettingsTree({ controller, view, mobile = false, navigation = null }) {
@@ -16347,7 +16375,7 @@ export function createWebPilotSwarmController({ transport, mode = "remote", bran
     return new PilotSwarmUiController({ store, transport, sentPrompts });
 }
 
-export function PilotSwarmWebApp({ controller, suspended = false, moa = null, viewNavigation = null }) {
+export function PilotSwarmWebApp({ controller, suspended = false, moa = null, viewNavigation = null, portalIdentity = null }) {
     const viewportRef = React.useRef(null);
     const mainGridRef = React.useRef(null);
     const viewport = useMeasuredViewport(viewportRef, suspended);
@@ -17502,7 +17530,7 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
         }),
         React.createElement("div", { className: "ps-workspace", ref: mobileSwipeRef },
             state.adminVisible
-                ? React.createElement(AdminConsolePanel, { controller, mobile, navigation: mobileAdminNavigation })
+                ? React.createElement(AdminConsolePanel, { controller, mobile, navigation: mobileAdminNavigation, portalIdentity })
                 : state.budgetOpen
                     ? React.createElement(ProviderBudgetView, { controller, IconButton, manageIcon: React.createElement(ManageGlyph) })
                     : (filesFullscreenActive && !mobile

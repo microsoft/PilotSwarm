@@ -644,6 +644,7 @@ function PortalHeader({ account, authEnabled, isAdmin = false, branding, onSignO
         return () => cancelAnimationFrame(raf);
     });
     // Admins are marked with a leading "(*)" so elevated rights are visible at a glance.
+    const workspaceTitle = getWorkspaceTitle(branding);
     const baseName = account?.name || account?.username || "Signed in";
     const name = isAdmin ? `(*) ${baseName}` : baseName;
     const email = account?.username || account?.idTokenClaims?.preferred_username || "";
@@ -652,12 +653,12 @@ function PortalHeader({ account, authEnabled, isAdmin = false, branding, onSignO
         React.createElement("div", { className: "portal-header-brand" },
             React.createElement(PortalBrandMark, { branding, themeIcon }),
             React.createElement("div", { className: "portal-header-brand-copy" },
-                React.createElement("span", { className: "portal-header-kicker" }, getWorkspaceTitle(branding)),
+                React.createElement("span", { className: "portal-header-kicker", title: workspaceTitle }, workspaceTitle),
                 authEnabled
                     ? React.createElement("div", { className: "portal-header-identity-stack" },
-                        React.createElement("span", { className: "portal-header-name" }, name),
+                        React.createElement("span", { className: "portal-header-name", title: name }, name),
                         email && email !== name
-                            ? React.createElement("span", { className: "portal-header-email" }, email)
+                            ? React.createElement("span", { className: "portal-header-email", title: email }, email)
                             : null)
                     : React.createElement("span", { className: "portal-header-identity is-muted" }, "Auth disabled"))),
         // Slot the workspace toolbar portals into when the rich UI is on, so
@@ -934,7 +935,20 @@ function PortalWorkspace({ auth, portal, shellStyle }) {
                 onDismiss: () => setDismissedStatus(statusText),
             }),
         React.createElement("main", { className: "portal-main" },
-            React.createElement(PilotSwarmWebApp, { controller, suspended: moa.active || moa.mobileZen, moa, viewNavigation }),
+            React.createElement(PilotSwarmWebApp, {
+                controller,
+                suspended: moa.active || moa.mobileZen,
+                moa,
+                viewNavigation,
+                portalIdentity: {
+                    workspaceTitle: getWorkspaceTitle(portal?.branding),
+                    authEnabled: Boolean(auth.authEnabled),
+                    baseName: auth.account?.name || auth.account?.username || "Signed in",
+                    email: auth.account?.username || auth.account?.idTokenClaims?.preferred_username || "",
+                    isAdmin: Boolean(auth.authorization?.role === "admin"),
+                    versionLabel: PILOTSWARM_PORTAL_VERSION_LABEL,
+                },
+            }),
             moa.mobileZen
                 ? React.createElement(
                     LazySurfaceErrorBoundary,

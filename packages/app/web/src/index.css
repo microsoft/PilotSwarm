@@ -12769,6 +12769,37 @@ textarea.ps-link-input {
   .ps-admin-mobile-header h2 { margin: 0; font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .ps-admin-back { min-height: 44px; padding: 8px; border: 0; background: transparent; color: var(--ps-accent); font: inherit; cursor: pointer; }
   .ps-admin-mobile-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+  .ps-admin-mobile-identity {
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+    margin: 12px 12px 0; padding: 10px 12px;
+    border: 1px solid var(--ps-border); border-radius: var(--ps-radius-sm, 8px);
+    background: color-mix(in srgb, var(--ps-surface) 88%, transparent);
+  }
+  .ps-admin-mobile-identity__main { min-width: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: 2px; }
+  .ps-admin-mobile-identity__name { font-weight: 700; font-size: 0.92rem; line-height: 1.25; color: var(--ps-foreground); overflow-wrap: anywhere; }
+  .ps-admin-mobile-identity__email { font-size: 0.8rem; line-height: 1.25; color: var(--ps-muted); overflow-wrap: anywhere; }
+  .ps-admin-mobile-identity__badges { flex: 0 0 auto; display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; }
+  .ps-admin-mobile-identity__badge {
+    display: inline-flex; align-items: center; padding: 2px 8px;
+    border: 1px solid var(--ps-border); border-radius: 999px;
+    background: var(--ps-background); color: var(--ps-muted);
+    font-size: 0.72rem; line-height: 1.2; white-space: nowrap;
+  }
+  .ps-admin-mobile-identity__badge.is-role {
+    border-color: color-mix(in srgb, var(--ps-accent) 55%, var(--ps-border));
+    color: var(--ps-foreground); font-weight: 600;
+  }
+  :root[data-ps-theme="win95"] .ps-admin-mobile-identity,
+  :root[data-ps-theme="win95"] .ps-admin-mobile-identity__badge,
+  :root[data-ps-theme="ms-dos"] .ps-admin-mobile-identity,
+  :root[data-ps-theme="ms-dos"] .ps-admin-mobile-identity__badge,
+  :root[data-ps-theme="doom"] .ps-admin-mobile-identity,
+  :root[data-ps-theme="doom"] .ps-admin-mobile-identity__badge,
+  :root[data-ps-theme="winamp"] .ps-admin-mobile-identity,
+  :root[data-ps-theme="winamp"] .ps-admin-mobile-identity__badge {
+    border-radius: 0;
+  }
+  .ps-admin-mobile-identity + .ps-admin-mobile-settings { padding-top: 4px; }
   .ps-admin-mobile-settings, .ps-admin-mobile-files, .ps-admin-mobile-danger { padding: 12px; }
   .ps-mobile-setting-row {
     display: flex; align-items: center; justify-content: space-between; gap: 12px;
@@ -14557,12 +14588,153 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
 :root[data-ps-theme="horizon-dawn"] .ps-chat-call { background: #12263b; border-color: #36536e; }
 
 @media (max-width: 600px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
-  :root[data-ps-theme="horizon-dawn"] .portal-logo-frame { width: 58px; height: 64px; margin: -9px -8px; }
-  /* Phone: the land is a low band; Orion is in open sky above it, behind the land. */
+  /* Phone compact 1-line banner: [mark] [BRAND · clipped Name] … [⚙] [↪].
+     Email and build version relocate to the root of Settings / Admin Console. */
+  .portal-header {
+    position: relative;
+    z-index: 2;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 10px;
+    min-height: 38px;
+  }
+  .portal-header-brand {
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .portal-header .portal-logo-frame {
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+  }
+  .portal-header .portal-logo:not(.portal-logo-theme) {
+    width: 17px;
+    height: 17px;
+  }
+  :root[data-ps-theme="rust"] .portal-header .portal-logo-frame {
+    border-radius: 5px;
+  }
+  :root[data-ps-theme="win95"] .portal-header .portal-logo-frame,
+  :root[data-ps-theme="ms-dos"] .portal-header .portal-logo-frame,
+  :root[data-ps-theme="doom"] .portal-header .portal-logo-frame,
+  :root[data-ps-theme="winamp"] .portal-header .portal-logo-frame {
+    border-radius: 0;
+  }
+  .portal-header-brand-copy {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 6px;
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .portal-header-kicker {
+    flex: 0 0 auto;
+    max-width: 44%;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.78rem;
+    line-height: 1.25;
+  }
+  :root[data-ps-theme="duroxide"] .portal-header-kicker {
+    padding-bottom: 0;
+    border-bottom: 0;
+    letter-spacing: 0.12em;
+  }
+  :root[data-ps-theme="horizon-dawn"] .portal-header-kicker {
+    letter-spacing: 0.11em;
+  }
+  .portal-header-identity-stack {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 0;
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .portal-header-identity-stack::before,
+  .portal-header-brand-copy > .portal-header-identity::before {
+    content: "·";
+    flex: 0 0 auto;
+    margin-right: 6px;
+    color: var(--ps-muted);
+    opacity: 0.8;
+  }
+  :root[data-ps-theme="win95"] .portal-header-identity-stack::before,
+  :root[data-ps-theme="win95"] .portal-header-brand-copy > .portal-header-identity::before {
+    color: #d8e6f7;
+    opacity: 0.9;
+  }
+  :root[data-ps-theme="horizon-dawn"] .portal-header-identity-stack::before,
+  :root[data-ps-theme="horizon-dawn"] .portal-header-brand-copy > .portal-header-identity::before {
+    color: #bed0e5;
+    opacity: 0.85;
+  }
+  .portal-header-name,
+  .portal-header-identity {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.84rem;
+    line-height: 1.25;
+  }
+  .portal-header-email {
+    display: none;
+  }
+  .portal-header-user {
+    align-items: center;
+    align-self: center;
+    gap: 8px;
+  }
+  .portal-header-user .portal-header-version {
+    display: none;
+  }
+  .portal-header-meta {
+    flex-direction: row;
+    align-items: center;
+  }
+  .portal-header-meta:not(:has(.portal-header-refresh)) {
+    display: none;
+  }
+  .portal-header-refresh {
+    padding: 3px 7px;
+    font-size: 0.68rem;
+  }
+  .portal-main {
+    padding: 4px 6px 2px;
+  }
+  .ps-web-shell {
+    gap: 4px;
+  }
+
+  /* Hearth: compact 1-line row above the brass mantel and garland band. */
+  :root[data-ps-theme="hearth"] .portal-header {
+    min-height: 46px;
+    padding: 5px 10px 15px;
+  }
+
+  /* Horizon Dawn: scaled glowing cylinder mark + Orion constellation in open sky
+     above the low mountain band, within a compact 48px horizon strip. */
+  :root[data-ps-theme="horizon-dawn"] .portal-header {
+    min-height: 48px;
+    padding: 4px 10px 8px;
+  }
+  :root[data-ps-theme="horizon-dawn"] .portal-header .portal-logo-frame {
+    width: 42px;
+    height: 46px;
+    margin: -8px -7px;
+    border-radius: 0;
+  }
   :root[data-ps-theme="horizon-dawn"] .portal-header::before {
     background-image: var(--dawn-mountains-front), var(--dawn-mountains-back), var(--dawn-orion-phone), var(--dawn-sky);
-    background-size: 100% 26px, 100% 46px, 120px 100px, 2000px 100px;
-    background-position: center bottom, center bottom, calc(50% + 28px) top, center top;
+    background-size: 100% 14px, 100% 24px, 66px 55px, 1100px 56px;
+    background-position: center bottom, center bottom, right 78px top -8px, center top;
     background-repeat: no-repeat, no-repeat, no-repeat, repeat;
   }
   :root[data-ps-theme="horizon-dawn"] .ps-panel { border-radius: 12px; background: #101d31; }

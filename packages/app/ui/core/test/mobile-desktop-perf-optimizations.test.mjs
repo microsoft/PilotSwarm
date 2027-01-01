@@ -349,6 +349,29 @@ test("S-B1: stale running list row + stale detail read without pendingQuestion m
     assert.equal(store.getState().sessions.hasWaitingSession, true, "waiting dot stays lit across stale detail read");
 });
 
+test("mobile banner Option A compacts phone header to 1 line with ellipsis and relocates identity/version into mobile Settings", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { fileURLToPath } = await import("node:url");
+    const css = readFileSync(fileURLToPath(new URL("../../../web/src/index.css", import.meta.url)), "utf8");
+    const appJsx = readFileSync(fileURLToPath(new URL("../../../web/src/App.jsx", import.meta.url)), "utf8");
+    const webAppJs = readFileSync(fileURLToPath(new URL("../../react/src/web-app.js", import.meta.url)), "utf8");
+
+    // Phone compact 1-line banner rules + long-name ellipsis + Horizon Dawn / Hearth scaling.
+    assert.match(css, /\.portal-header-brand-copy\s*\{[^}]*flex-direction:\s*row;[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;/s);
+    assert.match(css, /\.portal-header-kicker\s*\{[^}]*flex:\s*0\s+0\s+auto;[^}]*max-width:\s*44%;/s);
+    assert.match(css, /\.portal-header-name,\s*\.portal-header-identity\s*\{[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/s);
+    assert.match(css, /\.portal-header-email\s*\{\s*display:\s*none;\s*\}/s);
+    assert.match(css, /\.portal-header-user\s+\.portal-header-version\s*\{\s*display:\s*none;\s*\}/s);
+    assert.match(css, /:root\[data-ps-theme="horizon-dawn"\]\s+\.portal-header\s*\{[^}]*min-height:\s*48px;/s);
+    assert.match(css, /:root\[data-ps-theme="hearth"\]\s+\.portal-header\s*\{[^}]*min-height:\s*46px;/s);
+
+    // Relocated identity + email + version summary card wired from App.jsx -> PilotSwarmWebApp -> AdminMobileSettingsList.
+    assert.match(appJsx, /portalIdentity:\s*\{[\s\S]{0,700}?versionLabel:\s*PILOTSWARM_PORTAL_VERSION_LABEL/);
+    assert.match(webAppJs, /ps-admin-mobile-identity/);
+    assert.match(webAppJs, /ps-admin-mobile-identity__email/);
+    assert.match(webAppJs, /ps-admin-mobile-identity__badge is-version/);
+});
+
 test("F-B1: syncPendingQuestionDetails respects owner filter and bounds getSession fan-out at 400 input_required sessions", async () => {
     const me = { provider: "entra", subject: "user-me", displayName: "Me" };
     const other = { provider: "entra", subject: "user-other", displayName: "Other" };
