@@ -15022,19 +15022,22 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
 :root[data-ps-theme="graphite"] .portal-header-name { color: #ececec; font-weight: 600; }
 :root[data-ps-theme="graphite"] .portal-header-email { color: #a3a3a3; }
 
-/* Panes: one step lighter than the page, a faint edge, no shadow. */
+/* Panes: one step lighter than the page, flush straight edges, tonal header. */
 :root[data-ps-theme="graphite"] .ps-panel {
   background: #212121;
-  border: 1px solid #2e2e2e;
-  border-radius: 12px;
+  border-color: #2e2e2e;
   box-shadow: none;
 }
 /* Each pane carries its own accent inline (Sessions yellow, chat cyan); this
    theme uses one neutral grey for all of them. !important beats the inline value. */
 :root[data-ps-theme="graphite"] .ps-panel { --ps-panel-accent: #8a8a8a !important; }
 :root[data-ps-theme="graphite"] .ps-panel-header {
-  background: transparent;
-  border-bottom: 1px solid #2a2a2a;
+  background: #1a1a1a;
+  border-bottom-color: transparent;
+}
+:root[data-ps-theme="graphite"] :is(.ps-session-find-controls, .ps-session-detail-box) {
+  background: #1a1a1a;
+  border-top-color: transparent;
 }
 :root[data-ps-theme="graphite"] :is(.ps-panel-title, .ps-moa-panel-title) {
   color: #a3a3a3;
@@ -15046,9 +15049,6 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
 :root[data-ps-theme="graphite"] .ps-panel.is-focused {
   border-color: #4a4a4a;
   box-shadow: none;
-}
-:root[data-ps-theme="graphite"] .ps-workspace-grid .ps-panel.is-focused {
-  box-shadow: inset 0 0 0 1px #4a4a4a;
 }
 
 /* Toolbar: icon buttons with no frame until hovered. */
@@ -15215,28 +15215,27 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   border-color: #3a3a3a;
 }
 
-/* Master of Agents panes: the active pane must stand out. The base colours it from
-   the selection colour, which in this theme is quiet, so active and resting
-   panes looked alike. Active: accent frame, accent rail, tinted header, full
-   title. Resting: plain header, dimmed title, faint frame. */
+/* Master of Agents panes: flush neutral headers & surfaces, no active-pane frame. */
 :root[data-ps-theme="graphite"] .ps-moa-workspace {
-  --ps-moa-head: #1d1d1d;
-  --ps-moa-head-rule: #2e2e2e;
+  --ps-moa-head: #1a1a1a;
+  --ps-moa-head-rule: transparent;
   --ps-moa-active: #8ab4f8;
   --ps-moa-focus-ring: #8ab4f8;
+  background: #212121;
 }
-:root[data-ps-theme="graphite"] .ps-moa-panel { border-color: #2e2e2e; }
-:root[data-ps-theme="graphite"] .ps-moa-panel > header { box-shadow: none; }
-:root[data-ps-theme="graphite"] .ps-moa-panel > header :is(.ps-moa-panel-title, .ps-moa-panel-title span) { color: #8f8f8f !important; }
+:root[data-ps-theme="graphite"] .ps-moa-panel {
+  background: #212121;
+  border-color: #2e2e2e;
+}
+:root[data-ps-theme="graphite"] .ps-moa-panel > header {
+  background: #1a1a1a;
+  box-shadow: none;
+}
+:root[data-ps-theme="graphite"] .ps-moa-panel > header :is(.ps-moa-panel-title, .ps-moa-panel-title span) { color: #d4d4d4 !important; }
 :root[data-ps-theme="graphite"] .ps-moa-panel.is-focused {
   border-color: #8ab4f8;
-  box-shadow: 0 0 0 1px #8ab4f8;
+  box-shadow: none;
 }
-:root[data-ps-theme="graphite"] .ps-moa-panel.is-focused > header {
-  background: #24344d;
-  box-shadow: inset 4px 0 0 #8ab4f8, inset 0 -2px 0 #8ab4f8;
-}
-:root[data-ps-theme="graphite"] .ps-moa-panel.is-focused > header :is(.ps-moa-panel-title, .ps-moa-panel-title span) { color: #ffffff !important; }
 
 /* ═══ Clay (Sage & Bisque Studio) ════════════════════════════════════════════
    Scoped to [data-ps-theme="clay"]. Glazed botanical-pine header with a fired
@@ -15435,13 +15434,12 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   color: var(--clay-v-mbtn-active-fg);
 }
 
-/* Panes: distinct tinted navigation sidebar + bright ivory reading room + contrasting section header bars. */
+/* Panes: flush straight edges, distinct tinted navigation sidebar + bright ivory reading room + celadon section header bars. */
 :root[data-ps-theme="clay"] .ps-panel {
   --ps-panel-accent: var(--clay-v-accent-strong) !important;
   background: var(--clay-v-panel-bg);
-  border: 1px solid var(--clay-v-panel-border);
-  border-radius: 14px;
-  box-shadow: 0 1px 3px rgba(28, 24, 20, 0.05), 0 8px 22px rgba(28, 24, 20, 0.06);
+  border-color: var(--clay-v-panel-border);
+  box-shadow: none;
   overflow: hidden;
 }
 :root[data-ps-theme="clay"] .ps-session-pane.ps-panel,
@@ -15450,7 +15448,7 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
 }
 :root[data-ps-theme="clay"] .ps-panel-header {
   background: var(--clay-v-sec-bg);
-  border-bottom: 1px solid var(--clay-v-sec-border);
+  border-bottom-color: transparent;
 }
 :root[data-ps-theme="clay"] :is(.ps-panel-title, .ps-moa-panel-title),
 :root[data-ps-theme="clay"] :is(.ps-panel-title, .ps-moa-panel-title) > span:first-child {
@@ -15458,20 +15456,13 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   font-weight: 700 !important;
   letter-spacing: 0.015em;
 }
-:root[data-ps-theme="clay"] .ps-panel-header .ps-mini-button {
-  background: rgba(255, 255, 255, 0.66);
-  border-color: var(--clay-v-sec-border);
-}
 :root[data-ps-theme="clay"] .ps-panel.is-focused {
   border-color: var(--clay-v-accent-strong);
+  box-shadow: none;
 }
-:root[data-ps-theme="clay"] .ps-panel.is-focused > .ps-panel-header {
-  background: var(--clay-v-sec-focus-bg);
-  box-shadow: inset 0 2px 0 var(--clay-v-accent-strong);
-}
-:root[data-ps-theme="clay"] .ps-session-find-controls {
+:root[data-ps-theme="clay"] :is(.ps-session-find-controls, .ps-session-detail-box) {
   background: var(--clay-v-sec-bg);
-  border-top: 1px solid var(--clay-v-sec-border);
+  border-top-color: transparent;
 }
 :root[data-ps-theme="clay"] .ps-session-search-fields {
   background: #ffffff;
@@ -15576,17 +15567,22 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
 }
 :root[data-ps-theme="clay"] .ps-moa-workspace {
   --ps-moa-head: var(--clay-v-sec-bg);
-  --ps-moa-head-rule: var(--clay-v-sec-border);
+  --ps-moa-head-rule: transparent;
   --ps-moa-active: var(--clay-v-accent-strong);
   --ps-moa-focus-ring: var(--clay-v-accent-strong);
+  background: var(--clay-v-panel-bg);
+}
+:root[data-ps-theme="clay"] .ps-moa-panel {
+  background: var(--clay-v-panel-bg);
+  border-color: var(--clay-v-panel-border);
+}
+:root[data-ps-theme="clay"] .ps-moa-panel > header {
+  background: var(--clay-v-sec-bg);
+  box-shadow: none;
 }
 :root[data-ps-theme="clay"] .ps-moa-panel.is-focused {
   border-color: var(--clay-v-accent-strong);
-  box-shadow: 0 0 0 1px var(--clay-v-accent-strong);
-}
-:root[data-ps-theme="clay"] .ps-moa-panel.is-focused > header {
-  background: var(--clay-v-sec-focus-bg);
-  box-shadow: inset 4px 0 0 var(--clay-v-accent-strong), inset 0 -2px 0 var(--clay-v-accent-strong);
+  box-shadow: none;
 }
 
 /* ── Studio Dialog Architecture across all PilotSwarm dialogs ─────────────── */
@@ -17077,3 +17073,95 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
   .ps-wh-endpoint-bar .ps-wh-row-actions { justify-content: flex-start; }
   .ps-wh-tab { min-height: 40px; }
 }
+
+/* ═══ Seamless Flush Pane Splits (Option C, all non-beveled themes) ═══════════
+   Only borders that separate two adjacent panes remain. Outer gutters, top
+   borders duplicating the banner rule, rounded pane corners exposing the page
+   background, active-pane focus frames (outside edit fields), and inner
+   header/footer hairlines are dropped. Beveled retro themes (win95, ms-dos,
+   doom, winamp) retain their period chrome.
+   ═══════════════════════════════════════════════════════════════════════════ */
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .portal-main {
+  padding: 0;
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) :is(.ps-web-shell, .ps-mobile-workspace, .ps-chat-focus-shell) {
+  gap: 0;
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-workspace-grid {
+  border-width: 0;
+  border-style: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-panel:not(.ps-chat-focus-pane) {
+  border-width: 0;
+  border-style: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-panel.is-focused:not(.ps-chat-focus-pane) {
+  border-width: 0;
+  border-style: none;
+  border-color: var(--ps-accent);
+  box-shadow: none;
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-panel.is-focused > .ps-panel-header {
+  box-shadow: none;
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-toolbar.is-mobile {
+  padding: 4px 8px;
+  background: var(--ps-chrome);
+  border-bottom: 1px solid color-mix(in srgb, var(--ps-border) 55%, transparent);
+}
+:root[data-ps-theme="clay"] .ps-toolbar.is-mobile {
+  background: #e7ece6;
+  border-bottom: 1px solid var(--clay-v-panel-border);
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-mobile-session-slideover {
+  border-radius: 0;
+  border-top: 0;
+  border-bottom: 0;
+  border-left: 0;
+  border-right: 1px solid var(--ps-border);
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-chat-focus-rail {
+  border-width: 0 0 1px 0;
+  border-radius: 0;
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-admin-workspace {
+  border-top: 0;
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) :is(.ps-panel-header, .ps-workflow-side-bar) {
+  border-bottom-color: transparent;
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) :is(.ps-session-find-controls, .ps-session-detail-box, .ps-chat-composer) {
+  border-top-color: transparent;
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) :is(
+  .ps-panel-header .ps-mini-button:not(.is-active):not([aria-pressed="true"]),
+  .ps-session-sort-controls .ps-icon-button:not(.is-active):not([aria-pressed="true"]),
+  .ps-toolbar.is-mobile .ps-toolbar-button:not(.is-active)
+) {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  :root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) :is(
+    .ps-panel-header .ps-mini-button:not(.is-active):not([aria-pressed="true"]),
+    .ps-session-sort-controls .ps-icon-button:not(.is-active):not([aria-pressed="true"]),
+    .ps-toolbar.is-mobile .ps-toolbar-button:not(.is-active)
+  ):hover:not(:disabled) {
+    background: color-mix(in srgb, var(--ps-foreground) 9%, var(--ps-chrome));
+    border-color: color-mix(in srgb, var(--ps-border) 65%, transparent);
+  }
+  :root[data-ps-theme="clay"] .ps-toolbar.is-mobile .ps-toolbar-button:not(.is-active):hover:not(:disabled) {
+    background: var(--clay-v-mbtn-hover-bg);
+    border-color: var(--clay-v-mbtn-hover-border);
+  }
+  :root[data-ps-theme="clay"] :is(.ps-panel-header .ps-mini-button, .ps-session-sort-controls .ps-icon-button):not(.is-active):not([aria-pressed="true"]):hover:not(:disabled) {
+    background: #cdd8ce;
+    border-color: #9bb09f;
+  }
+}
+

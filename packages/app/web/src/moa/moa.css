@@ -357,3 +357,67 @@
   .ps-moa-dialog .ps-session-detail-label { font-size: calc((1em + var(--ps-dialog-shrink)) * 0.86 - var(--ps-dialog-shrink)); }
   .ps-moa-dialog :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) { font-size: max(16px, 1em); }
 }
+
+/* Seamless Flush Pane Splits (Option C) for Master of Agents across all non-beveled themes. */
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-moa-layout {
+  padding: 0;
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) :is(.ps-moa-workspace, .ps-moa-panel) {
+  background: var(--ps-surface);
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-moa-panel {
+  border-width: 0;
+  border-style: none;
+  border-color: var(--ps-border);
+  border-radius: 0;
+  box-shadow: none;
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-moa-panel.is-focused {
+  border-width: 0;
+  border-style: none;
+  border-color: var(--ps-selection-background);
+  box-shadow: none;
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-moa-panel > header,
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-moa-panel.is-focused > header {
+  background: var(--ps-moa-head, var(--ps-chrome));
+  border-bottom-color: transparent;
+  box-shadow: none;
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) :is(.ps-moa-toolbar, .ps-moa-mobile-dashboard-bar) {
+  border-bottom: 1px solid color-mix(in srgb, var(--ps-border) 50%, transparent);
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) :is(.ps-moa-pane-composer, .ps-moa-composer-strip) {
+  border-top-color: transparent;
+  background: var(--ps-surface);
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-moa-divider {
+  background: linear-gradient(90deg, var(--ps-surface) calc(50% - 0.5px), var(--ps-border) calc(50% - 0.5px), var(--ps-border) calc(50% + 0.5px), var(--ps-surface) calc(50% + 0.5px));
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) :is(.ps-moa-divider[aria-orientation="horizontal"], .ps-moa-split.column > .ps-moa-divider) {
+  background: linear-gradient(180deg, var(--ps-surface) calc(50% - 0.5px), var(--ps-border) calc(50% - 0.5px), var(--ps-border) calc(50% + 0.5px), var(--ps-surface) calc(50% + 0.5px));
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-moa-divider:is(:hover, :focus-visible) {
+  background: linear-gradient(90deg, var(--ps-surface) calc(50% - 1px), var(--ps-accent) calc(50% - 1px), var(--ps-accent) calc(50% + 1px), var(--ps-surface) calc(50% + 1px));
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) :is(.ps-moa-divider[aria-orientation="horizontal"], .ps-moa-split.column > .ps-moa-divider):is(:hover, :focus-visible) {
+  background: linear-gradient(180deg, var(--ps-surface) calc(50% - 1px), var(--ps-accent) calc(50% - 1px), var(--ps-accent) calc(50% + 1px), var(--ps-surface) calc(50% + 1px));
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) :is(
+  .ps-moa-panel > header .ps-moa-icon-button:not([aria-pressed="true"]),
+  .ps-moa-toolbar .ps-mini-button:not([aria-pressed="true"])
+) {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  :root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) :is(
+    .ps-moa-panel > header .ps-moa-icon-button:not([aria-pressed="true"]),
+    .ps-moa-toolbar .ps-mini-button:not([aria-pressed="true"])
+  ):hover:not(:disabled) {
+    background: color-mix(in srgb, var(--ps-foreground) 9%, var(--ps-chrome));
+    border-color: color-mix(in srgb, var(--ps-border) 65%, transparent);
+  }
+}
+

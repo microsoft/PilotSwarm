@@ -781,6 +781,11 @@ test("Graphite selected rows and Clay toolbar hover maintain perceptible surface
         assert.match(face, /size-adjust:\s*94%/, "PS Geist Mono @font-face normalizes optical glyph size via size-adjust: 94%");
     }
     assert.ok(!/data-ps-theme="clay-[1-4]"/.test(css), "temporary clay-1..4 CSS variants removed after shipping Sage & Bisque as canonical Clay");
+
+    // Option C seamless flush pane splits: non-beveled themes drop outer padding, rounded pane corners, and active-pane focus rings while preserving beveled retro themes.
+    assert.match(css, /:root:not\(:where\(\[data-ps-theme="win95"\],\s*\[data-ps-theme="ms-dos"\],\s*\[data-ps-theme="doom"\],\s*\[data-ps-theme="winamp"\]\)\)\s+\.portal-main\s*\{\s*padding:\s*0;/);
+    assert.match(css, /:root:not\(:where\(\[data-ps-theme="win95"\],\s*\[data-ps-theme="ms-dos"\],\s*\[data-ps-theme="doom"\],\s*\[data-ps-theme="winamp"\]\)\)\s+\.ps-panel:not\(\.ps-chat-focus-pane\)\s*\{[^}]*border-width:\s*0;[^}]*border-radius:\s*0;[^}]*box-shadow:\s*none;/s);
+    assert.ok(!/:root\[data-ps-theme="clay"\]\s+\.ps-panel\s*\{[^}]*border-radius:/s.test(css), "Clay .ps-panel has no rounded corners that expose page background");
 });
 
 test("Holistic B1 & N1: answered questions retire on equal-version catalog/detail transitions, stubborn rows do not starve clear #5, and 15s overlap skips idle group fetches", async () => {
