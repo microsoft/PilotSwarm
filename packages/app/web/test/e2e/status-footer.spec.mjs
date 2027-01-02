@@ -28,11 +28,11 @@ for (const themeId of ['terminal-green', 'win95', 'winamp', 'ms-dos']) {
             await page.setViewportSize({ width: 390, height: 844 });
             await page.goto(`http://127.0.0.1:${stub.port}/?session=${sessionId}`);
             const chat = page.locator('.ps-chat-panel');
-            const ribbon = chat.getByTestId('live-activity-ribbon');
+            const footer = chat.locator('.ps-panel-bottom-sticky');
             const stop = chat.getByRole('button', { name: 'Stop the current turn', exact: true });
             const input = chat.locator('textarea');
             await expect(input).toBeVisible();
-            await expect(ribbon).toHaveCount(0);
+            await expect(footer).toBeVisible();
             await page.clock.install();
             async function update(fields) {
                 snapshot = fields;
@@ -44,8 +44,8 @@ for (const themeId of ['terminal-green', 'win95', 'winamp', 'ms-dos']) {
             }
             const geometry = () => chat.evaluate(el => {
                 const transcript = el.querySelector('.ps-scroll-panel').getBoundingClientRect();
-                const composer = el.querySelector('.ps-chat-composer').getBoundingClientRect();
-                return { transcriptBottom: transcript.bottom, composerTop: composer.top };
+                const footer = el.querySelector('.ps-panel-bottom-sticky').getBoundingClientRect();
+                return { transcriptBottom: transcript.bottom, footerTop: footer.top, footerHeight: footer.height };
             });
             const assertSame = async expected => {
                 const actual = await geometry();
@@ -54,15 +54,15 @@ for (const themeId of ['terminal-green', 'win95', 'winamp', 'ms-dos']) {
             const idle = await geometry();
             await expect(stop).toHaveCount(0);
             await update({ status: 'running', statusVersion: 5, updatedAt: T0 + 5000 });
-            await expect(ribbon).toHaveCount(0);
+            await expect(footer).not.toContainText('Working');
             await expect(stop).toHaveCount(0);
             await assertSame(idle);
             await update({ status: 'running', statusVersion: 7, updatedAt: T0 + 1000 });
-            await expect(ribbon).toContainText('Working');
+            await expect(footer).toContainText('Working');
             await expect(stop).toBeVisible();
             await assertSame(idle);
             await update({ status: 'idle', statusVersion: 8, updatedAt: T0 + 2000 });
-            await expect(ribbon).toHaveCount(0);
+            await expect(footer).not.toContainText('Working');
             await expect(stop).toHaveCount(0);
             await assertSame(idle);
             await update({ status: 'running', statusVersion: 9, updatedAt: T0 + 3000 });
@@ -72,12 +72,12 @@ for (const themeId of ['terminal-green', 'win95', 'winamp', 'ms-dos']) {
             await page.clock.runFor(100);
             await expect.poll(() => sends).toBe(1);
             await expect(chat.locator('.ps-scroll-panel')).toContainText('Preserve this queued prompt');
-            await expect(ribbon).not.toContainText('Preserve this queued prompt');
+            await expect(footer).not.toContainText('Preserve this queued prompt');
             const queued = await geometry();
             await update({ status: 'idle', statusVersion: 8, updatedAt: T0 + 9000 });
             await expect(stop).toBeVisible();
             await expect(chat.locator('.ps-scroll-panel')).toContainText('Preserve this queued prompt');
-            await expect(ribbon).toContainText('Working');
+            await expect(footer).toContainText('Working');
             await assertSame(queued);
             expect(errors).toEqual([]);
         } finally {

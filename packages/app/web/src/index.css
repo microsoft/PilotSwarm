@@ -1535,59 +1535,6 @@ body.is-resizing-pane-y iframe {
 .ps-panel-bottom-sticky:empty {
   background: transparent;
   border-top-color: transparent;
-  padding-top: 0;
-  padding-bottom: 0;
-}
-
-/* Zero-height top overlay anchor + full-bleed frosted LLM status ribbon
- * (Top Option 1): appearing/disappearing moves scroll content by 0px in both
- * short and full chats, and spans 100% of pane width in reading-column mode. */
-.ps-scroll-top-overlay-anchor {
-  flex: 0 0 0px;
-  height: 0;
-  position: relative;
-  overflow: visible;
-  z-index: 4;
-  pointer-events: none;
-}
-.ps-chat-top-status-ribbon {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  width: 100%;
-  box-sizing: border-box;
-  padding: 4px 12px;
-  background: color-mix(in srgb, var(--ps-chrome) 91%, transparent);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  border-bottom: 1px solid color-mix(in srgb, var(--ps-border) 55%, transparent);
-  font-size: var(--ps-font-size-dense);
-  line-height: var(--ps-line-height-dense);
-  overflow: hidden;
-  pointer-events: none;
-}
-.ps-chat-top-status-inner {
-  width: 100%;
-  min-width: 0;
-  box-sizing: border-box;
-}
-@media (prefers-reduced-motion: no-preference) {
-  .ps-chat-top-status-ribbon::after {
-    content: "";
-    position: absolute;
-    left: 0;
-    bottom: 0;
-    width: 34%;
-    height: 1.5px;
-    background: linear-gradient(90deg, transparent, var(--ps-accent, #4ea1ff), transparent);
-    animation: ps-top-status-shimmer 2.2s ease-in-out infinite;
-  }
-}
-@keyframes ps-top-status-shimmer {
-  0% { transform: translateX(-45%); }
-  50% { transform: translateX(195%); }
-  100% { transform: translateX(-45%); }
 }
 
 .ps-line {
@@ -3866,7 +3813,7 @@ button.ps-session-detail-value.ps-session-detail-link:focus-visible { outline: 2
 }
 .ps-chat-panel.is-reading .ps-scroll-panel > *,
 .ps-chat-panel.is-reading .ps-chat-composer,
-.ps-chat-panel.is-reading .ps-chat-top-status-inner {
+.ps-chat-panel.is-reading .ps-panel-bottom-sticky > * {
   width: min(calc(100% - var(--ps-reading-pad, 0px)), var(--ps-reading-width, 720px));
   max-width: 100%;
   margin-left: var(--ps-reading-pad, 0px);
@@ -3875,7 +3822,7 @@ button.ps-session-detail-value.ps-session-detail-link:focus-visible { outline: 2
 }
 .ps-chat-panel.is-reading.is-reading-center .ps-scroll-panel > *,
 .ps-chat-panel.is-reading.is-reading-center .ps-chat-composer,
-.ps-chat-panel.is-reading.is-reading-center .ps-chat-top-status-inner {
+.ps-chat-panel.is-reading.is-reading-center .ps-panel-bottom-sticky > * {
   width: min(100%, var(--ps-reading-width, 720px));
   margin-left: auto;
   margin-right: auto;
@@ -3892,7 +3839,7 @@ button.ps-session-detail-value.ps-session-detail-link:focus-visible { outline: 2
 }
 .ps-chat-panel.is-reading .ps-scroll-panel > *,
 .ps-chat-panel.is-reading .ps-chat-composer,
-.ps-chat-panel.is-reading .ps-chat-top-status-inner {
+.ps-chat-panel.is-reading .ps-panel-bottom-sticky > * {
   padding-right: var(--ps-reading-edge);
 }
 .ps-chat-panel.is-reading .ps-scroll-panel > .ps-activity-run,
@@ -15400,10 +15347,6 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   background: #1b1b1b;
   border-top-color: #2c2c2c;
 }
-:root[data-ps-theme="graphite"] .ps-chat-top-status-ribbon {
-  background: rgba(25, 25, 25, 0.92);
-  border-bottom-color: #2c2c2c;
-}
 :root[data-ps-theme="graphite"] .ps-send-button {
   min-width: 40px;
   padding: 0;
@@ -15713,10 +15656,6 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
 :root[data-ps-theme="clay"] .ps-panel-bottom-sticky:not(:empty) {
   background: #f3eee6;
   border-top-color: var(--clay-v-panel-border);
-}
-:root[data-ps-theme="clay"] .ps-chat-top-status-ribbon {
-  background: rgba(241, 235, 226, 0.93);
-  border-bottom-color: var(--clay-v-panel-border);
 }
 :root[data-ps-theme="clay"] .ps-control-kind {
   border-color: rgba(53, 92, 125, 0.34);

@@ -1298,17 +1298,18 @@ test("inline queue/steer bubbles (Clay Kiln Espresso & Sand vs Graphite vs flat 
     await expect(ctrl.locator(".ps-control-kind")).toHaveText("steer");
     expect(await ctrl.evaluate((el) => getComputedStyle(el).borderTopStyle)).toBe("solid");
 
-    // 5. Top Option 1: live-activity-ribbon floats at the top while running, disappears on idle with 0px scroll shift, and leaves zero bottom shelf!
+    // 5. Bottom status strip (.ps-panel-bottom-sticky) shows Working while running, becomes transparent when idle with 0px scroll shift, and scrolls assistant reply into view!
     const chatPanel = page.locator(".ps-chat-panel:visible");
+    const bottomStrip = chatPanel.locator(".ps-panel-bottom-sticky");
     const scroller = chatPanel.locator(".ps-scroll-panel");
-    await expect(chatPanel.locator(".ps-panel-bottom-sticky")).toHaveCount(0);
-    await expect(chatPanel.getByTestId("live-activity-ribbon")).toContainText("Working");
-    const geomRunning = await scroller.evaluate((el) => ({ top: el.getBoundingClientRect().top, bottom: el.getBoundingClientRect().bottom }));
+    await expect(bottomStrip).toContainText("Working");
+    expect(await bottomStrip.evaluate((el) => getComputedStyle(el).backgroundColor)).not.toBe("rgba(0, 0, 0, 0)");
+    const geomRunning = await scroller.evaluate((el) => ({ bottom: el.getBoundingClientRect().bottom }));
     wire.event("assistant.message", { content: "Kiln Espresso & Sand applied cleanly across every pane and dialog." });
     await wire.setDetail({ status: "idle", acceptsTurnControl: false, activeTurnIndex: null });
-    await expect(chatPanel.getByTestId("live-activity-ribbon")).toHaveCount(0);
-    const geomIdle = await scroller.evaluate((el) => ({ top: el.getBoundingClientRect().top, bottom: el.getBoundingClientRect().bottom }));
-    expect(Math.abs(geomIdle.top - geomRunning.top)).toBeLessThan(1);
+    await expect(bottomStrip).not.toContainText("Working");
+    expect(await bottomStrip.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe("rgba(0, 0, 0, 0)");
+    const geomIdle = await scroller.evaluate((el) => ({ bottom: el.getBoundingClientRect().bottom }));
     expect(Math.abs(geomIdle.bottom - geomRunning.bottom)).toBeLessThan(1);
     await expect.poll(() => scroller.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(8);
 });

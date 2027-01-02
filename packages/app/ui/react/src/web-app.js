@@ -5436,7 +5436,7 @@ function focusRegionForPaneKey(paneKey, override = null) {
     return PANE_KEY_FOCUS_REGIONS[String(paneKey || "")] || null;
 }
 
-function ScrollLinesPanel({ title, titleRight = null, color, focused, actions, lines, blocks = null, scrollTail = null, scrollTailKey = "", jumpBadgeCount = 0, topOverlay = null, stickyLines = [], bottomStickyTop = null, bottomStickyLines = [], bottomStickyFooter = null, reserveBottomSticky = false, scrollOffset = 0, scrollMode = "top", paneKey, controller, className = "", panelClassName = "", topContent = null, bottomContent = null, structuredBlocks = false, stickyBottom = false, historyPullEnabled = false, historySessionId = null, renderBody = null, focusRegion = null, panelRef = null, ariaLive = null, dataSessionId = null }) {
+function ScrollLinesPanel({ title, titleRight = null, color, focused, actions, lines, blocks = null, scrollTail = null, scrollTailKey = "", jumpBadgeCount = 0, stickyLines = [], bottomStickyTop = null, bottomStickyLines = [], bottomStickyFooter = null, reserveBottomSticky = false, scrollOffset = 0, scrollMode = "top", paneKey, controller, className = "", panelClassName = "", topContent = null, bottomContent = null, structuredBlocks = false, stickyBottom = false, historyPullEnabled = false, historySessionId = null, renderBody = null, focusRegion = null, panelRef = null, ariaLive = null, dataSessionId = null }) {
     const themeId = useControllerSelector(controller, (state) => state.ui.themeId);
     const theme = getTheme(themeId);
     const ref = React.useRef(null);
@@ -5604,9 +5604,6 @@ function ScrollLinesPanel({ title, titleRight = null, color, focused, actions, l
             },
                 normalizedSticky.map((line, index) => React.createElement(Line, { key: `sticky:${index}`, line, theme })),
             )
-            : null,
-        topOverlay
-            ? React.createElement("div", { className: "ps-scroll-top-overlay-anchor" }, topOverlay)
             : null,
         React.createElement("div", { ref: setPanelNode, className: `ps-scroll-panel ${className}${scrollShadow.down ? " is-scrolled-down" : ""}${scrollShadow.up ? " is-scrolled-up" : ""}`.trim(), "data-session-scroll": focusRegion === "sessions" ? "1" : undefined, "data-session-id": dataSessionId || undefined, "aria-live": ariaLive || undefined, "aria-atomic": ariaLive ? "false" : undefined, onScroll: handleBodyScroll, onMouseDown: claimFocus, onTouchStart, onTouchEnd, onTouchCancel },
             typeof renderBody === "function"
@@ -8873,14 +8870,8 @@ const LiveActivityStickyStrip = React.memo(function LiveActivityStickyStrip({ co
         return normalizeLines(selectLiveActivityLines(selectorState, { spinnerFrame, maxWidth }));
     }, [sessionId, view.session, view.status, view.chat, view.activity, spinnerFrame, maxWidth]);
     if (lines.length === 0) return null;
-    return React.createElement("div", {
-        className: "ps-chat-top-status-ribbon",
-        "data-testid": "live-activity-ribbon",
-        role: "status",
-        "aria-live": "polite",
-    },
-        React.createElement("div", { className: "ps-chat-top-status-inner" },
-            lines.map((line, index) => React.createElement(Line, { key: `top-live:${index}`, line, theme }))));
+    return React.createElement(React.Fragment, null,
+        lines.map((line, index) => React.createElement(Line, { key: `bottom-sticky:${index}`, line, theme })));
 });
 
 function ChatTranscriptPane({ controller, mobile = false, fullWidth = false, showComposer = true, onEnterZen = null, activityInHeader = false, readingColumn = false, workflowLog = false }) {
@@ -9214,17 +9205,15 @@ function ChatTranscriptPane({ controller, mobile = false, fullWidth = false, sho
         lines: workflowLines,
         blocks: transcriptBlocks,
         // Pending, queued and steering messages live inline at the tail of the
-        // scrollable chat stream on every surface; live LLM status floats in
-        // a 0px-height overlay ribbon at the top edge so appearing/disappearing
-        // shifts text by 0px and leaves zero empty shelf above the composer.
-        topOverlay: liveActivityFooter,
+        // scrollable chat stream on every surface, leaving bottom-sticky
+        // strictly for the 1-line LLM activity status.
         scrollTail: workflowLog ? null : outboxStrip,
         scrollTailKey: workflowLog ? "" : outbox.revision,
         jumpBadgeCount: workflowLog ? 0 : outbox.blocks.length,
         bottomStickyTop: null,
         bottomStickyLines: EMPTY_ARRAY,
-        bottomStickyFooter: null,
-        reserveBottomSticky: false,
+        bottomStickyFooter: liveActivityFooter,
+        reserveBottomSticky: !activityInHeader && !workflowLog,
         scrollOffset: viewState.scroll,
         scrollMode: viewState.followBottom ? "bottom" : "top",
         stickyBottom: true,

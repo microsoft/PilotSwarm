@@ -1910,7 +1910,7 @@ test("UX & Adversarial Swarm fixes: 23-theme MoA/Zen status >= 4.5:1, splitter >
         assert.ok(indexCss.includes(sel), `Clay >=3:1 dialog input border rule covers ${sel}`);
     }
     assert.ok(!/\.ps-chat-panel\s+\.ps-panel-bottom-sticky\s*\{\s*box-shadow:\s*0\s+-10px/s.test(indexCss), "no unconditional upward drop-shadow smudge on .ps-panel-bottom-sticky");
-    assert.match(indexCss, /:root\[data-ps-theme="clay"\]\s+\.ps-chat-top-status-ribbon\s*\{\s*background:\s*rgba\(241,\s*235,\s*226,\s*0\.93\);\s*border-bottom-color:\s*var\(--clay-v-panel-border\);/, "Clay renders Top Option 1 frosted travertine status ribbon");
+    assert.match(indexCss, /:root\[data-ps-theme="clay"\]\s+\.ps-panel-bottom-sticky:not\(:empty\)\s*\{\s*background:\s*#f3eee6;\s*border-top-color:\s*var\(--clay-v-panel-border\);/, "Clay keeps the visible bottom LLM status strip in warm travertine when active and transparent when empty");
 });
 
 test("Inline queue/steer receipts (○ -> ✓ -> ↪ -> ✓✓), statusSeq ephemeral timers, and Clay Kiln Espresso & Sand palette", async () => {
@@ -1981,7 +1981,6 @@ test("Inline queue/steer receipts (○ -> ✓ -> ↪ -> ✓✓), statusSeq ephem
     assert.match(indexCss, /:root\[data-ps-theme="clay"\]\s+\.ps-chat-panel\s+\.ps-queued-item\.is-pending\s*\{\s*border-style:\s*dashed;/, "only .is-pending is dashed in Clay");
     assert.doesNotMatch(indexCss, /\.ps-queued-item\.is-queued\s*\{[^}]*dashed/, "durable .is-queued is solid, never dashed");
     assert.match(webAppJs, /data-testid":\s*"jump-to-latest"/, "ScrollLinesPanel renders jump-to-latest button");
-    assert.match(webAppJs, /data-testid":\s*"live-activity-ribbon"/, "LiveActivityStickyStrip renders Top Option 1 live-activity-ribbon");
     assert.match(webAppJs, /ps-control-steer-glyph/, "TurnControlItem renders Option B steer receipt glyph");
     assert.match(appJsx, /EPHEMERAL_MOBILE_STATUS_MS\s*=\s*3_200/, "App.jsx auto-dismisses routine mobile status confirmations after 3.2s");
 });
