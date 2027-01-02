@@ -191,7 +191,7 @@ CONSTANTS
     Warm0,      \* worker "a" starts with the session warm on its committed folder (Head0 = "ver")
     DiskLoss,   \* a crash may lose the worker's folder
     BStore, BLost, BStale, BCms, BLock, BCrash, BRt, BRefuse, BSweep, BStop, BErr, BDel, BRead,
-    F317a, F317b, F317c, F376, F386, F329, F175, F466, F520,
+    F317a, F317b, F317c, F376, F386, F329, F175, F466, F520, F467,
     OldB,
     Fault,
     Fix,        \* proposed fixes that are NOT in the code (see Fixes); {} is the code
@@ -207,7 +207,7 @@ ASSUME MaxTurn \in 1..2 /\ MaxTry \in 1..3
 ASSUME Head0 \in {"none", "ver", "legacy"} /\ Warm0 \in BOOLEAN /\ DiskLoss \in BOOLEAN
 ASSUME Warm0 => Head0 = "ver"
 ASSUME {BStore, BLost, BStale, BCms, BLock, BCrash, BRt, BRefuse, BSweep, BStop, BErr, BDel, BRead} \subseteq 0..3
-ASSUME {F317a, F317b, F317c, F376, F386, F329, F175, F466, F520} \subseteq BOOLEAN
+ASSUME {F317a, F317b, F317c, F376, F386, F329, F175, F466, F520, F467} \subseteq BOOLEAN
 (* Proposed fixes, one per finding, to show that the finding has exactly   *)
 (* that cause. None is in the code.                                        *)
 (*   "hydrate-key"  every restore (the preamble's, the store recovery's    *)
@@ -854,6 +854,20 @@ TStart(w) ==
                   /\ UNCHANGED <<orchV, bud>>
     /\ UNCHANGED <<d, wm, sw, tch, stoV, stop, unp, rec, recp, cr>>
 
+(* Issue 467 (before fix: ~F467): while the turn is still running, the     *)
+(* event callback wrote state = "waiting" (or "input_required") on         *)
+(* session.wait_started / session.input_required_started. cms_update_session*)
+(* clears active_turn_index whenever state # "running", so Stop and steer  *)
+(* see no_turn while the model run stays open. With F467 the callback      *)
+(* writes nothing and the row changes only at Wb.                          *)
+RunMidWait(w) ==
+    /\ ~F467
+    /\ at[w].pc = "run" /\ wm[w].st = "live" /\ ~at[w].cut
+    /\ cms.st = "running" /\ cms.act = at[w].ix
+    /\ cms' = [cms EXCEPT !.st = "waiting", !.act = 0, !.wa = Wid(at[w].id), !.ws = Wid(at[w].id), !.rv = Rv]
+    /\ gh' = gh \cup {"midTurnRowCleared"}
+    /\ UNCHANGED <<orchV, d, wm, sw, tch, stoV, stop, unp, rec, recp, cr, bud, at>>
+
 (* The model run completes: the runtime wrote the turn to its memory and   *)
 (* to the folder.                                                          *)
 RunOk(w) ==
@@ -1172,7 +1186,10 @@ OrchCms ==
 StopAdd ==
     /\ Has("stop") /\ Spend("stop") /\ stop.s = "none" /\ ~del
     /\ stop' = IF cms.act # 0 /\ cms.hi = cms.act THEN [s |-> "open", t |-> cms.act, p |-> IF oFresh THEN oT - 1 ELSE oT] ELSE stop
-    /\ UNCHANGED <<orchV, wrkV, stoV, cms, unp, rec, recp, cr, gh>>
+    /\ gh' = gh \cup Flag("stopBlockedByMidWait",
+                          cms.act = 0 /\ "midTurnRowCleared" \in gh
+                          /\ \E w \in W : Holds(w) /\ at[w].pc = "run")
+    /\ UNCHANGED <<orchV, wrkV, stoV, cms, unp, rec, recp, cr>>
 
 (* The session is deleted: nothing runs it again. With 0107 the delete     *)
 (* closes the open controls and clears the active turn. (One step for the  *)
@@ -1491,7 +1508,7 @@ StepCore(w) ==
            \/ Take(w) \/ Probe(w) \/ ProofRead(w) \/ Hyd(w) \/ Rec(w) \/ Open(w) \/ OpenFail(w) \/ Recov(w)
            \/ Lossy(w) \/ LossyFail(w) \/ FailWrite(w)
            \/ CmsRun(w) \/ TStart(w)
-           \/ RunOk(w) \/ RunErr(w) \/ RunStop(w) \/ RunCut(w) \/ RunDead(w)
+           \/ RunMidWait(w) \/ RunOk(w) \/ RunErr(w) \/ RunStop(w) \/ RunCut(w) \/ RunDead(w)
            \/ CutBeforeSave(w) \/ Wb(w) \/ Cas(w) \/ Adopt(w) \/ Cl(w) \/ Unp(w) \/ TEnd(w) \/ Ack(w)
            \/ SweepProbe(w) \/ SweepUpload(w)
 Step(w) == \/ (StepCore(w) /\ UNCHANGED sbx)
@@ -1523,7 +1540,7 @@ GhostFlags == {"warmStale", "deadReuse", "tornReuse", "staleOverNewerRow", "stal
                "staleCommit", "fencedWb", "unsavedNoRecord", "blind317", "openFail", "handoff", "handoffThrown",
                "strayStop", "orchWriteFailed", "fatal", "staleLossyDelete", "stopClosedByStale", "ranPastStop",
                "recovAdopt", "staleErrorText", "idleReadAfterGiveUp", "errorToIdleAsFiled", "guardThrew",
-               "guardTry1", "guardTry2", "guardTry3",
+               "guardTry1", "guardTry2", "guardTry3", "midTurnRowCleared", "stopBlockedByMidWait",
                "sbxLateReplyRejected", "sbxLateReplyAccepted", "sbxToolRanAfterDelete", "sbxReleaseRetried"}
 TypeOK ==
     /\ oT \in 1..(MaxTurn + 1) /\ oG \in 0..MaxG /\ oIx \in 1..MaxIx /\ oTry \in 0..MaxTry
@@ -1543,7 +1560,7 @@ TypeOK ==
         /\ wm[w].st \in {"none", "live", "dead"} /\ wm[w].c \in Contents
         /\ sw[w] \in {"idle", "lp", "lpx", "up", "upx", "upn", "upl"} /\ tch[w] \in BOOLEAN
     /\ head \in Heads /\ prev \in Heads
-    /\ cms.st \in {"idle", "running", "error", "failed"} /\ cms.act \in 0..MaxIx /\ cms.hi \in 0..MaxIx
+    /\ cms.st \in {"idle", "running", "waiting", "error", "failed"} /\ cms.act \in 0..MaxIx /\ cms.hi \in 0..MaxIx
     /\ cms.aid \in 0..MaxId /\ cms.wa \in 0..(MaxId + 1) /\ cms.ws \in 0..(MaxId + 1) /\ cms.rv \in 0..MaxRv
     /\ stop.s \in {"none", "open", "stopped", "late"} /\ stop.t \in 0..MaxIx /\ stop.p \in 0..MaxTurn
     /\ unp \subseteq 1..MaxId
@@ -1749,4 +1766,7 @@ W_NoGuardGiveUp == ~(rep[1] = "gaveup" /\ {"guardTry1", "guardTry2", "guardTry3"
 W_NoSbxDeleteDuringAcquire ==
     ~("sbxLateReplyRejected" \in gh /\ "sbxReleaseRetried" \in gh
       /\ sbx.cl = "completed" /\ sbx.prov = "closed")
+(* Issue 467 (old code ~F467): a Stop arrives while the turn is running,   *)
+(* after the premature mid-turn wait write cleared cms.act, and is refused.*)
+W_NoMidWaitStopBlocked == "stopBlockedByMidWait" \notin gh
 =============================================================================

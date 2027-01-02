@@ -6032,29 +6032,8 @@ export function registerActivities(
                             activityCtx.traceInfo(`[runTurn] session=${input.sessionId} base instructions not kept: ${errorMessage(error)}`);
                         }));
                     }
-                    if (event.eventType === "session.wait_started") {
-                        const data = (event.data ?? {}) as { reason?: string };
-                        void cmsRetryBestEffort(
-                            `runTurn.onEvent updateSession state=waiting session=${input.sessionId}`,
-                            () => catalog.updateSession(input.sessionId, {
-                                state: "waiting",
-                                waitReason: data.reason ?? null,
-                                lastActiveAt: new Date(),
-                            }),
-                            (msg) => activityCtx.traceInfo(msg),
-                        );
-                    } else if (event.eventType === "session.input_required_started") {
-                        const data = (event.data ?? {}) as { question?: string };
-                        void cmsRetryBestEffort(
-                            `runTurn.onEvent updateSession state=input_required session=${input.sessionId}`,
-                            () => catalog.updateSession(input.sessionId, {
-                                state: "input_required",
-                                waitReason: data.question ?? null,
-                                lastActiveAt: new Date(),
-                            }),
-                            (msg) => activityCtx.traceInfo(msg),
-                        );
-                    }
+                    // TLA+: docs/formal/session-consistency/TurnConsistency.tla RunMidWait
+                    // Issues #467/#625: keep CMS row "running" (active_turn_index intact for Stop/steer) until completeTurnWriteback.
                     if (event.eventType === "assistant.usage" || event.eventType === "assistant.turn_start") {
                         // Both carry the bound model; usage is emitted per API
                         // call, so the last one seen is the model that served
@@ -6738,7 +6717,9 @@ export function registerActivities(
                     traceWarn(`[runTurn] activity cancelled for ${input.sessionId} before the send; this run does not start, and nothing is sent`);
                     return { type: "cancelled" } as TurnResult;
                 }
-                const ran = await targetSession.runTurn(modelPrompt, {
+                let ran: TurnResult;
+                try {
+                    ran = await targetSession.runTurn(modelPrompt, {
                     ...(intakeAdmission ? { intakeAdmission } : {}),
                     mayStillSend: () => !lockCut(),
                     onEvent,
@@ -6765,6 +6746,16 @@ export function registerActivities(
                     ...(turnAttachmentBlobs.length > 0 ? { attachments: turnAttachmentBlobs } : {}),
                     ...(tc?.live ? { turnControl: tc.live } : {}),
                 });
+                } catch (runErr) {
+                    const unsettledOnThrow = (targetSession as { takeUnsettledRun?: () => boolean }).takeUnsettledRun;
+                    if (typeof unsettledOnThrow === "function" && unsettledOnThrow.call(targetSession)) {
+                        runForcedSettled = true;
+                        activeSession = null;
+                        traceWarn(`[runTurn] session=${input.sessionId}: the model run threw while unsettled; dropping its warm session`);
+                        await sessionManager.invalidateWarmSession(input.sessionId, { lockHeld: true, destroyDeadlineMs: DROPPED_TURN_DESTROY_DEADLINE_MS }).catch(() => {});
+                    }
+                    throw runErr;
+                }
                 if (!((ran.type === "error" || ran.type === "stopped") && ran.notRun)) {
                     promptSent = true;
                     conversationLost = ran.type === "error" && (ran.transportLoss === true || isLiveSessionLostErrorMessage(ran.message)

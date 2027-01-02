@@ -21,13 +21,13 @@ import tlc_cases  # noqa: E402
 ORDER = ["MaxTurn", "MaxTry", "Head0", "Warm0", "DiskLoss",
          "BStore", "BLost", "BStale", "BCms", "BLock", "BCrash", "BRt", "BRefuse", "BSweep", "BStop", "BErr", "BDel",
          "BRead",
-         "F317a", "F317b", "F317c", "F376", "F386", "F329", "F175", "F466", "F520", "OldB", "Fault", "Fix",
+         "F317a", "F317b", "F317c", "F376", "F386", "F329", "F175", "F466", "F520", "F467", "OldB", "Fault", "Fix",
          "SbxKind"]
 # Shipped code at the bound head: PR 505 is in (317 items 1 and 2, 386, 175) and issue 520 (F520, the guard); 317 item 3 and 466 are not.
 MAIN = dict(MaxTurn=2, MaxTry=2, Head0="ver", Warm0=False, DiskLoss=False,
             BStore=0, BLost=0, BStale=0, BCms=0, BLock=0, BCrash=0, BRt=0, BRefuse=0, BSweep=0, BStop=0, BErr=0, BDel=0,
             BRead=0,
-            F317a=True, F317b=True, F317c=False, F376=True, F386=True, F329=True, F175=True, F466=False, F520=True,
+            F317a=True, F317b=True, F317c=False, F376=True, F386=True, F329=True, F175=True, F466=False, F520=True, F467=True,
             OldB=[], Fault="none", Fix=[], SbxKind="null")
 
 P1 = ["Inv_SavedTurnKept", "Inv_TurnOnce", "Inv_TurnNotRunOnItself", "Inv_RunSeesSavedTurns"]
@@ -497,6 +497,15 @@ case("old.329-as-filed", "known-bug", "safety", ["Inv_NoTornThenReuse"],
 case("old.175-open-controls", "known-bug", "safety", ["Inv_DeleteClosesControls"],
      "Issue 175 before migration 0107: a delete leaves the Stop open.",
      MaxTurn=1, BDel=1, BStop=1, F175=False)
+case("old.467-mid-wait-clears-active", "known-bug", "safety", ["Inv_CmsShowsRunningTurn"],
+     "Issue 467 before its fix (F467=FALSE): a mid-turn updateSession(state=waiting) clears active_turn_index while the turn still runs.",
+     MaxTurn=1, Warm0=True, F467=False)
+case("old.467-mid-wait-blocks-stop", "witness", "safety", ["W_NoMidWaitStopBlocked"],
+     "Issue 467 before its fix (F467=FALSE): a Stop arriving while the turn still runs is refused with no_turn after the mid-turn wait write cleared cms.act.",
+     MaxTurn=1, Warm0=True, BStop=1, F467=False)
+case("fix.467-mid-wait-removed", "fix", "PASS", ALL,
+     "Issue 467 fixed (F467=TRUE): no mid-turn wait row write; cms.act stays set throughout the run and all promises hold with Stop and errors.",
+     Warm0=True, BStop=1, BErr=1, F467=True)
 
 # ── 5. Deliberate faults ─────────────────────────────────────────────────────────────────────────────────────────
 # Each fault removes one protection. "own" is the check of the promise it protects. "also" lists every other check
@@ -562,6 +571,7 @@ witness("wit.legacy-head", "W_NoLegacyHead", "A legacy upload lands (before PR 5
         MaxTurn=1, BCrash=1, BStore=3, BSweep=1, **OLD317)
 witness("wit.give-up", "W_NoGiveUp", "The orchestration gives up on a prompt.", MaxTurn=1, BErr=2)
 witness("wit.stopped", "W_NoStoppedTurn", "A turn ends stopped.", MaxTurn=1, BStop=1)
+witness("wit.467-stop-reaches-run", "W_NoStoppedTurn", "Issue 467 fixed (F467=TRUE): a Stop reaches and stops a warm running turn.", MaxTurn=1, Warm0=True, BStop=1, F467=True)
 witness("wit.unpublished-reply", "W_NoUnpublishedReply", "A reply is delivered whose snapshot was superseded.",
         MaxTurn=1, BLock=1, BRt=1)
 witness("wit.fenced-writeback", "W_NoFencedWriteback",
