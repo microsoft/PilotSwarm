@@ -574,3 +574,24 @@ test("Option C desktop flush resets: Admin Console fits viewport without 8px bot
         }
     }
 });
+
+test("a notice at the top of a phone does not go away under a finger: it waits until 3.2 seconds after the last touch", async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const page = await context.newPage();
+    await page.goto(`http://127.0.0.1:${stub.port}/`);
+    const notice = page.locator(".portal-mobile-status");
+    await expect(notice).toBeVisible();
+    await page.mouse.move(195, 400);
+    await page.mouse.down();
+    const top = () => page.locator(".portal-main").evaluate((element) => element.getBoundingClientRect().top);
+    const before = await top();
+    await page.waitForTimeout(4_500);
+    await expect(notice).toBeVisible();
+    expect(await top()).toBe(before);
+    await page.mouse.up();
+    await page.waitForTimeout(1_500);
+    await expect(notice).toBeVisible();
+    await expect(notice).toBeHidden({ timeout: 4_000 });
+    expect(await top()).toBeLessThan(before);
+    await context.close();
+});

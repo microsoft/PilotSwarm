@@ -830,10 +830,23 @@ function PortalWorkspace({ auth, portal, shellStyle }) {
     const mobileStatusText = statusText && statusKey !== dismissedStatusKey ? statusText : "";
     React.useEffect(() => {
         if (!mobileStatusText || isStickyPortalStatus(mobileStatusText)) return undefined;
-        const timer = setTimeout(() => {
-            setDismissedStatusKey(statusKey);
-        }, EPHEMERAL_MOBILE_STATUS_MS);
-        return () => clearTimeout(timer);
+        // The page moves up when the notice goes: never while a finger or a button is down.
+        let timer = 0;
+        const hold = () => clearTimeout(timer);
+        const restart = () => {
+            hold();
+            timer = setTimeout(() => setDismissedStatusKey(statusKey), EPHEMERAL_MOBILE_STATUS_MS);
+        };
+        // A scroll by touch ends the pointer early, so the end of a touch counts and not pointercancel.
+        const ends = ["pointerup", "touchend", "touchcancel"];
+        restart();
+        window.addEventListener("pointerdown", hold, { capture: true, passive: true });
+        for (const type of ends) window.addEventListener(type, restart, { capture: true, passive: true });
+        return () => {
+            hold();
+            window.removeEventListener("pointerdown", hold, { capture: true });
+            for (const type of ends) window.removeEventListener(type, restart, { capture: true });
+        };
     }, [mobileStatusText, statusKey]);
     const deepLinkTarget = React.useMemo(() => consumeDeepLinkTarget(), []);
     const initialSessionId = deepLinkTarget?.sessionId || null;

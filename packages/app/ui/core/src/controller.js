@@ -4273,7 +4273,8 @@ export class PilotSwarmUiController {
         }
         if (et > 0) {
             if (rt <= 0 || rt < et) return false;
-            if (rt === et && expectedSession?.status && returnedSession.status
+            // A list row has no version: a versioned answer of the same time is the live state of that row.
+            if (rv == null && rt === et && expectedSession?.status && returnedSession.status
                 && expectedSession.status !== returnedSession.status
                 && !returnedTerminal) {
                 return false;

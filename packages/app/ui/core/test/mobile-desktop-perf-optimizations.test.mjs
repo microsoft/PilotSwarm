@@ -2019,3 +2019,22 @@ test("Inline queue/steer receipts (○ -> ✓ -> ↪ -> ✓✓), statusSeq ephem
     }
 });
 
+test("a detail with a version against a list row without one: refused when older, taken at the same time and when newer", async () => {
+    const T0 = 1_700_000_000_000;
+    for (const [order, updatedAt, taken] of [["older", T0 - 1, false], ["equal", T0, true], ["newer", T0 + 1, true]]) {
+        const store = createStore(appReducer, createInitialState({ mode: "remote" }));
+        const controller = new PilotSwarmUiController({ store, transport: {
+            async start() {},
+            async stop() {},
+            getSession: async (sessionId) => ({ sessionId, status: "error", error: "upstream 502 (retry 1/3 in 15s)", statusVersion: 10, updatedAt }),
+            getSessionEvents: async () => [],
+            subscribeSession: () => () => {},
+        } });
+        store.dispatch({ type: "sessions/loaded", sessions: [{ sessionId: "s-row", title: "Row", status: "idle", updatedAt: T0 }] });
+        const { accepted } = await controller.syncSessionDetail("s-row");
+        const { status, error } = store.getState().sessions.byId["s-row"];
+        assert.deepEqual({ accepted, status, error }, taken
+            ? { accepted: true, status: "error", error: "upstream 502 (retry 1/3 in 15s)" }
+            : { accepted: false, status: "idle", error: undefined }, order);
+    }
+});

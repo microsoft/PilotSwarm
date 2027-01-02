@@ -14138,7 +14138,8 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
 .ps-wf-tab.is-compact .ps-wf-stage-graph > .ps-wf-main { min-height: 120px; }
 /* A tab too short for the graph's floor as well (restored, sideways): the view scrolls; the stage keeps the graph's floor,
    the timeline and the panes' least height (--wf-stage-floor, measured); nothing in it shrinks. */
-.ps-wf-tab.is-compact .ps-wf-body.is-cramped { overflow-y: auto; overscroll-behavior: contain; }
+/* A button of the timeline that scrolls into view brings the lower edge of its bar with it. */
+.ps-wf-tab.is-compact .ps-wf-body.is-cramped { overflow-y: auto; overscroll-behavior: contain; scroll-padding-bottom: 4px; }
 .ps-wf-tab.is-compact .ps-wf-body.is-cramped > * { flex-shrink: 0; }
 .ps-wf-tab.is-compact .ps-wf-body.is-cramped > .ps-wf-stage { flex: 0 0 var(--wf-stage-floor); }
 .ps-wf-tab.is-mobile .ps-wf-panel-close { min-width: 44px; min-height: 44px; font-size: 18px; }
