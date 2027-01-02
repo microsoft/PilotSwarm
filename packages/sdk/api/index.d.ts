@@ -57,7 +57,22 @@ export declare class ApiError extends Error {
     retryable?: boolean;
     /** ToolsSandbox retry backoff hint in ms preserved across HTTP. */
     retryAfterMs?: number;
-    constructor(message: string, opts?: { code?: string; status?: number; candidates?: string[]; etag?: string | null; size?: number; details?: unknown; retryable?: boolean; retryAfterMs?: number });
+    /** True when the host can recover the 401 by asking the user to sign in again. */
+    signInRequired?: boolean;
+    /** False when the error happened before any HTTP request left the client; true once sent. */
+    requestSent?: boolean;
+    constructor(message: string, opts?: {
+        code?: string;
+        status?: number;
+        candidates?: string[];
+        etag?: string | null;
+        size?: number;
+        details?: unknown;
+        retryable?: boolean;
+        retryAfterMs?: number;
+        signInRequired?: boolean;
+        requestSent?: boolean;
+    });
 }
 
 export interface NonManagementOperationOwner {
@@ -74,10 +89,14 @@ export declare const WEB_MODE_UNSUPPORTED_OPERATION_METHODS: Readonly<Record<str
 }>>;
 export declare function operationRequiresManagementMethod(operationName: string): boolean;
 
+export interface AccessTokenRequest {
+    forceRefresh?: boolean;
+}
+
 export interface ApiClientOptions {
     apiUrl: string;
-    getAccessToken?: () => Promise<string | null>;
-    onUnauthorized?: () => void;
+    getAccessToken?: (request?: AccessTokenRequest) => Promise<string | null>;
+    onUnauthorized?: (resume?: () => void) => void;
     onForbidden?: (message: string) => void;
     fetchImpl?: typeof fetch;
     WebSocketImpl?: unknown;

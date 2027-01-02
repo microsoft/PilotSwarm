@@ -123,6 +123,7 @@ export class ApiClient {
             throw new ApiError("could not renew sign-in", {
                 status: unauthorized ? 401 : 503,
                 code: unauthorized ? "UNAUTHORIZED" : "TOKEN_UNAVAILABLE",
+                ...(unauthorized && error?.signInRequired ? { signInRequired: true } : {}),
             });
         } finally {
             clearTimeout(timer);
@@ -139,15 +140,20 @@ export class ApiClient {
 
     async fetchResponse(path, options) {
         const { signal } = options;
+        let sent = false;
         for (const retry of [false, true]) {
             let headers;
             try {
                 headers = await this.authHeaders(options.headers, retry, signal);
             } catch (error) {
-                if (!signal?.aborted && error.status === 401) this.onUnauthorized();
+                if (!signal?.aborted && error.status === 401) {
+                    error.requestSent = sent;
+                    this.onUnauthorized();
+                }
                 throw error;
             }
             signal?.throwIfAborted();
+            sent = true;
             const response = await this.fetchImpl(`${this.apiUrl}${path}`, { ...options, headers });
             if (response.status !== 401) return response;
             signal?.throwIfAborted();
@@ -156,7 +162,9 @@ export class ApiClient {
                 continue;
             }
             this.onUnauthorized();
-            throw await readErrorEnvelope(response);
+            const error = await readErrorEnvelope(response);
+            error.requestSent = true;
+            throw error;
         }
     }
 

@@ -21,6 +21,22 @@ const handedOver = new Map();
 // receipt to the others, so the prompt does not disappear from them.
 export function linkSessionOutbox(parent, child, sessionId) {
     const setChildItems = child.setSessionOutboxItems.bind(child);
+    const ownFlushes = child.outboxFlushPromises;
+    if (ownFlushes?.has(sessionId)) {
+        if (!parent.outboxFlushPromises.has(sessionId)) parent.outboxFlushPromises.set(sessionId, ownFlushes.get(sessionId));
+        ownFlushes.delete(sessionId);
+    }
+    const scopedFlushes = {
+        get: (id) => (id === sessionId ? parent.outboxFlushPromises : ownFlushes).get(id),
+        has: (id) => (id === sessionId ? parent.outboxFlushPromises : ownFlushes).has(id),
+        set: (id, p) => (id === sessionId ? parent.outboxFlushPromises : ownFlushes).set(id, p),
+        delete: (id) => (id === sessionId ? parent.outboxFlushPromises : ownFlushes).delete(id),
+        values: () => {
+            const active = parent.outboxFlushPromises.get(sessionId);
+            return active ? [active, ...ownFlushes.values()] : [...ownFlushes.values()];
+        },
+    };
+    child.outboxFlushPromises = scopedFlushes;
     const readParentItems = () => parent.getState().outbox?.bySessionId?.[sessionId] || null;
     // Prompts kept across a reload belong to the parent alone; a session open
     // only in a panel gets them here.
@@ -64,5 +80,9 @@ export function linkSessionOutbox(parent, child, sessionId) {
         linked = false;
         unsubscribe();
         if (child.setSessionOutboxItems === mirroredSet) child.setSessionOutboxItems = setChildItems;
+        if (child.outboxFlushPromises === scopedFlushes) child.outboxFlushPromises = ownFlushes;
+        setChildItems(sessionId, []);
+        if (readParentItems()?.some((i) => i?.authHold)) parent._onAuthResume?.();
+        else if (parent.getPendingOutboxItems(sessionId).length > 0) parent.scheduleOutboxDispatch(sessionId);
     };
 }
