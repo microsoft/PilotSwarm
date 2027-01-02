@@ -1983,5 +1983,39 @@ test("Inline queue/steer receipts (○ -> ✓ -> ↪ -> ✓✓), statusSeq ephem
     assert.match(webAppJs, /data-testid":\s*"jump-to-latest"/, "ScrollLinesPanel renders jump-to-latest button");
     assert.match(webAppJs, /ps-control-steer-glyph/, "TurnControlItem renders Option B steer receipt glyph");
     assert.match(appJsx, /EPHEMERAL_MOBILE_STATUS_MS\s*=\s*3_200/, "App.jsx auto-dismisses routine mobile status confirmations after 3.2s");
+
+    // 5. Final Opus 5.6 review guards:
+    // - canSteer turns false while a steer request is already sending (one steer at a time)
+    const sendingState = {
+        ...state,
+        turnControl: {
+            bySessionId: {
+                s1: { steer: { requestId: "req-1", kind: "steer", text: "in flight", phase: "sending" } },
+            },
+        },
+    };
+    assert.equal(selectOutboxOverlayBlocks(sendingState, 80).blocks[1].canSteer, false, "canSteer pauses while another steer is in flight");
+    // - nested action buttons inside .ps-queued-item are not swallowed by row Enter/Space handler
+    assert.match(webAppJs, /if\s*\(event\.target\s*!==\s*event\.currentTarget\)\s*return;/, "OutboxStrip row keydown ignores nested button targets");
+    // - useScrollSync only advances prevScrollTop on downward movement when ignoring non-upward events
+    assert.match(webAppJs, /if\s*\(node\.scrollTop\s*>\s*prevTop\)\s*userScrollRef\.current\.prevScrollTop\s*=\s*node\.scrollTop;/, "slow sub-pixel upward scroll accumulates to unpin");
+    // - non-beveled .ps-session-list rule sets padding-top + padding-inline without clobbering padding-bottom (--ps-list-tail)
+    assert.doesNotMatch(indexCss, /\.ps-session-pane\s*>\s*\.ps-panel-body\s*>\s*\.ps-session-list\s*\{[^}]*\bpadding\s*:/, "non-beveled session-list rule preserves padding-bottom tail");
+    // - isStickyPortalStatus keeps unconfirmed/HTTP 4xx-5xx/not delivered/not deleted/not supported sticky
+    const stickyReMatch = appJsx.match(/export function isStickyPortalStatus\(text\)\s*\{\s*if \(!text\) return false;\s*return (\/.+\/i)\.test\(text\);/);
+    assert.ok(stickyReMatch, "isStickyPortalStatus regex present");
+    const stickyRe = eval(stickyReMatch[1]);
+    for (const msg of [
+        "Steer unconfirmed: HTTP 503. Retry sends it again",
+        "The Workflow was not deleted: HTTP 409",
+        "Not delivered: Session queue was full (full)",
+        "Service Unavailable",
+        "Steer is not supported by this transport",
+    ]) {
+        assert.equal(stickyRe.test(msg), true, `expected sticky status for: ${msg}`);
+    }
+    for (const msg of ["Steer accepted", "Copied session ID", "Cancelled queued message"]) {
+        assert.equal(stickyRe.test(msg), false, `expected ephemeral status for: ${msg}`);
+    }
 });
 

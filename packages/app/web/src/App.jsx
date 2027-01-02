@@ -310,9 +310,9 @@ function derivePortalStatusText(state) {
 
 const EPHEMERAL_MOBILE_STATUS_MS = 3_200;
 
-function isStickyPortalStatus(text) {
+export function isStickyPortalStatus(text) {
     if (!text) return false;
-    return /\b(?:fail(?:ed|ure)?|error|refus(?:ed|al)|denied|forbidden|unauthorized|offline|disconnect(?:ed)?|reconnect(?:ing)?|unable|cannot|could not|timed?\s*out|invalid|missing|blocked|warning)\b/i.test(text);
+    return /\b(?:fail(?:ed|ure)?|error|refus(?:ed|al)|denied|forbidden|unauthorized|offline|disconnect(?:ed)?|reconnect(?:ing)?|unable|cannot|could not|timed?\s*out|invalid|missing|blocked|warning|unconfirmed|unavailable|http\s*[45]\d\d|not\s+(?:delivered|deleted|supported|saved|sent|found|allowed|authorized))\b/i.test(text);
 }
 
 function usePortalControllerStatus(controller) {

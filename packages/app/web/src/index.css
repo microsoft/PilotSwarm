@@ -17496,7 +17496,8 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
   padding: 0;
 }
 :root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-session-pane > .ps-panel-body > .ps-session-list {
-  padding: 4px 8px 6px;
+  padding-top: 4px;
+  padding-inline: 8px;
 }
 :root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-session-detail-box {
   border-top-color: var(--ps-border);

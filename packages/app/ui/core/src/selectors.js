@@ -4437,6 +4437,7 @@ export function selectOutboxOverlayBlocks(state, maxWidth = 80, options = {}) {
     const header = [{ text: ` queued prompts: ${label} `, color: "gray", trailingRule: true }];
 
     const buildOptions = options?.tableMode ? { tableMode: options.tableMode } : {};
+    const steerSending = selectSteerAction(state, sessionId).sending;
     // One running line list, so the spacing between blocks matches the flattened strip.
     const all = [header];
     const blocks = entries.map(({ item, message }, index) => {
@@ -4446,7 +4447,7 @@ export function selectOutboxOverlayBlocks(state, maxWidth = 80, options = {}) {
         if (nextMessage && shouldInsertChatSpacer(message, nextMessage) && flattenLineText(all[all.length - 1]).trim().length > 0) {
             all.push(createBlankLine());
         }
-        const canSteer = canConvertQueuedItem(state, sessionId, item);
+        const canSteer = !steerSending && canConvertQueuedItem(state, sessionId, item);
         const canCancel = item.phase === "pending" || item.phase === "queued";
         return {
             itemId: item.id,

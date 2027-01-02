@@ -34,7 +34,7 @@ Independent reviewers from model families distinct from the authoring model audi
 | Performance and mobile viewport rounds | Anthropic Claude Opus 5.6 | Restored `loadSession` catch-up, fixed wrapped-draft backspace shrink, bounded hidden `pendingQuestion` hydration to 400 rows, and paused WS reconnects on `401`/`4403` |
 | Holistic concurrency and Dawn banner rounds | OpenAI GPT-6.3 Astra | Retired answered questions on equal-version reads, guarded stale detail merges, preserved `forceRefresh` across `4401` renewals, and remeasured fixed-width composers |
 | Live-browser UX swarm and Option C rounds | Anthropic Claude Sonnet 5.6 + GPT-6.3 Astra + Claude Opus 5.6 | Fixed `8px` Settings clip, raised splitters above `3.0:1`, enforced `>= 4.5:1` MoA/Zen status contrast across 23 themes, and fixed Clay input borders |
-| Post-swarm inline-outbox, Steer Option B, and delimiter commits | Combined `0.8.31` release review | Verified across unit, web, and Chromium/WebKit E2E suites; scheduled in the combined `0.8.31` review pass |
+| Post-swarm inline-outbox, Steer Option B, and delimiter pass | Anthropic Claude Opus 5.6 | Preserved `--ps-list-tail` bottom padding, fixed keyboard Enter/Space on inline Steer/Cancel, accumulated sub-pixel upward scroll unpins, serialized inline steers, and expanded sticky error notices |
 
 ## Compatibility with concurrent 0.8.31 changes
 

@@ -2003,13 +2003,16 @@ function useScrollSync(ref, lines, scrollOffset, scrollMode, paneKey, controller
         if (stickyBottom && typeof controller.updatePaneScrollFromViewport === "function") {
             const rawAtBottom = isScrollViewportAtBottom(node);
             const prevTop = userScrollRef.current.prevScrollTop || 0;
-            userScrollRef.current.prevScrollTop = node.scrollTop;
             // While following the bottom, a scroll event where scrollTop did not
             // move upward comes from content growth or composer height shrink
             // before ResizeObserver/useLayoutEffect re-pins — never unpin on it.
+            // Advance prevScrollTop only on downward growth so slow sub-pixel
+            // upward drags accumulate past 1px and unpin cleanly.
             if (scrollMode === "bottom" && !rawAtBottom && node.scrollTop >= prevTop - 1) {
+                if (node.scrollTop > prevTop) userScrollRef.current.prevScrollTop = node.scrollTop;
                 return;
             }
+            userScrollRef.current.prevScrollTop = node.scrollTop;
             userScrollRef.current.lastUserScrollAt = typeof performance !== "undefined" ? performance.now() : Date.now();
             pendingMountAnchorRef.current = null;
             const atBottom = rawAtBottom;
@@ -8669,6 +8672,7 @@ function OutboxStrip({ controller, sessionId, blocks, theme }) {
                     onMouseDown: (event) => event.preventDefault(),
                     onClick: select,
                     onKeyDown: (event) => {
+                        if (event.target !== event.currentTarget) return;
                         if (event.key !== "Enter" && event.key !== " ") return;
                         event.preventDefault();
                         select();
@@ -8690,6 +8694,10 @@ function OutboxStrip({ controller, sessionId, blocks, theme }) {
                                 onMouseDown: (event) => { event.preventDefault(); event.stopPropagation(); },
                                 onClick: (event) => {
                                     event.stopPropagation();
+                                    if (selectSteerAction(controller.getState(), sessionId).sending) {
+                                        controller.dispatch({ type: "ui/status", text: "A steer is being sent; wait for its answer" });
+                                        return;
+                                    }
                                     controller.convertQueuedToSteer(sessionId, block.itemId);
                                 },
                             }, React.createElement(QueuedSteerMicroGlyph))
