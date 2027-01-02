@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### The portal waits between tries when a prompt cannot be sent (#645)
+
+While the network was down, the portal tried about 100 times a second. It now
+waits 1 second, then 2, 4, 8, 16 and at most 30 seconds. The prompt goes out at
+once when the network is back, when the tab is visible again, or when you send
+another prompt. A prompt that the server refuses for good is not tried again.
+Its text stays with the reason until you dismiss it.
+
 ## 0.8.30 — 2026-12-31
 
 **Upgrade: stop every process of the old version, deploy, then start the new

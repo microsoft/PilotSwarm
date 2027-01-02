@@ -196,7 +196,8 @@ test("lost response then failed renewal then new prompt: reuses original IDs, ne
     assert.equal(acceptedPrompts.length, 1, "server already accepted prompt A before response dropped");
 
     // Next try hits failed renewal and holds A with attempted: true.
-    t.mock.timers.tick(15);
+    // After a lost connection it comes after 1 second (#645).
+    t.mock.timers.tick(1_000);
     await settle();
 
     let items = controller.getSessionOutbox(SID_A);

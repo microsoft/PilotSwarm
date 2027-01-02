@@ -37,6 +37,12 @@ export function linkSessionOutbox(parent, child, sessionId) {
         },
     };
     child.outboxFlushPromises = scopedFlushes;
+    // One timer and one waiting time for the session, whichever view failed.
+    // The parent holds them, so a try that waits outlives the panel. This stays
+    // after the unlink: a hidden panel that still reads starts no timer of its own.
+    child._outboxWaits = parent._outboxWaits;
+    const scheduleOwn = Object.getPrototypeOf(child).scheduleOutboxDispatch;
+    child.scheduleOutboxDispatch = (id, wait) => (id === sessionId ? parent.scheduleOutboxDispatch(id, wait) : scheduleOwn.call(child, id, wait));
     const readParentItems = () => parent.getState().outbox?.bySessionId?.[sessionId] || null;
     // Prompts kept across a reload belong to the parent alone; a session open
     // only in a panel gets them here.

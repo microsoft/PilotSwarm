@@ -15,24 +15,9 @@ export { useMoa };
 const sessionUnavailable = error => [403, 404].includes(Number(error?.status)) || ["NOT_FOUND", "FORBIDDEN"].includes(String(error?.code || "").toUpperCase());
 
 const draftSends = new WeakMap();
-const retainedOutboxes = new WeakMap();
-const outboxListeners = new WeakMap();
 // A composer becoming ready must not steal a keyboard resize in progress.
 const canFocusMoaComposer = () => !document.activeElement?.closest?.(".ps-moa-divider, .ps-moa-dashboard-tabs");
 const canFocusPaneComposer = () => canFocusMoaComposer() && !document.activeElement?.closest?.(".ps-moa-dialog, .ps-modal-backdrop, [data-moa-panel] button, [data-moa-panel] select, [data-moa-panel] input, [data-moa-panel] iframe, [data-moa-panel] [contenteditable=true]");
-function retainOutbox(store, key, items) {
-    if (!retainedOutboxes.has(store)) retainedOutboxes.set(store, new Map());
-    const outboxes = retainedOutboxes.get(store);
-    outboxes.set(key, [...new Map([...(outboxes.get(key) || []), ...items].map(item => [item.id, item])).values()]);
-    for (const listener of outboxListeners.get(store) || []) listener(key);
-}
-function restoreOutbox(store, key, controller) {
-    const items = retainedOutboxes.get(store)?.get(key);
-    if (!items) return;
-    retainedOutboxes.get(store).delete(key);
-    controller.setSessionOutboxItems(key, [...new Map([...controller.getSessionOutbox(key), ...items].map(item => [item.id, item])).values()]);
-    controller.maybeFlushQueuedOutbox(key);
-}
 
 // One icon treatment for MoA actions; names remain available to keyboard and
 // screen-reader users and as hover tooltips.
@@ -218,14 +203,10 @@ function LivePanel({ node, panels, panelKey, mobile = false, visible = true, foc
         if (!ready) return;
         const store = drafts.current;
         if (!draftListeners.has(store)) draftListeners.set(store, new Set());
-        if (!outboxListeners.has(store)) outboxListeners.set(store, new Set());
         const listener = (key, draft) => { if (key === draftKey && focusedRef.current && !sameDraft({ prompt: ready.getState().ui.prompt, attachments: ready.getPromptAttachments() }, draft)) restoreDraft(ready, draft); };
-        const outboxListener = key => { if (key === draftKey && focusedRef.current) restoreOutbox(store, key, ready); };
         draftListeners.get(store).add(listener);
-        outboxListeners.get(store).add(outboxListener);
         listener(draftKey, store.get(draftKey));
-        outboxListener(draftKey);
-        return () => { draftListeners.get(store).delete(listener); outboxListeners.get(store).delete(outboxListener); };
+        return () => { draftListeners.get(store).delete(listener); };
     }, [ready, drafts, draftKey]);
     React.useEffect(() => () => {
         const cached = resources.current;
@@ -236,13 +217,19 @@ function LivePanel({ node, panels, panelKey, mobile = false, visible = true, foc
     }, []);
     React.useEffect(() => {
         if (!visible) return;
-        let cancelled = false, offDraft, offOutbox, pendingSend, wrappedSend, wrappedSchedule;
+        let cancelled = false, offDraft, wrappedSend;
         setError("");
         if (!resources.current) {
             const transport = createTransport();
             const child = createWebPilotSwarmController({ transport, branding: parent.getState().branding });
+            const send = child.sendPrompt.bind(child);
             resources.current = { child, transport, started: false, disposed: false, generation: 0, timer: null, polling: false,
-                send: child.sendPrompt.bind(child), scheduleDispatch: child.scheduleOutboxDispatch.bind(child) };
+                send: () => {
+                    const sent = send();
+                    // All of them: a second Enter must not hide an upload that still runs.
+                    cached.pendingSend = Promise.allSettled([cached.pendingSend, sent]).then(() => {});
+                    return sent;
+                } };
         }
         const cached = resources.current, { child, transport } = cached;
         let reportedGone = false;
@@ -274,17 +261,6 @@ function LivePanel({ node, panels, panelKey, mobile = false, visible = true, foc
                 child.detachActiveSession();
             }
         };
-        const handoffPendingOutbox = () => {
-            // A linked panel already writes every update to the parent. Moving
-            // those items into the panel-only retained store would hide them
-            // from the main chat until a panel is opened again.
-            if (offOutbox) return;
-            const items = child?.getPendingOutboxItems(node.sessionId) || [];
-            if (!items.length) return;
-            const ids = new Set(items.map(item => item.id));
-            child.setSessionOutboxItems(node.sessionId, child.getSessionOutbox(node.sessionId).filter(item => !ids.has(item.id)));
-            retainOutbox(drafts.current, draftKey, items);
-        };
         const suspend = async () => {
             // React runs the outgoing effect cleanup before starting the next
             // visible generation. Cleanup may then await an in-flight send or
@@ -292,20 +268,32 @@ function LivePanel({ node, panels, panelKey, mobile = false, visible = true, foc
             // controller. An obsolete cleanup must never detach that newer
             // generation or clear its polling timer.
             if (cached.generation !== generation) return;
+            // A pane that could not load stays linked: its composer still sends. Read
+            // now: when it is hidden during the waits below, its own cleanup unlinks it.
+            const leaving = cancelled || !ownsResources();
             clearInterval(cached.timer); cached.timer = null; offDraft?.();
             if (child.sendPrompt === wrappedSend) child.sendPrompt = cached.send;
-            if (child.scheduleOutboxDispatch === wrappedSchedule) child.scheduleOutboxDispatch = cached.scheduleDispatch;
             for (const timer of child?._outboxDispatchTimers?.values() || []) clearTimeout(timer);
             child?._outboxDispatchTimers?.clear();
-            await pendingSend?.catch(() => {});
+            await cached.pendingSend;
             // A retry may already be in flight after sendPrompt returned.
             // Settle that exact envelope before handing it to the next view.
             await Promise.allSettled([...(child?.outboxFlushPromises?.values() || [])]);
             if (cached.generation !== generation) return;
-            handoffPendingOutbox();
-            offOutbox?.(); offOutbox = null;
+            if (leaving) { cached.outboxLink?.(); cached.outboxLink = null; endCatchUp(); }
             child.detachActiveSession();
         };
+        const linkOutbox = () => {
+            cached.outboxLink?.();
+            cached.outboxLink = linkSessionOutbox(parent, child, node.sessionId);
+        };
+        // Before the load, too: a cached pane takes prompts while it loads again.
+        // What it reads until then is old: it settles a prompt by its id, never by its text.
+        const reconcile = Object.getPrototypeOf(child).reconcileOutboxAgainstEvent;
+        const reconcileById = (id, event) => reconcile.call(child, id, event, { exact: true });
+        const endCatchUp = () => { if (child.reconcileOutboxAgainstEvent === reconcileById) delete child.reconcileOutboxAgainstEvent; };
+        child.reconcileOutboxAgainstEvent = reconcileById;
+        linkOutbox();
         refreshScheduler(async () => {
             if (cancelled || !ownsResources()) return;
             if (!cached.started) { await transport.start(); cached.started = true; }
@@ -321,13 +309,8 @@ function LivePanel({ node, panels, panelKey, mobile = false, visible = true, foc
             child.dispatch({ type: "sessions/navigationIntent", sessionId: node.sessionId });
             await child.loadSession(node.sessionId);
             if (cancelled || !ownsResources()) { retireIfUnused(); return suspend(); }
-            cached.outboxLink?.();
-            const unlink = linkSessionOutbox(parent, child, node.sessionId);
-            cached.outboxLink = unlink;
-            offOutbox = () => {
-                if (cached.outboxLink === unlink) cached.outboxLink = null;
-                unlink();
-            };
+            endCatchUp();
+            linkOutbox();
             child.dispatch({ type: "profileSettings/apply", settings: { themeId: parent.getState().ui.themeId } });
             child.setFocus("prompt");
             const draft = drafts.current.get(draftKey);
@@ -335,8 +318,6 @@ function LivePanel({ node, panels, panelKey, mobile = false, visible = true, foc
             offDraft = child.subscribe(s => { if (focusedRef.current && !restoringDraft.has(child)) publishDraft(drafts.current, draftKey, { prompt: s.ui.prompt, attachments: s.ui.promptAttachments || [] }); });
             // Defense in depth: no hidden composer, stale selection or attachment
             // from another session may redirect a send to a different agent.
-            wrappedSchedule = sessionId => { if (!cancelled) cached.scheduleDispatch(sessionId); };
-            child.scheduleOutboxDispatch = wrappedSchedule;
             wrappedSend = async () => {
                 const state = child.getState();
                 if (cancelled || !focusedRef.current || state.ui.modal || state.sessions.activeSessionId !== node.sessionId || child.getPromptAttachments().some(a => a.sessionId && a.sessionId !== node.sessionId)) return;
@@ -348,19 +329,14 @@ function LivePanel({ node, panels, panelKey, mobile = false, visible = true, foc
                 parent.dispatch({ type: "sessions/used", sessionId: node.sessionId });
                 const submitted = { prompt: state.ui.prompt, attachments: state.ui.promptAttachments || [] };
                 try {
-                    pendingSend = cached.send();
-                    await pendingSend;
+                    await cached.send();
                     // An upload can finish after this view unmounts. Reconcile
                     // only the submitted draft, never text typed in another view.
                     const current = child.getState(), saved = store.get(draftKey);
-                    const failedItems = child.getPendingOutboxItems(node.sessionId);
-                    // Preserve the original deduplication IDs on ambiguous
-                    // failures; never turn an attempted send into a new prompt.
-                    if (cancelled && failedItems.length) handoffPendingOutbox();
                     if (sameDraft(saved, submitted) && !current.ui.prompt && !current.ui.promptAttachments?.length) {
                         publishDraft(store, draftKey, { prompt: "", attachments: [] });
                     }
-                } finally { pendingSend = null; sending.delete(draftKey); }
+                } finally { sending.delete(draftKey); }
             };
             child.sendPrompt = wrappedSend;
             cached.timer = setInterval(() => refreshScheduler(async () => {
@@ -396,7 +372,6 @@ function LivePanel({ node, panels, panelKey, mobile = false, visible = true, foc
         if (ready && focused) {
             const draft = drafts.current.get(draftKey);
             restoreDraft(ready, draft);
-            restoreOutbox(drafts.current, draftKey, ready);
             ready.setFocus("prompt");
         }
     }, [ready, focused, drafts, draftKey]);
