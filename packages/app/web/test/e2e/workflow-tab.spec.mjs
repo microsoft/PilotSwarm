@@ -4533,7 +4533,7 @@ test("focus marker: focus and selection look different on a node, an end and the
     // A node: focused, not selected: the dashed marker, no ring. Reached from the graph's start by the Tab key alone.
     const cardId = await graph.locator(".ps-workflow-node.is-kind-script:not(.is-selected)").first().getAttribute("data-node-id");
     const card = graph.locator(`.ps-workflow-node[data-node-id="${cardId}"]`).first();
-    await graph.locator(".react-flow__pane").first().click({ position: { x: 4, y: 4 } });
+    await graph.locator(".react-flow__pane").first().click({ position: { x: 12, y: 4 } });
     for (let presses = 0; presses < 40 && !(await isFocused(card)); presses += 1) await page.keyboard.press("Tab");
     expect(await isFocused(card), "the Tab key reaches the card").toBe(true);
     let shown = await look(card);

@@ -243,7 +243,7 @@ describe("portal browser contracts", () => {
         assertIncludes(webApp, "getCurrentUserProfile()", "portal should read the current user's database-backed profile settings");
         assertIncludes(webApp, "setCurrentUserProfileSettings", "portal should persist user UI preferences to database profile settings");
         assertIncludes(webApp, "onSelect: (event) => controller.setPromptCursor", "portal prompt selection should not restore stale textarea text after send");
-        assertIncludes(webApp, "PROFILE_SETTINGS_POLL_MS = 5000", "portal should poll profile settings every 5 seconds");
+        assertIncludes(webApp, "PROFILE_SETTINGS_POLL_MS = 10_000", "portal should poll profile settings every 10 seconds");
         assertIncludes(webApp, "setInterval(() =>", "portal should continuously refresh remote profile settings");
         assertIncludes(webApp, "appliedProfileSettingsJsonRef.current !== settingsJson", "portal should skip profile-settings re-dispatch when payload is unchanged");
         assertIncludes(webApp, "supportsArtifactBrowser(controller)", "portal should keep the artifact browser available when transport-backed artifacts exist");

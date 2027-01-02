@@ -479,7 +479,7 @@ export function artifactDownloadPath(sessionId, filename) {
 }
 
 export class ApiError extends Error {
-    constructor(message, { code = "INTERNAL_ERROR", status = 500, candidates = undefined, etag = undefined, size = undefined, details = undefined, retryable = undefined, retryAfterMs = undefined } = {}) {
+    constructor(message, { code = "INTERNAL_ERROR", status = 500, candidates = undefined, etag = undefined, size = undefined, details = undefined, retryable = undefined, retryAfterMs = undefined, signInRequired = undefined, requestSent = undefined } = {}) {
         super(message);
         this.name = "ApiError";
         this.code = code;
@@ -494,5 +494,7 @@ export class ApiError extends Error {
         // ToolsSandbox typed error advice preserved across HTTP.
         if (typeof retryable === "boolean") this.retryable = retryable;
         if (Number.isFinite(retryAfterMs)) this.retryAfterMs = retryAfterMs;
+        if (signInRequired === true) this.signInRequired = true;
+        if (typeof requestSent === "boolean") this.requestSent = requestSent;
     }
 }

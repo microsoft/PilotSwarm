@@ -1322,6 +1322,20 @@ If a called tool loses a property, requires another property, changes a type
 or narrows an enum, the worker refuses that call with `WORKFLOW_TOOL_CHANGED`.
 Removal of a granted deployment tool also pauses the run. The script or agent
 visit ends as `tool_changed`. Catching the error cannot take a failure route.
+
+The platform's own tools are an exception in an agent step. The step uses its own
+`write_artifact`, `read_artifact` and `list_artifacts`, if the worker has them and the
+limits of the step allow them. The grant of an agent step never carries them. The
+step uses the version that the worker has now. Neither a change nor the
+removal of such a tool pauses the run, and `delegated` does not list it. In a
+script state, these tools come from the grant like all others.
+
+Two checks stay. A step that names such a tool in `requiredTools` must still call
+it to end with success. When the worker has lost the tool, the
+step fails with `execution_failed`, and the error names the tool. A `grant` list that names one is refused while the parent does
+not hold the tool, at the start and when a paused run is admitted again. The
+default grant has no such problem.
+
 An old grant may have only a full schema hash. The worker still accepts
 the seven known native description changes from 1.0.83 to 1.0.112.
 For other mismatches it reports unknown details rather than guessing the old schema.

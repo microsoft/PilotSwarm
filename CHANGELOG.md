@@ -1,5 +1,104 @@
 # Changelog
 
+## Unreleased
+
+**Upgrade: stop every process of the old version, deploy, then start the new
+ones. Do not roll.** Stop every worker and every portal, management and MCP process
+before the first new worker starts, as 0.8.29 says for every later deploy with tool
+sandboxes. New sessions start at session orchestration `1.0.91`, and a worker of
+0.8.30 does not have it. If such a worker takes a session at `1.0.91`, the
+session is marked as failed after about five minutes, for good. Version
+`1.0.90` is frozen in `orchestration_1_0_90/`. Versions `1.0.82`–`1.0.90` stay
+registered. If you come from 0.8.30 or 0.8.29, no CMS migration runs.
+
+**Rollback:** a session at `1.0.91` does not run on 0.8.30. That includes older
+sessions that moved up. List them before you go back. The operator guide,
+`docs/sandboxes/operator-guide.md`, has the query and the condition for 0.8.30.
+
+### A long text no longer ends a session (#629)
+
+One stored value may have 64 KiB. A larger reply, question, reason or error ended
+the session for good. Such a text is now cut, and the full reply stays in the
+transcript. The model is first asked for a shorter reply, at most two times.
+This also protects the turns of sessions on an older version. Only version
+`1.0.91` also guards a very long command and a full list of waiting signals.
+A session that fails shows the reason.
+
+### Background commands no longer block a session (#467, #625)
+
+A wait that the agent called while its background command still ran made the
+session look stuck: Stop did nothing, and other tools were refused. Such a wait
+is now refused, and the agent is told what still runs. Stop and messages to the
+running agent keep working. If a forgotten command keeps a turn open, the agent
+gets one reminder 15 minutes after its last message. Nothing is ended without
+the agent.
+
+### The portal keeps a prompt that you send after your sign-in ran out (#619)
+
+The prompt stays on the screen as "waiting for sign-in" and goes out once, after
+you sign in again. Before, it was lost. A prompt to a deleted chat gets the red
+mark and is not tried again. In `pilotswarm-sdk/api`, an `ApiError` has two new
+optional fields, `signInRequired` and `requestSent`.
+
+### The portal waits between tries when a prompt cannot be sent (#645)
+
+While the network was down, the portal tried about 100 times a second. It now
+waits 1 second, then 2, 4, 8, 16 and at most 30 seconds. The prompt goes out at
+once when the network is back, when the tab is visible again, or when you send
+another prompt. A prompt that the server refuses for good is not tried again.
+Its text stays with the reason until you dismiss it.
+
+### Sub-agents keep their own artifact tools (#661)
+
+An agent now uses its own platform tools, such as `write_artifact`. The grant that it
+gets from its parent never carries them. Before, a sub-agent got its artifact tools as
+copies through that grant, and in a tool sandbox these copies were lost. The sub-agent
+could not save a file or hand one over, although its instructions say that it must.
+
+Now these have `write_artifact`, `read_artifact` and `list_artifacts` in a sandbox too:
+
+- a sub-agent that `spawn_agent` starts without `agent_name`
+- a named agent that lists the tools itself
+- the agent step of a Workflow that an agent started
+
+The role of a session, its excluded tools, and the `tools` limit of `spawn_agent` and of a
+step still count, and the worker must have an artifact store.
+
+**What else you can notice, also without a sandbox:**
+
+- In the tool list of a sub-agent and of an agent step, the artifact tools now stand
+  before the tools that come through the grant.
+- After an update changed the parameters of an artifact tool, a sub-agent that already
+  runs can call the new version. Before, each such call was refused.
+- After such an update, the agent step of a Workflow that an agent started goes on with
+  the new version. Before, an incompatible change paused the run. A step of a Workflow
+  that a person started or ran again already went on. A script that calls the tool
+  still pauses the run after an incompatible change. So does an agent step or a script
+  after an incompatible change of a deployment's, a package's or an MCP server's tool.
+- Such an agent step also starts when the worker has no artifact tools any more, for
+  example without an artifact store. So does the step when a person runs the Workflow
+  again. It then runs without them. A step that names one in
+  `requiredTools` then fails at once with `execution_failed`. The error names the tool.
+- Sub-agents and Workflows that an earlier version saved get all this too.
+- The `delegated` list of a Workflow start no longer names the artifact tools.
+- A named sub-agent keeps its deployment tools when its list also names a registered
+  platform tool that is no artifact tool, such as `graph_stats`.
+
+### The portal does less work, and waiting prompts stand in the chat (#663)
+
+On a phone and with many sessions, the portal now updates only what changed: one
+new message no longer draws the whole session list again. It asks the server less
+often for parts that you do not see, and connects again at once when the device
+wakes up.
+
+A prompt that waits, or that you steer into a running turn, is a bubble at the end
+of the chat now, with its state and its buttons. The list above the input is gone.
+When you scroll up, a button brings you back to the newest message.
+
+On a phone, the header has one line, and your name and the version are in Settings.
+A confirmation at the top goes away after 3 seconds. An error stays. The theme Clay
+has new colors, and most themes have thinner lines between the panes.
+
 ## 0.8.30 — 2026-12-31
 
 **Upgrade: stop every process of the old version, deploy, then start the new

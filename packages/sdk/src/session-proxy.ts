@@ -95,6 +95,7 @@ import { parentControlRequestId, steerChildTurn, stopChildTurn, type MessageAgen
 import { faultPoint, faultPointAsync } from "./fault-injection.js";
 import { LatestValuePublisher, type LiveTurnPayload } from "./live-turn.js";
 import { STREAMING_EVENT_TYPES, keepOrchestrationTurnEvents, turnResultSizeWarning } from "./turn-result-events.js";
+import { MAX_ERROR_MESSAGE_BYTES, boundTurnResult, buildOversizedReplyEvent, jsonBytes } from "./kv-bounds.js";
 import { MODEL_EVENT_TYPES_RECORDED_WHEN_LOGGING, modelEventLoggingEnabled } from "./model-event-logging.js";
 import type { NativeTasksPayload } from "./native-task-observer.js";
 import { spawnWorkflowFromTool } from "./workflow/spawn.js";
@@ -6032,29 +6033,8 @@ export function registerActivities(
                             activityCtx.traceInfo(`[runTurn] session=${input.sessionId} base instructions not kept: ${errorMessage(error)}`);
                         }));
                     }
-                    if (event.eventType === "session.wait_started") {
-                        const data = (event.data ?? {}) as { reason?: string };
-                        void cmsRetryBestEffort(
-                            `runTurn.onEvent updateSession state=waiting session=${input.sessionId}`,
-                            () => catalog.updateSession(input.sessionId, {
-                                state: "waiting",
-                                waitReason: data.reason ?? null,
-                                lastActiveAt: new Date(),
-                            }),
-                            (msg) => activityCtx.traceInfo(msg),
-                        );
-                    } else if (event.eventType === "session.input_required_started") {
-                        const data = (event.data ?? {}) as { question?: string };
-                        void cmsRetryBestEffort(
-                            `runTurn.onEvent updateSession state=input_required session=${input.sessionId}`,
-                            () => catalog.updateSession(input.sessionId, {
-                                state: "input_required",
-                                waitReason: data.question ?? null,
-                                lastActiveAt: new Date(),
-                            }),
-                            (msg) => activityCtx.traceInfo(msg),
-                        );
-                    }
+                    // TLA+: docs/formal/session-consistency/TurnConsistency.tla RunMidWait
+                    // Issues #467/#625: keep CMS row "running" (active_turn_index intact for Stop/steer) until completeTurnWriteback.
                     if (event.eventType === "assistant.usage" || event.eventType === "assistant.turn_start") {
                         // Both carry the bound model; usage is emitted per API
                         // call, so the last one seen is the model that served
@@ -6738,7 +6718,9 @@ export function registerActivities(
                     traceWarn(`[runTurn] activity cancelled for ${input.sessionId} before the send; this run does not start, and nothing is sent`);
                     return { type: "cancelled" } as TurnResult;
                 }
-                const ran = await targetSession.runTurn(modelPrompt, {
+                let ran: TurnResult;
+                try {
+                    ran = await targetSession.runTurn(modelPrompt, {
                     ...(intakeAdmission ? { intakeAdmission } : {}),
                     mayStillSend: () => !lockCut(),
                     onEvent,
@@ -6765,6 +6747,16 @@ export function registerActivities(
                     ...(turnAttachmentBlobs.length > 0 ? { attachments: turnAttachmentBlobs } : {}),
                     ...(tc?.live ? { turnControl: tc.live } : {}),
                 });
+                } catch (runErr) {
+                    const unsettledOnThrow = (targetSession as { takeUnsettledRun?: () => boolean }).takeUnsettledRun;
+                    if (typeof unsettledOnThrow === "function" && unsettledOnThrow.call(targetSession)) {
+                        runForcedSettled = true;
+                        activeSession = null;
+                        traceWarn(`[runTurn] session=${input.sessionId}: the model run threw while unsettled; dropping its warm session`);
+                        await sessionManager.invalidateWarmSession(input.sessionId, { lockHeld: true, destroyDeadlineMs: DROPPED_TURN_DESTROY_DEADLINE_MS }).catch(() => {});
+                    }
+                    throw runErr;
+                }
                 if (!((ran.type === "error" || ran.type === "stopped") && ran.notRun)) {
                     promptSent = true;
                     conversationLost = ran.type === "error" && (ran.transportLoss === true || isLiveSessionLostErrorMessage(ran.message)
@@ -7249,10 +7241,10 @@ export function registerActivities(
         // orchestration history) and in .ps-turn-commit.json (the session
         // snapshot). Keep only the events the orchestration reads; the CMS
         // already has every event from onEvent (issue #121).
-        const bodyResult: TurnResult = withIntakeWitness(keepOrchestrationTurnEvents(resetsWorkflowSchedule()
+        const bodyResult: TurnResult = await boundAndRecordErrorCut(input.sessionId, withIntakeWitness(keepOrchestrationTurnEvents(resetsWorkflowSchedule()
             ? { ...fullBodyResult, queuedActions: [{ type: "cron", action: "cancel" },
                 ...("queuedActions" in fullBodyResult ? fullBodyResult.queuedActions ?? [] : [])] }
-            : fullBodyResult));
+            : fullBodyResult)));
         const sizeWarning = turnResultSizeWarning(bodyResult);
         if (sizeWarning) traceWarn(`[runTurn] session=${input.sessionId} ${sizeWarning}`);
 
@@ -7523,6 +7515,14 @@ export function registerActivities(
             }
         }
     };
+    const boundAndRecordErrorCut = async (sessionId: string, raw: TurnResult): Promise<TurnResult> => {
+        const rawBytes = raw.type === "error" && typeof (raw as any).message === "string" ? jsonBytes((raw as any).message) : 0;
+        const bounded = boundTurnResult(raw);
+        if (rawBytes > MAX_ERROR_MESSAGE_BYTES && catalog) {
+            await catalog.recordEvents(sessionId, [buildOversizedReplyEvent({ field: "message", rawBytes, limitBytes: MAX_ERROR_MESSAGE_BYTES, action: "cut" })], workerNodeId).catch(() => {});
+        }
+        return bounded;
+    };
     const observeRunTurn = async (
         turnControlPath: boolean,
         activityCtx: any,
@@ -7536,7 +7536,7 @@ export function registerActivities(
         const finish = runtimeMetrics().startTurn();
         let result: TurnResult | null = null;
         try {
-            result = await runTurnImpl(turnControlPath, activityCtx, input, usage, turnIntake, workflowRequestTurn, toolCompositionTurn, signalsTurn);
+            result = await boundAndRecordErrorCut(input.sessionId, await runTurnImpl(turnControlPath, activityCtx, input, usage, turnIntake, workflowRequestTurn, toolCompositionTurn, signalsTurn));
             return result;
         } finally {
             let cancelled = false;

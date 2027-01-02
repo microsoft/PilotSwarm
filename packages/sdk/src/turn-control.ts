@@ -214,7 +214,8 @@ export class LiveTurnControl implements TurnControlBinding {
     }
 
     gateOpened(): void {
-        void this.drainSoon();
+        // Not only drainSoon: a held Stop must not wait behind a steer whose send has not returned.
+        void this.takeQueued();
     }
 
     detach(): void {

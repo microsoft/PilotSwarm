@@ -51,6 +51,7 @@ Failed calls can stutter. A successful enqueue can lose its acknowledgement. A r
 `wit.ch4-moves` reaches a transition from a frozen controller.
 The checks assume stable recipient deduplication for the delivery window. They do not prove delivery when the coordinator cannot act.
 The model does not parse schemas, reason about changes in business meaning, or simulate tool side effects.
+It does not decide which tools can trigger the pause. A changed or removed platform tool never pauses an agent step, because the grant of an agent step is read without them (`workflow/tool-policy.ts` — `withoutPlatformTools`).
 `WfExecShare` covers same-grant serialization and cleanup. This model covers the grant boundary, not native cleanup internals or multiple successive upgrades.
 The PostgreSQL and worker cases exercise those boundaries separately.
 

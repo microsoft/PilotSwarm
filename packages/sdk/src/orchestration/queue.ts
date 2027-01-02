@@ -20,6 +20,7 @@ import {
     handleCommand,
     promptIdsIntersectCancellation,
     publishStatus,
+    writeBoundedKvJson,
     queueFollowup,
     dropCancelledPrompt,
     restorePendingChildDigest,
@@ -76,7 +77,7 @@ function writeFifoBucket(ctx: any, index: number, items: any[]): void {
     if (items.length === 0) {
         ctx.clearValue(fifoBucketKey(index));
     } else {
-        ctx.setValue(fifoBucketKey(index), JSON.stringify(items));
+        writeBoundedKvJson(ctx, fifoBucketKey(index), items);
     }
 }
 

@@ -15,6 +15,15 @@ export function createSentPromptStore({ storage = () => window.sessionStorage, n
         try { return use(storage()); } catch { return fallback; }
     };
     return {
+        listSessions(owner) {
+            return attempt((store) => {
+                const prefix = `${keyOf(owner)}:`;
+                return [...new Set(Array.from({ length: store.length }, (_, i) => store.key(i))
+                    .filter((k) => k?.startsWith(prefix))
+                    .map((k) => k.slice(prefix.length).split(":")[0])
+                    .filter(Boolean).map(decodeURIComponent))];
+            }, []);
+        },
         /** The kept prompts of one session, oldest first. */
         list(owner, sessionId) {
             return attempt((store) => {

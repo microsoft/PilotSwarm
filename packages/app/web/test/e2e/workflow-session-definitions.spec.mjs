@@ -1753,8 +1753,8 @@ test.describe("UXP-TL-01: a phone (390 x 844, touch)", () => {
         // A phone's compact chip (owner, 2026-11-29): a shape, the word, the time.
         await expect(chip).toHaveText(/^●Running 2:03:\d{2}$/);
         await expect(chip.locator(".ps-wf-state-label")).toHaveText("Running");
-        // The inset pane (374 px, under about 380) shows the shape and the time; the word is read and in the tooltip, never cut.
-        await expect(chip.locator(".ps-wf-state-label")).toHaveCSS("position", "absolute");
+        // The pane is as wide as the screen (390 px, not under 380), so the word shows beside the shape and the time.
+        await expect(chip.locator(".ps-wf-state-label")).toHaveCSS("position", "static");
         await expect(chip.locator(".ps-wf-state-glyph")).toBeVisible();
         // The state is a button named and titled by the whole state (review F6).
         await expect(bar.locator(".ps-wf-state-button")).toHaveAttribute("aria-label", /^Running · 2:03:\d{2}$/);
@@ -1777,6 +1777,38 @@ test.describe("UXP-TL-01: a phone (390 x 844, touch)", () => {
             expect(Math.min(box.width, box.height), "44 px target").toBeGreaterThanOrEqual(44 - 0.01);
         }
         await shot(page, "uxp-tl-01-run-bar-390");
+        expect(errors).toEqual([]);
+    });
+
+    test("UXP-TL-01: in a pane under 380 px the chip shows the shape and the time, and the word only to a screen reader", async ({ page }) => {
+        await page.setViewportSize({ width: 360, height: 844 });
+        const errors = [];
+        page.on("pageerror", collectPageErrors(errors));
+        await routeSession(page, { controls: true });
+        const startedAt = new Date(Date.now() - (2 * 3600 + 3 * 60 + 4) * 1000).toISOString();
+        await page.route(`**/api/v1/**/sessions/${W2}/events**`, (route) => route.fulfill({ json: { ok: true, result: [
+            { sessionId: W2, seq: 1, eventType: "workflow.started", createdAt: startedAt, data: { runId: `run-${W2}`, mode: "live", name: "hn-top-watch" } },
+        ] } }));
+        const main = await openTab(page);
+        await viewSwitch(main, "Workflows").click();
+        await main.getByRole("table", { name: "Workflows of hn-top-watch" }).getByRole("button", { name: "Open hn-top-watch #2", exact: true }).click();
+        const bar = main.locator(".ps-wf-bar.is-run");
+        const chip = bar.locator(".ps-wf-state");
+        const label = chip.locator(".ps-wf-state-label");
+        await expect(chip).toHaveText(/^●Running 2:03:\d{2}$/);
+        await expect(chip.locator(".ps-wf-state-glyph")).toBeVisible();
+        await expect(chip.locator(".ps-wf-state-time")).toBeVisible();
+        await expect(label).toHaveCSS("position", "absolute");
+        const hidden = await label.boundingBox();
+        expect(Math.max(hidden.width, hidden.height), "the word takes no room").toBeLessThanOrEqual(1);
+        await expect(bar.locator(".ps-wf-state-button")).toHaveAttribute("aria-label", /^Running · 2:03:\d{2}$/);
+        for (const part of [chip, chip.locator(".ps-wf-state-time")]) {
+            const size = await part.evaluate((element) => ({ scroll: element.scrollWidth, client: element.clientWidth }));
+            expect(size.scroll, `not cut: ${JSON.stringify(size)}`).toBeLessThanOrEqual(size.client + 1);
+        }
+        const box = await chip.boundingBox();
+        expect(box.x).toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width, "inside the screen").toBeLessThanOrEqual(360 + 0.5);
         expect(errors).toEqual([]);
     });
 });

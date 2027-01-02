@@ -59,7 +59,7 @@ import { createToolFactsAccessor } from "./tool-facts-accessor.js";
 import { createScriptSessionTools } from "./workflow/session-tools.js";
 import { createCanvasOperations } from "./canvas-operations.js";
 import { canonicalJson } from "./workflow/json.js";
-import { WORKFLOW_TOOL_POLICY, WorkflowToolAuthorityError, WorkflowToolChangedError, checkWorkflowContract, compareWorkflowTool, captureWorkflowTools, isWorkflowCanvasTool, isWorkflowControlTool, readWorkflowToolBinding, workflowAgentStepBinding, workflowParentContextUnavailable, workflowToolPermission, workflowToolAliases, workflowToolGrant, workflowToolGrantHashMatches,
+import { WORKFLOW_TOOL_POLICY, WorkflowToolAuthorityError, WorkflowToolChangedError, checkWorkflowContract, compareWorkflowTool, captureWorkflowTools, isWorkflowCanvasTool, isWorkflowControlTool, readWorkflowToolBinding, savedAgentStepBinding, workflowAgentStepBinding, workflowParentContextUnavailable, workflowToolPermission, workflowToolAliases, workflowToolGrant, workflowToolGrantHashMatches,
     type WorkflowToolBinding, type WorkflowToolGrant, type WorkflowAgentToolContext } from "./workflow/tool-policy.js";
 import { captureWorkflowAgentStepBinding, workflowAgentGrantedToolNames, workflowAgentSelections, workflowAgentToolOffer, type WorkflowAgentToolOffer } from "./workflow/agent-tools.js";
 import { CapabilityGrantError, isCapabilityToolGrant, isToolCeiling } from "./tool-grant.js";
@@ -5413,9 +5413,13 @@ export class SessionManager {
         if (agentBinding && options?.workflowAgentTools) {
             const store = this.sessionCatalog?.workflowStore?.();
             if (!store) throw new WorkflowToolAuthorityError("Workflow agent tool authority is unavailable.");
-            agentGranted = agentBinding.agentStepStateId ? new Set(agentBinding.tools.map(tool => tool.name))
-                : workflowAgentGrantedToolNames(agentBinding, getSources(),
-                    await store.readAgentToolGrant(options.workflowAgentTools.nodeExecutionId));
+            if (agentBinding.agentStepStateId) agentGranted = new Set(agentBinding.tools.map(tool => tool.name));
+            else {
+                // A step without a saved grant: its list is checked against the whole record, which can name platform tools.
+                const creation = await this.readWorkflowBindingRecord(sessionId, options.workflowAgentTools.workflowSessionId);
+                agentGranted = workflowAgentGrantedToolNames(readWorkflowToolBinding(creation?.workflowReadmissionBinding ?? creation?.workflowToolBinding),
+                    getSources(), await store.readAgentToolGrant(options.workflowAgentTools.nodeExecutionId));
+            }
         }
         const selections = agentBinding ? workflowAgentSelections(agentBinding, getSources(), originalTools, originalMcp, capabilityAgent,
             config.workflowToolLimit, agentGranted) : workflowBinding ? workflowSelections(workflowBinding) : desiredCapabilities.selections;
@@ -8517,7 +8521,7 @@ export class SessionManager {
             ? await this.sessionCatalog.getSessionCapabilities(parentSessionId)
             : { revision: 0, selections: [] };
         const parentSnapshot = parentGrant ? await this.authorizeWorkflowTools(parentAgentTools?.workflowSessionId ?? parentSessionId,
-            parentGrant, undefined, true, !parentAgentTools) : null;
+            parentGrant, undefined, true, !parentAgentTools, undefined, undefined, Boolean(parentAgentTools)) : null;
         const inheritedMemory = parentGrant?.inMemory;
         const ownMemoryTools = this.sessionApplicationTools.get(parentSessionId) ?? [];
         const ownConfig = this.clientSessionConfigs.get(parentSessionId);
@@ -8824,9 +8828,12 @@ export class SessionManager {
         return read;
     }
 
-    private checkRecordedWorkflowBinding(creation: Record<string, unknown> | null, binding: WorkflowToolBinding, spawned: boolean): void {
+    /** Exact equality. The visit of an agent step holds the grant of that step without platform tools, a script holds the whole record as saved. */
+    private checkRecordedWorkflowBinding(creation: Record<string, unknown> | null, binding: WorkflowToolBinding, spawned: boolean, visit = false): void {
         const root = readWorkflowToolBinding(spawned ? creation?.toolGrant : creation?.workflowReadmissionBinding ?? creation?.workflowToolBinding);
-        const recorded = !spawned && root && binding.agentStepStateId ? workflowAgentStepBinding(root, binding.agentStepStateId) : root;
+        const stateId = binding.agentStepStateId;
+        const recorded = !root || spawned ? root : visit ? workflowAgentStepBinding(root, stateId ?? "")
+            : stateId ? savedAgentStepBinding(root, stateId) : root;
         if ((spawned && !recorded) || (recorded && canonicalJson(recorded) !== canonicalJson(JSON.parse(JSON.stringify(binding))))) {
             throw new WorkflowToolAuthorityError("Workflow tool binding changed.");
         }
@@ -8998,7 +9005,7 @@ export class SessionManager {
             || !node || node.state !== "pending") throw new WorkflowToolAuthorityError("Workflow agent visit is no longer available.");
         const scoped = workflowAgentStepBinding(binding, node.nodeId);
         try {
-            const snapshot = await this.authorizeWorkflowTools(context.workflowSessionId, scoped, undefined, true, false, sessionId);
+            const snapshot = await this.authorizeWorkflowTools(context.workflowSessionId, scoped, undefined, true, false, sessionId, undefined, true);
             // A removed export cannot reach a handler. Detect that loss before constructing the visit's tool list.
             for (const grant of scoped.tools) {
                 const sourceId = scoped.toolSources?.[grant.name];
@@ -9021,7 +9028,7 @@ export class SessionManager {
     }
 
     private async authorizeWorkflowTools(sessionId: string, binding: WorkflowToolBinding, tool?: string, load = true, spawned = false,
-        handleId = sessionId, onAdmissionRow?: (row: NonNullable<Awaited<ReturnType<SessionCatalog["getSession"]>>>) => void)
+        handleId = sessionId, onAdmissionRow?: (row: NonNullable<Awaited<ReturnType<SessionCatalog["getSession"]>>>) => void, visit = false)
         : Promise<WorkflowCapabilitySnapshot | null> {
         if (!this.sessionCatalog || binding.policy !== WORKFLOW_TOOL_POLICY) throw new WorkflowToolAuthorityError("Workflow tool policy is unavailable.");
         const [child, parent, creation] = await Promise.all([
@@ -9036,7 +9043,7 @@ export class SessionManager {
         const owner = (handleId !== sessionId || onAdmissionRow) && child.owner ? child.owner
             : await resolveEffectiveSpawnOwner(id => this.sessionCatalog!.getSession(id), sessionId);
         if (owner?.provider !== binding.owner.provider || owner?.subject !== binding.owner.subject) throw new WorkflowToolAuthorityError("Workflow owner changed.");
-        this.checkRecordedWorkflowBinding(creation, binding, spawned);
+        this.checkRecordedWorkflowBinding(creation, binding, spawned, visit);
         if (!spawned && binding.config.boundAgentSource === "deployment" && binding.config.boundAgentName) {
             let copy: AgentCopyEntry | undefined;
             try { copy = resolveBoundAgentCopy(this.workerDefaults, binding.config, agentOwnerKey(owner)); }
@@ -9060,7 +9067,7 @@ export class SessionManager {
         }
         const retained = creation?.workflowToolLabels as WorkflowToolLabels | undefined;
         const snapshot = await this.cachedWorkflowSnapshot(handleId, binding, creation, load);
-        if (snapshot && load && !binding.agentStepStateId && this.sessionCatalog.saveWorkflowToolLabels
+        if (snapshot && load && !visit && !binding.agentStepStateId && this.sessionCatalog.saveWorkflowToolLabels
             && (Object.keys(snapshot.labels.packagePins).some(id => !binding.packagePins?.[id] && !retained?.packagePins[id])
                 || Object.keys(snapshot.labels.toolSources).some(name => !binding.toolSources?.[name] && !retained?.toolSources[name]))) {
             snapshot.labels = await this.sessionCatalog.saveWorkflowToolLabels(sessionId, binding, snapshot.labels);

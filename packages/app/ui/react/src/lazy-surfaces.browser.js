@@ -63,7 +63,9 @@ const RemoteMotdAdminPanel = React.lazy(() => import("./motd.js").then((m) => ({
 const RemoteFeatureFlagsPanel = React.lazy(() => import("./feature-flags-panel.js").then((m) => ({ default: m.FeatureFlagsPanel })));
 const RemoteAdminAddPackageDialog = React.lazy(() => import("./admin-package-panes.js").then((m) => ({ default: m.AdminAddPackageDialog })));
 const RemoteAdminPackageDetailPane = React.lazy(() => import("./admin-package-panes.js").then((m) => ({ default: m.AdminPackageDetailPane })));
+const RemoteAdminPackageWorkspacePane = React.lazy(() => import("./admin-package-panes.js").then((m) => ({ default: m.AdminPackageWorkspacePane })));
 const RemoteAdminWorkersPane = React.lazy(() => import("./admin-package-panes.js").then((m) => ({ default: m.AdminWorkersPane })));
+const RemoteAdminModelProvidersSection = React.lazy(() => import("./admin-model-providers.js").then((m) => ({ default: m.AdminModelProvidersSection })));
 const RemoteAdminToolsSandboxesPane = React.lazy(() => import("./tools-sandbox-admin.js").then((m) => ({ default: m.AdminToolsSandboxesPane })));
 const RemoteSandboxTabPanel = React.lazy(() => import("./tools-sandbox-picker.js").then((m) => ({ default: m.SandboxTabPanel })));
 const RemoteSessionSandboxSection = React.lazy(() => import("./tools-sandbox-restart.js").then((m) => ({ default: m.SessionSandboxSection })));
@@ -73,6 +75,9 @@ const RemoteProviderDayChart = React.lazy(() => import("./provider-budget-detail
 const RemoteProviderSystemSpend = React.lazy(() => import("./provider-budget-detail.js").then((m) => ({ default: m.ProviderSystemSpend })));
 const RemoteProviderBudgetView = React.lazy(() => import("./provider-budget-view.js").then((m) => ({ default: m.ProviderBudgetView })));
 const RemoteWebhookPanel = React.lazy(() => import("./webhook-panel.js").then((m) => ({ default: m.WebhookPanel })));
+const RemoteBudgetSheet = React.lazy(() => import("./budget-sheet.js").then((m) => ({ default: m.BudgetSheet })));
+const RemoteSheetField = React.lazy(() => import("./budget-sheet.js").then((m) => ({ default: m.SheetField })));
+const RemoteNativeTaskCard = React.lazy(() => import("./native-task-card.js").then((m) => ({ default: m.NativeTaskCard })));
 
 export function WorkflowTab(props) {
     return React.createElement(
@@ -222,10 +227,50 @@ export function AdminPackageDetailPane(props) {
     );
 }
 
+export function AdminPackageWorkspacePane(props) {
+    return React.createElement(
+        LazySurfaceErrorBoundary,
+        { label: "Package workspace" },
+        React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteAdminPackageWorkspacePane, props)),
+    );
+}
+
 export function AdminWorkersPane(props) {
     return React.createElement(
         LazySurfaceErrorBoundary,
         { label: "Workers" },
         React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteAdminWorkersPane, props)),
+    );
+}
+
+export function BudgetSheet(props) {
+    return React.createElement(
+        LazySurfaceErrorBoundary,
+        { label: "Provider dialog" },
+        React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteBudgetSheet, props)),
+    );
+}
+
+export function SheetField(props) {
+    return React.createElement(
+        LazySurfaceErrorBoundary,
+        { label: "Provider field" },
+        React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteSheetField, props)),
+    );
+}
+
+export function NativeTaskCard(props) {
+    return React.createElement(
+        LazySurfaceErrorBoundary,
+        { label: "Native tasks" },
+        React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteNativeTaskCard, props)),
+    );
+}
+
+export function LazyAdminModelProvidersSection(props) {
+    return React.createElement(
+        LazySurfaceErrorBoundary,
+        { label: "Model Providers" },
+        React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteAdminModelProvidersSection, props)),
     );
 }

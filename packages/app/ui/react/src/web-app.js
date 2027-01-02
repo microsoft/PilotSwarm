@@ -5,13 +5,11 @@ import { ChatCallLine } from "./chat-call-line.js";
 import { chatActivityRunHeader } from "../../core/src/chat-activity.js";
 import React from "react";
 import { MotdOverlay } from "./motd-overlay.js";
-import { AdminAddPackageDialog, AdminPackageDetailPane, AdminToolsSandboxesPane, AdminWorkersPane, FeatureFlagsPanel, MotdAdminPanel, ProviderBudgetView, SessionSandboxSection, SandboxTabPanel, WebhookPanel, WorkflowTab, WorkspacePane } from "./lazy-surfaces.js";
+import { AdminAddPackageDialog, AdminPackageDetailPane, AdminPackageWorkspacePane, AdminToolsSandboxesPane, AdminWorkersPane, BudgetSheet, FeatureFlagsPanel, LazyAdminModelProvidersSection, MotdAdminPanel, NativeTaskCard, ProviderBudgetView, SessionSandboxSection, SandboxTabPanel, SheetField, WebhookPanel, WorkflowTab, WorkspacePane } from "./lazy-surfaces.js";
 import { Segmented } from "./segmented.js";
-import { BudgetSheet, SheetField } from "./budget-sheet.js";
 import { confirmAdminPackageDelete } from "./admin-package-delete.js";
 import { useMobileAdminNavigation, useMobileAdminOverlay } from "./mobile-admin-navigation.js";
 import { handleComposerFileDrop, handleImagePaste, hasFileDrag, partitionPromptFiles } from "./image-transfer.js";
-import { NativeTaskCard } from "./native-task-card.js";
 import { WorkflowToolButton } from "./workflow-tool-button.js";
 import {
     normalizeWorkflowPanelHeights, normalizeWorkflowPanelWidths, WORKFLOW_SIDE_TAB, selectWorkflowTabContext, workflowHighlightedSessionId, shownSidePaneTab,
@@ -167,7 +165,8 @@ const TOUCH_TOP_PULL_MAX_PX = 84;
 // momentum-scrolling (native flick glide), during which programmatic scrollTop
 // restores are suppressed so they don't kill the glide.
 const TOUCH_MOMENTUM_GRACE_MS = 700;
-const PROFILE_SETTINGS_POLL_MS = 5000;
+const PROFILE_SETTINGS_POLL_MS = 10_000;
+const PROFILE_SETTINGS_ERROR_RECHECK_MS = 5_000;
 const REASONING_EFFORT_LABELS = new Set(["low", "medium", "high", "xhigh"]);
 const LEGACY_BROWSER_PREFERENCE_STORAGE_KEYS = [
     "pilotswarm.theme",
@@ -1317,7 +1316,7 @@ function applyDocumentTheme(themeId, codeFont) {
     root.dataset.psTheme = theme.id;
 }
 
-function useMeasuredViewport(ref, suspended = false) {
+function useMeasuredViewport(ref, suspended = false, { trackHeight = true } = {}) {
     const [viewport, setViewport] = React.useState({ width: 0, height: 0 });
     // The measured element can be replaced: the Admin Console swaps the whole
     // workspace out and back in. Follow ref.current, or the observer stays on
@@ -1332,9 +1331,17 @@ function useMeasuredViewport(ref, suspended = false) {
         if (!element) return undefined;
 
         const update = () => {
-            setViewport({
-                width: element.clientWidth,
-                height: element.clientHeight,
+            const nextWidth = element.clientWidth;
+            const nextHeight = element.clientHeight;
+            const ignoreHeight = !trackHeight || nextWidth <= 600 || matchesMobileViewport();
+            setViewport((prev) => {
+                if (prev.width === nextWidth && (ignoreHeight || prev.height === nextHeight)) {
+                    return prev;
+                }
+                return {
+                    width: nextWidth,
+                    height: ignoreHeight ? prev.height : nextHeight,
+                };
             });
         };
 
@@ -1346,7 +1353,7 @@ function useMeasuredViewport(ref, suspended = false) {
             observer.disconnect();
             window.removeEventListener("resize", update);
         };
-    }, [element, suspended]);
+    }, [element, suspended, trackHeight]);
 
     return viewport;
 }
@@ -1709,7 +1716,7 @@ function useScrollSync(ref, lines, scrollOffset, scrollMode, paneKey, controller
     // first re-render, so flicks degrade to slow drags. While a touch gesture
     // or its momentum is in flight, the DOM is the source of truth and state
     // echoes of our own scroll dispatches must not snap the pane back.
-    const userScrollRef = React.useRef({ touching: false, lastUserScrollAt: 0, lastDispatchedOffset: null });
+    const userScrollRef = React.useRef({ touching: false, lastUserScrollAt: 0, lastDispatchedOffset: null, prevScrollTop: 0 });
     const viewportSizeRef = React.useRef({ width: null, height: null });
     const [viewportRevision, setViewportRevision] = React.useState(0);
 
@@ -1871,6 +1878,7 @@ function useScrollSync(ref, lines, scrollOffset, scrollMode, paneKey, controller
         ) {
             previousViewportStateRef.current = { sessionId: activeSessionId, scrollMode, scrollOffset };
             previousContentRef.current = { firstLine, lastLine, scrollHeight: node.scrollHeight, clientWidth: node.clientWidth };
+            userScrollRef.current.prevScrollTop = node.scrollTop;
             return;
         }
         const activeAnchor = restorePendingAnchor
@@ -1944,6 +1952,7 @@ function useScrollSync(ref, lines, scrollOffset, scrollMode, paneKey, controller
             scrollOffset,
         };
         previousContentRef.current = { firstLine, lastLine, scrollHeight: node.scrollHeight, clientWidth: node.clientWidth };
+        userScrollRef.current.prevScrollTop = node.scrollTop;
     }, [normalizedLines, ref, scrollMode, scrollOffset, stickyBottom, viewportRevision, tailRevision, historySessionId, paneKey, controller]);
 
     const dispatchScrollOffset = useFrameCoalescedCallback((offset) => {
@@ -1983,8 +1992,6 @@ function useScrollSync(ref, lines, scrollOffset, scrollMode, paneKey, controller
             }
             programmaticScrollRef.current = null;
         }
-        userScrollRef.current.lastUserScrollAt = typeof performance !== "undefined" ? performance.now() : Date.now();
-        pendingMountAnchorRef.current = null;
         const maxScroll = Math.max(0, node.scrollHeight - node.clientHeight);
         // When the pane has no scrollable content (transient loading state
         // that briefly collapses the body to one line), the browser auto-
@@ -1994,7 +2001,21 @@ function useScrollSync(ref, lines, scrollOffset, scrollMode, paneKey, controller
         // the desired scroll position from preserved state.
         if (maxScroll <= 0) return;
         if (stickyBottom && typeof controller.updatePaneScrollFromViewport === "function") {
-            const atBottom = isScrollViewportAtBottom(node);
+            const rawAtBottom = isScrollViewportAtBottom(node);
+            const prevTop = userScrollRef.current.prevScrollTop || 0;
+            // While following the bottom, a scroll event where scrollTop did not
+            // move upward comes from content growth or composer height shrink
+            // before ResizeObserver/useLayoutEffect re-pins — never unpin on it.
+            // Advance prevScrollTop only on downward growth so slow sub-pixel
+            // upward drags accumulate past 1px and unpin cleanly.
+            if (scrollMode === "bottom" && !rawAtBottom && node.scrollTop >= prevTop - 1) {
+                if (node.scrollTop > prevTop) userScrollRef.current.prevScrollTop = node.scrollTop;
+                return;
+            }
+            userScrollRef.current.prevScrollTop = node.scrollTop;
+            userScrollRef.current.lastUserScrollAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+            pendingMountAnchorRef.current = null;
+            const atBottom = rawAtBottom;
             const rowOffset = Math.max(0, node.scrollTop) / SCROLL_ROW_HEIGHT;
             userScrollRef.current.lastDispatchedOffset = rowOffset;
             controller.updatePaneScrollFromViewport(
@@ -2019,6 +2040,8 @@ function useScrollSync(ref, lines, scrollOffset, scrollMode, paneKey, controller
             return;
         }
 
+        userScrollRef.current.lastUserScrollAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+        pendingMountAnchorRef.current = null;
         const pixels = scrollMode === "bottom"
             ? Math.max(0, maxScroll - node.scrollTop)
             : Math.max(0, node.scrollTop);
@@ -2085,15 +2108,44 @@ function useScrollSync(ref, lines, scrollOffset, scrollMode, paneKey, controller
     // A downward pull that starts while the pane is at (or near) the top fires
     // the same top-history intent, once per gesture.
     const touchPullRef = React.useRef({ startY: null, lastY: null, distance: 0 });
+    const onTouchMove = React.useCallback((event) => {
+        const pull = touchPullRef.current;
+        // Fast bailout BEFORE nestedViewportCanScroll (which calls getComputedStyle
+        // up the DOM tree): 99% of scrolls start away from scrollTop === 0.
+        if (pull.startY == null && !historyScrollRef.current) return;
+        const node = ref.current;
+        if (!node || paneKey !== "chat" || event.touches?.length !== 1) return;
+        const y = event.touches[0].clientY;
+        const deltaY = pull.lastY == null ? 0 : pull.lastY - y;
+        pull.lastY = y;
+        if (nestedViewportCanScroll(node, event.target, deltaY)) {
+            // Movement within a box must not accumulate into a history pull.
+            if (pull.startY != null) pull.startY = y;
+            pull.distance = 0;
+            setTopPullDistance(0);
+            return;
+        }
+        if (historyScrollRef.current) {
+            historyScrollRef.current.releaseAt = performance.now() + HISTORY_SCROLL_GESTURE_GAP_MS;
+            event.preventDefault();
+            return;
+        }
+        if (pull.startY == null) return;
+        if (node.scrollTop > PROGRAMMATIC_SCROLL_TOLERANCE_PX) return;
+        pull.distance = Math.min(TOUCH_TOP_PULL_MAX_PX, Math.max(0, y - pull.startY));
+        setTopPullDistance(pull.distance);
+        if (pull.distance > 0) event.preventDefault();
+    }, [paneKey, ref]);
     const onTouchStart = React.useCallback((event) => {
         userScrollRef.current.touching = true;
         pendingMountAnchorRef.current = null;
         if (historyScrollRef.current?.applied) historyScrollRef.current = null;
         const node = ref.current;
+        const startY = event.touches?.length === 1 && historyPullEnabled && loadingHistorySessionId !== historySessionId
+            && paneKey === "chat" && node?.scrollTop <= PROGRAMMATIC_SCROLL_TOLERANCE_PX
+            ? event.touches?.[0]?.clientY ?? null : null;
         touchPullRef.current = {
-            startY: event.touches?.length === 1 && historyPullEnabled && loadingHistorySessionId !== historySessionId
-                && paneKey === "chat" && node?.scrollTop <= PROGRAMMATIC_SCROLL_TOLERANCE_PX
-                ? event.touches?.[0]?.clientY ?? null : null,
+            startY,
             lastY: event.touches?.[0]?.clientY ?? null,
             distance: 0,
         };
@@ -2117,44 +2169,23 @@ function useScrollSync(ref, lines, scrollOffset, scrollMode, paneKey, controller
         touchPullRef.current = { startY: null, lastY: null, distance: 0 };
         setTopPullDistance(0);
     }, []);
-    const onTouchMove = React.useCallback((event) => {
-        const node = ref.current;
-        const pull = touchPullRef.current;
-        if (!node || paneKey !== "chat" || event.touches?.length !== 1) return;
-        const y = event.touches[0].clientY;
-        const deltaY = pull.lastY == null ? 0 : pull.lastY - y;
-        pull.lastY = y;
-        if (nestedViewportCanScroll(node, event.target, deltaY)) {
-            // Movement within a box must not accumulate into a history pull.
-            if (pull.startY != null) pull.startY = y;
-            pull.distance = 0;
-            setTopPullDistance(0);
-            return;
-        }
-        if (historyScrollRef.current) {
-            historyScrollRef.current.releaseAt = performance.now() + HISTORY_SCROLL_GESTURE_GAP_MS;
-            event.preventDefault();
-            return;
-        }
-        if (pull.startY == null) return;
-        if (node.scrollTop > PROGRAMMATIC_SCROLL_TOLERANCE_PX) return;
-        pull.distance = Math.min(TOUCH_TOP_PULL_MAX_PX, Math.max(0, y - pull.startY));
-        setTopPullDistance(pull.distance);
-        if (pull.distance > 0) event.preventDefault();
-    }, [paneKey, ref]);
 
     React.useEffect(() => {
         const node = ref.current;
-        if (!node) return;
-        // React's delegated wheel/touch listeners are passive. These must be
-        // cancellable so one in-flight gesture cannot consume the new page.
+        if (!node) return undefined;
+        // Only the chat pane with older history uses wheel/touch pull-to-history;
+        // Inspector, Activity, and SessionDetailBox stay fully passive. Keep
+        // touchmove pre-attached while chat history pull is enabled so iOS
+        // WebKit commits the cancellable touch region before touchstart
+        // (WebKit Bug 185656).
+        if (paneKey !== "chat" || !historyPullEnabled) return undefined;
         node.addEventListener("wheel", onWheel, { passive: false });
         node.addEventListener("touchmove", onTouchMove, { passive: false });
         return () => {
             node.removeEventListener("wheel", onWheel);
             node.removeEventListener("touchmove", onTouchMove);
         };
-    }, [ref, onWheel, onTouchMove]);
+    }, [ref, paneKey, historyPullEnabled, onWheel, onTouchMove]);
 
     return { normalizedLines, onScroll, onTouchStart, onTouchEnd, onTouchCancel,
         topPullDistance, loadingOlderHistory: loadingHistorySessionId === historySessionId };
@@ -2238,8 +2269,9 @@ function Runs({ runs, theme }) {
                 }, text)
                 : React.createElement("span", {
                     key: index,
-                    className: run?.role === "streamingCaret" ? "ps-streaming-caret" : undefined,
-                    style,
+                    className: run?.className || (run?.role === "streamingCaret" ? "ps-streaming-caret" : undefined),
+                    title: run?.title || undefined,
+                    style: run?.noColor ? undefined : style,
                 }, text);
         }),
     );
@@ -2265,7 +2297,7 @@ function SystemNoticeLine({ line, theme }) {
 }
 
 
-function ChatActivityRun({ calls }) {
+const ChatActivityRun = React.memo(function ChatActivityRun({ calls }) {
     const latest = calls[calls.length - 1] || {};
     // The header's words (ui/core chat-activity.js): a failed state never sits beside the name of a call that succeeded;
     // a group with a failed call says "N of M failed" and names them. The group itself reads failed only when its latest
@@ -2320,7 +2352,7 @@ function ChatActivityRun({ calls }) {
     }, calls.map((call) => React.createElement(ChatCallLine, { key: call.callKey, line: call }))),
     React.createElement("div", { className: "ps-activity-run-footer" },
         `Showing ${calls.length} ${calls.length === 1 ? "entry" : "entries"} · Scroll for earlier activity`));
-}
+});
 
 /**
  * A canvas action is a button press inside the drawn page, not something the
@@ -4799,16 +4831,66 @@ const AssistantPreviewCard = React.memo(function AssistantPreviewCard({ line, th
     const viewportRef = React.useRef(null);
     const contentRef = React.useRef(null);
     const followRef = React.useRef(true);
-    const snapshotRef = React.useRef(null);
     const expanded = open || line.final;
+    const previewIdentity = `${line.sessionId || ""}\u0000${line.id || line.turnId || line.liveId || ""}`;
+    const [renderedSnapshot, setRenderedSnapshot] = React.useState(() => (expanded ? line : null));
+    const latestLineRef = React.useRef(line);
+    latestLineRef.current = line;
+    const liveTimerRef = React.useRef(null);
+    const lastCommitAtRef = React.useRef(0);
+    const prevExpandedRef = React.useRef(expanded);
+    const prevIdentityRef = React.useRef(previewIdentity);
     React.useLayoutEffect(() => {
         // A live preview can become a saved update in the same card.
         if (line.text === "Agent update") setOpen(true);
     }, [line.text]);
-    // Keep already-mounted markdown/disclosures when closed, but don't parse
-    // new hidden deltas. Reopening catches up in a single render.
-    if (expanded) snapshotRef.current = line;
-    const snapshot = snapshotRef.current;
+    // Keep already-mounted markdown/disclosures when closed, and coalesce
+    // rapid live-streaming deltas to ~60ms while open so parseMarkdownLines
+    // does not re-parse the full body on every token. Final/non-live states,
+    // card reopen, and identity changes flush immediately with zero delay.
+    React.useEffect(() => {
+        const reopened = !prevExpandedRef.current && expanded;
+        const identityChanged = prevIdentityRef.current !== previewIdentity;
+        prevExpandedRef.current = expanded;
+        prevIdentityRef.current = previewIdentity;
+        if (!expanded) {
+            if (liveTimerRef.current) {
+                clearTimeout(liveTimerRef.current);
+                liveTimerRef.current = null;
+            }
+            if (identityChanged) setRenderedSnapshot(null);
+            return undefined;
+        }
+        const now = Date.now();
+        if (line.final || !line.isLive || reopened || identityChanged || !renderedSnapshot || now - lastCommitAtRef.current >= 60) {
+            if (liveTimerRef.current) {
+                clearTimeout(liveTimerRef.current);
+                liveTimerRef.current = null;
+            }
+            lastCommitAtRef.current = now;
+            setRenderedSnapshot(line);
+            return undefined;
+        }
+        if (!liveTimerRef.current) {
+            const remaining = Math.max(0, 60 - (now - lastCommitAtRef.current));
+            liveTimerRef.current = setTimeout(() => {
+                liveTimerRef.current = null;
+                lastCommitAtRef.current = Date.now();
+                setRenderedSnapshot(latestLineRef.current);
+            }, remaining);
+        }
+        return undefined;
+    }, [expanded, line, previewIdentity]);
+    React.useEffect(() => () => {
+        if (liveTimerRef.current) {
+            clearTimeout(liveTimerRef.current);
+            liveTimerRef.current = null;
+        }
+    }, []);
+    const immediateCatchUp = (expanded && !prevExpandedRef.current) || prevIdentityRef.current !== previewIdentity;
+    const snapshot = expanded
+        ? ((line.final || !line.isLive || immediateCatchUp) ? line : (renderedSnapshot ?? line))
+        : (prevIdentityRef.current !== previewIdentity ? null : renderedSnapshot);
 
     React.useEffect(() => {
         if (line.final || revealed) return undefined;
@@ -4933,6 +5015,28 @@ const TurnControlItem = React.memo(function TurnControlItem({ control, theme }) 
         badge,
         control.reason ? React.createElement("span", { className: "ps-control-note" }, control.reason) : null);
     }
+    const steerDelivered = outcome === "delivered" || outcome === "carried_ran";
+    const steerPendingOrCarried = outcome === "pending" || outcome === "carried";
+    const hideOutcomeText = outcome === "pending" || steerDelivered;
+    const steerGlyphText = steerDelivered ? "✓✓" : steerPendingOrCarried ? "✓" : "⊘";
+    const steerGlyphColor = steerDelivered || steerPendingOrCarried ? "green" : (control.color || "yellow");
+    const steerGlyphTitle = steerDelivered
+        ? "Steer delivered to LLM"
+        : outcome === "pending"
+            ? "Steer accepted — waiting for next model step"
+            : outcome === "carried"
+                ? "Steer carried — runs next"
+                : (control.label || outcome);
+    const rawTime = control.time ? String(control.time).trim() : "";
+    const bracketedTime = rawTime
+        ? (rawTime.startsWith("[") ? rawTime : `[${rawTime}]`)
+        : "";
+    const steerBadge = React.createElement("span", {
+        className: `ps-control-badge is-${outcome}${hideOutcomeText ? " is-sr-only" : ""}`,
+        "data-testid": "control-outcome-badge",
+        "data-outcome": outcome,
+        style: hideOutcomeText ? undefined : { color: resolveColor(theme, control.color) },
+    }, control.label || outcome);
     return React.createElement("div", {
         className: "ps-control-item is-steer",
         "data-testid": "control-steer",
@@ -4941,12 +5045,109 @@ const TurnControlItem = React.memo(function TurnControlItem({ control, theme }) 
         "data-outcome": outcome,
         "data-actor-kind": control.actorKind,
     },
-    React.createElement("div", { className: "ps-control-header" },
-        time,
-        React.createElement("span", { className: "ps-control-speaker" }, control.speaker || "You"),
+    React.createElement("div", { className: "ps-control-body" },
+        bracketedTime ? React.createElement("span", { className: "ps-control-time" }, `${bracketedTime} `) : null,
+        React.createElement("span", {
+            className: `ps-control-steer-glyph${steerDelivered ? " is-delivered" : ""}`,
+            "data-testid": "control-steer-glyph",
+            title: steerGlyphTitle,
+            "aria-label": steerGlyphTitle,
+            style: { color: resolveColor(theme, steerGlyphColor) },
+        }, steerGlyphText),
+        " ",
+        React.createElement("span", {
+            className: "ps-control-speaker",
+            style: { color: resolveColor(theme, "userChatLabel") },
+        }, control.speaker || "You"),
+        " ",
         React.createElement("span", { className: "ps-control-kind" }, "steer"),
-        badge),
-    React.createElement("div", { className: "ps-control-text" }, control.text || ""));
+        React.createElement("span", {
+            className: "ps-control-colon",
+            style: { color: resolveColor(theme, "userChatLabel") },
+        }, ": "),
+        React.createElement("span", { className: "ps-control-text" }, control.text || ""),
+        hideOutcomeText ? steerBadge : React.createElement(React.Fragment, null, " ", steerBadge)));
+});
+
+const TranscriptCodeBlock = React.memo(function TranscriptCodeBlock({ block, theme }) {
+    const chatIsDiff = isDiffLanguage(block.language);
+    const chatCodeSection = React.createElement("section", {
+        className: `ps-md-code-block ps-chat-code-block${chatIsDiff ? " is-diff" : ""}`,
+    },
+        React.createElement("div", { className: "ps-md-code-header" }, block.language || "text"),
+        React.createElement("pre", { className: "ps-md-code-pre" },
+            React.createElement("code", null, chatIsDiff
+                ? renderDiffCode(block.content || "", theme)
+                : renderHighlightedCode(block.content || "", block.language, theme))));
+    if (isMermaidLanguage(block.language)) {
+        return React.createElement(MermaidDiagram, {
+            code: block.content || "",
+            theme,
+            fallback: chatCodeSection,
+        });
+    }
+    return chatCodeSection;
+});
+
+const TranscriptTableBlock = React.memo(function TranscriptTableBlock({ block, tableKey, theme }) {
+    const headerRows = block.headerRows || [];
+    const bodyRows = block.bodyRows || [];
+    const columnCount = Math.max(
+        1,
+        ...headerRows.map((row) => row.length),
+        ...bodyRows.map((row) => row.length),
+    );
+    const fitToWidth = columnCount <= 6;
+    // Default: rely on the browser's auto-table-layout under
+    // fit-content for short / uniform tables (best
+    // proportional sizing). When one column has long prose
+    // (Mechanism / Description / Notes), auto-layout squeezes
+    // the rigid columns; computeFitWidthColumnLayout picks a
+    // flex column and assigns explicit widths so the rigid
+    // columns stay at content-fit and the flex column wraps to
+    // absorb the remainder.
+    const layout = fitToWidth
+        ? computeFitWidthColumnLayout([...headerRows, ...bodyRows])
+        : null;
+    const hasFlexColumn = !!layout;
+    const flexIndex = layout ? layout.flexIndex : -1;
+    const cellClass = (cellIndex) => (cellIndex === flexIndex ? "is-flex-column" : null);
+    const columnLabels = buildTableColumnLabels(headerRows, columnCount);
+    const tableClass = `ps-chat-table${fitToWidth ? " is-fit-width" : ""}${hasFlexColumn ? " has-flex-column" : ""}`;
+    const wrapClass = `ps-chat-table-wrap${fitToWidth ? " is-fit-width" : ""}${hasFlexColumn ? " has-flex-column" : ""}`;
+    return React.createElement("div", {
+        className: wrapClass,
+    },
+        React.createElement("table", {
+            className: tableClass,
+            style: layout?.minWidth ? { "--ps-table-min-width": layout.minWidth } : undefined,
+        },
+            layout
+                ? React.createElement("colgroup", null,
+                    layout.widths.map((width, columnIndex) => React.createElement("col", {
+                        key: `col:${columnIndex}`,
+                        className: cellClass(columnIndex) || undefined,
+                        style: { width },
+                    })))
+                : null,
+            headerRows.length > 0
+                ? React.createElement("thead", null,
+                    headerRows.map((row, rowIndex) => React.createElement("tr", { key: `thead:${rowIndex}` },
+                        Array.from({ length: columnCount }, (_, cellIndex) => React.createElement("th", {
+                            key: `th:${rowIndex}:${cellIndex}`,
+                            className: cellClass(cellIndex) || undefined,
+                        },
+                            renderInlineMarkdown(row[cellIndex] || "", theme, `${tableKey}:head:${rowIndex}:${cellIndex}`))))))
+                : null,
+            React.createElement("tbody", null,
+                bodyRows.map((row, rowIndex) => React.createElement("tr", { key: `tbody:${rowIndex}` },
+                    Array.from({ length: columnCount }, (_, cellIndex) => React.createElement("td", {
+                        key: `td:${rowIndex}:${cellIndex}`,
+                        className: cellClass(cellIndex) || undefined,
+                        "data-label": columnLabels[cellIndex] || undefined,
+                    },
+                        React.createElement("span", { className: "ps-table-cell-value" },
+                            renderInlineMarkdown(row[cellIndex] || "", theme, `${tableKey}:${rowIndex}:${cellIndex}`)))))))));
 });
 
 // Renders parsed chat blocks; sentinel card blocks recurse through this list
@@ -5008,26 +5209,8 @@ const StructuredBlockList = React.memo(function StructuredBlockList({ blocks, th
             }
 
             if (block.type === "code") {
-                const chatIsDiff = isDiffLanguage(block.language);
                 const codeKey = block.key || `code:${index}`;
-                const chatCodeSection = React.createElement("section", {
-                    key: codeKey,
-                    className: `ps-md-code-block ps-chat-code-block${chatIsDiff ? " is-diff" : ""}`,
-                },
-                    React.createElement("div", { className: "ps-md-code-header" }, block.language || "text"),
-                    React.createElement("pre", { className: "ps-md-code-pre" },
-                        React.createElement("code", null, chatIsDiff
-                            ? renderDiffCode(block.content || "", theme)
-                            : renderHighlightedCode(block.content || "", block.language, theme))));
-                if (isMermaidLanguage(block.language)) {
-                    return React.createElement(MermaidDiagram, {
-                        key: codeKey,
-                        code: block.content || "",
-                        theme,
-                        fallback: chatCodeSection,
-                    });
-                }
-                return chatCodeSection;
+                return React.createElement(TranscriptCodeBlock, { key: codeKey, block, theme });
             }
 
             if (block.type === "card") {
@@ -5051,65 +5234,7 @@ const StructuredBlockList = React.memo(function StructuredBlockList({ blocks, th
 
             if (block.type === "table") {
                 const tableKey = block.key || `table:${index}`;
-                const headerRows = block.headerRows || [];
-                const bodyRows = block.bodyRows || [];
-                const columnCount = Math.max(
-                    1,
-                    ...headerRows.map((row) => row.length),
-                    ...bodyRows.map((row) => row.length),
-                );
-                const fitToWidth = columnCount <= 6;
-                // Default: rely on the browser's auto-table-layout under
-                // fit-content for short / uniform tables (best
-                // proportional sizing). When one column has long prose
-                // (Mechanism / Description / Notes), auto-layout squeezes
-                // the rigid columns; computeFitWidthColumnLayout picks a
-                // flex column and assigns explicit widths so the rigid
-                // columns stay at content-fit and the flex column wraps to
-                // absorb the remainder.
-                const layout = fitToWidth
-                    ? computeFitWidthColumnLayout([...headerRows, ...bodyRows])
-                    : null;
-                const hasFlexColumn = !!layout;
-                const flexIndex = layout ? layout.flexIndex : -1;
-                const cellClass = (cellIndex) => (cellIndex === flexIndex ? "is-flex-column" : null);
-                const columnLabels = buildTableColumnLabels(headerRows, columnCount);
-                const tableClass = `ps-chat-table${fitToWidth ? " is-fit-width" : ""}${hasFlexColumn ? " has-flex-column" : ""}`;
-                const wrapClass = `ps-chat-table-wrap${fitToWidth ? " is-fit-width" : ""}${hasFlexColumn ? " has-flex-column" : ""}`;
-                return React.createElement("div", {
-                    key: tableKey,
-                    className: wrapClass,
-                },
-                    React.createElement("table", {
-                        className: tableClass,
-                        style: layout?.minWidth ? { "--ps-table-min-width": layout.minWidth } : undefined,
-                    },
-                        layout
-                            ? React.createElement("colgroup", null,
-                                layout.widths.map((width, columnIndex) => React.createElement("col", {
-                                    key: `col:${columnIndex}`,
-                                    className: cellClass(columnIndex) || undefined,
-                                    style: { width },
-                                })))
-                            : null,
-                        headerRows.length > 0
-                            ? React.createElement("thead", null,
-                                headerRows.map((row, rowIndex) => React.createElement("tr", { key: `thead:${rowIndex}` },
-                                    Array.from({ length: columnCount }, (_, cellIndex) => React.createElement("th", {
-                                        key: `th:${rowIndex}:${cellIndex}`,
-                                        className: cellClass(cellIndex) || undefined,
-                                    },
-                                        renderInlineMarkdown(row[cellIndex] || "", theme, `${tableKey}:head:${rowIndex}:${cellIndex}`))))))
-                            : null,
-                        React.createElement("tbody", null,
-                            bodyRows.map((row, rowIndex) => React.createElement("tr", { key: `tbody:${rowIndex}` },
-                                Array.from({ length: columnCount }, (_, cellIndex) => React.createElement("td", {
-                                    key: `td:${rowIndex}:${cellIndex}`,
-                                    className: cellClass(cellIndex) || undefined,
-                                    "data-label": columnLabels[cellIndex] || undefined,
-                                },
-                                    React.createElement("span", { className: "ps-table-cell-value" },
-                                        renderInlineMarkdown(row[cellIndex] || "", theme, `${tableKey}:${rowIndex}:${cellIndex}`)))))))));
+                return React.createElement(TranscriptTableBlock, { key: tableKey, block, tableKey, theme });
             }
 
             return React.createElement(Line, { key: block.key || `line:${index}`, line: block.line, theme });
@@ -5314,7 +5439,7 @@ function focusRegionForPaneKey(paneKey, override = null) {
     return PANE_KEY_FOCUS_REGIONS[String(paneKey || "")] || null;
 }
 
-function ScrollLinesPanel({ title, titleRight = null, color, focused, actions, lines, blocks = null, scrollTail = null, scrollTailKey = "", stickyLines = [], bottomStickyTop = null, bottomStickyLines = [], bottomStickyFooter = null, reserveBottomSticky = false, scrollOffset = 0, scrollMode = "top", paneKey, controller, className = "", panelClassName = "", topContent = null, bottomContent = null, structuredBlocks = false, stickyBottom = false, historyPullEnabled = false, historySessionId = null, renderBody = null, focusRegion = null, panelRef = null, ariaLive = null, dataSessionId = null }) {
+function ScrollLinesPanel({ title, titleRight = null, color, focused, actions, lines, blocks = null, scrollTail = null, scrollTailKey = "", jumpBadgeCount = 0, stickyLines = [], bottomStickyTop = null, bottomStickyLines = [], bottomStickyFooter = null, reserveBottomSticky = false, scrollOffset = 0, scrollMode = "top", paneKey, controller, className = "", panelClassName = "", topContent = null, bottomContent = null, structuredBlocks = false, stickyBottom = false, historyPullEnabled = false, historySessionId = null, renderBody = null, focusRegion = null, panelRef = null, ariaLive = null, dataSessionId = null }) {
     const themeId = useControllerSelector(controller, (state) => state.ui.themeId);
     const theme = getTheme(themeId);
     const ref = React.useRef(null);
@@ -5391,24 +5516,50 @@ function ScrollLinesPanel({ title, titleRight = null, color, focused, actions, l
     // (scrolled up). With content that fits, neither fades — the first and
     // last lines stay crisp.
     const [scrollShadow, setScrollShadow] = React.useState({ up: false, down: false });
+    const scrollShadowRafRef = React.useRef(0);
     const updateScrollShadow = React.useCallback((el) => {
         if (!el) return;
-        const up = el.scrollHeight - el.scrollTop - el.clientHeight > 4;
-        const down = el.scrollTop > 4;
+        let up = el.scrollHeight - el.scrollTop - el.clientHeight > 4;
+        if (up) {
+            const last = el.lastElementChild;
+            if (!last || last.getBoundingClientRect().bottom <= el.getBoundingClientRect().bottom + 1) {
+                up = false;
+            }
+        }
+        let down = el.scrollTop > 4;
+        if (down) {
+            const first = el.firstElementChild;
+            if (!first || first.getBoundingClientRect().top >= el.getBoundingClientRect().top - 1) {
+                down = false;
+            }
+        }
         setScrollShadow((cur) => (cur.up === up && cur.down === down ? cur : { up, down }));
+    }, []);
+    const scheduleScrollShadow = React.useCallback((el) => {
+        if (!el || scrollShadowRafRef.current) return;
+        scrollShadowRafRef.current = window.requestAnimationFrame(() => {
+            scrollShadowRafRef.current = 0;
+            updateScrollShadow(ref.current || el);
+        });
+    }, [ref, updateScrollShadow]);
+    React.useEffect(() => () => {
+        if (scrollShadowRafRef.current) {
+            window.cancelAnimationFrame(scrollShadowRafRef.current);
+            scrollShadowRafRef.current = 0;
+        }
     }, []);
     const handleBodyScroll = React.useCallback((event) => {
         onScroll();
-        updateScrollShadow(event.currentTarget);
+        scheduleScrollShadow(event.currentTarget);
         if (!preserveHorizontalScroll || syncingHorizontalRef.current) return;
         syncScrollLeft(event.currentTarget, stickyRef.current);
-    }, [onScroll, preserveHorizontalScroll, syncScrollLeft, updateScrollShadow]);
+    }, [onScroll, preserveHorizontalScroll, syncScrollLeft, scheduleScrollShadow]);
     // Re-read the shadow state when the CONTENT changes, not on every render:
     // reading scrollHeight is a forced layout, and with no dependency list
     // this ran on each keystroke's re-render of the pane.
     React.useEffect(() => {
         updateScrollShadow(ref.current);
-    }, [updateScrollShadow, normalizedLines, normalizedBottomSticky, normalizedSticky]);
+    }, [updateScrollShadow, normalizedLines, normalizedBottomSticky, normalizedSticky, scrollOffset, scrollMode, scrollTailKey]);
     // A column drag or a window resize changes clientHeight with no new
     // content; the shadow has to follow that too.
     React.useEffect(() => {
@@ -5423,6 +5574,28 @@ function ScrollLinesPanel({ title, titleRight = null, color, focused, actions, l
         if (!preserveHorizontalScroll || syncingHorizontalRef.current) return;
         syncScrollLeft(event.currentTarget, ref.current);
     }, [preserveHorizontalScroll, syncScrollLeft]);
+
+    const jumpToLatest = React.useCallback(() => {
+        const node = ref.current;
+        if (paneKey && controller) {
+            if (paneKey === "chat") {
+                const sid = historySessionId || controller.getState?.()?.sessions?.activeSessionId;
+                if (sid) controller.setChatScrollAnchor?.(sid, null);
+            }
+            if (typeof controller.applyPaneVisualScrollOffset === "function") {
+                controller.applyPaneVisualScrollOffset(paneKey, Number.MAX_SAFE_INTEGER, { followBottom: true });
+            } else {
+                controller.dispatch?.({ type: "ui/followBottom", pane: paneKey, followBottom: true });
+                controller.dispatch?.({ type: "ui/scroll", pane: paneKey, offset: 0 });
+            }
+        }
+        if (node) {
+            node.scrollTop = Math.max(0, node.scrollHeight - node.clientHeight);
+            updateScrollShadow(node);
+        }
+    }, [controller, historySessionId, paneKey, ref, updateScrollShadow]);
+
+    const jumpLabel = jumpBadgeCount > 0 ? `Jump to latest (${jumpBadgeCount} queued)` : "Jump to latest";
 
     return React.createElement(Panel, { title, titleRight, color, focused, actions, theme, className: panelClassName },
         typeof topContent === "function" ? topContent({ topPullDistance, loadingOlderHistory }) : topContent,
@@ -5445,6 +5618,32 @@ function ScrollLinesPanel({ title, titleRight = null, color, focused, actions, l
                 : normalizedLines.map((line, index) => React.createElement(Line, { key: `line:${index}`, line, theme })),
             scrollTail,
         ),
+        stickyBottom && scrollShadow.up
+            ? React.createElement("div", { className: "ps-scroll-jump-anchor" },
+                React.createElement("button", {
+                    type: "button",
+                    className: "ps-jump-latest-btn",
+                    "data-testid": "jump-to-latest",
+                    title: jumpLabel,
+                    "aria-label": jumpLabel,
+                    onMouseDown: (event) => event.preventDefault(),
+                    onClick: jumpToLatest,
+                },
+                    React.createElement("svg", {
+                        viewBox: "0 0 24 24",
+                        fill: "none",
+                        stroke: "currentColor",
+                        strokeWidth: "2.2",
+                        strokeLinecap: "round",
+                        strokeLinejoin: "round",
+                        "aria-hidden": "true",
+                    },
+                        React.createElement("path", { d: "M12 5v14" }),
+                        React.createElement("path", { d: "m19 12-7 7-7-7" })),
+                    jumpBadgeCount > 0
+                        ? React.createElement("span", { className: "ps-jump-latest-badge", "aria-hidden": "true" }, String(jumpBadgeCount))
+                        : null))
+            : null,
         (bottomStickyTop || bottomStickyFooter || normalizedBottomSticky.length > 0 || reserveBottomSticky)
             ? React.createElement("div", {
                 className: `ps-panel-bottom-sticky${reserveBottomSticky ? " is-reserved" : ""}`,
@@ -6220,6 +6419,19 @@ function SessionRowContent({ row, theme, structured = false, showInlineDetail = 
  * Sized for lists of tens of rows: the comparison is far cheaper than the
  * reconciliation it avoids.
  */
+function useStableArray(value) {
+    const ref = React.useRef(value);
+    const prev = ref.current;
+    if (prev !== value) {
+        const same = Array.isArray(prev)
+            && Array.isArray(value)
+            && prev.length === value.length
+            && prev.every((item, index) => Object.is(item, value[index]));
+        if (!same) ref.current = value;
+    }
+    return ref.current;
+}
+
 function useStableValue(value) {
     const ref = React.useRef(value);
     const previousJson = React.useRef(null);
@@ -6435,8 +6647,8 @@ function SessionPane({ controller, actions = null, panelClassName = "", structur
         budget: { paused: viewState.budgetPaused },
         agentTitles: viewState.agentTitles,
     }), [viewState.activeSessionId, viewState.workflowRowId, viewState.selectedTerminatedRowId, viewState.workflowViews, viewState.sessionDefinitions, viewState.auth, viewState.branding, viewState.budgetPaused, viewState.canvasBySessionId, viewState.canvasPrefs, viewState.connectionMode, viewState.filterQuery, viewState.listDeselected, viewState.ownerFilter, viewState.pinnedIds, viewState.manualOrder, viewState.sortMode, viewState.sortSnapshot, viewState.selectedIds, viewState.selectMode, viewState.sessionsById, viewState.sessionsFlat, viewState.agentTitles]);
-    // Hold the previous rows when a poll produced identical output.
-    const rows = useStableValue(computedRows);
+    // Hold the previous rows array reference when every row view-model kept its identity.
+    const rows = useStableArray(computedRows);
     const searchScrollRef = React.useRef({ top: 0, left: 0, restore: false });
     const searchEnvRef = React.useRef(null);
     searchEnvRef.current = {
@@ -6474,7 +6686,7 @@ function SessionPane({ controller, actions = null, panelClassName = "", structur
         dialog.showModal();
         dialog.querySelector("input")?.focus({ preventScroll: true });
         viewport?.addEventListener("resize", resize);
-        viewport?.addEventListener("scroll", resize);
+        viewport?.addEventListener("scroll", resize, { passive: true });
         window.addEventListener("resize", resize);
         return () => {
             viewport?.removeEventListener("resize", resize);
@@ -8375,24 +8587,76 @@ function HistoryLoadIndicator({ loading, manual, pullDistance, onManualLoad }) {
             : React.createElement("span", { className: "ps-history-label" }, label));
 }
 
+function QueuedSteerMicroGlyph() {
+    return React.createElement("svg", {
+        viewBox: "0 0 24 24", fill: "none", stroke: "currentColor",
+        strokeWidth: "2", strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true",
+    },
+    React.createElement("path", { d: "M9 10H5a4 4 0 0 0 0 8h11" }),
+    React.createElement("path", { d: "m13 15 3 3-3 3" }));
+}
+
+function QueuedCancelMicroGlyph() {
+    return React.createElement("svg", {
+        viewBox: "0 0 24 24", fill: "none", stroke: "currentColor",
+        strokeWidth: "2", strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true",
+    },
+    React.createElement("path", { d: "M18 6 6 18" }),
+    React.createElement("path", { d: "m6 6 12 12" }));
+}
+
 /**
- * The queued-prompts strip: its header and one line block per message, each
- * shown once, with its phase ("↪ steering", "Cancelling…") and notice. On a
- * desktop a click on a queued or pending line selects it in the composer
- * (as ↑ does), where Steer and ✕ act on it; phones have no line selection.
- * On phones the strip scrolls inside a bounded height, so the composer stays
- * on screen.
+ * Inline pending/queued/steering user messages rendered at the tail of the
+ * chat scroll stream so they never cover the transcript or shrink the scroll
+ * viewport. Each item carries its receipt symbol (○ -> ✓ -> ↪) and compact
+ * icon-only header-row micro-actions with hover tooltips.
  */
-function OutboxStrip({ controller, sessionId, header, blocks, theme }) {
+function formatSteeringOutboxLines(lines) {
+    const normalized = normalizeLines(lines);
+    if (normalized.length === 0 || normalized[0]?.kind !== "runs" || !Array.isArray(normalized[0].runs)) {
+        return normalized;
+    }
+    const firstRuns = [];
+    for (const run of normalized[0].runs) {
+        if (run?.text === "↪") {
+            firstRuns.push({
+                ...run,
+                text: "✓",
+                color: "green",
+                bold: true,
+                title: "Steer accepted — waiting for next model step",
+            });
+            continue;
+        }
+        if (typeof run?.text === "string" && run.bold && /:\s*$/.test(run.text)) {
+            const colonIdx = run.text.lastIndexOf(":");
+            const speaker = run.text.slice(0, colonIdx);
+            const suffix = run.text.slice(colonIdx);
+            firstRuns.push({ ...run, text: speaker });
+            firstRuns.push({ text: " ", noColor: true });
+            firstRuns.push({ text: "steer", className: "ps-control-kind", noColor: true });
+            firstRuns.push({ ...run, text: suffix });
+            continue;
+        }
+        firstRuns.push(run);
+    }
+    return [{ ...normalized[0], runs: firstRuns }, ...normalized.slice(1)];
+}
+
+function OutboxStrip({ controller, sessionId, blocks, theme }) {
     const phone = useMediaQuery(PHONE_MEDIA_QUERY);
     const selectedItemId = useControllerSelector(controller, (state) => (
         state.ui.promptEdit?.sessionId === sessionId ? state.ui.promptEdit.itemId : null
     ));
     return React.createElement("div", { className: "ps-outbox-strip", "data-testid": "queued-actions", "data-session-id": sessionId },
-        React.createElement(Line, { line: normalizeLines([header])[0], theme }),
         blocks.map((block) => {
             const selectable = !phone && OUTBOX_SELECTABLE_PHASES.has(block.phase);
             const select = () => controller.enterPendingPromptEdit(sessionId, block.itemId);
+            const hasMicroActions = Boolean(block.canSteer || block.canCancel || block.phase === "undelivered");
+            const showPhaseNote = Boolean(block.phaseLabel && block.phase !== "queued" && block.phase !== "steering");
+            const displayLines = block.phase === "steering"
+                ? formatSteeringOutboxLines(block.lines)
+                : normalizeLines(block.lines);
             return React.createElement("div", {
                 key: block.itemId,
                 className: `ps-queued-item is-${block.phase}${selectable ? " is-selectable" : ""}${selectedItemId === block.itemId ? " is-selected" : ""}`,
@@ -8408,6 +8672,7 @@ function OutboxStrip({ controller, sessionId, header, blocks, theme }) {
                     onMouseDown: (event) => event.preventDefault(),
                     onClick: select,
                     onKeyDown: (event) => {
+                        if (event.target !== event.currentTarget) return;
                         if (event.key !== "Enter" && event.key !== " ") return;
                         event.preventDefault();
                         select();
@@ -8415,18 +8680,62 @@ function OutboxStrip({ controller, sessionId, header, blocks, theme }) {
                 } : {}),
             },
             React.createElement("div", { className: "ps-queued-item-lines" },
-                normalizeLines(block.lines).map((line, index) => React.createElement(Line, { key: index, line, theme }))),
-            block.phaseLabel
+                hasMicroActions
+                    ? React.createElement("span", { className: "ps-queued-item-actions" },
+                        block.canSteer
+                            ? React.createElement("button", {
+                                type: "button",
+                                className: "ps-queued-micro-btn is-steer",
+                                "data-testid": "queued-item-steer",
+                                title: "Steer into active turn",
+                                "aria-label": "Steer into active turn",
+                                onTouchStart: (event) => event.stopPropagation(),
+                                onPointerDown: (event) => event.stopPropagation(),
+                                onMouseDown: (event) => { event.preventDefault(); event.stopPropagation(); },
+                                onClick: (event) => {
+                                    event.stopPropagation();
+                                    if (selectSteerAction(controller.getState(), sessionId).sending) {
+                                        controller.dispatch({ type: "ui/status", text: "A steer is being sent; wait for its answer" });
+                                        return;
+                                    }
+                                    controller.convertQueuedToSteer(sessionId, block.itemId);
+                                },
+                            }, React.createElement(QueuedSteerMicroGlyph))
+                            : null,
+                        block.canCancel
+                            ? React.createElement("button", {
+                                type: "button",
+                                className: "ps-queued-micro-btn is-cancel",
+                                "data-testid": "queued-item-cancel",
+                                title: "Cancel queued message",
+                                "aria-label": "Cancel queued message",
+                                onTouchStart: (event) => event.stopPropagation(),
+                                onPointerDown: (event) => event.stopPropagation(),
+                                onMouseDown: (event) => { event.preventDefault(); event.stopPropagation(); },
+                                onClick: (event) => {
+                                    event.stopPropagation();
+                                    controller.cancelOutboxItem(sessionId, block.itemId);
+                                },
+                            }, React.createElement(QueuedCancelMicroGlyph))
+                            : null,
+                        block.phase === "undelivered"
+                            ? React.createElement("button", {
+                                type: "button",
+                                className: "ps-mini-button ps-queued-dismiss",
+                                "data-testid": "dismiss-undelivered",
+                                onTouchStart: (event) => event.stopPropagation(),
+                                onPointerDown: (event) => event.stopPropagation(),
+                                onMouseDown: (event) => { event.preventDefault(); event.stopPropagation(); },
+                                onClick: (event) => {
+                                    event.stopPropagation();
+                                    controller.cancelOutboxItem(sessionId, block.itemId);
+                                },
+                            }, "Dismiss")
+                            : null)
+                    : null,
+                displayLines.map((line, index) => React.createElement(Line, { key: index, line, theme }))),
+            showPhaseNote
                 ? React.createElement("span", { className: "ps-queued-item-phase", role: "status" }, block.phaseLabel)
-                : null,
-            block.phase === "undelivered"
-                ? React.createElement("button", {
-                    type: "button",
-                    className: "ps-mini-button ps-queued-dismiss",
-                    "data-testid": "dismiss-undelivered",
-                    "aria-label": "Dismiss undelivered message",
-                    onClick: () => controller.cancelOutboxItem(sessionId, block.itemId),
-                }, "Dismiss")
                 : null,
             block.notice
                 ? React.createElement("div", { className: "ps-queued-item-notice", role: "status", "data-testid": "queued-notice" }, block.notice)
@@ -8621,6 +8930,8 @@ function ChatTranscriptPane({ controller, mobile = false, fullWidth = false, sho
             activeOutbox: activeSessionId && state.outbox?.bySessionId?.[activeSessionId]
                 ? state.outbox.bySessionId[activeSessionId]
                 : EMPTY_ARRAY,
+            steeringEnabled: state.turnControl?.steeringEnabled === true,
+            activeTurnControl: activeSessionId ? state.turnControl?.bySessionId?.[activeSessionId] || null : null,
             branding: state.branding,
             agentTitles: state.agentTitles,
             connection: state.connection,
@@ -8690,6 +9001,12 @@ function ChatTranscriptPane({ controller, mobile = false, fullWidth = false, sho
                     ? { [viewState.activeSessionId]: viewState.activeOutbox }
                     : {},
             },
+            turnControl: {
+                steeringEnabled: viewState.steeringEnabled,
+                bySessionId: viewState.activeSessionId && viewState.activeTurnControl
+                    ? { [viewState.activeSessionId]: viewState.activeTurnControl }
+                    : {},
+            },
             ui: {
                 inspectorTab: viewState.inspectorTab,
                 workflowTestMode: viewState.workflowTestMode,
@@ -8708,6 +9025,7 @@ function ChatTranscriptPane({ controller, mobile = false, fullWidth = false, sho
         viewState.activeSessionDefinitions,
         viewState.activeSessionId,
         viewState.activeSessionIsGroup,
+        viewState.activeTurnControl,
         viewState.agentTitles,
         viewState.authPrincipal,
         viewState.branding,
@@ -8715,6 +9033,7 @@ function ChatTranscriptPane({ controller, mobile = false, fullWidth = false, sho
         viewState.inspectorTab,
         viewState.sessionsById,
         viewState.sessionsFlat,
+        viewState.steeringEnabled,
         viewState.workflowTestMode,
     ]);
     // Character-cell content (code fences, tables, box art) wraps at the
@@ -8759,10 +9078,48 @@ function ChatTranscriptPane({ controller, mobile = false, fullWidth = false, sho
     );
     // Width-independent memoized transcript blocks for standard chat sessions;
     // workflow step-log retains selectChatLines + workflowStepLogLines.
-    const transcriptBlocks = React.useMemo(
+    const rawTranscriptBlocks = React.useMemo(
         () => (workflowLog ? null : selectTranscriptBlocks(selectorState)),
         [workflowLog, selectorState],
     );
+    // Deduplicate in-flight converted queued steers: while OutboxStrip is
+    // actively rendering an unconfirmed `phase === "steering"` bubble, suppress
+    // the matching `pending` `user.steer` transcript block so the message
+    // never appears twice on screen at once.
+    const transcriptBlocks = React.useMemo(() => {
+        if (!rawTranscriptBlocks) return null;
+        const outboxItems = viewState.activeOutbox;
+        if (!Array.isArray(outboxItems) || outboxItems.length === 0) return rawTranscriptBlocks;
+        let steerSeqs = null;
+        let steerRequestIds = null;
+        let steerClientIds = null;
+        for (const item of outboxItems) {
+            if (item?.phase === "steering" && item.convert && !item.convert.confirmed) {
+                if (item.id) {
+                    if (!steerClientIds) steerClientIds = new Set();
+                    steerClientIds.add(String(item.id));
+                }
+                if (Number.isFinite(item.convert.steerSeq)) {
+                    if (!steerSeqs) steerSeqs = new Set();
+                    steerSeqs.add(Number(item.convert.steerSeq));
+                }
+                if (item.convert.requestId) {
+                    if (!steerRequestIds) steerRequestIds = new Set();
+                    steerRequestIds.add(String(item.convert.requestId));
+                }
+            }
+        }
+        if (!steerSeqs && !steerRequestIds && !steerClientIds) return rawTranscriptBlocks;
+        return rawTranscriptBlocks.filter((block) => {
+            if (block.type !== "turnControl" || block.control?.controlKind !== "steer") return true;
+            const outcome = block.control.outcome || "pending";
+            if (outcome !== "pending") return true;
+            if (steerSeqs && block.control.seq != null && steerSeqs.has(Number(block.control.seq))) return false;
+            if (steerRequestIds && block.control.requestId && steerRequestIds.has(String(block.control.requestId))) return false;
+            if (steerClientIds && block.control.replacesClientMessageId && steerClientIds.has(String(block.control.replacesClientMessageId))) return false;
+            return true;
+        });
+    }, [rawTranscriptBlocks, viewState.activeOutbox]);
     const workflowLines = React.useMemo(() => {
         if (!workflowLog) return EMPTY_ARRAY;
         const transcriptLines = selectChatLines(selectorState, contentWidth, { tableMode: "sentinel" });
@@ -8855,11 +9212,13 @@ function ChatTranscriptPane({ controller, mobile = false, fullWidth = false, sho
         focused: viewState.focused,
         lines: workflowLines,
         blocks: transcriptBlocks,
-        // Compact views (MoA panels, Zen) keep the strip at the end of the
-        // transcript, where it scrolls; the others pin it above the composer.
-        scrollTail: activityInHeader ? outboxStrip : null,
-        scrollTailKey: activityInHeader ? outbox.revision : "",
-        bottomStickyTop: activityInHeader ? null : outboxStrip,
+        // Pending, queued and steering messages live inline at the tail of the
+        // scrollable chat stream on every surface, leaving bottom-sticky
+        // strictly for the 1-line LLM activity status.
+        scrollTail: workflowLog ? null : outboxStrip,
+        scrollTailKey: workflowLog ? "" : outbox.revision,
+        jumpBadgeCount: workflowLog ? 0 : outbox.blocks.length,
+        bottomStickyTop: null,
         bottomStickyLines: EMPTY_ARRAY,
         bottomStickyFooter: liveActivityFooter,
         reserveBottomSticky: !activityInHeader && !workflowLog,
@@ -11894,6 +12253,8 @@ function PromptComposer({ controller, mobile, compact = false, active = true, on
         const outbox = activeSessionId && state.outbox?.bySessionId?.[activeSessionId]
             ? state.outbox.bySessionId[activeSessionId]
             : [];
+        const edit = state.ui.promptEdit?.sessionId === activeSessionId ? state.ui.promptEdit : null;
+        const edited = edit ? outbox.find((i) => i?.id === edit.itemId) : null;
         const turnControl = selectTurnControlView(state, activeSessionId);
         const steerAction = selectSteerAction(state, activeSessionId);
         return {
@@ -11919,13 +12280,15 @@ function PromptComposer({ controller, mobile, compact = false, active = true, on
             uploading: selectPromptUploadInFlight(state, activeSessionId || null),
             hasPendingOutbox: outbox.some((item) => item?.phase === "pending"),
             pendingCount: outbox.filter((item) => item?.phase === "pending").length,
-            editingPending: state.ui.promptEdit?.sessionId === activeSessionId,
-            selectedOutboxPhase: state.ui.promptEdit?.sessionId === activeSessionId
-                ? state.ui.promptEdit?.phase || null
-                : null,
+            editingPending: Boolean(edit),
+            selectedOutboxPhase: edited?.phase || edit?.phase || null,
+            editReadOnly: Boolean(edit?.readOnly || edited?.attempted),
             // Raw reference (stable across renders) — image entries are
             // filtered at render time so the shallow-equal selector holds.
             promptAttachments: state.ui.promptAttachments || EMPTY_ARRAY,
+            themeId: state.ui.themeId,
+            codeFont: state.ui.codeFont,
+            touchScale: Boolean(state.ui.touchScale),
         };
     }, shallowEqualObject);
     const inputRef = React.useRef(null);
@@ -11950,7 +12313,7 @@ function PromptComposer({ controller, mobile, compact = false, active = true, on
     const touchKeyboard = useMediaQuery(TOUCH_KEYBOARD_MEDIA_QUERY);
     const selectedQueued = promptState.selectedOutboxPhase === "queued";
     const selectedCancelling = promptState.selectedOutboxPhase === "cancelling";
-    const selectedReadOnly = selectedQueued || selectedCancelling;
+    const selectedReadOnly = selectedQueued || selectedCancelling || promptState.editReadOnly;
     const placeholder = (mobile || narrow) && !promptState.editingPending ? (promptState.answerMode ? "Answer…" : "Message…") : promptState.answerMode
         ? "Type an answer and press Enter"
         : promptState.editingPending
@@ -11974,15 +12337,82 @@ function PromptComposer({ controller, mobile, compact = false, active = true, on
     // on EVERY keystroke. It is only needed when the box may have to shrink
     // (text removed, width changed). While text is being added the box can
     // only grow, and "does the content overflow the box" is one layout read.
+    const fontStyleKey = `${promptState.themeId || ""}|${promptState.codeFont || ""}|${promptState.touchScale ? 1 : 0}`;
     const lastPromptLengthRef = React.useRef(-1);
+    const lastWidthRef = React.useRef(0);
+    const lastHeightPxRef = React.useRef(0);
+    const emptyHeightCacheRef = React.useRef({ key: "", heightPx: 0 });
+    const singleRowHeightRef = React.useRef({ key: "", heightPx: 0 });
+    const fontStyleKeyRef = React.useRef(fontStyleKey);
+    fontStyleKeyRef.current = fontStyleKey;
+    const prevFontStyleKeyRef = React.useRef(fontStyleKey);
+    const invalidateStyleMetrics = React.useCallback(() => {
+        emptyHeightCacheRef.current = { key: "", heightPx: 0 };
+        singleRowHeightRef.current = { key: "", heightPx: 0 };
+        lastHeightPxRef.current = 0;
+    }, []);
+    const measureSingleRowHeight = React.useCallback((node, width, styleKey) => {
+        const cacheKey = `${width}|${styleKey}`;
+        if (singleRowHeightRef.current.key === cacheKey && singleRowHeightRef.current.heightPx > 0) {
+            return singleRowHeightRef.current.heightPx;
+        }
+        if (typeof window === "undefined" || typeof window.getComputedStyle !== "function") return 0;
+        const cs = window.getComputedStyle(node);
+        const lineHeight = parseFloat(cs.lineHeight);
+        const fontSize = parseFloat(cs.fontSize) || 14;
+        const lh = Number.isFinite(lineHeight) ? lineHeight : fontSize * 1.4;
+        const padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+        const borderY = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+        const computed = Math.ceil(lh + padY + borderY);
+        if (width > 0 && computed > 0) {
+            singleRowHeightRef.current = { key: cacheKey, heightPx: computed };
+        }
+        return computed;
+    }, []);
     const growInput = React.useCallback((force = false) => {
         const node = inputRef.current;
         if (!node) return;
+        const width = Math.round(node.clientWidth);
+        const value = String(node.value || "");
+        const currentPlaceholder = node.placeholder || "";
+        const styleKey = fontStyleKeyRef.current;
+        if (width > 0) lastWidthRef.current = width;
+        // Empty input at an already-measured (width, placeholder, theme/font/scale):
+        // restore the cached height directly without forcing a 0px collapse + layout read.
+        if (value.length === 0) {
+            const emptyKey = `${width}|${currentPlaceholder}|${styleKey}`;
+            const cachedEmpty = emptyHeightCacheRef.current;
+            if (width > 0 && cachedEmpty.key === emptyKey && cachedEmpty.heightPx > 0) {
+                if (lastHeightPxRef.current !== cachedEmpty.heightPx) {
+                    node.style.height = `${cachedEmpty.heightPx}px`;
+                    lastHeightPxRef.current = cachedEmpty.heightPx;
+                }
+                return;
+            }
+        } else if (!value.includes("\n")) {
+            // Single-line edits & Backspace when already at computed single-row
+            // height: only skip shrink when clientHeight is truly single-row
+            // (never seeded from non-empty text that may have soft-wrapped).
+            const singleRowPx = width > 0 ? measureSingleRowHeight(node, width, styleKey) : 0;
+            if (singleRowPx > 0
+                && node.clientHeight <= singleRowPx + 2
+                && node.scrollHeight <= node.clientHeight) {
+                return;
+            }
+        }
         if (!force && node.scrollHeight <= node.clientHeight) return;
         node.style.height = "0px";
-        node.style.height = `${node.scrollHeight + 2}px`;
-    }, []);
+        const nextHeight = node.scrollHeight + 2;
+        node.style.height = `${nextHeight}px`;
+        lastHeightPxRef.current = nextHeight;
+        if (width > 0 && value.length === 0) {
+            emptyHeightCacheRef.current = { key: `${width}|${currentPlaceholder}|${styleKey}`, heightPx: nextHeight };
+        }
+    }, [measureSingleRowHeight]);
     React.useLayoutEffect(() => {
+        const styleChanged = prevFontStyleKeyRef.current !== fontStyleKey;
+        prevFontStyleKeyRef.current = fontStyleKey;
+        if (styleChanged) invalidateStyleMetrics();
         const length = String(promptState.value || "").length;
         // Equal length can still drop a wrapped line (a selection replaced by
         // as many characters), so only strict growth takes the cheap path.
@@ -11990,16 +12420,48 @@ function PromptComposer({ controller, mobile, compact = false, active = true, on
         // wrapped to more lines than the text needs.
         const mayHaveShrunk = length <= lastPromptLengthRef.current || lastPromptLengthRef.current === 0;
         lastPromptLengthRef.current = length;
-        growInput(mayHaveShrunk || length === 0);
+        growInput(styleChanged || mayHaveShrunk || length === 0);
         // Empty textareas measure their placeholder too. Send briefly shows
         // the long outbox hint; acknowledgement shortens it without changing
         // the value or width, so neither input nor ResizeObserver will fire.
-    }, [growInput, promptState.value, placeholder]);
+    }, [growInput, invalidateStyleMetrics, promptState.value, placeholder, fontStyleKey]);
     React.useEffect(() => {
-        // Width changes re-wrap the content; re-measure on viewport resizes
-        // (covers rotation and the on-screen keyboard shrinking the pane).
-        const onResize = () => growInput(true);
-        window.addEventListener("resize", onResize);
+        // Re-measure after parent effects have applied document-level theme,
+        // font, and touch-scale attributes so a child layoutEffect never leaves
+        // pre-theme metrics cached under the new fontStyleKey (B5).
+        invalidateStyleMetrics();
+        growInput(true);
+    }, [fontStyleKey, growInput, invalidateStyleMetrics]);
+    React.useEffect(() => {
+        if (typeof document === "undefined" || !document.fonts) return undefined;
+        let disposed = false;
+        const onFontsSettled = () => {
+            if (disposed) return;
+            invalidateStyleMetrics();
+            growInput(true);
+        };
+        document.fonts.addEventListener?.("loadingdone", onFontsSettled);
+        document.fonts.ready?.then?.(onFontsSettled, () => {});
+        return () => {
+            disposed = true;
+            document.fonts?.removeEventListener?.("loadingdone", onFontsSettled);
+        };
+    }, [growInput, invalidateStyleMetrics]);
+    React.useEffect(() => {
+        // Only width changes re-wrap content. Vertical-only resizes (such as
+        // iOS soft-keyboard animation frames) do not change wrapping and must
+        // not trigger forced height="0px" -> scrollHeight reflows.
+        const remeasureIfWidthChanged = () => {
+            const current = inputRef.current;
+            if (!current) return;
+            const width = Math.round(current.clientWidth);
+            if (width > 0 && width === lastWidthRef.current) return;
+            lastWidthRef.current = width;
+            emptyHeightCacheRef.current = { key: "", heightPx: 0 };
+            singleRowHeightRef.current = { key: "", heightPx: 0 };
+            growInput(true);
+        };
+        window.addEventListener("resize", remeasureIfWidthChanged);
         // A pane-splitter drag or a font-size change re-wraps the text with
         // no window resize; watch the box itself.
         const node = inputRef.current;
@@ -12010,12 +12472,12 @@ function PromptComposer({ controller, mobile, compact = false, active = true, on
                 // out of ResizeObserver delivery to prevent WebKit's resize
                 // loop error when a narrow pane wraps the placeholder.
                 cancelAnimationFrame(frame);
-                frame = requestAnimationFrame(() => growInput(true));
+                frame = requestAnimationFrame(remeasureIfWidthChanged);
             })
             : null;
         if (observer && node) observer.observe(node);
         return () => {
-            window.removeEventListener("resize", onResize);
+            window.removeEventListener("resize", remeasureIfWidthChanged);
             observer?.disconnect();
             cancelAnimationFrame(frame);
         };
@@ -12500,7 +12962,7 @@ function IconButton({ icon, label, onClick, disabled = false, active = false, pr
         el.style.transform = "none";
         el.style.left = `${x}px`; el.style.top = `${y}px`;
         };
-        update(); viewport?.addEventListener("resize", update); viewport?.addEventListener("scroll", update);
+        update(); viewport?.addEventListener("resize", update); viewport?.addEventListener("scroll", update, { passive: true });
         window.addEventListener("resize", update);
         return () => { viewport?.removeEventListener("resize", update); viewport?.removeEventListener("scroll", update); window.removeEventListener("resize", update); };
     }, [tip]);
@@ -12742,8 +13204,7 @@ function Toolbar({ controller, mobile, moa = null, viewNavigation = null, canvas
     const budgetOpen = useControllerSelector(controller, (state) => Boolean(state.ui?.budgetOpen));
     // A session asking a question waits on the user; the phone's list button
     // carries the same corner dot the canvas button uses for unseen changes.
-    const sessionWaiting = useControllerSelector(controller, (state) => Boolean(mobile
-        && Object.values(state.sessions?.byId || {}).some((session) => session?.pendingQuestion?.question)));
+    const sessionWaiting = useControllerSelector(controller, (state) => Boolean(mobile && state.sessions?.hasWaitingSession));
     const canvasView = useControllerSelector(controller, selectCanvasView, shallowEqualObject);
     const diagnosticsOpen = useControllerSelector(controller, (s) => s?.ui?.diagnosticsOpen === true);
     // A Workflow shown in the middle has no full screen: the stored flag reads as off while one is (the Workflow tab has it).
@@ -14136,7 +14597,7 @@ export function ModalLayer({ controller }) {
                 ),
                 // One body (review D7): the message and Regenerate's options scroll together, never as two regions.
                 React.createElement("div", { className: "ps-modal-body ps-modal-stack" },
-                    React.createElement("p", { id: messageId, style: { color: "#94a3b8", margin: 0 } }, modalState.confirm.message),
+                    React.createElement("p", { id: messageId, style: { color: "var(--ps-modal-muted, #94a3b8)", margin: 0 } }, modalState.confirm.message),
                 isRegen
                     ? React.createElement("div", { className: "ps-modal-fields" },
                         React.createElement("label", { className: "ps-modal-field-label" },
@@ -14469,7 +14930,7 @@ export function ModalLayer({ controller }) {
                 ),
                 // One body (review D7): the question and its choices scroll together.
                 React.createElement("div", { className: "ps-modal-body ps-modal-stack is-choices" },
-                    React.createElement("p", { style: { color: "#94a3b8", margin: 0 } }, bodyText),
+                    React.createElement("p", { style: { color: "var(--ps-modal-muted, #94a3b8)", margin: 0 } }, bodyText),
                 React.createElement("div", {
                     className: "ps-modal-fields",
                     style: { gap: 8 },
@@ -15216,7 +15677,7 @@ function AppearanceSettingsPane({ controller, mobile = false }) {
             React.createElement(CodeFontControl, { value: codeFont, onChange: setCodeFont })));
 }
 
-function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
+function AdminConsolePanel({ controller, mobile = false, navigation = null, portalIdentity = null }) {
     const view = useControllerSelector(controller, selectAdminConsole, shallowEqualObject);
     const features = useControllerSelector(controller, state => state.admin.features);
     const motds = useControllerSelector(controller, state => state.admin.motds);
@@ -15343,10 +15804,11 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
         React.createElement("h2", null, view.isAdmin ? "Admin Console" : "Settings"),
         view.isAdmin ? React.createElement("small", null, view.adminPolicyLabel) : null);
 
-    const providerSection = React.createElement(AdminModelProvidersSection, {
+    const providerSection = React.createElement(LazyAdminModelProvidersSection, {
         controller,
         view,
         mobile,
+        IconButtonComponent: IconButton,
         // One failure should say itself once. While a sheet is open it shows
         // the message itself, and the pane printed the SAME text behind it.
         sheetOpen: Boolean(providerSheet),
@@ -15366,7 +15828,7 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
     const tree = React.createElement(AdminSettingsTree, { controller, view, mobile, navigation });
     const detail = React.createElement(AdminPackageDetailPane, { controller, view, mobile });
     const workspacePane = showPackages && packages.selectedName
-        ? React.createElement(AdminPackageWorkspacePane, { controller, view, layout: wsLayout, onLayout: updateWsLayout })
+        ? React.createElement(AdminPackageWorkspacePane, { controller, view, layout: wsLayout, onLayout: updateWsLayout, MarkdownPreviewContent, renderHighlightedCode })
         : null;
     const dialog = packages.addDialog?.open
         ? React.createElement(AdminAddPackageDialog, { controller, dialog: packages.addDialog })
@@ -15408,9 +15870,9 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
             : mobilePage?.kind === "package" ? "Packages" : mobilePath.length > 1 ? "Settings" : "Sessions";
         let body;
         if (mobilePath.length <= 1) {
-            body = React.createElement(AdminMobileSettingsList, { controller, view, navigation });
+            body = React.createElement(AdminMobileSettingsList, { controller, view, navigation, portalIdentity });
         } else if (mobilePage?.kind === "file") {
-            body = React.createElement(AdminPackageWorkspacePane, { controller, view, mobile: true, previewOnly: true });
+            body = React.createElement(AdminPackageWorkspacePane, { controller, view, mobile: true, previewOnly: true, MarkdownPreviewContent, renderHighlightedCode });
         } else if (mobilePage?.kind === "package") {
             body = React.createElement("div", { className: "ps-admin-mobile-stack" },
                 detail);
@@ -15437,7 +15899,7 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
                 onScroll: event => mobileScrollPositions.current.set(mobilePageKey, event.currentTarget.scrollTop) },
                 body,
                 mobilePage?.kind === "package"
-                    ? React.createElement(AdminPackageWorkspacePane, { controller, view, mobile: true,
+                    ? React.createElement(AdminPackageWorkspacePane, { controller, view, mobile: true, MarkdownPreviewContent, renderHighlightedCode,
                         onFile: path => navigation.drill({ kind: "file", path }) })
                     : null,
                 mobilePage?.kind === "package" && packages.detail?.canManage
@@ -15501,7 +15963,7 @@ function highlightPackageQuery(text, query) {
     ];
 }
 
-function AdminMobileSettingsList({ controller, view, navigation }) {
+function AdminMobileSettingsList({ controller, view, navigation, portalIdentity = null }) {
     const summaries = { appearance: "Touch size and theme", providers: "Your model connections and defaults",
         sandboxes: "Named sandboxes and defaults",
         features: "Deployment capabilities", webhooks: "Connectors, bindings, signals, and receipts",
@@ -15519,10 +15981,44 @@ function AdminMobileSettingsList({ controller, view, navigation }) {
         React.createElement("span", null, React.createElement("strong", null, row.label),
             React.createElement("small", null, summaries[row.id])),
         React.createElement("span", { "aria-hidden": true }, "›"));
-    return React.createElement("nav", { className: "ps-admin-mobile-settings", "aria-label": "Settings sections" },
-        rows.filter(row => !deployment(row)).map(render),
-        rows.some(deployment) ? React.createElement("h3", null, "Deployment") : null,
-        rows.filter(deployment).map(render));
+    const effectiveAdmin = Boolean(portalIdentity?.isAdmin || view.isAdmin);
+    const workspaceTitle = String(portalIdentity?.workspaceTitle || "").trim();
+    const baseName = String(portalIdentity?.baseName || "").replace(/^\(\*\)\s*/, "") || "Signed in";
+    const displayName = portalIdentity?.authEnabled ? baseName : "Auth disabled";
+    const email = portalIdentity?.authEnabled && portalIdentity.email
+        && portalIdentity.email !== baseName
+        ? portalIdentity.email
+        : "";
+    const hasBadges = Boolean((portalIdentity?.authEnabled && effectiveAdmin) || portalIdentity?.versionLabel);
+    const identityCard = portalIdentity
+        ? React.createElement("div", { className: "ps-admin-mobile-identity", "data-mobile-portal-identity": "true" },
+            (workspaceTitle || hasBadges)
+                ? React.createElement("div", { className: "ps-admin-mobile-identity__top" },
+                    workspaceTitle
+                        ? React.createElement("span", { className: "ps-admin-mobile-identity__kicker" }, workspaceTitle)
+                        : null,
+                    hasBadges
+                        ? React.createElement("div", { className: "ps-admin-mobile-identity__badges" },
+                            portalIdentity.authEnabled && effectiveAdmin
+                                ? React.createElement("span", { className: "ps-admin-mobile-identity__badge is-role" }, "Admin")
+                                : null,
+                            portalIdentity.versionLabel
+                                ? React.createElement("span", { className: "ps-admin-mobile-identity__badge is-version" }, portalIdentity.versionLabel)
+                                : null)
+                        : null)
+                : null,
+            React.createElement("div", { className: "ps-admin-mobile-identity__main" },
+                React.createElement("div", { className: "ps-admin-mobile-identity__name" }, displayName),
+                email
+                    ? React.createElement("div", { className: "ps-admin-mobile-identity__email" }, email)
+                    : null))
+        : null;
+    return React.createElement(React.Fragment, null,
+        identityCard,
+        React.createElement("nav", { className: "ps-admin-mobile-settings", "aria-label": "Settings sections" },
+            rows.filter(row => !deployment(row)).map(render),
+            rows.some(deployment) ? React.createElement("h3", null, "Deployment") : null,
+            rows.filter(deployment).map(render)));
 }
 
 function AdminSettingsTree({ controller, view, mobile = false, navigation = null }) {
@@ -15674,505 +16170,9 @@ function listRows(tree, headEnd, tailStart, renderRow) {
     return tree.slice(headEnd, tailStart).map(renderRow);
 }
 
-function AdminPackageWorkspacePane({ controller, view, layout = null, onLayout = null, mobile = false, previewOnly = false, onFile = null }) {
-    const themeId = useControllerSelector(controller, (state) => state.ui.themeId);
-    const theme = getTheme(themeId);
-    const workspace = view.packages?.workspace;
-    const paneRef = React.useRef(null);
-    // Shared pointer-drag: track from pointerdown, apply via onLayout, end on up.
-    const startDrag = React.useCallback((event, apply) => {
-        if (!onLayout) return;
-        event.preventDefault();
-        const startX = event.clientX;
-        const startY = event.clientY;
-        const startLayout = { ...layout };
-        const onMove = (move) => apply(startLayout, move.clientX - startX, move.clientY - startY);
-        const onUp = () => {
-            window.removeEventListener("pointermove", onMove);
-            window.removeEventListener("pointerup", onUp);
-            window.removeEventListener("pointercancel", onUp);
-            document.body.style.cursor = "";
-        };
-        window.addEventListener("pointermove", onMove);
-        window.addEventListener("pointerup", onUp);
-        window.addEventListener("pointercancel", onUp);
-    }, [layout, onLayout]);
-    const onWidthDrag = React.useCallback((event) => {
-        document.body.style.cursor = "col-resize";
-        startDrag(event, (start, dx) => onLayout({ wsWidth: start.wsWidth - dx }));
-    }, [startDrag, onLayout]);
-    const onSplitDrag = React.useCallback((event) => {
-        document.body.style.cursor = "row-resize";
-        const height = paneRef.current?.getBoundingClientRect().height || 600;
-        startDrag(event, (start, _dx, dy) => onLayout({ treePct: start.treePct + (dy / height) * 100 }));
-    }, [startDrag, onLayout]);
-    if (!workspace) return null;
-    if (mobile) return React.createElement("section", { className: "ps-admin-mobile-files", "aria-label": previewOnly ? "File preview" : "Package files" },
-        previewOnly ? React.createElement("div", { className: "ps-admin-ws__preview" },
-            workspace.fileLoading ? React.createElement("p", null, "Loading…") : null,
-            workspace.fileError ? React.createElement("p", { role: "alert" }, workspace.fileError) : null,
-            workspace.file ? workspace.file.isBinary
-                ? React.createElement("p", null, `Binary file · ${workspace.file.sizeText}`)
-                : React.createElement(AdminWorkspacePreviewBody, { file: workspace.file, theme }) : null)
-            : React.createElement(React.Fragment, null,
-                React.createElement("h3", null, "Files"),
-                workspace.loading ? React.createElement("p", null, "Loading files…") : null,
-                workspace.error ? React.createElement("p", { role: "alert" }, workspace.error) : null,
-                workspace.treeRows.map(row => React.createElement("button", { key: `${row.type}:${row.path}`, type: "button",
-                    className: "ps-mobile-setting-row", style: { paddingLeft: `${12 + (row.depth || 0) * 16}px` },
-                    onClick: row.type === "dir" ? () => controller.toggleAdminPackageDir(row.path) : () => onFile(row.path) },
-                    React.createElement("span", null, row.type === "dir" ? row.expanded ? "▾ " : "▸ " : "", row.label),
-                    React.createElement("small", null, row.sizeText || "›")))));
-    return React.createElement("div", {
-        className: "ps-admin-ws",
-        ref: paneRef,
-        style: layout ? { gridTemplateRows: `auto minmax(80px, ${layout.treePct}%) auto minmax(0, 1fr)` } : undefined,
-    },
-        onLayout
-            ? React.createElement("div", {
-                className: "ps-admin-ws__vdivider",
-                title: "Drag to resize the workspace",
-                onPointerDown: onWidthDrag,
-            })
-            : null,
-        React.createElement("div", { className: "ps-admin-ws__head" },
-            `Package workspace${workspace.semver ? ` · ${view.packages.selectedName}@${workspace.semver}` : ""}`),
-        React.createElement("div", { className: "ps-admin-ws__tree" },
-            workspace.loading ? React.createElement("div", { className: "ps-admin-tree__hint" }, "Loading files…") : null,
-            workspace.error ? React.createElement("div", { className: "ps-admin-tree__hint is-error" }, workspace.error) : null,
-            workspace.treeRows.map((row) => React.createElement("button", {
-                key: `${row.type}:${row.path}`,
-                type: "button",
-                style: { paddingLeft: `${8 + (row.depth || 0) * 16}px` },
-                className: `ps-admin-ws__row is-${row.type}${row.selected ? " is-selected" : ""}`,
-                onClick: row.type === "dir"
-                    ? () => controller.toggleAdminPackageDir(row.path)
-                    : () => controller.selectAdminPackageFile(row.path),
-            },
-                React.createElement("span", { className: "ps-admin-ws__caret" },
-                    row.type === "dir" ? (row.expanded ? "▾" : "▸") : ""),
-                React.createElement("span", { className: "ps-admin-ws__name" }, row.label),
-                row.sizeText ? React.createElement("span", { className: "ps-admin-ws__size" }, row.sizeText) : null))),
-        React.createElement("div", {
-            className: `ps-admin-ws__preview-head${onLayout ? " is-resizable" : ""}`,
-            title: onLayout ? "Drag to resize file list vs preview" : undefined,
-            onPointerDown: onLayout ? onSplitDrag : undefined,
-        },
-            workspace.selectedPath ? `Preview · ${workspace.selectedPath}` : "Preview"),
-        React.createElement("div", { className: "ps-admin-ws__preview" },
-            workspace.fileLoading ? React.createElement("div", { className: "ps-admin-tree__hint" }, "Loading…") : null,
-            workspace.fileError ? React.createElement("div", { className: "ps-admin-tree__hint is-error" }, workspace.fileError) : null,
-            workspace.file
-                ? (workspace.file.isBinary
-                    ? React.createElement("div", { className: "ps-admin-tree__hint" }, `Binary file · ${workspace.file.sizeText}`)
-                    : React.createElement(AdminWorkspacePreviewBody, { file: workspace.file, theme }))
-                : null));
-}
-
-/** Split leading `--- … ---` frontmatter off a markdown document. */
-function splitFrontmatter(text) {
-    const match = /^---\n([\s\S]*?)\n---\n?/.exec(text || "");
-    if (!match) return { meta: null, body: text || "" };
-    const rows = match[1].split("\n")
-        .map((line) => /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line))
-        .filter(Boolean)
-        .map(([, key, value]) => ({ key, value }));
-    // Only claim it as frontmatter when it parses as simple key: value
-    // metadata; anything else stays part of the document verbatim.
-    if (rows.length === 0) return { meta: null, body: text || "" };
-    return { meta: rows, body: (text || "").slice(match[0].length) };
-}
-
-/**
- * Content-aware package-file preview: markdown renders as a document
- * (frontmatter as a meta strip), JSON pretty-prints, code highlights.
- * the host keeps its plain-text preview — this is portal presentation only.
- */
-function AdminWorkspacePreviewBody({ file, theme }) {
-    const language = file.language || "text";
-    const truncatedNote = file.truncated
-        ? React.createElement("div", { className: "ps-admin-tree__hint" }, "… truncated preview")
-        : null;
-    if (language === "markdown") {
-        const { meta, body } = splitFrontmatter(file.text || "");
-        return React.createElement("div", { className: "ps-admin-ws__doc" },
-            meta
-                ? React.createElement("div", { className: "ps-admin-ws__frontmatter" },
-                    meta.map((row) => React.createElement("div", { key: row.key, className: "ps-admin-ws__fm-row" },
-                        React.createElement("span", { className: "ps-admin-ws__fm-key" }, row.key),
-                        React.createElement("span", { className: "ps-admin-ws__fm-val" }, row.value))))
-                : null,
-            React.createElement(MarkdownPreviewContent, { content: body, theme }),
-            truncatedNote);
-    }
-    if (language === "json") {
-        let pretty = file.text || "";
-        if (!file.truncated) {
-            // Re-indent only complete documents; a truncated tail would
-            // just throw and fall back to the raw text anyway.
-            try { pretty = JSON.stringify(JSON.parse(pretty), null, 2); } catch { /* show as-is */ }
-        }
-        return React.createElement("div", { className: "ps-admin-ws__doc" },
-            React.createElement("pre", { className: "ps-admin-ws__code lang-json" },
-                React.createElement("code", null, renderHighlightedCode(pretty, "json", theme))),
-            truncatedNote);
-    }
-    return React.createElement("div", { className: "ps-admin-ws__doc" },
-        React.createElement("pre", { className: `ps-admin-ws__code lang-${language}` },
-            React.createElement("code", null, renderHighlightedCode(file.text || "", language, theme))),
-        truncatedNote);
-}
-
-function adminDefaultModel(defaultView) {
-    return defaultView?.configured?.model || "";
-}
-
-function AdminDefaultSelect({ label, hint, value, choices, disabled, emptyLabel, onChange, onClear = null, keepConfigured = true }) {
-    const id = `admin-default-${React.useId().replace(/:/g, "")}`;
-    return React.createElement("div", { className: "ps-admin-provider-default" },
-        React.createElement("label", { className: "ps-admin-detail__label", htmlFor: id }, label),
-        React.createElement("div", { className: "ps-admin-provider-default__control" },
-            React.createElement("select", {
-                id,
-                className: "ps-budget-input",
-                value,
-                disabled,
-                "aria-label": label,
-                onChange: (event) => onChange(event.target.value),
-            },
-            React.createElement("option", { value: "" }, emptyLabel),
-            keepConfigured && value && !choices.some((choice) => choice.qualifiedName === value)
-                ? React.createElement("option", { value }, `${value} (currently configured; no longer eligible)`)
-                : null,
-            choices.map((choice) => React.createElement("option", {
-                key: choice.qualifiedName,
-                value: choice.qualifiedName,
-            }, `${choice.provider} · ${choice.model}`))),
-            onClear ? React.createElement("button", {
-                type: "button", className: "ps-mini-button", disabled: disabled || !value,
-                "aria-label": `Clear ${label}`, onClick: onClear,
-            }, "Clear") : null),
-        hint ? React.createElement("span", { className: "ps-admin-console__hint" }, hint) : null);
-}
-
-function AdminProviderRows({ providers, isAdmin, personal, busy, onSystemUse, onUpdate, onDelete }) {
-    if (!providers.length) {
-        return React.createElement("p", { className: "ps-admin-console__hint" },
-            personal ? "No personal providers yet." : "No shared providers are configured.");
-    }
-    return React.createElement("div", { className: "ps-admin-provider-list" },
-        providers.map((provider) => React.createElement("div", {
-            key: provider.name,
-            className: "ps-admin-provider-row",
-        },
-        React.createElement("div", { className: "ps-admin-provider-row__identity" },
-            // Truncates when the row is tight (see the CSS), so the full name
-            // has to be recoverable on hover.
-            React.createElement("strong", { title: provider.name }, provider.name),
-            React.createElement("span", { className: `ps-scope-badge is-${provider.class === "shared" ? "shared" : "user"}` }, provider.class),
-            provider.isMyDefault ? React.createElement("span", { className: "ps-scope-badge is-off" }, "my default") : null,
-            provider.isClusterDefault ? React.createElement("span", { className: "ps-scope-badge is-off" }, "cluster default") : null,
-            provider.isSystemDefault ? React.createElement("span", { className: "ps-scope-badge is-off" }, "system default") : null),
-        React.createElement("div", { className: "ps-admin-provider-row__actions" },
-            personal && isAdmin ? React.createElement("label", { className: "ps-admin-console__system-toggle" },
-                React.createElement("input", {
-                    type: "checkbox",
-                    checked: provider.systemUseEnabled,
-                    disabled: busy,
-                    onChange: (event) => onSystemUse(provider.name, event.target.checked),
-                }),
-                "Allow system sessions") : null,
-            // Personal: the owner rotates their own key. Shared: an admin
-            // rotates the cluster's. A shared provider had no way to rotate at
-            // all, so an expired cluster key meant delete-and-recreate — which
-            // drops the cluster-default flag, the allowance, any hold, the
-            // system-use routing and the usage history, i.e. everything this
-            // feature exists to preserve.
-            // A workload-identity provider has no stored key: the worker
-            // authenticates as itself, and the server refuses the update.
-            (personal || isAdmin) && !provider.usesWorkloadIdentity ? React.createElement("button", {
-                type: "button",
-                className: "ps-mini-button",
-                // Several providers means several identical "Update Key"
-                // buttons to a screen reader. The trash below already names
-                // its row.
-                "aria-label": `Update key for ${provider.name}`,
-                title: `Update key for ${provider.name}`,
-                disabled: busy,
-                onClick: () => onUpdate(provider),
-            }, "Update key") : null,
-            React.createElement(IconButton, {
-                icon: React.createElement(TrashGlyph),
-                label: `Delete ${provider.name}`,
-                className: "ps-mini-button is-danger",
-                disabled: busy,
-                onClick: () => onDelete(provider),
-            })))));
-}
-
-export function AdminModelProvidersSection({ controller, view, onAddPersonal, onAddShared, onUpdatePersonal, sheetOpen = false, mobile = false }) {
-    const providers = view.modelProviders || {};
-    const pending = Boolean(providers.mutation?.pending);
-    const decisionConfigured = adminDefaultModel(providers.clusterDecisionDefault);
-    const decisionChoices = providers.decisionChoices || [];
-    const staleDecisionDefault = Boolean(decisionConfigured
-        && !decisionChoices.some((choice) => choice.qualifiedName === decisionConfigured));
-    const systemConfigured = adminDefaultModel(providers.systemSessionDefault);
-    const [systemDraft, setSystemDraft] = React.useState(systemConfigured);
-    const [restartDisposition, setRestartDisposition] = React.useState("");
-    const [restartResult, setRestartResult] = React.useState(null);
-
-    React.useEffect(() => {
-        setSystemDraft(systemConfigured);
-    }, [systemConfigured]);
-
-    const choiceFor = (choices, qualifiedName) => choices.find((choice) => choice.qualifiedName === qualifiedName) || null;
-    const setDefault = (scope, choices, qualifiedName) => {
-        void controller.setAdminModelDefault(scope, choiceFor(choices, qualifiedName));
-    };
-    const deleteProvider = (provider) => {
-        if (!window.confirm(providerDeleteConfirmText(provider.name))) return;
-        void controller.deleteAdminProvider(provider.name, { shared: provider.class === "shared" });
-    };
-    const applySystemDefault = async () => {
-        setRestartResult(null);
-        const outcome = await controller.setAdminSystemModelDefault(
-            choiceFor(providers.systemChoices || [], systemDraft),
-            { restartDisposition: restartDisposition || null },
-        );
-        if (outcome?.ok) setRestartResult(outcome.result?.restart || { requested: false });
-    };
-    const inheritingAgents = (providers.systemAgentRoutes || []).filter((route) => !route.override);
-    const sharedPage = providers.page === "shared" && view.isAdmin;
-
-    const pageHeader = React.createElement("div", { className: "ps-admin-provider-heading" },
-        React.createElement("h3", null, "Model Providers"),
-        React.createElement(IconButton, {
-            icon: "↻",
-            label: "Refresh model providers",
-            className: "ps-mini-button",
-            disabled: providers.loading,
-            onClick: () => controller.refreshAdminModelProviders(),
-        }));
-
-    const myPage = React.createElement(React.Fragment, null,
-        React.createElement("div", { className: "ps-admin-provider-block" },
-            React.createElement("div", { className: "ps-admin-provider-block__head" },
-                React.createElement("h4", null, "My Providers"),
-                React.createElement("button", {
-                    type: "button", className: "ps-primary-button",
-                    onClick: onAddPersonal, disabled: pending,
-                }, "Add provider")),
-            React.createElement(AdminProviderRows, {
-                providers: providers.myProviders || [], isAdmin: view.isAdmin, personal: true, busy: pending,
-                onSystemUse: (name, enabled) => controller.setAdminProviderSystemUse(name, enabled),
-                onUpdate: onUpdatePersonal,
-                onDelete: deleteProvider,
-            })),
-        React.createElement("div", { className: "ps-admin-provider-block" },
-            React.createElement(AdminDefaultSelect, {
-                label: "My Session Default",
-                hint: `Effective: ${providers.mySessionDefault?.effective?.model || "none"}.`,
-                value: adminDefaultModel(providers.mySessionDefault),
-                choices: providers.userChoices || [],
-                disabled: pending,
-                emptyLabel: "Use cluster default",
-                onChange: (value) => setDefault("user", providers.userChoices || [], value),
-            })));
-
-    const sharedProvidersPage = React.createElement(React.Fragment, null,
-        React.createElement("div", { className: "ps-admin-provider-block" },
-            React.createElement("div", { className: "ps-admin-provider-block__head" },
-                React.createElement("h4", null, "Shared Providers"),
-                React.createElement("button", {
-                    type: "button", className: "ps-primary-button",
-                    onClick: onAddShared, disabled: pending,
-                }, "Add provider")),
-            React.createElement(AdminProviderRows, {
-                providers: providers.sharedProviders || [], isAdmin: true, personal: false, busy: pending,
-                onSystemUse: () => {}, onDelete: deleteProvider,
-                // The same handler as the personal rows: it reads
-                // provider.class and opens the sheet in shared mode. 0.5.47
-                // showed the button on shared rows without wiring this, so
-                // the click threw "onUpdate is not a function" and nothing
-                // opened.
-                onUpdate: onUpdatePersonal,
-            })),
-        React.createElement("div", { className: "ps-admin-provider-block" },
-            React.createElement(AdminDefaultSelect, {
-                label: "Cluster Session Default",
-                hint: `Effective: ${providers.clusterSessionDefault?.effective?.model || "none"}.`,
-                value: adminDefaultModel(providers.clusterSessionDefault),
-                choices: providers.clusterChoices || [],
-                disabled: pending,
-                emptyLabel: "Use first shared provider",
-                onChange: (value) => setDefault("cluster", providers.clusterChoices || [], value),
-            })),
-        decisionChoices.length > 0 || decisionConfigured ? React.createElement("div", { className: "ps-admin-provider-block" },
-            React.createElement(AdminDefaultSelect, {
-                label: "Cluster Decision Default",
-                hint: staleDecisionDefault
-                    ? `Configured: ${decisionConfigured} is no longer eligible. Choose an eligible model or clear this setting.`
-                    : providers.clusterDecisionDefault?.error
-                        || (providers.clusterDecisionDefault?.effective?.model
-                            ? `Effective: ${providers.clusterDecisionDefault.effective.model}. This model enables Decision nodes.`
-                            : "Not configured. Decision nodes stay unavailable until an eligible default is selected."),
-                value: decisionConfigured,
-                choices: decisionChoices,
-                disabled: pending,
-                keepConfigured: true,
-                emptyLabel: "No Cluster Decision Default",
-                onChange: (value) => setDefault("cluster_decision", decisionChoices, value),
-                onClear: () => setDefault("cluster_decision", decisionChoices, ""),
-            })) : null,
-        React.createElement("div", { className: "ps-admin-provider-block" },
-            React.createElement("h4", null, "System Session Default"),
-            React.createElement(AdminDefaultSelect, {
-                label: "Model",
-                hint: "Shared and system-enabled personal providers.",
-                value: systemDraft,
-                choices: providers.systemChoices || [],
-                disabled: pending,
-                emptyLabel: "Use first eligible provider",
-                onChange: setSystemDraft,
-            }),
-            React.createElement("div", { className: "ps-admin-detail__label" }, "Existing system sessions"),
-            React.createElement(Segmented, {
-                value: restartDisposition,
-                onChange: setRestartDisposition,
-                label: "Existing system sessions",
-                options: [
-                    { value: "", label: "Future only" },
-                    { value: "complete", label: "Complete & restart" },
-                    { value: "terminate", label: "Terminate & restart" },
-                    { value: "hard_delete", label: "Hard delete & restart" },
-                ],
-            }),
-            React.createElement("div", { className: "ps-admin-provider-apply" },
-                React.createElement("p", { className: "ps-admin-console__hint" },
-                    `${inheritingAgents.length} agent${inheritingAgents.length === 1 ? "" : "s"} inherit this default.`),
-                React.createElement("button", {
-                    type: "button", className: "ps-primary-button", disabled: pending, onClick: applySystemDefault,
-                }, pending && providers.mutation?.pending === "systemDefault" ? "Applying…" : "Apply")),
-            restartResult?.requested ? React.createElement("p", { className: "ps-admin-console__status" },
-                `${restartResult.restarted}/${restartResult.affected} restarted${restartResult.failures?.length ? ` · ${restartResult.failures.length} failed` : ""}.`) : null),
-        React.createElement("div", { className: "ps-admin-provider-block" },
-            React.createElement("h4", null, "System Agent Overrides"),
-            (providers.systemAgentRoutes || []).length === 0
-                ? React.createElement("p", { className: "ps-admin-console__hint" }, "No system agents.")
-                : React.createElement("div", { className: "ps-admin-override-table" },
-                    (providers.systemAgentRoutes || []).map((route) => React.createElement("div", {
-                        key: route.agentId, className: "ps-admin-override-row",
-                    },
-                    React.createElement("div", { className: "ps-admin-override-row__agent" },
-                        React.createElement("strong", null, route.title),
-                        React.createElement("span", null, route.effectiveModel || "blocked"),
-                        React.createElement("small", null, route.override ? "override" : "system default")),
-                    React.createElement("select", {
-                        className: "ps-budget-input",
-                        value: route.override?.model || "",
-                        disabled: pending,
-                        "aria-label": `Model override for ${route.title}`,
-                        onChange: (event) => {
-                            const choice = choiceFor(providers.systemChoices || [], event.target.value);
-                            if (choice) void controller.setAdminSystemAgentModel(route.agentId, choice);
-                            else void controller.clearAdminSystemAgentModel(route.agentId);
-                        },
-                    },
-                    React.createElement("option", { value: "" }, "Inherit system default"),
-                    (providers.systemChoices || []).map((choice) => React.createElement("option", {
-                        key: choice.qualifiedName, value: choice.qualifiedName,
-                    }, `${choice.provider} · ${choice.model}`))))))));
-
-    return React.createElement("section", { className: "ps-admin-detail ps-admin-model-providers" },
-        pageHeader,
-        mobile && view.isAdmin ? React.createElement(Segmented, { value: sharedPage ? "shared" : "mine",
-            label: "Provider scope", onChange: page => controller.setAdminModelProviderPage(page),
-            options: [{ value: "mine", label: "My" }, { value: "shared", label: "Shared" }] }) : null,
-        // A mutation error belongs to the sheet that raised it while that sheet
-        // is up. `providers.error` is different — it is the LOAD failing, which
-        // is about the pane itself, so it still shows.
-        providers.error || (providers.mutation?.error && !sheetOpen)
-            ? React.createElement("div", { className: "ps-admin-console__error", role: "alert" },
-                (!sheetOpen && providers.mutation?.error) || providers.error)
-            : null,
-        !providers.error && !providers.mutation?.error && providers.mutation?.notice
-            ? React.createElement("p", { className: "ps-admin-console__hint", role: "status" }, providers.mutation.notice)
-            : null,
-        sharedPage ? sharedProvidersPage : myPage);
-}
-
-function AdminGhcpSection({ view, draftRef, onBeginEdit, onCancelEdit, onClear, onSubmit, onDraftChange, onRefresh, controller }) {
-        return React.createElement("section", { className: "ps-admin-console__section" },
-            React.createElement("h3", null, "GitHub Copilot key"),
-            view.ghcpKey.storeAsSystem
-                ? React.createElement("p", { className: "ps-admin-console__hint" },
-                    "System-wide key for platform-managed (ownerless) system ",
-                    "sessions — agent tuners, repo cache managers, and other ",
-                    "sessions with no owner resolve this key for GitHub Copilot ",
-                    "models. Clearing it reverts them to the worker default.")
-                : React.createElement("p", { className: "ps-admin-console__hint" },
-                    "Per-user override for the GitHub Copilot model provider token. ",
-                    "When set, this key is used instead of the worker's env-supplied ",
-                    "GITHUB_TOKEN for sessions you own. Clearing the key reverts to ",
-                    "the worker default."),
-            view.isAdmin && view.systemGhcpKey.supported
-                ? React.createElement("label", { className: "ps-admin-console__system-toggle" },
-                    React.createElement("input", {
-                        type: "checkbox",
-                        checked: view.ghcpKey.storeAsSystem,
-                        disabled: view.ghcpKey.saving,
-                        onChange: (event) => controller.setAdminGhcpKeyStoreAsSystem(event.target.checked),
-                    }),
-                    "Store as System key")
-                : null,
-            React.createElement("p", { className: `ps-admin-console__status${view.ghcpKey.error ? " is-error" : ""}` },
-                view.ghcpKey.error || view.ghcpKey.statusText),
-            view.ghcpKey.editing
-                ? React.createElement("form", { className: "ps-admin-console__form", onSubmit },
-                    React.createElement("input", {
-                        ref: draftRef,
-                        type: "password",
-                        autoComplete: "off",
-                        spellCheck: false,
-                        value: view.ghcpKey.draft,
-                        disabled: view.ghcpKey.saving,
-                        placeholder: "Paste GitHub Copilot key",
-                        onChange: onDraftChange,
-                    }),
-                    React.createElement("div", { className: "ps-admin-console__actions" },
-                        React.createElement("button", {
-                            type: "submit",
-                            className: "ps-primary-button",
-                            disabled: view.ghcpKey.saving,
-                        }, view.ghcpKey.saving ? "Saving..." : "Save"),
-                        React.createElement("button", {
-                            type: "button",
-                            className: "ps-mini-button",
-                            onClick: onCancelEdit,
-                            disabled: view.ghcpKey.saving,
-                        }, "Cancel")))
-                : React.createElement("div", { className: "ps-admin-console__actions" },
-                    React.createElement("button", {
-                        type: "button",
-                        className: "ps-primary-button",
-                        onClick: onBeginEdit,
-                    }, view.ghcpKey.targetConfigured
-                        ? (view.ghcpKey.storeAsSystem ? "Replace System key" : "Replace key")
-                        : (view.ghcpKey.storeAsSystem ? "Set System key" : "Set key")),
-                    view.ghcpKey.targetConfigured
-                        ? React.createElement("button", {
-                            type: "button",
-                            className: "ps-mini-button",
-                            onClick: onClear,
-                        }, view.ghcpKey.storeAsSystem ? "Clear System key" : "Clear key")
-                        : null,
-                    React.createElement("button", {
-                        type: "button",
-                        className: "ps-mini-button",
-                        onClick: onRefresh,
-                    }, view.loading ? "Refreshing..." : "Refresh")));
-}
+// AdminModelProvidersSection lives in ./admin-model-providers.js (lazy-loaded in browser;
+// preserves `providers.error || (providers.mutation?.error && !sheetOpen)` banner suppression).
+export { AdminModelProvidersSection } from "./admin-model-providers.js";
 
 export function createWebPilotSwarmController({ transport, mode = "remote", branding = null, docs = null, sentPrompts = null } = {}) {
     clearBrowserPreferenceCache();
@@ -16195,13 +16195,13 @@ export function createWebPilotSwarmController({ transport, mode = "remote", bran
     return new PilotSwarmUiController({ store, transport, sentPrompts });
 }
 
-export function PilotSwarmWebApp({ controller, suspended = false, moa = null, viewNavigation = null }) {
+export function PilotSwarmWebApp({ controller, suspended = false, moa = null, viewNavigation = null, portalIdentity = null }) {
     const viewportRef = React.useRef(null);
     const mainGridRef = React.useRef(null);
     const viewport = useMeasuredViewport(viewportRef, suspended);
-    const mainGridViewport = useMeasuredViewport(mainGridRef, suspended);
+    const mainGridViewport = useMeasuredViewport(mainGridRef, suspended, { trackHeight: false });
     const workspaceGridRef = React.useRef(null);
-    const workspaceGridViewport = useMeasuredViewport(workspaceGridRef, suspended);
+    const workspaceGridViewport = useMeasuredViewport(workspaceGridRef, suspended, { trackHeight: false });
     const gridViewport = computeGridViewport(viewport);
 
     // Publish the real viewport in character cells. Without this the ui-core
@@ -16346,6 +16346,8 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
     // Desktop column, preserved across a phone save. There is no phone slot.
     const profileSettingsSaveTimerRef = React.useRef(null);
     const profileSettingsPollTimerRef = React.useRef(null);
+    const profileSettingsPollFnRef = React.useRef(null);
+    const profileSettingsErrorPollTimerRef = React.useRef(null);
     const profileSettingsPollInFlightRef = React.useRef(false);
     const profileSettingsSaveInFlightRef = React.useRef(0);
     const profileSettingsEditRevisionRef = React.useRef(0);
@@ -16718,12 +16720,23 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
         };
 
         pollProfileSettings().catch(() => {});
+        profileSettingsPollFnRef.current = pollProfileSettings;
         profileSettingsPollTimerRef.current = setInterval(() => {
+            if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
             pollProfileSettings().catch(() => {});
         }, PROFILE_SETTINGS_POLL_MS);
+        const onProfileWake = () => {
+            if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+            pollProfileSettings().catch(() => {});
+        };
+        if (typeof document !== "undefined") document.addEventListener("visibilitychange", onProfileWake);
+        if (typeof window !== "undefined") window.addEventListener("focus", onProfileWake);
 
         return () => {
             active = false;
+            profileSettingsPollFnRef.current = null;
+            if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onProfileWake);
+            if (typeof window !== "undefined") window.removeEventListener("focus", onProfileWake);
             if (profileSettingsSaveTimerRef.current) {
                 clearTimeout(profileSettingsSaveTimerRef.current);
                 profileSettingsSaveTimerRef.current = null;
@@ -16731,6 +16744,10 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
             if (profileSettingsPollTimerRef.current) {
                 clearInterval(profileSettingsPollTimerRef.current);
                 profileSettingsPollTimerRef.current = null;
+            }
+            if (profileSettingsErrorPollTimerRef.current) {
+                clearTimeout(profileSettingsErrorPollTimerRef.current);
+                profileSettingsErrorPollTimerRef.current = null;
             }
             profileSettingsPollInFlightRef.current = false;
         };
@@ -16752,10 +16769,24 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
             const moaRevision = controller.getState().ui.moaRevision;
             controller.dispatch({ type: "ui/moaSaveStatus", status: "saving" });
             saveProfileSettings(controller, settings)
-                .then(() => controller.dispatch({ type: "ui/moaSaveStatus", status: "saved", revision: moaRevision }))
+                .then(() => {
+                    if (profileSettingsErrorPollTimerRef.current) {
+                        clearTimeout(profileSettingsErrorPollTimerRef.current);
+                        profileSettingsErrorPollTimerRef.current = null;
+                    }
+                    controller.dispatch({ type: "ui/moaSaveStatus", status: "saved", revision: moaRevision });
+                })
                 .catch(() => {
                     lastProfileSettingsJsonRef.current = null;
                     controller.dispatch({ type: "ui/moaSaveStatus", status: "error" });
+                    if (profileSettingsErrorPollTimerRef.current) {
+                        clearTimeout(profileSettingsErrorPollTimerRef.current);
+                    }
+                    profileSettingsErrorPollTimerRef.current = setTimeout(() => {
+                        profileSettingsErrorPollTimerRef.current = null;
+                        if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+                        profileSettingsPollFnRef.current?.().catch(() => {});
+                    }, PROFILE_SETTINGS_ERROR_RECHECK_MS);
                 })
                 .finally(() => {
                     profileSettingsSaveInFlightRef.current = Math.max(0, profileSettingsSaveInFlightRef.current - 1);
@@ -16764,7 +16795,8 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
         return undefined;
     }, [controller, state.moa, state.activeSessionId, state.activityPaneAdjust, state.agentPickerUsage, state.canvasOpen, state.canvasPaneAdjust, state.canvasPrefs, state.canvasZen, state.sidePaneTab, state.collapsedSessionIds, state.openTerminatedSessionIds, state.diagnosticsOpen, state.diagnosticsPaneAdjust, state.diagnosticsSplitAdjust, state.ownerFilter, state.paneAdjust, state.manualOrder, state.sessionSortMode, state.sessionUsedAt, state.pinnedIds, state.portalSessionColumnAdjust, state.rightPaneMode, state.sessionDetailCollapsed, state.sessionPaneAdjust, state.sessionViews, state.themeId, state.touchScale, state.chatReading, state.themeSound, state.themeSoundMobile, state.codeFont, state.workflowLayouts, state.workflowPanelHeights, state.workflowPanelWidths]);
 
-    React.useEffect(() => {
+    const useIsomorphicLayoutEffect = typeof window !== "undefined" ? React.useLayoutEffect : React.useEffect;
+    useIsomorphicLayoutEffect(() => {
         applyDocumentTheme(state.themeId, state.codeFont);
         applyTouchScale(state.touchScale);
     }, [state.themeId, state.touchScale, state.codeFont]);
@@ -16916,6 +16948,22 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
         // Zen is chat + canvas only; diagnostics keeps its stored toggle and
         // returns when zen ends. A Workflow shown in the middle has no zen.
         && !(state.canvasZen && state.canvasOpen && !state.activeSessionIsWorkflow);
+    // Tell the controller whether the Inspector pane is actually visible so
+    // session switches and polls skip orchestration-stats/inspector REST traffic
+    // while Diagnostics is closed or covered, and hydrate on demand when shown.
+    const inspectorVisible = !suspended
+        && !state.adminVisible
+        && !state.budgetOpen
+        && (mobile ? (mobilePane === "inspector") : (diagnosticsActive || filesFullscreenActive));
+    const prevInspectorVisibleRef = React.useRef(null);
+    React.useLayoutEffect(() => {
+        const prev = prevInspectorVisibleRef.current;
+        prevInspectorVisibleRef.current = inspectorVisible;
+        controller.dispatch({ type: "ui/inspectorVisible", visible: inspectorVisible });
+        if (prev === false && inspectorVisible) {
+            void controller.ensureInspectorData().catch(() => {});
+        }
+    }, [controller, inspectorVisible]);
     // Whether the right side of the workspace exists at all. Both columns off
     // is the default: sessions and chat, nothing else. An absent column takes
     // no width and grows no resizer — off means gone, not collapsed.
@@ -16976,6 +17024,18 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
     const [artifactFullScreen, setArtifactFullScreen] = React.useState(false);
     React.useEffect(() => { if (!artifactPaneActive) setArtifactFullScreen(false); }, [artifactPaneActive]);
     const artifactMaximized = artifactPaneActive && artifactFullScreen;
+    const sessionListVisible = !suspended && (mobile
+        ? (mobilePane === "workspace" && mobileSessionsOpen && !state.budgetOpen && !state.adminVisible)
+        : (!zenActive && !canvasMaximized && !artifactMaximized && !filesFullscreenActive && !state.budgetOpen && !state.adminVisible));
+    const prevSessionListVisibleRef = React.useRef(null);
+    React.useLayoutEffect(() => {
+        const prev = prevSessionListVisibleRef.current;
+        prevSessionListVisibleRef.current = sessionListVisible;
+        controller.dispatch({ type: "ui/sessionListVisible", visible: sessionListVisible });
+        if (prev === false && sessionListVisible) {
+            void controller.syncVisibleSessionDetails?.(new Set(), { onlyChangedOrActive: true }).catch(() => {});
+        }
+    }, [controller, sessionListVisible]);
     const toggleArtifactFullScreen = React.useCallback(() => setArtifactFullScreen((on) => !on), []);
     React.useEffect(() => {
         if (suspended || !artifactMaximized) return undefined;
@@ -17294,7 +17354,7 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
         }),
         React.createElement("div", { className: "ps-workspace", ref: mobileSwipeRef },
             state.adminVisible
-                ? React.createElement(AdminConsolePanel, { controller, mobile, navigation: mobileAdminNavigation })
+                ? React.createElement(AdminConsolePanel, { controller, mobile, navigation: mobileAdminNavigation, portalIdentity })
                 : state.budgetOpen
                     ? React.createElement(ProviderBudgetView, { controller, IconButton, manageIcon: React.createElement(ManageGlyph) })
                     : (filesFullscreenActive && !mobile

@@ -6,6 +6,7 @@ import { mcpAllowlistAdmits, type McpAllowlistAgent } from "../mcp-loader.js";
 import { isWorkflowCanvasTool, isWorkflowControlTool, workflowToolAliases, type WorkflowToolBinding,
     type WorkflowToolGrant, type WorkflowAgentStepBinding } from "./tool-policy.js";
 import { selectCapabilityToolGrant, type CapabilityToolGrant, type HeldCapabilityTool } from "../tool-grant.js";
+import { isPlatformToolName } from "../reserved-tool-names.js";
 
 export function workflowAgentGrantedToolNames(binding: WorkflowToolBinding | null, sources: CapabilitySource[],
     grant: CapabilityToolGrant, capturing = false): Set<string> {
@@ -32,7 +33,7 @@ export function workflowAgentGrantedToolNames(binding: WorkflowToolBinding | nul
             }
         }
     }
-    return selectCapabilityToolGrant(grant, held);
+    return new Set([...selectCapabilityToolGrant(grant, held)].filter(name => !isPlatformToolName(name)));
 }
 
 /** Compose only captured parent capabilities and explicitly declared providers, before any session is created. */
@@ -49,7 +50,7 @@ export function captureWorkflowAgentStepBinding(node: WorkflowIRAgent, binding: 
                 ? selection.mcpServers.includes(tool.mcpServerName) : selection.tools.includes(tool.name))?.sourceId;
         if (sourceId) admitted.set(tool.name, { sourceId, tool });
     }
-    for (const item of declared) if (allowed(item.tool)) admitted.set(item.tool.name, item);
+    for (const item of declared) if (allowed(item.tool) && !isPlatformToolName(item.tool.name)) admitted.set(item.tool.name, item);
     const selections = new Map<string, CapabilitySelection>();
     const tools: WorkflowToolGrant[] = [];
     const toolSources: Record<string, string> = {};

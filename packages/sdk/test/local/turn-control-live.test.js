@@ -179,6 +179,31 @@ describe("turn control: ManagedSession send gate", () => {
         }
     });
 
+    it("a Stop held at an early idle ends the resumed run, also when the send of an earlier steer has not returned", async () => {
+        let releaseSend;
+        const fake = createFakeCopilotSession({
+            sendImpl: (msg, id) => (msg.mode === "immediate" ? new Promise((resolve) => { releaseSend = () => resolve(id); }) : id),
+        });
+        const { managed, live, binding, opened } = setup({ fake });
+        const turn = track(managed.runTurn("work", { turnIndex: 4, turnControl: binding }));
+        await opened;
+        void live.enqueue([control(31, "steer")]);
+        await flush();
+        fake._emit("session.idle");
+        void live.enqueue([control(32, "steer"), control(33, "stop")]);
+        await flush();
+        expect(fake.abortCalls).toBe(0);
+        fake._emit("user.message", { messageId: steersSent(fake)[0].id });
+        fake._emit("assistant.turn_start");
+        await flush();
+        expect(fake.abortCalls).toBe(1);
+        releaseSend();
+        await flush();
+        expect(turn.value?.type).toBe("stopped");
+        expect(steersSent(fake)).toHaveLength(1);
+        expect(fake.abortCalls).toBe(1);
+    });
+
     it("records each confirmed steer once", async () => {
         const { managed, fake, live, recorded, binding, opened } = setup();
         const turn = managed.runTurn("work", { turnIndex: 4, turnControl: binding });

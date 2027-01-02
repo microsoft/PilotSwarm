@@ -6,7 +6,11 @@ the turn loop and its queue, the commit of a turn across retries, the timers
 delivery of child updates, and the identity of delivered prompts. A TLC pass is
 a bounded check, not a proof. A FAIL is a model counterexample.
 
-## Status: 1.0.90 is the latest version; 1.0.89 is frozen
+## Status: 1.0.91 is the latest version; 1.0.90 is frozen
+
+1.0.90 is frozen in `orchestration_1_0_90/`; 1.0.91 is the live `orchestration/`.
+
+## Earlier status: 1.0.90 is the latest version; 1.0.89 is frozen
 
 1.0.89 is frozen in `orchestration_1_0_89/`; 1.0.90 is the live `orchestration/`.
 It gives a turn one lasting name for all its attempts, and keeps what a turn that

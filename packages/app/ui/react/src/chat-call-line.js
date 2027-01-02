@@ -1,6 +1,6 @@
 import React from "react";
 
-export function ChatCallLine({ line }) {
+export const ChatCallLine = React.memo(function ChatCallLine({ line }) {
     const [open, setOpen] = React.useState(false);
     return React.createElement("details", {
         className: "ps-system-notice ps-chat-call",
@@ -14,4 +14,4 @@ export function ChatCallLine({ line }) {
     open ? React.createElement("div", { className: "ps-system-notice-body" },
         line.time ? React.createElement("div", { className: "ps-chat-call-time" }, line.time) : null,
         React.createElement("pre", { className: "ps-chat-call-payload" }, line.body)) : null);
-}
+});

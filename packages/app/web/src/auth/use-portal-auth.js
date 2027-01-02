@@ -34,7 +34,7 @@ async function createBrowserAuthProvider(authConfig) {
     throw new Error(`Unsupported portal auth provider "${providerId}"`);
 }
 
-const renewalError = () => new ApiError("could not renew sign-in", { code: "UNAUTHORIZED", status: 401 });
+const renewalError = (signInRequired) => new ApiError("could not renew sign-in", { code: "UNAUTHORIZED", status: 401, ...(signInRequired ? { signInRequired: true } : {}) });
 
 export function usePortalAuth(authConfig) {
     const [state, setState] = React.useState(() => buildInitialState(authConfig));
@@ -73,9 +73,10 @@ export function usePortalAuth(authConfig) {
             const attached = () => active && current.getAccessToken === getAccessToken;
             async function getAccessToken(options) {
                 if (!initial.authEnabled) return null;
-                if (!attached() || current.needsSignIn) throw renewalError();
+                const recoverable = initial.provider === "entra";
+                if (!attached() || current.needsSignIn) throw renewalError(recoverable);
                 const token = await provider.getAccessToken(options);
-                if (!attached() || !token) throw renewalError();
+                if (!attached() || !token) throw renewalError(recoverable);
                 return token;
             }
             return {

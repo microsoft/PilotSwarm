@@ -5,7 +5,7 @@ import React from "react";
 
 const LazyMoaWorkspace = React.lazy(() => import("./moa/MoaWorkspace.jsx").then((m) => ({ default: m.MoaWorkspace })));
 const LazyMobileZen = React.lazy(() => import("./moa/MoaWorkspace.jsx").then((m) => ({ default: m.MobileZen })));
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { createWebPilotSwarmController, PilotSwarmWebApp, LazySurfaceErrorBoundary, CogGlyph, setPortalLinkOrigins, setPortalWorkspaceFiles, themeSoundPlayer, attachComposerCompositionTracker, requestComposerCaretResync } from "pilotswarm/ui-react";
 import { jsonMergePatch } from "pilotswarm-sdk/api";
 import { getTheme, matchesMobileViewport } from "pilotswarm/ui-core";
@@ -207,37 +207,56 @@ function useVisualViewportHeight() {
         );
     };
     const [viewport, setViewport] = React.useState(readViewport);
+    const lastViewportRef = React.useRef(viewport);
+    lastViewportRef.current = viewport;
     React.useLayoutEffect(() => {
         if (typeof window === "undefined") return undefined;
         let frame = 0;
         let settleTimer = 0;
+        let microtaskQueued = false;
+        let disposed = false;
         const clearSettle = () => {
             if (settleTimer) {
                 clearTimeout(settleTimer);
                 settleTimer = 0;
             }
         };
-        const update = () => {
+        const isSameViewport = (previous, next) => (
+            previous?.height === next?.height
+            && previous?.top === next?.top
+            && previous?.unscaled === next?.unscaled
+        );
+        const commitViewport = (sync = false) => {
             if (frame) {
                 cancelAnimationFrame(frame);
                 frame = 0;
             }
             const next = readViewport();
-            setViewport(previous => (
-                previous?.height === next?.height
-                && previous?.top === next?.top
-                && previous?.unscaled === next?.unscaled
-            ) ? previous : next);
+            if (isSameViewport(lastViewportRef.current, next)) return;
+            lastViewportRef.current = next;
+            const apply = () => setViewport((previous) => (isSameViewport(previous, next) ? previous : next));
+            if (sync) flushSync(apply);
+            else apply();
+        };
+        const update = () => commitViewport(false);
+        const scheduleMicrotaskUpdate = () => {
+            if (microtaskQueued) return;
+            microtaskQueued = true;
+            queueMicrotask(() => {
+                microtaskQueued = false;
+                if (!disposed) commitViewport(true);
+            });
         };
         const visual = window.visualViewport;
-        // Run synchronously on unscaled phone viewports so --ps-app-top/height
-        // commit in the same frame as body.ps-kb-takeover; coalesce via rAF on
-        // desktop and during pinch-zoom.
+        // Coalesce synchronous resize + scroll bursts on unscaled phone
+        // viewports in one microtask (committed via flushSync before the first
+        // rAF / paint so --ps-app-top/height and body.ps-kb-takeover stay in
+        // lockstep); coalesce via rAF on desktop and during pinch-zoom.
         const onViewportEvent = () => {
             const scale = visual?.scale ?? 1;
             const unscaledMobile = matchesMobileViewport()
                 && Math.abs(scale - 1) <= VISUAL_VIEWPORT_SCALE_EPSILON;
-            if (unscaledMobile) update();
+            if (unscaledMobile) scheduleMicrotaskUpdate();
             else if (!frame) frame = requestAnimationFrame(update);
         };
         const onFocusIn = () => {
@@ -260,12 +279,13 @@ function useVisualViewportHeight() {
         };
         update();
         window.addEventListener("resize", onViewportEvent);
-        window.addEventListener("scroll", onViewportEvent);
+        window.addEventListener("scroll", onViewportEvent, { passive: true });
         window.addEventListener("focusin", onFocusIn);
         window.addEventListener("focusout", onFocusOut);
         visual?.addEventListener("resize", onViewportEvent);
-        visual?.addEventListener("scroll", onViewportEvent);
+        visual?.addEventListener("scroll", onViewportEvent, { passive: true });
         return () => {
+            disposed = true;
             if (frame) cancelAnimationFrame(frame);
             clearSettle();
             window.removeEventListener("resize", onViewportEvent);
@@ -288,15 +308,26 @@ function derivePortalStatusText(state) {
     return left ? `${notice} · ${left}` : notice;
 }
 
-function usePortalControllerStatusText(controller) {
-    const [statusText, setStatusText] = React.useState(() => derivePortalStatusText(controller.getState()));
+const EPHEMERAL_MOBILE_STATUS_MS = 3_200;
+
+export function isStickyPortalStatus(text) {
+    if (!text) return false;
+    return /\b(?:fail(?:ed|ure)?|error|refus(?:ed|al)|denied|forbidden|unauthorized|offline|disconnect(?:ed)?|reconnect(?:ing)?|unable|cannot|could not|timed?\s*out|invalid|missing|blocked|warning|unconfirmed|unavailable|http\s*[45]\d\d|not\s+(?:delivered|deleted|supported|saved|sent|found|allowed|authorized))\b/i.test(text);
+}
+
+function usePortalControllerStatus(controller) {
+    const [status, setStatus] = React.useState(() => {
+        const initial = controller.getState();
+        return { text: derivePortalStatusText(initial), seq: initial?.ui?.statusSeq || 0 };
+    });
 
     React.useEffect(() => controller.subscribe((nextState) => {
-        const nextStatusText = derivePortalStatusText(nextState);
-        setStatusText((current) => current === nextStatusText ? current : nextStatusText);
+        const nextText = derivePortalStatusText(nextState);
+        const nextSeq = nextState?.ui?.statusSeq || 0;
+        setStatus((current) => (current.text === nextText && current.seq === nextSeq ? current : { text: nextText, seq: nextSeq }));
     }), [controller]);
 
-    return statusText;
+    return status;
 }
 
 /**
@@ -504,7 +535,10 @@ function useBuildFreshness() {
     React.useEffect(() => {
         if (BUILD_FILE === "dev" || typeof window === "undefined") return undefined;
         let cancelled = false;
+        let lastCheckedAt = Date.now();
         const check = async () => {
+            if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+            lastCheckedAt = Date.now();
             try {
                 const response = await fetch("/", { cache: "no-store", headers: { accept: "text/html" } });
                 if (!response.ok) return;
@@ -518,9 +552,18 @@ function useBuildFreshness() {
                 if (!cancelled && served.length > 0 && !served.includes(BUILD_FILE)) setStale(true);
             } catch { /* offline or blocked — try again next tick */ }
         };
-        void check();
+        const onVisibilityChange = () => {
+            if (document.visibilityState === "visible" && Date.now() - lastCheckedAt >= 60_000) {
+                void check();
+            }
+        };
         const timer = window.setInterval(check, 60_000);
-        return () => { cancelled = true; window.clearInterval(timer); };
+        if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibilityChange);
+        return () => {
+            cancelled = true;
+            window.clearInterval(timer);
+            if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibilityChange);
+        };
     }, []);
     return stale;
 }
@@ -612,20 +655,21 @@ function PortalHeader({ account, authEnabled, isAdmin = false, branding, onSignO
         return () => cancelAnimationFrame(raf);
     });
     // Admins are marked with a leading "(*)" so elevated rights are visible at a glance.
+    const workspaceTitle = getWorkspaceTitle(branding);
     const baseName = account?.name || account?.username || "Signed in";
-    const name = isAdmin ? `(*) ${baseName}` : baseName;
+    const name = adminUser ? `(*) ${baseName}` : baseName;
     const email = account?.username || account?.idTokenClaims?.preferred_username || "";
     return React.createElement("header", { className: "portal-header" },
         React.createElement(PortalHeaderAccent, { controller }),
         React.createElement("div", { className: "portal-header-brand" },
             React.createElement(PortalBrandMark, { branding, themeIcon }),
             React.createElement("div", { className: "portal-header-brand-copy" },
-                React.createElement("span", { className: "portal-header-kicker" }, getWorkspaceTitle(branding)),
+                React.createElement("span", { className: "portal-header-kicker", title: workspaceTitle }, workspaceTitle),
                 authEnabled
                     ? React.createElement("div", { className: "portal-header-identity-stack" },
-                        React.createElement("span", { className: "portal-header-name" }, name),
+                        React.createElement("span", { className: "portal-header-name", title: name }, name),
                         email && email !== name
-                            ? React.createElement("span", { className: "portal-header-email" }, email)
+                            ? React.createElement("span", { className: "portal-header-email", title: email }, email)
                             : null)
                     : React.createElement("span", { className: "portal-header-identity is-muted" }, "Auth disabled"))),
         // Slot the workspace toolbar portals into when the rich UI is on, so
@@ -643,8 +687,11 @@ function PortalHeader({ account, authEnabled, isAdmin = false, branding, onSignO
                             type: "button",
                             className: "portal-header-refresh",
                             title: "A newer build is deployed — this tab is still running the one it loaded",
+                            "aria-label": "New build — reload",
                             onClick: () => window.location.reload(),
-                        }, "↻ New build — reload")
+                        },
+                            React.createElement("span", { className: "portal-header-refresh__full" }, "↻ New build — reload"),
+                            React.createElement("span", { className: "portal-header-refresh__compact", "aria-hidden": "true" }, "↻ Reload"))
                         : null,
                     // The header cuts a long status off; the tooltip shows all
                     // of it (a failed workspace change names its reason last).
@@ -752,6 +799,10 @@ function PortalWorkspace({ auth, portal, shellStyle }) {
         sentPrompts: createSentPromptStore(),
     }), [portal?.branding?.splash, portal?.branding?.splashMobile, portal?.branding?.title, portal?.docs, transport]);
     const moa = useMoa(controller);
+    const [moaEverActive, setMoaEverActive] = React.useState(() => Boolean(moa.active));
+    React.useEffect(() => {
+        if (moa.active) setMoaEverActive(true);
+    }, [moa.active]);
     // A workflow has no mobile zen (batch 6, f-02): opening one, from zen or otherwise, closes it, so the workflow shows in
     // the normal layout. It is not opened again afterwards.
     const closeMobileZenRef = React.useRef(moa.closeMobileZen);
@@ -769,12 +820,34 @@ function PortalWorkspace({ auth, portal, shellStyle }) {
         getAccessToken: auth.getAccessToken, getResourceToken: auth.getResourceToken,
         onUnauthorized: auth.handleUnauthorized,
     }), [auth.getAccessToken, auth.getResourceToken, auth.handleUnauthorized]);
-    const statusText = usePortalControllerStatusText(controller);
+    const { text: statusText, seq: statusSeq } = usePortalControllerStatus(controller);
     const themeIcon = useThemeIcon(controller);
-    // Dismissing hides the mobile status row until a *different* message
-    // arrives (a repeat of the same text stays dismissed).
-    const [dismissedStatus, setDismissedStatus] = React.useState("");
-    const mobileStatusText = statusText && statusText !== dismissedStatus ? statusText : "";
+    // Routine confirmations ("Steer accepted", "Copied...", "Cancelled...", etc.)
+    // auto-dismiss after 3.2s so mobile users never have to tap ✕ to reclaim space,
+    // while errors/refusals/connection warnings stay sticky until dismissed or cleared.
+    const statusKey = statusText ? `${statusSeq}:${statusText}` : "";
+    const [dismissedStatusKey, setDismissedStatusKey] = React.useState("");
+    const mobileStatusText = statusText && statusKey !== dismissedStatusKey ? statusText : "";
+    React.useEffect(() => {
+        if (!mobileStatusText || isStickyPortalStatus(mobileStatusText)) return undefined;
+        // The page moves up when the notice goes: never while a finger or a button is down.
+        let timer = 0;
+        const hold = () => clearTimeout(timer);
+        const restart = () => {
+            hold();
+            timer = setTimeout(() => setDismissedStatusKey(statusKey), EPHEMERAL_MOBILE_STATUS_MS);
+        };
+        // A scroll by touch ends the pointer early, so the end of a touch counts and not pointercancel.
+        const ends = ["pointerup", "touchend", "touchcancel"];
+        restart();
+        window.addEventListener("pointerdown", hold, { capture: true, passive: true });
+        for (const type of ends) window.addEventListener(type, restart, { capture: true, passive: true });
+        return () => {
+            hold();
+            window.removeEventListener("pointerdown", hold, { capture: true });
+            for (const type of ends) window.removeEventListener(type, restart, { capture: true });
+        };
+    }, [mobileStatusText, statusKey]);
     const deepLinkTarget = React.useMemo(() => consumeDeepLinkTarget(), []);
     const initialSessionId = deepLinkTarget?.sessionId || null;
     // State rather than a bare read of the target, so "Show chrome" can put the
@@ -895,10 +968,23 @@ function PortalWorkspace({ auth, portal, shellStyle }) {
             ? null
             : React.createElement(PortalMobileStatus, {
                 statusText: mobileStatusText,
-                onDismiss: () => setDismissedStatus(statusText),
+                onDismiss: () => setDismissedStatusKey(statusKey),
             }),
         React.createElement("main", { className: "portal-main" },
-            React.createElement(PilotSwarmWebApp, { controller, suspended: moa.active || moa.mobileZen, moa, viewNavigation }),
+            React.createElement(PilotSwarmWebApp, {
+                controller,
+                suspended: moa.active || moa.mobileZen,
+                moa,
+                viewNavigation,
+                portalIdentity: {
+                    workspaceTitle: getWorkspaceTitle(portal?.branding),
+                    authEnabled: Boolean(auth.authEnabled),
+                    baseName: auth.account?.name || auth.account?.username || "Signed in",
+                    email: auth.account?.username || auth.account?.idTokenClaims?.preferred_username || "",
+                    isAdmin: Boolean(auth.authorization?.role === "admin"),
+                    versionLabel: PILOTSWARM_PORTAL_VERSION_LABEL,
+                },
+            }),
             moa.mobileZen
                 ? React.createElement(
                     LazySurfaceErrorBoundary,
@@ -906,7 +992,7 @@ function PortalWorkspace({ auth, portal, shellStyle }) {
                     React.createElement(React.Suspense, { fallback: null }, React.createElement(LazyMobileZen, { controller, onClose: moa.closeMobileZen, drafts: moa.zenDrafts, createTransport: createPanelTransport })),
                 )
                 : null,
-            moa.loaded
+            moa.loaded && (moa.desktop || moa.active || moaEverActive)
                 ? React.createElement(
                     LazySurfaceErrorBoundary,
                     { label: "Master of Agents" },
@@ -1140,15 +1226,24 @@ export default function App() {
         const prev = prevAppViewportRef.current;
         const changed = Boolean(appViewport && prev && (prev.height !== appViewport.height || prev.top !== appViewport.top));
         prevAppViewportRef.current = appViewport;
+        let resyncFrame = 0;
         let settleTimer = 0;
         if (changed && appViewport.unscaled && matchesMobileViewport()) {
-            requestComposerCaretResync(document.activeElement);
+            if (typeof requestAnimationFrame === "function") {
+                resyncFrame = requestAnimationFrame(() => {
+                    resyncFrame = 0;
+                    requestComposerCaretResync(document.activeElement);
+                });
+            } else {
+                requestComposerCaretResync(document.activeElement);
+            }
             settleTimer = setTimeout(() => {
                 settleTimer = 0;
                 requestComposerCaretResync(document.activeElement);
             }, 120);
         }
         return () => {
+            if (resyncFrame && typeof cancelAnimationFrame === "function") cancelAnimationFrame(resyncFrame);
             if (settleTimer) clearTimeout(settleTimer);
             rootStyle.removeProperty("--ps-app-height");
             rootStyle.removeProperty("--ps-app-top");

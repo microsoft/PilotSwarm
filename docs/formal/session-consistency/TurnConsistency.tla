@@ -191,7 +191,7 @@ CONSTANTS
     Warm0,      \* worker "a" starts with the session warm on its committed folder (Head0 = "ver")
     DiskLoss,   \* a crash may lose the worker's folder
     BStore, BLost, BStale, BCms, BLock, BCrash, BRt, BRefuse, BSweep, BStop, BErr, BDel, BRead,
-    F317a, F317b, F317c, F376, F386, F329, F175, F466, F520,
+    F317a, F317b, F317c, F376, F386, F329, F175, F466, F520, F467,
     OldB,
     Fault,
     Fix,        \* proposed fixes that are NOT in the code (see Fixes); {} is the code
@@ -201,13 +201,14 @@ W == {"a", "b"}
 Turns == 1..MaxTurn
 Faults == {"none", "no-adopt", "no-cas", "no-store-fence", "commit-stopped", "no-sentinel",
            "no-wb-fence", "warm-no-compare", "no-drop-on-hydrate", "no-unpub-record",
-           "sbx-unfenced-acquire-reply", "sbx-tool-after-delete", "sbx-unconfirmed-complete"}
+           "sbx-unfenced-acquire-reply", "sbx-tool-after-delete", "sbx-unconfirmed-complete", "corr629_swallow_err",
+           "corr629_restore_after_err"}
 
 ASSUME MaxTurn \in 1..2 /\ MaxTry \in 1..3
 ASSUME Head0 \in {"none", "ver", "legacy"} /\ Warm0 \in BOOLEAN /\ DiskLoss \in BOOLEAN
 ASSUME Warm0 => Head0 = "ver"
 ASSUME {BStore, BLost, BStale, BCms, BLock, BCrash, BRt, BRefuse, BSweep, BStop, BErr, BDel, BRead} \subseteq 0..3
-ASSUME {F317a, F317b, F317c, F376, F386, F329, F175, F466, F520} \subseteq BOOLEAN
+ASSUME {F317a, F317b, F317c, F376, F386, F329, F175, F466, F520, F467} \subseteq BOOLEAN
 (* Proposed fixes, one per finding, to show that the finding has exactly   *)
 (* that cause. None is in the code.                                        *)
 (*   "hydrate-key"  every restore (the preamble's, the store recovery's    *)
@@ -236,7 +237,7 @@ ASSUME {F317a, F317b, F317c, F376, F386, F329, F175, F466, F520} \subseteq BOOLE
 (*   "legacy-swap"  getOrCreate's legacy hydrate extracts beside the       *)
 (*                  folder and swaps it in, as hydrateSnapshot does        *)
 Fixes == {"hydrate-key", "first-reset", "end-state", "fence-start", "fence-end", "fence-run",
-          "cond-upload", "read-cond", "del-fence", "giveup-index", "legacy-swap"}
+          "cond-upload", "read-cond", "del-fence", "giveup-index", "legacy-swap", "corr629"}
 ASSUME OldB \subseteq W /\ Fault \in Faults /\ Fix \subseteq Fixes /\ SbxKind \in {"null", "dedicated"}
 
 VARIABLES
@@ -302,7 +303,7 @@ NoRec == [ix |-> 0, key |-> NoKey, q |-> FALSE]
 NoWarm == [st |-> "none", c |-> Empty]
 NoRead == [ph |-> "none", to |-> "none", rv |-> 0]
 Idle == [pc |-> "idle", t |-> 0, g |-> 0, ix |-> 0, id |-> 0, base |-> 0, res |-> "none",
-         cut |-> FALSE, hc |-> "u", pub |-> FALSE, fr |-> "no"]
+         cut |-> FALSE, hc |-> "u", pub |-> FALSE, fr |-> "no", ce |-> FALSE, cc |-> FALSE]
 NoAcq == [ph |-> "idle", ep |-> 0]
 InitSbx == [st |-> IF SbxKind = "dedicated" THEN "stopped" ELSE "none",
             mem |-> IF SbxKind = "dedicated" THEN "active" ELSE "none",
@@ -854,6 +855,20 @@ TStart(w) ==
                   /\ UNCHANGED <<orchV, bud>>
     /\ UNCHANGED <<d, wm, sw, tch, stoV, stop, unp, rec, recp, cr>>
 
+(* Issue 467 (before fix: ~F467): while the turn is still running, the     *)
+(* event callback wrote state = "waiting" (or "input_required") on         *)
+(* session.wait_started / session.input_required_started. cms_update_session*)
+(* clears active_turn_index whenever state # "running", so Stop and steer  *)
+(* see no_turn while the model run stays open. With F467 the callback      *)
+(* writes nothing and the row changes only at Wb.                          *)
+RunMidWait(w) ==
+    /\ ~F467
+    /\ at[w].pc = "run" /\ wm[w].st = "live" /\ ~at[w].cut
+    /\ cms.st = "running" /\ cms.act = at[w].ix
+    /\ cms' = [cms EXCEPT !.st = "waiting", !.act = 0, !.wa = Wid(at[w].id), !.ws = Wid(at[w].id), !.rv = Rv]
+    /\ gh' = gh \cup {"midTurnRowCleared"}
+    /\ UNCHANGED <<orchV, d, wm, sw, tch, stoV, stop, unp, rec, recp, cr, bud, at>>
+
 (* The model run completes: the runtime wrote the turn to its memory and   *)
 (* to the folder.                                                          *)
 RunOk(w) ==
@@ -883,6 +898,69 @@ RunStop(w) ==
     /\ at' = [at EXCEPT ![w].pc = "wb", ![w].res = "stopped"]
     /\ gh' = gh \cup Flag("strayStop", stop.p # at[w].t)
     /\ UNCHANGED <<orchV, sw, tch, stoV, cmsV, bud>>
+
+(* Issue 629: inside the managed turn (before writeback), an oversized or  *)
+(* output-limited plain reply enters an in-turn corrective follow-up.      *)
+RunToCorr(w) ==
+    /\ "corr629" \in Fix
+    /\ at[w].pc = "run" /\ wm[w].st = "live" /\ ~at[w].cut
+    /\ at' = [at EXCEPT ![w].pc = "corr", ![w].cc = TRUE]
+    /\ UNCHANGED <<orchV, d, wm, sw, tch, stoV, cmsV, bud, gh>>
+
+(* New text ends the correction, also after an error event: the CLI's own  *)
+(* retry worked.                                                           *)
+CorrOk(w) ==
+    /\ at[w].pc = "corr" /\ wm[w].st = "live" /\ ~at[w].cut
+    /\ d' = [d EXCEPT ![w].c = Ran(@, at[w].t)]
+    /\ wm' = [wm EXCEPT ![w].c = Ran(@, at[w].t)]
+    /\ at' = [at EXCEPT ![w].pc = "wb", ![w].res = "ok", ![w].ce = FALSE]
+    /\ UNCHANGED <<orchV, sw, tch, stoV, cmsV, bud, gh>>
+
+CorrErr(w) ==
+    /\ at[w].pc = "corr" /\ wm[w].st = "live" /\ ~at[w].cut
+    /\ Has("err") /\ Spend("err")
+    /\ at' = [at EXCEPT ![w].pc = "wb", ![w].ce = TRUE, ![w].res = IF Fault = "corr629_swallow_err" THEN "ok" ELSE "err"]
+    /\ UNCHANGED <<orchV, d, wm, sw, tch, stoV, cmsV, gh>>
+
+(* The CLI accepted the message and reports the failure as an event; its   *)
+(* idle follows as after a good run, so nothing is thrown (CorrErr).       *)
+CorrErrEvent(w) ==
+    /\ at[w].pc = "corr" /\ wm[w].st = "live" /\ ~at[w].cut /\ ~at[w].ce
+    /\ Has("err") /\ Spend("err")
+    /\ at' = [at EXCEPT ![w].ce = TRUE]
+    /\ UNCHANGED <<orchV, d, wm, sw, tch, stoV, cmsV, gh>>
+
+(* The correction ends without new text. The earlier answer stands only if *)
+(* the correction did not fail.                                            *)
+CorrNoText(w) ==
+    /\ at[w].pc = "corr" /\ wm[w].st = "live" /\ ~at[w].cut
+    /\ LET bad == at[w].ce /\ Fault # "corr629_restore_after_err"
+       IN /\ d' = [d EXCEPT ![w].c = IF bad THEN @ ELSE Ran(@, at[w].t)]
+          /\ wm' = [wm EXCEPT ![w].c = IF bad THEN @ ELSE Ran(@, at[w].t)]
+          /\ at' = [at EXCEPT ![w].pc = "wb", ![w].res = IF bad THEN "err" ELSE "ok"]
+    /\ UNCHANGED <<orchV, sw, tch, stoV, cmsV, bud, gh>>
+
+CorrStop(w) ==
+    /\ at[w].pc = "corr" /\ wm[w].st = "live" /\ ~at[w].cut
+    /\ stop.s = "open" /\ stop.t = at[w].ix
+    /\ d' = [d EXCEPT ![w].c = Junk(@)]
+    /\ wm' = [wm EXCEPT ![w].c = Junk(@)]
+    /\ at' = [at EXCEPT ![w].pc = "wb", ![w].res = "stopped"]
+    /\ gh' = gh \cup Flag("strayStop", stop.p # at[w].t)
+    /\ UNCHANGED <<orchV, sw, tch, stoV, cmsV, bud>>
+
+CorrCut(w) ==
+    /\ at[w].pc = "corr" /\ at[w].cut
+    /\ d' = [d EXCEPT ![w].c = Junk(@)]
+    /\ wm' = [wm EXCEPT ![w].c = IF wm[w].st = "none" THEN @ ELSE Junk(@)]
+    /\ at' = [at EXCEPT ![w].pc = "ret", ![w].res = "cancelled"]
+    /\ UNCHANGED <<orchV, sw, tch, stoV, cmsV, bud, gh>>
+
+CorrDead(w) ==
+    /\ at[w].pc = "corr" /\ wm[w].st = "dead" /\ ~at[w].cut
+    /\ at' = [at EXCEPT ![w].pc = "wb", ![w].res = "loss"]
+    /\ wm' = [wm EXCEPT ![w] = NoWarm]
+    /\ UNCHANGED <<orchV, d, sw, tch, stoV, cmsV, bud, gh>>
 
 (* The attempt knows that it is cancelled: it sends nothing, or its run is *)
 (* aborted. It returns "cancelled" and saves nothing.                      *)
@@ -1093,7 +1171,7 @@ TEnd(w) ==
                     \cup Flag("staleStopClose",
                               openCtl /\ ~Holds(w) /\ oT = a.t /\ ~del
                               /\ (stop2.s = "late"
-                                  \/ \E h \in W : Holds(h) /\ at[h].ix = a.ix /\ at[h].pc = "run"))
+                                  \/ \E h \in W : Holds(h) /\ at[h].ix = a.ix /\ at[h].pc \in {"run", "corr"}))
                     \cup Flag("stopClosedByStale", openCtl /\ ~Holds(w))
        IN IF a.cut \/ late
           THEN /\ Thrown(w)
@@ -1172,7 +1250,10 @@ OrchCms ==
 StopAdd ==
     /\ Has("stop") /\ Spend("stop") /\ stop.s = "none" /\ ~del
     /\ stop' = IF cms.act # 0 /\ cms.hi = cms.act THEN [s |-> "open", t |-> cms.act, p |-> IF oFresh THEN oT - 1 ELSE oT] ELSE stop
-    /\ UNCHANGED <<orchV, wrkV, stoV, cms, unp, rec, recp, cr, gh>>
+    /\ gh' = gh \cup Flag("stopBlockedByMidWait",
+                          cms.act = 0 /\ "midTurnRowCleared" \in gh
+                          /\ \E w \in W : Holds(w) /\ at[w].pc = "run")
+    /\ UNCHANGED <<orchV, wrkV, stoV, cms, unp, rec, recp, cr>>
 
 (* The session is deleted: nothing runs it again. With 0107 the delete     *)
 (* closes the open controls and clears the active turn. (One step for the  *)
@@ -1270,7 +1351,7 @@ Crash(w) ==
     /\ wm' = [wm EXCEPT ![w] = NoWarm]
     /\ sw' = [sw EXCEPT ![w] = "idle"]
     /\ tch' = [tch EXCEPT ![w] = FALSE]
-    /\ \/ d' = [d EXCEPT ![w].c = IF at[w].pc = "run" /\ d[w].ex THEN Junk(@) ELSE @]
+    /\ \/ d' = [d EXCEPT ![w].c = IF at[w].pc \in {"run", "corr"} /\ d[w].ex THEN Junk(@) ELSE @]
        \/ /\ DiskLoss
           /\ d' = [d EXCEPT ![w] = NoDir]
     /\ sbx' = [sbx EXCEPT !.acq[w] = NoAcq]
@@ -1281,7 +1362,7 @@ Crash(w) ==
 RtDie(w) ==
     /\ Has("rt") /\ Spend("rt") /\ wm[w].st = "live"
     /\ wm' = [wm EXCEPT ![w].st = "dead"]
-    /\ d' = [d EXCEPT ![w].c = IF at[w].pc = "run" THEN Junk(@) ELSE @]
+    /\ d' = [d EXCEPT ![w].c = IF at[w].pc \in {"run", "corr"} THEN Junk(@) ELSE @]
     /\ UNCHANGED <<orchV, at, sw, tch, stoV, cmsV, gh>>
 
 (* The eviction sweep on a worker with no attempt (it takes the session    *)
@@ -1491,7 +1572,9 @@ StepCore(w) ==
            \/ Take(w) \/ Probe(w) \/ ProofRead(w) \/ Hyd(w) \/ Rec(w) \/ Open(w) \/ OpenFail(w) \/ Recov(w)
            \/ Lossy(w) \/ LossyFail(w) \/ FailWrite(w)
            \/ CmsRun(w) \/ TStart(w)
-           \/ RunOk(w) \/ RunErr(w) \/ RunStop(w) \/ RunCut(w) \/ RunDead(w)
+           \/ RunMidWait(w) \/ RunOk(w) \/ RunErr(w) \/ RunStop(w) \/ RunCut(w) \/ RunDead(w)
+           \/ CorrErrEvent(w) \/ CorrNoText(w)
+           \/ RunToCorr(w) \/ CorrOk(w) \/ CorrErr(w) \/ CorrStop(w) \/ CorrCut(w) \/ CorrDead(w)
            \/ CutBeforeSave(w) \/ Wb(w) \/ Cas(w) \/ Adopt(w) \/ Cl(w) \/ Unp(w) \/ TEnd(w) \/ Ack(w)
            \/ SweepProbe(w) \/ SweepUpload(w)
 Step(w) == \/ (StepCore(w) /\ UNCHANGED sbx)
@@ -1523,7 +1606,7 @@ GhostFlags == {"warmStale", "deadReuse", "tornReuse", "staleOverNewerRow", "stal
                "staleCommit", "fencedWb", "unsavedNoRecord", "blind317", "openFail", "handoff", "handoffThrown",
                "strayStop", "orchWriteFailed", "fatal", "staleLossyDelete", "stopClosedByStale", "ranPastStop",
                "recovAdopt", "staleErrorText", "idleReadAfterGiveUp", "errorToIdleAsFiled", "guardThrew",
-               "guardTry1", "guardTry2", "guardTry3",
+               "guardTry1", "guardTry2", "guardTry3", "midTurnRowCleared", "stopBlockedByMidWait",
                "sbxLateReplyRejected", "sbxLateReplyAccepted", "sbxToolRanAfterDelete", "sbxReleaseRetried"}
 TypeOK ==
     /\ oT \in 1..(MaxTurn + 1) /\ oG \in 0..MaxG /\ oIx \in 1..MaxIx /\ oTry \in 0..MaxTry
@@ -1532,18 +1615,18 @@ TypeOK ==
     /\ rep \in [Turns -> {"none", "pub", "unpub", "stopped", "gaveup"}] /\ del \in BOOLEAN
     /\ \A w \in W :
         /\ at[w].pc \in {"idle", "probe", "proof", "hyd", "rec", "open", "recov", "lossy", "failw", "cmsrun",
-                         "tstart", "run", "wb", "cas", "adopt", "cl", "unp", "tend", "ret"}
+                         "tstart", "run", "corr", "wb", "cas", "adopt", "cl", "unp", "tend", "ret"}
         /\ at[w].t \in 0..MaxTurn /\ at[w].g \in 0..MaxG /\ at[w].ix \in 0..MaxIx /\ at[w].id \in 0..MaxId
         /\ at[w].base \in 0..MaxV
         /\ at[w].res \in {"none", "ok", "err", "errc", "loss", "stopped", "cancelled", "fatal"}
-        /\ at[w].cut \in BOOLEAN /\ at[w].hc \in {"y", "n", "u"} /\ at[w].pub \in BOOLEAN
+        /\ at[w].cut \in BOOLEAN /\ at[w].hc \in {"y", "n", "u"} /\ at[w].pub \in BOOLEAN /\ at[w].ce \in BOOLEAN /\ at[w].cc \in BOOLEAN
         /\ at[w].fr \in {"no", "first", "design", "lossy", "mlossy", "replayed"}
         /\ d[w].ex \in BOOLEAN /\ d[w].c \in Contents /\ d[w].mk \in BOOLEAN /\ d[w].mv \in 0..MaxV
         /\ d[w].mc \in Contents /\ d[w].sn \in BOOLEAN /\ d[w].sk \in Keys /\ d[w].sf \in BOOLEAN
         /\ wm[w].st \in {"none", "live", "dead"} /\ wm[w].c \in Contents
         /\ sw[w] \in {"idle", "lp", "lpx", "up", "upx", "upn", "upl"} /\ tch[w] \in BOOLEAN
     /\ head \in Heads /\ prev \in Heads
-    /\ cms.st \in {"idle", "running", "error", "failed"} /\ cms.act \in 0..MaxIx /\ cms.hi \in 0..MaxIx
+    /\ cms.st \in {"idle", "running", "waiting", "error", "failed"} /\ cms.act \in 0..MaxIx /\ cms.hi \in 0..MaxIx
     /\ cms.aid \in 0..MaxId /\ cms.wa \in 0..(MaxId + 1) /\ cms.ws \in 0..(MaxId + 1) /\ cms.rv \in 0..MaxRv
     /\ stop.s \in {"none", "open", "stopped", "late"} /\ stop.t \in 0..MaxIx /\ stop.p \in 0..MaxTurn
     /\ unp \subseteq 1..MaxId
@@ -1602,7 +1685,7 @@ Inv_NoDeadWarmReuse == "deadReuse" \notin gh
 
 (* P4. While the attempt that holds the lock runs the model, the row names *)
 (* its turn index as active ...                                            *)
-Inv_CmsShowsRunningTurn == \A w \in W : Holds(w) /\ at[w].pc = "run" => cms.act = at[w].ix
+Inv_CmsShowsRunningTurn == \A w \in W : Holds(w) /\ at[w].pc \in {"run", "corr"} => cms.act = at[w].ix
 (* ... a Stop stops only the prompt that was current when it was sent ...  *)
 Inv_StopHitsItsPrompt == "strayStop" \notin gh
 (* ... and when nothing runs any more, the row shows no running turn.      *)
@@ -1629,7 +1712,7 @@ Inv_NoStaleStopClose == "staleStopClose" \notin gh
 (* at the run's start.) ...                                                *)
 Inv_WarmOnlyOnHead == "warmStale" \notin gh
 (* ... and the warm session's memory is what its folder holds.             *)
-Inv_MemoryIsDir == \A w \in W : at[w].pc = "run" /\ wm[w].st = "live" => wm[w].c = d[w].c
+Inv_MemoryIsDir == \A w \in W : at[w].pc \in {"run", "corr"} /\ wm[w].st = "live" => wm[w].c = d[w].c
 
 (* P7. A reply that the orchestration hears from its activity while the    *)
 (* store does not hold its turn has a record written by its own attempt.   *)
@@ -1726,6 +1809,8 @@ W_NoFencedWriteback == "fencedWb" \notin gh
 (* by design.                                                              *)
 W_NoLossyReplay == \A w \in W : ~(at[w].pc = "run" /\ at[w].fr = "replayed")
 W_NoFreshByDesign == \A w \in W : ~(at[w].pc = "run" /\ at[w].fr = "design")
+Inv_CorrNeverSwallowsErr == \A w \in W : at[w].ce => at[w].res # "ok"
+W_NoCorr629 == ~(\E w \in W : at[w].cc /\ at[w].pc \in {"cl", "unp", "tend", "ret"} /\ at[w].res = "ok" /\ HC(head).n[at[w].t] > 0)
 (* The session's setup fails between its folder and its sentinel; the      *)
 (* lossy handoff starts the retry count again (after any failed attempts;  *)
 (* after thrown lost runtimes only; at a returned loss with no failed      *)
@@ -1749,4 +1834,7 @@ W_NoGuardGiveUp == ~(rep[1] = "gaveup" /\ {"guardTry1", "guardTry2", "guardTry3"
 W_NoSbxDeleteDuringAcquire ==
     ~("sbxLateReplyRejected" \in gh /\ "sbxReleaseRetried" \in gh
       /\ sbx.cl = "completed" /\ sbx.prov = "closed")
+(* Issue 467 (old code ~F467): a Stop arrives while the turn is running,   *)
+(* after the premature mid-turn wait write cleared cms.act, and is refused.*)
+W_NoMidWaitStopBlocked == "stopBlockedByMidWait" \notin gh
 =============================================================================

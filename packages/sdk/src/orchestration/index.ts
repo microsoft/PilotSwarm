@@ -1,10 +1,6 @@
 /**
- * Durable session orchestration v1.0.90: a turn has one lasting name for all its
- * attempts, so the next attempt finds the sandbox calls of the earlier ones.
- * What a turn that did not run was given stays for the next attempt.
- * The first message of a system agent is tried again until it works.
- * A schedule goes on after a turn that failed for good (issue 614).
- * The prior behavior replays in orchestration_1_0_89/.
+ * Durable session orchestration v1.0.91.
+ * The prior behavior replays in orchestration_1_0_90/.
  *
  * Flat event loop backed by a KV FIFO work buffer:
  *   1. `createRuntime` builds the mutable runtime and runs startup gates.
@@ -32,7 +28,7 @@ import { DURABLE_SESSION_LATEST_VERSION } from "../orchestration-version.js";
 
 export { CURRENT_ORCHESTRATION_VERSION };
 
-export function* durableSessionOrchestration_1_0_90(
+export function* durableSessionOrchestration_1_0_91(
     ctx: any,
     input: OrchestrationInput,
 ): Generator<any, string, any> {

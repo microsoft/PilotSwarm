@@ -316,10 +316,10 @@ test.describe("desktop 1440x900", () => {
         page.on("pageerror", collectPageErrors(errors));
         const profile = await routeProfile(page);
         const virtual = recordVirtualRequests(page);
-        // Each catalog refresh reads the folder list once.
+        // Each catalog refresh reads the user's sessions once, and the system sessions in a second request.
         let refreshes = 0;
         page.on("requestfinished", (request) => {
-            if (/\/management\/session-groups$/.test(new URL(request.url()).pathname)) refreshes += 1;
+            if (/\/management\/sessions\?.*\bsystemFilter=exclude\b/.test(request.url())) refreshes += 1;
         });
         const list = await openDesktop(page);
         const terminated = rowOf(list, TERMINATED);

@@ -205,7 +205,7 @@ export function useSwipeNavigation(ref, { enabled = true, navigation = null } = 
             unfollow();
             for (const touch of event.touches) {
                 const node = touch.target;
-                if (!node || followed.includes(node) || typeof node.addEventListener !== "function") continue;
+                if (!node || node === host || followed.includes(node) || typeof node.addEventListener !== "function") continue;
                 node.addEventListener("touchmove", onMove, { passive: false });
                 node.addEventListener("touchend", onEnd, { passive: true });
                 node.addEventListener("touchcancel", onCancel, { passive: true });
@@ -230,7 +230,8 @@ export function useSwipeNavigation(ref, { enabled = true, navigation = null } = 
             if (event.touches.length > 2) { unfollow(); cancel(); }
         }
         function onMove(event) {
-            if (!once(event) || !gesture || event.touches.length !== 2) return;
+            if (!gesture || event.touches.length !== 2) return;
+            if (!once(event)) return;
             const p = twoFingers(event);
             // Claimed from the first move: iOS decides on the first move
             // whether the page pinches or scrolls, and ignores a later refusal.

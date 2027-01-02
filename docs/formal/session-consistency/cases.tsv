@@ -141,6 +141,9 @@ old.329-torn-commit	old.329-torn-commit.cfg	TurnConsistency
 old.329-dead-reuse	old.329-dead-reuse.cfg	TurnConsistency
 old.329-as-filed	old.329-as-filed.cfg	TurnConsistency
 old.175-open-controls	old.175-open-controls.cfg	TurnConsistency
+old.467-mid-wait-clears-active	old.467-mid-wait-clears-active.cfg	TurnConsistency
+old.467-mid-wait-blocks-stop	old.467-mid-wait-blocks-stop.cfg	TurnConsistency
+fix.467-mid-wait-removed	fix.467-mid-wait-removed.cfg	TurnConsistency
 fault.no-adopt	fault.no-adopt.cfg	TurnConsistency
 fault.no-adopt.breaks.turnnotrunonitself	fault.no-adopt.breaks.turnnotrunonitself.cfg	TurnConsistency
 fault.no-adopt-others	fault.no-adopt-others.cfg	TurnConsistency
@@ -189,6 +192,7 @@ wit.warm-turn	wit.warm-turn.cfg	TurnConsistency
 wit.legacy-head	wit.legacy-head.cfg	TurnConsistency
 wit.give-up	wit.give-up.cfg	TurnConsistency
 wit.stopped	wit.stopped.cfg	TurnConsistency
+wit.467-stop-reaches-run	wit.467-stop-reaches-run.cfg	TurnConsistency
 wit.unpublished-reply	wit.unpublished-reply.cfg	TurnConsistency
 wit.fenced-writeback	wit.fenced-writeback.cfg	TurnConsistency
 wit.lossy-replay	wit.lossy-replay.cfg	TurnConsistency
@@ -206,3 +210,7 @@ wit.recovery-adopts	wit.recovery-adopts.cfg	TurnConsistency
 wit.giveup-index-lossy-replay	wit.giveup-index-lossy-replay.cfg	TurnConsistency
 wit.fresh-by-design	wit.fresh-by-design.cfg	TurnConsistency
 wit.sbx-delete-during-acquire	wit.sbx-delete-during-acquire.cfg	TurnConsistency
+tc.629-correction-safe	tc.629-correction-safe.cfg	TurnConsistency
+fault.629-swallow-corr-err	fault.629-swallow-corr-err.cfg	TurnConsistency
+fault.629-restore-after-err	fault.629-restore-after-err.cfg	TurnConsistency
+wit.629-correction-reached	wit.629-correction-reached.cfg	TurnConsistency

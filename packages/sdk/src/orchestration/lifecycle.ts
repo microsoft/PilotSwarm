@@ -51,6 +51,7 @@ import { assertIntakeContinueAsNewTarget, carryIntakeState, type IntakeCarryingI
 import { IntakeInvariantError } from "./intake-machine.js";
 import { LIVE_SESSION_PROXY_CONTRACT } from "./proxy-contract.js";
 import { cancelSignalWait } from "./signals.js";
+import { DUROXIDE_MAX_CUSTOM_STATUS_BYTES, DUROXIDE_MAX_KV_VALUE_BYTES, boundParentPreview, serializeBoundedJson, truncateJsonString, utf8Bytes } from "../kv-bounds.js";
 
 // ─── Custom status / KV helpers ─────────────────────────────
 
@@ -95,11 +96,18 @@ export function publishStatus(
             allowFreeform: state.pendingInputQuestion.allowFreeform,
         } : {}),
     } as SessionStatusSignal;
-    runtime.ctx.setCustomStatus(JSON.stringify(signal));
+    const { json } = serializeBoundedJson(signal, DUROXIDE_MAX_CUSTOM_STATUS_BYTES);
+    runtime.ctx.setCustomStatus(json);
 }
 
-function writeJsonValue(ctx: any, key: string, value: unknown): void {
-    ctx.setValue(key, JSON.stringify(value));
+export function writeBoundedKvValue(ctx: any, key: string, raw: string, maxBytes: number = DUROXIDE_MAX_KV_VALUE_BYTES): void {
+    const value = utf8Bytes(raw) <= maxBytes ? raw : truncateJsonString(raw, maxBytes, "");
+    ctx.setValue(key, value);
+}
+
+export function writeBoundedKvJson(ctx: any, key: string, value: unknown): void {
+    const { json } = serializeBoundedJson(value, DUROXIDE_MAX_KV_VALUE_BYTES);
+    writeBoundedKvValue(ctx, key, json);
 }
 
 export function readCounter(ctx: any, key: string): number {
@@ -111,7 +119,7 @@ export function readCounter(ctx: any, key: string): number {
 
 function bumpCounter(ctx: any, key: string): number {
     const next = readCounter(ctx, key) + 1;
-    ctx.setValue(key, String(next));
+    writeBoundedKvValue(ctx, key, String(next));
     return next;
 }
 
@@ -127,7 +135,7 @@ export function* writeLatestResponse(
         emittedAt,
         ...payload,
     };
-    writeJsonValue(runtime.ctx, RESPONSE_LATEST_KEY, responsePayload);
+    writeBoundedKvJson(runtime.ctx, RESPONSE_LATEST_KEY, responsePayload);
     runtime.state.lastResponseVersion = version;
     return responsePayload;
 }
@@ -144,7 +152,7 @@ export function* writeCommandResponse(
         version,
         emittedAt,
     };
-    writeJsonValue(runtime.ctx, commandResponseKey(response.id), payload);
+    writeBoundedKvJson(runtime.ctx, commandResponseKey(response.id), payload);
     runtime.state.lastCommandVersion = version;
     runtime.state.lastCommandId = response.id;
     yield runtime.manager.recordSessionEvent(runtime.input.sessionId, [{
@@ -557,7 +565,7 @@ export function buildPendingChildDigestSystemPrompt(runtime: DurableSessionRunti
         const task = agent?.task ? `Task: "${agent.task.slice(0, 120)}"\n` : "";
         const status = update.state ?? agent?.status ?? update.updateType;
         const resultText = update.content ?? (update.state ? "" : agent?.result);
-        const result = resultText?.slice(0, 600) || "(no response)";
+        const result = (resultText ? boundParentPreview(resultText, 600) : "") || "(no response)";
         return `  - Agent ${label}\n` +
             `    ${task}` +
             `    Update: ${update.updateType}\n` +

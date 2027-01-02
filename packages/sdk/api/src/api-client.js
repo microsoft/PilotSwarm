@@ -80,9 +80,16 @@ export class ApiClient {
         this.socket = null;
         this.socketOpenPromise = null;
         this.reconnectTimer = null;
-        this.resumeSocket = () => this.scheduleReconnect();
+        this.reconnectForceRefresh = false;
+        this.authPaused = false;
+        this.resumeSocket = () => {
+            this.authPaused = false;
+            this.scheduleReconnect();
+        };
         this.stopped = false;
         this.hasConnected = false;
+        this._wakeListenersAttached = false;
+        this._onBrowserWake = () => this.handleBrowserWake();
         this.sessionSubscribers = new Map();
         this.sessionResubscribeHandlers = new Map();
         this.logSubscribers = new Set();
@@ -123,6 +130,7 @@ export class ApiClient {
             throw new ApiError("could not renew sign-in", {
                 status: unauthorized ? 401 : 503,
                 code: unauthorized ? "UNAUTHORIZED" : "TOKEN_UNAVAILABLE",
+                ...(unauthorized && error?.signInRequired ? { signInRequired: true } : {}),
             });
         } finally {
             clearTimeout(timer);
@@ -139,15 +147,20 @@ export class ApiClient {
 
     async fetchResponse(path, options) {
         const { signal } = options;
+        let sent = false;
         for (const retry of [false, true]) {
             let headers;
             try {
                 headers = await this.authHeaders(options.headers, retry, signal);
             } catch (error) {
-                if (!signal?.aborted && error.status === 401) this.onUnauthorized();
+                if (!signal?.aborted && error.status === 401) {
+                    error.requestSent = sent;
+                    this.onUnauthorized();
+                }
                 throw error;
             }
             signal?.throwIfAborted();
+            sent = true;
             const response = await this.fetchImpl(`${this.apiUrl}${path}`, { ...options, headers });
             if (response.status !== 401) return response;
             signal?.throwIfAborted();
@@ -156,7 +169,9 @@ export class ApiClient {
                 continue;
             }
             this.onUnauthorized();
-            throw await readErrorEnvelope(response);
+            const error = await readErrorEnvelope(response);
+            error.requestSent = true;
+            throw error;
         }
     }
 
@@ -257,13 +272,63 @@ export class ApiClient {
 
     // ── WebSocket (session events + log tail) ───────────────────────────
 
+    hasActiveSocketSubscriptions() {
+        return this.sessionSubscribers.size > 0
+            || this.logSubscribers.size > 0
+            || this.canvasSubscribers.size > 0
+            || this.liveSubscribers.size > 0;
+    }
+
+    attachBrowserWakeListeners() {
+        if (this._wakeListenersAttached) return;
+        const doc = globalThis.document;
+        const win = globalThis.window;
+        if (!doc?.addEventListener && !win?.addEventListener) return;
+        this._wakeListenersAttached = true;
+        doc?.addEventListener?.("visibilitychange", this._onBrowserWake);
+        win?.addEventListener?.("pageshow", this._onBrowserWake);
+        win?.addEventListener?.("online", this._onBrowserWake);
+    }
+
+    detachBrowserWakeListeners() {
+        if (!this._wakeListenersAttached) return;
+        this._wakeListenersAttached = false;
+        globalThis.document?.removeEventListener?.("visibilitychange", this._onBrowserWake);
+        globalThis.window?.removeEventListener?.("pageshow", this._onBrowserWake);
+        globalThis.window?.removeEventListener?.("online", this._onBrowserWake);
+    }
+
+    handleBrowserWake() {
+        if (this.stopped || this.authPaused) return;
+        if (globalThis.document?.visibilityState === "hidden") return;
+        const openState = this.WebSocketImpl?.OPEN ?? 1;
+        const connectingState = this.WebSocketImpl?.CONNECTING ?? 0;
+        const socket = this.socket;
+        const needsReconnect = this.reconnectTimer !== null
+            || (this.hasActiveSocketSubscriptions()
+                && (!socket || (socket.readyState !== openState && socket.readyState !== connectingState)));
+        if (!needsReconnect) return;
+        if (this.reconnectTimer) {
+            clearTimeout(this.reconnectTimer);
+            this.reconnectTimer = null;
+        }
+        // Keep reconnectForceRefresh set until ensureSocket actually consumes
+        // it in a forced requestToken(true) call (R2-4).
+        void this.ensureSocket(this.reconnectForceRefresh).catch(() => {});
+    }
+
     async start() {
         this.stopped = false;
+        this.authPaused = false;
+        this.reconnectForceRefresh = false;
+        this.attachBrowserWakeListeners();
     }
 
     async stop() {
         this.stopped = true;
         this.hasConnected = false;
+        this.reconnectForceRefresh = false;
+        this.detachBrowserWakeListeners();
         if (this.reconnectTimer) {
             clearTimeout(this.reconnectTimer);
             this.reconnectTimer = null;
@@ -287,33 +352,41 @@ export class ApiClient {
     }
 
     scheduleReconnect(forceRefresh = false) {
-        if (this.stopped || this.reconnectTimer) return;
-        if (this.sessionSubscribers.size === 0
-            && this.logSubscribers.size === 0
-            && this.canvasSubscribers.size === 0
-            && this.liveSubscribers.size === 0) return;
+        if (this.stopped || this.authPaused) return;
+        if (!this.hasActiveSocketSubscriptions()) return;
+        if (forceRefresh) this.reconnectForceRefresh = true;
+        if (this.reconnectTimer) return;
+        this.attachBrowserWakeListeners();
         this.reconnectTimer = setTimeout(() => {
             this.reconnectTimer = null;
-            this.ensureSocket(forceRefresh).catch(() => {});
+            this.ensureSocket(this.reconnectForceRefresh).catch(() => {});
         }, RECONNECT_DELAY_MS);
     }
 
     async ensureSocket(forceRefresh = false) {
-        if (this.stopped) return null;
+        if (this.stopped || this.authPaused) return null;
+        if (forceRefresh) this.reconnectForceRefresh = true;
+        this.attachBrowserWakeListeners();
         const WebSocketImpl = this.WebSocketImpl;
         if (!WebSocketImpl) throw new Error("No WebSocket implementation available");
         if (this.socket && this.socket.readyState === WebSocketImpl.OPEN) {
             return this.socket;
         }
         if (this.socketOpenPromise) {
+            // If an unforced open is already in flight when forced renewal is
+            // requested, reconnectForceRefresh remains true until a forced
+            // acquisition runs.
             return this.socketOpenPromise;
         }
 
+        const effectiveForce = Boolean(forceRefresh || this.reconnectForceRefresh);
         const opening = (async () => {
             let socket, token;
             try {
-                token = await this.requestToken(forceRefresh);
+                token = await this.requestToken(effectiveForce);
                 if (this.socketOpenPromise !== opening) return null;
+                this.authPaused = false;
+                if (effectiveForce) this.reconnectForceRefresh = false;
                 const socketUrl = toWebSocketUrl(this.apiUrl);
                 socket = token
                     // A subprotocol value must be an RFC 6455 token: no ":"
@@ -327,8 +400,17 @@ export class ApiClient {
                 if (this.socketOpenPromise !== opening) return null;
                 // No close event will fire. Pause on an exhausted renewal,
                 // but keep ordinary network failures on the reconnect path.
-                if (error.status === 401) this.onUnauthorized(this.resumeSocket);
-                else this.scheduleReconnect(forceRefresh && error.code === "SIGN_IN_NETWORK");
+                if (error.status === 401) {
+                    if (this.reconnectTimer) {
+                        clearTimeout(this.reconnectTimer);
+                        this.reconnectTimer = null;
+                    }
+                    this.reconnectForceRefresh = false;
+                    this.authPaused = true;
+                    this.onUnauthorized(this.resumeSocket);
+                } else {
+                    this.scheduleReconnect(effectiveForce && error.code === "SIGN_IN_NETWORK");
+                }
                 throw error;
             }
             this.socket = socket;
@@ -396,7 +478,7 @@ export class ApiClient {
                 } catch {}
             });
 
-            const canRefresh = canRenew(token) && !forceRefresh;
+            const canRefresh = canRenew(token) && !effectiveForce;
             let recovery;
             socket.addEventListener("close", (event) => {
                 if (this.socket !== socket) return;
@@ -406,6 +488,7 @@ export class ApiClient {
                 if (event.code === 4401 || event.code === 4403) {
                     clearTimeout(this.reconnectTimer);
                     this.reconnectTimer = null;
+                    this.reconnectForceRefresh = false;
                 }
                 // The server may reject credentials AFTER the open event.
                 // Keep the retry budget on the replacement socket itself.
@@ -422,10 +505,14 @@ export class ApiClient {
                 }
                 this.liveValues.clear();
                 if (event.code === 4401) {
-                    if (!recovery) this.onUnauthorized(this.resumeSocket);
+                    if (!recovery) {
+                        this.authPaused = true;
+                        this.onUnauthorized(this.resumeSocket);
+                    }
                     return;
                 }
                 if (event.code === 4403) {
+                    this.authPaused = true;
                     this.onForbidden(event.reason || "Forbidden");
                     return;
                 }

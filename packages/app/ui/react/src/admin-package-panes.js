@@ -1,4 +1,5 @@
 import React from "react";
+import { getTheme } from "pilotswarm/ui-core";
 import { confirmAdminPackageDelete } from "./admin-package-delete.js";
 import { useControllerSelector } from "./use-controller-state.js";
 
@@ -479,4 +480,143 @@ export function AdminWorkersPane({ controller, view, mobile = false }) {
                         React.createElement("td", null, row.eventLoopText ?? "—"),
                         React.createElement("td", { title: row.pkgEpoch != null ? `epoch ${row.pkgEpoch}` : undefined }, row.pkgText ?? "—"),
                         React.createElement("td", null, row.sdkVersion ?? "—")))))));
+}
+
+function splitFrontmatter(text) {
+    const match = /^---\n([\s\S]*?)\n---\n?/.exec(text || "");
+    if (!match) return { meta: null, body: text || "" };
+    const rows = match[1].split("\n")
+        .map((line) => /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line))
+        .filter(Boolean)
+        .map(([, key, value]) => ({ key, value }));
+    if (rows.length === 0) return { meta: null, body: text || "" };
+    return { meta: rows, body: (text || "").slice(match[0].length) };
+}
+
+function AdminWorkspacePreviewBody({ file, theme, MarkdownPreviewContent, renderHighlightedCode }) {
+    const language = file.language || "text";
+    const truncatedNote = file.truncated
+        ? React.createElement("div", { className: "ps-admin-tree__hint" }, "… truncated preview")
+        : null;
+    if (language === "markdown" && MarkdownPreviewContent) {
+        const { meta, body } = splitFrontmatter(file.text || "");
+        return React.createElement("div", { className: "ps-admin-ws__doc" },
+            meta
+                ? React.createElement("div", { className: "ps-admin-ws__frontmatter" },
+                    meta.map((row) => React.createElement("div", { key: row.key, className: "ps-admin-ws__fm-row" },
+                        React.createElement("span", { className: "ps-admin-ws__fm-key" }, row.key),
+                        React.createElement("span", { className: "ps-admin-ws__fm-val" }, row.value))))
+                : null,
+            React.createElement(MarkdownPreviewContent, { content: body, theme }),
+            truncatedNote);
+    }
+    if (language === "json") {
+        let pretty = file.text || "";
+        if (!file.truncated) {
+            try { pretty = JSON.stringify(JSON.parse(pretty), null, 2); } catch { /* show as-is */ }
+        }
+        return React.createElement("div", { className: "ps-admin-ws__doc" },
+            React.createElement("pre", { className: "ps-admin-ws__code lang-json" },
+                React.createElement("code", null, renderHighlightedCode ? renderHighlightedCode(pretty, "json", theme) : pretty)),
+            truncatedNote);
+    }
+    const raw = file.text || "";
+    return React.createElement("div", { className: "ps-admin-ws__doc" },
+        React.createElement("pre", { className: `ps-admin-ws__code lang-${language}` },
+            React.createElement("code", null, renderHighlightedCode ? renderHighlightedCode(raw, language, theme) : raw)),
+        truncatedNote);
+}
+
+export function AdminPackageWorkspacePane({ controller, view, layout = null, onLayout = null, mobile = false, previewOnly = false, onFile = null, MarkdownPreviewContent = null, renderHighlightedCode = null }) {
+    const themeId = useControllerSelector(controller, (state) => state.ui.themeId);
+    const theme = getTheme(themeId);
+    const workspace = view.packages?.workspace;
+    const paneRef = React.useRef(null);
+    const startDrag = React.useCallback((event, apply) => {
+        if (!onLayout) return;
+        event.preventDefault();
+        const startX = event.clientX;
+        const startY = event.clientY;
+        const startLayout = { ...layout };
+        const onMove = (move) => apply(startLayout, move.clientX - startX, move.clientY - startY);
+        const onUp = () => {
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+            window.removeEventListener("pointercancel", onUp);
+            document.body.style.cursor = "";
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
+    }, [layout, onLayout]);
+    const onWidthDrag = React.useCallback((event) => {
+        document.body.style.cursor = "col-resize";
+        startDrag(event, (start, dx) => onLayout({ wsWidth: start.wsWidth - dx }));
+    }, [startDrag, onLayout]);
+    const onSplitDrag = React.useCallback((event) => {
+        document.body.style.cursor = "row-resize";
+        const height = paneRef.current?.getBoundingClientRect().height || 600;
+        startDrag(event, (start, _dx, dy) => onLayout({ treePct: start.treePct + (dy / height) * 100 }));
+    }, [startDrag, onLayout]);
+    if (!workspace) return null;
+    if (mobile) return React.createElement("section", { className: "ps-admin-mobile-files", "aria-label": previewOnly ? "File preview" : "Package files" },
+        previewOnly ? React.createElement("div", { className: "ps-admin-ws__preview" },
+            workspace.fileLoading ? React.createElement("p", null, "Loading…") : null,
+            workspace.fileError ? React.createElement("p", { role: "alert" }, workspace.fileError) : null,
+            workspace.file ? workspace.file.isBinary
+                ? React.createElement("p", null, `Binary file · ${workspace.file.sizeText}`)
+                : React.createElement(AdminWorkspacePreviewBody, { file: workspace.file, theme, MarkdownPreviewContent, renderHighlightedCode }) : null)
+            : React.createElement(React.Fragment, null,
+                React.createElement("h3", null, "Files"),
+                workspace.loading ? React.createElement("p", null, "Loading files…") : null,
+                workspace.error ? React.createElement("p", { role: "alert" }, workspace.error) : null,
+                workspace.treeRows.map((row) => React.createElement("button", { key: `${row.type}:${row.path}`, type: "button",
+                    className: "ps-mobile-setting-row", style: { paddingLeft: `${12 + (row.depth || 0) * 16}px` },
+                    onClick: row.type === "dir" ? () => controller.toggleAdminPackageDir(row.path) : () => onFile(row.path) },
+                    React.createElement("span", null, row.type === "dir" ? row.expanded ? "▾ " : "▸ " : "", row.label),
+                    React.createElement("small", null, row.sizeText || "›")))));
+    return React.createElement("div", {
+        className: "ps-admin-ws",
+        ref: paneRef,
+        style: layout ? { gridTemplateRows: `auto minmax(80px, ${layout.treePct}%) auto minmax(0, 1fr)` } : undefined,
+    },
+        onLayout
+            ? React.createElement("div", {
+                className: "ps-admin-ws__vdivider",
+                title: "Drag to resize the workspace",
+                onPointerDown: onWidthDrag,
+            })
+            : null,
+        React.createElement("div", { className: "ps-admin-ws__head" },
+            `Package workspace${workspace.semver ? ` · ${view.packages.selectedName}@${workspace.semver}` : ""}`),
+        React.createElement("div", { className: "ps-admin-ws__tree" },
+            workspace.loading ? React.createElement("div", { className: "ps-admin-tree__hint" }, "Loading files…") : null,
+            workspace.error ? React.createElement("div", { className: "ps-admin-tree__hint is-error" }, workspace.error) : null,
+            workspace.treeRows.map((row) => React.createElement("button", {
+                key: `${row.type}:${row.path}`,
+                type: "button",
+                style: { paddingLeft: `${8 + (row.depth || 0) * 16}px` },
+                className: `ps-admin-ws__row is-${row.type}${row.selected ? " is-selected" : ""}`,
+                onClick: row.type === "dir"
+                    ? () => controller.toggleAdminPackageDir(row.path)
+                    : () => controller.selectAdminPackageFile(row.path),
+            },
+                React.createElement("span", { className: "ps-admin-ws__caret" },
+                    row.type === "dir" ? (row.expanded ? "▾" : "▸") : ""),
+                React.createElement("span", { className: "ps-admin-ws__name" }, row.label),
+                row.sizeText ? React.createElement("span", { className: "ps-admin-ws__size" }, row.sizeText) : null))),
+        React.createElement("div", {
+            className: `ps-admin-ws__preview-head${onLayout ? " is-resizable" : ""}`,
+            title: onLayout ? "Drag to resize file list vs preview" : undefined,
+            onPointerDown: onLayout ? onSplitDrag : undefined,
+        },
+            workspace.selectedPath ? `Preview · ${workspace.selectedPath}` : "Preview"),
+        React.createElement("div", { className: "ps-admin-ws__preview" },
+            workspace.fileLoading ? React.createElement("div", { className: "ps-admin-tree__hint" }, "Loading…") : null,
+            workspace.fileError ? React.createElement("div", { className: "ps-admin-tree__hint is-error" }, workspace.fileError) : null,
+            workspace.file
+                ? (workspace.file.isBinary
+                    ? React.createElement("div", { className: "ps-admin-tree__hint" }, `Binary file · ${workspace.file.sizeText}`)
+                    : React.createElement(AdminWorkspacePreviewBody, { file: workspace.file, theme, MarkdownPreviewContent, renderHighlightedCode }))
+                : null));
 }

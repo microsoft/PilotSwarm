@@ -188,8 +188,10 @@ test("every session-list rule that sets padding-bottom includes the tail", () =>
         if (!/\.ps-session-list(?![\w-])/.test(m[1])) continue;
         rules.push(m[2]);
     }
-    // The shorthand `padding: a b c` sets padding-bottom too, but it is the
-    // BASE rule both variants override, so it is not required to carry the tail.
+    // The shorthand `padding: a b c` sets padding-bottom too: only the single
+    // `.ps-session-list` base rule may use `padding:` without the tail.
+    const shorthandWithoutTail = rules.filter((body) => /(?:^|[\s;])padding\s*:/.test(body) && !/var\(--ps-list-tail\)/.test(body));
+    assert.ok(shorthandWithoutTail.length <= 1, `at most the base .ps-session-list rule may set shorthand padding without --ps-list-tail; found ${shorthandWithoutTail.length}`);
     const withPadding = rules.filter((body) => /padding-bottom:/.test(body));
     assert.ok(withPadding.length >= 3, `expected the desktop, wrap and mobile rules; found ${withPadding.length}`);
     for (const body of withPadding) {
