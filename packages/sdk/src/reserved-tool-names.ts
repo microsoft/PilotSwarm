@@ -155,6 +155,13 @@ export function reservedPlatformToolNames(baseToolNames: Iterable<string> = []):
     ]);
 }
 
+let platformToolNames: ReadonlySet<string> | undefined;
+
+/** A tool of PilotSwarm itself. The grant of an agent never carries one: each session uses its own, if its role and limits allow it. */
+export function isPlatformToolName(name: string): boolean {
+    return (platformToolNames ??= reservedPlatformToolNames()).has(name);
+}
+
 /** Find the first package tool that would shadow platform or deployment behavior. */
 export function findReservedPackageToolName(
     packageToolNames: Iterable<string>,

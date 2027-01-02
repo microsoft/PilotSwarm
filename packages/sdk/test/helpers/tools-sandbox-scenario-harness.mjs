@@ -798,6 +798,8 @@ export async function startScenarioStack(env, {
     wrapProvider = (provider) => provider,
     workerOnly = false,
     extraTools = [],
+    /** More options of the Worker, for example pluginDirs. The harness sets the rest itself. */
+    workerOptions = {},
     extraPrograms = [],
     extraModels = [],
     waitThreshold,
@@ -930,6 +932,7 @@ export async function startScenarioStack(env, {
             workerNodeId: `scen-worker-${crypto.randomUUID().slice(0, 6)}`,
             disableManagementAgents: true,
             logLevel: "error",
+            ...workerOptions,
             modelProvidersPath,
             artifactStore,
             workspaceProvider,

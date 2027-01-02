@@ -3,6 +3,7 @@ import type { CopilotSession, PermissionRequestResult } from "@github/copilot-sd
 import type { CapabilityState } from "../capability-catalog.js";
 import type { SerializableSessionConfig, SessionOwnerInfo } from "../types.js";
 import { sessionApprovalForPermissionRequest } from "../permissions.js";
+import { isPlatformToolName } from "../reserved-tool-names.js";
 import type { WorkflowPackageLabel } from "./package-pins.js";
 import { isJsonObject, type JsonValue } from "./json.js";
 import { CANVAS_SLOT_ERROR, WORKFLOW_SCRIPT_MUST_NAME_CANVAS, normalizeCanvasSlot } from "../canvas-support.js";
@@ -110,6 +111,27 @@ export function isWorkflowParentContextUnavailable(error: unknown): boolean {
     return Boolean(error) && typeof error === "object" && (error as { code?: unknown }).code === WORKFLOW_PARENT_CONTEXT_UNAVAILABLE;
 }
 
+/**
+ * The saved grant of an agent, without platform tools. An earlier version saved them too, but an agent uses its own. The two
+ * readers of such a grant below return this form, so nothing behind them sees the old entries. The record of a whole Workflow
+ * keeps them: its scripts call them through it, and it is compared with the database as it is.
+ */
+function withoutPlatformTools(grant: WorkflowToolBinding): WorkflowToolBinding {
+    const own = (name: string) => !isPlatformToolName(name);
+    if (grant.tools.every(tool => own(tool.name))) return grant;
+    const { inMemory, toolSources, ...rest } = grant;
+    const memoryTools = inMemory?.tools.filter(tool => own(tool.name)) ?? [];
+    return {
+        ...rest, tools: grant.tools.filter(tool => own(tool.name)),
+        capabilities: { ...grant.capabilities, selections: grant.capabilities.selections
+            .map(selection => ({ ...selection, tools: selection.tools.filter(own) }))
+            .filter(selection => selection.tools.length || selection.mcpServers.length) },
+        ...(toolSources ? { toolSources: Object.fromEntries(Object.entries(toolSources).filter(([name]) => own(name))) } : {}),
+        ...(inMemory && (memoryTools.length || inMemory.policy) ? { inMemory: { ...inMemory, tools: memoryTools } } : {}),
+    };
+}
+
+/** A sub-agent's grant names its step ("spawn") and comes back without platform tools. */
 export function readWorkflowToolBinding(value: unknown): WorkflowToolBinding | null {
     if (value === undefined || value === null) return null;
     if (typeof value !== "object" || !("policy" in value) || value.policy !== WORKFLOW_TOOL_POLICY
@@ -192,7 +214,8 @@ export function readWorkflowToolBinding(value: unknown): WorkflowToolBinding | n
             readWorkflowToolBinding({ ...root, ...snapshot });
         }
     }
-    return value as WorkflowToolBinding;
+    const binding = value as WorkflowToolBinding;
+    return binding.agentStepStateId ? withoutPlatformTools(binding) : binding;
 }
 
 /** A nested Start inherits its immediate parent's grant, not that parent's state-specific snapshots. */
@@ -201,7 +224,13 @@ export function workflowChildBinding(parent: WorkflowToolBinding, parentSessionI
     return { ...base, parentSessionId };
 }
 
+/** The grant of an agent step, without platform tools. Every visit of a step uses this form. */
 export function workflowAgentStepBinding(binding: WorkflowToolBinding, stateId: string): WorkflowToolBinding {
+    return withoutPlatformTools(savedAgentStepBinding(binding, stateId));
+}
+
+/** The same as it was saved, for a comparison with the record. A re-run saves none for its steps: they have the one of their Workflow. */
+export function savedAgentStepBinding(binding: WorkflowToolBinding, stateId: string): WorkflowToolBinding {
     if (!binding.agentStepBindings) return binding;
     const snapshot = binding.agentStepBindings[stateId];
     if (!snapshot) throw new WorkflowToolAuthorityError(`No captured tool binding for Workflow agent state '${stateId}'.`);
