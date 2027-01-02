@@ -32,7 +32,8 @@ import {
     type SignalWaitMode,
 } from "../session-signals.js";
 import { planHoldRelease } from "../wait-affinity.js";
-import { publishStatus, releaseAffinity } from "./lifecycle.js";
+import { publishStatus, releaseAffinity, writeBoundedKvJson } from "./lifecycle.js";
+import { DUROXIDE_MAX_KV_VALUE_BYTES, jsonBytes } from "../kv-bounds.js";
 import { timerGate, type DurableSessionRuntime } from "./state.js";
 
 // ─── O(1) KV Signal Buffer Primitives ───────────────────────
@@ -59,7 +60,7 @@ function writeSignalBufferIndex(ctx: any, index: SignalBufferIndex): void {
     if (index.items.length === 0) {
         ctx.clearValue(SIGNAL_BUFFER_INDEX_KV_KEY);
     } else {
-        ctx.setValue(SIGNAL_BUFFER_INDEX_KV_KEY, JSON.stringify(index));
+        writeBoundedKvJson(ctx, SIGNAL_BUFFER_INDEX_KV_KEY, index);
     }
 }
 
@@ -96,7 +97,7 @@ export function buildSignalStateView(runtime: DurableSessionRuntime, index?: Sig
 
 export function publishSignalState(runtime: DurableSessionRuntime, index?: SignalBufferIndex): void {
     const view = buildSignalStateView(runtime, index);
-    runtime.ctx.setValue(SIGNAL_STATE_KV_KEY, JSON.stringify(view));
+    writeBoundedKvJson(runtime.ctx, SIGNAL_STATE_KV_KEY, view);
 }
 
 function rememberSignalId(runtime: DurableSessionRuntime, signalId: string): void {
@@ -165,7 +166,7 @@ export function* receiveSignalMessage(
     }
 
     const seq = index.nextSeq++;
-    ctx.setValue(signalSlotKey(seq), JSON.stringify(envelope));
+    writeBoundedKvJson(ctx, signalSlotKey(seq), envelope);
     index.items.push({
         seq,
         signalId: envelope.signalId,
@@ -176,6 +177,16 @@ export function* receiveSignalMessage(
         dataBytes,
         ...(envelope.payloadRef ? { payloadRef: envelope.payloadRef } : {}),
     });
+    // TLA+: docs/formal/session-signals/SignalWait.tla ReceiveSignal
+    while (index.items.length > 1
+        && (jsonBytes(index) > DUROXIDE_MAX_KV_VALUE_BYTES || jsonBytes(buildSignalStateView(runtime, index)) > DUROXIDE_MAX_KV_VALUE_BYTES)) {
+        const dropped = index.items.shift()!;
+        ctx.clearValue(signalSlotKey(dropped.seq));
+        events.push({
+            eventType: "session.signal_dropped",
+            data: { signalId: dropped.signalId, name: dropped.name, source: dropped.source, raisedAt: dropped.raisedAt, policy: "drop_oldest", bufferLimit: SIGNAL_BUFFER_LIMIT },
+        });
+    }
     writeSignalBufferIndex(ctx, index);
     publishSignalState(runtime, index);
 

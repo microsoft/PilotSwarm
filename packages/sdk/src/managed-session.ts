@@ -35,6 +35,7 @@ import type { ReasoningEffort, ContextTier } from "./model-providers.js";
 import { LiveTurnCoalescer } from "./live-turn.js";
 import { ShellOutputCoalescer } from "./shell-output-coalescer.js";
 import { STREAMING_EVENT_TYPES, TURN_RESULT_EXCLUDED_EVENT_TYPES } from "./turn-result-events.js";
+import { MAX_CHOICES_BYTES, MAX_CRON_REASON_BYTES, MAX_OVERSIZED_REPLY_CORRECTIONS, MAX_QUESTION_BYTES, MAX_TURN_REPLY_BYTES, MAX_WAIT_REASON_BYTES, boundQuestionAndChoices, buildOversizedReplyEvent, buildOversizedReplyFeedback, jsonBytes, truncateReplyText, truncateTokenLimitText, utf8Bytes } from "./kv-bounds.js";
 import { isRequiredWorkspaceExtra, mergeWorkspaceChange, sameWorkspace, validateManagedWorkspaceExtraNames, validateWorkspaceText } from "./workspace-check.js";
 import { attachedFoldersOf, loadsFromSandbox, parseSkillFile, readLoadFiles, resolveLoadPath } from "./workspace-loads.js";
 import { findOverlappingWorkerRoots } from "./tools-sandbox-windows-path.js";
@@ -3269,24 +3270,15 @@ export class ManagedSession {
                 if (controlBridge?.workflowAgentSubtree === true) return WORKFLOW_ASK_USER_REFUSAL;
                 const bgRefusal = (await refuseIfBackgroundTaskHoldsTurn("ask_user")) ?? boundaryBlockedAfterAwait("ask_user");
                 if (bgRefusal) return bgRefusal;
+                const bounded = boundQuestionAndChoices(args.question, args.choices, args.allowFreeform ?? true);
                 if (opts?.onEvent) {
                     try {
-                        opts.onEvent({
-                            eventType: "session.input_required_started",
-                            data: {
-                                question: args.question,
-                                choices: args.choices,
-                                allowFreeform: args.allowFreeform ?? true,
-                            },
-                        });
+                        if (bounded.questionCut) opts.onEvent(buildOversizedReplyEvent({ field: "question", rawBytes: bounded.questionRawBytes, limitBytes: MAX_QUESTION_BYTES, action: "cut" }));
+                        if (bounded.choicesCut) opts.onEvent(buildOversizedReplyEvent({ field: "choices", rawBytes: bounded.choicesRawBytes, limitBytes: MAX_CHOICES_BYTES, action: "cut" }));
+                        opts.onEvent({ eventType: "session.input_required_started", data: { question: bounded.question, choices: bounded.choices, allowFreeform: bounded.allowFreeform ?? true } });
                     } catch {}
                 }
-                turnState.pendingActions.push({
-                    type: "input_required",
-                    question: args.question,
-                    choices: args.choices,
-                    allowFreeform: args.allowFreeform ?? true,
-                });
+                turnState.pendingActions.push({ type: "input_required", question: bounded.question, choices: bounded.choices, allowFreeform: bounded.allowFreeform ?? true });
                 return acknowledgeTurnBoundary("ask_user");
             },
         });
@@ -5285,6 +5277,9 @@ export class ManagedSession {
 
         // Collect the final assistant content and all events via on()
         let finalContent: string | undefined;
+        type UsageMeta = { model?: string; outputTokens?: number; finishReason?: string };
+        let stepUsage: UsageMeta | null = null, finalContentMeta: UsageMeta | null = null;
+        let awaitingUsageForContent = false;
         const collectedEvents: CapturedEvent[] = [];
         this.activeTurnEmitDiagnostic = (eventType: string, data: Record<string, unknown>) => {
             const captured: CapturedEvent = { eventType, data };
@@ -5344,6 +5339,8 @@ export class ManagedSession {
         let lastPublishedReasoning = "";
         let lastReasoningPublishAt = 0;
         let deferredSessionError: CapturedEvent | null = null;
+        // The error that ended an accepted request for a shorter reply (typed as quietedEmptyAnswer below).
+        let correctionError = null as CapturedEvent | null;
         // F-C3 (opts.quietEmptyAnswer): the empty-answer error of a root session's system-only turn, or of its turn that
         // answers only workflow notices that need no answer, held back until the
         // turn is over. It is dropped only when the turn made no tool call, sent no steer and has no content; otherwise
@@ -5688,23 +5685,29 @@ export class ManagedSession {
                         }
                         stepProducedOutput = false;
                         lastStepFailedEmpty = false;
+                        stepUsage = null;
+                        awaitingUsageForContent = false;
                     } else if (eventType === "tool.execution_start") {
                         stepProducedOutput = true;
                         lastStepFailedEmpty = false;
+                        stepUsage = null;
+                        awaitingUsageForContent = false;
                     } else if (eventType === "assistant.message") {
                         if (hasAssistantStepOutput(eventData)) {
                             stepProducedOutput = true;
                             lastStepFailedEmpty = false;
                         }
                     } else if (eventType === "assistant.usage") {
-                        const finishReason = (eventData && typeof eventData === "object")
-                            ? (eventData as any).finishReason
-                            : undefined;
-                        if (finishReason === "error") {
-                            if (!stepProducedOutput) lastStepFailedEmpty = true;
-                        } else {
-                            lastStepFailedEmpty = false;
-                        }
+                        const finishReason = (eventData && typeof eventData === "object") ? (eventData as any).finishReason : undefined;
+                        const usageMeta: UsageMeta = {
+                            ...(typeof (eventData as any)?.model === "string" ? { model: (eventData as any).model } : {}),
+                            ...(typeof (eventData as any)?.outputTokens === "number" ? { outputTokens: (eventData as any).outputTokens } : {}),
+                            ...(typeof finishReason === "string" ? { finishReason } : {}),
+                        };
+                        stepUsage = usageMeta;
+                        if (awaitingUsageForContent) { finalContentMeta = usageMeta; awaitingUsageForContent = false; }
+                        if (finishReason === "error") { if (!stepProducedOutput) lastStepFailedEmpty = true; }
+                        else { lastStepFailedEmpty = false; }
                     }
                     const captured: CapturedEvent = { eventType, data: eventData };
                     if (eventType === "session.error" && opts?.quietEmptyAnswer === true && quietedEmptyAnswer === null
@@ -5736,7 +5739,11 @@ export class ManagedSession {
                         if (opts?.requiredTool && !requiredToolDone(turnState, collectedEvents, opts.requiredTool)) {
                             return;
                         }
-                        finalContent = content ?? finalContent;
+                        if (content !== undefined) {
+                            finalContent = content;
+                            finalContentMeta = stepUsage ? { ...stepUsage } : null;
+                            awaitingUsageForContent = stepUsage === null;
+                        }
                         liveTurn?.finalMessage(eventData);
                         publishReasoningSnapshot("assistant.message", true);
                     }
@@ -6152,6 +6159,9 @@ export class ManagedSession {
         };
 
         let runLive = false;
+        // Where the events of the last corrective run begin, and the held-back query error from before it.
+        let correctionEventsFrom = 0;
+        let deferredBeforeCorrection = null as CapturedEvent | null;
         const runCorrection = async (message: Record<string, unknown>,
             hooks: { beforeSend?: () => void; afterSend?: () => void } = {}): Promise<boolean> => {
             if (!canSendCorrection()) return false;
@@ -6160,6 +6170,8 @@ export class ManagedSession {
             stepProducedOutput = false;
             lastStepFailedEmpty = false;
             const done = nextRun();
+            correctionEventsFrom = collectedEvents.length;
+            deferredBeforeCorrection = deferredSessionError;
             if (this.steer) this.steer.gate = "pending";
             reminderState.gate = "pending";
             runLive = true;
@@ -6502,6 +6514,66 @@ export class ManagedSession {
                     }
                 }
             }
+
+            // ── Guard: oversized reply or output-token-limit cutoff (issue #629) ──
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla RunOk, RunErr, RunStop, RunDead
+            const emitOversized = (ev: ReturnType<typeof buildOversizedReplyEvent>) => {
+                collectedEvents.push(ev);
+                if (opts?.onEvent) { try { opts.onEvent(ev); } catch {} }
+            };
+            const inspectContent = () => {
+                if (typeof finalContent !== "string" || !finalContent.length) return null;
+                const rawBytes = utf8Bytes(finalContent), serializedBytes = jsonBytes(finalContent), meta = finalContentMeta;
+                const oversized = serializedBytes > MAX_TURN_REPLY_BYTES, hitTokenLimit = meta?.finishReason === "length" || meta?.finishReason === "max_tokens";
+                if (!oversized && !hitTokenLimit) return null;
+                return { text: finalContent, rawBytes, serializedBytes, meta, oversized, hitTokenLimit, trigger: oversized && hitTokenLimit ? "size_and_output_token_limit" : oversized ? "size" : "output_token_limit" };
+            };
+            const canFeedback = () => turnState.pendingActions.length === 0 && turnState.queuedActions.length === 0 && this.config.workflowAgentChild !== true && typeof finalContent === "string" && !answerAsksParent(finalContent);
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla RunToCorr
+            let triesRun = 0, settled = false;
+            for (let attempt = 1; attempt <= MAX_OVERSIZED_REPLY_CORRECTIONS; attempt++) {
+                const cur = inspectContent();
+                if (!cur || !canFeedback() || !canSendCorrection()) break;
+                triesRun = attempt;
+                emitOversized(buildOversizedReplyEvent({ rawBytes: cur.rawBytes, jsonBytes: cur.serializedBytes, limitBytes: MAX_TURN_REPLY_BYTES, trigger: cur.trigger, attempt, action: "asked_to_shorten", meta: cur.meta }));
+                let sent = false, sendAccepted = false;
+                try {
+                    sent = await runCorrection({ prompt: buildOversizedReplyFeedback({ rawBytes: cur.rawBytes, jsonBytes: cur.serializedBytes, limitBytes: MAX_TURN_REPLY_BYTES, hitTokenLimit: cur.hitTokenLimit, outputTokens: cur.meta?.outputTokens }) },
+                        { beforeSend: () => { finalContent = undefined; finalContentMeta = null; stepUsage = null; awaitingUsageForContent = false; }, afterSend: () => { sendAccepted = true; } });
+                } catch (corrErr: any) {
+                    if (sendAccepted || opts?.turnControl?.heldFailure?.() != null || await this.transportLossOf(corrErr) || this.stopRequest || this.runInterrupt?.reason != null || opts?.mayStillSend?.() === false || guardExpired) throw corrErr;
+                    finalContent = cur.oversized ? truncateReplyText(cur.text).text : truncateTokenLimitText(cur.text).text;
+                    finalContentMeta = null; settled = true; break;
+                }
+                if (sent && textEmittedToolCallRef.current) { const e = await settleTextToolCalls(); if (e) return e; }
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla CorrErrEvent, CorrNoText
+                const runError = collectedEvents.slice(correctionEventsFrom).find((e) => e.eventType === "session.error" && !isEmptyAnswerQueryError(e.data)) ?? null;
+                const failed = lastStepFailedEmpty || runError !== null;
+                if (!sent || typeof finalContent !== "string" || !finalContent.trim()) {
+                    // The earlier answer stands only for a correction that said nothing: not for one that failed, or that waits.
+                    // A schedule alone is no other answer: the earlier one goes out with it.
+                    // The held-back query error is a failure only for a run without text, as at the end of a turn.
+                    const endError = runError ?? (deferredSessionError !== deferredBeforeCorrection ? deferredSessionError : null);
+                    if (sent && (failed || endError || turnState.pendingActions.length > 0)) {
+                        if (failed && !endError && turnState.pendingActions.length === 0) return failModelStepError();
+                        correctionError = endError; finalContent = undefined; finalContentMeta = null; settled = true; break;
+                    }
+                    finalContent = cur.oversized ? truncateReplyText(cur.text).text : truncateTokenLimitText(cur.text).text;
+                    finalContentMeta = null; settled = true; break;
+                }
+                if (failed) break;
+            }
+            const remaining = settled ? null : inspectContent();
+            if (remaining && (turnState.pendingActions.length === 0 || turnState.pendingActions[0].type === "wait" || turnState.pendingActions[0].type === "signal_wait" || turnState.pendingActions[0].type === "spawn_agent")) {
+                emitOversized(buildOversizedReplyEvent({ rawBytes: remaining.rawBytes, jsonBytes: remaining.serializedBytes, limitBytes: MAX_TURN_REPLY_BYTES, trigger: remaining.trigger, attempt: triesRun + 1, action: "cut", meta: remaining.meta }));
+                finalContent = remaining.oversized ? truncateReplyText(remaining.text).text : truncateTokenLimitText(remaining.text).text;
+                finalContentMeta = null;
+            }
+            for (const act of [...turnState.pendingActions, ...turnState.queuedActions] as any[]) {
+                const reason = act?.type === "cron_at" ? act.schedule?.reason : act?.reason;
+                const limit = act?.type === "cron" || act?.type === "cron_at" ? MAX_CRON_REASON_BYTES : MAX_WAIT_REASON_BYTES;
+                if (typeof reason === "string" && jsonBytes(reason) > limit) emitOversized(buildOversizedReplyEvent({ field: "reason", rawBytes: jsonBytes(reason), limitBytes: limit, action: "cut" }));
+            }
             turnRanToEnd = true;
         } catch (err: any) {
             this.closeSteerGate();
@@ -6731,7 +6803,7 @@ export class ManagedSession {
         // even though session.idle fired (the SDK fires idle after retries exhaust).
         // PR 270: a Workflow agent session's turn (opts.sessionErrorEndsTurn) ends as an error even after text: a step whose
         // session's model failed must not end its turn "completed" in silence, so its retries and failure report apply.
-        const sessionError = collectedEvents.find(e => e.eventType === "session.error");
+        const sessionError = correctionError ?? collectedEvents.find(e => e.eventType === "session.error");
         if (sessionError && (!finalContent || opts?.sessionErrorEndsTurn === true)) {
             const errData: any = sessionError.data ?? {};
             const errMsg = errData.message ?? errData.stack ?? "Unknown session error";

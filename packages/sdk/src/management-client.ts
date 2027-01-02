@@ -269,8 +269,9 @@ import { catalogModelNames, loadModelProviders, loadModelProviderTypes, provider
 import { bootstrapProviders, resolveClusterDecisionCapability, resolveProviderCredential,
     resolveQualifiedDecisionProviderCredential, resolveRuntimeDecisionProviderBinding, resolveRuntimeModelSelection, runtimeDecisionModels,
     runnableModelsByType, type ClusterDecisionCapability, type RuntimeDecisionProviderBinding } from "./provider-catalog.js";
+import { MAX_SESSION_LAST_ERROR_BYTES, extractOrchestrationFailureText, utf8Bytes } from "./kv-bounds.js";
 import {
-    resolvePendingQuestion, deriveStatusFromCmsAndRuntime, shouldRecordWorkflowControllerFailed, shouldSyncCompletedStatus, shouldSyncFailedStatus,
+    resolvePendingQuestion, deriveStatusFromCmsAndRuntime, shouldRecordWorkflowControllerFailed, shouldSyncCompletedStatus, shouldSyncFailedStatus, workflowOwnsTerminalRow,
     resolveStaleRunningRowRecovery,
     isEndedOrchestration,
 } from "./session-status.js";
@@ -2064,6 +2065,9 @@ export class PilotSwarmManagementClient {
 
         const orchId = `session-${sessionId}`;
         let orchStatus = "Unknown";
+        let orchStatusError: string | undefined;
+        let orchStatusOutput: string | undefined;
+        let instanceInfoOutput: string | undefined;
         let orchestrationVersion: string | undefined;
         let createdAt = row.createdAt.getTime();
         let customStatus: any = {};
@@ -2078,6 +2082,7 @@ export class PilotSwarmManagementClient {
         if (infoResult.status === "fulfilled") {
             const info = infoResult.value;
             orchStatus = info?.status || "Unknown";
+            if (orchStatus === "Failed" && typeof info?.output === "string") instanceInfoOutput = info.output;
             if (typeof info?.orchestrationVersion === "string" && info.orchestrationVersion.trim()) {
                 orchestrationVersion = info.orchestrationVersion;
             }
@@ -2085,6 +2090,11 @@ export class PilotSwarmManagementClient {
 
         if (statusResult.status === "fulfilled") {
             const status = statusResult.value;
+            if (status?.status === "Failed") {
+                if (typeof status.error === "string") orchStatusError = status.error;
+                if (typeof status.output === "string") orchStatusOutput = status.output;
+                if (orchStatus === "Unknown") orchStatus = "Failed";
+            }
             statusVersion = status?.customStatusVersion || 0;
             if (status?.customStatus) {
                 try {
@@ -2172,22 +2182,19 @@ export class PilotSwarmManagementClient {
                 lastError: null,
                 waitReason: null,
             }).catch(() => {});
-        } else if (shouldSyncFailedStatus(terminalStatusInput)) {
-            const failureMessage = preserveRetiredLastError
-                ? existingLastError
-                : (typeof customStatus?.error === "string" && customStatus.error.trim())
-                    ? customStatus.error.trim()
-                    : existingLastError;
-            await this._catalog!.updateSession(sessionId, {
-                state: "failed",
-                waitReason: null,
-                ...(failureMessage ? { lastError: failureMessage } : {}),
-            }).catch(() => {});
+        } else if (shouldSyncFailedStatus(terminalStatusInput)
+            || (row.sessionKind !== "workflow" && orchStatus === "Failed" && row.state === "failed"
+                && (!existingLastError || utf8Bytes(existingLastError) > MAX_SESSION_LAST_ERROR_BYTES || existingLastError.includes("\u0000")))) {
+            const customStatusTerminal = customStatus?.status === "failed" || customStatus?.fatal === true;
+            const failureMessage = extractOrchestrationFailureText({ customStatusError: customStatus?.error, customStatusTerminal, orchStatusError, orchStatusOutput, instanceInfoOutput, existingLastError, preserveAuthoritativeRowError: preserveRetiredLastError });
+            if (shouldSyncFailedStatus(terminalStatusInput) || (failureMessage && failureMessage !== existingLastError)) {
+                await this._catalog!.updateSession(sessionId, { state: "failed", waitReason: null, ...(failureMessage ? { lastError: failureMessage } : {}) }).catch(() => {});
+            }
         } else if (shouldRecordWorkflowControllerFailed(terminalStatusInput)) {
             // Re-check R2-RT2-RC1: a workflow's row is never written from this read's snapshot; the workflow store records a
             // failed controller only while, under its lock, the row and the workflow's live run still say the run has not
             // ended (R2-RC2-RT2-1).
-            const message = typeof customStatus?.error === "string" && customStatus.error.trim() ? customStatus.error.trim() : null;
+            const message = extractOrchestrationFailureText({ customStatusError: customStatus?.error, customStatusTerminal: customStatus?.status === "failed" || customStatus?.fatal === true, orchStatusError, orchStatusOutput, instanceInfoOutput });
             const store = this._catalog?.workflowStore?.() ?? null;
             await store?.recordControllerFailed({ workflowSessionId: sessionId, message }).catch(() => {});
         } else {
@@ -2209,7 +2216,9 @@ export class PilotSwarmManagementClient {
         }
 
         const effectiveError = (liveStatus === "error" || liveStatus === "failed")
-            ? (preserveRetiredLastError ? existingLastError! : (customStatus.error ?? row.lastError ?? undefined))
+            ? (orchStatus === "Failed"
+                ? (extractOrchestrationFailureText({ customStatusError: customStatus?.error, customStatusTerminal: customStatus?.status === "failed" || customStatus?.fatal === true, orchStatusError, orchStatusOutput, instanceInfoOutput, existingLastError: row.lastError, preserveAuthoritativeRowError: preserveRetiredLastError || workflowOwnsTerminalRow({ sessionKind: row.sessionKind, rowState: row.state }) }) ?? undefined)
+                : (preserveRetiredLastError ? existingLastError! : (customStatus.error ?? row.lastError ?? undefined)))
             : undefined;
 
         // Fail closed on missing or unreadable sandbox bindings (never swallow errors or render Worker).

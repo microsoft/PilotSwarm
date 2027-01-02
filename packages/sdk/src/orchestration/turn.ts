@@ -41,6 +41,7 @@ import {
 } from "./lifecycle.js";
 import { describeCronAt } from "../cron-at.js";
 import { shouldWakeParentForChildUpdate } from "../child-notifications.js";
+import { boundParentPreview } from "../kv-bounds.js";
 import {
     BUDGET_TIMER_WAKE_PROMPT,
     INTERNAL_SYSTEM_TURN_PROMPT,
@@ -1607,7 +1608,7 @@ export function* handleTurnResult(
                             ...(cycleReport?.status ? [`status=${cycleReport.status}`] : []),
                         ].join(" ");
                         yield runtime.manager.sendToSession(options.parentSessionId,
-                            `[CHILD_UPDATE ${meta}]\n${prefix}${result.content.slice(0, 2000 - prefix.length)}`);
+                            `[CHILD_UPDATE ${meta}]\n${prefix}${boundParentPreview(result.content, 2000 - prefix.length)}`);
                     } catch (err: any) {
                         ctx.traceInfo(`[orch] sendToSession(parent) failed: ${err.message} (non-fatal)`);
                     }
@@ -1748,7 +1749,7 @@ export function* handleTurnResult(
             };
             if (options.parentSessionId) {
                 const notifyContent = result.content
-                    ? result.content.slice(0, 2000)
+                    ? boundParentPreview(result.content, 2000)
                     : `[wait: ${result.reason} (${result.seconds}s)]`;
                 // ≥1.0.71: a bare wait is a heartbeat (waitIsHeartbeat). The
                 // child interrupts its parent from a wait only with

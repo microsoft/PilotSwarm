@@ -212,3 +212,10 @@ migration numbers (the attempt fence is 0109, the soft delete 0107). Every line 
 
 - **Collapsed outcome boundary:** `Recov(w)` combines the recovery probe, snapshot download, and second `getOrCreate` into one atomic TLA+ transition. It models the decision outcomes (failed recovery, nothing stored, restored + resumed, restored + second open failed), and gives no coverage of inter-worker races occurring between those three calls.
 - **Unmodelled typed second-open errors:** `Recov(w)` models only the generic bounded retry path (`Thrown(w)`), which matches every non-typed guard failure because `session-proxy.ts` throws one fixed constant sentence (`STORED_SNAPSHOT_RESUME_FAILURE_MESSAGE`) carrying no classifier tokens. Three typed second-open errors pass through to `runTurn`'s outer catch and are not modelled: `PackageToolBindingError` and `BoundAgentPackageUnavailableError` (return `{ type: "error", retryable: false }`), and `SessionLockAcquireTimeoutError` (records `session.error` with `errorType: "session_lock_timeout"`, updates CMS state to `"error"`, and returns `{ type: "error" }`).
+
+## Issue 629 in-turn reply-shortening correction
+
+| Action | Code | Notes |
+|---|---|---|
+| `RunToCorr`, `CorrOk`, `CorrErr`, `CorrStop`, `CorrCut`, `CorrDead` | `packages/sdk/src/managed-session.ts` (`runTurn` oversized-reply feedback loop) | Runs inside the managed turn before `Wb`/`Cas`; post-send errors and `failTurn` rethrow to `CorrErr` rather than returning a clipped `ok`. |
+| `CorrErrEvent`, `CorrNoText` | The same loop, after `runCorrection` returned | A failure can also come as a `session.error` event with a normal idle: nothing is thrown. The first model had only the thrown failure, so it could not see that the fallback to the earlier answer hid the event. `CorrNoText` is this fallback: it keeps the earlier answer only when the correction did not fail. A correction that ends with a wait is not modelled. |

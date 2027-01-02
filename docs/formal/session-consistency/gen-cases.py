@@ -626,6 +626,23 @@ witness("wit.sbx-delete-during-acquire", "W_NoSbxDeleteDuringAcquire",
         MaxTurn=1, SbxKind="dedicated", BDel=1)
 
 
+# ── The correction of an oversized reply inside the turn (issue 629) ─────────────────────────────────────────────
+case("tc.629-correction-safe", "promise", "PASS", [x for x in ALL if not x.startswith("Prop_")] + ["Inv_CorrNeverSwallowsErr"],
+     "Issue 629: in-turn reply-shortening correction runs inside the managed turn before writeback under error, stop, "
+     "runtime-loss, and crash faults (all 25 safety invariants).",
+     MaxTurn=1, Head0="none", BErr=1, BStop=1, BRt=1, BCrash=1, Fix=["corr629"])
+case("fault.629-swallow-corr-err", "fault", "violation of Inv_CorrNeverSwallowsErr", ["TypeOK", "Inv_CorrNeverSwallowsErr"],
+     "Issue 629 deliberate fault: swallowing a post-send error during corrective shortening violates Inv_CorrNeverSwallowsErr.",
+     deadlock=False, MaxTurn=1, MaxTry=1, Head0="none", BErr=1, Fault="corr629_swallow_err", Fix=["corr629"])
+case("fault.629-restore-after-err", "fault", "violation of Inv_CorrNeverSwallowsErr", ["TypeOK", "Inv_CorrNeverSwallowsErr"],
+     "Issue 629 deliberate fault: the CLI reports the failure of the correction as an event and then goes idle, and the turn "
+     "returns the earlier, cut answer as a success.",
+     deadlock=False, MaxTurn=1, MaxTry=1, Head0="none", BErr=1, Fault="corr629_restore_after_err", Fix=["corr629"])
+case("wit.629-correction-reached", "witness", "violation of W_NoCorr629", ["W_NoCorr629"],
+     "Issue 629 non-vacuity witness: proves the in-turn correction path RunToCorr -> CorrOk -> Wb -> Cas is reachable.",
+     deadlock=False, MaxTurn=1, MaxTry=1, Head0="none", Fix=["corr629"])
+
+
 def tla(value):
     if isinstance(value, bool):
         return "TRUE" if value else "FALSE"

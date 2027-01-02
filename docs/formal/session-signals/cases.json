@@ -12,14 +12,17 @@
         "SignalIds": "{\"s1\", \"s2\", \"s3\"}",
         "BufCap": "2",
         "FaultBypassGate": "FALSE",
-        "FaultDropTimeoutOnDigest": "FALSE"
+        "FaultDropTimeoutOnDigest": "FALSE",
+        "AllowByteOverflow": "FALSE",
+        "FaultClearAllOnByteOverflow": "FALSE"
       },
       "invariants": [
         "Inv_BufferBounded",
         "Inv_NoDuplicateBufferedIds",
         "Inv_InterruptedOnlyForSignalWait",
         "Inv_GateNotBypassedBySignal",
-        "Inv_TimedWaitKeepsTimeout"
+        "Inv_TimedWaitKeepsTimeout",
+        "Inv_AcceptedSignalNotErased"
       ],
       "deadlock": true
     }
@@ -37,7 +40,9 @@
         "SignalIds": "{\"s1\", \"s2\"}",
         "BufCap": "2",
         "FaultBypassGate": "TRUE",
-        "FaultDropTimeoutOnDigest": "FALSE"
+        "FaultDropTimeoutOnDigest": "FALSE",
+        "AllowByteOverflow": "FALSE",
+        "FaultClearAllOnByteOverflow": "FALSE"
       },
       "invariants": [
         "Inv_GateNotBypassedBySignal"
@@ -58,7 +63,9 @@
         "SignalIds": "{\"s1\", \"s2\"}",
         "BufCap": "2",
         "FaultBypassGate": "FALSE",
-        "FaultDropTimeoutOnDigest": "TRUE"
+        "FaultDropTimeoutOnDigest": "TRUE",
+        "AllowByteOverflow": "FALSE",
+        "FaultClearAllOnByteOverflow": "FALSE"
       },
       "invariants": [
         "Inv_TimedWaitKeepsTimeout"
@@ -79,7 +86,9 @@
         "SignalIds": "{\"s1\", \"s2\"}",
         "BufCap": "2",
         "FaultBypassGate": "FALSE",
-        "FaultDropTimeoutOnDigest": "FALSE"
+        "FaultDropTimeoutOnDigest": "FALSE",
+        "AllowByteOverflow": "FALSE",
+        "FaultClearAllOnByteOverflow": "FALSE"
       },
       "invariants": [
         "W_SignalWinsRace"
@@ -165,6 +174,80 @@
       },
       "invariants": [
         "W_FollowerCoalesced"
+      ],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "signal-wait.byte-overflow-safety",
+    "module": "SignalWait",
+    "config": "signal-wait.byte-overflow-safety.cfg",
+    "expected": "PASS",
+    "note": "Issue 629: byte-overflow drop_oldest eviction above 65,536 bytes preserves buffer bound, unique IDs, gate safety, timeout retention, and never erases the newly accepted signal.",
+    "tlc": {
+      "comment": "PASS: SignalWait with AllowByteOverflow=TRUE and FaultClearAllOnByteOverflow=FALSE.",
+      "spec": "Spec",
+      "constants": {
+        "SignalIds": "{\"s1\", \"s2\", \"s3\"}",
+        "BufCap": "2",
+        "FaultBypassGate": "FALSE",
+        "FaultDropTimeoutOnDigest": "FALSE",
+        "AllowByteOverflow": "TRUE",
+        "FaultClearAllOnByteOverflow": "FALSE"
+      },
+      "invariants": [
+        "Inv_BufferBounded",
+        "Inv_NoDuplicateBufferedIds",
+        "Inv_InterruptedOnlyForSignalWait",
+        "Inv_GateNotBypassedBySignal",
+        "Inv_TimedWaitKeepsTimeout",
+        "Inv_AcceptedSignalNotErased"
+      ],
+      "deadlock": true
+    }
+  },
+  {
+    "id": "signal-wait.fault-byte-overflow-clear",
+    "module": "SignalWait",
+    "config": "signal-wait.fault-byte-overflow-clear.cfg",
+    "expected": "violation of Inv_AcceptedSignalNotErased",
+    "note": "Issue 629 deliberate fault: clearing the entire signal index on byte overflow erases the newly accepted signal.",
+    "tlc": {
+      "comment": "EXPECTED VIOLATION (Inv_AcceptedSignalNotErased): FaultClearAllOnByteOverflow=TRUE.",
+      "spec": "Spec",
+      "constants": {
+        "SignalIds": "{\"s1\", \"s2\"}",
+        "BufCap": "2",
+        "FaultBypassGate": "FALSE",
+        "FaultDropTimeoutOnDigest": "FALSE",
+        "AllowByteOverflow": "TRUE",
+        "FaultClearAllOnByteOverflow": "TRUE"
+      },
+      "invariants": [
+        "Inv_AcceptedSignalNotErased"
+      ],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "signal-wait.witness-byte-overflow",
+    "module": "SignalWait",
+    "config": "signal-wait.witness-byte-overflow.cfg",
+    "expected": "violation of W_ByteOverflowEvictsOldest",
+    "note": "Non-vacuity witness proving the byte-overflow drop_oldest branch is reachable while retaining the newly accepted signal.",
+    "tlc": {
+      "comment": "EXPECTED WITNESS VIOLATION (W_ByteOverflowEvictsOldest): proves byte-overflow drop_oldest branch is reachable.",
+      "spec": "Spec",
+      "constants": {
+        "SignalIds": "{\"s1\", \"s2\"}",
+        "BufCap": "2",
+        "FaultBypassGate": "FALSE",
+        "FaultDropTimeoutOnDigest": "FALSE",
+        "AllowByteOverflow": "TRUE",
+        "FaultClearAllOnByteOverflow": "FALSE"
+      },
+      "invariants": [
+        "W_ByteOverflowEvictsOldest"
       ],
       "deadlock": false
     }

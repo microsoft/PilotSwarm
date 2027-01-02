@@ -30,11 +30,11 @@ function moduleOf(version) {
     return existsSync(new URL(`${name}/index.js`, DIST)) ? `${name}/index.js` : `${name}.js`;
 }
 
-test("each registered version is its own module's handler, exactly; the latest (1.0.90) is the live tree", async () => {
-    assert.equal(DURABLE_SESSION_LATEST_VERSION, "1.0.90");
+test("each registered version is its own module's handler, exactly; the latest (1.0.91) is the live tree", async () => {
+    assert.equal(DURABLE_SESSION_LATEST_VERSION, "1.0.91");
     assert.equal(DURABLE_SESSION_COMPATIBILITY_FLOOR_VERSION, "1.0.82");
     const versions = DURABLE_SESSION_ORCHESTRATION_REGISTRY.map(entry => entry.version);
-    assert.deepEqual(versions, ["1.0.82", "1.0.83", "1.0.84", "1.0.85", "1.0.86", "1.0.87", "1.0.88", "1.0.89", "1.0.90"]);
+    assert.deepEqual(versions, ["1.0.82", "1.0.83", "1.0.84", "1.0.85", "1.0.86", "1.0.87", "1.0.88", "1.0.89", "1.0.90", "1.0.91"]);
     assert.equal(new Set(versions).size, versions.length, "no version is registered twice");
     assert.equal(versions.at(-1), DURABLE_SESSION_LATEST_VERSION);
     for (const { version, handler } of DURABLE_SESSION_ORCHESTRATION_REGISTRY) {
@@ -46,7 +46,7 @@ test("each registered version is its own module's handler, exactly; the latest (
     const frozen = await import(new URL("orchestration_1_0_82/index.js", DIST).href);
     const live = await import(new URL("orchestration/index.js", DIST).href);
     assert.equal(DURABLE_SESSION_ORCHESTRATION_REGISTRY.find(entry => entry.version === "1.0.82").handler, frozen.durableSessionOrchestration_1_0_82);
-    assert.equal(DURABLE_SESSION_ORCHESTRATION_REGISTRY.at(-1).handler, live.durableSessionOrchestration_1_0_90);
+    assert.equal(DURABLE_SESSION_ORCHESTRATION_REGISTRY.at(-1).handler, live.durableSessionOrchestration_1_0_91);
     assert.equal("durableSessionOrchestration_1_0_82" in live, false, "the live tree is not 1.0.82");
 
     const sentinelVersions = DURABLE_SESSION_RETIRED_ORCHESTRATION_SENTINELS.map(entry => entry.version);
@@ -62,4 +62,15 @@ test("audit R2: frozen 1.0.82 names itself with the literal 1.0.82 and stamps it
     assert.match(readFileSync(new URL("orchestration_1_0_82/runtime.ts", SRC), "utf8"), /^export const CURRENT_ORCHESTRATION_VERSION = "1\.0\.82";$/m);
     assert.match(readFileSync(new URL("orchestration_1_0_82/lifecycle.ts", SRC), "utf8"), /canInput\.sourceOrchestrationVersion = runtime\.versions\.currentVersion;/);
     assert.match(readFileSync(new URL("orchestration_1_0_82/index.ts", SRC), "utf8"), /currentVersion: CURRENT_ORCHESTRATION_VERSION,/);
+});
+
+test("the rollback list of the sandbox guide names every session version since the first release with sandboxes", () => {
+    const guide = readFileSync(new URL("../../../../docs/sandboxes/operator-guide.md", import.meta.url), "utf8");
+    const listed = guide.match(/i\.orchestration_version IN \(([^)]*)\)/)[1];
+    const versions = DURABLE_SESSION_ORCHESTRATION_REGISTRY.map((entry) => entry.version);
+    for (const version of versions.slice(versions.indexOf("1.0.90"))) {
+        assert.ok(listed.includes(`'${version}'`), version);
+        // A rollback to the first release with sandboxes has its own condition.
+        if (version !== "1.0.90") assert.ok(guide.includes(`\`i.orchestration_version = '${version}'\``), version);
+    }
 });

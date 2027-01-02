@@ -60,8 +60,9 @@ import { assertGuardedSessionEventAllowed, enqueueGuardedSessionEvent } from "./
 import type { FactStore } from "./facts-store.js";
 import { resolveStorageConfig } from "./storage-config.js";
 import { getDuroxideStorageProvider, getRuntimeStorageProvider } from "./storage-providers.js";
+import { MAX_SESSION_LAST_ERROR_BYTES, extractOrchestrationFailureText, utf8Bytes } from "./kv-bounds.js";
 import {
-    resolvePendingQuestion, resolveStaleRunningRowRecovery, deriveStatusFromCmsAndRuntime, shouldRecordWorkflowControllerFailed, shouldSyncCompletedStatus, shouldSyncFailedStatus,
+    resolvePendingQuestion, resolveStaleRunningRowRecovery, deriveStatusFromCmsAndRuntime, shouldRecordWorkflowControllerFailed, shouldSyncCompletedStatus, shouldSyncFailedStatus, workflowOwnsTerminalRow,
     isEndedOrchestration,
 } from "./session-status.js";
 import { assertUnambiguousProvider, isWebOptions, type PilotSwarmWebOptions } from "./web/api-connection.js";
@@ -2141,23 +2142,19 @@ export class PilotSwarmClient {
                 lastError: null,
                 waitReason: null,
             }).catch(() => {});
-        } else if (cmsRow && terminalStatusInput && shouldSyncFailedStatus(terminalStatusInput)) {
-            const failureMessage =
-                (typeof customStatus?.error === "string" && customStatus.error.trim())
-                    ? customStatus.error.trim()
-                    : (typeof cmsRow.lastError === "string" && cmsRow.lastError.trim())
-                        ? cmsRow.lastError.trim()
-                        : null;
-            await this._catalog.updateSession(sessionId, {
-                state: "failed",
-                waitReason: null,
-                ...(failureMessage ? { lastError: failureMessage } : {}),
-            }).catch(() => {});
+        } else if (cmsRow && terminalStatusInput && (shouldSyncFailedStatus(terminalStatusInput)
+            || (cmsRow.sessionKind !== "workflow" && orchStatus.status === "Failed" && cmsRow.state === "failed"
+                && (!(typeof cmsRow.lastError === "string" && cmsRow.lastError.trim()) || utf8Bytes(cmsRow.lastError) > MAX_SESSION_LAST_ERROR_BYTES || cmsRow.lastError.includes("\u0000"))))) {
+            const preserveRowErr = Boolean(cmsRow.lastError && /ORCHESTRATION_VERSION_RETIRED|retired orchestration version/.test(cmsRow.lastError));
+            const failureMessage = extractOrchestrationFailureText({ customStatusError: customStatus?.error, customStatusTerminal: customStatus?.status === "failed" || customStatus?.fatal === true, orchStatusError: orchStatus.status === "Failed" ? orchStatus.error : undefined, orchStatusOutput: orchStatus.status === "Failed" ? orchStatus.output : undefined, existingLastError: cmsRow.lastError, preserveAuthoritativeRowError: preserveRowErr });
+            if (shouldSyncFailedStatus(terminalStatusInput) || (failureMessage && failureMessage !== cmsRow.lastError)) {
+                await this._catalog.updateSession(sessionId, { state: "failed", waitReason: null, ...(failureMessage ? { lastError: failureMessage } : {}) }).catch(() => {});
+            }
         } else if (cmsRow && terminalStatusInput && shouldRecordWorkflowControllerFailed(terminalStatusInput)) {
             // Re-check R2-RT2-RC1: a workflow's row is never written from this read's snapshot; the workflow store records a
             // failed controller only while, under its lock, the row and the workflow's live run still say the run has not
             // ended (R2-RC2-RT2-1).
-            const message = typeof customStatus?.error === "string" && customStatus.error.trim() ? customStatus.error.trim() : null;
+            const message = extractOrchestrationFailureText({ customStatusError: customStatus?.error, customStatusTerminal: customStatus?.status === "failed" || customStatus?.fatal === true, orchStatusError: orchStatus.status === "Failed" ? orchStatus.error : undefined, orchStatusOutput: orchStatus.status === "Failed" ? orchStatus.output : undefined });
             const store = this._catalog?.workflowStore?.() ?? null;
             await store?.recordControllerFailed({ workflowSessionId: sessionId, message }).catch(() => {});
         } else if (cmsRow) {
@@ -2182,7 +2179,9 @@ export class PilotSwarmClient {
         }
 
         const effectiveError = (status === "error" || status === "failed")
-            ? (orchStatus.status === "Failed" ? orchStatus.error : (customStatus?.error ?? cmsRow?.lastError ?? undefined))
+            ? (orchStatus.status === "Failed"
+                ? (extractOrchestrationFailureText({ customStatusError: customStatus?.error, customStatusTerminal: customStatus?.status === "failed" || customStatus?.fatal === true, orchStatusError: orchStatus.error, orchStatusOutput: orchStatus.output, existingLastError: cmsRow?.lastError, preserveAuthoritativeRowError: Boolean((cmsRow?.lastError && /ORCHESTRATION_VERSION_RETIRED|retired orchestration version/.test(cmsRow.lastError)) || (cmsRow && workflowOwnsTerminalRow({ sessionKind: cmsRow.sessionKind, rowState: cmsRow.state }))) }) ?? undefined)
+                : (customStatus?.error ?? cmsRow?.lastError ?? undefined))
             : undefined;
         const completedResponse = customStatus.turnResult?.type === "completed"
             ? customStatus.turnResult
