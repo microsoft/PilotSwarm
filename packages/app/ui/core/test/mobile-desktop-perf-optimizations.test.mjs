@@ -754,14 +754,14 @@ test("Graphite selected rows and Clay toolbar hover maintain perceptible surface
     const sessionSelHoverBg = css.match(/:root\[data-ps-theme="graphite"\]\s+\.ps-session-pane\s+\.ps-session-list-button\.is-selected:hover\s*\{[^}]*background:\s*(#[0-9a-f]{6})/is)?.[1];
     assert.ok(sessionSelHoverBg && contrast("#a3a3a3", sessionSelHoverBg) >= 4.5, `Graphite muted text #a3a3a3 on selected-hover ${sessionSelHoverBg} must hold >= 4.5:1`);
 
-    // T-B2 & T-N2: Clay Sage & Clay header + mobile toolbar + dialog CTA contrast checks.
+    // T-B2 & T-N2: Clay Kiln Espresso & Sand header + mobile toolbar + dialog CTA contrast checks.
     const clayHbtnFg = css.match(/--clay-v-hbtn-fg:\s*(#[0-9a-f]{6})/i)?.[1];
     const clayHbtnHoverBg = css.match(/--clay-v-hbtn-hover-bg:\s*(#[0-9a-f]{6})/i)?.[1];
     const clayHbtnActiveBg = css.match(/--clay-v-hbtn-active-bg:\s*(#[0-9a-f]{6})/i)?.[1];
     const clayHbtnActiveFg = css.match(/--clay-v-hbtn-active-fg:\s*(#[0-9a-f]{6})/i)?.[1];
     const clayHbtnActiveHoverBg = css.match(/--clay-v-hbtn-active-hover-bg:\s*(#[0-9a-f]{6})/i)?.[1];
-    assert.ok(clayHbtnFg && clayHbtnHoverBg && clayHbtnActiveBg && clayHbtnActiveFg && clayHbtnActiveHoverBg, "Clay Sage & Clay header button tokens exist");
-    assert.ok(contrast(clayHbtnFg, "#2b3b35") >= 7, "Clay header resting button fg holds >= 7:1 on #2b3b35");
+    assert.ok(clayHbtnFg && clayHbtnHoverBg && clayHbtnActiveBg && clayHbtnActiveFg && clayHbtnActiveHoverBg, "Clay Kiln Espresso & Sand header button tokens exist");
+    assert.ok(contrast(clayHbtnFg, "#2d241f") >= 7, "Clay header resting button fg holds >= 7:1 on #2d241f");
     assert.ok(contrast(clayHbtnFg, clayHbtnHoverBg) >= 6, "Clay header hover button fg holds >= 6:1");
     assert.ok(contrast(clayHbtnActiveFg, clayHbtnActiveBg) >= 9, "Clay header active button holds >= 9:1");
     assert.ok(contrast(clayHbtnActiveFg, clayHbtnActiveHoverBg) >= 8, "Clay header active:hover holds >= 8:1");
@@ -769,7 +769,7 @@ test("Graphite selected rows and Clay toolbar hover maintain perceptible surface
     const clayCtaBg = css.match(/--clay-d-cta-bg:\s*(#[0-9a-f]{6})/i)?.[1];
     assert.ok(clayCtaBg && contrast("#ffffff", clayCtaBg) >= 4.5, `Clay dialog primary CTA ${clayCtaBg} holds >= 4.5:1 with #ffffff`);
     const clayInputBorder = css.match(/--clay-d-input-border:\s*(#[0-9a-f]{6})/i)?.[1];
-    assert.ok(clayInputBorder && contrast(clayInputBorder, "#f5f2ea") >= 3 && contrast(clayInputBorder, "#ffffff") >= 3, "Clay dialog input border holds >= 3:1 against dialog and white field");
+    assert.ok(clayInputBorder && contrast(clayInputBorder, "#f6f2eb") >= 3 && contrast(clayInputBorder, "#ffffff") >= 3, "Clay dialog input border holds >= 3:1 against dialog and white field");
     const clayCloseRule = css.match(/\/\* Header close buttons[\s\S]*?\{([^}]*)\}/)?.[1] || "";
     assert.ok(!/min-(?:width|height)\s*:\s*\d/i.test(clayCloseRule), "Clay close button rule must not override 44x44 phone touch target");
 
@@ -1862,10 +1862,10 @@ test("UX & Adversarial Swarm fixes: 23-theme MoA/Zen status >= 4.5:1, splitter >
         false,
         "generic --ps-muted override removed from MoA/Zen status & queue",
     );
-    const clayZenBg = indexCss.match(/--clay-v-header-bg:[^;]*?(#[0-9a-f]{6})\s*0%/i)?.[1] || "#2b3b35";
-    const clayZenFg = indexCss.match(/--clay-v-header-muted:\s*(#[0-9a-f]{6})/i)?.[1] || "#b8c9c1";
+    const clayZenBg = indexCss.match(/--clay-v-header-bg:[^;]*?(#[0-9a-f]{6})\s*0%/i)?.[1] || "#2d241f";
+    const clayZenFg = indexCss.match(/--clay-v-header-muted:\s*(#[0-9a-f]{6})/i)?.[1] || "#cbbdb0";
     const themeStatusOverrides = {
-        clay: { moaBg: hexToRgb("#d4e0d5"), moaFg: hexToRgb("#42564d"), zenBg: hexToRgb(clayZenBg), zenFg: hexToRgb(clayZenFg) },
+        clay: { moaBg: hexToRgb("#e4dcd0"), moaFg: hexToRgb("#52443b"), zenBg: hexToRgb(clayZenBg), zenFg: hexToRgb(clayZenFg) },
         graphite: { moaBg: hexToRgb("#181818"), moaFg: hexToRgb("#a3a3a3"), zenBg: hexToRgb("#181818"), zenFg: hexToRgb("#a3a3a3") },
         rust: { moaBg: hexToRgb("#2a2522"), moaFg: hexToRgb("#b8aba0"), zenBg: hexToRgb("#2a2522"), zenFg: hexToRgb("#b8aba0") },
         "horizon-dawn": { moaBg: hexToRgb("#152941"), moaFg: hexToRgb("#a9bfd8"), zenBg: hexToRgb("#132842"), zenFg: hexToRgb("#a9bfd8") },
@@ -1910,5 +1910,76 @@ test("UX & Adversarial Swarm fixes: 23-theme MoA/Zen status >= 4.5:1, splitter >
         assert.ok(indexCss.includes(sel), `Clay >=3:1 dialog input border rule covers ${sel}`);
     }
     assert.ok(!/\.ps-chat-panel\s+\.ps-panel-bottom-sticky\s*\{\s*box-shadow:\s*0\s+-10px/s.test(indexCss), "no unconditional upward drop-shadow smudge on .ps-panel-bottom-sticky");
-    assert.match(indexCss, /:root\[data-ps-theme="clay"\]\s+\.ps-panel-bottom-sticky\s*\{\s*background:\s*#f2efe7;\s*border-top-color:\s*var\(--clay-v-panel-border\);/, "Clay keeps the visible LLM status strip panel in warm bisque without black shadow");
+    assert.match(indexCss, /:root\[data-ps-theme="clay"\]\s+\.ps-panel-bottom-sticky\s*\{\s*background:\s*#f3eee6;\s*border-top-color:\s*var\(--clay-v-panel-border\);/, "Clay keeps the visible LLM status strip panel in warm travertine without black shadow");
 });
+
+test("Inline queue/steer receipts (○ -> ✓ -> ↪ -> ✓✓), statusSeq ephemeral timers, and Clay Kiln Espresso & Sand palette", async () => {
+    const fs = await import("node:fs");
+    const { getTheme } = await import("../src/themes/index.js");
+    const { describeChatMessageHeader, selectOutboxOverlayBlocks } = await import("../src/selectors.js");
+
+    // 1. Receipt state progression: ○ (pending) -> single green ✓ (queued/durable) -> ↪ (steering) -> double green ✓✓ (sent)
+    const pendingHdr = describeChatMessageHeader({ role: "user", pendingPhase: "pending", createdAt: 1_000 });
+    assert.equal(pendingHdr.glyph, "○");
+    assert.equal(pendingHdr.glyphColor, "gray");
+    assert.match(pendingHdr.glyphTitle, /Queued locally/);
+
+    const queuedHdr = describeChatMessageHeader({ role: "user", pendingPhase: "queued", createdAt: 1_000 });
+    assert.equal(queuedHdr.glyph, "✓");
+    assert.equal(queuedHdr.glyphColor, "green");
+    assert.match(queuedHdr.glyphTitle, /Durable/);
+
+    const steeringHdr = describeChatMessageHeader({ role: "user", pendingPhase: "steering", createdAt: 1_000 });
+    assert.equal(steeringHdr.glyph, "↪");
+    assert.equal(steeringHdr.glyphColor, "cyan");
+
+    const sentHdr = describeChatMessageHeader({ role: "user", createdAt: 1_000 });
+    assert.equal(sentHdr.glyph, "✓✓");
+    assert.equal(sentHdr.glyphColor, "green");
+    assert.match(sentHdr.glyphTitle, /Delivered to LLM/);
+
+    // 2. selectOutboxOverlayBlocks sets canSteer (queued + acceptsTurnControl + steering enabled) and canCancel (pending/queued).
+    const store = createStore(appReducer, createInitialState({ mode: "remote" }));
+    const controller = new PilotSwarmUiController({ store, transport: {} });
+    store.dispatch({
+        type: "sessions/loaded",
+        sessions: [{ sessionId: "s-1", title: "Chat", status: "running", acceptsTurnControl: true, updatedAt: 1_000 }],
+    });
+    store.dispatch({ type: "sessions/selected", sessionId: "s-1" });
+    store.dispatch({ type: "turnControl/steering", enabled: true });
+    controller.setSessionOutboxItems("s-1", [
+        controller.buildOutboxItem("first local", "pending"),
+        controller.buildOutboxItem("second durable", "queued"),
+    ]);
+    let state = store.getState();
+    const outbox = selectOutboxOverlayBlocks(state, 80);
+    assert.equal(outbox.blocks.length, 2);
+    assert.equal(outbox.blocks[0].canSteer, false, "pending item cannot steer until durable");
+    assert.equal(outbox.blocks[0].canCancel, true, "pending item can cancel");
+    assert.equal(outbox.blocks[1].canSteer, true, "durable queued item can steer while running");
+    assert.equal(outbox.blocks[1].canCancel, true, "durable queued item can cancel");
+
+    // 3. ui/status increments statusSeq on identical repeated messages so ephemeral 3.2s timers re-arm.
+    const seq0 = state.ui.statusSeq || 0;
+    state = appReducer(state, { type: "ui/status", text: "Steer accepted" });
+    const seq1 = state.ui.statusSeq;
+    state = appReducer(state, { type: "ui/status", text: "Steer accepted" });
+    const seq2 = state.ui.statusSeq;
+    assert.ok(seq1 > seq0 && seq2 > seq1, "repeated ui/status text bumps statusSeq");
+
+    // 4. Clay theme uses Kiln Espresso & Sand (zero green chrome; green reserved strictly for semantic success).
+    const clay = getTheme("clay");
+    assert.equal(clay.palette.surface, "#fcfaf6");
+    assert.equal(clay.page.modalSelectedBorder, "#8c4627");
+    assert.equal(clay.palette.promptCursorBackground, "#8c4627");
+    assert.equal(clay.palette.green, "#266d42");
+    const indexCss = fs.readFileSync(new URL("../../../web/src/index.css", import.meta.url), "utf8");
+    const appJsx = fs.readFileSync(new URL("../../../web/src/App.jsx", import.meta.url), "utf8");
+    const webAppJs = fs.readFileSync(new URL("../../react/src/web-app.js", import.meta.url), "utf8");
+    assert.match(indexCss, /:root\[data-ps-theme="clay"\]\s+\.ps-chat-panel\s+\.ps-queued-item\.is-pending\s*\{\s*border-style:\s*dashed;/, "only .is-pending is dashed in Clay");
+    assert.doesNotMatch(indexCss, /\.ps-queued-item\.is-queued\s*\{[^}]*dashed/, "durable .is-queued is solid, never dashed");
+    assert.match(webAppJs, /data-testid":\s*"jump-to-latest"/, "ScrollLinesPanel renders jump-to-latest button");
+    assert.match(webAppJs, /ps-control-steer-glyph/, "TurnControlItem renders ↪ / ↪✓ steer glyph");
+    assert.match(appJsx, /EPHEMERAL_MOBILE_STATUS_MS\s*=\s*3_200/, "App.jsx auto-dismisses routine mobile status confirmations after 3.2s");
+});
+

@@ -72,7 +72,7 @@ async function fakePortal(page, { profile = null } = {}) {
     };
 }
 
-const queuedLine = (page) => page.locator(".ps-panel-bottom-sticky", { hasText: "queued prompts" });
+const queuedLine = (page) => page.getByTestId("queued-actions");
 const keptPhases = (page) => page.evaluate(() => Object.keys(sessionStorage)
     .filter((key) => key.startsWith("pilotswarm.sent-prompt:")).map((key) => JSON.parse(sessionStorage.getItem(key)).phase));
 const keptPrompts = async (page) => (await keptPhases(page)).length;

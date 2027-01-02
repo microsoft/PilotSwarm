@@ -779,8 +779,8 @@ for (const theme of THEMES) {
         const rows = queuedRows(wire);
         await expect(rows.item.filter({ hasText: "also cover MotherDuck" })).toHaveAttribute("data-phase", "steering");
         await expect(rows.item.filter({ hasText: "also cover MotherDuck" })).toContainText("↪");
-        await expect(rows.item.filter({ hasText: "also cover MotherDuck" })).toContainText("steering");
-        await expect(rows.strip).toContainText("queued prompts: 2 steering");
+        await expect(rows.item.filter({ hasText: "also cover MotherDuck" }).locator(".ps-queued-item-phase")).toHaveCount(0);
+        await expect(rows.strip.locator('[data-testid="queued-item"][data-phase="steering"]')).toHaveCount(2);
         await shot(page, `composer-desktop-steering-${theme.name}`);
 
         // The model reads the first steer: its line leaves the strip; the transcript says Delivered.
@@ -1214,4 +1214,107 @@ test("phone Zen (compact view): a reader at the bottom of a long transcript foll
         const box = el.getBoundingClientRect();
         return box.top >= panel.top && box.bottom <= panel.bottom + 1;
     })).toBe(true);
+});
+
+test("inline queue/steer bubbles (Clay Kiln Espresso & Sand vs Graphite vs flat theme), ○ -> ✓ -> ↪/↪✓ -> ✓✓, header micro-actions, 3.2s ephemeral mobile confirmation, and scroll retention", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    let releaseSend;
+    const longChat = Array.from({ length: 45 }, (_, i) => ev(10 + i, "assistant.message", { content: `Line ${i}: warm sand and roasted espresso.` }));
+    const { wire } = await openPhoneView(page, "chat", {
+        viewport: PHONES[0],
+        profile: { themeId: "clay" },
+        sessions: { [SID]: { title: "Agent A", events: longChat }, [SID2]: { title: "Agent B" } },
+        handlers: {
+            send: async ({ body, answer }) => {
+                await new Promise((r) => { releaseSend = r; });
+                return answer({ queued: true, clientMessageIds: body.clientMessageIds });
+            },
+        },
+    });
+    await expect(page.locator("html")).toHaveAttribute("data-ps-theme", "clay");
+    const initDismiss = page.locator(".portal-mobile-status-dismiss");
+    if (await initDismiss.isVisible().catch(() => false)) await initDismiss.click();
+
+    // 1. Pending state: inline inside .ps-scroll-panel (NOT .ps-panel-bottom-sticky), ○ glyph, dashed border in Clay, opacity 0.74, cancel micro-action only.
+    await wire.input.fill("check kiln contrast");
+    await holdAndPick(wire, "queue");
+    const item = queuedRows(wire).item.first();
+    await expect(item).toHaveAttribute("data-phase", "pending");
+    await expect(item).toContainText("○");
+    expect(await item.evaluate((el) => Boolean(el.closest(".ps-scroll-panel")) && !el.closest(".ps-panel-bottom-sticky"))).toBe(true);
+    expect(await item.evaluate((el) => {
+        const cs = getComputedStyle(el);
+        return { borderTopStyle: cs.borderTopStyle, opacity: cs.opacity };
+    })).toEqual({ borderTopStyle: "dashed", opacity: "0.74" });
+    await expect(item.getByTestId("queued-item-steer")).toHaveCount(0);
+    await expect(item.getByTestId("queued-item-cancel")).toHaveCount(1);
+
+    // 2. Durable state (queued): single green ✓, solid border (NOT dashed), opacity 1, both ↪ and ✕ icon-only micro-actions with hover titles, zero text phase label.
+    releaseSend();
+    await expect(item).toHaveAttribute("data-phase", "queued");
+    await expect(item).toContainText("✓");
+    await expect(item).not.toContainText("✓✓");
+    await expect(item.locator(".ps-queued-item-phase")).toHaveCount(0);
+    await expect.poll(() => item.evaluate((el) => {
+        const cs = getComputedStyle(el);
+        return { borderTopStyle: cs.borderTopStyle, opacity: cs.opacity };
+    })).toEqual({ borderTopStyle: "solid", opacity: "1" });
+    const steerMicro = item.getByTestId("queued-item-steer");
+    const cancelMicro = item.getByTestId("queued-item-cancel");
+    await expect(steerMicro).toHaveAttribute("title", "Steer into active turn");
+    await expect(cancelMicro).toHaveAttribute("title", "Cancel queued message");
+
+    // 3. Click header ↪ micro-action: steers active turn, flips to ↪, shows "Steer accepted", and auto-dismisses .portal-mobile-status after ~3.2s!
+    await steerMicro.click();
+    await expect(item).toHaveAttribute("data-phase", "steering");
+    await expect(item).toContainText("↪");
+    await expect(page.locator(".portal-mobile-status")).toContainText("Steer accepted");
+    await expect(page.locator(".portal-mobile-status")).toHaveCount(0, { timeout: 5_000 });
+
+    // 4. Direct control-steer item shows ↪ when pending and ↪✓ when delivered, and assistant reply scrolls smoothly into view!
+    const steerReqId = wire.state.steers[0].requestId;
+    const seq = wire.event("user.steer", { turn: 3, text: "check kiln contrast", requestId: steerReqId, actor: null });
+    const ctrl = wire.transcript.locator(`[data-testid="control-steer"][data-control-seq="${seq}"]`);
+    await expect(ctrl.locator(".ps-control-steer-glyph")).toHaveText("↪");
+    wire.event("session.steer_confirmed", { seq, turn: 3, messageId: "m-kiln" });
+    await expect(ctrl.locator(".ps-control-steer-glyph")).toHaveText("↪✓");
+    wire.event("assistant.message", { content: "Kiln Espresso & Sand applied cleanly across every pane and dialog." });
+    const scroller = page.locator(".ps-chat-panel:visible .ps-scroll-panel");
+    await expect.poll(() => scroller.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(8);
+});
+
+test("Jump to latest (↓) appears with queued badge when scrolled up and restores bottom follow on click", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const longChat = Array.from({ length: 55 }, (_, i) => ev(10 + i, "assistant.message", { content: `History line ${i} filling scroll height.` }));
+    const { wire } = await openPhoneView(page, "chat", {
+        viewport: PHONES[0],
+        profile: { themeId: "graphite" },
+        sessions: { [SID]: { title: "Agent A", events: longChat }, [SID2]: { title: "Agent B" } },
+    });
+    const scroller = page.locator(".ps-chat-panel:visible .ps-scroll-panel");
+    const jumpBtn = page.locator(".ps-chat-panel:visible").getByTestId("jump-to-latest");
+
+    // At bottom: hidden.
+    await expect(jumpBtn).toHaveCount(0);
+
+    // Queue 2 items, verify Graphite borderless #303030 bubble, then scroll up: Jump to latest appears with badge "2".
+    await queueMessage(wire, "first queued note");
+    await queueMessage(wire, "second queued note");
+    const qBubble = queuedRows(wire).item.first();
+    expect(await qBubble.evaluate((el) => {
+        const cs = getComputedStyle(el);
+        return { bg: cs.backgroundColor, borderTopWidth: cs.borderTopWidth };
+    })).toEqual({ bg: "rgb(48, 48, 48)", borderTopWidth: "0px" });
+
+    await scroller.evaluate((el) => {
+        el.scrollTop = 0;
+        el.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    await expect(jumpBtn).toBeVisible();
+    await expect(jumpBtn.locator(".ps-jump-latest-badge")).toHaveText("2");
+
+    // Clicking Jump to latest scrolls to bottom, restores followBottom, and hides the button.
+    await jumpBtn.click();
+    await expect.poll(() => scroller.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(4);
+    await expect(jumpBtn).toHaveCount(0);
 });

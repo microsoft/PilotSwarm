@@ -71,11 +71,12 @@ for (const themeId of ['terminal-green', 'win95', 'winamp', 'ms-dos']) {
             await chat.getByRole('button', { name: 'Send prompt', exact: true }).click();
             await page.clock.runFor(100);
             await expect.poll(() => sends).toBe(1);
-            await expect(footer).toContainText('Preserve this queued prompt');
+            await expect(chat.locator('.ps-scroll-panel')).toContainText('Preserve this queued prompt');
+            await expect(footer).not.toContainText('Preserve this queued prompt');
             const queued = await geometry();
             await update({ status: 'idle', statusVersion: 8, updatedAt: T0 + 9000 });
             await expect(stop).toBeVisible();
-            await expect(footer).toContainText('Preserve this queued prompt');
+            await expect(chat.locator('.ps-scroll-panel')).toContainText('Preserve this queued prompt');
             await expect(footer).toContainText('Working');
             await assertSame(queued);
             expect(errors).toEqual([]);

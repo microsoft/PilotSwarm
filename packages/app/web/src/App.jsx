@@ -308,15 +308,26 @@ function derivePortalStatusText(state) {
     return left ? `${notice} · ${left}` : notice;
 }
 
-function usePortalControllerStatusText(controller) {
-    const [statusText, setStatusText] = React.useState(() => derivePortalStatusText(controller.getState()));
+const EPHEMERAL_MOBILE_STATUS_MS = 3_200;
+
+function isStickyPortalStatus(text) {
+    if (!text) return false;
+    return /\b(?:fail(?:ed|ure)?|error|refus(?:ed|al)|denied|forbidden|unauthorized|offline|disconnect(?:ed)?|reconnect(?:ing)?|unable|cannot|could not|timed?\s*out|invalid|missing|blocked|warning)\b/i.test(text);
+}
+
+function usePortalControllerStatus(controller) {
+    const [status, setStatus] = React.useState(() => {
+        const initial = controller.getState();
+        return { text: derivePortalStatusText(initial), seq: initial?.ui?.statusSeq || 0 };
+    });
 
     React.useEffect(() => controller.subscribe((nextState) => {
-        const nextStatusText = derivePortalStatusText(nextState);
-        setStatusText((current) => current === nextStatusText ? current : nextStatusText);
+        const nextText = derivePortalStatusText(nextState);
+        const nextSeq = nextState?.ui?.statusSeq || 0;
+        setStatus((current) => (current.text === nextText && current.seq === nextSeq ? current : { text: nextText, seq: nextSeq }));
     }), [controller]);
 
-    return statusText;
+    return status;
 }
 
 /**
@@ -809,12 +820,21 @@ function PortalWorkspace({ auth, portal, shellStyle }) {
         getAccessToken: auth.getAccessToken, getResourceToken: auth.getResourceToken,
         onUnauthorized: auth.handleUnauthorized,
     }), [auth.getAccessToken, auth.getResourceToken, auth.handleUnauthorized]);
-    const statusText = usePortalControllerStatusText(controller);
+    const { text: statusText, seq: statusSeq } = usePortalControllerStatus(controller);
     const themeIcon = useThemeIcon(controller);
-    // Dismissing hides the mobile status row until a *different* message
-    // arrives (a repeat of the same text stays dismissed).
-    const [dismissedStatus, setDismissedStatus] = React.useState("");
-    const mobileStatusText = statusText && statusText !== dismissedStatus ? statusText : "";
+    // Routine confirmations ("Steer accepted", "Copied...", "Cancelled...", etc.)
+    // auto-dismiss after 3.2s so mobile users never have to tap ✕ to reclaim space,
+    // while errors/refusals/connection warnings stay sticky until dismissed or cleared.
+    const statusKey = statusText ? `${statusSeq}:${statusText}` : "";
+    const [dismissedStatusKey, setDismissedStatusKey] = React.useState("");
+    const mobileStatusText = statusText && statusKey !== dismissedStatusKey ? statusText : "";
+    React.useEffect(() => {
+        if (!mobileStatusText || isStickyPortalStatus(mobileStatusText)) return undefined;
+        const timer = setTimeout(() => {
+            setDismissedStatusKey(statusKey);
+        }, EPHEMERAL_MOBILE_STATUS_MS);
+        return () => clearTimeout(timer);
+    }, [mobileStatusText, statusKey]);
     const deepLinkTarget = React.useMemo(() => consumeDeepLinkTarget(), []);
     const initialSessionId = deepLinkTarget?.sessionId || null;
     // State rather than a bare read of the target, so "Show chrome" can put the
@@ -935,7 +955,7 @@ function PortalWorkspace({ auth, portal, shellStyle }) {
             ? null
             : React.createElement(PortalMobileStatus, {
                 statusText: mobileStatusText,
-                onDismiss: () => setDismissedStatus(statusText),
+                onDismiss: () => setDismissedStatusKey(statusKey),
             }),
         React.createElement("main", { className: "portal-main" },
             React.createElement(PilotSwarmWebApp, {

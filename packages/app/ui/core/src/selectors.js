@@ -2643,7 +2643,7 @@ export function isOpeningPromptMessage(message) {
         && (message?.sender?.kind === "agent" || message?.sender?.kind === "system");
 }
 
-function describeChatMessageHeader(message, options = {}) {
+export function describeChatMessageHeader(message, options = {}) {
     const time = formatTimestamp(message?.createdAt || message?.time);
     // A user.message is labeled from the CURRENT VIEWER's perspective: "You"
     // for the viewer's own messages, the sender's name for anyone else. When
@@ -2689,76 +2689,89 @@ function describeChatMessageHeader(message, options = {}) {
                 : "PilotSwarm";
 
     // Delivery glyph for user messages:
-    //   ○    pending  — client outbox, not yet durable
-    //   ✓    queued   — durably enqueued, waiting for orchestration to drain
-    //   x    cancelling — durable cancel requested, waiting for runtime outcome
+    //   ○    pending  — client outbox, not yet durable on server
+    //   ✓    queued   — durably enqueued on server, waiting for turn to drain
+    //   ↪    steering — injecting into active turn's next model step
+    //   ⊘    cancelling — durable cancel requested, waiting for runtime outcome
     //   x    rejected — server refused the send (authz); auto-dropped shortly
     //   ✓✓   sent     — persisted as user.message in CMS, LLM has it
     //   ✓✓↻  redelivered — the runtime retried the turn and re-delivered this
     //        message to the model; timestamp shows the LATEST delivery
     let glyph = null;
     let glyphColor = null;
+    let glyphTitle = null;
     if (message?.pendingPhase === "pending") {
         glyph = "○";
-        glyphColor = "yellow";
+        glyphColor = "gray";
+        glyphTitle = "Queued locally — sending to server";
     } else if (message?.pendingPhase === "queued") {
         glyph = "✓";
-        glyphColor = "cyan";
+        glyphColor = "green";
+        glyphTitle = "Durable — saved in server queue, runs next";
     } else if (message?.pendingPhase === "steering") {
         glyph = "↪";
         glyphColor = "cyan";
+        glyphTitle = "Steering — injecting into active turn";
     } else if (message?.pendingPhase === "undelivered") {
         glyph = "✕";
         glyphColor = "red";
-    } else if (message?.pendingPhase === "cancelling" || message?.pendingPhase === "rejected") {
+        glyphTitle = "Not delivered";
+    } else if (message?.pendingPhase === "cancelling") {
+        glyph = "⊘";
+        glyphColor = "red";
+        glyphTitle = "Cancelling — takes effect when the turn ends";
+    } else if (message?.pendingPhase === "rejected") {
         glyph = "x";
         glyphColor = "red";
+        glyphTitle = "Rejected by server";
     } else if (message?.role === "user" && !message?.optimistic && !message?.pendingPhase) {
         if (message?.stopped) {
             // Delivered, but its turn was user-stopped mid-flight — the model
             // may not have acted on it. Amber prohibition ("no parking") sign.
             glyph = "⊘";
             glyphColor = "yellow";
+            glyphTitle = "Delivered, but turn was stopped before completion";
         } else if (message?.redelivered) {
             // Delivered twice (worker retry replayed the turn). Amber so the
             // retry is visible without reading as a failure.
             glyph = "✓✓↻";
             glyphColor = "yellow";
+            glyphTitle = "Re-delivered on worker retry";
         } else {
             // Real durable user.message in transcript — show the "sent" double-check.
             glyph = "✓✓";
             glyphColor = "green";
+            glyphTitle = "Delivered to LLM";
         }
     }
 
-    const roleColor = message?.pendingPhase === "pending"
-        ? "yellow"
-        : message?.pendingPhase === "queued" || message?.pendingPhase === "steering"
-            ? "cyan"
-            : message?.pendingPhase === "cancelling" || message?.pendingPhase === "rejected" || message?.pendingPhase === "undelivered"
-                ? "red"
-            : fromOtherPerson
-                ? OTHER_PERSON_CHAT_LABEL_COLOR
+    const roleColor = message?.pendingPhase === "cancelling" || message?.pendingPhase === "rejected" || message?.pendingPhase === "undelivered"
+        ? "red"
+        : fromOtherPerson
+            ? OTHER_PERSON_CHAT_LABEL_COLOR
             : message?.role === "user"
                 ? USER_CHAT_LABEL_COLOR
-        : message?.role === "assistant"
-            ? "green"
-            : message?.role === "system"
-                ? "yellow"
-                : "white";
+                : message?.role === "assistant"
+                    ? "green"
+                    : message?.role === "system"
+                        ? "yellow"
+                        : "white";
     // `fromOtherPerson` lets renderers drop the speaker label for the
     // viewer's own messages and the agent's (a 1:1 chat needs no "You:" /
     // "Agent:" on every turn) while still naming OTHER humans in a shared
     // session, where attribution is the whole point.
-    return { time, glyph, glyphColor, roleLabel, roleColor, fromOtherPerson };
+    return { time, glyph, glyphColor, glyphTitle, roleLabel, roleColor, fromOtherPerson };
 }
 
 function buildChatMessagePrefix(message, options = {}) {
-    const { time, glyph, glyphColor, roleLabel, roleColor } = describeChatMessageHeader(message, options);
+    const { time, glyph, glyphColor, glyphTitle, roleLabel, roleColor } = describeChatMessageHeader(message, options);
     const prefix = time ? `[${time}] ` : "";
     const runs = [...prefixRuns(prefix, "gray")];
     if (glyph) {
-        runs.push(...prefixRuns(`${glyph} `, glyphColor));
+        runs.push(
+            { text: glyph, color: glyphColor, bold: false, ...(glyphTitle ? { title: glyphTitle } : {}) },
+            { text: " ", color: glyphColor, bold: false },
+        );
     }
     runs.push(...prefixRuns(`${roleLabel}: `, roleColor, { bold: true }));
     return runs;
@@ -4431,9 +4444,13 @@ export function selectOutboxOverlayBlocks(state, maxWidth = 80, options = {}) {
         if (nextMessage && shouldInsertChatSpacer(message, nextMessage) && flattenLineText(all[all.length - 1]).trim().length > 0) {
             all.push(createBlankLine());
         }
+        const canSteer = canConvertQueuedItem(state, sessionId, item);
+        const canCancel = item.phase === "pending" || item.phase === "queued";
         return {
             itemId: item.id,
             phase: item.phase,
+            canSteer,
+            canCancel,
             // The orchestration reads a cancel when it drains, after the running turn.
             phaseLabel: item.phase === "cancelling" && turnRunning ? "Cancelling · takes effect when the turn ends"
                 : OUTBOX_PHASE_LABELS[item.phase] || null,
@@ -4443,7 +4460,7 @@ export function selectOutboxOverlayBlocks(state, maxWidth = 80, options = {}) {
             lines: all.slice(start),
         };
     });
-    const revision = blocks.map((block) => [block.itemId, block.phase, block.phaseLabel, block.notice, block.lines.length].join(":")).join("|");
+    const revision = blocks.map((block) => [block.itemId, block.phase, block.canSteer ? 1 : 0, block.canCancel ? 1 : 0, block.phaseLabel, block.notice, block.lines.length].join(":")).join("|");
     return { header, blocks, revision };
 }
 

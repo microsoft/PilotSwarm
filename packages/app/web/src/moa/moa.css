@@ -462,16 +462,16 @@
 
 /* ── Theme-specific MoA & Mobile Focus/Zen header contrast ────────────────── */
 
-/* Clay: Desktop MoA tiles wear glazed celadon-sage headers below the pine banner;
-   Mobile MoA & Mobile Zen (where .portal-header hides) wear the full glazed
-   botanical-pine banner + 2px terracotta horizon rule so top-of-screen contrast holds. */
+/* Clay: Desktop MoA tiles wear warm travertine-sand headers below the espresso banner;
+   Mobile MoA & Mobile Zen (where .portal-header hides) wear the full roasted
+   kiln-espresso banner + 2px sienna horizon rule so top-of-screen contrast holds. */
 :root[data-ps-theme="clay"] .ps-moa-panel > header :is(.ps-mobile-session-status, .ps-mobile-queue, .ps-moa-stale) {
-  color: #42564d;
+  color: #52443b;
 }
 @media (hover: hover) and (pointer: fine) {
   :root[data-ps-theme="clay"] .ps-moa-panel > header .ps-moa-icon-button:not(.is-active):not([aria-pressed="true"]):not([aria-expanded="true"]):hover:not(:disabled) {
-    background: #bfd0c1;
-    border-color: #93ab96;
+    background: #d3c7b8;
+    border-color: #a89988;
     color: var(--clay-v-sec-fg);
   }
 }

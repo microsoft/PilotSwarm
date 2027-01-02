@@ -1729,6 +1729,7 @@ function baseReducer(state, action) {
                 ui: {
                     ...state.ui,
                     statusText: action.text,
+                    statusSeq: (state.ui.statusSeq || 0) + 1,
                 },
             };
 
