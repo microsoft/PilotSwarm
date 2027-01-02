@@ -2,13 +2,14 @@
 
 ## Unreleased
 
-**Upgrade: stop every worker, deploy, then start them. Do not roll the
-workers.** New sessions start at session orchestration `1.0.91`, and a worker of
+**Upgrade: stop every process of the old version, deploy, then start the new
+ones. Do not roll.** Stop every worker and every portal, management and MCP process
+before the first new worker starts, as 0.8.29 says for every later deploy with tool
+sandboxes. New sessions start at session orchestration `1.0.91`, and a worker of
 0.8.30 does not have it. If such a worker takes a session at `1.0.91`, the
-session is marked as failed after about five minutes, for good. Start the new
-workers, then upgrade the portal, the MCP server and other SDK clients. Version
+session is marked as failed after about five minutes, for good. Version
 `1.0.90` is frozen in `orchestration_1_0_90/`. Versions `1.0.82`–`1.0.90` stay
-registered. There is no CMS migration.
+registered. If you come from 0.8.30 or 0.8.29, no CMS migration runs.
 
 **Rollback:** a session at `1.0.91` does not run on 0.8.30. That includes older
 sessions that moved up. List them before you go back. The operator guide,

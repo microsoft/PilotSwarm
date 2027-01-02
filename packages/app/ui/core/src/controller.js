@@ -2510,8 +2510,10 @@ export class PilotSwarmUiController {
                     await this.transport.cancelPendingMessage(sessionId, ids);
                     this.dispatch({ type: "ui/status", text: "Cancelling queued prompt" });
                 } catch (error) {
-                    // Restore the item so the user can retry the cancel.
-                    this.setSessionOutboxItems(sessionId, items);
+                    // Restore the item so the user can retry the cancel. Only it: others may have come meanwhile.
+                    this.setSessionOutboxItems(sessionId, this.getSessionOutbox(sessionId).map((candidate) => (
+                        candidate.id === itemId && candidate.phase === "cancelling" ? item : candidate
+                    )));
                     this.dispatch({ type: "ui/status", text: error?.message || String(error) });
                     return false;
                 }
@@ -4274,7 +4276,9 @@ export class PilotSwarmUiController {
         if (et > 0) {
             if (rt <= 0 || rt < et) return false;
             // A list row has no version: a versioned answer of the same time is the live state of that row.
-            if (rv == null && rt === et && expectedSession?.status && returnedSession.status
+            // But the row can know a question before the answer does.
+            if ((rv == null || (expectedSession?.pendingQuestion && !returnedSession.pendingQuestion))
+                && rt === et && expectedSession?.status && returnedSession.status
                 && expectedSession.status !== returnedSession.status
                 && !returnedTerminal) {
                 return false;

@@ -836,3 +836,29 @@ test("real pane close sequence (stop, suspend awaiting flush values, unlink) whi
     assert.equal(main.sends.filter((s) => s.sessionId === SID_B).length, 1);
     await main.controller.stop();
 });
+
+test("a cancel that fails puts back only its own prompt and keeps one that waits for a sign-in", async () => {
+    let failCancel;
+    const { controller, sends, fireResume } = makeHarness({
+        sendImpl: async () => {
+            if (sends.length === 1) throw new ApiError("could not renew sign-in", { code: "UNAUTHORIZED", status: 401, signInRequired: true, requestSent: false });
+            return { queued: true };
+        },
+        cancelImpl: () => new Promise((_resolve, reject) => { failCancel = () => reject(new Error("offline")); }),
+    });
+    const first = controller.buildOutboxItem("first", "queued");
+    controller.setSessionOutboxItems(SID_A, [first]);
+    const cancelled = controller.cancelOutboxItem(SID_A, first.id);
+    controller.setPrompt("second");
+    await controller.sendPrompt();
+    await settle();
+    failCancel();
+    assert.equal(await cancelled, false);
+    assert.deepEqual(controller.getSessionOutbox(SID_A).map(({ text, phase, authHold }) => [text, phase, authHold === true]),
+        [["first", "queued", false], ["second", "pending", true]]);
+    fireResume();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(sends.at(-1).text, "second");
+    assert.equal(sends.length, 2);
+    await controller.stop?.();
+});

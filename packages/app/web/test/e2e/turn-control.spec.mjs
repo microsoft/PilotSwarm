@@ -916,6 +916,45 @@ test("opened without a deep link: the profile's restored running session offers 
     await expect(wire.steerButton).toHaveAttribute("data-state", "ready");
 });
 
+// The answer to a steer comes after the user left Master of Agents.
+for (const queued of [false, true]) {
+    test(`MoA: a pane that is hidden while ${queued ? "a queued message" : "typed text"} is being steered keeps the text`, async ({ page }) => {
+        await page.setViewportSize({ width: 1600, height: 950 });
+        const held = [], sends = [];
+        const portal = await fakePortal(page, { sessions: TWO_SESSIONS, profile: moaProfile(), handlers: {
+            steer: (call) => new Promise((done) => held.push((outcome) => done(call.answer({ outcome })))),
+            send: ({ route, body, answer }) => {
+                sends.push(body.options.clientMessageIds);
+                return !queued && sends.length === 1 ? route.abort("failed") : answer({ queued: true });
+            },
+        } });
+        await openMoa(page, portal);
+        const b = moaWire(page, portal, SID2, "pb");
+        await expect.poll(() => portal.liveSubscriptions(SID2)).toBeGreaterThan(0);
+        await moaPanel(page, "pb").locator("header").first().click();
+        await expect(b.turnState).toHaveAttribute("data-accepts-controls", "true");
+        if (queued) await queueMessage(b, "look at the logs first");
+        else await b.input.fill("look at the logs first");
+        await b.steerButton.click();
+        await expect.poll(() => held.length).toBe(1);
+        await page.getByRole("button", { name: "Sessions — session list, chat and panels", exact: true }).click();
+        await expect(moaPanel(page, "pb")).toBeHidden();
+        await page.waitForTimeout(300);
+        held[0](queued ? "too_many" : "no_turn");
+        if (!queued) {
+            // It goes out as a message. Its first try fails, and the next one comes after a second.
+            await expect.poll(() => sends.length, { timeout: 4_000 }).toBe(2);
+            expect(sends[1]).toEqual(sends[0]);
+            return;
+        }
+        await page.waitForTimeout(300);
+        await page.getByRole("button", { name: "Master of Agents", exact: true }).click();
+        await moaPanel(page, "pb").locator("header").first().click();
+        await expect(queuedRows(b).item).toHaveAttribute("data-phase", "queued");
+        await expect(b.steerButton).toHaveAttribute("data-state", "ready");
+    });
+}
+
 test("MoA: a panel picks up the viewer's steering decision while it stays open", async ({ page }) => {
     await page.clock.install();
     const portal = await fakePortal(page, { sessions: TWO_SESSIONS, steering: false, profile: moaProfile() });

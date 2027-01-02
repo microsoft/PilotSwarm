@@ -223,13 +223,15 @@ function LivePanel({ node, panels, panelKey, mobile = false, visible = true, foc
             const transport = createTransport();
             const child = createWebPilotSwarmController({ transport, branding: parent.getState().branding });
             const send = child.sendPrompt.bind(child);
-            resources.current = { child, transport, started: false, disposed: false, generation: 0, timer: null, polling: false,
-                send: () => {
-                    const sent = send();
-                    // All of them: a second Enter must not hide an upload that still runs.
-                    cached.pendingSend = Promise.allSettled([cached.pendingSend, sent]).then(() => {});
-                    return sent;
-                } };
+            const track = (run) => (...args) => {
+                const sent = run(...args);
+                // All of them: a second Enter must not hide an upload that still runs.
+                cached.pendingSend = Promise.allSettled([cached.pendingSend, sent]).then(() => {});
+                return sent;
+            };
+            // A steer that misses becomes a message, so a hidden pane waits for its answer too.
+            for (const steer of ["_sendSteer", "convertQueuedToSteer"]) child[steer] = track(child[steer].bind(child));
+            resources.current = { child, transport, started: false, disposed: false, generation: 0, timer: null, polling: false, send: track(send) };
         }
         const cached = resources.current, { child, transport } = cached;
         let reportedGone = false;

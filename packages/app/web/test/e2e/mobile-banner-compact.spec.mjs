@@ -580,6 +580,10 @@ test("a notice at the top of a phone does not go away under a finger: it waits u
     const page = await context.newPage();
     await page.goto(`http://127.0.0.1:${stub.port}/`);
     const notice = page.locator(".portal-mobile-status");
+    // The notice changes while the page loads. Press when it has its last text.
+    await expect(notice).toContainText("Connected");
+    await expect(page.locator("textarea").first()).toBeVisible();
+    await page.waitForTimeout(700);
     await expect(notice).toBeVisible();
     await page.mouse.move(195, 400);
     await page.mouse.down();

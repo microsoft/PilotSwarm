@@ -2038,3 +2038,24 @@ test("a detail with a version against a list row without one: refused when older
             : { accepted: false, status: "idle", error: undefined }, order);
     }
 });
+
+test("a detail of the same time without the question keeps a live question; a newer one retires it", async () => {
+    const T0 = 1_700_000_000_000;
+    for (const [order, updatedAt, kept] of [["equal", T0 + 2, true], ["newer", T0 + 3, false]]) {
+        const store = createStore(appReducer, createInitialState({ mode: "remote" }));
+        const controller = new PilotSwarmUiController({ store, transport: {
+            async start() {},
+            async stop() {},
+            getSession: async (sessionId) => ({ sessionId, status: "running", statusVersion: 10, updatedAt }),
+            getSessionEvents: async () => [],
+            subscribeSession: () => () => {},
+        } });
+        store.dispatch({ type: "sessions/loaded", sessions: [{ sessionId: "s-ask", title: "Ask", status: "running", updatedAt: T0 }] });
+        // The question comes live at T0 + 1; then the list row says so at T0 + 2, without a version.
+        store.dispatch({ type: "sessions/merged", session: { sessionId: "s-ask", status: "input_required", pendingQuestion: { question: "Which one?", askedAt: T0 + 1, iteration: 4 } } });
+        store.dispatch({ type: "sessions/merged", session: { sessionId: "s-ask", status: "input_required", updatedAt: T0 + 2 } });
+        await controller.syncSessionDetail("s-ask");
+        const { status, pendingQuestion } = store.getState().sessions.byId["s-ask"];
+        assert.deepEqual([status, pendingQuestion?.question], kept ? ["input_required", "Which one?"] : ["running", undefined], order);
+    }
+});
