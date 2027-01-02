@@ -366,6 +366,42 @@ test("MoA split pane next to main view holds prompts with zero retries while bar
     expect(portal.sends).toHaveLength(2);
 });
 
+// The bubble stands at the end of the transcript, so its label has to be in view. On a phone a notice at the top goes away
+// after 3.2 seconds; the sign-in bar must not.
+for (const place of ["on a phone", "in a Master of Agents pane"]) {
+    test(`${place}, the bubble of a held prompt says "waiting for sign-in", and the sign-in bar stays`, async ({ page }) => {
+        const chat = (id, sessionId) => ({ id, type: "chat", sessionId });
+        const portal = await setupEntraPortal(page, { profile: { themeId: "terminal-green", moa: { version: 2, aspectRatio: 2, composerMode: "per-chat",
+            tree: { id: "split", type: "split", direction: "row", ratio: 50, first: chat("pa", SID_A), second: chat("pb", SID_B) } } } });
+        if (place === "on a phone") await page.setViewportSize({ width: 390, height: 844 });
+        await page.goto(`http://127.0.0.1:${stub.port}/?session=${SID_A}`);
+        await expect.poll(() => portal.subscribed(SID_A)).toBe(true);
+        let view = page;
+        if (place !== "on a phone") {
+            await page.getByRole("button", { name: "Master of Agents", exact: true }).click();
+            view = page.locator('[data-moa-panel="pb"]');
+            await view.click();
+        }
+        await expect(view.getByTestId("composer-input")).toBeVisible();
+        await page.waitForLoadState("networkidle");
+        await portal.expireSignIn();
+        await expect(signInBarButton(page)).toBeVisible();
+        await view.getByTestId("composer-input").fill("check the deploy");
+        await view.getByTestId("composer-input").press("Enter");
+        const bubble = view.getByTestId("queued-item");
+        const label = bubble.getByText("waiting for sign-in", { exact: true });
+        await expect(bubble).toContainText("check the deploy");
+        await expect(label).toBeInViewport({ ratio: 1 });
+        await page.waitForTimeout(4_500);
+        await expect(label).toBeInViewport({ ratio: 1 });
+        await expect(signInBarButton(page)).toBeInViewport({ ratio: 1 });
+        expect(portal.rawSendRequests).toHaveLength(0);
+        await signInBarButton(page).click();
+        await expect.poll(() => portal.sends.map((send) => send.prompt)).toEqual(["check the deploy"]);
+        await expect(label).toHaveCount(0);
+    });
+}
+
 test("phone full-page redirect onto session A sends held never-attempted prompt for session B without reopening B", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     const portal = await setupEntraPortal(page);

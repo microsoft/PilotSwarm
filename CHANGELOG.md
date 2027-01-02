@@ -83,6 +83,21 @@ step still count, and the worker must have an artifact store.
 - A named sub-agent keeps its deployment tools when its list also names a registered
   platform tool that is no artifact tool, such as `graph_stats`.
 
+### The portal does less work, and waiting prompts stand in the chat
+
+On a phone and with many sessions, the portal now updates only what changed: one
+new message no longer draws the whole session list again. It asks the server less
+often for parts that you do not see, and connects again at once when the device
+wakes up.
+
+A prompt that waits, or that you steer into a running turn, is a bubble at the end
+of the chat now, with its state and its buttons. The list above the input is gone.
+When you scroll up, a button brings you back to the newest message.
+
+On a phone, the header has one line, and your name and the version are in Settings.
+A confirmation at the top goes away after 3 seconds. An error stays. The theme Clay
+has new colors, and most themes have thinner lines between the panes.
+
 ## 0.8.30 — 2026-12-31
 
 **Upgrade: stop every process of the old version, deploy, then start the new

@@ -77,9 +77,10 @@ test("a prompt that the server refuses for good is tried once, shows the reason,
     await expect(page.getByTestId("queued-notice")).toHaveText(reason);
     // The prompt is still there after the 6 seconds of a rejected one.
     await page.waitForTimeout(6_500);
-    const strip = page.locator(".ps-panel-bottom-sticky");
-    await expect(strip).toContainText("refused");
-    await expect(strip).toContainText("Not delivered");
+    const bubble = page.getByTestId("queued-item");
+    await expect(bubble).toHaveCount(1);
+    await expect(bubble).toContainText("refused");
+    await expect(bubble).toContainText("Not delivered");
     await send("next");
     await expect.poll(() => sends).toEqual(["refused", "next"]);
     await page.getByTestId("dismiss-undelivered").click();
@@ -91,6 +92,72 @@ test("a prompt that the server refuses for good is tried once, shows the reason,
     await expect(composer).toBeVisible();
     await page.waitForTimeout(2_000);
     expect(sends).toEqual(["refused", "next", "refused"]);
+});
+
+// The bubble of a refused prompt stands at the end of the transcript. It has to be readable, and its button usable.
+for (const place of ["on a phone", "in a Master of Agents pane"]) {
+    test(`${place}, a refused prompt shows the server's reason in its bubble, and Dismiss removes it`, async ({ page }) => {
+        const reason = "This session was detached from its sandbox and cannot run commands or return to Worker.";
+        const sends = [];
+        await page.route("**/me/profile", (route) => route.fulfill({ json: { ok: true, result: { isAdmin: false, profileSettings: PROFILE } } }));
+        await page.route("**/sessions/*/messages", (route) => {
+            sends.push(route.request().postDataJSON().prompt);
+            return route.fulfill({ status: 409, json: { ok: false, error: { code: "SANDBOX_DETACHED", message: reason, retryable: false } } });
+        });
+        if (place === "on a phone") await page.setViewportSize({ width: 390, height: 844 });
+        await page.goto(`http://127.0.0.1:${stub.port}/?session=${SID_A}`);
+        let view = page;
+        if (place !== "on a phone") {
+            await page.getByRole("button", { name: "Master of Agents", exact: true }).click();
+            view = page.locator('[data-moa-panel="pb"]');
+            await view.click();
+        }
+        const composer = view.getByTestId("composer-input");
+        await expect(composer).toBeVisible();
+        await page.waitForLoadState("networkidle");
+        await composer.fill("check the build");
+        await composer.press("Enter");
+        const bubble = view.getByTestId("queued-item");
+        await expect(bubble.getByTestId("queued-notice")).toHaveText(reason);
+        await expect(bubble).toContainText("check the build");
+        await expect(bubble).toContainText("Not delivered");
+        await expect(bubble.getByTestId("queued-notice")).toBeInViewport({ ratio: 1 });
+        await expect(bubble.getByTestId("dismiss-undelivered")).toBeInViewport({ ratio: 1 });
+        // Longer than a notice at the top of a phone stays.
+        await page.waitForTimeout(4_000);
+        await expect(bubble.getByTestId("queued-notice")).toHaveText(reason);
+        await bubble.getByTestId("dismiss-undelivered").click();
+        await expect(bubble).toHaveCount(0);
+        expect(sends).toEqual(["check the build"]);
+    });
+}
+
+test("a prompt that waits goes on with its tries after the user leaves Master of Agents", async ({ page }) => {
+    const sends = [];
+    let down = true;
+    await page.route("**/me/profile", (route) => route.fulfill({ json: { ok: true, result: { isAdmin: false, profileSettings: PROFILE } } }));
+    await page.route("**/sessions/*/messages", (route) => {
+        sends.push(route.request().postDataJSON().options.clientMessageIds);
+        return down ? route.abort("failed") : route.fulfill({ json: { ok: true, result: { queued: true } } });
+    });
+    // The main chat shows another session than the pane.
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${SID_A}`);
+    await page.getByRole("button", { name: "Master of Agents", exact: true }).click();
+    const pane = page.locator('[data-moa-panel="pb"]');
+    await pane.click();
+    await expect(pane.getByTestId("composer-input")).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    await pane.getByTestId("composer-input").fill("check the build");
+    await pane.getByTestId("composer-input").press("Enter");
+    await expect.poll(() => sends.length).toBe(1);
+    await page.getByRole("button", { name: "Sessions — session list, chat and panels", exact: true }).click();
+    await expect(pane).toBeHidden();
+    // Tries at 0, 1 and 3 s.
+    await expect.poll(() => sends.length, { timeout: 5_000 }).toBe(3);
+    down = false;
+    await expect.poll(() => sends.length, { timeout: 6_000 }).toBe(4);
+    await page.waitForTimeout(2_000);
+    expect(sends).toEqual(Array(4).fill(sends[0]));
 });
 
 // The reload of a hidden pane fails while one prompt is under way. An image of
