@@ -98,6 +98,101 @@ describe("PilotSwarmClient wait status handling", () => {
         assertEqual(response, "second response", "sendAndWait should wait from refreshed cursors");
     });
 
+    function replyRace(finalVersion, onRead, previousVersion = 3) {
+        const snapshots = [
+            { status: "running", responseVersion: 2 },
+            { status: "idle", responseVersion: finalVersion },
+        ];
+        const reads = [];
+        let sent = false;
+        const api = {
+            async call(method) {
+                if (method === "getSessionStatus") {
+                    // A pre-send status read can still lag behind the previous reply.
+                    const version = sent ? previousVersion : 1;
+                    return { customStatusVersion: 10, customStatus: { status: "idle", responseVersion: version } };
+                }
+                if (method === "sendMessage") {
+                    sent = true;
+                    return {};
+                }
+                if (method === "waitForStatusChange") {
+                    const customStatus = snapshots.shift();
+                    if (!customStatus) throw Object.assign(new Error("polled past idle"), { status: 400 });
+                    return { customStatusVersion: 2 - snapshots.length, customStatus, orchestrationStatus: "Running" };
+                }
+                if (method === "getLatestResponse") {
+                    // The response has advanced since the running snapshot was taken.
+                    const version = (await onRead?.()) ?? 3 + reads.length;
+                    reads.push(version);
+                    return { type: "completed", version, content: `reply ${version}` };
+                }
+                throw new Error(`Unexpected API method: ${method}`);
+            },
+        };
+        const session = new WebPilotSwarmSession("web-race", api);
+        return { session, reads, snapshots };
+    }
+
+    it.each(["running", "idle"])("ignores a cancelled fetch after a %s snapshot", async (status) => {
+        const controller = new AbortController();
+        const { session, snapshots } = replyRace(4, () => controller.abort());
+        snapshots[0].status = status;
+        const seen = [];
+        const wait = session.sendAndWait("next", 1_000, (text) => seen.push(text), { signal: controller.signal });
+        await expect(wait).rejects.toMatchObject({ name: "AbortError" });
+        expect(seen).toEqual([]);
+        await expect(session.wait(1_000)).resolves.toBe("reply 4");
+    });
+
+    it.each([[3, 3], [3, 4], [1, 3], [1, 4]])("isolates a new prompt after status %i and a cancelled read of %i", async (previousVersion, lateVersion) => {
+        const started = Promise.withResolvers();
+        const held = Promise.withResolvers();
+        const controller = new AbortController();
+        const { session, snapshots } = replyRace(3, async () => {
+            started.resolve();
+            await held.promise;
+            return snapshots.length ? lateVersion : 4;
+        }, previousVersion);
+        snapshots.push({ status: "idle", responseVersion: 4 });
+        const wait = session.sendAndWait("first", 1_000, undefined, { signal: controller.signal });
+        await started.promise;
+        controller.abort();
+        await session.send("second");
+        held.resolve();
+        await expect(wait).rejects.toMatchObject({ name: "AbortError" });
+        await expect(session.wait(1_000)).resolves.toBe("reply 4");
+    });
+
+    it.each([3, 4])("resumes an interrupted wait when idle reports version %i", async (finalVersion) => {
+        const { session, reads } = replyRace(finalVersion);
+        const controller = new AbortController();
+        const wait = session.sendAndWait("next", 1_000, () => controller.abort(), { signal: controller.signal });
+        await expect(wait).rejects.toMatchObject({ name: "AbortError" });
+        await expect(session.wait(1_000)).resolves.toBe(`reply ${finalVersion}`);
+        expect(reads).toEqual(finalVersion === 3 ? [3] : [3, 4]);
+    });
+
+    it("drops the interrupted turn's reply when a new prompt is sent", async () => {
+        const { session, reads, snapshots } = replyRace(3);
+        snapshots.push({ status: "idle", responseVersion: 4 });
+        const controller = new AbortController();
+        const wait = session.sendAndWait("first", 1_000, () => controller.abort(), { signal: controller.signal });
+        await expect(wait).rejects.toMatchObject({ name: "AbortError" });
+        await session.send("second");
+        await expect(session.wait(1_000)).resolves.toBe("reply 4");
+        expect(reads).toEqual([3, 4]);
+    });
+
+    it.each([3, 4])("keeps a fetched reply until idle reports version %i", async (finalVersion) => {
+        const { session, reads } = replyRace(finalVersion);
+        const seen = [];
+        const reply = await session.sendAndWait("next", 1_000, (text) => seen.push(text));
+        expect(reply).toBe(`reply ${finalVersion}`);
+        expect(reads).toEqual(finalVersion === 3 ? [3] : [3, 4]);
+        expect(seen).toEqual(reads.map((version) => `reply ${version}`));
+    });
+
     it("refreshes web-client cursors after an unobserved fire-and-forget response", async () => {
         let completedResponses = 0;
         const statusSnapshots = [
