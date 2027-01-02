@@ -490,6 +490,33 @@ test("Option C desktop flush resets: Admin Console fits viewport without 8px bot
             }
             expect(footerStyle.scrollerScrolledUp).toBe(false);
 
+            // Session pane bottom-left controls & details box sit flush wall-to-wall with crisp 1px top delimiters.
+            const sessionFooterGeom = await page.locator(".ps-workspace-grid .ps-session-pane").first().evaluate((pane) => {
+                const pr = pane.getBoundingClientRect();
+                const findEl = pane.querySelector(".ps-session-find-controls");
+                const detailEl = pane.querySelector(".ps-session-detail-box");
+                const findCs = getComputedStyle(findEl);
+                const detailCs = getComputedStyle(detailEl);
+                const fr = findEl.getBoundingClientRect();
+                const dr = detailEl.getBoundingClientRect();
+                return {
+                    findBorderTopWidth: findCs.borderTopWidth,
+                    findBorderTopColor: findCs.borderTopColor,
+                    detailBorderTopWidth: detailCs.borderTopWidth,
+                    detailBorderTopColor: detailCs.borderTopColor,
+                    leftGap: Math.max(Math.abs(fr.left - pr.left), Math.abs(dr.left - pr.left)),
+                    rightGap: Math.max(Math.abs(pr.right - fr.right), Math.abs(pr.right - dr.right)),
+                    bottomGap: Math.abs(pr.bottom - dr.bottom),
+                };
+            });
+            expect(sessionFooterGeom.findBorderTopWidth).toBe("1px");
+            expect(sessionFooterGeom.findBorderTopColor).not.toBe("rgba(0, 0, 0, 0)");
+            expect(sessionFooterGeom.detailBorderTopWidth).toBe("1px");
+            expect(sessionFooterGeom.detailBorderTopColor).not.toBe("rgba(0, 0, 0, 0)");
+            expect(sessionFooterGeom.leftGap).toBeLessThanOrEqual(1);
+            expect(sessionFooterGeom.rightGap).toBeLessThanOrEqual(1);
+            expect(sessionFooterGeom.bottomGap).toBeLessThanOrEqual(1);
+
             // Scrolling up slightly inside bottom padding/margin (last message still fully visible) must NOT diffuse.
             const unclippedScrollCheck = await page.locator(".ps-chat-panel .ps-scroll-panel").first().evaluate(async (el) => {
                 const maxScroll = el.scrollHeight - el.clientHeight;

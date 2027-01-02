@@ -2829,16 +2829,24 @@ body.is-resizing-pane-y iframe {
   grid-column: 1 / -1;
   justify-self: end;
   margin-bottom: 2px;
-  padding: 0;
+  padding: 0 6px;
   border: 0;
-  background: none;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--ps-foreground) 6%, transparent);
   color: var(--ps-muted);
   font: inherit;
   font-size: var(--ps-font-size-dense);
   cursor: pointer;
 }
 
-.ps-session-detail-collapse:hover { color: var(--ps-foreground); }
+.ps-session-detail-collapse:hover {
+  color: var(--ps-foreground);
+  background: color-mix(in srgb, var(--ps-foreground) 11%, transparent);
+}
+.ps-session-detail-collapse:focus-visible {
+  outline: 2px solid var(--ps-accent, #4ea1ff);
+  outline-offset: 1px;
+}
 
 .ps-session-detail-field {
   display: contents;
@@ -11754,6 +11762,7 @@ textarea.ps-link-input {
 
 /* Sorting shares the search row when the pane has room. */
 .ps-session-find-controls { display: flex; flex-direction: column; flex: 0 0 auto; min-width: 0; border-top: 1px solid var(--ps-border); }
+.ps-session-find-controls > .ps-session-search { padding-top: 2px; border-top-color: transparent; }
 .ps-session-sort-controls { display: flex; flex: 0 0 auto; gap: 8px; padding: 4px 8px; align-items: center; }
 .ps-session-sort-modes { display: flex; gap: 3px; }
 .ps-session-sort-controls button { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 32px; height: 32px; padding: 0; color: var(--ps-foreground); background: var(--ps-background); border: 1px solid var(--ps-border); border-radius: 4px; }
@@ -15199,9 +15208,16 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   background: #1a1a1a;
   border-bottom-color: transparent;
 }
-:root[data-ps-theme="graphite"] :is(.ps-session-find-controls, .ps-session-detail-box) {
-  background: #1a1a1a;
-  border-top-color: transparent;
+:root[data-ps-theme="graphite"] .ps-session-pane > .ps-panel-header {
+  border-bottom-color: #2c2c2c;
+}
+:root[data-ps-theme="graphite"] .ps-session-find-controls {
+  background: #1c1c1c;
+  border-top-color: #2e2e2e;
+}
+:root[data-ps-theme="graphite"] .ps-session-detail-box {
+  background: #171717;
+  border-top-color: #2e2e2e;
 }
 :root[data-ps-theme="graphite"] :is(.ps-panel-title, .ps-moa-panel-title) {
   color: #a3a3a3;
@@ -15631,6 +15647,9 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   background: var(--clay-v-sec-bg);
   border-bottom-color: transparent;
 }
+:root[data-ps-theme="clay"] .ps-session-pane > .ps-panel-header {
+  border-bottom-color: var(--clay-v-sec-border);
+}
 :root[data-ps-theme="clay"] :is(.ps-panel-title, .ps-moa-panel-title),
 :root[data-ps-theme="clay"] :is(.ps-panel-title, .ps-moa-panel-title) > span:first-child {
   color: var(--clay-v-sec-fg) !important;
@@ -15641,9 +15660,29 @@ select.ps-workflow-input optgroup { background: var(--ps-surface); color: var(--
   border-color: var(--clay-v-accent-strong);
   box-shadow: none;
 }
-:root[data-ps-theme="clay"] :is(.ps-session-find-controls, .ps-session-detail-box) {
+:root[data-ps-theme="clay"] .ps-session-find-controls {
+  background: #ebe4da;
+  border-top-color: var(--clay-v-sec-border);
+}
+:root[data-ps-theme="clay"] .ps-session-detail-box {
   background: var(--clay-v-sec-bg);
-  border-top-color: transparent;
+  border-top-color: #bfb2a2;
+}
+:root[data-ps-theme="clay"] .ps-session-detail-label {
+  color: #5a4d43;
+  font-weight: 600;
+  opacity: 1;
+}
+:root[data-ps-theme="clay"] .ps-session-detail-collapse {
+  background: rgba(255, 255, 255, 0.52);
+  box-shadow: inset 0 0 0 1px rgba(138, 120, 102, 0.36);
+  color: #463a31;
+}
+@media (hover: hover) and (pointer: fine) {
+  :root[data-ps-theme="clay"] .ps-session-detail-collapse:hover {
+    background: rgba(255, 255, 255, 0.82);
+    color: var(--clay-v-sec-fg);
+  }
 }
 :root[data-ps-theme="clay"] .ps-session-search {
   background: transparent;
@@ -17450,8 +17489,23 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 :root[data-ps-theme="clay"] .ps-moa-dialog > .ps-moa-session-picker > .ps-panel-header {
   border-bottom: var(--clay-d-head-border);
 }
-:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) :is(.ps-session-find-controls, .ps-session-detail-box, .ps-chat-composer) {
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-chat-composer {
   border-top-color: transparent;
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-session-pane > .ps-panel-body {
+  padding: 0;
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-session-pane > .ps-panel-body > .ps-session-list {
+  padding: 4px 8px 6px;
+}
+:root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) .ps-session-detail-box {
+  border-top-color: var(--ps-border);
+}
+:root[data-ps-theme="clay"] .ps-session-detail-box {
+  border-top-color: #bfb2a2;
+}
+:root[data-ps-theme="graphite"] .ps-session-detail-box {
+  border-top-color: #2e2e2e;
 }
 :root:not(:where([data-ps-theme="win95"], [data-ps-theme="ms-dos"], [data-ps-theme="doom"], [data-ps-theme="winamp"])) :is(
   .ps-panel-header .ps-mini-button:not(.is-active):not([aria-pressed="true"]),
