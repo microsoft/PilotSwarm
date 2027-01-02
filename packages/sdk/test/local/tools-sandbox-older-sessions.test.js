@@ -26,7 +26,7 @@ const respond = ({ model, messages }, { step, lastUserText: said }) => {
     return { content: `MOVED to ${model}` };
 };
 
-it.each(["1.0.88", "1.0.89"])("a session of version %s goes on, moves to the newest version and keeps its conversation", { timeout: testTime.ms(300_000) }, async (version) => {
+it.each(["1.0.88", "1.0.89", "1.0.90"])("a session of version %s goes on, moves to the newest version and keeps its conversation", { timeout: testTime.ms(300_000) }, async (version) => {
     const env = getEnv();
     await withScriptedModel(env, { extraModels: [NEW_MODEL], client: { waitThreshold: 0 }, respond }, async ({ client, modelProvidersPath, qualifiedModel }) => {
         const catalog = await createCatalog(env);

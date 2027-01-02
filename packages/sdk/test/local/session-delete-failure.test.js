@@ -51,7 +51,7 @@ vi.mock("../../src/session-proxy.js", async (importOriginal) => {
 });
 
 import { registerActivities } from "../../src/session-proxy.ts";
-import { durableSessionOrchestration_1_0_90 } from "../../src/orchestration/index.ts";
+import { durableSessionOrchestration_1_0_91 } from "../../src/orchestration/index.ts";
 
 function createDeleteHarness({
     messages = [],
@@ -167,7 +167,7 @@ function createDeleteHarness({
     }
 
     function run() {
-        const gen = durableSessionOrchestration_1_0_90(ctx, {
+        const gen = durableSessionOrchestration_1_0_91(ctx, {
             sessionId: "session-193",
             config: { model: "gpt-4.1" },
             iteration: 1,
