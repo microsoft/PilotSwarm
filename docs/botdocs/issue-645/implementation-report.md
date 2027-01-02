@@ -118,4 +118,4 @@ It runs on the combined pull request of the release.
 
 - Pull request 634 changes three of the same files: `controller.js`, `selectors.js` and `session-outbox-link.js`. The combined pull request of the release joins both.
 - One test of pull request 634, `outbox-signin-hold.test.mjs`, must then wait 1,000 ms instead of 15 ms for the next try.
-- While the first send of a pane is slow, the main chat can send the same prompt too. A shared list of sends under way would prevent this.
+- While the first send of a pane is slow, the main chat can send the same prompt too. The shared list of sends under way from #634 prevents this in the joined version.

@@ -123,12 +123,14 @@ The main chat now always has the prompts, so that store is removed.
 | The browser comes online during a try that then fails | The next try waits 1 second. |
 | The user sends a prompt during a try that then fails | The next try comes after the normal next wait. |
 | An image still uploads when the portal stops | The prompt is sent after the upload, as on `main`. |
-| The first send of a pane is slow | The main chat can send the same prompt too, with the same message ids. See below. |
+| The first send of a pane is slow | With this change alone, the main chat can send the same prompt too, with the same message ids. Together with #634 it goes out once. See below. |
 | The tab is reloaded while a prompt is "Not delivered" | The prompt is gone, as for a full queue. It is not sent again. |
 | Formal models | The models in `docs/formal` do not cover the waiting prompts of the portal. |
 
 The second send of a slow pane prompt also exists on `main`, when the main chat reads that session itself.
 With the shared timer, a new event that the pane reads can start it too.
+Pull request 634 shares the sends under way between the panes and the main chat, so the joined version has no second send.
+The tests "while the slow first send of a pane is under way" in `outbox-retry-wait.test.mjs` prove it.
 
 ## (g) Alternatives that were not taken
 
