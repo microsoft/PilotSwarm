@@ -796,6 +796,16 @@ function isTerminalSendError(error) {
     return /instance is terminal|terminal orchestration|cannot accept new messages/i.test(message);
 }
 
+const REFUSED_SEND_CODES = new Set(["INVALID_ATTACHMENT", "ORCHESTRATION_VERSION_RETIRED", "WORKFLOW_SESSION_NOT_CONVERSATIONAL"]);
+
+/** The server refuses this message for good: the same send gets the same answer again. */
+function isRefusedSend(error) {
+    const status = Number(error?.status) || 0;
+    if (error?.retryable === true || status === 408 || status === 429 || status >= 500) return false;
+    return error?.retryable === false || status === 400 || status === 413
+        || REFUSED_SEND_CODES.has(error?.code) || isTerminalSendError(error);
+}
+
 function appendSyntheticChatMessage(history, message) {
     return {
         ...(history || {}),
@@ -2006,6 +2016,14 @@ export class PilotSwarmUiController {
         this.sessionHistoryExpansionLoads = new Map();
         this.sessionOrchestrationStatsLoads = new Map();
         this.outboxFlushPromises = new Map();
+        this._outboxDispatchTimers = new Map();
+        // Per session: how long the last failed send waits for its next try.
+        this._outboxWaits = new Map();
+        // The network or the user is back: no waiting prompt waits longer.
+        this.retryOutbox = () => {
+            this._outboxWaits.clear();
+            for (const id of [...this._outboxDispatchTimers.keys()]) this.scheduleOutboxDispatch(id, 10);
+        };
         // Per session: the events after `after` may be unread, although a later
         // live event moved the history's cursor on. `failed`: read them soon.
         this._unreadEvents = new Map();
@@ -2184,6 +2202,10 @@ export class PilotSwarmUiController {
             items: Array.isArray(items) ? items : [],
         });
         this.keepSentPrompts(sessionId, previous);
+        // The prompt that waited for its next try is settled: those behind it go now.
+        // Only where the timer is: a pane's copy of the prompts can be old.
+        const tried = (item) => item?.phase === "pending" && item.attempted && !item.unconfirmed;
+        if (this._outboxDispatchTimers.has(sessionId) && previous.some(tried) && !this.getSessionOutbox(sessionId).some(tried)) this.scheduleOutboxDispatch(sessionId, 10);
     }
 
     /** Keep the waiting prompts where the next page of this tab finds them. */
@@ -2814,18 +2836,23 @@ export class PilotSwarmUiController {
         return true;
     }
 
-    scheduleOutboxDispatch(sessionId) {
-        if (!sessionId) return;
-        if (!this._outboxDispatchTimers) this._outboxDispatchTimers = new Map();
-        if (this._outboxDispatchTimers.has(sessionId)) return;
+    /** Without `wait` a dispatch that is already planned keeps its time; `wait` (ms) replaces it. */
+    scheduleOutboxDispatch(sessionId, wait) {
+        const timers = this._outboxDispatchTimers;
+        if (!sessionId || (!wait && timers.has(sessionId))) return;
+        clearTimeout(timers.get(sessionId));
+        timers.delete(sessionId);
+        if (this._stopped || this.getPendingOutboxItems(sessionId).length === 0) {
+            this._outboxWaits.delete(sessionId);
+            return;
+        }
         // Microtask + small delay so multiple synchronous sends coalesce into
         // one merged durable enqueue. The merge window is intentionally tiny
         // (~10ms) so the user never feels latency on a single send.
-        const timer = setTimeout(() => {
-            this._outboxDispatchTimers.delete(sessionId);
+        timers.set(sessionId, setTimeout(() => {
+            timers.delete(sessionId);
             this.dispatchPendingOutbox(sessionId).catch(() => {});
-        }, 10);
-        this._outboxDispatchTimers.set(sessionId, timer);
+        }, wait || 10));
     }
 
     async dispatchPendingOutbox(sessionId) {
@@ -2841,12 +2868,8 @@ export class PilotSwarmUiController {
         const existing = this.outboxFlushPromises.get(sessionId);
         if (existing) {
             // An enqueue is already in flight; the current pending items will
-            // be picked up by the next dispatch after it resolves.
+            // be picked up by the next dispatch, which its end schedules.
             await existing.catch(() => {});
-            // Re-arm if more pending items have arrived since.
-            if (this.getPendingOutboxItems(sessionId).length > 0) {
-                this.scheduleOutboxDispatch(sessionId);
-            }
             return false;
         }
 
@@ -2890,6 +2913,7 @@ export class PilotSwarmUiController {
             this.exitPendingPromptEdit({ restoreDraft: true });
         }
 
+        let wait;
         const promise = (async () => {
             await this.transport.sendMessage(sessionId, mergedItem.text, {
                 enqueueOnly: true,
@@ -2931,6 +2955,14 @@ export class PilotSwarmUiController {
                         this.setSessionOutboxItems(sessionId, remaining);
                     }
                 }, 6000);
+            } else if (isRefusedSend(error)) {
+                // The text stays, with the server's reason, until the user
+                // dismisses it. It blocks no other prompt.
+                this.setSessionOutboxItems(sessionId, items.map((item) => (
+                    item.id === mergedItem.id && item.phase === "pending"
+                        ? { ...item, phase: "undelivered", refusedReason: error.message || String(error) }
+                        : item
+                )));
             } else {
                 // Transient failure: preserve the exact attempted envelope.
                 // Re-merging it with fresh messages could make server-side
@@ -2939,6 +2971,8 @@ export class PilotSwarmUiController {
                     item.id === mergedItem.id && item.phase === "pending" ? { ...mergedItem, phase: "pending", attempted: true } : item
                 ));
                 this.setSessionOutboxItems(sessionId, reverted);
+                // Only a prompt that was tried before makes the wait longer.
+                if (reverted.some((item) => item.id === mergedItem.id)) wait = Math.min(30_000, (attemptedItem && this._outboxWaits.get(sessionId) * 2) || 1000);
             }
             this.dispatch({
                 type: "ui/status",
@@ -2947,10 +2981,11 @@ export class PilotSwarmUiController {
             throw error;
         }).finally(() => {
             this.outboxFlushPromises.delete(sessionId);
-            // If new pending items arrived during the in-flight enqueue, dispatch them.
-            if (this.getPendingOutboxItems(sessionId).length > 0) {
-                this.scheduleOutboxDispatch(sessionId);
-            }
+            if (wait) this._outboxWaits.set(sessionId, wait);
+            else this._outboxWaits.delete(sessionId);
+            // Dispatch what is pending now: this prompt again after a failure, or
+            // new ones. This also ends a timer that an earlier failure left.
+            this.scheduleOutboxDispatch(sessionId, wait || 10);
         });
 
         this.outboxFlushPromises.set(sessionId, promise);
@@ -3260,6 +3295,7 @@ export class PilotSwarmUiController {
         if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
             this._visibilityChangeHandler = () => {
                 if (document.visibilityState !== "visible") return;
+                this.retryOutbox();
                 if (this.catalogPollInFlight || this._catalogBackfillPromise) return;
                 this.catalogPollInFlight = true;
                 const mode = this.getState().sessions.listingSeen ? "delta" : "full";
@@ -3268,6 +3304,7 @@ export class PilotSwarmUiController {
                 });
             };
             document.addEventListener("visibilitychange", this._visibilityChangeHandler);
+            globalThis.addEventListener?.("online", this.retryOutbox);
         }
         this.catalogTimer = setInterval(() => {
             this.pollCatalogTick().catch((error) => {
@@ -3291,10 +3328,13 @@ export class PilotSwarmUiController {
         this._liveTurnIdleTimers?.clear();
         for (const timer of this._outboxRecheckTimers || []) clearTimeout(timer);
         this._outboxRecheckTimers?.clear();
+        // Stopped: this plans no try, it ends the one that waits.
+        for (const id of this._outboxDispatchTimers.keys()) this.scheduleOutboxDispatch(id, 10);
         if (this.catalogTimer) clearInterval(this.catalogTimer);
         this.catalogTimer = null;
         if (this._visibilityChangeHandler && typeof document !== "undefined" && typeof document.removeEventListener === "function") {
             document.removeEventListener("visibilitychange", this._visibilityChangeHandler);
+            globalThis.removeEventListener?.("online", this.retryOutbox);
         }
         this._visibilityChangeHandler = null;
         this._lastDetailSyncedAt?.clear();
@@ -3368,6 +3408,8 @@ export class PilotSwarmUiController {
         const owner = this._sentPromptOwner();
         for (const item of this.sentPrompts?.list(owner, sessionId) || []) this.sentPrompts.remove(owner, sessionId, item.id);
         this.dispatch({ type: "sessions/gone", sessionId });
+        // Its outbox is empty now: this ends the timer of a waiting prompt.
+        this.scheduleOutboxDispatch(sessionId, 10);
     }
 
     detachLogStream() {
@@ -15114,7 +15156,7 @@ export class PilotSwarmUiController {
                 return {
                     ok: false,
                     clientMessageId,
-                    error: threw || (current.phase === "undelivered" ? new Error(formatFifoOverflowItemNotice(current.overflowNotice)) : null),
+                    error: threw || (current.phase === "undelivered" ? new Error(current.refusedReason || formatFifoOverflowItemNotice(current.overflowNotice)) : null),
                 };
             }
             // A failed send (its own, or an earlier envelope the outbox must

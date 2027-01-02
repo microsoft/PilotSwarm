@@ -4372,7 +4372,7 @@ export function selectOutboxOverlayBlocks(state, maxWidth = 80, options = {}) {
             // The orchestration reads a cancel when it drains, after the running turn.
             phaseLabel: item.phase === "cancelling" && turnRunning ? "Cancelling · takes effect when the turn ends"
                 : OUTBOX_PHASE_LABELS[item.phase] || null,
-            notice: item.phase === "undelivered" ? formatFifoOverflowItemNotice(item.overflowNotice)
+            notice: item.phase === "undelivered" ? item.refusedReason || formatFifoOverflowItemNotice(item.overflowNotice)
                 : item.unconfirmed ? "The page reloaded before the server answered. If this message does not run, copy it, cancel it and send it again."
                     : formatConvertNotice(item.convertNotice),
             lines: all.slice(start),
