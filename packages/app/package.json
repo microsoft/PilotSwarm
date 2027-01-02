@@ -20,11 +20,13 @@
         "pilotswarm": "./cli/bin/cli.js",
         "pilotswarm-cli": "./cli/bin/cli.js",
         "pilotswarm-web": "./web/bin/serve.js",
-        "pilotswarm-mcp": "./mcp/dist/bin/pilotswarm-mcp.js"
+        "pilotswarm-mcp": "./mcp/dist/bin/pilotswarm-mcp.js",
+        "pilotswarm-check-web-dist": "./web/scripts/check-dist.mjs"
     },
     "exports": {
         "./host": "./host/src/index.js",
         "./web": "./web/server.js",
+        "./web/check-dist": "./web/scripts/check-dist.mjs",
         "./ui-core": "./ui/core/src/index.js",
         "./ui-react": "./ui/react/src/index.js",
         "./package.json": "./package.json"
@@ -44,6 +46,7 @@
         "web/compression.js",
         "web/config.js",
         "web/dist/**/*",
+        "web/scripts/check-dist.mjs",
         "web/runtime.js",
         "web/server.js",
         "mcp/dist/**/*",
@@ -53,7 +56,7 @@
     ],
     "scripts": {
         "build": "npm run build:web && npm run build:mcp",
-        "build:web": "cd web && node ../node_modules/vite/bin/vite.js build",
+        "build:web": "cd web && node ../node_modules/vite/bin/vite.js build && node scripts/check-dist.mjs",
         "build:mcp": "cd mcp && tsc",
         "prepack": "npm run build",
         "web:start": "node web/server.js",
