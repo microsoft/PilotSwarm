@@ -138,7 +138,7 @@ function Modal({ title, onClose, children, hideHeader = false, dismissible = tru
             Object.assign(backdrop.style, { top: `${viewport.offsetTop}px`, left: `${viewport.offsetLeft}px`, width: `${viewport.width}px`, height: `${viewport.height}px`, bottom: "auto", right: "auto" });
             backdrop.style.setProperty("--ps-moa-viewport-height", `${viewport.height}px`);
         };
-        update(); viewport?.addEventListener("resize", update); viewport?.addEventListener("scroll", update);
+        update(); viewport?.addEventListener("resize", update); viewport?.addEventListener("scroll", update, { passive: true });
         return () => { viewport?.removeEventListener("resize", update); viewport?.removeEventListener("scroll", update); };
     }, []);
     React.useEffect(() => {
@@ -479,6 +479,16 @@ function PaneDivider({ item, stage, onPreview, onResize }) {
         }} onPointerUp={finish} onPointerCancel={cancel} onLostPointerCapture={() => { if (start.current) cancel(); }} />;
 }
 
+function useVisibleControllerState(controller, visible) {
+    const [state, setState] = React.useState(() => controller.getState());
+    React.useEffect(() => {
+        if (!visible) return undefined;
+        setState(controller.getState());
+        return controller.subscribe((nextState) => setState(nextState));
+    }, [controller, visible]);
+    return visible ? controller.getState() : state;
+}
+
 export function MoaWorkspace(props) {
     const { moa } = props, active = activeMoaDashboard(moa.value);
     return <div hidden={!props.visible} data-dashboard-id={active.id} className={`ps-moa-workspace ${!moa.desktop ? "is-mobile" : ""} ${moa.zen ? "is-zen" : ""}`}>
@@ -490,7 +500,7 @@ function MoaDashboard({ controller, moa, viewNavigation, createTransport, layout
     const [mapOpen, setMapOpen] = React.useState(false);
     const [dashboardPicker, setDashboardPicker] = React.useState(false), [dashboardEdit, setDashboardEdit] = React.useState(null);
     const swipeStart = React.useRef(null), suppressDashboardClickUntil = React.useRef(0);
-    const state = useControllerSelector(controller, s => s);
+    const state = useVisibleControllerState(controller, visible);
     const focus = layout.focusedPanelId;
     const setFocus = id => { const current = normalizeMoa(controller.getState().ui.moa); if (id !== current.dashboards.find(d => d.id === layout.id)?.focusedPanelId) update(updateMoaDashboard(current, layout.id, { focusedPanelId: id })); };
     const [picker, setPicker] = React.useState(null), [menu, setMenu] = React.useState(null), [error, setError] = React.useState("");

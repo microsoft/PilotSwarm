@@ -182,19 +182,45 @@ function isPinnableSession(session) {
  * A session that is genuinely present and NOT pinnable (moved into a group or
  * under a parent, or a system row) is a real signal, so that still drops.
  */
+function computeHasWaitingSession(byId) {
+    for (const session of Object.values(byId || {})) {
+        if (session?.pendingQuestion?.question) return true;
+    }
+    return false;
+}
+
+function arraysEqualShallow(left, right) {
+    if (left === right) return true;
+    if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i += 1) {
+        if (left[i] !== right[i]) return false;
+    }
+    return true;
+}
+
+function stabilizeCollapsedIds(next, previous) {
+    return previous instanceof Set && setsEqual(next, previous) ? previous : next;
+}
+
 function prunePinnedIds(ids, byId) {
+    if (!Array.isArray(ids)) return [];
     const out = [];
     const seen = new Set();
-    for (const id of ids || []) {
-        if (!id || seen.has(id)) continue;
+    let changed = false;
+    for (const id of ids) {
+        if (!id || seen.has(id)) {
+            changed = true;
+            continue;
+        }
         seen.add(id);
         const session = byId?.[id];
         // Absent from this listing tells us nothing — keep it. A stale id
         // matches no row and hoists nothing; a wrongly dropped one costs the
         // user their pin permanently.
         if (!session || isPinnableSession(session)) out.push(id);
+        else changed = true;
     }
-    return out;
+    return changed ? out : ids;
 }
 
 /**
@@ -660,13 +686,152 @@ const SESSION_STATUS_FIELDS = new Set([
     "pendingQuestion", "waitReason", "waitKind", "signalWait", "pauseState", "error", "result",
 ]);
 
+const pendingQuestionOrigin = new WeakMap();
+let nextSessionIncarnationId = 0;
+const sessionRowIncarnation = new WeakMap();
+
+export function getPendingQuestionOrigin(pendingQuestion) {
+    return pendingQuestion && typeof pendingQuestion === "object"
+        ? (pendingQuestionOrigin.get(pendingQuestion) || null)
+        : null;
+}
+
+export function getSessionRowIncarnation(session) {
+    return session && typeof session === "object"
+        ? (sessionRowIncarnation.get(session) || 0)
+        : 0;
+}
+
+export function isSameQuestionInstance(prevQ, nextQ, prevOrigin = null) {
+    if (!prevQ || !nextQ) return false;
+    if (normalizedPendingQuestionText(prevQ) !== normalizedPendingQuestionText(nextQ)) return false;
+    if (prevQ.iteration != null && nextQ.iteration != null && prevQ.iteration !== nextQ.iteration) {
+        return false;
+    }
+    const prevAsked = sessionUpdateTimestampMs({ updatedAt: prevQ.askedAt });
+    const nextAsked = sessionUpdateTimestampMs({ updatedAt: nextQ.askedAt });
+    if (prevAsked > 0 && nextAsked > 0 && prevAsked !== nextAsked) {
+        return false;
+    }
+    if (nextAsked > 0 && prevOrigin?.updatedAt > 0 && nextAsked > prevOrigin.updatedAt && prevOrigin.statusVersion != null) {
+        return false;
+    }
+    return true;
+}
+
+function isSnapshotOlderThanUnconfirmedQuestion(prevQ, prevOrigin, nextSession, candidateQuestion = null) {
+    if (!prevQ || typeof prevQ !== "object") return false;
+    if (prevOrigin?.statusVersion != null) return false;
+    if (candidateQuestion && typeof candidateQuestion === "object") {
+        if (prevQ.iteration != null && candidateQuestion.iteration != null) {
+            if (candidateQuestion.iteration < prevQ.iteration) return true;
+            if (candidateQuestion.iteration > prevQ.iteration) return false;
+        }
+    }
+    const questionAt = sessionUpdateTimestampMs({ updatedAt: prevQ.askedAt }) || prevOrigin?.updatedAt || 0;
+    const candidateAskedAt = candidateQuestion && typeof candidateQuestion === "object"
+        ? sessionUpdateTimestampMs({ updatedAt: candidateQuestion.askedAt })
+        : 0;
+    const snapshotAt = Math.max(candidateAskedAt, sessionUpdateTimestampMs(nextSession));
+    if (questionAt <= 0) return false;
+    const isServerObservation = sessionStatusVersion(nextSession) != null || snapshotAt > 0;
+    if (!isServerObservation) return false;
+    if (candidateQuestion && typeof candidateQuestion === "object") {
+        return snapshotAt <= 0 || snapshotAt < questionAt;
+    }
+    return snapshotAt <= questionAt;
+}
+
+export function confirmPendingQuestionOrigin(pendingQuestion, serverSession, fallbackSession = null) {
+    if (!pendingQuestion || typeof pendingQuestion !== "object") return;
+    const effectiveStatus = serverSession?.status ?? fallbackSession?.status;
+    if (effectiveStatus !== "input_required") return;
+    const serverQ = serverSession?.pendingQuestion;
+    const existing = pendingQuestionOrigin.get(pendingQuestion) || null;
+    if (serverQ && !isSameQuestionInstance(pendingQuestion, serverQ, existing)) return;
+    const serverVersion = sessionStatusVersion(serverSession);
+    const serverAtMs = sessionUpdateTimestampMs(serverSession);
+    const askedAtMs = sessionUpdateTimestampMs({ updatedAt: pendingQuestion.askedAt });
+    if (askedAtMs > 0 && serverAtMs > 0 && serverAtMs < askedAtMs) return;
+    if (existing) {
+        if (existing.statusVersion == null && serverVersion != null) {
+            pendingQuestionOrigin.set(pendingQuestion, {
+                statusVersion: serverVersion,
+                updatedAt: Math.max(existing.updatedAt || 0, serverAtMs, askedAtMs),
+            });
+        }
+        return;
+    }
+    pendingQuestionOrigin.set(pendingQuestion, {
+        statusVersion: serverVersion,
+        updatedAt: Math.max(askedAtMs, serverAtMs) || sessionUpdateTimestampMs(fallbackSession),
+    });
+}
+
+function recordPendingQuestionOrigin(pendingQuestion, nextSession = null, fallbackSession = null) {
+    if (!pendingQuestion || typeof pendingQuestion !== "object") return;
+    const askedAtMs = sessionUpdateTimestampMs({ updatedAt: pendingQuestion.askedAt });
+    const effectiveStatus = nextSession?.status ?? fallbackSession?.status;
+    const nextAtCandidate = sessionUpdateTimestampMs(nextSession);
+    const preQuestionSnapshot = askedAtMs > 0 && nextAtCandidate > 0 && nextAtCandidate < askedAtMs;
+    const confirmedInInputRequired = effectiveStatus === "input_required"
+        && Boolean(nextSession?.pendingQuestion)
+        && !preQuestionSnapshot;
+    const nextVersion = confirmedInInputRequired ? sessionStatusVersion(nextSession) : null;
+    const nextAtMs = confirmedInInputRequired ? nextAtCandidate : 0;
+    const fallbackAtMs = sessionUpdateTimestampMs(fallbackSession);
+    const existing = pendingQuestionOrigin.get(pendingQuestion) || null;
+    if (existing) {
+        // Upgrade an unversioned live-event origin ONLY when a server snapshot
+        // explicitly carrying pendingQuestion in input_required confirms it!
+        if (existing.statusVersion == null && nextVersion != null) {
+            pendingQuestionOrigin.set(pendingQuestion, {
+                statusVersion: nextVersion,
+                updatedAt: Math.max(existing.updatedAt || 0, nextAtMs, askedAtMs),
+            });
+        }
+        return;
+    }
+    pendingQuestionOrigin.set(pendingQuestion, {
+        statusVersion: nextVersion,
+        updatedAt: Math.max(askedAtMs, nextAtMs) || fallbackAtMs,
+    });
+}
+
+function isProvablyNewerThanQuestionOrigin(origin, nextSession) {
+    if (!origin) return false;
+    const originVersion = sessionStatusVersion(origin);
+    const nextVersion = sessionStatusVersion(nextSession);
+    if (originVersion != null && nextVersion != null) return nextVersion > originVersion;
+    // When either the question origin (e.g. live input_required_started event)
+    // or the incoming row lacks a server statusVersion, require strictly newer
+    // timestamp proof relative to the question itself — never an older prior row.
+    if (originVersion != null && nextVersion == null) return false;
+    const originAt = sessionUpdateTimestampMs(origin);
+    const nextAt = sessionUpdateTimestampMs(nextSession);
+    return originAt > 0 && nextAt > 0 && nextAt > originAt;
+}
+
 function mergeDefinedSessionFields(previousSession = {}, nextSession = {}) {
+    if (previousSession?.pendingQuestion && !pendingQuestionOrigin.has(previousSession.pendingQuestion)) {
+        recordPendingQuestionOrigin(previousSession.pendingQuestion, previousSession, previousSession);
+    }
     let merged = previousSession || {};
     const preserveStatus = shouldPreserveSessionStatus(previousSession, nextSession);
     const previousVersion = sessionStatusVersion(previousSession);
+    const prevLiveQ = previousSession?.pendingQuestion || null;
+    const prevLiveOrigin = prevLiveQ ? getPendingQuestionOrigin(prevLiveQ) : null;
+    const isLocalQuestionResolution = Boolean(nextSession?.answeredPendingQuestion || nextSession?.resolvedInputQuestion);
+    const protectUnconfirmedLiveQuestion = Boolean(
+        prevLiveQ
+        && !isLocalQuestionResolution
+        && !TERMINAL_SESSION_STATUSES.has(nextSession?.status)
+        && isSnapshotOlderThanUnconfirmedQuestion(prevLiveQ, prevLiveOrigin, nextSession, nextSession?.pendingQuestion),
+    );
     for (const [key, value] of Object.entries(nextSession || {})) {
         if (value === undefined) continue;
         if (preserveStatus && SESSION_STATUS_FIELDS.has(key)) continue;
+        if (protectUnconfirmedLiveQuestion && (key === "pendingQuestion" || key === "status")) continue;
         // Repeated snapshots of one server version cannot roll its timestamp
         // back and then admit an older unversioned running update.
         if (key === "updatedAt" && previousVersion != null
@@ -682,6 +847,20 @@ function mergeDefinedSessionFields(previousSession = {}, nextSession = {}) {
             merged.pendingQuestion = null;
             continue;
         }
+        if (key === "pendingQuestion" && value && typeof value === "object") {
+            const prevQ = previousSession?.pendingQuestion;
+            const prevOrigin = prevQ ? getPendingQuestionOrigin(prevQ) : null;
+            const sameInstance = prevQ && isSameQuestionInstance(prevQ, value, prevOrigin);
+            if (areStructuredValuesEqual(prevQ, value) && sameInstance) {
+                // Retained object is unchanged by value, so upgrade its origin in place before continue (R3-1).
+                recordPendingQuestionOrigin(prevQ, nextSession, previousSession);
+                continue;
+            }
+            if (sameInstance && prevOrigin) {
+                pendingQuestionOrigin.set(value, prevOrigin);
+            }
+            recordPendingQuestionOrigin(value, nextSession, previousSession);
+        }
         if (areStructuredValuesEqual(previousSession?.[key], value)) continue;
         if (merged === previousSession) {
             merged = { ...(previousSession || {}) };
@@ -693,6 +872,21 @@ function mergeDefinedSessionFields(previousSession = {}, nextSession = {}) {
         if (merged === previousSession) merged = { ...(previousSession || {}) };
         merged.waitKind = undefined;
         merged.signalWait = null;
+    }
+    if (!preserveStatus && nextSession?.pendingQuestion === undefined && merged.pendingQuestion
+        && nextSession?.status && nextSession.status !== "input_required") {
+        const origin = getPendingQuestionOrigin(merged.pendingQuestion) || {
+            statusVersion: sessionStatusVersion(previousSession),
+            updatedAt: Math.max(
+                sessionUpdateTimestampMs({ updatedAt: merged.pendingQuestion?.askedAt }),
+                sessionUpdateTimestampMs(previousSession),
+            ),
+        };
+        if (TERMINAL_SESSION_STATUSES.has(nextSession.status)
+            || isProvablyNewerThanQuestionOrigin(origin, nextSession)) {
+            if (merged === previousSession) merged = { ...(previousSession || {}) };
+            merged.pendingQuestion = null;
+        }
     }
     return merged;
 }
@@ -828,9 +1022,12 @@ function applyActiveDescendantCounts(byId) {
             continue;
         }
         changed = true;
-        next[sessionId] = nextCount > 0
+        const cloned = nextCount > 0
             ? { ...session, activeChildCount: nextCount }
             : { ...session, activeChildCount: undefined };
+        const inc = getSessionRowIncarnation(session);
+        if (inc > 0) sessionRowIncarnation.set(cloned, inc);
+        next[sessionId] = cloned;
     }
     return changed ? next : byId;
 }
@@ -846,7 +1043,13 @@ function applyRowVisualStatuses(previousById = {}, nextById = {}, nowMs) {
     let changed = false;
     const out = {};
     for (const [sessionId, session] of Object.entries(nextById)) {
-        const merged = mergeSessionRowVisualStatus(previousById[sessionId], session, nowMs);
+        const prevRow = previousById[sessionId];
+        const merged = mergeSessionRowVisualStatus(prevRow, session, nowMs);
+        const incarnation = prevRow
+            ? (getSessionRowIncarnation(prevRow) || ++nextSessionIncarnationId)
+            : ++nextSessionIncarnationId;
+        sessionRowIncarnation.set(merged, incarnation);
+        sessionRowIncarnation.set(session, incarnation);
         out[sessionId] = merged;
         if (merged !== session) changed = true;
     }
@@ -1526,6 +1729,7 @@ function baseReducer(state, action) {
                 ui: {
                     ...state.ui,
                     statusText: action.text,
+                    statusSeq: (state.ui.statusSeq || 0) + 1,
                 },
             };
 
@@ -1699,15 +1903,21 @@ function baseReducer(state, action) {
                     ...normalizeStoredLayoutAdjustments(settings.layoutAdjustments),
                 }
                 : state.ui.layout;
-            const nextPinnedIds = hasPins
+            const rawNextPinnedIds = hasPins
                 ? (hasLoadedSessions
                     ? prunePinnedIds(normalizeStoredPinnedSessionIds(settings.pinnedSessionIds), state.sessions.byId)
                     : normalizeStoredPinnedSessionIds(settings.pinnedSessionIds))
                 : state.sessions.pinnedIds;
+            const nextPinnedIds = arraysEqualShallow(rawNextPinnedIds, state.sessions.pinnedIds)
+                ? state.sessions.pinnedIds
+                : rawNextPinnedIds;
             const nextCollapsedIds = hasCollapsed
-                ? (hasLoadedSessions
-                    ? pruneCollapsedIds(normalizeStoredCollapsedSessionIds(settings.collapsedSessionIds), state.sessions.byId)
-                    : normalizeStoredCollapsedSessionIds(settings.collapsedSessionIds))
+                ? stabilizeCollapsedIds(
+                    hasLoadedSessions
+                        ? pruneCollapsedIds(normalizeStoredCollapsedSessionIds(settings.collapsedSessionIds), state.sessions.byId)
+                        : normalizeStoredCollapsedSessionIds(settings.collapsedSessionIds),
+                    state.sessions.collapsedIds,
+                )
                 : state.sessions.collapsedIds;
             // Plan 3 (R6): the open Terminated rows, pruned of parents a listing has shown to be gone.
             const nextOpenTerminatedIds = hasOpenTerminated
@@ -2157,6 +2367,30 @@ function baseReducer(state, action) {
                 },
             };
 
+        case "ui/inspectorVisible": {
+            const next = action.visible !== false;
+            if (state.ui.inspectorVisible === next) return state;
+            return {
+                ...state,
+                ui: {
+                    ...state.ui,
+                    inspectorVisible: next,
+                },
+            };
+        }
+
+        case "ui/sessionListVisible": {
+            const next = action.visible !== false;
+            if (state.ui.sessionListVisible === next) return state;
+            return {
+                ...state,
+                ui: {
+                    ...state.ui,
+                    sessionListVisible: next,
+                },
+            };
+        }
+
         case "ui/followBottom": {
             if (action.pane !== "chat" && action.pane !== "inspector" && action.pane !== "activity") {
                 return state;
@@ -2491,6 +2725,7 @@ function baseReducer(state, action) {
                 sessions: {
                     ...state.sessions,
                     byId,
+                    hasWaitingSession: computeHasWaitingSession(byId),
                     selectedIds,
                     openTerminatedIds,
                     flat,
@@ -2535,9 +2770,12 @@ function baseReducer(state, action) {
                     mergedSessions,
                 )
                 : assignInitialSessionOrder(mergedSessions, state.sessions.pinnedIds);
-            const collapsedIds = previousCollapsedIdsExplicit
-                ? cloneCollapsedIds(state.sessions.collapsedIds)
-                : initialCollapsedIds;
+            const collapsedIds = stabilizeCollapsedIds(
+                previousCollapsedIdsExplicit
+                    ? cloneCollapsedIds(state.sessions.collapsedIds)
+                    : initialCollapsedIds,
+                state.sessions.collapsedIds,
+            );
             const flat = buildSessionTree(
                 mergedSessions,
                 collapsedIds,
@@ -2549,6 +2787,7 @@ function baseReducer(state, action) {
             const nextSessions = {
                 ...state.sessions,
                 byId: rowStatusById,
+                hasWaitingSession: computeHasWaitingSession(rowStatusById),
                 collapsedIds,
                 flat,
                 orderById,
@@ -2644,9 +2883,10 @@ function baseReducer(state, action) {
             const openTerminatedIds = deletedIds.length > 0
                 ? pruneOpenTerminatedIds(state.sessions.openTerminatedIds, rowStatusById, { goneIds: deletedIds })
                 : state.sessions.openTerminatedIds;
+            const stableCollapsedIds = stabilizeCollapsedIds(collapsedIds, state.sessions.collapsedIds);
             const flat = buildSessionTree(
                 mergedSessions,
-                collapsedIds,
+                stableCollapsedIds,
                 orderById,
                 survivingPins,
                 state.sessions.manualOrder,
@@ -2713,8 +2953,9 @@ function baseReducer(state, action) {
             const nextSessions = {
                 ...state.sessions,
                 byId: rowStatusById,
+                hasWaitingSession: computeHasWaitingSession(rowStatusById),
                 goneIds: nextGoneIds,
-                collapsedIds,
+                collapsedIds: stableCollapsedIds,
                 collapsedIdsExplicit,
                 openTerminatedIds,
                 pinnedIds: survivingPins,
@@ -2855,12 +3096,14 @@ function baseReducer(state, action) {
             const survivingSelected = normalizeSessionSelection(state.sessions.selectedIds, rowStatusById);
             // Plan 3 (R6): this listing is the whole catalog, so an open Terminated row whose parent it lacks is gone.
             const openTerminatedIds = pruneOpenTerminatedIds(state.sessions.openTerminatedIds, rowStatusById, { listingSeen: true });
-            const flat = buildSessionTree(mergedSessions, collapsedIds, orderById, survivingPins, state.sessions.manualOrder, { openTerminatedIds });
+            const stableCollapsedIds = stabilizeCollapsedIds(collapsedIds, state.sessions.collapsedIds);
+            const flat = buildSessionTree(mergedSessions, stableCollapsedIds, orderById, survivingPins, state.sessions.manualOrder, { openTerminatedIds });
             const nextSessions = {
                 ...state.sessions,
                 byId: rowStatusById,
+                hasWaitingSession: computeHasWaitingSession(rowStatusById),
                 goneIds: (state.sessions.goneIds || []).filter((id) => !action.sessions.some((row) => row.sessionId === id)),
-                collapsedIds,
+                collapsedIds: stableCollapsedIds,
                 collapsedIdsExplicit,
                 openTerminatedIds,
                 listingSeen: true,
@@ -2941,17 +3184,19 @@ function baseReducer(state, action) {
             // created while the app is open — from starting collapsed. The
             // baseline test gets both right.)
             const hadGroupBaseline = state.sessions.groupsListingSeen === true;
-            const nextCollapsedIds = cloneCollapsedIds(state.sessions.collapsedIds);
+            const rawNextCollapsedIds = cloneCollapsedIds(state.sessions.collapsedIds);
             for (const row of groups) {
                 if (!hadGroupBaseline) continue;
-                if (!state.sessions.byId[row.sessionId]) nextCollapsedIds.add(row.sessionId);
+                if (!state.sessions.byId[row.sessionId]) rawNextCollapsedIds.add(row.sessionId);
             }
+            const nextCollapsedIds = stabilizeCollapsedIds(rawNextCollapsedIds, state.sessions.collapsedIds);
             const nextSessions = {
                 ...state.sessions,
                 // sessions/loaded re-seeds folders from this slice, so a kept
                 // row has to live here too or the next session refresh drops it.
                 groupRows: [...groups, ...keptRows],
                 byId,
+                hasWaitingSession: computeHasWaitingSession(byId),
                 pinnedIds: survivingPins,
                 orderById,
                 nextOrderOrdinal,
@@ -3000,6 +3245,7 @@ function baseReducer(state, action) {
             const nextSessions = {
                 ...state.sessions,
                 byId,
+                hasWaitingSession: computeHasWaitingSession(byId),
                 pinnedIds: survivingPins,
                 selectedIds: survivingSelection,
                 selectMode: state.sessions.selectMode && survivingSelection.length > 0,

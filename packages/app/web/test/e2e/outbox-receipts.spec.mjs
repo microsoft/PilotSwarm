@@ -70,7 +70,7 @@ async function fakePortal(page, { profile = null } = {}) {
     };
 }
 
-const queuedLine = (page) => page.locator(".ps-panel-bottom-sticky", { hasText: "queued prompts" });
+const queuedLine = (page) => page.getByTestId("queued-actions");
 
 async function sendFromMainChat(page, portal, sessionId, text) {
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${sessionId}`);

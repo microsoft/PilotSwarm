@@ -1,78 +1,78 @@
 import { createTheme, THEME_GROUP_OTHER } from "./helpers.js";
 
-// Clay. A warm, light reading room: ivory panes on a slightly darker paper
-// page, near-black warm text, and a terracotta accent for links, focus, the
-// active pane and the send button. Geist Mono is the default font for the
-// whole screen.
+// Clay. Kiln Espresso & Sand studio reading room: roasted espresso top banner
+// with a fired-sienna horizon rule, warm travertine/sand section headers and
+// sidebar, unglazed ivory panes, and architectural warm-sandstone dialogs.
+// Geist Mono is the default font for the whole screen.
 //
-// Status colours are darkened so they hold 3:1 on ivory; red and green keep
-// their meaning, and the accent is brown-orange, not red, so Failed still
-// reads as Failed.
+// Status colours hold >= 4.5:1 on ivory and sandstone; green is reserved for
+// semantic delivery/running signals so chrome and accents stay in one warm
+// earth family without red-vs-green tension.
 
-const PAPER = "#efede4";
-const IVORY = "#faf9f5";
-const WHITE = "#ffffff";
-const LINE = "#dedbd0";
-const INK = "#1f1e1d";
-const MUTED = "#66655f";
-const CLAY = "#a94d2b";
+const PAPER = "#e8e2d8";
+const IVORY = "#fcfaf6";
+const STONE = "#f6f2eb";
+const LINE = "#cfc4b6";
+const INK = "#221c18";
+const MUTED = "#655950";
+const SIENNA_ACCENT = "#8c4627";
 
 const clayTheme = createTheme({
     id: "clay",
     label: "Clay",
-    description: "Warm ivory panes, a terracotta accent and Geist Mono.",
+    description: "Roasted kiln-espresso & warm travertine-sand studio with bisque bubbles and Geist Mono.",
     group: THEME_GROUP_OTHER,
     // Geist Mono for the whole screen unless the person picks another font.
     codeFont: "geist",
     page: {
         background: PAPER,
         foreground: INK,
-        overlayBackground: WHITE,
+        overlayBackground: IVORY,
         overlayForeground: INK,
         hintColor: MUTED,
-        modalBackdrop: "rgba(31, 30, 29, 0.32)",
-        modalBackground: WHITE,
-        modalBorder: LINE,
+        modalBackdrop: "rgba(28, 21, 17, 0.48)",
+        modalBackground: STONE,
+        modalBorder: "#c4b6a6",
         modalForeground: INK,
         modalMuted: MUTED,
-        modalSelectedBackground: "#f6e7df",
-        modalSelectedBorder: CLAY,
-        modalSelectedForeground: "#7a3418",
+        modalSelectedBackground: "#e7dacb",
+        modalSelectedBorder: SIENNA_ACCENT,
+        modalSelectedForeground: "#221914",
     },
     terminal: {
         background: IVORY,
         foreground: INK,
-        cursor: CLAY,
-        cursorAccent: WHITE,
-        selectionBackground: "#f3d9cc",
+        cursor: SIENNA_ACCENT,
+        cursorAccent: "#ffffff",
+        selectionBackground: "#e7dacb",
         black: INK,
         red: "#b42318",
-        green: "#2a7548",
-        yellow: "#8a5d00",
-        blue: "#2e64a8",
-        magenta: "#8a4bab",
-        cyan: CLAY,
-        white: "#57564f",
+        green: "#266d42",
+        yellow: "#805400",
+        blue: "#2e5578",
+        magenta: "#7d4282",
+        cyan: "#355c7d",
+        white: "#5c5149",
         brightBlack: MUTED,
         brightRed: "#912018",
-        brightGreen: "#22603b",
-        brightYellow: "#6e4a00",
-        brightBlue: "#244f86",
-        brightMagenta: "#6f3b8a",
-        brightCyan: "#8f3f22",
+        brightGreen: "#1f5a36",
+        brightYellow: "#684400",
+        brightBlue: "#244461",
+        brightMagenta: "#653469",
+        brightCyan: "#284863",
         brightWhite: INK,
     },
     palette: {
         surface: IVORY,
         border: LINE,
-        userChat: "#3d3c38",
-        userChatLabel: "#8f3f22",
-        activeHighlightBackground: "#e9e5d9",
+        userChat: "#2b231e",
+        userChatLabel: "#8a4324",
+        activeHighlightBackground: "#e7dacb",
         activeHighlightForeground: INK,
-        selectionBackground: "#e9e5d9",
+        selectionBackground: "#e7dacb",
         selectionForeground: INK,
-        promptCursorBackground: CLAY,
-        promptCursorForeground: WHITE,
+        promptCursorBackground: SIENNA_ACCENT,
+        promptCursorForeground: "#ffffff",
     },
 });
 

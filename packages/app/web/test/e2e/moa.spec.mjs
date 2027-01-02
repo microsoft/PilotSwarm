@@ -161,7 +161,8 @@ test("queued prompts follow a session between the main chat and every MoA panel"
     await mainChat.locator("textarea").fill("queued from main chat");
     await mainChat.locator("textarea").press("Enter");
     await expect.poll(() => f.sends.length).toBe(1);
-    await expect(mainChat.locator(".ps-panel-bottom-sticky")).toContainText("queued prompts: 1 queued");
+    await expect(mainChat.locator(".ps-scroll-panel").getByTestId("queued-item")).toHaveCount(1);
+    await expect(mainChat.locator(".ps-scroll-panel")).toContainText("queued from main chat");
 
     await open(page);
     const first = panel(page, "first"), second = panel(page, "second");
@@ -171,13 +172,13 @@ test("queued prompts follow a session between the main chat and every MoA panel"
     await first.locator("textarea").fill("queued from MoA");
     await first.locator("textarea").press("Enter");
     await expect.poll(() => f.sends.length).toBe(2);
-    await expect(second.locator(".ps-chat-panel")).toContainText("queued prompts: 2 queued");
+    await expect(second.locator(".ps-chat-panel").getByTestId("queued-item")).toHaveCount(2);
     await expect(second.locator(".ps-chat-panel")).toContainText("queued from MoA");
 
     await first.getByRole("button", { name: "Focus panel", exact: true }).click();
     await expect(page.locator(".ps-moa-workspace")).not.toBeVisible();
-    await expect(page.locator(".ps-chat-panel:visible .ps-panel-bottom-sticky")).toContainText("queued prompts: 2 queued");
-    await expect(page.locator(".ps-chat-panel:visible .ps-panel-bottom-sticky")).toContainText("queued from MoA");
+    await expect(page.locator(".ps-chat-panel:visible .ps-scroll-panel").getByTestId("queued-item")).toHaveCount(2);
+    await expect(page.locator(".ps-chat-panel:visible .ps-scroll-panel")).toContainText("queued from MoA");
     expect(f.errors).toEqual([]);
 });
 
@@ -193,8 +194,8 @@ test("a MoA enqueue that finishes after zoom still updates the main chat", async
     await first.getByRole("button", { name: "Focus panel", exact: true }).click();
     await expect(page.locator(".ps-moa-workspace")).not.toBeVisible();
     releaseSend();
-    await expect(page.locator(".ps-chat-panel:visible .ps-panel-bottom-sticky")).toContainText("queued prompts: 1 queued");
-    await expect(page.locator(".ps-chat-panel:visible .ps-panel-bottom-sticky")).toContainText("queued during zoom");
+    await expect(page.locator(".ps-chat-panel:visible .ps-scroll-panel").getByTestId("queued-item")).toHaveCount(1);
+    await expect(page.locator(".ps-chat-panel:visible .ps-scroll-panel")).toContainText("queued during zoom");
     expect(f.errors).toEqual([]);
 });
 

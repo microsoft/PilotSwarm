@@ -94,6 +94,7 @@ test("portal renders merged canvas action + typed text as a canvas card and a us
     await expect(userBubbles).toHaveCount(2);
     await expect(userBubbles.nth(1)).toContainText("follow-up typed note");
     await expect(userBubbles.nth(1)).not.toContainText("[canvas-action]");
-    await expect(page.locator(".ps-panel-bottom-sticky", { hasText: "queued prompts" })).toHaveCount(0);
+    await expect(page.getByTestId("queued-actions")).toHaveCount(0);
+    await expect(page.locator(".ps-panel-bottom-sticky", { hasText: "follow-up typed note" })).toHaveCount(0);
     expect(errors).toEqual([]);
 });
