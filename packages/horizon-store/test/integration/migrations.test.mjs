@@ -66,6 +66,12 @@ describe.skipIf(!HAS_DB)("migrations (MG1–MG6)", () => {
         assert.ok(!procSet.has("embedder_batch_workflow"), "batch is an embedder_workflow mode, not a separate proc");
         assert.ok(!procSet.has("embedder_retry_workflow"), "retry is an embedder_workflow mode, not a separate proc");
 
+        const { rows: [missingData] } = await pool.query(
+            `SELECT "${names.schema}".embed_response_data_count($1::jsonb) AS count,
+                    "${names.schema}".embed_response_terminal_code($1::jsonb) AS code`,
+            [{ ok: true, status: 200, body: "{}" }]);
+        assert.deepEqual(missingData, { count: -2, code: 1901 });
+
         const { rows: trig } = await pool.query(
             `SELECT tgname FROM pg_trigger tr JOIN pg_class c ON c.oid = tr.tgrelid
              JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND NOT tr.tgisinternal`,
