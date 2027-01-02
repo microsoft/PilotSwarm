@@ -206,3 +206,7 @@ wit.recovery-adopts	wit.recovery-adopts.cfg	TurnConsistency
 wit.giveup-index-lossy-replay	wit.giveup-index-lossy-replay.cfg	TurnConsistency
 wit.fresh-by-design	wit.fresh-by-design.cfg	TurnConsistency
 wit.sbx-delete-during-acquire	wit.sbx-delete-during-acquire.cfg	TurnConsistency
+tc.629-correction-safe	tc.629-correction-safe.cfg	TurnConsistency
+fault.629-swallow-corr-err	fault.629-swallow-corr-err.cfg	TurnConsistency
+fault.629-restore-after-err	fault.629-restore-after-err.cfg	TurnConsistency
+wit.629-correction-reached	wit.629-correction-reached.cfg	TurnConsistency

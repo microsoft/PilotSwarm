@@ -427,7 +427,7 @@ The five minutes begin for each session on its own, when something wakes it. A m
 
 **What to do.** Make the list first, because you need it before you delete anything:
 
-1. **List what will not survive,** with the owners. In the first release with tool sandboxes, the new versions are `1.0.90` for sessions and `1.5.0` for Workflows. `<duroxide_schema>` is the second schema of PilotSwarm, `ps_duroxide` if you did not change it:
+1. **List what will not survive,** with the owners. In the first release with tool sandboxes, the new versions are `1.0.90` for sessions and `1.5.0` for Workflows. A later release adds `1.0.91` for sessions. The list below is for a release without tool sandboxes. If you go back to a release that has tool sandboxes but not `1.0.91`, for example 0.8.30, change the condition to `i.orchestration_version = '1.0.91'`. That release runs all the others, and it has the clean-up, so leave out step 3. `<duroxide_schema>` is the second schema of PilotSwarm, `ps_duroxide` if you did not change it:
 
    ```sql
    SELECT s.session_id, s.title, u.display_name AS owner, u.email,
@@ -444,7 +444,7 @@ The five minutes begin for each session on its own, when something wakes it. A m
        ON o.session_id = COALESCE(s.root_session_id, s.session_id)
      LEFT JOIN <schema>.users u ON u.user_id = o.user_id
     WHERE e.status = 'Running'
-      AND i.orchestration_version IN ('1.0.90', '1.5.0')
+      AND i.orchestration_version IN ('1.0.90', '1.0.91', '1.5.0')
     ORDER BY owner, title;
    ```
 

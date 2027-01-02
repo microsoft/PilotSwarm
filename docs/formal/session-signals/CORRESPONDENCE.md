@@ -2,7 +2,7 @@
 
 | Module & Action / Invariant | Code Location | Classification |
 |---|---|---|
-| `SignalWait.ReceiveSignal` | `packages/sdk/src/orchestration/signals.ts` (`receiveSignalMessage`) | Code behavior |
+| `SignalWait.ReceiveSignal` | `packages/sdk/src/orchestration/signals.ts` (`receiveSignalMessage`, including `drop_oldest` eviction above 65,536 bytes while retaining the newest accepted signal) | Code behavior |
 | `SignalWait.ConsumeSignal` & `Inv_GateNotBypassedBySignal` | `packages/sdk/src/orchestration/signals.ts` (`readySignalBufferIndex`, `takeReadySignal`) & `queue.ts` (`shouldRunQueuedWorkNow`, `decide`) | Code behavior |
 | `SignalWait.UserWinsRace` | `packages/sdk/src/orchestration/signals.ts` (`resolveSignalRaceForUser`) & `queue.ts` (`decide`) | Code behavior |
 | `SignalWait.InterruptWait` / `RearmWait` | `packages/sdk/src/orchestration/signals.ts` (`interruptSignalWait`, `rearmSignalWaitAfterTurn`) & `turn.ts` (`schedulePostTurnContinuation`) | Code behavior |

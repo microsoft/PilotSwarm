@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+**Upgrade: stop every worker, deploy, then start them. Do not roll the
+workers.** New sessions start at session orchestration `1.0.91`, and a worker of
+0.8.30 does not have it. If such a worker takes a session at `1.0.91`, the
+session is marked as failed after about five minutes, for good. Start the new
+workers, then upgrade the portal, the MCP server and other SDK clients. Version
+`1.0.90` is frozen in `orchestration_1_0_90/`. Versions `1.0.82`–`1.0.90` stay
+registered. There is no CMS migration.
+
+**Rollback:** a session at `1.0.91` does not run on 0.8.30. That includes older
+sessions that moved up. List them before you go back. The operator guide,
+`docs/sandboxes/operator-guide.md`, has the query and the condition for 0.8.30.
+
+### A long text no longer ends a session (#629)
+
+One stored value may have 64 KiB. A larger reply, question, reason or error ended
+the session for good. Such a text is now cut, and the full reply stays in the
+transcript. The model is first asked for a shorter reply, at most two times.
+This also protects the turns of sessions on an older version. Only version
+`1.0.91` also guards a very long command and a full list of waiting signals.
+A session that fails shows the reason.
+
 ## 0.8.30 — 2026-12-31
 
 **Upgrade: stop every process of the old version, deploy, then start the new

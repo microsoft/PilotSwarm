@@ -63,3 +63,14 @@ test("audit R2: frozen 1.0.82 names itself with the literal 1.0.82 and stamps it
     assert.match(readFileSync(new URL("orchestration_1_0_82/lifecycle.ts", SRC), "utf8"), /canInput\.sourceOrchestrationVersion = runtime\.versions\.currentVersion;/);
     assert.match(readFileSync(new URL("orchestration_1_0_82/index.ts", SRC), "utf8"), /currentVersion: CURRENT_ORCHESTRATION_VERSION,/);
 });
+
+test("the rollback list of the sandbox guide names every session version since the first release with sandboxes", () => {
+    const guide = readFileSync(new URL("../../../../docs/sandboxes/operator-guide.md", import.meta.url), "utf8");
+    const listed = guide.match(/i\.orchestration_version IN \(([^)]*)\)/)[1];
+    const versions = DURABLE_SESSION_ORCHESTRATION_REGISTRY.map((entry) => entry.version);
+    for (const version of versions.slice(versions.indexOf("1.0.90"))) {
+        assert.ok(listed.includes(`'${version}'`), version);
+        // A rollback to the first release with sandboxes has its own condition.
+        if (version !== "1.0.90") assert.ok(guide.includes(`\`i.orchestration_version = '${version}'\``), version);
+    }
+});

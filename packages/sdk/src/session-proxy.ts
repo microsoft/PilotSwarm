@@ -95,6 +95,7 @@ import { parentControlRequestId, steerChildTurn, stopChildTurn, type MessageAgen
 import { faultPoint, faultPointAsync } from "./fault-injection.js";
 import { LatestValuePublisher, type LiveTurnPayload } from "./live-turn.js";
 import { STREAMING_EVENT_TYPES, keepOrchestrationTurnEvents, turnResultSizeWarning } from "./turn-result-events.js";
+import { MAX_ERROR_MESSAGE_BYTES, boundTurnResult, buildOversizedReplyEvent, jsonBytes } from "./kv-bounds.js";
 import { MODEL_EVENT_TYPES_RECORDED_WHEN_LOGGING, modelEventLoggingEnabled } from "./model-event-logging.js";
 import type { NativeTasksPayload } from "./native-task-observer.js";
 import { spawnWorkflowFromTool } from "./workflow/spawn.js";
@@ -7249,10 +7250,10 @@ export function registerActivities(
         // orchestration history) and in .ps-turn-commit.json (the session
         // snapshot). Keep only the events the orchestration reads; the CMS
         // already has every event from onEvent (issue #121).
-        const bodyResult: TurnResult = withIntakeWitness(keepOrchestrationTurnEvents(resetsWorkflowSchedule()
+        const bodyResult: TurnResult = await boundAndRecordErrorCut(input.sessionId, withIntakeWitness(keepOrchestrationTurnEvents(resetsWorkflowSchedule()
             ? { ...fullBodyResult, queuedActions: [{ type: "cron", action: "cancel" },
                 ...("queuedActions" in fullBodyResult ? fullBodyResult.queuedActions ?? [] : [])] }
-            : fullBodyResult));
+            : fullBodyResult)));
         const sizeWarning = turnResultSizeWarning(bodyResult);
         if (sizeWarning) traceWarn(`[runTurn] session=${input.sessionId} ${sizeWarning}`);
 
@@ -7523,6 +7524,14 @@ export function registerActivities(
             }
         }
     };
+    const boundAndRecordErrorCut = async (sessionId: string, raw: TurnResult): Promise<TurnResult> => {
+        const rawBytes = raw.type === "error" && typeof (raw as any).message === "string" ? jsonBytes((raw as any).message) : 0;
+        const bounded = boundTurnResult(raw);
+        if (rawBytes > MAX_ERROR_MESSAGE_BYTES && catalog) {
+            await catalog.recordEvents(sessionId, [buildOversizedReplyEvent({ field: "message", rawBytes, limitBytes: MAX_ERROR_MESSAGE_BYTES, action: "cut" })], workerNodeId).catch(() => {});
+        }
+        return bounded;
+    };
     const observeRunTurn = async (
         turnControlPath: boolean,
         activityCtx: any,
@@ -7536,7 +7545,7 @@ export function registerActivities(
         const finish = runtimeMetrics().startTurn();
         let result: TurnResult | null = null;
         try {
-            result = await runTurnImpl(turnControlPath, activityCtx, input, usage, turnIntake, workflowRequestTurn, toolCompositionTurn, signalsTurn);
+            result = await boundAndRecordErrorCut(input.sessionId, await runTurnImpl(turnControlPath, activityCtx, input, usage, turnIntake, workflowRequestTurn, toolCompositionTurn, signalsTurn));
             return result;
         } finally {
             let cancelled = false;

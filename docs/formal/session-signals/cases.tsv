@@ -6,3 +6,6 @@ webhook-coalescing.safety	webhook-coalescing.safety.cfg	WebhookCoalescing
 webhook-coalescing.fault-orphan	webhook-coalescing.fault-orphan.cfg	WebhookCoalescing
 webhook-coalescing.fault-self-follow	webhook-coalescing.fault-self-follow.cfg	WebhookCoalescing
 webhook-coalescing.witness-coalesce	webhook-coalescing.witness-coalesce.cfg	WebhookCoalescing
+signal-wait.byte-overflow-safety	signal-wait.byte-overflow-safety.cfg	SignalWait
+signal-wait.fault-byte-overflow-clear	signal-wait.fault-byte-overflow-clear.cfg	SignalWait
+signal-wait.witness-byte-overflow	signal-wait.witness-byte-overflow.cfg	SignalWait
