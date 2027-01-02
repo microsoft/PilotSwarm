@@ -323,6 +323,38 @@ test("Master of Agents: an old receipt that a hidden pane reads late does not sh
     assert.deepEqual(h.sends.map((s) => [s.at, s.text]), [[0, "first"], [0.5, "second"], [1.5, "second"], [3.5, "second"]]);
 });
 
+// The panes and the main chat share the list of sends under way (#619) and the timer (#645).
+for (const [name, meanwhile, later = []] of [
+    ["the main chat reads the session", (h) => h.controller.maybeFlushQueuedOutbox(A)],
+    ["a second pane opens on the session", (h) => { linkSessionOutbox(h.controller, h.view(), A); h.controller.maybeFlushQueuedOutbox(A); }],
+    ["the user sends another prompt in the main chat", (h) => h.prompt("second"), ["second"]],
+    ["the user sends another prompt in the pane", (h, pane) => h.prompt("second", A, pane), ["second"]],
+]) {
+    for (const [end, fails] of [["ends well", false], ["fails", true]]) {
+        test(`Master of Agents: while the slow first send of a pane is under way, ${name}: it goes out once, and the send ${end}`, async (t) => {
+            const h = setup(t);
+            await h.controller.start();
+            const pane = h.view();
+            linkSessionOutbox(h.controller, pane, A);
+            let endSend;
+            h.send = () => new Promise((resolve, reject) => { endSend = () => (fails ? reject(new TypeError("Failed to fetch")) : resolve({ queued: true })); });
+            h.prompt("first", A, pane);
+            await h.pass(1_000);
+            assert.ok(endSend, "the first send is under way");
+            meanwhile(h, pane);
+            await h.pass(5_000);
+            assert.deepEqual(h.sends.map((s) => s.text), ["first"], "nothing is sent while the first send is under way");
+            h.send = accepted;
+            endSend();
+            await settle();
+            await h.pass(60_000);
+            assert.deepEqual(h.sends.map((s) => s.text), ["first", ...(fails ? ["first"] : []), ...later]);
+            if (fails) assert.deepEqual([h.sends[1].at, h.sends[1].ids], [7, h.sends[0].ids], "the same envelope, 1 s after the failure");
+            assert.ok(h.controller.getSessionOutbox(A).every((item) => item.phase === "queued"));
+        });
+    }
+}
+
 test("a session deleted during a try: the late failure starts no new timer", async (t) => {
     const h = setup(t);
     let fail;

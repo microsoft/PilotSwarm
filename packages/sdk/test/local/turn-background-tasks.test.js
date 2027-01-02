@@ -345,6 +345,84 @@ describe("issues #467 & #625: background task wait guards, stale wait drop, row 
         });
     });
 
+    describe("a turn that gets the reminder first and the request for a shorter reply last (#467, #629)", () => {
+        const BIG = "a long line of text\n".repeat(20_000);
+        const shell = (id) => ({ id, type: "shell", status: "running", attachmentMode: "attached", description: id, startedAt: new Date().toISOString() });
+        /** Runs the turn up to `stopAt` and sends a Stop there. */
+        async function turnWithBoth(stopAt) {
+            vi.useFakeTimers();
+            const fake = new FakeCopilotSession(), rpc = taskRpcFake([shell("sh-1")]);
+            fake.rpc = rpc.rpc;
+            fake.onSend = () => `m${fake.sent.length}`;
+            fake.abortImpl = () => { fake.aborted = true; fake.emit("session.idle", { aborted: true }); };
+            const managed = new ManagedSession("both", fake, { waitThreshold: 0, turnInactivityTimeoutMs: 0, turnTimeoutMs: 3 * 60 * 60_000 });
+            const live = new LiveTurnControl({
+                sessionId: "both", turn: 1, start: 0,
+                abort: async (reason) => { managed.requestStop(reason); managed.abort(); await managed.cancelBackgroundTasks({ rounds: 1 }); },
+                record: async () => {},
+            });
+            const done = managed.runTurn("run build", { turnIndex: 1, turnControl: live });
+            const tick = (ms = 10) => vi.advanceTimersByTimeAsync(ms);
+            const says = (content) => { fake.emit("assistant.turn_start"); fake.emit("assistant.message", { content }); fake.emit("assistant.turn_end"); };
+            const end = async () => { rpc.state.tasks = []; fake.emit("session.idle"); await tick(); };
+            const at = async (place) => {
+                if (place !== stopAt) return false;
+                void live.enqueue([{ seq: 7, kind: "stop", text: "user stop" }]);
+                await tick(10_000);
+                return true;
+            };
+            const run = async () => {
+                await tick();
+                says("Started."); fake.emit("assistant.idle");
+                await tick(REMINDER_MS + 100);
+                expect(fake.sent[1]).toMatchObject({ mode: "immediate" });
+                fake.emit("user.message", { messageId: "m2" });
+                says(BIG);
+                if (await at("after the reminder")) return;
+                await end();
+                expect(fake.sent[2].mode, "the request starts a new run").toBeUndefined();
+                expect(fake.sent[2].prompt).toMatch(/short/i);
+                if (await at("after the request, before the model starts on it")) return;
+                says(BIG);
+                if (await at("while the model answers the request")) return;
+                await end();
+                expect(fake.sent).toHaveLength(4);
+                rpc.state.tasks = [shell("sh-2")];
+                says("Short."); fake.emit("assistant.idle");
+                if (await at("while a command of the second request holds the turn")) return;
+                await tick(REMINDER_MS + 100);
+                expect(fake.sent[4]).toMatchObject({ mode: "immediate" });
+                expect(fake.sent[4].prompt).toContain("sh-2");
+                fake.emit("user.message", { messageId: "m5" });
+                says("Short, and the command still runs.");
+                if (await at("after the reminder that follows the request")) return;
+                await end();
+            };
+            await run();
+            return { fake, rpc, result: await done };
+        }
+
+        it("sends each of them once for its cause, and ends with the last reply", async () => {
+            const { fake, result } = await turnWithBoth(null);
+            expect(result).toMatchObject({ type: "completed", content: "Short, and the command still runs." });
+            expect(fake.sent.map((m) => m.mode ?? "new run")).toEqual(["new run", "immediate", "new run", "new run", "immediate"]);
+        });
+
+        it.each([
+            ["after the reminder", 2, "sh-1"],
+            ["after the request, before the model starts on it", 3],
+            ["while the model answers the request", 3],
+            ["while a command of the second request holds the turn", 4, "sh-2"],
+            ["after the reminder that follows the request", 5, "sh-2"],
+        ])("a Stop works %s", async (stopAt, sends, command) => {
+            const { fake, rpc, result } = await turnWithBoth(stopAt);
+            expect(fake.aborted).toBe(true);
+            expect(result.type).toBe("stopped");
+            expect(fake.sent, "nothing is sent after the Stop").toHaveLength(sends);
+            if (command) expect(rpc.cancel).toHaveBeenCalledWith({ id: command });
+        });
+    });
+
     it("drops a stale stored wait on a new step after assistant.idle, including when an earlier unsettled session.idle occurred before confirmation", async () => {
         vi.useFakeTimers();
         const logs = [];
