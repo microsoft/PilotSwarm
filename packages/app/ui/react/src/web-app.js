@@ -5,7 +5,7 @@ import { ChatCallLine } from "./chat-call-line.js";
 import { chatActivityRunHeader } from "../../core/src/chat-activity.js";
 import React from "react";
 import { MotdOverlay } from "./motd-overlay.js";
-import { AdminAddPackageDialog, AdminPackageDetailPane, AdminPackageWorkspacePane, AdminToolsSandboxesPane, AdminWorkersPane, BudgetSheet, FeatureFlagsPanel, MotdAdminPanel, NativeTaskCard, ProviderBudgetView, SessionSandboxSection, SandboxTabPanel, SheetField, WebhookPanel, WorkflowTab, WorkspacePane } from "./lazy-surfaces.js";
+import { AdminAddPackageDialog, AdminPackageDetailPane, AdminPackageWorkspacePane, AdminToolsSandboxesPane, AdminWorkersPane, BudgetSheet, FeatureFlagsPanel, LazyAdminModelProvidersSection, MotdAdminPanel, NativeTaskCard, ProviderBudgetView, SessionSandboxSection, SandboxTabPanel, SheetField, WebhookPanel, WorkflowTab, WorkspacePane } from "./lazy-surfaces.js";
 import { Segmented } from "./segmented.js";
 import { confirmAdminPackageDelete } from "./admin-package-delete.js";
 import { useMobileAdminNavigation, useMobileAdminOverlay } from "./mobile-admin-navigation.js";
@@ -1716,7 +1716,7 @@ function useScrollSync(ref, lines, scrollOffset, scrollMode, paneKey, controller
     // first re-render, so flicks degrade to slow drags. While a touch gesture
     // or its momentum is in flight, the DOM is the source of truth and state
     // echoes of our own scroll dispatches must not snap the pane back.
-    const userScrollRef = React.useRef({ touching: false, lastUserScrollAt: 0, lastDispatchedOffset: null });
+    const userScrollRef = React.useRef({ touching: false, lastUserScrollAt: 0, lastDispatchedOffset: null, prevScrollTop: 0 });
     const viewportSizeRef = React.useRef({ width: null, height: null });
     const [viewportRevision, setViewportRevision] = React.useState(0);
 
@@ -1878,6 +1878,7 @@ function useScrollSync(ref, lines, scrollOffset, scrollMode, paneKey, controller
         ) {
             previousViewportStateRef.current = { sessionId: activeSessionId, scrollMode, scrollOffset };
             previousContentRef.current = { firstLine, lastLine, scrollHeight: node.scrollHeight, clientWidth: node.clientWidth };
+            userScrollRef.current.prevScrollTop = node.scrollTop;
             return;
         }
         const activeAnchor = restorePendingAnchor
@@ -1951,6 +1952,7 @@ function useScrollSync(ref, lines, scrollOffset, scrollMode, paneKey, controller
             scrollOffset,
         };
         previousContentRef.current = { firstLine, lastLine, scrollHeight: node.scrollHeight, clientWidth: node.clientWidth };
+        userScrollRef.current.prevScrollTop = node.scrollTop;
     }, [normalizedLines, ref, scrollMode, scrollOffset, stickyBottom, viewportRevision, tailRevision, historySessionId, paneKey, controller]);
 
     const dispatchScrollOffset = useFrameCoalescedCallback((offset) => {
@@ -1990,8 +1992,6 @@ function useScrollSync(ref, lines, scrollOffset, scrollMode, paneKey, controller
             }
             programmaticScrollRef.current = null;
         }
-        userScrollRef.current.lastUserScrollAt = typeof performance !== "undefined" ? performance.now() : Date.now();
-        pendingMountAnchorRef.current = null;
         const maxScroll = Math.max(0, node.scrollHeight - node.clientHeight);
         // When the pane has no scrollable content (transient loading state
         // that briefly collapses the body to one line), the browser auto-
@@ -2001,7 +2001,18 @@ function useScrollSync(ref, lines, scrollOffset, scrollMode, paneKey, controller
         // the desired scroll position from preserved state.
         if (maxScroll <= 0) return;
         if (stickyBottom && typeof controller.updatePaneScrollFromViewport === "function") {
-            const atBottom = isScrollViewportAtBottom(node);
+            const rawAtBottom = isScrollViewportAtBottom(node);
+            const prevTop = userScrollRef.current.prevScrollTop || 0;
+            userScrollRef.current.prevScrollTop = node.scrollTop;
+            // While following the bottom, a scroll event where scrollTop did not
+            // move upward comes from content growth or composer height shrink
+            // before ResizeObserver/useLayoutEffect re-pins — never unpin on it.
+            if (scrollMode === "bottom" && !rawAtBottom && node.scrollTop >= prevTop - 1) {
+                return;
+            }
+            userScrollRef.current.lastUserScrollAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+            pendingMountAnchorRef.current = null;
+            const atBottom = rawAtBottom;
             const rowOffset = Math.max(0, node.scrollTop) / SCROLL_ROW_HEIGHT;
             userScrollRef.current.lastDispatchedOffset = rowOffset;
             controller.updatePaneScrollFromViewport(
@@ -2026,6 +2037,8 @@ function useScrollSync(ref, lines, scrollOffset, scrollMode, paneKey, controller
             return;
         }
 
+        userScrollRef.current.lastUserScrollAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+        pendingMountAnchorRef.current = null;
         const pixels = scrollMode === "bottom"
             ? Math.max(0, maxScroll - node.scrollTop)
             : Math.max(0, node.scrollTop);
@@ -2253,9 +2266,9 @@ function Runs({ runs, theme }) {
                 }, text)
                 : React.createElement("span", {
                     key: index,
-                    className: run?.role === "streamingCaret" ? "ps-streaming-caret" : undefined,
+                    className: run?.className || (run?.role === "streamingCaret" ? "ps-streaming-caret" : undefined),
                     title: run?.title || undefined,
-                    style,
+                    style: run?.noColor ? undefined : style,
                 }, text);
         }),
     );
@@ -5000,15 +5013,27 @@ const TurnControlItem = React.memo(function TurnControlItem({ control, theme }) 
         control.reason ? React.createElement("span", { className: "ps-control-note" }, control.reason) : null);
     }
     const steerDelivered = outcome === "delivered" || outcome === "carried_ran";
-    const steerGlyphText = steerDelivered ? "↪✓" : "↪";
-    const steerGlyphColor = steerDelivered
-        ? "green"
-        : (outcome === "pending" || outcome === "carried" ? "cyan" : control.color);
+    const steerPendingOrCarried = outcome === "pending" || outcome === "carried";
+    const hideOutcomeText = outcome === "pending" || steerDelivered;
+    const steerGlyphText = steerDelivered ? "✓✓" : steerPendingOrCarried ? "✓" : "⊘";
+    const steerGlyphColor = steerDelivered || steerPendingOrCarried ? "green" : (control.color || "yellow");
     const steerGlyphTitle = steerDelivered
         ? "Steer delivered to LLM"
         : outcome === "pending"
             ? "Steer accepted — waiting for next model step"
-            : (control.label || outcome);
+            : outcome === "carried"
+                ? "Steer carried — runs next"
+                : (control.label || outcome);
+    const rawTime = control.time ? String(control.time).trim() : "";
+    const bracketedTime = rawTime
+        ? (rawTime.startsWith("[") ? rawTime : `[${rawTime}]`)
+        : "";
+    const steerBadge = React.createElement("span", {
+        className: `ps-control-badge is-${outcome}${hideOutcomeText ? " is-sr-only" : ""}`,
+        "data-testid": "control-outcome-badge",
+        "data-outcome": outcome,
+        style: hideOutcomeText ? undefined : { color: resolveColor(theme, control.color) },
+    }, control.label || outcome);
     return React.createElement("div", {
         className: "ps-control-item is-steer",
         "data-testid": "control-steer",
@@ -5017,8 +5042,8 @@ const TurnControlItem = React.memo(function TurnControlItem({ control, theme }) 
         "data-outcome": outcome,
         "data-actor-kind": control.actorKind,
     },
-    React.createElement("div", { className: "ps-control-header" },
-        time,
+    React.createElement("div", { className: "ps-control-body" },
+        bracketedTime ? React.createElement("span", { className: "ps-control-time" }, `${bracketedTime} `) : null,
         React.createElement("span", {
             className: `ps-control-steer-glyph${steerDelivered ? " is-delivered" : ""}`,
             "data-testid": "control-steer-glyph",
@@ -5026,10 +5051,19 @@ const TurnControlItem = React.memo(function TurnControlItem({ control, theme }) 
             "aria-label": steerGlyphTitle,
             style: { color: resolveColor(theme, steerGlyphColor) },
         }, steerGlyphText),
-        React.createElement("span", { className: "ps-control-speaker" }, control.speaker || "You"),
+        " ",
+        React.createElement("span", {
+            className: "ps-control-speaker",
+            style: { color: resolveColor(theme, "userChatLabel") },
+        }, control.speaker || "You"),
+        " ",
         React.createElement("span", { className: "ps-control-kind" }, "steer"),
-        badge),
-    React.createElement("div", { className: "ps-control-text" }, control.text || ""));
+        React.createElement("span", {
+            className: "ps-control-colon",
+            style: { color: resolveColor(theme, "userChatLabel") },
+        }, ": "),
+        React.createElement("span", { className: "ps-control-text" }, control.text || ""),
+        hideOutcomeText ? steerBadge : React.createElement(React.Fragment, null, " ", steerBadge)));
 });
 
 const TranscriptCodeBlock = React.memo(function TranscriptCodeBlock({ block, theme }) {
@@ -5402,7 +5436,7 @@ function focusRegionForPaneKey(paneKey, override = null) {
     return PANE_KEY_FOCUS_REGIONS[String(paneKey || "")] || null;
 }
 
-function ScrollLinesPanel({ title, titleRight = null, color, focused, actions, lines, blocks = null, scrollTail = null, scrollTailKey = "", jumpBadgeCount = 0, stickyLines = [], bottomStickyTop = null, bottomStickyLines = [], bottomStickyFooter = null, reserveBottomSticky = false, scrollOffset = 0, scrollMode = "top", paneKey, controller, className = "", panelClassName = "", topContent = null, bottomContent = null, structuredBlocks = false, stickyBottom = false, historyPullEnabled = false, historySessionId = null, renderBody = null, focusRegion = null, panelRef = null, ariaLive = null, dataSessionId = null }) {
+function ScrollLinesPanel({ title, titleRight = null, color, focused, actions, lines, blocks = null, scrollTail = null, scrollTailKey = "", jumpBadgeCount = 0, topOverlay = null, stickyLines = [], bottomStickyTop = null, bottomStickyLines = [], bottomStickyFooter = null, reserveBottomSticky = false, scrollOffset = 0, scrollMode = "top", paneKey, controller, className = "", panelClassName = "", topContent = null, bottomContent = null, structuredBlocks = false, stickyBottom = false, historyPullEnabled = false, historySessionId = null, renderBody = null, focusRegion = null, panelRef = null, ariaLive = null, dataSessionId = null }) {
     const themeId = useControllerSelector(controller, (state) => state.ui.themeId);
     const theme = getTheme(themeId);
     const ref = React.useRef(null);
@@ -5570,6 +5604,9 @@ function ScrollLinesPanel({ title, titleRight = null, color, focused, actions, l
             },
                 normalizedSticky.map((line, index) => React.createElement(Line, { key: `sticky:${index}`, line, theme })),
             )
+            : null,
+        topOverlay
+            ? React.createElement("div", { className: "ps-scroll-top-overlay-anchor" }, topOverlay)
             : null,
         React.createElement("div", { ref: setPanelNode, className: `ps-scroll-panel ${className}${scrollShadow.down ? " is-scrolled-down" : ""}${scrollShadow.up ? " is-scrolled-up" : ""}`.trim(), "data-session-scroll": focusRegion === "sessions" ? "1" : undefined, "data-session-id": dataSessionId || undefined, "aria-live": ariaLive || undefined, "aria-atomic": ariaLive ? "false" : undefined, onScroll: handleBodyScroll, onMouseDown: claimFocus, onTouchStart, onTouchEnd, onTouchCancel },
             typeof renderBody === "function"
@@ -8574,6 +8611,38 @@ function QueuedCancelMicroGlyph() {
  * viewport. Each item carries its receipt symbol (○ -> ✓ -> ↪) and compact
  * icon-only header-row micro-actions with hover tooltips.
  */
+function formatSteeringOutboxLines(lines) {
+    const normalized = normalizeLines(lines);
+    if (normalized.length === 0 || normalized[0]?.kind !== "runs" || !Array.isArray(normalized[0].runs)) {
+        return normalized;
+    }
+    const firstRuns = [];
+    for (const run of normalized[0].runs) {
+        if (run?.text === "↪") {
+            firstRuns.push({
+                ...run,
+                text: "✓",
+                color: "green",
+                bold: true,
+                title: "Steer accepted — waiting for next model step",
+            });
+            continue;
+        }
+        if (typeof run?.text === "string" && run.bold && /:\s*$/.test(run.text)) {
+            const colonIdx = run.text.lastIndexOf(":");
+            const speaker = run.text.slice(0, colonIdx);
+            const suffix = run.text.slice(colonIdx);
+            firstRuns.push({ ...run, text: speaker });
+            firstRuns.push({ text: " ", noColor: true });
+            firstRuns.push({ text: "steer", className: "ps-control-kind", noColor: true });
+            firstRuns.push({ ...run, text: suffix });
+            continue;
+        }
+        firstRuns.push(run);
+    }
+    return [{ ...normalized[0], runs: firstRuns }, ...normalized.slice(1)];
+}
+
 function OutboxStrip({ controller, sessionId, blocks, theme }) {
     const phone = useMediaQuery(PHONE_MEDIA_QUERY);
     const selectedItemId = useControllerSelector(controller, (state) => (
@@ -8584,7 +8653,10 @@ function OutboxStrip({ controller, sessionId, blocks, theme }) {
             const selectable = !phone && OUTBOX_SELECTABLE_PHASES.has(block.phase);
             const select = () => controller.enterPendingPromptEdit(sessionId, block.itemId);
             const hasMicroActions = Boolean(block.canSteer || block.canCancel || block.phase === "undelivered");
-            const showPhaseNote = Boolean(block.phaseLabel && (block.phase === "cancelling" || block.phase === "undelivered"));
+            const showPhaseNote = Boolean(block.phaseLabel && block.phase !== "queued" && block.phase !== "steering");
+            const displayLines = block.phase === "steering"
+                ? formatSteeringOutboxLines(block.lines)
+                : normalizeLines(block.lines);
             return React.createElement("div", {
                 key: block.itemId,
                 className: `ps-queued-item is-${block.phase}${selectable ? " is-selectable" : ""}${selectedItemId === block.itemId ? " is-selected" : ""}`,
@@ -8616,6 +8688,7 @@ function OutboxStrip({ controller, sessionId, blocks, theme }) {
                                 "data-testid": "queued-item-steer",
                                 title: "Steer into active turn",
                                 "aria-label": "Steer into active turn",
+                                onTouchStart: (event) => event.stopPropagation(),
                                 onPointerDown: (event) => event.stopPropagation(),
                                 onMouseDown: (event) => { event.preventDefault(); event.stopPropagation(); },
                                 onClick: (event) => {
@@ -8631,6 +8704,7 @@ function OutboxStrip({ controller, sessionId, blocks, theme }) {
                                 "data-testid": "queued-item-cancel",
                                 title: "Cancel queued message",
                                 "aria-label": "Cancel queued message",
+                                onTouchStart: (event) => event.stopPropagation(),
                                 onPointerDown: (event) => event.stopPropagation(),
                                 onMouseDown: (event) => { event.preventDefault(); event.stopPropagation(); },
                                 onClick: (event) => {
@@ -8642,20 +8716,19 @@ function OutboxStrip({ controller, sessionId, blocks, theme }) {
                         block.phase === "undelivered"
                             ? React.createElement("button", {
                                 type: "button",
-                                className: "ps-queued-micro-btn is-cancel ps-queued-dismiss",
+                                className: "ps-mini-button ps-queued-dismiss",
                                 "data-testid": "dismiss-undelivered",
-                                title: "Dismiss undelivered message",
-                                "aria-label": "Dismiss undelivered message",
+                                onTouchStart: (event) => event.stopPropagation(),
                                 onPointerDown: (event) => event.stopPropagation(),
                                 onMouseDown: (event) => { event.preventDefault(); event.stopPropagation(); },
                                 onClick: (event) => {
                                     event.stopPropagation();
                                     controller.cancelOutboxItem(sessionId, block.itemId);
                                 },
-                            }, React.createElement(QueuedCancelMicroGlyph))
+                            }, "Dismiss")
                             : null)
                     : null,
-                normalizeLines(block.lines).map((line, index) => React.createElement(Line, { key: index, line, theme }))),
+                displayLines.map((line, index) => React.createElement(Line, { key: index, line, theme }))),
             showPhaseNote
                 ? React.createElement("span", { className: "ps-queued-item-phase", role: "status" }, block.phaseLabel)
                 : null,
@@ -8800,8 +8873,14 @@ const LiveActivityStickyStrip = React.memo(function LiveActivityStickyStrip({ co
         return normalizeLines(selectLiveActivityLines(selectorState, { spinnerFrame, maxWidth }));
     }, [sessionId, view.session, view.status, view.chat, view.activity, spinnerFrame, maxWidth]);
     if (lines.length === 0) return null;
-    return React.createElement(React.Fragment, null,
-        lines.map((line, index) => React.createElement(Line, { key: `bottom-sticky:${index}`, line, theme })));
+    return React.createElement("div", {
+        className: "ps-chat-top-status-ribbon",
+        "data-testid": "live-activity-ribbon",
+        role: "status",
+        "aria-live": "polite",
+    },
+        React.createElement("div", { className: "ps-chat-top-status-inner" },
+            lines.map((line, index) => React.createElement(Line, { key: `top-live:${index}`, line, theme }))));
 });
 
 function ChatTranscriptPane({ controller, mobile = false, fullWidth = false, showComposer = true, onEnterZen = null, activityInHeader = false, readingColumn = false, workflowLog = false }) {
@@ -9000,10 +9079,48 @@ function ChatTranscriptPane({ controller, mobile = false, fullWidth = false, sho
     );
     // Width-independent memoized transcript blocks for standard chat sessions;
     // workflow step-log retains selectChatLines + workflowStepLogLines.
-    const transcriptBlocks = React.useMemo(
+    const rawTranscriptBlocks = React.useMemo(
         () => (workflowLog ? null : selectTranscriptBlocks(selectorState)),
         [workflowLog, selectorState],
     );
+    // Deduplicate in-flight converted queued steers: while OutboxStrip is
+    // actively rendering an unconfirmed `phase === "steering"` bubble, suppress
+    // the matching `pending` `user.steer` transcript block so the message
+    // never appears twice on screen at once.
+    const transcriptBlocks = React.useMemo(() => {
+        if (!rawTranscriptBlocks) return null;
+        const outboxItems = viewState.activeOutbox;
+        if (!Array.isArray(outboxItems) || outboxItems.length === 0) return rawTranscriptBlocks;
+        let steerSeqs = null;
+        let steerRequestIds = null;
+        let steerClientIds = null;
+        for (const item of outboxItems) {
+            if (item?.phase === "steering" && item.convert && !item.convert.confirmed) {
+                if (item.id) {
+                    if (!steerClientIds) steerClientIds = new Set();
+                    steerClientIds.add(String(item.id));
+                }
+                if (Number.isFinite(item.convert.steerSeq)) {
+                    if (!steerSeqs) steerSeqs = new Set();
+                    steerSeqs.add(Number(item.convert.steerSeq));
+                }
+                if (item.convert.requestId) {
+                    if (!steerRequestIds) steerRequestIds = new Set();
+                    steerRequestIds.add(String(item.convert.requestId));
+                }
+            }
+        }
+        if (!steerSeqs && !steerRequestIds && !steerClientIds) return rawTranscriptBlocks;
+        return rawTranscriptBlocks.filter((block) => {
+            if (block.type !== "turnControl" || block.control?.controlKind !== "steer") return true;
+            const outcome = block.control.outcome || "pending";
+            if (outcome !== "pending") return true;
+            if (steerSeqs && block.control.seq != null && steerSeqs.has(Number(block.control.seq))) return false;
+            if (steerRequestIds && block.control.requestId && steerRequestIds.has(String(block.control.requestId))) return false;
+            if (steerClientIds && block.control.replacesClientMessageId && steerClientIds.has(String(block.control.replacesClientMessageId))) return false;
+            return true;
+        });
+    }, [rawTranscriptBlocks, viewState.activeOutbox]);
     const workflowLines = React.useMemo(() => {
         if (!workflowLog) return EMPTY_ARRAY;
         const transcriptLines = selectChatLines(selectorState, contentWidth, { tableMode: "sentinel" });
@@ -9097,15 +9214,17 @@ function ChatTranscriptPane({ controller, mobile = false, fullWidth = false, sho
         lines: workflowLines,
         blocks: transcriptBlocks,
         // Pending, queued and steering messages live inline at the tail of the
-        // scrollable chat stream on every surface, leaving bottom-sticky
-        // strictly for the 1-line LLM activity status.
+        // scrollable chat stream on every surface; live LLM status floats in
+        // a 0px-height overlay ribbon at the top edge so appearing/disappearing
+        // shifts text by 0px and leaves zero empty shelf above the composer.
+        topOverlay: liveActivityFooter,
         scrollTail: workflowLog ? null : outboxStrip,
         scrollTailKey: workflowLog ? "" : outbox.revision,
         jumpBadgeCount: workflowLog ? 0 : outbox.blocks.length,
         bottomStickyTop: null,
         bottomStickyLines: EMPTY_ARRAY,
-        bottomStickyFooter: liveActivityFooter,
-        reserveBottomSticky: !activityInHeader && !workflowLog,
+        bottomStickyFooter: null,
+        reserveBottomSticky: false,
         scrollOffset: viewState.scroll,
         scrollMode: viewState.followBottom ? "bottom" : "top",
         stickyBottom: true,
@@ -15687,10 +15806,11 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null, port
         React.createElement("h2", null, view.isAdmin ? "Admin Console" : "Settings"),
         view.isAdmin ? React.createElement("small", null, view.adminPolicyLabel) : null);
 
-    const providerSection = React.createElement(AdminModelProvidersSection, {
+    const providerSection = React.createElement(LazyAdminModelProvidersSection, {
         controller,
         view,
         mobile,
+        IconButtonComponent: IconButton,
         // One failure should say itself once. While a sheet is open it shows
         // the message itself, and the pane printed the SAME text behind it.
         sheetOpen: Boolean(providerSheet),
@@ -16052,356 +16172,9 @@ function listRows(tree, headEnd, tailStart, renderRow) {
     return tree.slice(headEnd, tailStart).map(renderRow);
 }
 
-function adminDefaultModel(defaultView) {
-    return defaultView?.configured?.model || "";
-}
-
-function AdminDefaultSelect({ label, hint, value, choices, disabled, emptyLabel, onChange, onClear = null, keepConfigured = true }) {
-    const id = `admin-default-${React.useId().replace(/:/g, "")}`;
-    return React.createElement("div", { className: "ps-admin-provider-default" },
-        React.createElement("label", { className: "ps-admin-detail__label", htmlFor: id }, label),
-        React.createElement("div", { className: "ps-admin-provider-default__control" },
-            React.createElement("select", {
-                id,
-                className: "ps-budget-input",
-                value,
-                disabled,
-                "aria-label": label,
-                onChange: (event) => onChange(event.target.value),
-            },
-            React.createElement("option", { value: "" }, emptyLabel),
-            keepConfigured && value && !choices.some((choice) => choice.qualifiedName === value)
-                ? React.createElement("option", { value }, `${value} (currently configured; no longer eligible)`)
-                : null,
-            choices.map((choice) => React.createElement("option", {
-                key: choice.qualifiedName,
-                value: choice.qualifiedName,
-            }, `${choice.provider} · ${choice.model}`))),
-            onClear ? React.createElement("button", {
-                type: "button", className: "ps-mini-button", disabled: disabled || !value,
-                "aria-label": `Clear ${label}`, onClick: onClear,
-            }, "Clear") : null),
-        hint ? React.createElement("span", { className: "ps-admin-console__hint" }, hint) : null);
-}
-
-function AdminProviderRows({ providers, isAdmin, personal, busy, onSystemUse, onUpdate, onDelete }) {
-    if (!providers.length) {
-        return React.createElement("p", { className: "ps-admin-console__hint" },
-            personal ? "No personal providers yet." : "No shared providers are configured.");
-    }
-    return React.createElement("div", { className: "ps-admin-provider-list" },
-        providers.map((provider) => React.createElement("div", {
-            key: provider.name,
-            className: "ps-admin-provider-row",
-        },
-        React.createElement("div", { className: "ps-admin-provider-row__identity" },
-            // Truncates when the row is tight (see the CSS), so the full name
-            // has to be recoverable on hover.
-            React.createElement("strong", { title: provider.name }, provider.name),
-            React.createElement("span", { className: `ps-scope-badge is-${provider.class === "shared" ? "shared" : "user"}` }, provider.class),
-            provider.isMyDefault ? React.createElement("span", { className: "ps-scope-badge is-off" }, "my default") : null,
-            provider.isClusterDefault ? React.createElement("span", { className: "ps-scope-badge is-off" }, "cluster default") : null,
-            provider.isSystemDefault ? React.createElement("span", { className: "ps-scope-badge is-off" }, "system default") : null),
-        React.createElement("div", { className: "ps-admin-provider-row__actions" },
-            personal && isAdmin ? React.createElement("label", { className: "ps-admin-console__system-toggle" },
-                React.createElement("input", {
-                    type: "checkbox",
-                    checked: provider.systemUseEnabled,
-                    disabled: busy,
-                    onChange: (event) => onSystemUse(provider.name, event.target.checked),
-                }),
-                "Allow system sessions") : null,
-            // Personal: the owner rotates their own key. Shared: an admin
-            // rotates the cluster's. A shared provider had no way to rotate at
-            // all, so an expired cluster key meant delete-and-recreate — which
-            // drops the cluster-default flag, the allowance, any hold, the
-            // system-use routing and the usage history, i.e. everything this
-            // feature exists to preserve.
-            // A workload-identity provider has no stored key: the worker
-            // authenticates as itself, and the server refuses the update.
-            (personal || isAdmin) && !provider.usesWorkloadIdentity ? React.createElement("button", {
-                type: "button",
-                className: "ps-mini-button",
-                // Several providers means several identical "Update Key"
-                // buttons to a screen reader. The trash below already names
-                // its row.
-                "aria-label": `Update key for ${provider.name}`,
-                title: `Update key for ${provider.name}`,
-                disabled: busy,
-                onClick: () => onUpdate(provider),
-            }, "Update key") : null,
-            React.createElement(IconButton, {
-                icon: React.createElement(TrashGlyph),
-                label: `Delete ${provider.name}`,
-                className: "ps-mini-button is-danger",
-                disabled: busy,
-                onClick: () => onDelete(provider),
-            })))));
-}
-
-export function AdminModelProvidersSection({ controller, view, onAddPersonal, onAddShared, onUpdatePersonal, sheetOpen = false, mobile = false }) {
-    const providers = view.modelProviders || {};
-    const pending = Boolean(providers.mutation?.pending);
-    const decisionConfigured = adminDefaultModel(providers.clusterDecisionDefault);
-    const decisionChoices = providers.decisionChoices || [];
-    const staleDecisionDefault = Boolean(decisionConfigured
-        && !decisionChoices.some((choice) => choice.qualifiedName === decisionConfigured));
-    const systemConfigured = adminDefaultModel(providers.systemSessionDefault);
-    const [systemDraft, setSystemDraft] = React.useState(systemConfigured);
-    const [restartDisposition, setRestartDisposition] = React.useState("");
-    const [restartResult, setRestartResult] = React.useState(null);
-
-    React.useEffect(() => {
-        setSystemDraft(systemConfigured);
-    }, [systemConfigured]);
-
-    const choiceFor = (choices, qualifiedName) => choices.find((choice) => choice.qualifiedName === qualifiedName) || null;
-    const setDefault = (scope, choices, qualifiedName) => {
-        void controller.setAdminModelDefault(scope, choiceFor(choices, qualifiedName));
-    };
-    const deleteProvider = (provider) => {
-        if (!window.confirm(providerDeleteConfirmText(provider.name))) return;
-        void controller.deleteAdminProvider(provider.name, { shared: provider.class === "shared" });
-    };
-    const applySystemDefault = async () => {
-        setRestartResult(null);
-        const outcome = await controller.setAdminSystemModelDefault(
-            choiceFor(providers.systemChoices || [], systemDraft),
-            { restartDisposition: restartDisposition || null },
-        );
-        if (outcome?.ok) setRestartResult(outcome.result?.restart || { requested: false });
-    };
-    const inheritingAgents = (providers.systemAgentRoutes || []).filter((route) => !route.override);
-    const sharedPage = providers.page === "shared" && view.isAdmin;
-
-    const pageHeader = React.createElement("div", { className: "ps-admin-provider-heading" },
-        React.createElement("h3", null, "Model Providers"),
-        React.createElement(IconButton, {
-            icon: "↻",
-            label: "Refresh model providers",
-            className: "ps-mini-button",
-            disabled: providers.loading,
-            onClick: () => controller.refreshAdminModelProviders(),
-        }));
-
-    const myPage = React.createElement(React.Fragment, null,
-        React.createElement("div", { className: "ps-admin-provider-block" },
-            React.createElement("div", { className: "ps-admin-provider-block__head" },
-                React.createElement("h4", null, "My Providers"),
-                React.createElement("button", {
-                    type: "button", className: "ps-primary-button",
-                    onClick: onAddPersonal, disabled: pending,
-                }, "Add provider")),
-            React.createElement(AdminProviderRows, {
-                providers: providers.myProviders || [], isAdmin: view.isAdmin, personal: true, busy: pending,
-                onSystemUse: (name, enabled) => controller.setAdminProviderSystemUse(name, enabled),
-                onUpdate: onUpdatePersonal,
-                onDelete: deleteProvider,
-            })),
-        React.createElement("div", { className: "ps-admin-provider-block" },
-            React.createElement(AdminDefaultSelect, {
-                label: "My Session Default",
-                hint: `Effective: ${providers.mySessionDefault?.effective?.model || "none"}.`,
-                value: adminDefaultModel(providers.mySessionDefault),
-                choices: providers.userChoices || [],
-                disabled: pending,
-                emptyLabel: "Use cluster default",
-                onChange: (value) => setDefault("user", providers.userChoices || [], value),
-            })));
-
-    const sharedProvidersPage = React.createElement(React.Fragment, null,
-        React.createElement("div", { className: "ps-admin-provider-block" },
-            React.createElement("div", { className: "ps-admin-provider-block__head" },
-                React.createElement("h4", null, "Shared Providers"),
-                React.createElement("button", {
-                    type: "button", className: "ps-primary-button",
-                    onClick: onAddShared, disabled: pending,
-                }, "Add provider")),
-            React.createElement(AdminProviderRows, {
-                providers: providers.sharedProviders || [], isAdmin: true, personal: false, busy: pending,
-                onSystemUse: () => {}, onDelete: deleteProvider,
-                // The same handler as the personal rows: it reads
-                // provider.class and opens the sheet in shared mode. 0.5.47
-                // showed the button on shared rows without wiring this, so
-                // the click threw "onUpdate is not a function" and nothing
-                // opened.
-                onUpdate: onUpdatePersonal,
-            })),
-        React.createElement("div", { className: "ps-admin-provider-block" },
-            React.createElement(AdminDefaultSelect, {
-                label: "Cluster Session Default",
-                hint: `Effective: ${providers.clusterSessionDefault?.effective?.model || "none"}.`,
-                value: adminDefaultModel(providers.clusterSessionDefault),
-                choices: providers.clusterChoices || [],
-                disabled: pending,
-                emptyLabel: "Use first shared provider",
-                onChange: (value) => setDefault("cluster", providers.clusterChoices || [], value),
-            })),
-        decisionChoices.length > 0 || decisionConfigured ? React.createElement("div", { className: "ps-admin-provider-block" },
-            React.createElement(AdminDefaultSelect, {
-                label: "Cluster Decision Default",
-                hint: staleDecisionDefault
-                    ? `Configured: ${decisionConfigured} is no longer eligible. Choose an eligible model or clear this setting.`
-                    : providers.clusterDecisionDefault?.error
-                        || (providers.clusterDecisionDefault?.effective?.model
-                            ? `Effective: ${providers.clusterDecisionDefault.effective.model}. This model enables Decision nodes.`
-                            : "Not configured. Decision nodes stay unavailable until an eligible default is selected."),
-                value: decisionConfigured,
-                choices: decisionChoices,
-                disabled: pending,
-                keepConfigured: true,
-                emptyLabel: "No Cluster Decision Default",
-                onChange: (value) => setDefault("cluster_decision", decisionChoices, value),
-                onClear: () => setDefault("cluster_decision", decisionChoices, ""),
-            })) : null,
-        React.createElement("div", { className: "ps-admin-provider-block" },
-            React.createElement("h4", null, "System Session Default"),
-            React.createElement(AdminDefaultSelect, {
-                label: "Model",
-                hint: "Shared and system-enabled personal providers.",
-                value: systemDraft,
-                choices: providers.systemChoices || [],
-                disabled: pending,
-                emptyLabel: "Use first eligible provider",
-                onChange: setSystemDraft,
-            }),
-            React.createElement("div", { className: "ps-admin-detail__label" }, "Existing system sessions"),
-            React.createElement(Segmented, {
-                value: restartDisposition,
-                onChange: setRestartDisposition,
-                label: "Existing system sessions",
-                options: [
-                    { value: "", label: "Future only" },
-                    { value: "complete", label: "Complete & restart" },
-                    { value: "terminate", label: "Terminate & restart" },
-                    { value: "hard_delete", label: "Hard delete & restart" },
-                ],
-            }),
-            React.createElement("div", { className: "ps-admin-provider-apply" },
-                React.createElement("p", { className: "ps-admin-console__hint" },
-                    `${inheritingAgents.length} agent${inheritingAgents.length === 1 ? "" : "s"} inherit this default.`),
-                React.createElement("button", {
-                    type: "button", className: "ps-primary-button", disabled: pending, onClick: applySystemDefault,
-                }, pending && providers.mutation?.pending === "systemDefault" ? "Applying…" : "Apply")),
-            restartResult?.requested ? React.createElement("p", { className: "ps-admin-console__status" },
-                `${restartResult.restarted}/${restartResult.affected} restarted${restartResult.failures?.length ? ` · ${restartResult.failures.length} failed` : ""}.`) : null),
-        React.createElement("div", { className: "ps-admin-provider-block" },
-            React.createElement("h4", null, "System Agent Overrides"),
-            (providers.systemAgentRoutes || []).length === 0
-                ? React.createElement("p", { className: "ps-admin-console__hint" }, "No system agents.")
-                : React.createElement("div", { className: "ps-admin-override-table" },
-                    (providers.systemAgentRoutes || []).map((route) => React.createElement("div", {
-                        key: route.agentId, className: "ps-admin-override-row",
-                    },
-                    React.createElement("div", { className: "ps-admin-override-row__agent" },
-                        React.createElement("strong", null, route.title),
-                        React.createElement("span", null, route.effectiveModel || "blocked"),
-                        React.createElement("small", null, route.override ? "override" : "system default")),
-                    React.createElement("select", {
-                        className: "ps-budget-input",
-                        value: route.override?.model || "",
-                        disabled: pending,
-                        "aria-label": `Model override for ${route.title}`,
-                        onChange: (event) => {
-                            const choice = choiceFor(providers.systemChoices || [], event.target.value);
-                            if (choice) void controller.setAdminSystemAgentModel(route.agentId, choice);
-                            else void controller.clearAdminSystemAgentModel(route.agentId);
-                        },
-                    },
-                    React.createElement("option", { value: "" }, "Inherit system default"),
-                    (providers.systemChoices || []).map((choice) => React.createElement("option", {
-                        key: choice.qualifiedName, value: choice.qualifiedName,
-                    }, `${choice.provider} · ${choice.model}`))))))));
-
-    return React.createElement("section", { className: "ps-admin-detail ps-admin-model-providers" },
-        pageHeader,
-        mobile && view.isAdmin ? React.createElement(Segmented, { value: sharedPage ? "shared" : "mine",
-            label: "Provider scope", onChange: page => controller.setAdminModelProviderPage(page),
-            options: [{ value: "mine", label: "My" }, { value: "shared", label: "Shared" }] }) : null,
-        // A mutation error belongs to the sheet that raised it while that sheet
-        // is up. `providers.error` is different — it is the LOAD failing, which
-        // is about the pane itself, so it still shows.
-        providers.error || (providers.mutation?.error && !sheetOpen)
-            ? React.createElement("div", { className: "ps-admin-console__error", role: "alert" },
-                (!sheetOpen && providers.mutation?.error) || providers.error)
-            : null,
-        !providers.error && !providers.mutation?.error && providers.mutation?.notice
-            ? React.createElement("p", { className: "ps-admin-console__hint", role: "status" }, providers.mutation.notice)
-            : null,
-        sharedPage ? sharedProvidersPage : myPage);
-}
-
-function AdminGhcpSection({ view, draftRef, onBeginEdit, onCancelEdit, onClear, onSubmit, onDraftChange, onRefresh, controller }) {
-        return React.createElement("section", { className: "ps-admin-console__section" },
-            React.createElement("h3", null, "GitHub Copilot key"),
-            view.ghcpKey.storeAsSystem
-                ? React.createElement("p", { className: "ps-admin-console__hint" },
-                    "System-wide key for platform-managed (ownerless) system ",
-                    "sessions — agent tuners, repo cache managers, and other ",
-                    "sessions with no owner resolve this key for GitHub Copilot ",
-                    "models. Clearing it reverts them to the worker default.")
-                : React.createElement("p", { className: "ps-admin-console__hint" },
-                    "Per-user override for the GitHub Copilot model provider token. ",
-                    "When set, this key is used instead of the worker's env-supplied ",
-                    "GITHUB_TOKEN for sessions you own. Clearing the key reverts to ",
-                    "the worker default."),
-            view.isAdmin && view.systemGhcpKey.supported
-                ? React.createElement("label", { className: "ps-admin-console__system-toggle" },
-                    React.createElement("input", {
-                        type: "checkbox",
-                        checked: view.ghcpKey.storeAsSystem,
-                        disabled: view.ghcpKey.saving,
-                        onChange: (event) => controller.setAdminGhcpKeyStoreAsSystem(event.target.checked),
-                    }),
-                    "Store as System key")
-                : null,
-            React.createElement("p", { className: `ps-admin-console__status${view.ghcpKey.error ? " is-error" : ""}` },
-                view.ghcpKey.error || view.ghcpKey.statusText),
-            view.ghcpKey.editing
-                ? React.createElement("form", { className: "ps-admin-console__form", onSubmit },
-                    React.createElement("input", {
-                        ref: draftRef,
-                        type: "password",
-                        autoComplete: "off",
-                        spellCheck: false,
-                        value: view.ghcpKey.draft,
-                        disabled: view.ghcpKey.saving,
-                        placeholder: "Paste GitHub Copilot key",
-                        onChange: onDraftChange,
-                    }),
-                    React.createElement("div", { className: "ps-admin-console__actions" },
-                        React.createElement("button", {
-                            type: "submit",
-                            className: "ps-primary-button",
-                            disabled: view.ghcpKey.saving,
-                        }, view.ghcpKey.saving ? "Saving..." : "Save"),
-                        React.createElement("button", {
-                            type: "button",
-                            className: "ps-mini-button",
-                            onClick: onCancelEdit,
-                            disabled: view.ghcpKey.saving,
-                        }, "Cancel")))
-                : React.createElement("div", { className: "ps-admin-console__actions" },
-                    React.createElement("button", {
-                        type: "button",
-                        className: "ps-primary-button",
-                        onClick: onBeginEdit,
-                    }, view.ghcpKey.targetConfigured
-                        ? (view.ghcpKey.storeAsSystem ? "Replace System key" : "Replace key")
-                        : (view.ghcpKey.storeAsSystem ? "Set System key" : "Set key")),
-                    view.ghcpKey.targetConfigured
-                        ? React.createElement("button", {
-                            type: "button",
-                            className: "ps-mini-button",
-                            onClick: onClear,
-                        }, view.ghcpKey.storeAsSystem ? "Clear System key" : "Clear key")
-                        : null,
-                    React.createElement("button", {
-                        type: "button",
-                        className: "ps-mini-button",
-                        onClick: onRefresh,
-                    }, view.loading ? "Refreshing..." : "Refresh")));
-}
+// AdminModelProvidersSection lives in ./admin-model-providers.js (lazy-loaded in browser;
+// preserves `providers.error || (providers.mutation?.error && !sheetOpen)` banner suppression).
+export { AdminModelProvidersSection } from "./admin-model-providers.js";
 
 export function createWebPilotSwarmController({ transport, mode = "remote", branding = null, docs = null, sentPrompts = null } = {}) {
     clearBrowserPreferenceCache();

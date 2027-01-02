@@ -470,22 +470,10 @@ test("Option C desktop flush resets: Admin Console fits viewport without 8px bot
             expect(paneStyle.boxShadow).toBe("none");
             expect(paneStyle.seamBefore).toBe("none");
 
-            const footerStyle = await page.locator(".ps-chat-panel .ps-panel-bottom-sticky").first().evaluate((el) => {
-                const cs = getComputedStyle(el);
-                const scroller = el.parentElement.querySelector(".ps-scroll-panel");
-                return {
-                    boxShadow: cs.boxShadow,
-                    backgroundColor: cs.backgroundColor,
-                    borderTopWidth: cs.borderTopWidth,
-                    borderTopColor: cs.borderTopColor,
-                    scrollerScrolledUp: scroller.classList.contains("is-scrolled-up"),
-                };
-            });
-            expect(footerStyle.boxShadow).toBe("none");
-            expect(footerStyle.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
-            expect(footerStyle.borderTopWidth).toBe("1px");
-            expect(footerStyle.borderTopColor).not.toBe("rgba(0, 0, 0, 0)");
-            expect(footerStyle.scrollerScrolledUp).toBe(false);
+            // No bottom-sticky empty shelf in chat (LLM status lives in top overlay ribbon); scroller starts un-diffused.
+            await expect(page.locator(".ps-chat-panel .ps-panel-bottom-sticky")).toHaveCount(0);
+            const scrollerScrolledUp = await page.locator(".ps-chat-panel .ps-scroll-panel").first().evaluate((el) => el.classList.contains("is-scrolled-up"));
+            expect(scrollerScrolledUp).toBe(false);
 
             // Scrolling up slightly inside bottom padding/margin (last message still fully visible) must NOT diffuse.
             const unclippedScrollCheck = await page.locator(".ps-chat-panel .ps-scroll-panel").first().evaluate(async (el) => {

@@ -3983,6 +3983,8 @@ function buildTurnControlLines(message, maxWidth, options = {}) {
                 speaker,
                 actorKind,
                 time,
+                requestId: message?.requestId || null,
+                replacesClientMessageId: message?.replacesClientMessageId || null,
             },
         }];
     }

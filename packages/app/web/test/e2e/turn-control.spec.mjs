@@ -778,7 +778,8 @@ for (const theme of THEMES) {
             .toEqual([["also cover MotherDuck", first], ["keep it under one page", second]]);
         const rows = queuedRows(wire);
         await expect(rows.item.filter({ hasText: "also cover MotherDuck" })).toHaveAttribute("data-phase", "steering");
-        await expect(rows.item.filter({ hasText: "also cover MotherDuck" })).toContainText("↪");
+        await expect(rows.item.filter({ hasText: "also cover MotherDuck" })).toContainText("✓");
+        await expect(rows.item.filter({ hasText: "also cover MotherDuck" }).locator(".ps-control-kind")).toHaveText("steer");
         await expect(rows.item.filter({ hasText: "also cover MotherDuck" }).locator(".ps-queued-item-phase")).toHaveCount(0);
         await expect(rows.strip.locator('[data-testid="queued-item"][data-phase="steering"]')).toHaveCount(2);
         await shot(page, `composer-desktop-steering-${theme.name}`);
@@ -1219,6 +1220,7 @@ test("phone Zen (compact view): a reader at the bottom of a long transcript foll
 test("inline queue/steer bubbles (Clay Kiln Espresso & Sand vs Graphite vs flat theme), ○ -> ✓ -> ↪/↪✓ -> ✓✓, header micro-actions, 3.2s ephemeral mobile confirmation, and scroll retention", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     let releaseSend;
+    let wireRef;
     const longChat = Array.from({ length: 45 }, (_, i) => ev(10 + i, "assistant.message", { content: `Line ${i}: warm sand and roasted espresso.` }));
     const { wire } = await openPhoneView(page, "chat", {
         viewport: PHONES[0],
@@ -1229,8 +1231,19 @@ test("inline queue/steer bubbles (Clay Kiln Espresso & Sand vs Graphite vs flat 
                 await new Promise((r) => { releaseSend = r; });
                 return answer({ queued: true, clientMessageIds: body.clientMessageIds });
             },
+            steer: async ({ body, answer }) => {
+                const steerId = wireRef.event("user.steer", {
+                    turn: 3,
+                    text: body.text,
+                    requestId: body.requestId,
+                    ...(body.replacesClientMessageId ? { replacesClientMessageId: body.replacesClientMessageId } : {}),
+                    actor: null,
+                });
+                return answer({ outcome: "accepted", steerId, turn: 3 });
+            },
         },
     });
+    wireRef = wire;
     await expect(page.locator("html")).toHaveAttribute("data-ps-theme", "clay");
     const initDismiss = page.locator(".portal-mobile-status-dismiss");
     if (await initDismiss.isVisible().catch(() => false)) await initDismiss.click();
@@ -1264,22 +1277,39 @@ test("inline queue/steer bubbles (Clay Kiln Espresso & Sand vs Graphite vs flat 
     await expect(steerMicro).toHaveAttribute("title", "Steer into active turn");
     await expect(cancelMicro).toHaveAttribute("title", "Cancel queued message");
 
-    // 3. Click header ↪ micro-action: steers active turn, flips to ↪, shows "Steer accepted", and auto-dismisses .portal-mobile-status after ~3.2s!
+    // 3. Click header ↪ micro-action: steers active turn (Option B: ✓ + steer pill), deduplicates pending control-steer, and auto-dismisses .portal-mobile-status after ~3.2s!
     await steerMicro.click();
     await expect(item).toHaveAttribute("data-phase", "steering");
-    await expect(item).toContainText("↪");
+    await expect(item).toContainText("✓");
+    await expect(item.locator(".ps-control-kind")).toHaveText("steer");
     await expect(page.locator(".portal-mobile-status")).toContainText("Steer accepted");
     await expect(page.locator(".portal-mobile-status")).toHaveCount(0, { timeout: 5_000 });
 
-    // 4. Direct control-steer item shows ↪ when pending and ↪✓ when delivered, and assistant reply scrolls smoothly into view!
+    // 4. Server emitted user.steer during /steer above: ONLY ONE bubble is on screen (no duplicate!), then transitions cleanly to ✓✓ + steer pill on delivery!
     const steerReqId = wire.state.steers[0].requestId;
-    const seq = wire.event("user.steer", { turn: 3, text: "check kiln contrast", requestId: steerReqId, actor: null });
+    const seq = steerSeqOf(wire, steerReqId);
     const ctrl = wire.transcript.locator(`[data-testid="control-steer"][data-control-seq="${seq}"]`);
-    await expect(ctrl.locator(".ps-control-steer-glyph")).toHaveText("↪");
+    await expect(ctrl).toHaveCount(0);
+    await expect(queuedRows(wire).item).toHaveCount(1);
     wire.event("session.steer_confirmed", { seq, turn: 3, messageId: "m-kiln" });
-    await expect(ctrl.locator(".ps-control-steer-glyph")).toHaveText("↪✓");
+    await expect(queuedRows(wire).item).toHaveCount(0);
+    await expect(ctrl).toHaveCount(1);
+    await expect(ctrl.locator(".ps-control-steer-glyph")).toHaveText("✓✓");
+    await expect(ctrl.locator(".ps-control-kind")).toHaveText("steer");
+    expect(await ctrl.evaluate((el) => getComputedStyle(el).borderTopStyle)).toBe("solid");
+
+    // 5. Top Option 1: live-activity-ribbon floats at the top while running, disappears on idle with 0px scroll shift, and leaves zero bottom shelf!
+    const chatPanel = page.locator(".ps-chat-panel:visible");
+    const scroller = chatPanel.locator(".ps-scroll-panel");
+    await expect(chatPanel.locator(".ps-panel-bottom-sticky")).toHaveCount(0);
+    await expect(chatPanel.getByTestId("live-activity-ribbon")).toContainText("Working");
+    const geomRunning = await scroller.evaluate((el) => ({ top: el.getBoundingClientRect().top, bottom: el.getBoundingClientRect().bottom }));
     wire.event("assistant.message", { content: "Kiln Espresso & Sand applied cleanly across every pane and dialog." });
-    const scroller = page.locator(".ps-chat-panel:visible .ps-scroll-panel");
+    await wire.setDetail({ status: "idle", acceptsTurnControl: false, activeTurnIndex: null });
+    await expect(chatPanel.getByTestId("live-activity-ribbon")).toHaveCount(0);
+    const geomIdle = await scroller.evaluate((el) => ({ top: el.getBoundingClientRect().top, bottom: el.getBoundingClientRect().bottom }));
+    expect(Math.abs(geomIdle.top - geomRunning.top)).toBeLessThan(1);
+    expect(Math.abs(geomIdle.bottom - geomRunning.bottom)).toBeLessThan(1);
     await expect.poll(() => scroller.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(8);
 });
 

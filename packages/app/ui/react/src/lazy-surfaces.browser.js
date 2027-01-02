@@ -65,6 +65,7 @@ const RemoteAdminAddPackageDialog = React.lazy(() => import("./admin-package-pan
 const RemoteAdminPackageDetailPane = React.lazy(() => import("./admin-package-panes.js").then((m) => ({ default: m.AdminPackageDetailPane })));
 const RemoteAdminPackageWorkspacePane = React.lazy(() => import("./admin-package-panes.js").then((m) => ({ default: m.AdminPackageWorkspacePane })));
 const RemoteAdminWorkersPane = React.lazy(() => import("./admin-package-panes.js").then((m) => ({ default: m.AdminWorkersPane })));
+const RemoteAdminModelProvidersSection = React.lazy(() => import("./admin-model-providers.js").then((m) => ({ default: m.AdminModelProvidersSection })));
 const RemoteAdminToolsSandboxesPane = React.lazy(() => import("./tools-sandbox-admin.js").then((m) => ({ default: m.AdminToolsSandboxesPane })));
 const RemoteSandboxTabPanel = React.lazy(() => import("./tools-sandbox-picker.js").then((m) => ({ default: m.SandboxTabPanel })));
 const RemoteSessionSandboxSection = React.lazy(() => import("./tools-sandbox-restart.js").then((m) => ({ default: m.SessionSandboxSection })));
@@ -263,5 +264,13 @@ export function NativeTaskCard(props) {
         LazySurfaceErrorBoundary,
         { label: "Native tasks" },
         React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteNativeTaskCard, props)),
+    );
+}
+
+export function LazyAdminModelProvidersSection(props) {
+    return React.createElement(
+        LazySurfaceErrorBoundary,
+        { label: "Model Providers" },
+        React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteAdminModelProvidersSection, props)),
     );
 }
