@@ -83,7 +83,7 @@ step still count, and the worker must have an artifact store.
 - A named sub-agent keeps its deployment tools when its list also names a registered
   platform tool that is no artifact tool, such as `graph_stats`.
 
-### The portal does less work, and waiting prompts stand in the chat
+### The portal does less work, and waiting prompts stand in the chat (#663)
 
 On a phone and with many sessions, the portal now updates only what changed: one
 new message no longer draws the whole session list again. It asks the server less
