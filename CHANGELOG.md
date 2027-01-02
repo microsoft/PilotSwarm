@@ -35,6 +35,8 @@ step still count, and the worker must have an artifact store.
   `requiredTools` then fails at once with `execution_failed`. The error names the tool.
 - Sub-agents and Workflows that an earlier version saved get all this too.
 - The `delegated` list of a Workflow start no longer names the artifact tools.
+- A named sub-agent keeps its deployment tools when its list also names a registered
+  platform tool that is no artifact tool, such as `graph_stats`.
 
 ## 0.8.30 — 2026-12-31
 
