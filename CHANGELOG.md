@@ -1,5 +1,41 @@
 # Changelog
 
+## Unreleased
+
+### Sub-agents keep their own artifact tools
+
+An agent now uses its own platform tools, such as `write_artifact`. The grant that it
+gets from its parent never carries them. Before, a sub-agent got its artifact tools as
+copies through that grant, and in a tool sandbox these copies were lost. The sub-agent
+could not save a file or hand one over, although its instructions say that it must.
+
+Now these have `write_artifact`, `read_artifact` and `list_artifacts` in a sandbox too:
+
+- a sub-agent that `spawn_agent` starts without `agent_name`
+- a named agent that lists the tools itself
+- the agent step of a Workflow that an agent started
+
+The role of a session, its excluded tools, and the `tools` limit of `spawn_agent` and of a
+step still count, and the worker must have an artifact store.
+
+**What else you can notice, also without a sandbox:**
+
+- In the tool list of a sub-agent and of an agent step, the artifact tools now stand
+  before the tools that come through the grant.
+- After an update changed the parameters of an artifact tool, a sub-agent that already
+  runs can call the new version. Before, each such call was refused.
+- After such an update, the agent step of a Workflow that an agent started goes on with
+  the new version. Before, an incompatible change paused the run. A step of a Workflow
+  that a person started or ran again already went on. A script that calls the tool
+  still pauses the run after an incompatible change. So does an agent step or a script
+  after an incompatible change of a deployment's, a package's or an MCP server's tool.
+- Such an agent step also starts when the worker has no artifact tools any more, for
+  example without an artifact store. So does the step when a person runs the Workflow
+  again. It then runs without them. A step that names one in
+  `requiredTools` then fails at once with `execution_failed`. The error names the tool.
+- Sub-agents and Workflows that an earlier version saved get all this too.
+- The `delegated` list of a Workflow start no longer names the artifact tools.
+
 ## 0.8.30 — 2026-12-31
 
 **Upgrade: stop every process of the old version, deploy, then start the new

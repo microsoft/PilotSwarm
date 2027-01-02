@@ -3,7 +3,7 @@ import { INTAKE_MAX_TEXT_BYTES } from "./intake.js";
 import type { JsonObject } from "./json.js";
 import { workflowRuntimeSender, workflowUpdateHeader, workflowUpdateMessage, workflowUpdateToken, promptSafeJson } from "./parent-messages.js";
 import { scriptToolRequirements } from "./script-analysis.js";
-import { compareWorkflowTool, workflowToolAliases, type WorkflowToolBinding, type WorkflowToolChange } from "./tool-policy.js";
+import { compareWorkflowTool, workflowAgentStepBinding, workflowToolAliases, type WorkflowToolBinding, type WorkflowToolChange } from "./tool-policy.js";
 
 export function describeToolChanges(ir: WorkflowIR, stateId: string, binding: WorkflowToolBinding, changes: WorkflowToolChange[]): JsonObject {
     const scripts = Object.values(ir.nodes).flatMap(node =>
@@ -17,8 +17,8 @@ export function describeToolChanges(ir: WorkflowIR, stateId: string, binding: Wo
             for (const node of Object.values(ir.nodes)) {
                 if (node.type === "agent" && node.requiredTools?.some(name => aliases.includes(name))) uses.push(node.id);
             }
-            const possible = Object.entries(binding.agentStepBindings ?? {}).filter(([, step]) =>
-                step.tools.some(tool => tool.name === change.tool)).map(([id]) => id);
+            const possible = Object.keys(binding.agentStepBindings ?? {}).filter(id =>
+                workflowAgentStepBinding(binding, id).tools.some(tool => tool.name === change.tool));
             return { ...change, steps: [...new Set([...(change === changes[0] ? [stateId] : []), ...uses])],
                 possibleSteps: [...possible, ...scripts.filter(script => script.dynamic || script.unchecked).map(script => script.id)] };
         }),
@@ -27,9 +27,10 @@ export function describeToolChanges(ir: WorkflowIR, stateId: string, binding: Wo
 
 export function changedGrants(before: WorkflowToolBinding, after: WorkflowToolBinding): JsonObject[] {
     const changes: JsonObject[] = [];
+    const grantOf = (binding: WorkflowToolBinding, stateId: string | null) => stateId === null ? binding
+        : binding.agentStepBindings?.[stateId] && workflowAgentStepBinding(binding, stateId);
     for (const stateId of [null, ...new Set([...Object.keys(before.agentStepBindings ?? {}), ...Object.keys(after.agentStepBindings ?? {})])]) {
-        const prior = stateId === null ? before : before.agentStepBindings?.[stateId];
-        const next = stateId === null ? after : after.agentStepBindings?.[stateId];
+        const prior = grantOf(before, stateId), next = grantOf(after, stateId);
         const names = new Set([...(prior?.tools ?? []), ...(next?.tools ?? [])].map(tool => tool.name));
         for (const tool of names) {
             const old = prior?.tools.find(item => item.name === tool);
