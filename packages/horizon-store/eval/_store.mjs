@@ -9,10 +9,10 @@
 // it carries every facts and graph method.
 
 const FACT_METHODS = [
-    "storeFact", "readFacts", "deleteFact", "deleteSessionFactsForSession",
+    "storeFact", "readFacts", "deleteFact", "deleteSessionFactsForSession", "forcePurgeFacts",
     "getSessionFactsStats", "getFactsStatsForSessions", "getSharedFactsStats",
     "searchFacts", "similarFacts", "readUncrawledFacts", "setFactsCrawled",
-    "configureEmbedder", "startEmbedder", "stopEmbedder", "embedderStatus",
+    "configureEmbedder", "startEmbedder", "stopEmbedder", "embedderStatus", "requeueEmbedFailures",
 ];
 const GRAPH_METHODS = [
     "searchGraphNodes", "searchGraphEdges", "graphNeighbourhood",

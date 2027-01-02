@@ -8,6 +8,7 @@ import { test } from "vitest";
 import assert from "node:assert/strict";
 
 import { HorizonDBFactStore, HorizonDBGraphStore } from "../dist/src/index.js";
+import { combinedStore } from "../eval/_store.mjs";
 
 const URL = "postgresql://u:p@localhost:5432/db";
 const EMBED = { url: "https://embed.example/v1/embeddings", model: "text-embedding-3-small", dim: 1536 };
@@ -61,4 +62,24 @@ test("connection-string auth is accepted (only MI is gated)", async () => {
     } finally {
         await store.close();
     }
+});
+
+test("eval store forwards optional fact maintenance methods with their receiver", async () => {
+    const facts = {
+        async forcePurgeFacts(input) {
+            assert.equal(this, facts);
+            return input.limit;
+        },
+        async requeueEmbedFailures({ codes }) {
+            assert.equal(this, facts);
+            return { requeued: codes.length };
+        },
+    };
+    const store = combinedStore(facts, {});
+    assert.equal(await store.forcePurgeFacts({ cutoff: new Date(0), limit: 3 }), 3);
+    assert.deepEqual(await store.requeueEmbedFailures({ codes: [429] }), { requeued: 1 });
+
+    const unsupported = combinedStore({}, {});
+    assert.equal(unsupported.forcePurgeFacts, undefined);
+    assert.equal(unsupported.requeueEmbedFailures, undefined);
 });
