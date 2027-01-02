@@ -164,7 +164,7 @@ Only the 8 cases below can reach `F467` / `RunMidWait` or exercise Stop/calm run
 | New immediate model message | Background reminder (`mode: "immediate"`) | Sent at most once per task id 15 minutes after `assistant.idle` naming unreminded turn-holding tasks. |
 | Private session state | `knownShellLabels` map, `cancelTaskHooks` | Bounded `listedShellTask -> { id, description }` map (pruned with `knownShells`, no raw commands) and private teardown hook slot preserving `.call(plainObj)` compatibility. |
 | Private per-run state | `sawAssistantIdleInRun`, `pendingWaitStaleAfterIdle`, `assistantIdleGeneration`, `runEndedOrGuarded`, `remindedTaskIds`, `reminderState`, `backgroundReminderTimer` | Tracks stale-wait drop across unsettled idles, reminder generation invalidation, and message-ID confirmation. |
-| Private helpers | `backgroundTaskHoldsTurn`, `probeTurnHoldingTasks`, `abortBounded`, `unwindAfterGuardLoss`, `endTurnShellsAfterLossInternal`, `SteerTurnState.recordSent`/`isSettled` | Internal implementation helpers plus catch-path `takeUnsettledRun` eviction in `session-proxy.ts`; exported `ManagedSession` method signatures stay unchanged. |
+| Private helpers | `backgroundTaskHoldsTurn`, `probeTurnHoldingTasks`, `abortBounded`, `unwindAfterGuardLoss`, `SteerTurnState.recordSent`/`isSettled` | Internal implementation helpers plus catch-path `takeUnsettledRun` eviction in `session-proxy.ts`; exported `ManagedSession` method signatures stay unchanged, except that `endTurnShellsAfterLoss` takes an optional second argument for the log. |
 | Formal model update | `F467`, `RunMidWait`, `W_NoMidWaitStopBlocked`, 4 cases | Added to `TurnConsistency.tla`, `gen-cases.py`, `CORRESPONDENCE-6951613a.md`, and `SHA256SUMS`. |
 
 ## Rules relaxed for this change

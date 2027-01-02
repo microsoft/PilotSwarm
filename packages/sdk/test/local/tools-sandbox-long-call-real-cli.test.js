@@ -280,10 +280,49 @@ describe("a long quiet call in a sandbox", () => {
         }
     });
 
+    it.each([
+        ["with a sandbox, the time limit aborts the model at once, also when the CLI lists its tasks slowly", true, 1],
+        ["without a sandbox, the time limit first asks the CLI which tasks it will end", false, 0],
+    ])("%s", async (_name, sandbox, abortsAtOnce) => {
+        vi.useFakeTimers();
+        try {
+            const list = vi.fn(async () => { await after(1_000); return { tasks: [] }; });
+            const abort = vi.fn(async () => {});
+            const session = new ManagedSession("limit-with-slow-list", {
+                registerTools() {},
+                on: () => () => {},
+                async send() {},
+                abort,
+                rpc: { tasks: { list, cancel: vi.fn() } },
+            }, {
+                turnTimeoutMs: 2_000,
+                turnInactivityTimeoutMs: 60_000,
+                ...(sandbox ? { toolsSandboxManaged: {
+                    catalog: { ref: "c", digest: "d", tools: [] },
+                    reconcileBeforeTurn: async () => ({ blocked: false, resolved: [], runningCalls: [] }),
+                } } : {}),
+            });
+            const turn = session.runTurn("build it", { turnIndex: 0 });
+            await vi.advanceTimersByTimeAsync(2_010);
+            expect(abort).toHaveBeenCalledTimes(abortsAtOnce);
+            await vi.advanceTimersByTimeAsync(30_000);
+            expect(abort).toHaveBeenCalledTimes(1);
+            expect(await turn).toMatchObject({ type: "error", message: "Copilot was taking too long to process and was killed." });
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it("a CLI that does not answer is a lost turn, also while a call runs", { timeout: TIMEOUT }, async () => {
         const h = await openSession({ call: (signal) => Promise.race([after(60_000), new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }))]), respond: buildThen(done) });
-        vi.spyOn(h.session, "activeBackgroundTasks").mockImplementation(never);
+        // Only the question of the watchdog gets no answer. The clean-up before and after the run asks for the same list.
+        const { tasks } = h.session.getCopilotSession().rpc;
+        const list = tasks.list.bind(tasks);
+        let unanswered = 0;
+        vi.spyOn(tasks, "list").mockImplementation(() => (h.calls.length > 0 && unanswered === 0 ? (unanswered += 1, never()) : list()));
         const turn = await h.run();
+        expect(h.calls, "the call was running").toHaveLength(1);
+        expect(unanswered).toBe(1);
         expect(turn.type).toBe("error");
         expect(turn.message).toContain(TURN_INACTIVITY_ERROR_MARKER);
     });

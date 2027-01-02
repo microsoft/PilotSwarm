@@ -28,7 +28,7 @@ Two product files changed (`+296 / -101`, 397 total changed lines, `+195` net) t
 ## Deviations from the Specs
 
 - Kept shell metadata inside a private bounded `knownShellLabels` map keyed by `listedShellTask(shell)` instead of adding fields to `ListedShell` in `process-tree.ts`.
-- Kept exported `ManagedSession` method signatures unchanged (including `.call(plainObj)` compatibility verified by `process-tree.test.mjs`) using private `cancelTaskHooks` and `endTurnShellsAfterLossInternal`.
+- Kept exported `ManagedSession` method signatures unchanged (including `.call(plainObj)` compatibility verified by `process-tree.test.mjs`) using private `cancelTaskHooks`. Only `endTurnShellsAfterLoss` got an optional second argument, for the log.
 - Replaced `probeLiveBackgroundWork` with a direct sync-throw-safe `probeTurnHoldingTasks` call.
 
 ## Review Rounds

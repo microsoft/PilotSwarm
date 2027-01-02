@@ -81,8 +81,8 @@ Inside `runTurn()`:
 ### Step 6: Bounded `abort()`, unsettled-run drop, and ended-command logging (`managed-session.ts`)
 
 1. Add `abortBounded(timeoutMs = TURN_LOSS_ABORT_TIMEOUT_MS)` returning `{ status: "ok" | "rejected" | "timeout", error? }`.
-2. Add `unwindAfterGuardLoss` for both guard catch blocks: capture pre-abort tasks, listen for idle, run `abortBounded()`, and run `endTurnShellsAfterLossInternal`. Set `this.unsettledRun = true` if abort fails, times out, or never idles.
-3. Keep `cancelBackgroundTasks` in place with a private `cancelTaskHooks` slot consumed synchronously before the first `await`. Delegate `endTurnShellsAfterLoss` to private `endTurnShellsAfterLossInternal`.
+2. Add `unwindAfterGuardLoss` for both guard catch blocks: capture pre-abort tasks, listen for idle, run `abortBounded()`, and run `endTurnShellsAfterLoss`. Set `this.unsettledRun = true` if abort fails, times out, or never idles.
+3. Keep `cancelBackgroundTasks` in place with a private `cancelTaskHooks` slot consumed synchronously before the first `await`. `endTurnShellsAfterLoss` takes the log details as an optional second argument.
 4. Record ended tasks from pre-abort tasks cleared by `abort()`, confirmed cancellations, and per-shell fallback `results[i].killed === true` (marking `partial` when `!confirmed`).
 5. Key private `knownShellLabels` by `listedShellTask(shell)` and prune it whenever `knownShells` updates or clears.
 

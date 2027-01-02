@@ -267,6 +267,84 @@ describe("issues #467 & #625: background task wait guards, stale wait drop, row 
         expect(fake4.aborted).toBe(true);
     });
 
+    describe("controls after an idle that came before the reminder was confirmed", () => {
+        const shell = (id) => ({ id, type: "shell", status: "running", attachmentMode: "attached", description: id, startedAt: new Date().toISOString() });
+        /** A turn whose reminder is sent while its command ends: the CLI goes idle, then takes the reminder and works on. */
+        async function resumedTurn({ earlyIdle = true, control, before = false }) {
+            vi.useFakeTimers();
+            const fake = new FakeCopilotSession(), reminder = deferred(), rpc = taskRpcFake([shell("sh-1")]);
+            fake.rpc = rpc.rpc;
+            fake.onSend = (msg) => {
+                if (msg.mode === "immediate") return msg.prompt === "change the plan" ? "steer-1" : reminder.promise;
+                queueMicrotask(() => {
+                    fake.emit("assistant.turn_start"); fake.emit("assistant.message", { content: "Started." });
+                    fake.emit("assistant.turn_end"); fake.emit("assistant.idle");
+                });
+                return "first";
+            };
+            fake.abortImpl = () => { fake.aborted = true; fake.emit("session.idle", { aborted: true }); };
+            const managed = new ManagedSession("early-idle", fake, { waitThreshold: 0, turnInactivityTimeoutMs: 0, turnTimeoutMs: 60 * 60_000 });
+            const confirmed = [];
+            const live = new LiveTurnControl({
+                sessionId: "early-idle", turn: 1, start: 0,
+                // As the activity does for a Stop: it aborts the run and ends the commands of the turn.
+                abort: async (reason) => { managed.requestStop(reason); managed.abort(); await managed.cancelBackgroundTasks({ rounds: 1 }); },
+                record: async (type, data) => { confirmed.push(data.seq); },
+            });
+            const done = managed.runTurn("run build", { turnIndex: 1, turnControl: live });
+            await vi.advanceTimersByTimeAsync(REMINDER_MS + 100);
+            expect(fake.sent.filter((m) => m.mode === "immediate")).toHaveLength(1);
+            rpc.state.tasks = [];
+            const send = async () => { void live.enqueue([{ seq: 7, ...control }]); await vi.advanceTimersByTimeAsync(10); };
+            if (earlyIdle) fake.emit("session.idle");
+            if (before) { await send(); expect(fake.aborted).toBe(false); expect(fake.sent).toHaveLength(2); }
+            fake.emit("user.message", { messageId: "reminder-1" });
+            reminder.resolve("reminder-1");
+            await vi.advanceTimersByTimeAsync(10);
+            rpc.state.tasks = [shell("sh-2")];
+            fake.emit("assistant.turn_start");
+            await vi.advanceTimersByTimeAsync(10);
+            if (!before) await send();
+            return { fake, rpc, live, confirmed, done };
+        }
+
+        it.each([[false, false], [true, false], [true, true]])("a Stop ends the turn and its command (early idle: %s, sent before the new step: %s)", async (earlyIdle, before) => {
+            const { fake, rpc, done } = await resumedTurn({ earlyIdle, before, control: { kind: "stop", text: "user stop" } });
+            expect(fake.aborted).toBe(true);
+            await vi.advanceTimersByTimeAsync(10_000);
+            expect(rpc.cancel).toHaveBeenCalledWith({ id: "sh-2" });
+            expect((await done).type).toBe("stopped");
+        });
+
+        it.each([[false, false], [true, false], [true, true]])("a steer reaches the turn (early idle: %s, sent before the new step: %s)", async (earlyIdle, before) => {
+            const { fake, rpc, live, confirmed, done } = await resumedTurn({ earlyIdle, before, control: { kind: "steer", text: "change the plan" } });
+            expect(fake.sent.at(-1)).toEqual({ prompt: "change the plan", mode: "immediate" });
+            fake.emit("user.message", { messageId: "steer-1" });
+            fake.emit("assistant.turn_start");
+            fake.emit("assistant.message", { content: "New plan." });
+            fake.emit("assistant.turn_end");
+            rpc.state.tasks = [];
+            fake.emit("session.idle");
+            await vi.advanceTimersByTimeAsync(10);
+            expect(await done).toMatchObject({ type: "completed", content: "New plan." });
+            expect(confirmed).toEqual([7]);
+            expect(live.cursor).toBe(7);
+        });
+
+        it("sends no steer when the turn ends without a new step", async () => {
+            vi.useFakeTimers();
+            const fake = new FakeCopilotSession();
+            fake.onSend = () => { queueMicrotask(() => { fake.emit("assistant.turn_start"); fake.emit("assistant.message", { content: "Done." }); fake.emit("session.idle"); }); return "first"; };
+            const managed = new ManagedSession("plain-idle", fake, { waitThreshold: 0 });
+            const live = new LiveTurnControl({ sessionId: "plain-idle", turn: 1, start: 0, abort: async () => {}, record: async () => {} });
+            const done = managed.runTurn("go", { turnIndex: 1, turnControl: live });
+            fake.on("session.idle", () => { void live.enqueue([{ seq: 1, kind: "steer", text: "too late" }]); });
+            await vi.advanceTimersByTimeAsync(10);
+            expect(await done).toMatchObject({ type: "completed", content: "Done." });
+            expect(fake.sent).toHaveLength(1);
+        });
+    });
+
     it("drops a stale stored wait on a new step after assistant.idle, including when an earlier unsettled session.idle occurred before confirmation", async () => {
         vi.useFakeTimers();
         const logs = [];

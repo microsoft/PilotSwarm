@@ -5491,6 +5491,9 @@ export class ManagedSession {
         // executions, usage updates); a dead subprocess emits nothing.
         let lastEventAt = Date.now();
         let sawAssistantIdleInRun = false, pendingWaitStaleAfterIdle = false, assistantIdleGeneration = 0, runEndedOrGuarded = false;
+        // A session.idle that did not settle the run: a sent message was not confirmed yet. The run goes on with the next step.
+        let idleUnsettled = false;
+        let reopenGatesAfterIdle = () => {};
         const remindedTaskIds = new Set<string>(), reminderState = new SteerTurnState();
         let backgroundReminderTimer: ReturnType<typeof setTimeout> | null = null;
         const clearBackgroundReminderTimer = () => { if (backgroundReminderTimer) { clearTimeout(backgroundReminderTimer); backgroundReminderTimer = null; } };
@@ -5672,6 +5675,7 @@ export class ManagedSession {
                     }
                     if (eventType === "tool.execution_start" || eventType === "tool.execution_complete") this.noteNativeTaskCall(eventType, eventData);
                     if (eventType === "assistant.turn_start") {
+                        reopenGatesAfterIdle();
                         clearBackgroundReminderTimer();
                         assistantIdleGeneration += 1;
                         sawAssistantIdleInRun = false;
@@ -5945,7 +5949,8 @@ export class ManagedSession {
                     steer?.onIdle();
                     reminderState.onIdle();
                     if (this.stopRequest) { pendingWaitStaleAfterIdle = false; settleRun(); return; }
-                    const settleWhenReady = () => { if ((steer && !steer.isSettled()) || !reminderState.isSettled()) return; pendingWaitStaleAfterIdle = false; settleRun(); };
+                    idleUnsettled = true;
+                    const settleWhenReady = () => { if ((steer && !steer.isSettled()) || !reminderState.isSettled()) return; idleUnsettled = false; pendingWaitStaleAfterIdle = false; settleRun(); };
                     if (steer) steer.settle = settleWhenReady;
                     reminderState.settle = settleWhenReady;
                     steer?.trySettle();
@@ -6029,6 +6034,15 @@ export class ManagedSession {
             && assistantIdleGeneration === gen && !this.stopRequest && this.runInterrupt?.reason == null
             && opts?.mayStillSend?.() !== false && !reminderState.ended && reminderState.gate === "open"
             && (!this.steer || this.steer.gate === "open");
+        // The step proves that the CLI works again, so a send joins this run. Controls held since the idle are applied now.
+        reopenGatesAfterIdle = () => {
+            if (!idleUnsettled) return;
+            idleUnsettled = false;
+            if (turnSettled || runEndedOrGuarded || guardExpired || this.stopRequest || this.runInterrupt?.reason != null
+                || opts?.mayStillSend?.() === false || opts?.turnControl?.heldFailure?.() != null) return;
+            reminderState.gate = "open";
+            if (this.steer) { this.steer.gate = "open"; opts?.turnControl?.gateOpened(); }
+        };
         armBackgroundReminderTimer = () => {
             clearBackgroundReminderTimer();
             const gen = ++assistantIdleGeneration;
@@ -6166,7 +6180,7 @@ export class ManagedSession {
             hooks: { beforeSend?: () => void; afterSend?: () => void } = {}): Promise<boolean> => {
             if (!canSendCorrection()) return false;
             hooks.beforeSend?.();
-            sawAssistantIdleInRun = false; pendingWaitStaleAfterIdle = false; assistantIdleGeneration += 1; clearBackgroundReminderTimer();
+            sawAssistantIdleInRun = false; pendingWaitStaleAfterIdle = false; idleUnsettled = false; assistantIdleGeneration += 1; clearBackgroundReminderTimer();
             stepProducedOutput = false;
             lastStepFailedEmpty = false;
             const done = nextRun();
@@ -6631,7 +6645,9 @@ export class ManagedSession {
             if (errMsg.includes("timed out")) {
                 // First, as a Stop does: a call that still waits for its sandbox is not sent any more.
                 turnState.commands?.abort(new EndCommands("The time of the turn is over."));
-                await this.unwindAfterGuardLoss("turn timeout", Math.min(WATCHDOG_PROBE_TIMEOUT_MS, 2_000), reminderState.inFlight > 0 || reminderState.unconfirmed.size > 0, opts?.trace);
+                // The list before the abort is only for the log. A session with a sandbox has no shell here, and must not wait for
+                // it: a sandbox command that just ended would let the model start one more step.
+                await this.unwindAfterGuardLoss("turn timeout", this.config.toolsSandboxManaged ? 0 : Math.min(WATCHDOG_PROBE_TIMEOUT_MS, 2_000), reminderState.inFlight > 0 || reminderState.unconfirmed.size > 0, opts?.trace);
                 // A shell the turn started keeps writing after the abort.
                 // Cancel it before the turn returns, so a retry does not race
                 // it (test F10). Issue 478: for every session, not only
@@ -6947,7 +6963,7 @@ export class ManagedSession {
             abortOutcome = await this.abortBounded();
             if (abortOutcome.status === "timeout") trace?.(`[runTurn] session=${this.sessionId} abort() did not settle within ${TURN_LOSS_ABORT_TIMEOUT_MS}ms after ${reason}; marking run unsettled`);
             else if (abortOutcome.status === "rejected") trace?.(`[runTurn] session=${this.sessionId} abort() failed after ${reason} (${abortOutcome.error ?? "unknown error"}); marking run unsettled`);
-            await this.endTurnShellsAfterLossInternal({}, { trace, reason, preAbortTasks, abortResolved: abortOutcome.status === "ok" });
+            await this.endTurnShellsAfterLoss({}, { trace, reason, preAbortTasks, abortResolved: abortOutcome.status === "ok" });
         } finally { for (const off of offs) { try { off?.(); } catch {} } }
         if (abortOutcome.status !== "ok" || reminderPending || (!sawSessionIdle && !sawAbortedIdle)) this.unsettledRun = true;
         else if (!sawSessionIdle && sawAbortedIdle) this.staleIdlePending = true;
@@ -6972,13 +6988,10 @@ export class ManagedSession {
      * session store. Cancels through the CLI under `deadlineMs` (reserving `TURN_LOSS_KILL_RESERVE_MS` for the
      * fallback); when the runtime already exited or the CLI cannot confirm (hung RPC, deadline passed, or runtime exit
      * mid-cancel), kills the shells last listed while the runtime ran by pid and process scope. Never throws.
+     * `logOpts`: what the caller knows about the tasks before its abort, for the line in the log.
      * @internal
      */
-    async endTurnShellsAfterLoss({ deadlineMs = TURN_LOSS_SHELL_CANCEL_MS, rounds = 3 }: { deadlineMs?: number; rounds?: number } = {}): Promise<void> {
-        await this.endTurnShellsAfterLossInternal({ deadlineMs, rounds });
-    }
-
-    private async endTurnShellsAfterLossInternal(
+    async endTurnShellsAfterLoss(
         { deadlineMs = TURN_LOSS_SHELL_CANCEL_MS, rounds = 3 }: { deadlineMs?: number; rounds?: number } = {},
         logOpts?: { trace?: (m: string) => void; reason?: string; preAbortTasks?: ReadonlyArray<TurnHoldingTask>; abortResolved?: boolean },
     ): Promise<void> {
