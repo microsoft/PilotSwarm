@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.31 — 2027-01-02
 
 **Upgrade: stop every process of the old version, deploy, then start the new
 ones. Do not roll.** Stop every worker and every portal, management and MCP process
