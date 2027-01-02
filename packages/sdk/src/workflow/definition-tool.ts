@@ -512,9 +512,14 @@ export async function workflowDefinitionFromTool(args: Args, context: WorkflowDe
                 if (error instanceof WorkflowStoreError && error.code === "DEFINITION_IN_USE") {
                     const ids = Array.isArray((error.details as { workflowSessionIds?: unknown } | null)?.workflowSessionIds)
                         ? (error.details as { workflowSessionIds: unknown[] }).workflowSessionIds : [];
-                    const pronoun = ids.length > 1 ? "them" : "it";
+                    const many = ids.length > 1;
+                    const pronoun = many ? "them" : "it";
+                    // The store's "Stop or cancel ... then delete" is for a person; give an agent one instruction instead.
+                    const lead = error.message.split(" Stop or cancel ")[0];
                     throw new WorkflowStoreError("DEFINITION_IN_USE",
-                        `${error.message} Ask the person before stopping or canceling ${pronoun}; do not stop or cancel a running Workflow on your own.`,
+                        `${lead} Ask the person whether to stop or cancel ${pronoun}, or to wait for ${pronoun} to end; `
+                        + `do not stop or cancel a running Workflow on your own. `
+                        + `Delete the definition only after ${many ? "they have" : "it has"} ended.`,
                         error.details);
                 }
                 throw error;
